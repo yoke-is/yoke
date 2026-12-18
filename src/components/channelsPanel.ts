@@ -70,9 +70,14 @@ export function sendingIn(project: string, channel: string) {
 let revealed: object | null = null;
 
 /** Show the channel message `key` (a message id, or a reply's `id#n`) is in, once per `jump`, for
- *  a jump to it from elsewhere (the Inbox, a mention). */
+ *  a jump to it from elsewhere (the Inbox, a mention). Before the channels are read it waits: the
+ *  read's render calls it again. */
 export function revealChannel(project: string, key: string, jump: object) {
   if (revealed === jump) return;
+  if (!views.has(project)) {
+    channelsOf(project);
+    return;
+  }
   revealed = jump;
   chosen.set(project, channelOf({ id: key.split("#")[0] }, channelsOf(project)));
 }

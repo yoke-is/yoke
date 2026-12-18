@@ -55,6 +55,15 @@ describe("the Channels panel", () => {
     expect(panel.currentChannel("p")).toBe("general");
   });
 
+  it("opens a jumped-to message's channel once the channels are read", async () => {
+    const jump = { key: "m2" };
+    panel.revealChannel("q", jump.key, jump);
+    expect(panel.currentChannel("q")).toBe("general");
+    await flush();
+    panel.revealChannel("q", jump.key, jump);
+    expect(panel.currentChannel("q")).toBe(launch.id);
+  });
+
   it("offers Undo on a new channel until a send starts in it", async () => {
     draw();
     document.querySelector<HTMLButtonElement>(".channel-add")!.click();
