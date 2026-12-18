@@ -88,9 +88,10 @@ export function noticeFor(told: readonly { change: Pick<TaskChange, "title" | "t
 
 /** Under Informed, who is really told when the task is blocked or done: the host here, `guests`,
  *  those let into the project, in their own Yoke, and `agents`, the project's agents other than
- *  its Concierge, by a line from Yoke. Anyone else (someone who has left, or an agent no longer in
- *  the project) is named as not told. */
-export function informedNote(host: ArciEntry, guests: readonly ArciEntry[], accountable: ArciEntry, informed: readonly ArciEntry[], priorNames?: MemberNames, agents: readonly string[] = []): string | null {
+ *  its Concierge (each by its handle and its display name), by a line from Yoke. Anyone else
+ *  (someone who has left, or an agent no longer in the project) is named as not told; while the
+ *  agents aren't known yet (`agents` null), no one but a person is named either way. */
+export function informedNote(host: ArciEntry, guests: readonly ArciEntry[], accountable: ArciEntry, informed: readonly ArciEntry[], priorNames?: MemberNames, agents: readonly string[] | null = []): string | null {
   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
   const audience = [host, ...guests];
   const recipients = [accountable, ...informed].map((entry) => ({ entry, person: resolveArci(entry, audience, priorNames, host) }));
@@ -101,8 +102,9 @@ export function informedNote(host: ArciEntry, guests: readonly ArciEntry[], acco
     const name = arciName(entry).trim();
     if (person || !name || [...told, ...others].some((o) => same(o, name))) continue;
     // Agents are kept by name; a member's pick is kept by id even when they share an agent's name.
-    const agent = typeof entry === "string" && entry !== accountable ? agents.find((a) => same(a, name)) : undefined;
-    if (agent) told.push(agent.trim());
+    const listed = typeof entry === "string" && entry !== accountable;
+    if (listed && !agents) continue;
+    if (listed && agents!.some((a) => same(a, name))) told.push(name);
     else others.push(name);
   }
   const named = (ns: readonly string[]) => ns.length > 2 ? `${ns.slice(0, -1).join(", ")} and ${ns.at(-1)}` : ns.join(" and ");

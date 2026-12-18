@@ -4021,11 +4021,7 @@ impl HostRoom {
         let from = self.room.shown.min(events.len());
         let mut shown = events.len();
         for (i, e) in events[from..].iter().enumerate() {
-            // Agent coordination, Yoke's notices to agents among it, is private to the sending
-            // Mac. Older guests also cannot decode these additive event variants and roles.
-            if matches!(e, Event::AgentChat { .. } | Event::Reaction { .. })
-                || matches!(e, Event::Sent { author, .. } if author.role == crate::chat::Role::Notice)
-            {
+            if crate::chat::stays_on_this_mac(e) {
                 continue;
             }
             let Some(e) = fit_event(e.clone()) else {

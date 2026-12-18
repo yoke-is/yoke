@@ -91,6 +91,14 @@ impl Author {
     }
 }
 
+/// Whether `e` stays on this Mac, sent neither to the room nor to a paired phone: agents'
+/// coordination, reactions, and Yoke's notices to agents. Readers built before these can't
+/// decode them either.
+pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
+    matches!(e, Event::AgentChat { .. } | Event::Reaction { .. })
+        || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
+}
+
 /// Longest display name, in characters.
 pub const NAME_MAX: usize = 40;
 

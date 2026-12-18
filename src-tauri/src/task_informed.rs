@@ -24,7 +24,7 @@ use crate::task_changes::{task_states, State};
 
 pub const EVERY: Duration = Duration::from_secs(30);
 const FILE: &str = "informed-notices.json";
-/// Tries for a notice the swarm refused before queueing it, about three minutes apart from the first.
+/// Tries for a notice the swarm refused before queueing it, one a look: about two and a half minutes.
 const ATTEMPTS: u8 = 6;
 
 /// Project id → what was seen of it.
@@ -255,13 +255,16 @@ impl Look<'_> {
                 }
                 let text = notice.text();
                 let ticket = self.bridge.send_notice(project, cook, &text)?;
-                self.threads
-                    .record_notice(project, Some(cook), ticket, &text)
-                    .map_err(|e| {
-                        BridgeError::Unconfirmed(format!(
-                            "sent, but the chat couldn't keep it: {e}"
-                        ))
-                    })?;
+                // It went: a chat that can't keep it once is tried again, but never sends it again.
+                let record = || {
+                    self.threads
+                        .record_notice(project, Some(cook), ticket.clone(), &text)
+                };
+                if let Err(e) = record().or_else(|_| record()) {
+                    crate::applog::write(&format!(
+                        "Informed agent {cook}: told, but the chat couldn't keep it: {e}"
+                    ));
+                }
                 Ok(Sent::Done)
             },
             |notice, uncertain| {

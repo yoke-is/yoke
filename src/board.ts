@@ -369,9 +369,9 @@ class Board {
     readonly presentation?: DetailPresentation,
     /** The project's agents by name, read at each render: who besides people can be Responsible. */
     private readonly roster: () => string[] = () => [],
-    /** The project's agents other than its Concierge, by the same names: those Yoke tells when
-     *  they're on a task's Informed list. */
-    private readonly informedAgents: () => string[] = () => [],
+    /** The project's agents other than its Concierge, by handle and by display name: those Yoke
+     *  tells when they're on a task's Informed list; null until the agents are known. */
+    private readonly informedAgents: () => string[] | null = () => [],
   ) {
     if (presentation) {
       this.el.classList.add("task-panel", "panel");
@@ -3065,7 +3065,7 @@ export function boardView(
   startReason?: () => string | null,
   presentation?: DetailPresentation,
   roster?: () => string[],
-  informedAgents?: () => string[],
+  informedAgents?: () => string[] | null,
 ): HTMLElement {
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder || !!current.presentation !== !!presentation)) stopBoard();
   if (!current) {

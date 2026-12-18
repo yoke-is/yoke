@@ -965,8 +965,7 @@ impl Control {
         };
         let mut out = Vec::new();
         for e in &events[from..] {
-            // Phones built before these variants can't decode them.
-            if matches!(e, Event::AgentChat { .. } | Event::Reaction { .. }) {
+            if crate::chat::stays_on_this_mac(e) {
                 continue;
             }
             out.push(self.out(
@@ -3631,6 +3630,28 @@ mod tests {
         let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
         assert_eq!(events.len(), 1, "the message goes, the reaction doesn't");
         assert_eq!(open(&c, events[0])["event"]["type"], "sent");
+    }
+
+    #[test]
+    fn yokes_notices_to_agents_are_not_sent_to_the_phone() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.thread.borrow_mut().push(sent(
+            "n",
+            "@fern task-1 (Ship it) is done.",
+            Author {
+                role: Role::Notice,
+                name: "Yoke".into(),
+                ..Author::default()
+            },
+        ));
+        h.thread
+            .borrow_mut()
+            .push(sent("human", "Public update", Author::default()));
+        let out = c.tick(&h);
+        let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
+        assert_eq!(events.len(), 1, "the message goes, the notice doesn't");
+        assert_eq!(open(&c, events[0])["event"]["id"], "human");
     }
 
     #[test]
