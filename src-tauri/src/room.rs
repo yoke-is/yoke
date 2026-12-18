@@ -4483,6 +4483,18 @@ pub(crate) mod tests {
         assert!(!fitted.to_string().contains("Merged in #12"));
     }
 
+    /// A guest's Board counts claimable tasks and shows each one's place in line as the host's
+    /// does, so it needs the date a task is deferred to.
+    #[test]
+    fn room_beads_keep_when_a_task_is_deferred_to() {
+        let list = serde_json::json!([
+            {"id": "a-1", "title": "Later", "status": "open", "defer_until": "2026-12-19T00:00:00Z"},
+        ]);
+        let fitted = fit_beads(&list);
+        assert_eq!(fitted["beads"].as_array().unwrap().len(), 1);
+        assert_eq!(fitted["beads"][0]["defer_until"], "2026-12-19T00:00:00Z");
+    }
+
     #[derive(Default)]
     pub(crate) struct FakeSous {
         pub sent: RefCell<Vec<(String, Author)>>,
