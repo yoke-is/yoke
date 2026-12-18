@@ -140,6 +140,13 @@ describe("the composer's @ menu", () => {
     expect(box.value).toMatch(new RegExp(`^see lib-${libId(1)} mem-[0-9a-z]{8} $`));
   });
 
+  it("writes a chat as one word, so a name with spaces stays one reference", async () => {
+    const { box, type, key } = await load();
+    await type("see @desi");
+    key("Enter");
+    expect(box.value).toBe("see #Design-review ");
+  });
+
   it("closes on Esc, and Esc does nothing else while it is open", async () => {
     const { type, key } = await load();
     await type("@road");
@@ -150,13 +157,17 @@ describe("the composer's @ menu", () => {
   });
 
   it("offers a guest no memories or other projects", async () => {
-    const { type, groups } = await load();
+    const { type, groups, rows } = await load();
     app.state.role = "guest";
     try {
       await type("@");
       expect(groups()).not.toContain("Memories");
       expect(groups()).not.toContain("Projects");
       expect(groups()).toContain("Library");
+      // Channels and memories are the host's: a guest's menu doesn't ask for them.
+      expect(app.call.mock.calls.map(([cmd]) => cmd)).not.toContain("channels_list");
+      expect(app.call.mock.calls.map(([cmd]) => cmd)).not.toContain("memories_list");
+      expect(rows()).toContain("#General Chat");
     } finally { app.state.role = "host"; }
   });
 });

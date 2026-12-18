@@ -10,7 +10,7 @@ const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
 const ORDER = ['People', 'Agents', 'Chats', 'Epics', 'Tasks', 'Library', 'Memories', 'Projects'];
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
-try {
+check: try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -35,7 +35,7 @@ try {
   console.log('groups for @:', JSON.stringify(open));
   console.log('rows for @:', JSON.stringify(await rows()));
   await shot('1-open');
-  if (tag === 'before') process.exit(0);
+  if (tag === 'before') break check;
   assert.deepEqual(open, ORDER.filter((g) => open.includes(g)), 'groups keep their order');
   for (const g of ORDER) assert.ok(open.includes(g), `${g} shows real items on a bare @`);
   assert.ok((await rows()).some((r) => / more$/.test(r)), 'a long group ends in "N more"');
@@ -68,7 +68,10 @@ try {
   await text.pressSequentially(`see @${word.toLowerCase()}`);
   await page.waitForTimeout(300);
   await page.locator('.mentions .mention-row[data-kind="library"]').first().waitFor();
-  while (!((await page.locator('.mentions [aria-selected="true"]').getAttribute('data-kind')) === 'library')) await page.keyboard.press('ArrowDown');
+  for (let i = 0; (await page.locator('.mentions [aria-selected="true"]').getAttribute('data-kind')) !== 'library'; i++) {
+    assert.ok(i < 60, 'Down reaches the Library row');
+    await page.keyboard.press('ArrowDown');
+  }
   assert.ok(await page.locator('.mentions').isVisible(), 'the menu is open when Enter is pressed');
   await page.keyboard.press('Enter');
   const value = await text.evaluate((e) => e.value);

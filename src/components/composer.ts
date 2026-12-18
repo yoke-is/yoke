@@ -34,7 +34,7 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
-import { readChannels, type Channel } from "../channelsLogic";
+import { ONLY_GENERAL, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
@@ -77,7 +77,8 @@ function menuDataFor(p: Project, then: () => void): MenuData {
     menuReads.add(p.id);
     const quiet = <T,>(cmd: string, fallback: T) => call<T>(cmd, { id: p.id }).catch(() => fallback);
     void Promise.all([
-      quiet<unknown>("channels_list", null),
+      // An invited person's project has General alone, and channels_list is the host's.
+      isGuestIn(p.id) ? Promise.resolve<unknown>(ONLY_GENERAL) : quiet<unknown>("channels_list", null),
       quiet<LibraryItem[]>("library_list", []),
       isGuestIn(p.id) ? Promise.resolve([] as SavedMemory[]) : quiet<SavedMemory[]>("memories_list", []),
     ]).then(([channels, library, memories]) => {
@@ -122,7 +123,11 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   const now = Date.now();
   const chats: Choice[] = data.chats
     .filter((c) => matchesWords(query, c.name))
-    .map((c) => ({ kind: "chats", insert: `#${c.name} `, name: `#${c.name}`, detail: c.at ? `Chat · ${shortDate(c.at, now)}` : "Chat" }));
+    .map((c) => {
+      // One word, so the name reads as one reference where it has spaces.
+      const tag = `#${c.name.trim().replace(/\s+/g, "-")}`;
+      return { kind: "chats" as const, insert: `${tag} `, name: tag, detail: c.at ? `Chat · ${shortDate(c.at, now)}` : "Chat" };
+    });
   const library: Choice[] = [...data.library]
     .sort((a, b) => b.added_at - a.added_at)
     .filter((i) => matchesWords(query, i.title, libraryRef(i.id)))
@@ -658,13 +663,21 @@ function build(): Built {
   let openAt = -1;
 
   function hide() {
+    // The next @ reads again, showing what was kept until then.
+    const kept = current && menuData.get(current.id);
+    if (kept) kept.at = 0;
     rows = [];
     opened = new Set();
     openAt = -1;
     list.hidden = true;
   }
-  function suggest(keep?: number) {
-    selected = keep ?? 0;
+  /** What a row is, so a redraw keeps the highlight on it. */
+  function rowKey(row: MenuRow | undefined): string | undefined {
+    return !row ? undefined : "more" in row ? `more:${row.more}` : `${row.item.kind}:${row.item.bead ?? row.item.insert ?? row.item.name}`;
+  }
+  /** `keep` is the row to highlight: its place, or what it is. */
+  function suggest(keep?: number | string) {
+    selected = typeof keep === "number" ? keep : 0;
     const at = mentionAt(text.value, text.selectionStart ?? text.value.length);
     if (!at || !current) {
       hide();
@@ -678,31 +691,32 @@ function build(): Built {
     const data = menuDataFor(p, () => {
       // Draw again with what the read brought while the same mention is being typed, even if
       // nothing matched before it came.
-      if (built === b && current === p && openAt === at.start) suggest(selected);
+      if (built === b && current === p && openAt === at.start) suggest(rowKey(rows[selected]));
     });
     const groups = menuGroups(choicesFor(at.query, !text.value.slice(0, at.start).trim(), data), opened);
     rows = menuRows(groups);
+    if (typeof keep === "string") selected = Math.max(rows.findIndex((r) => rowKey(r) === keep), 0);
     selected = Math.min(selected, Math.max(rows.length - 1, 0));
     let n = 0;
     list.replaceChildren(
       ...groups.map((g) => {
         const title = h("div", { class: "mention-group-title", id: `mention-group-${g.kind}` }, g.title);
         const items = g.items.map((c) => {
-          const at = n++;
+          const index = n++;
           const li = h("li", { role: "option", class: "mention-row", "data-kind": c.kind },
             icon(KIND_ICONS[c.kind], 15), h("div", { class: "mention-text" }, h("b", {}, c.name), " ", h("span", {}, c.detail)));
           li.addEventListener("mousedown", (e) => {
             e.preventDefault();
-            pick(at);
+            pick(index);
           });
           return li;
         });
         if (g.more) {
-          const at = n++;
+          const index = n++;
           const more = h("li", { role: "option", class: "mention-more" }, `${g.more} more`);
           more.addEventListener("mousedown", (e) => {
             e.preventDefault();
-            pick(at);
+            pick(index);
           });
           items.push(more);
         }
