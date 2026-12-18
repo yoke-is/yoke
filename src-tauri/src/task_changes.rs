@@ -59,7 +59,13 @@ pub struct Changes {
     /// added to it after it was filed. Read once, when it changes, and kept on this Mac.
     #[serde(default)]
     asks: BTreeMap<String, Vec<String>>,
+    /// How many looks in a row could not read each due task's comments.
+    #[serde(default)]
+    tries: BTreeMap<String, u32>,
 }
+
+/// After this many looks that couldn't read its comments, a task is noted without its asks.
+const TRIES: u32 = 3;
 
 /// Whom a project's tasks concern, as kept on the host's Mac.
 pub struct Picks {
@@ -109,16 +115,19 @@ impl Changes {
     /// The tasks that `note` would find newly blocked or done in `beads`: the ones whose comments
     /// to read before it, which is slow, so the room reads them unlocked. `note` notes only those
     /// whose comments were read (`Look::asks` has them), so the rest stay due.
+    /// Those tried least come first, so a task that can't be read doesn't hold up the rest.
     pub fn due(&self, beads: &[Bead]) -> Vec<String> {
         let by_id: HashMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), b)).collect();
-        (beads.iter())
+        let mut due: Vec<String> = (beads.iter())
             .filter(|b| b.issue_type != "epic")
             .filter(|b| {
                 let now = state(b, &by_id);
                 now.is_some() && self.was.get(&b.id).is_some_and(|was| *was != now)
             })
             .map(|b| b.id.clone())
-            .collect()
+            .collect();
+        due.sort_by_key(|id| self.tries.get(id).copied().unwrap_or(0));
+        due
     }
 
     /// Adds what became blocked or done since the last look, and brings the rest up to date.
@@ -153,10 +162,15 @@ impl Changes {
             if (self.was.get(&b.id)).is_none_or(|was| *was == Some(to)) {
                 continue;
             }
-            // Its comments weren't read: it stays due, to be read and noted at a later look.
+            // Its comments weren't read: it stays due, to be read and noted at a later look, until
+            // it has been tried too often.
             if !look.asks.contains_key(&b.id) {
-                unread.push(b.id.as_str());
-                continue;
+                let tried = self.tries.entry(b.id.clone()).or_default();
+                *tried += 1;
+                if *tried < TRIES {
+                    unread.push(b.id.as_str());
+                    continue;
+                }
             }
             let tell = look.concerned(b, &by_id, self.asks.get(&b.id));
             if tell.is_empty() {
@@ -178,12 +192,13 @@ impl Changes {
         let mut was: BTreeMap<String, Option<State>> = (states.into_iter())
             .map(|(id, state)| (id.to_string(), state))
             .collect();
-        for id in unread {
-            if let Some(before) = self.was.get(id) {
+        for id in &unread {
+            if let Some(before) = self.was.get(*id) {
                 was.insert(id.to_string(), *before);
             }
         }
         self.was = was;
+        self.tries.retain(|id, _| unread.contains(&id.as_str()));
     }
 }
 
@@ -568,6 +583,26 @@ mod tests {
         host.unreadable.clear();
         assert_eq!(host.look(&tasks("closed")), [("t", State::Done)]);
         assert_eq!(json!(host.changes.latest[0].tell), json!({"m1": "asked"}));
+    }
+
+    #[test]
+    fn a_task_whose_comments_never_read_is_noted_without_them_and_goes_last_meanwhile() {
+        let mut host = Host::informing_ana(&["t", "u", "v"]);
+        let tasks = |t: &str, v: &str| json!([{"id": "t", "status": t}, {"id": "u", "status": t}, {"id": "v", "status": v}]);
+        let due = |host: &Host, t: &str, v: &str| {
+            let beads: Vec<Bead> = Vec::deserialize(&tasks(t, v)).unwrap();
+            host.changes.due(&beads)
+        };
+        host.look(&tasks("open", "open"));
+        host.unreadable.push("t".into());
+        assert_eq!(host.look(&tasks("closed", "open")), [("u", State::Done)]);
+        // Tried once already, it is read after one that just changed.
+        assert_eq!(due(&host, "closed", "closed"), ["v", "t"]);
+        host.look(&tasks("closed", "open"));
+        // Ana, Informed of it, still hears of it once it has been tried enough.
+        let noted = host.look(&tasks("closed", "open"));
+        assert_eq!(noted, [("u", State::Done), ("t", State::Done)]);
+        assert!(due(&host, "closed", "open").is_empty());
     }
 
     #[test]
