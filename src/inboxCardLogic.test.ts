@@ -165,6 +165,12 @@ it("finds the pull request a merge approval names, only when it speaks of mergin
   expect(mergePr(card("Merge the new open fix PR #12."))).toBe("unclear");
   expect(mergePr(card("Approve merging #12 and #13 together."))).toBe("unclear");
   expect(mergePr(card("Approve merging #12, then #13."))).toBe("unclear");
+  expect(mergePr(card("Approve merging PR #30 once #12 lands."))).toEqual({ repo: null, number: 30 });
+  expect(mergePr(card("Merge #12 (fixes #11)."))).toEqual({ repo: null, number: 12 });
+  expect(mergePr(card("Merge PR #49, which supersedes #48."))).toEqual({ repo: null, number: 49 });
+  expect(mergePr(card("Approve merging PR #12\n- also blocks #11"))).toEqual({ repo: null, number: 12 });
+  expect(mergePr(card("Merge o/r#12 and O/R#12."))).toEqual({ repo: "o/r", number: 12 });
+  expect(mergePr(card("Approve; the merge request for #12 is open."))).toBeNull();
   expect(mergePr(card("Approve merging #12. It replaces #11."))).toEqual({ repo: null, number: 12 });
   expect(mergePr({ needs: "Approve merging PR #12.", why: "", recommend: "Then merge #13.", approve: true, recommended: false })).toBe("unclear");
   expect(mergePr({ needs: "Approve merging PR #49.", why: "", recommend: "Merge PR #49 once CI is green.", approve: true, recommended: false })).toEqual({ repo: null, number: 49 });
