@@ -412,3 +412,21 @@ it("a blocked task's Unblock note stays when a later read of its comments fails"
   await vi.waitFor(() => expect(el.querySelector(".drawer .unblock.needs-you .why")?.textContent).toBe("The docs are merged but not live."));
   await vi.advanceTimersByTimeAsync(SLOW_BD_MS + 1);
 });
+
+it("a blocked task whose comments couldn't be read is asked about again on the next poll", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const b = backend([needsYou]);
+  const real = b.call.getMockImplementation()!;
+  // A list that keeps one version, as bd's does while nothing in it changes.
+  b.call.mockImplementation(async (cmd: string, args?: Record<string, unknown>) =>
+    cmd === "bead_blocked_comments" ? {} : cmd === "beads_list" ? { version: "v1", beads: await real(cmd, args) } : real(cmd, args),
+  );
+  const el = boardView(project(), b.call as never, false);
+  document.body.append(el);
+  const asks = () => b.call.mock.calls.filter(([c]) => c === "bead_blocked_comments").length;
+  await vi.waitFor(() => expect(asks()).toBe(1));
+  // The list is unchanged, but the task was left out of the answer.
+  await vi.advanceTimersByTimeAsync(POLL_MS + 1);
+  await vi.waitFor(() => expect(asks()).toBe(2));
+  expect(el.querySelector('[data-bead="demo-1"]')).not.toBeNull();
+});

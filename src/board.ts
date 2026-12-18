@@ -1448,7 +1448,8 @@ class Board {
     this.blockedOwed = false;
     if (this.stopped || gen !== this.generation) return;
     if (got) {
-      this.blockedVersion = version;
+      // A task left out of the answer wasn't read; the next poll asks again.
+      if (ids.every((id) => id in got)) this.blockedVersion = version;
       const open = this.detail?.id;
       const before = open ? this.blockedComments.get(open) : undefined;
       // A task whose read failed is missing from the answer: what was read of it before stands
