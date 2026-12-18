@@ -995,6 +995,11 @@ function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | 
   return { snippet: inlineText(parts), parts };
 }
 
+/** Whether `text`'s words name `id` as a whole bead id (as `beadMentions` counts one). */
+export function namesBead(text: string, id: string): boolean {
+  return text.includes(id.slice(id.lastIndexOf("-") + 1)) && snippetAround(text, id) !== null;
+}
+
 /** Every message and reply in `turns` whose words name `id` as a whole bead id, newest first. Status lines don't count. */
 export function beadMentions(turns: Turn[], id: string): BeadMention[] {
   // Only a message holding the id's suffix is parsed (parsing Markdown is the slow part); the suffix also
