@@ -89,6 +89,8 @@ export interface Turn {
   posted?: boolean;
   /** Cancelled by the human before an answer came. */
   cancelled?: boolean;
+  /** Cancelled because the host deleted it; a message to several agents shows until each send is. */
+  deleted?: boolean;
   /** Typed into the cook's live session mid-task: "entered", or "typed" when Enter didn't go through. */
   steered?: "entered" | "typed";
   /** The host pressed Escape on the cook mid-turn; the turn has no words of its own. */
@@ -169,6 +171,7 @@ export function turns(events: ChatEvent[]): Turn[] {
     if (e.type === "cancelled") {
       const c = byId.get(e.id);
       if (c) c.cancelled = true;
+      if (c && e.deleted) c.deleted = true;
       if (e.deleted) deleted.add(e.id);
       continue;
     }
@@ -991,8 +994,9 @@ export function beadMentions(turns: Turn[], id: string): BeadMention[] {
  *  to): their own, sent as the project's owner, still waiting on every agent, and no agent has
  *  replied to any send of it yet (`Threads::delete` in src-tauri/src/chat.rs). */
 export function canDelete(group: readonly Turn[], viewer: Author, now: number): boolean {
-  return group.length > 0 && group.every((t) =>
+  // Sends an earlier delete already took are done: the rest may still be deleted.
+  return group.some((t) => !t.deleted) && group.every((t) =>
     viewer.role === "host" && isMine(t, viewer) && !t.bot && !t.steered && !t.interrupted
-    && !t.answered && !t.cancelled && now - t.at < 24 * 60 * 60 * 1000
+    && (t.deleted || (!t.answered && !t.cancelled)) && now - t.at < 24 * 60 * 60 * 1000
     && !t.replies.some((r) => !r.note));
 }

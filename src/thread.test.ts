@@ -367,6 +367,10 @@ describe("turns", () => {
     expect(canDelete(turns([mine("x", { author: guest })]), guest, now)).toBe(false);
     expect(canDelete(group(), HOST, 24 * 60 * 60 * 1000)).toBe(false);
     expect(canDelete([], HOST, now)).toBe(false);
+    // A delete that stopped after one send can be finished; once all are deleted there's nothing left.
+    expect(canDelete(group([{ type: "cancelled", id: "a", at: 1, deleted: true }]), HOST, now)).toBe(true);
+    const both = group([{ type: "cancelled", id: "a", at: 1, deleted: true }]).map((t) => ({ ...t, deleted: true }));
+    expect(canDelete(both, HOST, now)).toBe(false);
   });
 
   it("makes a posted message its own answered turn that isn't the viewer's", () => {

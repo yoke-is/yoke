@@ -1380,17 +1380,26 @@ impl Threads {
         if replied(&events, &sends) {
             return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
         }
+        // A delete that stopped partway is finished by deleting again: the sends it already
+        // deleted are skipped.
+        let left: Vec<&String> = (sends.iter())
+            .filter(|s| {
+                !events
+                    .iter()
+                    .any(|e| matches!(e, Event::Cancelled { id, deleted: true, .. } if id == *s))
+            })
+            .collect();
         // Each send is checked again under its own lock; this keeps a group from being half
         // deleted when one of its sends is already answered or cancelled.
         let open = open_messages(&events, now_ms());
-        if sends.iter().any(|s| !open.iter().any(|(id, _)| id == s)) {
+        if left.is_empty() || left.iter().any(|s| !open.iter().any(|(id, _)| id == *s)) {
             return Err(BridgeError::Invalid(
                 "that message is already answered or cancelled".into(),
             ));
         }
         // A send that fails leaves the ones before it cancelled: the window and Memory hide a
         // message only once every send of it is deleted, so the rest still shows, open.
-        for send in &sends {
+        for send in left {
             self.cancel_one(bridge, thread, send, Some(&sends))?;
         }
         Ok(self.history(thread)?)
@@ -4348,6 +4357,27 @@ exit 5
         // Read back as written, and deleted again it is refused.
         assert_eq!(t.load(&p.id).unwrap(), events);
         assert!(t.delete(&rig.bridge, &p.id, &first).is_err());
+
+        // A delete that stopped after the first send is finished by deleting again.
+        let (first, second) = (ask(None), ask(Some("builder")));
+        let sends = [first.clone(), second.clone()];
+        t.cancel_one(&rig.bridge, &p.id, &first, Some(&sends))
+            .unwrap();
+        let before = rig.calls().len();
+        let events = t.delete(&rig.bridge, &p.id, &first).unwrap();
+        let deleted: Vec<&str> = (events.iter())
+            .filter_map(|e| match e {
+                Event::Cancelled {
+                    id, deleted: true, ..
+                } if sends.contains(id) => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deleted, [first.as_str(), second.as_str()]);
+        let told = (rig.calls()[before..].iter())
+            .filter(|c| c[0] == "ticket" && c.iter().any(|a| a == "--notice"))
+            .count();
+        assert_eq!(told, 1, "only the send still open is cancelled");
     }
 
     #[test]
