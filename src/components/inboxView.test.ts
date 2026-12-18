@@ -581,6 +581,8 @@ it("says once that the filter hid everything, not that nothing needs you", async
   const el = inboxView();
   expect(el.querySelectorAll("section.inbox-section")).toHaveLength(0);
   expect([...el.querySelectorAll(".inbox-empty")].map((p) => p.textContent)).toEqual([FILTERED]);
+  // The filter is kept across draws: clear it for the tests after this one.
+  [...el.querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Clear")!.click();
 });
 
 it("a task whose Board isn't read yet shows P… and stays under a priority filter; filters work when storage fails", async () => {
