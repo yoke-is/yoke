@@ -355,8 +355,9 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
   const reply = decodeReply(context);
   let answering = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now());
   const only = inChannel ? limitedChannel(p.id) : null;
-  // A chosen Reply still goes to the agent it quotes, or is refused, never to another agent.
-  if (only && !(reply && answering)) answering = channelAgent(only.agents, projectCooks(p), answering)?.name;
+  // A chosen Reply to what the Concierge or an agent said goes to them, or is refused; never to another agent.
+  const toThem = !!reply && !reply.source.startsWith("message|");
+  if (only && !toThem) answering = channelAgent(only.agents, projectCooks(p), answering)?.name;
   const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups, answering);
   // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
   return targets[0].kind === "bot" || targets[0].kind === "setup" ? [routeIn(p, text)] : targets;

@@ -206,7 +206,8 @@ describe("sendMessage", () => {
   });
 
   it("sends a composer message naming no one to the channel's agent, and leaves a button's request the Concierge's", async () => {
-    const { composerAgent, draftRecipients, sendMessage } = await import("./chat");
+    const { chat, composerAgent, draftRecipients, sendMessage } = await import("./chat");
+    const { encodeReply } = await import("./replyLogic");
     const { channelsOf, choose } = await import("./components/channelsPanel");
     setupFanout();
     const calls: { cook?: string; channel?: string }[] = [];
@@ -229,8 +230,16 @@ describe("sendMessage", () => {
       await typed("@AP what's next?");
       await sendMessage(fanHome as never, "Approved.", undefined, false);
       expect(calls.map(({ cook, channel }) => [cook ?? null, channel ?? null])).toEqual([[null, null], ["dragon", "c1"], [null, "c1"], [null, "c1"]]);
+      // A Reply to the Concierge's words isn't handed to the channel's agent; one to the person's own is.
+      calls.length = 0;
+      chat.threads.set(fanHome.id, [{ type: "sent", id: "q1", at: 1, text: "Plan?", to: fanHome.id, label: "AP" }]);
+      const quote = (source: string) => encodeReply({ id: "q1", source, from: "AP", text: "The plan." });
+      await sendMessage(fanHome as never, "Go on.", quote("reply|q1|q1.md"), true, "Go on.", [], true);
+      await sendMessage(fanHome as never, "Go on.", quote("message|q1"), true, "Go on.", [], true);
+      expect(calls.map(({ cook }) => cook ?? null)).toEqual([null, "dragon"]);
     } finally {
       choose(fanHome.id, "general");
+      chat.threads.delete(fanHome.id);
       app.call.mockReset();
     }
   });
