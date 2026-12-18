@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseMarkdown } from "./markdown";
 import { withPastes } from "./pasteLogic";
-import { adding, sentAttachments, withAttachments } from "./attachLogic";
+import { adding, isCapturedScreenshot, sentAttachments, withAttachments } from "./attachLogic";
 
 describe("attachments in a message", () => {
   it("leave a message without them as typed", () => {
@@ -76,6 +76,19 @@ describe("a sent message's attachments", () => {
     expect(sentAttachments(text)?.files).toEqual([
       { path: "/tmp/yoke-attach-01JCDE5Z8V3K6Q9W2X4Y7T0ABC-Q3_report.pdf", name: "Q3_report.pdf", picture: ref, pdf: true },
     ]);
+  });
+
+  it("recognizes local captures and their remote copies without treating an uploaded image as a capture", () => {
+    const name = "Screenshot-01JCDE5Z8V3K6Q9W2X4Y7T0ABC.png";
+    const paths = [
+      `/private/var/folders/example/T/yoke-shots/${name}`,
+      `/tmp/yoke-attach-01JCDE5Z8V3K6Q9W2X4Y7T0ABC-${name}`,
+      `/Users/me/Pictures/${name}`,
+      "/tmp/yoke-shots/Drawing-01JCDE5Z8V3K6Q9W2X4Y7T0ABC.png",
+    ];
+    const files = sent("", paths.map((path) => ({ path, name: path.split("/").at(-1)!, image: png })))!.files;
+    expect(files.map(isCapturedScreenshot)).toEqual([true, true, false, false]);
+    expect(isCapturedScreenshot({ name, path: paths[0], pdf: false })).toBe(false);
   });
 
   it("keep a picture that names no file as a file of its own", () => {

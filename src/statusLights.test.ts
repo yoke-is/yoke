@@ -6,7 +6,7 @@ const app = vi.hoisted(() => {
   return { call: vi.fn(), render: vi.fn(), state, statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
 });
 vi.mock("./app", () => app);
-const room = vi.hoisted(() => ({ waitingToJoin: vi.fn((): { name: string }[] => []) }));
+const room = vi.hoisted(() => ({ waitingToJoin: vi.fn((): { name: string }[] => []), askingToJoin: vi.fn((): string[] => []) }));
 vi.mock("./room", () => room);
 
 const { BEADS_EVERY, LIGHT_MS, lightOf, startLights } = await import("./statusLights");
@@ -104,6 +104,13 @@ describe("status lights", () => {
     app.state.status.set("p", busy);
     room.waitingToJoin.mockReturnValueOnce([{ name: "Wren Ito" }]);
     expect(lightOf(p)).toEqual({ color: "red", why: "Wren Ito is waiting on you" });
+  });
+
+  it("turns red, by name, while someone who asked to join from a shared item waits for an answer", () => {
+    const p = app.state.projects[0] as never;
+    app.state.status.set("p", busy);
+    room.askingToJoin.mockReturnValueOnce(["Lena Fischer"]);
+    expect(lightOf(p)).toEqual({ color: "red", why: "Lena Fischer is waiting on you" });
   });
 
   it("replaces stale remote agents when their swarm stops answering", async () => {

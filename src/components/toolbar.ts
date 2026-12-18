@@ -10,27 +10,24 @@ import { icon, type Icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { needsYouTasks } from "./needsYouTasks";
-import { needsYouCount, needsYouStepper } from "./needsYouStepper";
+import { needsYouCount } from "./needsYouCount";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
 import { memberAvatars } from "../room";
-import { guestHere } from "../role";
+import { admittedOwner, featuresIn, guestHere } from "../role";
 import { browserGuest } from "../platform";
+import { shownPerson } from "./directoryView";
 
-/** Shared by every view: the Concierge's mark + project, the Build | Deploy | Shipped tabs, and the
- *  host's Invite people and Add agent. The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
+/** A project's Chat, Board, Deploy and Shipped: the Concierge's mark + project, the Build | Deploy |
+ *  Shipped tabs, and the host's Invite people and Add agent. Every other page has a breadcrumb bar.
+ *  The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
-  if (state.mode.kind === "settings") {
-    const back = withContext(button("Yoke", () => setMode({ kind: "view" }), "breadcrumb-back"), controlContext("Return from Settings to Yoke"));
-    return h("header", { class: "app-bar" }, h("nav", { class: "settings-breadcrumb", "aria-label": "Breadcrumb" },
-      back, h("span", { "aria-hidden": "true" }, " › "), h("span", { role: "heading", "aria-level": "1", "aria-current": "page" }, "Settings"),
-    ), h("span", { class: "spacer" }), availabilityControl());
-  }
-  if (state.mode.kind === "add") return h("header", { class: "app-bar" }, h("h1", {}, "Add a project"), h("span", { class: "spacer" }), availabilityControl());
-  if (state.mode.kind === "inbox") return h("header", { class: "app-bar" }, h("h1", {}, "Inbox"), h("span", { class: "spacer" }), availabilityControl());
-  if (state.mode.kind === "people") return h("header", { class: "app-bar" }, h("h1", {}, "People and agents"), h("span", { class: "spacer" }), availabilityControl());
+  const owner = !!admittedOwner(p?.id);
+  const availability = () => availabilityControl(owner);
+  const crumbs = pageCrumbs();
+  if (crumbs) return crumbBar(crumbs, availability());
   if (!p) return h("header", { class: "app-bar" }, h("h1", {}, "Yoke"), h("span", { class: "spacer" }), availabilityControl());
 
   const guest = guestHere();
@@ -45,50 +42,127 @@ export function toolbar(): HTMLElement {
     return withContext(b, controlContext(says, p));
   };
   toggle.append(tab(Hammer, "Build", "Show Chat or Board", buildView() !== null, () => setView(lastBuildView())));
-  // Deploy and the products it shipped are the host's (D9).
-  if (!guest) {
-    toggle.append(tab(Rocket, "Deploy", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
-    toggle.append(tab(PackageCheck, "Shipped", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));
-  }
+  const can = featuresIn(p.id);
+  if (can.deploy) toggle.append(tab(Rocket, "Deploy", "Show how this project ships", state.view === "deploy", () => setView("deploy"), "deploy"));
+  if (can.shipped) toggle.append(tab(PackageCheck, "Shipped", "Show what this project has shipped", state.view === "shipped", () => setView("shipped")));
+
+  const action = (glyph: Icon, label: string, shortcut: string, run: () => void, description: string, unavailable?: string) => {
+    const b = focusKeyed(button([icon(glyph), h("span", { class: "bar-word" }, label)], run, "bar-act"), `bar-${shortcut}`);
+    b.title = unavailable ?? label;
+    b.setAttribute("aria-label", label);
+    if (unavailable) {
+      b.disabled = true;
+      b.setAttribute("aria-description", unavailable);
+    } else withShortcut(b, shortcut);
+    return withContext(b, controlContext(description, p));
+  };
 
   const bar = h(
     "header",
-    { class: "app-bar" },
+    { class: owner ? "app-bar joined-owner" : "app-bar" },
     conciergeMark(p),
-    h("h1", {}, p.name),
+    // Deploy and Shipped say where you are as "Project › Section", like every other page.
+    buildView() === null && (state.view === "deploy" || state.view === "shipped")
+      ? crumbNav([projectCrumb(p), state.view === "deploy"
+        ? { label: "Deploy", go: () => setView("deploy"), says: `Show how ${p.name} ships` }
+        : { label: "Shipped", go: () => setView("shipped"), says: `Show what ${p.name} has shipped` }])
+      : h("h1", {}, p.name),
     toggle,
     guest ? null : memberAvatars(p),
     h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `The project owner's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
-    browserGuest ? null : availabilityControl(),
-    // Rooms and bots are the host's (D9).
-    guest
-      ? null
-      : h(
-          "span",
-          { class: "bar-acts" },
-          // Until the room relay answers, an invite could only fail.
-          state.relayUp ? withContext(withShortcut(focusKeyed(button([icon(UserPlus), h("span", { class: "bar-word" }, "Invite people")], () => openDialog("invite", p.id), "bar-act"), "bar-invite"), "invite"), controlContext(`Invite someone to ${p.name}'s chat`, p)) : null,
-          withContext(withShortcut(focusKeyed(button([icon(BotPlus), h("span", { class: "bar-word" }, "Add agent")], () => openDialog("bots", p.id), "bar-act"), "bar-add-agent"), "add-agent"), controlContext("Add a bot from a Plow chat, such as Grok or Codex", p)),
-        ),
+    availability(),
+    can.invite ? h("span", { class: "bar-acts" },
+      state.relayUp || owner ? action(UserPlus, "Invite people", "invite", () => openDialog("invite", p.id), `Invite someone to ${p.name}'s chat`,
+        browserGuest ? "Invite people from Yoke for Mac." : !state.relayUp ? "Yoke is waiting for a connection to sharing." : undefined) : null,
+      action(BotPlus, "Add agents", "add-agent", () => openDialog("bots", p.id), "Add agents to this project", !can.addAgents ? "The project host adds agents in Yoke for Mac." : browserGuest ? "Add agents from Yoke for Mac." : undefined),
+    ) : null,
     browserGuest ? null : withStop(),
   );
-  for (const action of bar.querySelectorAll<HTMLButtonElement>(".bar-acts button")) {
-    const label = action.textContent?.trim() ?? "";
-    action.title = label;
-    action.setAttribute("aria-label", label);
-  }
   return bar;
 }
 
-/** Chat or Board when Build is open, else null. A guest is always on Build: main.ts shows them Chat
- *  for any view of the host's. */
-function buildView(): "chat" | "board" | null {
-  const view = guestHere() && state.view !== "board" ? "chat" : state.view;
-  return view === "chat" || view === "board" ? view : null;
+/** One part of a breadcrumb: what it says and where pressing it goes. */
+interface Crumb { label: string; go: () => void; says: string }
+
+/** The project's own crumb: its Chat or Board, whichever was shown last. */
+function projectCrumb(p: Project): Crumb {
+  return {
+    label: p.name,
+    // The view first: while another page is open, its draw changes nothing on screen.
+    go: () => {
+      setView(lastBuildView());
+      if (state.mode.kind !== "view") setMode({ kind: "view" });
+    },
+    says: `Open ${p.name}'s Build`,
+  };
 }
 
-/** Build's own bar under the app bar: Chat | Board, then Board's counts and the needs-you stepper. */
+/** A top-level page shown with a breadcrumb instead of the project's bar: "Project › Page" for a page
+ *  about one project (and "› Name" on a person's page), or "Yoke › Page" for one about none. */
+function pageCrumbs(): Crumb[] | null {
+  const p = selectedProject() ?? null;
+  const home: Crumb = {
+    label: "Yoke",
+    go: () => (state.mode.kind === "view" ? setView(lastBuildView()) : setMode({ kind: "view" })),
+    says: "Return to Yoke",
+  };
+  const top = (page: string, go: () => void): Crumb[] => [home, { label: page, go, says: `Show ${page}` }];
+  const of = (project: Project, page: string, go: () => void): Crumb[] =>
+    [projectCrumb(project), { label: page, go, says: `Show ${project.name}'s ${page}` }];
+  switch (state.mode.kind) {
+    case "settings": return top("Settings", () => setMode({ kind: "settings" }));
+    case "add": return top("Add project", () => setMode({ kind: "add" }));
+    case "inbox": return top("Inbox", () => setMode({ kind: "inbox" }));
+    case "people": {
+      const everyone = () => setMode({ kind: "people" });
+      const at = p ? of(p, "People", everyone) : top("People", everyone);
+      const person = shownPerson();
+      const mode = state.mode;
+      if (person === null) return at;
+      // On a person's page, People goes back to everyone.
+      return [...at, { label: person, go: () => setMode(mode), says: `Show ${person}` }];
+    }
+  }
+  if (!p) return null;
+  if (state.view === "library") return of(p, "Library", () => setView("library"));
+  if (state.view === "memory" && !guestHere()) return of(p, "Memory", () => setView("memory"));
+  return null;
+}
+
+/** A breadcrumb whose every part is a button; the last is the page shown, and its heading. */
+function crumbNav(crumbs: Crumb[]): HTMLElement {
+  const sep = () => h("span", { "aria-hidden": "true" }, " › ");
+  const parts: (HTMLElement | null)[] = [];
+  crumbs.forEach((c, i) => {
+    const last = i === crumbs.length - 1;
+    const b = withContext(button(c.label, c.go, i ? "breadcrumb-back" : "breadcrumb-back crumb-lead"), controlContext(c.says));
+    b.title = c.label;
+    if (i) parts.push(sep());
+    if (!last) parts.push(b);
+    else {
+      b.setAttribute("aria-current", "page");
+      parts.push(h("span", { role: "heading", "aria-level": "1" }, b));
+    }
+  });
+  return h("nav", { class: "page-breadcrumb", "aria-label": "Breadcrumb" }, ...parts);
+}
+
+/** The bar of a top-level page: its breadcrumb, then Here/Away and the emergency Stop on the right. */
+function crumbBar(crumbs: Crumb[], availability: HTMLElement | null): HTMLElement {
+  return h("header", { class: "app-bar" }, crumbNav(crumbs), h("span", { class: "spacer" }), availability, browserGuest ? null : withStop());
+}
+
+/** Chat or Board when Build is open. A guest without Owner tabs falls back to Chat. */
+function buildView(): "chat" | "board" | null {
+  const { view, selected } = state;
+  if (view === "chat" || view === "board") return view;
+  if (view === "library") return null;
+  if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
+  return null;
+}
+
+/** Build's own bar under the app bar: Chat | Board, then Board's counts. */
 export function buildBar(p: Project): HTMLElement {
   const view = buildView() ?? "chat";
   const blocked = chat.blocked.get(p.id) ?? 0;
@@ -102,14 +176,11 @@ export function buildBar(p: Project): HTMLElement {
     return withContext(withShortcut(b, key), controlContext(says, p));
   };
   const board = tab("Board", summary ? `Board, ${summary}` : "Board", `Show this project's task board${summary ? ` (${summary})` : ""}`, "board");
-  // Red counts only the tasks a person must act on, as its own button after Board that steps
-  // through them; otherwise amber counts tasks waiting on work.
+  // Red counts only the tasks a person must act on, as its own button after Board that opens
+  // the Inbox, which lists them; otherwise amber counts tasks waiting on work.
   if (blocked && !needs) board.append(h("span", { class: "badge waiting", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
   const seg = h("div", { class: "sub-seg build-views", role: "group", "aria-label": "Build views" }, tab("Chat", "Chat", `Show the chat with ${conciergeName(p)}`, "chat"), board);
-  const count = needs ? needsYouCount(p.id, needs) : null;
-  const stepper = needsYouStepper(p.id);
-  if (stepper) count?.setAttribute("aria-describedby", "needs-you-position");
-  return h("div", { class: "sub-bar build-bar" }, seg, count, stepper);
+  return h("div", { class: "sub-bar build-bar" }, seg, needs ? needsYouCount(needs) : null);
 }
 
 /** Puts Build's bar at the top of a project's Chat or Board; every other main is left as it is. */

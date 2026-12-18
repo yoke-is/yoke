@@ -14,8 +14,13 @@ import sys
 import tempfile
 import urllib.request
 
-KEY_TITLE = "Exa API key (Yoke)"
-MISSING_KEY = "The weekly scan needs an Exa API key in your Yoke vault."
+MISSING_KEY = "The weekly scan needs an Exa API key."
+NOT_SET_UP = "The weekly scan isn't set up on this Mac."
+BAD_SETUP = "The weekly scan's setup file is unreadable. Check ~/.yoke/instruction-scan.json."
+VAULT_ERROR = "Could not read your vault. Check its connection."
+# This Mac's own setup, kept out of the repository: {"cli": "/absolute/path/to/a 1Password-compatible
+# CLI", "vault": "vault name", "item": "item title"}. EXA_API_KEY in the environment takes its place.
+SETUP = Path.home() / ".yoke/instruction-scan.json"
 QUERY = ("Latest useful best practices for AGENTS.md and CLAUDE.md agent instruction "
          "files, official OpenAI Codex and Claude Code documentation, agents.md "
          "specification, and practitioner research from the last six months")
@@ -25,27 +30,50 @@ class ScanError(Exception):
     """A safe error without subprocess or HTTP response bodies."""
 
 
-def vault(args):
-    helper = Path.home() / ".local/bin/yoke-op"
-    if not helper.is_file():
-        raise ScanError("The Yoke vault helper is unavailable.")
+def load_setup(path=None):
     try:
-        result = subprocess.run([str(helper), *args], capture_output=True,
-                                text=True, timeout=30, check=True)
-        return json.loads(result.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError):
-        raise ScanError("Could not read the Yoke vault. Check its connection.") from None
+        data = json.loads((path or SETUP).read_text())
+    except FileNotFoundError:
+        raise ScanError(NOT_SET_UP) from None
+    except (OSError, ValueError):
+        raise ScanError(BAD_SETUP) from None
+    if not (isinstance(data, dict)
+            and all(isinstance(data.get(k), str) and data[k].strip() for k in ("cli", "vault", "item"))
+            and Path(data["cli"]).is_absolute()):
+        raise ScanError(BAD_SETUP)
+    return data
 
 
-def has_key(run=vault):
-    items = run(["item", "list", "--vault", "Yoke", "--format", "json"])
+def vault_for(setup):
+    def run(args):
+        cli = Path(setup["cli"])
+        if not cli.is_file():
+            raise ScanError(VAULT_ERROR)
+        try:
+            result = subprocess.run([str(cli), *args], capture_output=True,
+                                    text=True, timeout=30, check=True)
+            return json.loads(result.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            raise ScanError(VAULT_ERROR) from None
+    return run
+
+
+def env_key(env):
+    key = env.get("EXA_API_KEY", "").strip()
+    if re.search(r"[\r\n]", key):
+        raise ScanError("EXA_API_KEY must be a single line.")
+    return key
+
+
+def has_key(run, setup):
+    items = run(["item", "list", "--vault", setup["vault"], "--format", "json"])
     if not isinstance(items, list):
-        raise ScanError("Could not read the Yoke vault. Check its connection.")
-    return any(i.get("title") == KEY_TITLE for i in items if isinstance(i, dict))
+        raise ScanError(VAULT_ERROR)
+    return any(i.get("title") == setup["item"] for i in items if isinstance(i, dict))
 
 
-def read_key(run=vault):
-    item = run(["item", "get", KEY_TITLE, "--vault", "Yoke", "--format", "json"])
+def read_key(run, setup):
+    item = run(["item", "get", setup["item"], "--vault", setup["vault"], "--format", "json"])
     fields = item.get("fields", []) if isinstance(item, dict) else []
     if not isinstance(fields, list):
         raise ScanError("The Exa vault item has no API key field.")
@@ -58,6 +86,13 @@ def read_key(run=vault):
             if isinstance(value, str) and value.strip() and not re.search(r"[\r\n]", value):
                 return value.strip()
     raise ScanError("The Exa vault item has no API key field.")
+
+
+def key_present(env=None, setup=None, run=None):
+    if env_key(os.environ if env is None else env):
+        return True
+    setup = setup or load_setup()
+    return has_key(run or vault_for(setup), setup)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -104,11 +139,15 @@ def atomic(path, text):
         Path(name).unlink(missing_ok=True)
 
 
-def research(support, run=vault, find=search, today=None):
-    if not has_key(run):
-        return {"state": "missing-key", "message": MISSING_KEY}
-    # One secret read per scan; the agent sees only public search results.
-    key = read_key(run)
+def research(support, run=None, find=search, today=None, env=None, setup=None):
+    key = env_key(os.environ if env is None else env)
+    if not key:
+        setup = setup or load_setup()
+        run = run or vault_for(setup)
+        if not has_key(run, setup):
+            return {"state": "missing-key", "message": MISSING_KEY}
+        # One secret read per scan; the agent sees only public search results.
+        key = read_key(run, setup)
     results = find(key)
     stamp = today or dt.date.today().isoformat()
     path = support / "instruction-research" / (stamp + ".json")
@@ -234,7 +273,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.mode == "status":
-            present = has_key()
+            present = key_present()
             result = {"state": "key-present" if present else "missing-key",
                       "message": "Exa API key is available." if present else MISSING_KEY}
         elif args.mode == "research":

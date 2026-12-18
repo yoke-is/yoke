@@ -20,6 +20,9 @@ const references = new Set([
   "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg",
   "https://man.openbsd.org/ssh-keygen",
   "https://sparkle.ai",
+  "https://www.facebook.com/",
+  "https://www.linkedin.com/feed/?shareActive=true",
+  "https://x.com/intent/tweet",
   // Error messages, credits and help links retained by bundled dependencies.
   "http://bellard.org/jslinux/",
   "http://docs.excalidraw.com/docs/@excalidraw/excalidraw/faq#turning-off-aggresive-block-fingerprinting-in-brave-browser",
@@ -45,6 +48,7 @@ const references = new Set([
   "https://github.com/markedjs/marked",
   "https://github.com/mermaid-js/mermaid/issues",
   "https://github.com/mermaid-js/mermaid/releases/tag/v11.0.0",
+  "https://github.com/phosphor-icons/core/blob/3370cb1bc0a31ef3610367f3bd985462c2e201ea/assets/regular/export.svg",
   "https://github.com/pmndrs/jotai/discussions/2044",
   "https://github.com/pmndrs/zustand/discussions/1937",
   "https://github.com/tabler/tabler-icons/blob/652b8a72d96705a6f975cef1ba1552953af001aa/icons/outline/hexagons.svg",

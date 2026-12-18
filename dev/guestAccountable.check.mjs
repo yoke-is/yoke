@@ -17,18 +17,26 @@ try {
       await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&relay=up&update=none${access === 'viewer' ? '&access=viewer' : ''}`);
       await page.locator('html[data-mock-ready]').waitFor();
       await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
-      const card = page.locator('.board-view .card').first();
+      const card = page.locator('.board-view .card:not(.epic-card)').first();
       await card.waitFor({ timeout: 15000 });
       await card.click();
       await page.locator('.drawer .task-assignee').waitFor();
-      if (check) await page.locator('.drawer select.accountable-pick').waitFor({ timeout: 10000 });
+      const row = page.locator('.drawer .accountable-label');
+      const chip = row.locator('.task-people-picker .arci-person');
+      if (check) await chip.waitFor({ timeout: 10000 });
       else await page.waitForTimeout(1000);
       await page.screenshot({ path: `${out}/guest-${access}-${width}.png` });
       if (check) {
-        const pick = page.locator('.drawer select.accountable-pick');
-        const options = await pick.locator('option').allTextContents();
-        assert.deepEqual(options.slice(1), ['Ana Lee', 'Sam']);
-        assert.equal(await pick.isDisabled(), access === 'viewer');
+        assert.match(await chip.textContent(), /^Ana Lee\b/);
+        const pick = row.getByRole('combobox', { name: 'Accountable', exact: true });
+        if (access === 'viewer') {
+          assert.equal(await pick.count(), 0);
+        } else {
+          await pick.click();
+          const options = row.getByRole('option');
+          await options.last().waitFor();
+          assert.deepEqual(await options.allTextContents(), ['Ana Lee', 'Sam']);
+        }
         assert.deepEqual(errors, []);
       }
       await page.close();

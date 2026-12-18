@@ -17,15 +17,15 @@ function portal(issuer: URL): string | null {
 
 /** The second Clerk instance's settings when the authorization being resumed (`resume`, or the
  *  `redirect_url` a development instance adds) is on its issuer or account portal; else the first's. */
-function instanceFor(env: SignInEnv, search: string): { issuer?: string; client?: string; publishable?: string } {
-  const first = { issuer: env.CLERK_ISSUER, client: env.CLERK_AUDIENCE, publishable: env.CLERK_PUBLISHABLE_KEY };
+function instanceFor(env: SignInEnv, search: string): { issuer?: string; client?: string; mac?: string; publishable?: string } {
+  const first = { issuer: env.CLERK_ISSUER, client: env.CLERK_AUDIENCE, mac: env.CLERK_MAC_AUDIENCE, publishable: env.CLERK_PUBLISHABLE_KEY };
   if (!env.CLERK_ALT_ISSUER || !env.CLERK_ALT_AUDIENCE || !env.CLERK_ALT_PUBLISHABLE_KEY) return first;
   const query = new URLSearchParams(search);
   try {
     const at = new URL(query.get("resume") ?? query.get("redirect_url") ?? "").origin;
     const alt = new URL(env.CLERK_ALT_ISSUER);
     if (at === alt.origin || at === portal(alt))
-      return { issuer: env.CLERK_ALT_ISSUER, client: env.CLERK_ALT_AUDIENCE, publishable: env.CLERK_ALT_PUBLISHABLE_KEY };
+      return { issuer: env.CLERK_ALT_ISSUER, client: env.CLERK_ALT_AUDIENCE, mac: env.CLERK_ALT_MAC_AUDIENCE, publishable: env.CLERK_ALT_PUBLISHABLE_KEY };
   } catch { /* not an address: the first instance's page */ }
   return first;
 }
@@ -36,7 +36,7 @@ export function authLogo(): Response {
 
 /** The hosted page gets public configuration only. Clerk owns credentials and verification. */
 export function signInPage(env: SignInEnv, { home = "https://yoke.is/", search = "" }: { home?: string; search?: string } = {}): Response {
-  const { issuer, client, publishable } = instanceFor(env, search);
+  const { issuer, client, mac, publishable } = instanceFor(env, search);
   let origin: string;
   try {
     const url = new URL(issuer ?? "");
@@ -50,7 +50,7 @@ export function signInPage(env: SignInEnv, { home = "https://yoke.is/", search =
     if (atob(encoded) !== new URL(origin).hostname + "$") throw new Error();
   } catch { return new Response("Sign-in is not available right now.", { status: 503 }); }
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(18))));
-  const config = JSON.stringify({ issuer: origin, client, home }).replace(/</g, "\\u003c");
+  const config = JSON.stringify({ issuer: origin, client, mac, home }).replace(/</g, "\\u003c");
   const start = `window.addEventListener('load', async () => { try { await window.Clerk.load(); if (window.Clerk.user) { mountExistingSession(window.Clerk, ${config}); return; } mountEmailPage(window.Clerk, ${config}); document.querySelector('button[type="submit"]').disabled = false; } catch (failure) { settle(); console.warn('Yoke sign-in:', errorCode(failure)); document.querySelector('[role="alert"]').textContent = 'Sign-in is not available right now. Return to Yoke and try again.'; document.querySelector('button[type="submit"]').disabled = true; } });`;
   const scripts = `<script nonce="${nonce}" defer crossorigin="anonymous" data-clerk-publishable-key="${publishable}" src="${origin}/npm/@clerk/clerk-js@6/dist/clerk.browser.js"></script><script nonce="${nonce}" type="module">${script}\n${start}</script>`;
   const html = template.replaceAll("{{NONCE}}", nonce).replace("{{AUTH_SCRIPTS}}", () => scripts);
@@ -60,24 +60,27 @@ export function signInPage(env: SignInEnv, { home = "https://yoke.is/", search =
   } });
 }
 
-/** Where the app sends the browser once sign-in has handed it the code, so the tab left open
- *  shows this one line rather than the app's loopback address. */
+/** Return to the Mac app after the loopback callback hands it the code. */
 export function signedInPage(): Response {
+  const app = "yoke://open";
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
+<meta http-equiv="refresh" content="0; url=${app}">
 <title>Signed in to Yoke</title>
 <style>
   body { font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; margin: 0; background: #faf9f6; color: #1d1d1b; }
-  main { max-width: 34rem; margin: 20vh auto; padding: 0 1.5rem; display: flex; align-items: center; gap: .75rem; font-size: 1.2rem; }
+  main { max-width: 34rem; margin: 20vh auto; padding: 0 1.5rem; display: flex; align-items: flex-start; gap: .75rem; font-size: 1.2rem; }
   img { height: 2rem; width: auto; }
+  p { margin: 0; }
+  a { display: inline-block; margin-top: .75rem; padding: .5rem .9rem; border-radius: 6px; background: #ffb200; color: #15140f; font-size: 1rem; font-weight: 600; text-decoration: none; }
 </style>
 </head>
 <body>
-<main><img src="/auth-logo.svg" alt=""><p>Signed in. Back to Yoke.</p></main>
+<main><img src="/auth-logo.svg" alt=""><div><p>Signed in. Back to Yoke.</p><a href="${app}">Open Yoke</a></div></main>
 </body>
 </html>
 `;

@@ -1,20 +1,30 @@
 import { env, SELF } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { JOIN_HTML, joinPage } from "../src/join";
 
 const ROOM = "0123456789abcdef0123456789abcdef";
 
-function fakeWindow(url: string) {
+function fakeWindow(url: string, navigator?: { userAgent: string; maxTouchPoints: number }) {
   const u = new URL(url);
-  const els: Record<string, { hidden: boolean; href: string; className: string; textContent: string }> = {};
-  for (const id of ["invite", "missing", "open", "mac", "download", "name", "mark", "invitation"]) els[id] = { hidden: ["invite", "missing", "download", "mark"].includes(id), href: "#", className: "", textContent: "" };
+  const els: Record<string, EventTarget & { hidden: boolean; href: string; className: string; textContent: string; moved?: unknown[]; after(node: unknown): void }> = {};
+  for (const id of ["invite", "missing", "open", "mac", "download", "name", "mark", "invitation", "mac-status"])
+    els[id] = Object.assign(new EventTarget(), { hidden: ["invite", "missing", "download", "mark"].includes(id), href: "#", className: { open: "button", mac: "mac", download: "mac" }[id] ?? "", textContent: "", after(node: unknown) { (this as { moved?: unknown[] }).moved = [...((this as { moved?: unknown[] }).moved ?? []), node]; } });
   const replaced: string[] = [];
-  const w = {
+  const document = Object.assign(new EventTarget(), {
+    hidden: false,
+    focused: true,
+    hasFocus() { return this.focused; },
+    getElementById: (id: string) => els[id] ?? null,
+  });
+  const w = Object.assign(new EventTarget(), {
     location: { hash: u.hash, pathname: u.pathname, origin: u.origin },
     history: { replaceState: (_: unknown, __: string, to: string) => replaced.push(to) },
-    document: { getElementById: (id: string) => els[id] ?? null },
-  };
+    document,
+    setTimeout,
+    clearTimeout,
+    ...(navigator ? { navigator } : {}),
+  });
   return { w, els, replaced };
 }
 
@@ -52,6 +62,46 @@ describe("join page", () => {
     expect(await res.text()).toContain(`data-web-join-relay="${relay}" data-web-join-app="${app}"`);
   });
 
+  it("offers the existing staging shell for yoke.is invites when opted in", async () => {
+    const production = "https://yoke.is";
+    const staging = "https://relay-staging.yoke.is";
+    const app = "https://app-staging.yoke.is";
+    const url = `${production}/join/${ROOM}`;
+    const configured = { ...env as Env, WEB_JOIN_RELAY: undefined, WEB_STAGING_INVITES: "true" };
+    const page = await worker.fetch(new Request(url), configured);
+    const html = await page.text();
+    const [, webRelay, webApp] = html.match(/data-web-join-relay="([^"]*)" data-web-join-app="([^"]*)"/)!;
+    expect([webRelay, webApp]).toEqual([staging, app]);
+    expect(page.headers.get("content-security-policy")).toContain("connect-src 'none'");
+
+    const fragment = `k=KEY&i=INV&relay=${staging}&r=viewer`;
+    const releasedLink = fakeWindow(`${url}#${fragment}`);
+    joinPage(releasedLink.w, webRelay, webApp);
+    expect(releasedLink.els.open).toMatchObject({ hidden: false, href: `${app}/join/${ROOM}#${fragment}` });
+    expect(releasedLink.els.mac.href).toBe(`yoke://join/${ROOM}#${fragment}`);
+    expect(releasedLink.replaced).toEqual([`/join/${ROOM}`]);
+    const single = fakeWindow(`${url}#w=TOKEN&i=INV&relay=${staging}`);
+    joinPage(single.w, webRelay, webApp);
+    expect(single.els.open).toMatchObject({ hidden: false, href: `${app}/join/${ROOM}#w=TOKEN&i=INV&relay=${staging}` });
+    for (const otherFragment of ["k=KEY&i=INV", `k=KEY&i=INV&relay=${staging}.example`, `w=TOKEN&i=INV&relay=${staging}.example`]) {
+      const other = fakeWindow(`${url}#${otherFragment}`);
+      joinPage(other.w, webRelay, webApp);
+      expect(other.els.open.hidden).toBe(true);
+    }
+  });
+
+  it("keeps the staged invite option scoped to yoke.is and respects the configured browser relay", async () => {
+    const production = "https://yoke.is";
+    const staging = "https://relay-staging.yoke.is";
+    const configured = { ...env as Env, WEB_JOIN_RELAY: undefined, WEB_STAGING_INVITES: "true" };
+    const offHost = await worker.fetch(new Request(`${staging}/join/${ROOM}`), configured);
+    expect(await offHost.text()).toContain('data-web-join-app=""');
+    const off = await worker.fetch(new Request(`${production}/join/${ROOM}`), { ...configured, WEB_STAGING_INVITES: undefined });
+    expect(await off.text()).toContain('data-web-join-app=""');
+    const explicitlyProduction = await worker.fetch(new Request(`${production}/join/${ROOM}`), { ...configured, WEB_JOIN_RELAY: production });
+    expect(await explicitlyProduction.text()).toContain('data-web-join-app="https://app.yoke.is"');
+  });
+
   it("serves the staging browser destination with no outside scripts, no analytics and no network access", async () => {
     const res = await SELF.fetch(`https://relay-staging.yoke.is/join/${ROOM}`);
     expect(res.status).toBe(200);
@@ -75,6 +125,84 @@ describe("join page", () => {
   it("404s anything that isn't a room id", async () => {
     expect((await SELF.fetch("https://yoke.is/join/nope")).status).toBe(404);
     expect((await SELF.fetch("https://yoke.is/join/")).status).toBe(404);
+    for (const path of [
+      ROOM.toUpperCase(),
+      `${ROOM}//`,
+      `arcanist/admin/${ROOM}`,
+      `arcanist/viewer/nope`,
+      `arcanist%2Fother/viewer/${ROOM}`,
+      `arcanist%2Eother/viewer/${ROOM}`,
+      `broken%FF/viewer/${ROOM}`,
+      `${"a".repeat(481)}/viewer/${ROOM}`,
+    ]) expect((await SELF.fetch(`https://yoke.is/join/${path}`)).status, path).toBe(404);
+  });
+
+  it("serves readable paths and gives both apps the compatible link", async () => {
+    const relay = "https://relay-staging.yoke.is";
+    const app = "https://app-staging.yoke.is";
+    const path = `/join/%43af%C3%A9-Tools/viewer/${ROOM}`;
+    const res = await SELF.fetch(`${relay}${path}`);
+    expect(res.status).toBe(200);
+    const frag = "k=KEY&i=INV&r=owner&n=Actual%20project";
+    const { w, els, replaced } = fakeWindow(`${relay}${path}#${frag}`);
+    joinPage(w, relay, app);
+    expect(replaced).toEqual([path]);
+    expect(els.mac.href).toBe(`yoke://join/${ROOM}#${frag}&relay=${relay}`);
+    expect(els.open.href).toBe(`${app}/join/${ROOM}#${frag}&relay=${relay}`);
+    expect(els.name.textContent).toBe("Actual project");
+    expect(els.invitation.textContent).toBe("You're invited to collaborate on");
+  });
+
+  it.each(["", "&relay=https://relay-staging.yoke.is"])("hands compact links to older apps (override: %s)", async (override) => {
+    const origin = "https://yoke.is";
+    const relay = override ? "https://relay-staging.yoke.is" : origin;
+    const app = "https://app.yoke.is";
+    const path = `/join/caf%C3%A9-tools/editor/${ROOM}`;
+    expect((await SELF.fetch(`${origin}${path}`)).status).toBe(200);
+    const frag = `k=KEY&i=INV${override}`;
+    const { w, els, replaced } = fakeWindow(`${origin}${path}#${frag}`);
+    joinPage(w, relay, app);
+    const handoff = `k=KEY&i=INV&relay=${relay}&r=collaborator&n=caf%C3%A9%20tools`;
+    expect(replaced).toEqual([path]);
+    expect(els.mac.href).toBe(`yoke://join/${ROOM}#${handoff}`);
+    expect(els.open.href).toBe(`${app}/join/${ROOM}#${handoff}`);
+    expect(els.name.textContent).toBe("café tools");
+    expect(els.invitation.textContent).toBe("You're invited to collaborate on");
+  });
+
+  it("keeps Yoke for Mac the main button for a single-use invite opened on a Mac", () => {
+    const mac = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15", maxTouchPoints: 0 };
+    const iphone = { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148", maxTouchPoints: 5 };
+    // iPadOS Safari reports a Mac, but a Mac has no touch points.
+    const ipad = { ...mac, maxTouchPoints: 5 };
+    const page = (hash: string, nav?: typeof mac) => {
+      const f = fakeWindow(`https://yoke.is/join/${ROOM}#${hash}`, nav);
+      joinPage(f.w, "https://yoke.is", "https://app.yoke.is");
+      return f.els;
+    };
+    // The browser would spend a single-use invite that the Mac app on this computer could use.
+    const onMac = page("i=INV&w=TOKEN", mac);
+    expect(onMac.mac.className).toBe("button");
+    expect(onMac.open.className).toBe("mac");
+    expect(onMac.open.hidden).toBe(false);
+    expect(onMac.download.hidden).toBe(false);
+    // Yoke for Mac may not be installed yet: the download is offered under it.
+    expect(onMac.download.className).toBe("mac");
+    // The smaller browser link goes under the main button.
+    expect(onMac.mac.moved).toEqual([onMac.open]);
+    for (const nav of [iphone, ipad, undefined]) {
+      const phone = page("i=INV&w=TOKEN", nav);
+      expect(phone.mac.className).toBe("mac");
+      expect(phone.open.className).toBe("button");
+      expect(phone.open.hidden).toBe(false);
+      expect(phone.download.hidden).toBe(true);
+      expect(phone.mac.moved).toBeUndefined();
+    }
+    // A reusable link isn't spent, so the browser stays first on a Mac too.
+    const reusable = page("k=KEY&i=INV", mac);
+    expect(reusable.mac.className).toBe("mac");
+    expect(reusable.open.className).toBe("button");
+    expect(reusable.mac.moved).toBeUndefined();
   });
 
   it("reads the fragment once, clears it, and hands it to the app", () => {
@@ -84,13 +212,14 @@ describe("join page", () => {
     expect(els.mac.href).toBe(`yoke://join/${ROOM}#k=KEY&i=INV&relay=https://yoke.is`);
     expect(els.invite.hidden).toBe(false);
     expect(els.missing.hidden).toBe(true);
-    // A single-use invite carries a token in place of the room key. The browser app can't ask
-    // for a key yet, so it opens in the Mac app even where the browser app is ready.
+    // A single-use invite carries a token in place of the room key, which the browser app asks
+    // the host for, so on a phone, with no Mac app to open, it still has a way in.
     const single = fakeWindow(`https://yoke.is/join/${ROOM}#i=INV&w=TOKEN`);
     joinPage(single.w, "https://yoke.is", "https://app.yoke.is");
-    expect(single.els.mac).toMatchObject({ className: "button", href: `yoke://join/${ROOM}#i=INV&w=TOKEN&relay=https://yoke.is` });
-    expect(single.els.open.hidden).toBe(true);
-    expect(single.els.download.hidden).toBe(false);
+    expect(single.els.open).toMatchObject({ hidden: false, href: `https://app.yoke.is/join/${ROOM}#i=INV&w=TOKEN&relay=https://yoke.is` });
+    expect(single.els.mac.href).toBe(`yoke://join/${ROOM}#i=INV&w=TOKEN&relay=https://yoke.is`);
+    expect(single.els.mac.className).not.toBe("button");
+    expect(single.els.download.hidden).toBe(true);
     expect(single.els.missing.hidden).toBe(true);
   });
 
@@ -216,6 +345,81 @@ describe("join page", () => {
     }
   });
 });
+
+describe("Mac launch fallback", () => {
+  const relay = "https://relay-staging.yoke.is";
+  const app = "https://app-staging.yoke.is";
+  const invite = `${relay}/join/${ROOM}#k=KEY&i=INV`;
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it.each([true, false])("offers the available next step after two seconds (browser: %s)", (browser) => {
+    const { w, els } = fakeWindow(invite);
+    joinPage(w, browser ? relay : "", browser ? app : "");
+    els.mac.dispatchEvent(new Event("click"));
+    vi.advanceTimersByTime(1999);
+    expect(els["mac-status"].textContent).toBe("");
+    vi.advanceTimersByTime(1);
+    expect(els["mac-status"].textContent).toBe(browser
+      ? "Yoke for Mac didn’t open? Join in your browser."
+      : "Yoke for Mac didn’t open? Download it, then open this invite again.");
+    expect(els.open.hidden).toBe(!browser);
+    expect(els.download.hidden).toBe(browser);
+    if (!browser) expect(els.download.className).toBe("button");
+  });
+
+  it("on a Mac, a single-use invite offers the download and the browser without saying the app failed", () => {
+    const mac = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", maxTouchPoints: 0 };
+    const { w, els } = fakeWindow(`${relay}/join/${ROOM}#w=TOKEN&i=INV`, mac);
+    joinPage(w, relay, app);
+    expect(els.download.hidden).toBe(false);
+    els.mac.dispatchEvent(new Event("click"));
+    vi.advanceTimersByTime(2000);
+    expect(els["mac-status"].textContent).toBe("If Yoke for Mac didn’t open, download it and open this invite again, or join in your browser.");
+    expect(els.download.className).toBe("button");
+    expect(els.mac.className).toBe("mac");
+    expect(els.open.hidden).toBe(false);
+    expect(els.open.className).toBe("mac");
+    els.mac.dispatchEvent(new Event("click"));
+    expect(els["mac-status"].textContent).toBe("");
+    expect(els.mac.className).toBe("button");
+  });
+
+  it.each(["visibilitychange", "pagehide"])("cancels a launch attempt on %s", (event) => {
+    const { w, els } = fakeWindow(invite);
+    joinPage(w);
+    els.mac.dispatchEvent(new Event("click"));
+    vi.advanceTimersByTime(1000);
+    if (event === "visibilitychange") {
+      w.document.hidden = true;
+      w.document.dispatchEvent(new Event(event));
+      w.document.hidden = false;
+    } else w.dispatchEvent(new Event(event));
+    vi.advanceTimersByTime(1000);
+    w.dispatchEvent(new Event("focus"));
+    expect(els["mac-status"].textContent).toBe("");
+  });
+
+  it("gives a second click a fresh timeout and offers help when focus returns", () => {
+    const { w, els } = fakeWindow(invite);
+    joinPage(w);
+    els.mac.dispatchEvent(new Event("click"));
+    vi.advanceTimersByTime(1000);
+    els.mac.dispatchEvent(new Event("click"));
+    vi.advanceTimersByTime(1000);
+    expect(els["mac-status"].textContent).toBe("");
+    w.document.focused = false;
+    vi.advanceTimersByTime(1000);
+    expect(els["mac-status"].textContent).toBe("");
+    w.document.focused = true;
+    w.dispatchEvent(new Event("focus"));
+    expect(els["mac-status"].textContent).toContain("Download it");
+    els.mac.dispatchEvent(new Event("click"));
+    expect(els["mac-status"].textContent).toBe("");
+    expect(els.download.className).toBe("mac");
+  });
+});
+
 it("keeps a preview-host invitation with no named relay on the Mac path", () => {
   const { w, els } = fakeWindow(`https://custom.example/join/${ROOM}#k=KEY&i=INV`);
   joinPage(w);

@@ -34,6 +34,7 @@ pub(crate) fn note(
                 project: thread.into(),
                 mac: None,
                 session: false,
+                person: false,
             },
             to: AgentPeer {
                 name: if cook == "sous" && !p.chief.is_empty() {
@@ -46,6 +47,7 @@ pub(crate) fn note(
                 project: p.id.clone(),
                 mac: None,
                 session: false,
+                person: false,
             },
             text: text.into(),
             file: None,
@@ -57,6 +59,7 @@ pub(crate) fn note(
             activity: None,
             observed: None,
             resend_of: None,
+            thread: None,
         },
     )?;
     Ok(())

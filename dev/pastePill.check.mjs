@@ -31,7 +31,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(process.env.YOKE_MOCK_URL);
   await page.locator('html[data-mock-ready]').waitFor();
-  const box = page.locator('.composer-wrap textarea');
+  const box = page.locator('.composer-wrap .vc-text');
   await box.waitFor();
   await box.click();
   await box.fill('Can you turn these into tasks?');
@@ -43,7 +43,7 @@ try {
   await paste(NOTES);
   const pill = page.locator('.composer-wrap .paste-pill');
   await pill.waitFor();
-  assert.equal(await box.inputValue(), 'Can you turn these into tasks?', 'the paste stays out of the words');
+  assert.equal(await box.evaluate((el) => el.value), 'Can you turn these into tasks?', 'the paste stays out of the words');
   await page.locator('.composer-wrap').screenshot({ path: `${out}/1-composer-pill.png` });
   await page.screenshot({ path: `${out}/1b-composer-pill-window.png` });
 
@@ -80,7 +80,7 @@ try {
     try {
       await narrow.goto(process.env.YOKE_MOCK_URL);
       await narrow.locator('html[data-mock-ready]').waitFor();
-      const field = narrow.locator('.composer-wrap textarea');
+      const field = narrow.locator('.composer-wrap .vc-text');
       await field.waitFor();
       await field.click();
       await field.evaluate((el, text) => {

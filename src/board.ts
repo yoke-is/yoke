@@ -4,7 +4,9 @@
 // sent to the project's Concierge, which tells the agent that holds it. Owns
 // its polling; main.ts mounts it.
 import type { RiskSettings } from "./autonomyLogic";
-import { focusAgain, focusKeyed } from "./dom";
+import { focusAgain } from "./dom";
+import { browserGuest } from "./platform";
+import { personPill, restorePeopleSuggestions, taskPeoplePicker, type PersonFace } from "./components/taskPeoplePicker";
 import "./board.css";
 import "./boardEpicPills.css";
 import { markdownTable } from "./components/markdownTable";
@@ -13,8 +15,10 @@ import { watchEpicPillOverflow } from "./epicPillOverflow";
 import { RISK_LEVELS, riskOf, type RiskLevel } from "./riskLogic";
 import { prPill, prText } from "./components/prPill";
 import { assigneeChoices } from "./assigneeLogic";
-import { accountableFor, accountablePeople, defaultLabel, type Member, type MessageAuthor } from "./accountableLogic";
+import { readProjectAccountable } from "./projectAccountableLogic";
+import { accountableChoices, accountableFor, accountablePeople, chosenOption, defaultLabel, PROJECT, sentChoices, sentDefaults, sentPicks, type AccountableFrom, type Member, type MemberNames, type MessageAuthor } from "./accountableLogic";
 import { informedNote, type ArciLists } from "./arciNotice";
+import { arciKey, arciLabeller, arciName, arciPerson, resolveArci, type ArciEntry } from "./arciPeople";
 import { taskPanelResize, stopTaskPanelResize } from "./taskPanelResize";
 import { keepingScroll } from "./scroll";
 import { taskTextRuns } from "./taskTextLogic";
@@ -22,13 +26,23 @@ import { prReferences } from "./prReferenceLogic";
 import { chiclet } from "./components/chiclet";
 import { epicBoard } from "./components/epicBoard";
 import { closesOnEscape } from "./components/sidePanel";
-import { ChevronDown, ChevronRight, MessageSquare, Send, Undo2, X } from "lucide";
+import { STALE_CHOICES, STALE_UNITS, keptByStale, lastMoved, lastUpdateText, readStaleFilter, type StaleFilter, type StaleKey, type StaleUnit } from "./boardAgeLogic";
+import { hiddenByKindText, keptByKind, readBoardKinds, toggleBoardKind, type BoardKind, type BoardKinds } from "./boardKindsLogic";
+import { ChevronDown, ChevronRight, GitMerge, GitPullRequest, MessageSquare, Rocket, Send, Undo2, X } from "lucide";
+import { taskShipping } from "./shipStage";
+import { shippedIn, type Shipping } from "./shipStageLogic";
 import {
   beadLabel,
   COLUMNS,
+  claimableNow,
+  deferredKey,
+  inLineOrder,
+  placeInLine,
+  workOrder,
   PRIORITIES,
   DROP_STATUS,
   isEpic,
+  laneSummary,
   summarizeEpic,
   blockedWhy,
   needsYou,
@@ -39,9 +53,16 @@ import {
   newestComments,
   splitComments,
   auditLog,
+  createdEntry,
   type AccountableChange,
   moveComment,
   moveTicket,
+  epicDrop,
+  epicStartTicket,
+  epicStopQuestion,
+  epicStopTicket,
+  epicWithdrawTicket,
+  sameTasks,
   assignTicket,
   startRefusal,
   moveTo,
@@ -58,6 +79,7 @@ import {
   type Bead,
   type BeadsAnswer,
   type BeadDetail,
+  type FieldChange,
   type Column,
   type EpicSummary,
   type RankWrite,
@@ -65,7 +87,9 @@ import {
   statusColumn,
   unblockPlan,
   APPROVED,
+  citedMessages,
 } from "./boardLogic";
+import { discussionSignature, type DiscussionLine } from "./epicDiscussionLogic";
 import { CanvasIcon, icon } from "./components/icons";
 import type { SecretLinkTarget } from "./components/secretLinkButton";
 import { codeBlock, codeChip, codeRuns } from "./components/codeSnippet";
@@ -89,6 +113,7 @@ import { taskMediaGrid } from "./components/taskMedia";
 import type { PageAccess } from "./components/pagePreview";
 import { publishedPage } from "./pagePublicationLogic";
 import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
+import { beadsRead } from "./beadsReads";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -104,14 +129,26 @@ export interface ChatLinks {
   show: (key: string) => void;
   /** Start a chat message about a bead ("re: <id> "), shown in the chat. */
   refer?: (id: string) => void;
+  /** On a guest's board: how many of the host's open tasks didn't fit the snapshot. */
+  omittedBeads?: () => number;
   secretLink?: (read: () => Omit<SecretLinkTarget, "project">) => HTMLButtonElement | null;
   memory?: (key: string) => void;
   /** Who sent a chat message, when a person did: a task filed from it is theirs to be Accountable for. */
   messageAuthor?: MessageAuthor;
+  /** An epic's discussion: the chat's messages about it, oldest first. */
+  discussion?: (id: string) => DiscussionLine[];
+  /** Post words to an epic's discussion, as a chat message about it: null once sent, else why not. */
+  discuss?: (id: string, words: string) => Promise<string | null>;
+  /** Whether this person may post there now: a Viewer only reads. */
+  mayDiscuss?: () => boolean;
 }
 const NO_LINKS: ChatLinks = { mentions: () => [], show: () => {} };
 
 export const POLL_MS = 4000;
+/** How often a card's "Last update" counts on, and the stale filter looks again. */
+export const AGE_TICK_MS = 5000;
+const STALE_KEY = "yoke.board.stale.";
+const KINDS_KEY = "yoke.board.kinds.";
 /** The longer side of a canvas's picture above a card's comments, in px (drawn at 2x for sharpness). */
 const PREVIEW_PX = 480;
 /** The rank menu's tallest (it scrolls past this) and each row's height, in px; board.css agrees. */
@@ -153,6 +190,8 @@ class Board {
   private canvas: CanvasPanel | null = null;
   /** Pictures of attached canvases by `bead/canvas`: an object URL, or "" when there's none to show. */
   private readonly previews = new Map<string, string>();
+  /** Each drawn stage line's read, run again as the ages tick. */
+  private readonly shipReads = new WeakMap<Element, () => void>();
   /** On a guest's Mac: the canvases the host says each card has; "asking" until it answers, null if it didn't. */
   private readonly hostCanvases = new Map<string, string[] | null | "asking">();
   private readonly previewing = new Set<string>();
@@ -174,6 +213,25 @@ class Board {
   private filter: string | null = null;
   /** A label picked in a task's panel: the lanes show only tasks carrying it, until cleared. */
   private labelFilter: string | null = null;
+  /** "Not updated in": In progress shows only tasks that haven't moved for this long. */
+  private staleFilter: StaleFilter = { key: "any" };
+  /** Which kinds of card the lanes show: epics, tasks or both. */
+  private kinds: BoardKinds = { epics: true, tasks: true };
+  /** Task id → its newest comment's time, which `updated_at` doesn't count (host only). */
+  private lastComments = new Map<string, string>();
+  /** The list version whose comment times were read, and whether a read runs or is owed. */
+  private lastCommentsVersion: string | null | undefined = undefined;
+  private readingComments = false;
+  /** The latest comment-time read failed; the next poll asks again. Shown only before the first answer. */
+  private commentsFailed = false;
+  private commentsOwed = false;
+  /** In-progress tasks the stale filter hides now. */
+  private staleHidden = 0;
+  /** On a guest's board, each claimable task's place in the agents' line. */
+  private order = new Map<string, number>();
+  private ageTimer: number | undefined;
+  /** In-progress ids drawn, and which of them the stale filter kept: a tick redraws when that changes. */
+  private drawnStale = "";
   private detail: { id: string; data: BeadDetail | UiError | null } | null = null;
   /** The open card's latest read failed while its last good copy stays shown. */
   private detailError: UiError | null = null;
@@ -183,12 +241,13 @@ class Board {
    *  a newer one; only the latest is applied. */
   private readonly detailReads = new Map<string, number>();
   /** The host's name, the room's people and whether the relay can take an invite: the Responsible and Accountable pickers' choices. */
-  private people: { host: string; members: Member[]; canInvite: boolean } | null = null;
-  /** Bead id → the person the host chose as Accountable; the rest use the default. */
-  private accountable: Record<string, string> = {};
+  private people: { host: string; hostId?: string; hostPhoto?: (() => string | null) | null; members: (Member & { photo?: string | null })[]; memberNames?: MemberNames; canInvite: boolean } | null = null;
+  /** Bead id → the person the host chose as Accountable (a member by id with their name, the
+   *  host by name); the rest use the default. */
+  private accountable: Record<string, ArciEntry> = {};
   /** A guest's room: the host's name and who may be Accountable, as the host sent them with
    *  the tasks, and whether this guest may change it; null until the host has. */
-  private roomAccountable: { host: string; people: string[]; canChange: boolean } | null = null;
+  private roomAccountable: { host: string; people: string[]; choices: ArciEntry[]; canChange: boolean; defaults: Record<string, { name: string; from: AccountableFrom }> } | null = null;
   /** Tasks whose Accountable is being saved: their picker waits. */
   private readonly accounting = new Set<string>();
   /** Bead id → who is Consulted and who is Informed; tasks with neither aren't here. */
@@ -220,6 +279,9 @@ class Board {
   /** Bead id → each change of who is Accountable for it, for its audit log, or "failed" when it
    *  couldn't be read; absent while the first read is out. */
   private accountableChanges = new Map<string, AccountableChange[] | "failed">();
+  /** Bead id → each change bd recorded to its status, priority, assignee or labels, and each claim,
+   *  for its audit log, or "failed" when it couldn't be read; absent while the first read is out. */
+  private fieldChanges = new Map<string, FieldChange[] | "failed">();
   /** Bead id → the latest history read asked for, so an older answer can't replace a newer one. */
   private changeReads = new Map<string, number>();
   private expandedMentions = new Set<string>();
@@ -231,9 +293,18 @@ class Board {
   private drawnMedia: TaskMedia[] = [];
   /** The panel's half-typed comment, kept across re-renders. */
   private draft = "";
+  /** Each epic's half-typed discussion post, kept across re-renders. */
+  private discussionDrafts = new Map<string, string>();
+  private discussing = false;
+  /** Why the last post to an epic's discussion didn't go, by epic. */
+  private discussionErrors = new Map<string, string>();
+  /** The discussion the open panel last drew, so a new line in the chat redraws it. */
+  private drawnDiscussion = "";
   private note: { text: string; undo?: () => void; timer?: number } | null = null;
   /** A card dropped on Blocked, waiting for its optional reason. */
   private blocking: Bead | null = null;
+  /** An epic dropped back on Backlog, waiting for a yes before its work stops. */
+  private stopping: { epic: Bead; tasks: Bead[]; after: Column } | null = null;
   /** A title or comment write is in flight; each control waits only for its own. */
   private renaming = false;
   private posting = false;
@@ -253,6 +324,8 @@ class Board {
   /** The agents on each card as last drawn, and that map as text, so a poll can tell it changed. */
   private onCards: ReadonlyMap<string, Worker[]> = new Map();
   private onCardsKey = "";
+  /** `deferredKey` when last drawn. */
+  private drawnDeferred = "";
   private drawnStartReason: string | null = null;
   private stopPillOverflow = () => {};
   private sharedItem: { id: string; kind: "task" | "epic"; onMissing: () => void } | null = null;
@@ -264,7 +337,7 @@ class Board {
     private readonly room = false,
     private readonly tell: Tell = async () => false,
     /** Told each list of beads a poll brings. Bound when the board is made: a later `boardView` call's is ignored. */
-    private readonly onBeads: (beads: Bead[]) => void = () => {},
+    private readonly onBeads: (beads: Bead[], read: number) => void = () => {},
     private readonly links: ChatLinks = NO_LINKS,
     /** Bead id → the agents on it now, read at each render. */
     private readonly workers: () => ReadonlyMap<string, Worker[]> = () => new Map(),
@@ -291,6 +364,8 @@ class Board {
     // bd takes a second or more to list; a board starts from the project's last list (its own
     // last poll, or the chat's read) until it answers.
     if (!room) this.beads = lastList(project);
+    this.staleFilter = savedStaleFilter(project.id);
+    this.kinds = savedKinds(project.id);
     this.stale = !!this.beads;
     this.render();
   }
@@ -300,6 +375,9 @@ class Board {
     this.timer = window.setInterval(() => {
       if (!document.hidden) this.refresh();
     }, POLL_MS);
+    this.ageTimer = window.setInterval(() => {
+      if (!document.hidden) this.tickAges();
+    }, AGE_TICK_MS);
   }
 
   stop() {
@@ -307,6 +385,7 @@ class Board {
     stopTaskPanelResize(this.el);
     this.stopPillOverflow();
     window.clearInterval(this.timer);
+    window.clearInterval(this.ageTimer);
     // The board is going away: save what it can, and close the canvas whatever the answer.
     void this.closeCanvas(true);
     for (const key of [...this.previews.keys()]) this.forgetPreview(key);
@@ -319,6 +398,7 @@ class Board {
     const gen = this.generation;
     try {
       const known = this.listed?.version ?? null;
+      const read = beadsRead();
       const answer = readBeadsAnswer(await this.call<BeadsAnswer>("beads_list", { id: this.project.id, known: known ?? "" }), known);
       if (this.stopped || gen !== this.generation) return;
       // Unchanged: the list already held, taken as if it had come again.
@@ -330,7 +410,7 @@ class Board {
       // The array already shown, kept: whoever reads it next (the chat) sees nothing changed.
       if (same && this.beads) beads = this.beads;
       // An agent moving between cards redraws them too, not only a change in bd.
-      const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || (!!this.detail && this.startReason() !== this.drawnStartReason);
+      const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || deferredKey(beads) !== this.drawnDeferred || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
       this.stale = false;
@@ -339,9 +419,10 @@ class Board {
       for (const b of beads) if (b.status === "closed" || b.assignee?.trim()) this.starting.delete(b.id);
       this.error = null;
       if (changed) this.render();
+      if (!this.room && this.commentsStale()) void this.readLastComments();
       this.land(beads);
       this.landShared(beads);
-      this.onBeads(beads);
+      this.onBeads(beads, read);
       // The host's latest Accountable choices came with these tasks.
       if (this.room && this.detail) void this.loadRoomAccountable().then((changed) => changed && this.detail && this.render());
       // A guest may have changed who is Accountable since the host's open task was drawn.
@@ -450,15 +531,17 @@ class Board {
   private async loadPeople() {
     const gen = this.accountableGen;
     const lgen = this.listGen;
-    const [host, room, relayUp, chosen, lists] = await Promise.all([
+    const [host, room, relayUp, chosen, lists, hostId, hostPhoto] = await Promise.all([
       this.call<string>("host_name").catch(() => ""),
-      this.call<{ members?: Member[] } | null>("room_view", { id: this.project.id }).catch(() => null),
+      this.call<{ members?: Member[]; member_names?: MemberNames } | null>("room_view", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => !!m.state?.relayUp, () => false),
-      this.room ? null : this.call<Record<string, string> | null>("accountable_list", { id: this.project.id }).catch(() => null),
+      this.room ? null : this.call<Record<string, ArciEntry> | null>("accountable_list", { id: this.project.id }).catch(() => null),
       this.room ? null : this.call<Record<string, ArciLists> | null>("arci_lists", { id: this.project.id }).catch(() => null),
+      this.room ? undefined : import("./signin").then((m) => m.signedInPerson()?.user_id, () => undefined),
+      this.room ? null : import("./profile").then((m) => m.ownPhoto, () => null),
     ]);
     const members = Array.isArray(room?.members) ? room.members.filter((m) => typeof m?.name === "string") : [];
-    this.people = { host: typeof host === "string" ? host : "", members, canInvite: relayUp };
+    this.people = { host: typeof host === "string" ? host : "", hostId, hostPhoto, members, memberNames: room?.member_names, canInvite: relayUp };
     if (chosen && typeof chosen === "object" && gen === this.accountableGen && !this.accounting.size) this.accountable = { ...chosen };
     if (lists && typeof lists === "object" && lgen === this.listGen && !this.listing.size) this.lists = { ...lists };
     if (this.detail) this.render();
@@ -468,17 +551,21 @@ class Board {
   private async loadRoomAccountable(): Promise<boolean> {
     const gen = this.accountableGen;
     const [sent, access] = await Promise.all([
-      this.call<{ host?: unknown; people?: unknown; chosen?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
+      this.call<{ host?: unknown; people?: unknown; choices?: unknown; chosen?: unknown; chosen_ids?: unknown; defaults?: unknown; project?: unknown } | null>("room_accountable", { id: this.project.id }).catch(() => null),
       import("./app").then((m) => m.state?.joined?.access, () => undefined),
     ]);
     const before = JSON.stringify([this.roomAccountable, this.accountable]);
     if (!sent || typeof sent.host !== "string" || !Array.isArray(sent.people)) this.roomAccountable = null;
     else {
       const people = sent.people.filter((n): n is string => typeof n === "string");
-      this.roomAccountable = { host: sent.host, people, canChange: access === "owner" || access === "collaborator" };
-      const chosen = sent.chosen && typeof sent.chosen === "object" ? (sent.chosen as Record<string, unknown>) : {};
+      const choices = sentChoices(sent.choices, people);
+      this.roomAccountable = { host: sent.host, people, choices, canChange: access === "owner" || access === "collaborator", defaults: sentDefaults(sent.defaults) };
       if (gen === this.accountableGen && !this.accounting.size) {
-        this.accountable = Object.fromEntries(Object.entries(chosen).filter((e): e is [string, string] => typeof e[1] === "string"));
+        const picks = sentPicks(sent.chosen, sent.chosen_ids);
+        // The project's own Accountable person, whom a task with no other default falls back to.
+        const project = readProjectAccountable(sent.project);
+        if (project?.chosen) picks[PROJECT] = project.id ? { id: project.id, name: project.name } : project.name;
+        this.accountable = picks;
       }
     }
     return JSON.stringify([this.roomAccountable, this.accountable]) !== before;
@@ -507,38 +594,43 @@ class Board {
     this.reread();
   }
 
-  private assigneePicker(b: Bead): HTMLElement {
+  /** Who a people field's pill shows for `entry`: their name, or `shown` when the label must tell
+   *  them from a namesake or say they left, and their photo when this board knows it (the host's
+   *  own, or a member's found by id or by a name no one else has). */
+  private faceOf(entry: ArciEntry, shown?: string): PersonFace | undefined {
+    const name = arciName(entry).trim();
+    if (!name) return undefined;
+    const p = this.people;
+    if (!p) return { name, shown };
+    const id = typeof entry === "string" ? undefined : entry.id;
+    if (id ? id === p.hostId : name.toLowerCase() === p.host.trim().toLowerCase()) return { name, shown, src: p.hostPhoto?.() };
+    const named = p.members.filter((m) => m.admitted && m.name.trim().toLowerCase() === name.toLowerCase());
+    const member = id ? p.members.find((m) => m.id === id) : named.length === 1 ? named[0] : undefined;
+    return { name, shown, photo: member?.photo };
+  }
+
+  private assigneePicker(b: Bead, worker?: Worker): HTMLElement {
     const p = this.people;
     const { people, agents, others, invite } = assigneeChoices(p?.host ?? "", p?.members ?? [], b.assignee, !!p?.canInvite, this.roster());
-    const INVITE = "\u0000invite";
-    const options = (names: string[]) => names.map((name) => h("option", { value: name }, name));
-    const pick = h(
-      "select",
-      { class: "assignee-pick", "aria-label": "Responsible" },
-      h("option", { value: "" }, "Nobody"),
-      ...(agents.length || others.length
-        ? [
-            h("optgroup", { label: "People" }, ...options(people)),
-            agents.length ? h("optgroup", { label: "Agents" }, ...options(agents)) : null,
-            others.length ? h("optgroup", { label: "Other" }, ...options(others)) : null,
-          ]
-        : options(people)),
-      invite ? h("option", { value: INVITE }, "+ Invite people") : null,
-    );
-    const current = [...people, ...agents, ...others].find((n) => n.toLowerCase() === (b.assignee ?? "").trim().toLowerCase()) ?? "";
-    focusKeyed(pick, `assignee-pick:${b.id}`);
-    pick.value = current;
-    pick.disabled = this.assigning.has(b.id);
-    pick.addEventListener("change", () => {
-      if (pick.value === INVITE) {
-        pick.value = current;
-        // The board may have redrawn the picker by now: the dialog gives focus back to the new one.
-        void import("./components/dialogs").then((m) => (focusAgain(pick), m.openDialog("invite", this.project.id)));
-        return;
-      }
-      void this.assign(b, pick.value);
+    const options = (names: string[], group?: string) => names.map((name) => ({ name, group, pick: () => void this.assign(b, name) }));
+    const choices = [
+      ...options(people, agents.length || others.length ? "People" : undefined),
+      ...options(agents, "Agents"),
+      ...options(others, "Other"),
+      ...(invite ? [{ name: "+ Invite people", pick: (input: HTMLInputElement) => {
+        // The dialog returns focus to the replacement input if the drawer has redrawn.
+        void import("./components/dialogs").then((m) => (focusAgain(input), m.openDialog("invite", this.project.id)));
+      } }] : []),
+    ];
+    const current = [...people, ...agents, ...others].find((name) => name.toLowerCase() === (b.assignee ?? "").trim().toLowerCase());
+    const key = `assignee-pick:${b.id}`;
+    const pick = taskPeoplePicker({
+      key, label: "Responsible", inputClass: "assignee-pick",
+      names: current ? [current] : [], faces: current ? [this.faceOf(current)] : [], choices, busy: this.assigning.has(b.id), remove: () => void this.assign(b, ""),
+      chipTitle: worker ? workerLine([worker]) : undefined,
     });
-    return h("label", { class: "assignee-label" }, h("span", { class: "muted" }, "Responsible"), pick);
+    if (worker || (current && agents.includes(current))) pick.classList.add("task-agent-pick");
+    return h("div", { class: "assignee-label" }, h("label", { for: key, class: "muted" }, "Responsible"), pick);
   }
 
   /** Who is Accountable for `b`, picked among the project's people. A guest's board shows the
@@ -551,64 +643,93 @@ class Board {
     const host = sent && this.room ? sent.host : p!.host;
     const people = sent && this.room ? sent.people : accountablePeople(host, p!.members);
     const chosen = this.accountable;
-    const label = h("span", { class: "muted" }, "Accountable");
     // A guest's copy of the chat can lack the message a task was filed from, or read its author
     // differently, so a default that would come from one is left to the host's Mac, not guessed.
     let cites = false;
     const author: MessageAuthor = this.room ? () => ((cites = true), null) : (this.links.messageAuthor ?? (() => null));
-    const fallback = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, author);
-    // Any level that fell to a cited message, the task's own or its epic's, could have changed it.
-    const unsure = this.room && cites;
-    const pick = h(
-      "select",
-      { class: "accountable-pick", "aria-label": "Accountable", title: "Accountable: always a person. Agents can't change it." },
-      h("option", { value: "" }, unsure ? "Default (the project owner's Mac works it out)" : defaultLabel(fallback)),
-      ...people.map((name) => h("option", { value: name }, name)),
-    );
-    pick.value = people.find((n) => n.toLowerCase() === (chosen[b.id] ?? "").toLowerCase()) ?? "";
-    const readOnly = this.room && !sent?.canChange;
-    pick.disabled = this.accounting.has(b.id) || readOnly;
-    if (readOnly) pick.title = "Accountable: always a person. Only Owners and Collaborators can change it.";
-    pick.addEventListener("change", () => void this.makeAccountable(b, pick.value));
-    return h("label", { class: "assignee-label accountable-label" }, label, pick);
+    const identity = !this.room && p ? { members: p.members, priorNames: p.memberNames, hostId: p.hostId } : undefined;
+    const guessed = accountableFor(b, byId, { ...chosen, [b.id]: "" }, people, host, author, identity);
+    // Any level that fell to a cited message, the task's own or its epic's, could have changed it:
+    // the host's Mac sends its own answer for those, and a host that doesn't is left to.
+    const told = this.room && cites && sent && Object.hasOwn(sent.defaults, b.id) ? sent.defaults[b.id] : undefined;
+    const fallback = told ?? guessed;
+    const unsure = this.room && cites && !told;
+    const ownerRepeated = fallback.from === "host" && fallback.name.toLowerCase() === b.assignee?.trim().toLowerCase();
+    const defaultOption = unsure ? "Default (the project owner's Mac works it out)" : ownerRepeated ? "Project owner" : defaultLabel(fallback);
+    // One option per person: two who share a name are told apart by their role, then their id.
+    const choices = sent && this.room ? sent.choices : accountableChoices(host, p!.members);
+    const roles = new Map((this.room ? [] : p!.members).map((m) => [m.id, m.role ?? "collaborator"]));
+    const label = arciLabeller(choices, (entry) => {
+      if (typeof entry === "string") return entry.toLowerCase() === host.toLowerCase() ? "project owner" : undefined;
+      const role = roles.get(entry.id);
+      return role ? role[0].toUpperCase() + role.slice(1) : undefined;
+    });
+    const selected = chosenOption(chosen[b.id], choices, host, this.room ? undefined : p?.memberNames);
+    const readOnly = !!this.room && !sent?.canChange;
+    const key = `accountable-pick:${b.id}`;
+    const heading = readOnly ? h("span", { class: "muted" }, "Accountable") : h("label", { for: key, class: "muted" }, "Accountable");
+    const pick = taskPeoplePicker({
+      key, label: "Accountable", inputClass: "accountable-pick",
+      names: [selected === undefined ? defaultOption : label(selected)],
+      // A default's source ("asked in chat") stays in the tooltip; a namesake's role stays shown.
+      faces: [selected === undefined ? (unsure ? undefined : this.faceOf(fallback.name)) : this.faceOf(selected, label(selected))],
+      choices: choices.map((entry) => ({ name: label(entry), pick: () => void this.makeAccountable(b, entry) })),
+      // Removing a manual choice restores the inherited default.
+      remove: selected ? () => void this.makeAccountable(b, "") : undefined,
+      busy: this.accounting.has(b.id), readOnly,
+      title: readOnly ? "Accountable: always a person. Only Owners and Collaborators can change it."
+        : "Accountable: always a person. Agents can't change it.",
+    });
+    return h("div", { class: "assignee-label accountable-label" }, heading, pick);
   }
 
-  /** Each change of who is Accountable for `id`, redrawn into its open page when it differs. */
+  /** Each change of who is Accountable for `id`, and each change bd recorded to its fields,
+   *  redrawn into its open page when they differ. */
   private async readAccountableChanges(id: string) {
     const latest = this.startRead(this.changeReads, id);
-    const answer = await this.call<AccountableChange[]>("accountable_history", { id: this.project.id, bead: id }).catch(() => null);
+    const [answer, recorded] = await Promise.all([
+      this.call<AccountableChange[]>("accountable_history", { id: this.project.id, bead: id }).catch(() => null),
+      this.call<FieldChange[]>("bead_field_changes", { id: this.project.id, bead: id }).catch(() => null),
+    ]);
     if (!latest()) return;
     const changes = Array.isArray(answer) ? answer : "failed";
+    const fields = Array.isArray(recorded) ? recorded : "failed";
     // Every poll reads them again: the same answer leaves the log, and the focus in it, alone.
-    if (JSON.stringify(changes) === JSON.stringify(this.accountableChanges.get(id))) return;
+    if (JSON.stringify([changes, fields]) === JSON.stringify([this.accountableChanges.get(id), this.fieldChanges.get(id)])) return;
     this.accountableChanges.set(id, changes);
+    this.fieldChanges.set(id, fields);
     // Only the log changes: replace it alone, so focus and a half-written comment stay put.
     const data = this.detail?.id === id ? this.detail.data : null;
     const shown = this.el.querySelector(".drawer .task-audit");
-    if (data && !("kind" in data) && shown) shown.replaceWith(this.auditSection(id, splitComments(data.comments).notes));
+    if (data && !("kind" in data) && shown) shown.replaceWith(this.auditSection(data.bead, splitComments(data.comments).notes));
   }
 
   /** Save who is Accountable for `b`, shown at once; Undo puts the one before back. */
   /** The change goes through only if the task's choice is still what this window showed, so
    *  neither a pick from a stale view nor an Undo (`undoOf`, what it undoes, and `version`, the
    *  task's change count after it) takes away a change someone made since. */
-  private async makeAccountable(b: Bead, to: string, undoOf?: string, version?: number) {
+  private async makeAccountable(b: Bead, to: ArciEntry, undoOf?: ArciEntry, version?: number) {
     const before = this.accountable[b.id] ?? "";
-    if (to === before || this.accounting.has(b.id)) return;
-    const set = (who: string) => {
+    const same = (x: ArciEntry, y: ArciEntry) => (arciName(x).trim() ? arciKey(x) : "") === (arciName(y).trim() ? arciKey(y) : "");
+    if (same(to, before) || this.accounting.has(b.id)) return;
+    const set = (who: ArciEntry) => {
       const next = { ...this.accountable };
-      if (who) next[b.id] = who;
+      if (arciName(who).trim()) next[b.id] = who;
       else delete next[b.id];
       this.accountable = next;
     };
+    const shown = undoOf ?? before;
+    const idOf = (e: ArciEntry) => (typeof e === "string" ? undefined : e.id);
+    const ids = { ...(idOf(to) ? { member: idOf(to) } : {}), ...(idOf(shown) ? { expect_member: idOf(shown) } : {}) };
     this.accounting.add(b.id);
     this.accountableGen++;
     set(to);
     this.render();
     let ok = true;
-    let done: { changed?: unknown; before?: unknown; undo?: unknown; version?: unknown } | null = null;
+    type Done = { changed?: unknown; before?: unknown; before_id?: unknown; undo?: unknown; version?: unknown };
+    let done: Done | null = null;
     try {
-      done = await this.call<{ changed?: unknown; before?: unknown; undo?: unknown; version?: unknown } | null>("accountable_set", { id: this.project.id, bead: b.id, name: to, expect: undoOf ?? before, ...(version === undefined ? {} : { version }) });
+      done = await this.call<Done | null>("accountable_set", { id: this.project.id, bead: b.id, name: arciName(to), expect: arciName(shown), ...ids, ...(version === undefined ? {} : { version }) });
     } catch (e) {
       ok = false;
       this.toast(`Couldn't change who is Accountable for ${this.label(b)}: ${asUiError(e).message}`);
@@ -625,12 +746,14 @@ class Board {
       return;
     }
     // Someone else had already made the same choice: there's nothing of this window's to undo.
-    if (done?.changed === false) return this.toast(to ? `${to} was already Accountable.` : "Accountable was already the default.");
-    const message = to ? `${to} is Accountable now.` : "Accountable is back to the default.";
+    const name = arciName(to);
+    if (done?.changed === false) return this.toast(name ? `${name} was already Accountable.` : "Accountable was already the default.");
+    const message = name ? `${name} is Accountable now.` : "Accountable is back to the default.";
     // A host whose Yoke can't check an Undo first: none is offered that would only be refused.
     if (done?.undo === false) return this.toast(message);
     // Undo puts back what the host had, which may not be what this window last showed.
-    const was = typeof done?.before === "string" ? done.before : before;
+    const was: ArciEntry = typeof done?.before !== "string" ? before
+      : typeof done.before_id === "string" && done.before_id ? { id: done.before_id, name: done.before } : done.before;
     const changes = typeof done?.version === "number" ? done.version : undefined;
     this.toast(message, () => void this.makeAccountable(b, was, to, changes));
   }
@@ -638,7 +761,7 @@ class Board {
   /** The host's own picks, read again; a pick being saved here keeps what this window shows. */
   private async reloadAccountable() {
     const gen = this.accountableGen;
-    const chosen = await this.call<Record<string, string> | null>("accountable_list", { id: this.project.id }).catch(() => null);
+    const chosen = await this.call<Record<string, ArciEntry> | null>("accountable_list", { id: this.project.id }).catch(() => null);
     if (!chosen || typeof chosen !== "object" || gen !== this.accountableGen || this.accounting.size) return;
     if (JSON.stringify(chosen) === JSON.stringify(this.accountable)) return;
     this.accountable = { ...chosen };
@@ -820,7 +943,7 @@ class Board {
           onDiscard: () => void this.closeCanvas(true),
           onSent: this.room ? undefined : (dir, picture) => this.sentCanvas(id, dir, picture),
           // A guest's Send goes through the host, like a message: Admit and Hold apply.
-          askHost: this.room ? () => this.call("guest_canvas_ask", { id: this.project.id, bead: id, canvas: name }) : undefined,
+          askHost: this.room && !browserGuest ? () => this.call("guest_canvas_ask", { id: this.project.id, bead: id, canvas: name }) : undefined,
           // Invite people, from this canvas: its link opens on this canvas of this card.
           onShare: this.room ? undefined : () => void import("./components/dialogs").then((m) => m.openDialog("invite", this.project.id, id, name)),
           live,
@@ -1076,7 +1199,8 @@ class Board {
       setTimeout(() => window.removeEventListener("click", stop, true), 0);
       const to = laneAt(e)?.dataset.column as Column | undefined;
       if (!to) return;
-      if (to === "blocked") {
+      if (isEpic(b)) void this.dropEpic(b, to);
+      else if (to === "blocked") {
         this.blocking = b;
         this.render();
       } else void this.move(b, to);
@@ -1095,13 +1219,18 @@ class Board {
     if (!this.detail) stopTaskPanelResize(this.el);
     this.onCards = this.workers();
     this.onCardsKey = workersKey(this.onCards);
+    this.drawnDeferred = deferredKey(this.beads ?? []);
     this.drawnStartReason = this.startReason();
     const active = document.activeElement;
     const focusedResize = active === this.resize;
     const focusedClose = active instanceof HTMLElement && this.el.contains(active) && active.matches(".drawer button.close");
     // A field being typed in is drawn anew: put the caret back where it was.
     const field = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
-    const keep = field && this.el.contains(field) ? { name: field.name, value: field.value, at: field.selectionStart } : null;
+    const keep = field && this.el.contains(field) ? {
+      name: field.name, value: field.value,
+      start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection,
+      suggestions: field.getAttribute("aria-expanded") === "true" ? { activeId: field.getAttribute("aria-activedescendant") } : null,
+    } : null;
     this.stopPillOverflow();
     this.content.replaceChildren(...this.body());
     this.stopPillOverflow = watchEpicPillOverflow(this.content);
@@ -1109,7 +1238,8 @@ class Board {
     if (again && keep) {
       again.value = keep.value;
       again.focus({ preventScroll: true });
-      again.setSelectionRange(keep.at, keep.at);
+      if (keep.start !== null) again.setSelectionRange(keep.start, keep.end, keep.direction ?? undefined);
+      if (keep.suggestions) restorePeopleSuggestions(again, keep.suggestions.activeId);
     }
     const drawer = this.el.querySelector<HTMLElement>(".drawer");
     if (drawer && !drawer.hidden) {
@@ -1120,6 +1250,23 @@ class Board {
     }
   }
 
+  /** A claimable task's place in the line agents claim from, on a guest's card. */
+  private place(b: Bead): HTMLElement | null {
+    const n = this.order.get(b.id);
+    if (!n) return null;
+    return h("p", { class: "work-order", title: "Where this task is in the order agents claim from." }, placeInLine(n));
+  }
+
+  /** How many Backlog tasks an agent's claim command may take now: fewer than Backlog when some
+   *  are held, waiting on the person, kept for the host's approval or lessons. */
+  private claimable(backlog: Bead[], byId: Map<string, Bead>): HTMLElement {
+    const n = backlog.filter((b) => claimableNow(b, byId)).length;
+    const count = h("p", { class: "lane-claimable", title: "Tasks an agent may claim now: open, not held, waiting on no open task, and not kept for you, the host's approval, an access agents lack, or a lesson." }, `${n} claimable now`);
+    if (!this.order.size) return count;
+    const note = h("p", { class: "lane-order-note" }, "Your tasks share one line with the host's. An agent asking for its next task gets the highest priority first, then by epic order, then the oldest.");
+    return h("div", {}, count, note);
+  }
+
   private body(): Node[] {
     if (!this.presentation && !this.project.folder && !this.room) return [this.state("This project has no folder yet.", "Yoke learns it from the swarm once it can reach it.")];
     if (this.error && !this.presentation && (!this.beads || isNoBeads(this.error.message))) return [this.errorState(this.error)];
@@ -1127,6 +1274,13 @@ class Board {
     const known = this.beads ?? [];
     const model = buildBoard(known, this.filter, this.labelFilter);
     this.filter = model.filter;
+    const now = Date.now();
+    const working = model.columns.in_progress;
+    // Until the comment times arrive, an age is a guess: the filter waits for them. An epic is
+    // there for its tasks, not its own age, so the filter leaves it.
+    if (!this.readingAges()) model.columns.in_progress = working.filter((b) => isEpic(b) || keptByStale(this.moved(b), now, this.staleFilter));
+    this.staleHidden = working.length - model.columns.in_progress.length;
+    this.drawnStale = this.staleKey(known, now);
     // #N is a place in the stored rank among open epics: a closed epic shown as the filter
     // isn't counted, and an epic shown first for its P0 keeps its own number.
     const open = epicRankOrder(known);
@@ -1135,7 +1289,13 @@ class Board {
     if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
     if (this.error && !this.presentation) nodes.push(this.refreshNote(this.error));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
+    if (!this.presentation) nodes.push(this.kindsBar());
+    if (!this.presentation && (!this.room || this.roomTimes())) nodes.push(this.staleFilterBar());
     const byId = new Map(known.map((b) => [b.id, b]));
+    // A guest's work waits in the same line as the host's: their cards say where.
+    // A snapshot that left tasks out can't number the line truly, so it doesn't number it.
+    this.order = this.room && !(this.links.omittedBeads?.() ?? 0) ? workOrder(known) : new Map();
+    if (this.order.size) model.columns.backlog = inLineOrder(model.columns.backlog, this.order);
     if (!this.presentation) nodes.push(
       h(
         "div",
@@ -1147,18 +1307,24 @@ class Board {
           "div",
           { class: "lanes" },
           ...COLUMNS.map(({ key, title }) => {
-            const all = model.columns[key];
-            const shown = key === "done" ? all.slice(0, DONE_SHOWN) : all;
+            const all = model.columns[key].filter((b) => keptByKind(b, this.kinds));
+            // Counted before the stale filter: with tasks hidden, the ones it held back are hidden too.
+            const kindHidden = hiddenByKindText((key === "in_progress" ? working : model.columns[key]).filter((b) => !keptByKind(b, this.kinds)));
+            const { shown, hidden, count } = laneSummary(all, key === "done" ? DONE_SHOWN : Infinity);
             return h(
               "section",
               { class: `lane lane-${key}`, "aria-label": title, "data-column": key },
-              h("h3", {}, title, h("span", {}, String(all.length))),
+              h("h3", {}, title, h("span", {}, count)),
+              // What agents may claim doesn't change with what the lanes show.
+              key === "backlog" ? this.claimable(model.columns.backlog, byId) : null,
               h(
                 "div",
                 { class: "lane-cards" },
                 ...shown.map((b) => this.card(b, byId)),
-                all.length > shown.length ? h("p", { class: "more" }, `${all.length - shown.length} more done`) : null,
-                all.length === 0 ? h("p", { class: "lane-empty" }, "Nothing here") : null,
+                hidden > 0 ? h("p", { class: "more" }, `${hidden} more done`) : null,
+                key === "in_progress" && this.staleHidden && this.kinds.tasks ? h("p", { class: "more" }, `${this.staleHidden} hidden by the filter`) : null,
+                kindHidden ? h("p", { class: "more" }, kindHidden) : null,
+                all.length === 0 && !kindHidden && !(key === "in_progress" && this.staleHidden) ? h("p", { class: "lane-empty" }, "Nothing here") : null,
               ),
             );
           }),
@@ -1173,6 +1339,7 @@ class Board {
     if (this.rankMenu) nodes.push(this.rankChoices(this.rankMenu, model.epics));
     if (this.detail) nodes.push(h("div", { class: "task-panel-shade", "aria-hidden": "true" }), this.drawer(this.detail.id, this.room ? this.shared(this.detail.id) : this.detail.data));
     if (this.blocking) nodes.push(this.reasonPrompt(this.blocking));
+    if (this.stopping) nodes.push(this.stopPrompt(this.stopping));
     if (this.note) {
       const n = this.note;
       const undo = n.undo ? h("button", { type: "button" }, icon(Undo2, 14), "Undo") : null;
@@ -1198,6 +1365,179 @@ class Board {
       this.render();
     });
     return h("div", { class: "board-filter" }, "Showing tasks labelled", h("span", { class: "label-chip" }, label), clear);
+  }
+
+  /** When the task last moved, its newest comment counted. On a guest's board that is as the host
+   *  sent it with the tasks; a host's Yoke from before it sent them gives none, so there is no age. */
+  private moved(b: Bead): number | null {
+    if (this.room) return b.last_comment === undefined ? null : lastMoved(b, b.last_comment);
+    return lastMoved(b, this.lastComments.get(b.id));
+  }
+
+  /** Whether the host sends comment times with the tasks: without them a guest's board can tell no age. */
+  private roomTimes(): boolean {
+    return (this.beads ?? []).some((b) => b.last_comment !== undefined);
+  }
+
+  /** In-progress cards and which of them the stale filter keeps now. */
+  private staleKey(known: Bead[], now: number): string {
+    if (this.staleFilter.key === "any" || this.readingAges()) return "";
+    return known.filter((b) => b.status === "in_progress" && !isEpic(b)).map((b) => `${b.id}:${keptByStale(this.moved(b), now, this.staleFilter) ? 1 : 0}`).join(",");
+  }
+
+  /** Each "Last update" counts on in place; a task crossing the filter's line redraws the lanes. */
+  private tickAges() {
+    if (this.stopped) return;
+    const now = Date.now();
+    if (this.staleKey(this.beads ?? [], now) !== this.drawnStale) return this.render();
+    for (const el of this.el.querySelectorAll<HTMLElement>(".card-ship")) this.shipReads.get(el)?.();
+    for (const el of this.el.querySelectorAll<HTMLElement>(".card-age[data-moved]")) {
+      const text = lastUpdateText(now - Number(el.dataset.moved));
+      if (el.textContent !== text) el.textContent = text;
+    }
+  }
+
+  /** No comment times have been read yet for this board, so no age can be told. */
+  private readingAges(): boolean {
+    return !this.room && this.lastCommentsVersion === undefined;
+  }
+
+  /** The list changed since its comment times were read; a list without a version always has. */
+  private commentsStale(): boolean {
+    const version = this.listed?.version ?? null;
+    return version === null || version !== this.lastCommentsVersion;
+  }
+
+  /** Newest comment times for the in-progress tasks: a comment is movement too. Read once per
+   *  list version (a new comment changes bd's list through its count), one read at a time. */
+  private async readLastComments() {
+    if (this.readingComments) {
+      this.commentsOwed = true;
+      return;
+    }
+    const version = this.listed?.version ?? null;
+    const ids = (this.beads ?? []).filter((b) => b.status === "in_progress" && b.issue_type !== "epic").map((b) => b.id);
+    this.readingComments = true;
+    const gen = this.generation;
+    const got = ids.length ? await this.call<Record<string, string> | null>("bead_activity", { id: this.project.id, beads: ids }).catch(() => null) : {};
+    this.readingComments = false;
+    // A poll that asked meanwhile is answered now; a failed read waits for the next poll.
+    const owed = this.commentsOwed;
+    this.commentsOwed = false;
+    if (this.stopped || gen !== this.generation) return;
+    if (!got !== this.commentsFailed) {
+      this.commentsFailed = !got;
+      // A read that answers renders below; only a failed first read needs drawing here.
+      if (!got && this.readingAges()) this.render();
+    }
+    if (got) {
+      const first = this.readingAges();
+      this.lastCommentsVersion = version;
+      const next = new Map(Object.entries(got).filter((e): e is [string, string] => typeof e[1] === "string"));
+      const same = next.size === this.lastComments.size && [...next].every(([k, v]) => this.lastComments.get(k) === v);
+      this.lastComments = next;
+      if (!same || first) this.render();
+    }
+    if (owed && got && this.commentsStale()) void this.readLastComments();
+  }
+
+  /** How far a done task has shipped, from the pull requests its close reason names: nothing for
+   *  plain Done. Hidden until GitHub answers, and asked again as the ages tick, since a stage moves
+   *  on (Merged to In production) without the task list changing. */
+  private shipping(b: Bead): HTMLElement | null {
+    if (!shippedIn(b.close_reason).length) return null;
+    const el = h("p", { class: "card-ship" });
+    const show = (s: Shipping | null) => {
+      // Unchanged on a tick: left alone, so its tooltip and any selection stay.
+      if (s ? !el.hidden && el.dataset.stage === s.key && el.title === s.title : el.hidden) return;
+      el.hidden = !s;
+      if (!s) return void el.replaceChildren();
+      el.dataset.stage = s.key;
+      el.title = s.title;
+      el.replaceChildren(icon(s.key === "pr_open" ? GitPullRequest : s.key === "merged" ? GitMerge : Rocket, 12), s.words);
+    };
+    const read = () => {
+      const { now, next } = taskShipping(this.call, this.project.id, b.close_reason);
+      show(now);
+      void next?.then((s) => { if (s) show(s); });
+    };
+    this.shipReads.set(el, read);
+    read();
+    return el;
+  }
+
+  /** The bottom line of an in-progress card: how long since the task last moved. */
+  private age(b: Bead): HTMLElement | null {
+    const moved = this.readingAges() ? null : this.moved(b);
+    if (moved === null) return null;
+    const el = h("p", { class: "card-age", "data-moved": String(moved) }, lastUpdateText(Date.now() - moved));
+    el.title = new Date(moved).toLocaleString();
+    return el;
+  }
+
+  /** Show: Epics and Tasks. The one left ticked can't be unticked, so a lane always has something to show. */
+  private kindsBar(): HTMLElement {
+    const box = (kind: BoardKind, label: string) => {
+      const input = h("input", { type: "checkbox", name: `show-${kind}` }) as HTMLInputElement;
+      input.checked = this.kinds[kind];
+      input.disabled = this.kinds[kind] && !(kind === "epics" ? this.kinds.tasks : this.kinds.epics);
+      input.addEventListener("change", () => {
+        this.kinds = toggleBoardKind(this.kinds, kind);
+        try {
+          localStorage.setItem(KINDS_KEY + this.project.id, JSON.stringify(this.kinds));
+        } catch {
+          // Not saved: it still holds for this board.
+        }
+        this.render();
+        this.el.querySelector<HTMLElement>(`.board-kinds [name="show-${kind}"]`)?.focus({ preventScroll: true });
+      });
+      return h("label", {}, input, label);
+    };
+    return h("div", { class: "board-kinds", role: "group", "aria-label": "Show" }, "Show", box("epics", "Epics"), box("tasks", "Tasks"));
+  }
+
+  /** "Not updated in": narrows In progress to tasks that haven't moved for the chosen time. */
+  private staleFilterBar(): HTMLElement {
+    const f = this.staleFilter;
+    const set = (next: StaleFilter, from: string) => {
+      this.staleFilter = next;
+      try {
+        localStorage.setItem(STALE_KEY + this.project.id, JSON.stringify(next));
+      } catch {
+        // Not saved: it still holds for this board.
+      }
+      this.render();
+      this.el.querySelector<HTMLElement>(`.board-stale [name="${from}"]`)?.focus({ preventScroll: true });
+    };
+    const pick = h("select", { name: "stale", "aria-label": "In progress, not updated in" }, ...STALE_CHOICES.map((c) => h("option", { value: c.key }, c.label)));
+    pick.value = f.key;
+    pick.addEventListener("change", () => {
+      const key = pick.value as StaleKey;
+      set(key === "custom" ? { key, amount: f.amount ?? 2, unit: f.unit ?? "hours" } : { key }, "stale");
+    });
+    const custom: HTMLElement[] = [];
+    if (f.key === "custom") {
+      const amount = h("input", { type: "number", name: "stale-amount", min: "1", step: "1", value: String(f.amount ?? 1), "aria-label": "How many" });
+      const unit = h("select", { name: "stale-unit", "aria-label": "Unit" }, ...STALE_UNITS.map((u) => h("option", { value: u.key }, u.key)));
+      unit.value = f.unit ?? "hours";
+      const apply = (from: string) => {
+        const n = Number(amount.value);
+        // Not a whole number from 1 up isn't a time: the last one stands, and the fields say it again.
+        if (!(Number.isInteger(n) && n >= 1)) {
+          amount.value = String(f.amount ?? 1);
+          unit.value = f.unit ?? "hours";
+          return;
+        }
+        set({ key: "custom", amount: n, unit: unit.value as StaleUnit }, from);
+      };
+      amount.addEventListener("change", () => apply("stale-amount"));
+      unit.addEventListener("change", () => apply("stale-unit"));
+      custom.push(amount, unit);
+    }
+    const reading = this.readingAges()
+      ? h("span", { class: "board-stale-reading", role: "status" }, this.commentsFailed ? "Couldn't read last updates. Trying again…" : "Reading last updates…")
+      : null;
+    return h("div", { class: "board-stale" }, "In progress, not updated in", pick, ...custom, reading);
   }
 
   /** Why a card dropped on Blocked is blocked; the reason is optional. */
@@ -1446,6 +1786,7 @@ class Board {
   }
 
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
+    if (isEpic(b)) return this.laneEpicCard(b, byId);
     const column = columnOf(b, byId);
     const blocked = column === "blocked";
     const epic = b.parent ? byId.get(b.parent) : undefined;
@@ -1467,26 +1808,200 @@ class Board {
         this.riskPill(b),
         ...this.assignee(b),
       ),
-      blocked ? h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId))) : null,
+      blocked ? this.why(b, byId) : null,
       h("button", { type: "button", class: "t" }, b.title || b.id),
+      column === "in_progress" ? this.age(b) : null,
+      column === "done" && !this.room ? this.shipping(b) : null,
+      // A task marked blocked by label is still in the claim command's line, but its card says Blocked.
+      column === "backlog" ? this.place(b) : null,
     );
     el.addEventListener("click", () => this.open(b.id));
     el.addEventListener("pointerdown", (e) => this.press(e, b, el));
     return el;
   }
 
-  private riskPill(b: Bead): HTMLElement | null {
+  /** An epic in the lane its tasks put it in. It drags only between Backlog and In progress (epicDrop). */
+  private laneEpicCard(b: Bead, byId: Map<string, Bead>): HTMLElement {
+    const s = summarizeEpic(b, this.beads ?? [], byId);
+    const column = statusColumn(b, this.beads ?? [], byId);
+    const el = h(
+      "article",
+      {
+        class: "card epic-card",
+        "data-bead": b.id,
+        "data-bead-id": b.id,
+        "data-status": column,
+        ...(this.room ? {} : { "data-drag": "" }),
+        [CONTEXT_ATTR]: JSON.stringify(epicContext(b, s.done, s.total, s.blocked)),
+      },
+      h("div", { class: "s" }, this.identityPill(b, byId, { priorityControl: this.pill(b) }), this.riskPill(b)),
+      // Its line counts held tasks; a hold on the epic itself is said as a task card says it.
+      columnOf(b, byId) === "blocked" ? this.why(b, byId) : null,
+      h("button", { type: "button", class: "t" }, b.title || b.id),
+      h("p", { class: "line" }, s.line),
+    );
+    el.addEventListener("click", () => this.open(b.id));
+    el.addEventListener("pointerdown", (e) => this.press(e, b, el));
+    return el;
+  }
+
+  /** An epic card dropped on a lane: forward asks for its work to start, back asks before stopping it. */
+  private async dropEpic(epic: Bead, to: Column) {
+    const all = this.beads ?? [];
+    const drop = epicDrop(epic, to, all, new Map(all.map((x) => [x.id, x])));
+    if (drop.kind === "none") return;
+    if (drop.kind === "refuse") {
+      this.toast(`Can't move ${this.label(epic)} to ${columnTitle(to)}: ${drop.why}.`);
+      return;
+    }
+    if (drop.kind === "stop") {
+      this.stopping = { epic, tasks: drop.tasks, after: drop.after };
+      this.render();
+      return;
+    }
+    if (drop.kind === "withdraw") return void (await this.withdrawStart(epic.id));
+    // Its own status records the start; the lane still follows its tasks (epicColumn).
+    const actor = await this.write(epic.id, { kind: "status", status: DROP_STATUS.in_progress });
+    if (actor === null) return;
+    await this.write(epic.id, { kind: "comment", text: moveComment("in_progress", actor) });
+    const told = await this.tell(epicStartTicket(epic, drop.tasks));
+    const undo = () => void this.withdrawStart(epic.id);
+    this.toast(told ? `Asked the Concierge to start ${this.label(epic)}. It shows In progress once one of its tasks starts.` : `Marked ${this.label(epic)} started, but couldn't tell the Concierge.`, undo);
+    await this.reread();
+  }
+
+  /** Puts a started epic back in Backlog, only while none of its tasks has started: read again first. */
+  private async withdrawStart(id: string) {
+    const byId = await this.fresh();
+    if (!byId) return this.toast(`Couldn't read the board, so ${this.label(id)} was left as it is.`);
+    const epic = byId.get(id);
+    if (!epic || epicDrop(epic, "backlog", [...byId.values()], byId).kind !== "withdraw") {
+      return this.toast(`${this.label(id)} was left as it is: its work has started, or it changed meanwhile.`);
+    }
+    const actor = await this.write(epic.id, { kind: "status", status: DROP_STATUS.backlog });
+    if (actor === null) return;
+    await this.write(epic.id, { kind: "comment", text: moveComment("backlog", actor, "not started yet") });
+    const told = await this.tell(epicWithdrawTicket(epic));
+    this.toast(`Moved ${this.label(epic)} back to Backlog.${told ? "" : " Couldn't tell the Concierge."}`);
+    await this.reread();
+  }
+
+  /** The tasks as bd has them now, read past the poll's cache (this window's unsaved edits left out);
+   *  null when the board is stopped or the read failed. The board is redrawn from bd as well. */
+  private async fresh(): Promise<Map<string, Bead> | null> {
+    if (this.stopped) return null;
+    try {
+      const { beads } = readBeadsAnswer(await this.call<BeadsAnswer>("beads_list", { id: this.project.id, known: "" }), null);
+      void this.reread();
+      return new Map(beads!.map((b) => [b.id, b]));
+    } catch {
+      return null;
+    }
+  }
+
+  /** Each task still under way goes back to Backlog, the epic says so, and the Concierge tells their agents.
+   *  The board is read again first: a task that finished or changed hands while the question was open
+   *  isn't stopped, and a changed list is asked about again. */
+  private async stopEpic(asked: Bead, listed: Bead[]) {
+    const byId = await this.fresh();
+    if (!byId) return this.toast(`Couldn't read the board, so nothing on ${this.label(asked)} was stopped. Try again.`);
+    const epic = byId.get(asked.id);
+    const now = epic ? epicDrop(epic, "backlog", [...byId.values()], byId) : null;
+    if (!epic || now?.kind !== "stop") {
+      this.toast(`Nothing to stop on ${this.label(asked)} now: ${now?.kind === "refuse" ? now.why : "it changed while you were asked"}.`);
+      return;
+    }
+    if (!sameTasks(listed, now.tasks) || now.tasks.some((t) => t.assignee !== listed.find((l) => l.id === t.id)?.assignee)) {
+      this.stopping = { epic, tasks: now.tasks, after: now.after };
+      this.toast("The tasks under way changed. Check the list again.");
+      return;
+    }
+    const stopped: Bead[] = [];
+    let actor: string | null = null;
+    for (const t of now.tasks) {
+      const by = await this.write(t.id, { kind: "status", status: DROP_STATUS.backlog });
+      if (by === null) continue;
+      actor = by;
+      stopped.push(t);
+      await this.write(t.id, { kind: "comment", text: moveComment("backlog", by, `work on ${this.label(epic)} stopped`) });
+    }
+    if (!stopped.length) return void (await this.reread());
+    const wasStarted = epic.status === "in_progress";
+    if (wasStarted) await this.write(epic.id, { kind: "status", status: DROP_STATUS.backlog });
+    await this.write(epic.id, { kind: "comment", text: moveComment("backlog", actor!, `stopped ${stopped.map((t) => this.label(t)).join(", ")}`) });
+    const told = await this.tell(epicStopTicket(epic, stopped));
+    const missed = now.tasks.length - stopped.length;
+    const undo = () => void this.restartEpic(epic, stopped, wasStarted);
+    this.toast(`Stopped ${stopped.length} ${stopped.length === 1 ? "task" : "tasks"} on ${this.label(epic)}.${missed ? ` ${missed} couldn't be moved.` : ""}${told ? "" : " Couldn't tell the Concierge."}`, undo);
+    await this.reread();
+  }
+
+  /** Undo of a stop: each stopped task still in Backlog with the same holder goes back to In progress. */
+  private async restartEpic(epic: Bead, stopped: Bead[], wasStarted: boolean) {
+    const byId = await this.fresh();
+    if (!byId) return this.toast(`Couldn't read the board, so nothing on ${this.label(epic)} was restarted.`);
+    const back: Bead[] = [];
+    for (const t of stopped) {
+      const cur = byId.get(t.id);
+      if (!cur || cur.status !== "open" || cur.assignee !== t.assignee) continue;
+      const by = await this.write(t.id, { kind: "status", status: DROP_STATUS.in_progress });
+      if (by === null) continue;
+      back.push(t);
+      await this.write(t.id, { kind: "comment", text: moveComment("in_progress", by, "the stop was undone") });
+    }
+    if (back.length && wasStarted && byId.get(epic.id)?.status === "open") await this.write(epic.id, { kind: "status", status: DROP_STATUS.in_progress });
+    const told = back.length ? await this.tell(`Undid the stop on ${epic.id}: ${back.map((t) => t.id).join(", ")} ${back.length === 1 ? "is" : "are"} In progress again. Have their agents resume.`) : true;
+    const left = stopped.length - back.length;
+    this.toast(`${back.length ? `Restarted ${back.length} ${back.length === 1 ? "task" : "tasks"} on ${this.label(epic)}.` : `Restarted nothing on ${this.label(epic)}.`}${left ? ` ${left} changed since the stop and ${left === 1 ? "was" : "were"} left as ${left === 1 ? "it is" : "they are"}.` : ""}${told ? "" : " Couldn't tell the Concierge."}`);
+    await this.reread();
+  }
+
+  /** Asks before an epic's work stops, naming each task it stops. */
+  private stopPrompt(s: { epic: Bead; tasks: Bead[]; after: Column }): HTMLElement {
+    const go = (stop: boolean) => {
+      this.stopping = null;
+      if (stop) void this.stopEpic(s.epic, s.tasks);
+      else this.render();
+    };
+    const yes = h("button", { type: "submit" }, "Stop work");
+    const no = h("button", { type: "button" }, "Cancel");
+    const form = h("form", { class: "board-prompt", role: "alertdialog", "aria-label": `Stop work on ${this.label(s.epic)}` }, h("p", {}, epicStopQuestion(s.epic, s.tasks, s.after)), yes, no);
+    no.addEventListener("click", () => go(false));
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      go(true);
+    });
+    form.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      go(false);
+    });
+    queueMicrotask(() => no.isConnected && no.focus());
+    return form;
+  }
+
+  /** Why a card is held: red when its person must act, ink with an amber mark for a wait. */
+  private why(b: Bead, byId: Map<string, Bead>): HTMLElement {
+    return h("p", { class: needsYou(b) ? "why needs-you" : "why" }, ...this.references(blockedWhy(b, byId)));
+  }
+
+  private riskPill(b: Bead, inDetails = false): HTMLElement | null {
     const risk = riskOf(b, this.beads ?? []);
     if (!risk) return null;
     this.askRiskMeanings();
-    const pill = h("span", { class: "risk-pill", "data-risk": risk.code, ...(isEpic(b) ? { "data-risk-epic": "" } : {}) }, `${risk.name} risk`);
+    const pill = h("span", {
+      class: inDetails ? "risk-pill task-risk" : "risk-pill",
+      "data-risk": risk.code,
+      ...(isEpic(b) ? { "data-risk-epic": "" } : {}),
+    }, inDetails ? risk.name : `${risk.name} risk`);
     pill.title = this.riskTitle(pill);
     return pill;
   }
 
   private riskTitle(pill: HTMLElement): string {
     const meaning = this.riskMeanings?.[pill.dataset.risk as RiskLevel["code"]];
-    return `${pill.textContent}${meaning ? `: ${meaning}` : ""}${pill.hasAttribute("data-risk-epic") ? "\nThe highest among its rated open tasks." : ""}`;
+    const label = pill.classList.contains("task-risk") ? `${pill.textContent} risk` : pill.textContent;
+    return `${label}${meaning ? `: ${meaning}` : ""}${pill.hasAttribute("data-risk-epic") ? "\nThe highest among its rated open tasks." : ""}`;
   }
 
   /** The host's own risk definitions, for the chips' tooltips. A guest's board has none to read. */
@@ -1619,13 +2134,16 @@ class Board {
   private readonly starting = new Set<string>();
 
   /** Who has the task, and for an unassigned one a way to start it. */
-  private assigneeRow(b: Bead): Node | string {
+  private assigneeRow(b: Bead, worker?: Worker): Node | string {
     // The host picks who has a task; a guest sees who does.
     if (!this.room && b.issue_type !== "epic" && b.status !== "closed") {
-      const pick = this.assigneePicker(b);
+      const pick = this.assigneePicker(b, worker);
       if (b.assignee || this.onCards.get(b.id)?.length) return pick;
       const start = this.startRow(b);
-      return h("span", { class: "assignee-row" }, pick, start);
+      return h("div", { class: "assignee-row" }, pick, start);
+    }
+    if (b.assignee && (worker || this.roster().some((name) => name.toLowerCase() === b.assignee?.trim().toLowerCase()))) {
+      return worker ? taskAgent(worker, b.assignee) : h("span", { class: "task-agent" }, b.assignee);
     }
     if (this.onCards.get(b.id)?.length) return b.assignee || "Not recorded on the task";
     if (b.assignee || b.issue_type === "epic" || b.status === "closed") return b.assignee || "nobody yet";
@@ -1689,31 +2207,32 @@ class Board {
       const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
       const known = byId.get(b.id) ?? b;
       const assignee = { ...known, assignee: b.assignee || known.assignee };
-      const lane = COLUMNS.find((c) => c.key === statusColumn(known, this.beads ?? [], byId))?.title ?? b.status;
+      const status = statusColumn(known, this.beads ?? [], byId);
       const parent = known.parent ? byId.get(known.parent) : undefined;
-      const on = this.onCards.get(b.id);
-      const worked = on?.length ? workerLine(on) : null;
+      const workers = this.onCards.get(b.id) ?? [];
+      const responsible = workers.find((w) => w.agent.toLowerCase() === assignee.assignee?.trim().toLowerCase());
+      const otherWorkers = workers.filter((w) => w !== responsible);
       const size = sizeOf(b);
       const labels = plainLabels(known);
-      const risk = this.riskPill({ ...known, labels: b.labels });
+      const risk = this.riskPill({ ...known, labels: b.labels }, true);
       const unblock = this.unblockSection(known, byId, data.comments, !!fromList);
       const waitsForPerson = needsYou(known);
       if (waitsForPerson) needsYouSection = unblock;
       body = [
-        h("div", { class: "task-assignee" }, this.accountableRow(known, byId), this.assigneeRow(assignee), this.startAvailability(assignee)),
+        h("div", { class: "task-assignee" }, this.accountableRow(assignee, byId), this.assigneeRow(assignee, responsible), this.startAvailability(assignee)),
         this.taskSection("Details", h(
           "dl",
           {},
           h("dt", {}, "Status"),
-          h("dd", { title: `bd status: ${b.status}` }, lane),
+          h("dd", { "data-status": status, title: `bd status: ${b.status}` }, columnTitle(status)),
           h("dt", {}, "Priority"),
           h("dd", {}, this.pill(known)),
           risk ? h("dt", {}, "Risk") : null,
           risk ? h("dd", {}, risk) : null,
           size ? h("dt", {}, "Size") : null,
           size ? h("dd", {}, h("span", { class: "size-pill", title: `Size ${size.code}: ${size.meaning}` }, size.code)) : null,
-          worked ? h("dt", {}, "Agent") : null,
-          worked ? h("dd", { class: "worker" }, worked) : null,
+          otherWorkers.length ? h("dt", {}, otherWorkers.length === 1 ? "Agent" : "Agents") : null,
+          otherWorkers.length ? h("dd", { class: "worker" }, ...otherWorkers.map((w) => taskAgent(w))) : null,
           parent ? h("dt", {}, "Epic") : null,
           parent ? h("dd", {}, parent.title) : null,
           labels.length ? h("dt", {}, "Labels") : null,
@@ -1724,7 +2243,7 @@ class Board {
         b.description ? this.taskSection("Description", h("div", { class: "desc" }, ...this.mediaProse(b.description))) : null,
 
         this.mediaSection(data),
-        this.mentionsSection(b.id),
+        isEpic(known) && this.links.discussion ? this.discussionSection(b.id, byId) : this.mentionsSection(b.id),
         // Each child as its task ID pill, under its status column.
         isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), (id, open) => {
           const child = byId.get(id)!;
@@ -1755,17 +2274,28 @@ class Board {
     const section = this.taskSection(`Comments (${comments.length})`, this.commentBox(b), ...newestComments(comments).map((c) =>
       h("div", { class: "comment" }, h("div", { class: "who" }, h("b", {}, c.author || "someone"), c.created_at ? ` ${when(c.created_at)}` : ""), h("div", { class: "text" }, ...this.mediaProse(c.text))),
     ));
-    return [section, this.auditSection(b.id, notes)];
+    return [section, this.auditSection(b, notes)];
   }
 
-  /** The audit log of `id`: its log notes and Accountable changes, closed until opened. */
-  private auditSection(id: string, notes: readonly BeadDetail["comments"][number][]): HTMLElement {
-    const changes = this.accountableChanges.get(id);
-    const entries = auditLog(notes, Array.isArray(changes) ? changes : []);
+  /** The audit log of `b`: how it was made, then its log notes, Accountable changes and the
+   *  changes bd recorded to its status, priority and assignee, closed until opened. */
+  private auditSection(b: Bead, notes: readonly BeadDetail["comments"][number][]): HTMLElement {
+    const changes = this.accountableChanges.get(b.id);
+    // Two people who share a name are told apart as the pickers do: by role, or as having left.
+    const p = this.people;
+    const roles = new Map((p?.members ?? []).map((m) => [m.id, m.admitted ? m.role ?? "collaborator" : "not let in"]));
+    const role = (id: string) => {
+      if (id === p?.hostId) return "project owner";
+      const r = roles.get(id);
+      return !p ? undefined : !r ? "left" : r === "not let in" ? r : r[0].toUpperCase() + r.slice(1);
+    };
+    const fields = this.fieldChanges.get(b.id);
+    const entries = auditLog(notes, Array.isArray(changes) ? changes : [], role, createdEntry(b), Array.isArray(fields) ? fields : []);
     const log = h("details", { class: "task-audit", "data-task-section": "audit log" },
       h("summary", {}, Array.isArray(changes) ? `Audit log (${entries.length})` : "Audit log"),
       changes === undefined ? h("p", { class: "muted" }, "Loading…") : null,
       changes === "failed" ? h("p", { class: "muted" }, "Couldn't load changes to who's Accountable.") : null,
+      fields === "failed" ? h("p", { class: "muted" }, "Couldn't load changes to its status, priority, assignee and labels.") : null,
       entries.length
         ? h("ul", { class: "audit-list" }, ...entries.map((e) => h("li", {},
             h("div", { class: "who" }, h("b", {}, e.who || "someone"), e.at ? ` ${when(new Date(e.at).toISOString())}` : ""),
@@ -1815,7 +2345,9 @@ class Board {
     if (unread) plan.how = plan.blockers.length ? `${plan.how} Any other instructions are in comments Yoke hasn't read yet.` : "Any instructions are in comments Yoke hasn't read yet.";
     const actions: HTMLElement[] = [];
     for (const id of plan.blockers) {
-      const open = h("button", { type: "button" }, `Open ${beadLabel(id, isEpic(byId.get(id)!))}`);
+      // A long label is cut short on one line; the tooltip carries all of it.
+      const label = `Open ${beadLabel(id, isEpic(byId.get(id)!))}`;
+      const open = h("button", { type: "button", title: label }, label);
       open.addEventListener("click", () => void this.open(id));
       actions.push(open);
     }
@@ -1837,7 +2369,7 @@ class Board {
         h("h3", {}, "Needs you"),
         h("div", { class: "needs-you-part" }, h("strong", {}, "The blocker"), h("div", { class: "why" }, ...this.references(blocker))),
         h("div", { class: "needs-you-part" }, h("strong", {}, "Proposed fix"), h("div", { class: "proposal" }, ...this.references(proposal))),
-        h("div", { class: "needs-you-part needs-you-action" }, h("div", {}, "What you can do"),
+        h("div", { class: "needs-you-part needs-you-action" }, h("strong", {}, "What you can do"),
           h("div", { class: "how" }, ...this.references(plan.how)), explanation, buttons),
       );
     }
@@ -1845,7 +2377,11 @@ class Board {
       "section",
       { class: "unblock", "aria-label": "Why it's blocked" },
       h("h3", {}, "Blocked"),
+      // A structured note's blocker and fix show as they do under Needs you; an open dependency's
+      // reason stays beside them.
+      plan.blocker ? h("div", { class: "why" }, ...this.references(plan.blocker)) : null,
       knownBlocker ? h("div", { class: "why" }, ...this.references(knownBlocker)) : null,
+      plan.proposal ? h("div", { class: "proposal" }, h("b", {}, "Proposed fix: "), ...this.references(plan.proposal)) : null,
       explanation,
       h("div", { class: "how" }, h("b", {}, "Next: "), ...this.references(plan.how)),
       buttons,
@@ -1859,33 +2395,60 @@ class Board {
     const p = this.people;
     if (this.room || !p) return [];
     const people = accountablePeople(p.host, p.members);
-    const guests = p.members.filter((m) => m.admitted).map((m) => m.name);
-    const everyone = [...people];
-    for (const n of [...guests, ...this.roster()])
-      if (n.trim() && !everyone.some((e) => e.toLowerCase() === n.trim().toLowerCase())) everyone.push(n.trim());
-    const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor).name;
+    const hostId = p.hostId;
+    const host = arciPerson(p.host, hostId);
+    const guests = p.members.filter((m) => m.admitted).map((m) => arciPerson(m.name, m.id));
+    const everyone: ArciEntry[] = [];
+    for (const entry of [host, ...guests, ...this.roster().map((n) => n.trim())]) {
+      if (!arciName(entry)) continue;
+      // A person is listed once per ID; a roster name already a person's isn't listed again.
+      const exists = everyone.some((p) => typeof entry === "string"
+        ? arciName(p).toLowerCase() === entry.toLowerCase()
+        : typeof p !== "string" && p.id === entry.id);
+      if (!exists) everyone.push(entry);
+    }
+    // People who share a name are told apart by their role, so each option names who it saves;
+    // someone saved on a list who is no longer in the project counts too, as having left.
+    const roles = new Map(p.members.map((m) => [m.id, m.admitted ? m.role ?? "collaborator" : "not let in"]));
+    const saved = [...(this.lists[b.id]?.consulted ?? []), ...(this.lists[b.id]?.informed ?? [])];
+    const gone: ArciEntry[] = [];
+    for (const e of saved) if (typeof e !== "string" && !resolveArci(e, everyone) && !gone.some((g) => arciKey(g) === arciKey(e))) gone.push(e);
+    const label = arciLabeller([...everyone, ...gone], (entry) => {
+      if (entry === host) return "project owner";
+      if (typeof entry === "string") return undefined;
+      const role = roles.get(entry.id);
+      return !role ? "left" : role === "not let in" ? role : role[0].toUpperCase() + role.slice(1);
+    });
+    const identity = { members: p.members, priorNames: p.memberNames, hostId };
+    const accountable = accountableFor(b, byId, this.accountable, people, p.host, this.links.messageAuthor, identity);
     const row = (which: "consulted" | "informed", title: string) => {
       const names = this.lists[b.id]?.[which] ?? [];
       const busy = this.listing.has(b.id);
-      const chips = names.map((n) => {
-        const x = h("button", { type: "button", class: "arci-remove", "aria-label": `Remove ${n} from ${title}`, title: `Remove ${n}` }, "×");
-        x.disabled = busy;
-        x.addEventListener("click", () => void this.setList(b, which, names.filter((m) => m !== n)));
-        return h("span", { class: "arci-chip" }, n, x);
-      });
-      const left = everyone.filter((n) => !names.some((m) => m.toLowerCase() === n.toLowerCase()));
+      const selected = names.map((entry) => resolveArci(entry, everyone, p.memberNames, host));
+      const left = everyone.filter((entry) => !selected.includes(entry));
+      const labels = names.map((entry, i) => label(selected[i] ?? entry));
+      const remove = (index: number) => void this.setList(b, which, names.filter((_, i) => i !== index));
+      if (which === "consulted") {
+        const key = `consulted-pick:${b.id}`;
+        const pick = taskPeoplePicker({
+          key, label: title, inputClass: "consulted-pick", names: labels, busy,
+          faces: names.map((entry, i) => this.faceOf(selected[i] ?? entry, labels[i])),
+          choices: left.map((entry) => ({ name: label(entry), pick: () => void this.setList(b, which, [...names, entry]) })),
+          remove: (_, index) => remove(index),
+        });
+        return [h("dt", {}, h("label", { for: key }, title)), h("dd", { class: "arci-list arci-consulted" }, pick)];
+      }
+      const chips = labels.map((n, i) => personPill({ label: n, face: this.faceOf(selected[i] ?? names[i], n), field: title, busy, remove: () => remove(i) }));
       const add = left.length
-        ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((n) => h("option", { value: n }, n)))
+        ? h("select", { class: "arci-add", "aria-label": `Add to ${title}` }, h("option", { value: "" }, "Add…"), ...left.map((entry, i) => h("option", { value: String(i) }, label(entry))))
         : null;
       if (add) {
         add.disabled = busy;
         add.addEventListener("change", () => {
-          if (add.value) void this.setList(b, which, [...names, add.value]);
+          if (add.value) void this.setList(b, which, [...names, left[Number(add.value)]]);
         });
       }
-      const said = which !== "informed" ? null
-        : isEpic(b) ? "Yoke tells people about tasks, not epics, for now."
-        : informedNote(p.host, guests, accountable, names);
+      const said = isEpic(b) ? "Yoke tells people about tasks, not epics, for now." : informedNote(host, guests, arciPerson(accountable.name, accountable.id), names, p.memberNames);
       const note = said ? h("span", { class: "muted arci-note" }, said) : null;
       return [h("dt", {}, title), h("dd", { class: `arci-list arci-${which}` }, ...chips, add, note)];
     };
@@ -1893,10 +2456,10 @@ class Board {
   }
 
   /** Save `b`'s Consulted or Informed list, shown at once; Undo puts the one before back. */
-  private async setList(b: Bead, which: "consulted" | "informed", names: string[]) {
+  private async setList(b: Bead, which: "consulted" | "informed", names: ArciEntry[]) {
     if (this.listing.has(b.id)) return;
     const before = this.lists[b.id]?.[which] ?? [];
-    const put = (list: string[]) => {
+    const put = (list: ArciEntry[]) => {
       const next = { ...this.lists, [b.id]: { ...this.lists[b.id], [which]: list } };
       this.lists = next;
     };
@@ -1915,8 +2478,8 @@ class Board {
     this.listGen++;
     if (!ok) put(before);
     this.render();
-    const added = names.find((n) => !before.includes(n));
-    const said = added ? `${added} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
+    const added = names.find((n) => !before.some((b) => arciKey(b) === arciKey(n)));
+    const said = added ? `${arciName(added)} is ${which === "consulted" ? "Consulted" : "Informed"} now.` : `Removed from ${which === "consulted" ? "Consulted" : "Informed"}.`;
     if (ok) this.toast(said, () => void this.setList(b, which, before));
   }
 
@@ -2069,19 +2632,22 @@ class Board {
     }
     const id = this.detail?.id;
     // Only a panel that drew the section (not one still loading or failed) can be stale.
-    if (!id || !this.el.querySelector(".drawer .mentions-in-chat, .drawer .mentions-none")) return;
+    if (!id || !this.el.querySelector(".drawer .mentions-in-chat, .drawer .mentions-none, .drawer .epic-discussion")) return;
     const data = this.room ? this.shared(id) : this.detail?.data;
     const media = data && !("kind" in data) ? this.mediaFor(data) : [];
     const sameMedia = media.length === this.drawnMedia.length && media.every((image, i) => Object.keys(image).length === Object.keys(this.drawnMedia[i]).length && Object.entries(image).every(([key, value]) => key === "source" ? JSON.stringify(value) === JSON.stringify(this.drawnMedia[i].source) : value === this.drawnMedia[i][key as keyof TaskMedia]));
-    if (sameMentions(this.links.mentions(id), this.drawnMentions) && sameMedia) return;
+    const sameDiscussion = !this.el.querySelector(".drawer .epic-discussion") || discussionSignature(this.links.discussion?.(id) ?? []) === this.drawnDiscussion;
+    if (sameMentions(this.links.mentions(id), this.drawnMentions) && sameMedia && sameDiscussion) return;
     const focused = document.activeElement as HTMLElement | null;
+    const onPill = focused?.closest(".discussion-list") ? focused.dataset.msg : undefined;
     const onToggle = focused?.classList.contains("mentions-toggle");
     const onItem = focused?.closest(".mentions-list") ? focused.dataset.msg : undefined;
     const control = focused?.classList.contains("mention-jump") ? ".mention-jump" : ".mention-expand";
     this.render();
     const target = onToggle
       ? this.el.querySelector<HTMLElement>(".drawer .mentions-toggle")
-      : onItem ? this.el.querySelector<HTMLElement>(`.drawer .mentions-list ${control}[data-msg="${CSS.escape(onItem)}"]`) : null;
+      : onItem ? this.el.querySelector<HTMLElement>(`.drawer .mentions-list ${control}[data-msg="${CSS.escape(onItem)}"]`)
+      : onPill ? this.el.querySelector<HTMLElement>(`.drawer .discussion-list .msg-pill[data-msg="${CSS.escape(onPill)}"]`) : null;
     target?.focus();
     // The outer app render can reparent the board after this redraw, blurring its new control.
     if (target) queueMicrotask(() => {
@@ -2107,6 +2673,76 @@ class Board {
     // A re-render takes the field away mid-edit; only a real blur saves.
     t.addEventListener("blur", () => t.isConnected && t.value !== title && void this.rename(b, t.value));
     return t;
+  }
+
+  /**
+   * An epic's discussion: the project chat's messages about it with their replies, each with the
+   * tasks filed from it, and a box that posts to the chat about the epic.
+   */
+  private discussionSection(id: string, byId: Map<string, Bead>): HTMLElement {
+    const lines = this.links.discussion?.(id) ?? [];
+    this.drawnDiscussion = discussionSignature(lines);
+    this.drawnMentions = this.links.mentions(id).map((mention) => ({ ...mention }));
+    const filed = citedMessages(this.beads ?? []);
+    const list = h("ol", { class: "discussion-list" }, ...lines.map((l) => {
+      // A task cites the message its ask came in, so its pill sits under that message.
+      const tasks = l.reply ? [] : (filed.get(l.turn) ?? []).filter((t) => t !== id).flatMap((t) => byId.get(t) ?? []);
+      const jump = messagePill(l.key, (key) => this.links.show(key));
+      jump.dataset.msg = l.key;
+      return h("li", { class: `discussion-line${l.reply ? " reply" : ""}`, "data-msg": l.key },
+        h("div", { class: "who" }, h("b", {}, l.who), ` ${when(new Date(l.at).toISOString())}`, jump),
+        h("div", { class: "text" }, ...this.mediaProse(l.text)),
+        tasks.length ? h("div", { class: "discussion-tasks" }, h("span", { class: "muted" }, "Filed from this:"), ...tasks.map((t) => this.identityPill(t, byId))) : null);
+    }));
+    const empty = lines.length ? null : h("p", { class: "muted" }, "No messages about this epic yet.");
+    return h("section", { class: "task-section epic-discussion", "data-task-section": "discussion" },
+      h("h3", {}, `Discussion (${lines.length})`), empty, lines.length ? list : null, this.discussionBox(id));
+  }
+
+  /** Posts to the project chat about the epic: a person or an agent answers as in the chat. */
+  private discussionBox(id: string): HTMLElement | null {
+    const discuss = this.links.discuss;
+    if (!discuss || this.links.mayDiscuss?.() === false) return null;
+    const text = h("textarea", { name: "discussion", rows: "3", placeholder: "Message about this epic…", "aria-label": "Message about this epic" });
+    text.value = this.discussionDrafts.get(id) ?? "";
+    text.addEventListener("input", () => {
+      this.discussionDrafts.set(id, text.value);
+      // The reason was about the words as they were; editing them takes it away.
+      if (this.discussionErrors.delete(id)) form.querySelector(".discussion-error")?.remove();
+    });
+    const send = h("button", { type: "submit", class: "post" }, icon(Send, 14), this.discussing ? "Sending…" : "Send");
+    send.disabled = this.discussing;
+    const why = this.discussionErrors.get(id);
+    const form = h("form", { class: "comment-box discussion-box" }, text, why ? h("p", { class: "discussion-error", role: "alert" }, why) : null, h("div", {}, h("span", { class: "muted" }, "Posts in the project chat. @ an agent to ask it."), send));
+    const submit = async () => {
+      const words = text.value;
+      if (this.discussing || !words.trim()) return;
+      this.discussing = true;
+      this.render();
+      let failure: string | null;
+      try {
+        failure = await discuss(id, words);
+      } catch {
+        failure = "Not sent.";
+      } finally {
+        this.discussing = false;
+      }
+      if (failure) this.discussionErrors.set(id, failure);
+      else {
+        this.discussionErrors.delete(id);
+        if (this.discussionDrafts.get(id) === words) this.discussionDrafts.delete(id);
+      }
+      this.render();
+      this.el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")?.focus();
+    };
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      void submit();
+    });
+    text.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void submit();
+    });
+    return form;
   }
 
   /** Details and comments alike are bead comments; each is also sent to the Concierge. */
@@ -2242,7 +2878,7 @@ export function boardView(
   call: Call,
   room = false,
   tell?: Tell,
-  onBeads?: (beads: Bead[]) => void,
+  onBeads?: (beads: Bead[], read: number) => void,
   links?: ChatLinks,
   workers?: () => ReadonlyMap<string, Worker[]>,
   startReason?: () => string | null,
@@ -2278,8 +2914,32 @@ function workersKey(m: ReadonlyMap<string, Worker[]>): string {
   return JSON.stringify([...m]);
 }
 
+function taskAgent(worker: Worker, name = worker.agent): HTMLElement {
+  const details = workerLine([{ ...worker, agent: name }]);
+  return h("span", { class: "task-agent", role: "group", "aria-label": details, title: details },
+    h("span", { "aria-hidden": "true" }, name));
+}
+
 
 /** Open the Board at a label selected in a task panel. */
 export function filterBoardLabel(label: string) {
   current?.filterLabel(label);
+}
+
+/** The project's Show: Epics, Tasks choice as last saved on this Mac. */
+function savedKinds(project: string): BoardKinds {
+  try {
+    return readBoardKinds(JSON.parse(localStorage.getItem(KINDS_KEY + project) ?? "null"));
+  } catch {
+    return readBoardKinds(null);
+  }
+}
+
+/** The project's "Not updated in" choice as last saved on this Mac. */
+function savedStaleFilter(project: string): StaleFilter {
+  try {
+    return readStaleFilter(JSON.parse(localStorage.getItem(STALE_KEY + project) ?? "null"));
+  } catch {
+    return readStaleFilter(null);
+  }
 }

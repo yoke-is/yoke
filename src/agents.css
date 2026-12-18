@@ -1,5 +1,5 @@
 /* Status colours: the agent's mark and the project's initial carry them. */
-:root { --ok: #2f9e5b; --idle: #a8a69f; --warn: #e07b00; --bad: #a61b1b; }
+:root { --ok: #2a8f52; --idle: #807e77; --warn: #e07b00; --warn-mark: #b05e00; --bad: #a61b1b; --mention: #2f6fd6; --mention-text: #2358b0; }
 
 /* Agent rows: kind mark (status colour) · caret · name (click to rename) · ⋯ (Keep, Retire, instructions). Open, the task pill and the line or its live working line follow (click for the live view). No lines between rows. */
 .agent { grid-template-columns: 16px 1fr auto; position: relative; padding: 4px 0; border-bottom: none; border-radius: 6px; }
@@ -18,7 +18,7 @@
 .live-view .live-name .kind { color: var(--idle); }
 /* The project square's four colours (toneColor, agentColor), on agent rows, the live view's header and the toolbar's Concierge mark: red when a person must act (a blocked agent, a question or a task that needs them), amber waiting otherwise, green working, gray idle. */
 .agent.mark-green .kind, .live-name.mark-green .kind, .app-bar .concierge-mark.mark-green .kind { color: var(--ok); }
-.agent.mark-amber .kind, .live-name.mark-amber .kind, .app-bar .concierge-mark.mark-amber .kind { color: var(--warn); }
+.agent.mark-amber .kind, .live-name.mark-amber .kind, .app-bar .concierge-mark.mark-amber .kind { color: var(--warn-mark); }
 .agent.mark-red .kind, .live-name.mark-red .kind, .app-bar .concierge-mark.mark-red .kind { color: var(--bad); }
 .agent .acts { grid-row: 1; grid-column: 3; display: inline-flex; align-items: center; gap: 2px; }
 .agent .who { grid-row: 1; grid-column: 1 / 3; display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -97,22 +97,29 @@
 
 /* Sidebar: the initial's square carries the project's status, in the colours of the agent marks
    above (toneColor: ok green, idle gray, blocked red, problem amber); trash at the top right on hover.
-   White reads on red only; the lighter squares take a dark letter. */
+   White reads on red and amber; the lighter squares take a dark letter. */
 .projects li { position: relative; }
 .proj .mono.green { background: var(--ok); color: var(--ink); }
 .proj .mono.gray { background: var(--idle); color: var(--ink); }
 .proj .mono.red { background: var(--bad); }
-.proj .mono.amber { background: var(--warn); color: var(--ink); }
+.proj .mono.amber { background: var(--warn-mark); }
 .projects li > .trash { position: absolute; top: 4px; right: 4px; }
-.projects li > .ask-del { padding: 4px 10px 8px 38px; }
+/* Leaving is a guest's only control on the row, so it shows without a hover. */
+.projects li > .trash.leave { opacity: 1; }
+.projects li:has(> .trash.leave) > .proj { padding-right: 30px; }
 .rename { display: grid; gap: 4px; padding: 2px 0; }
 .live-view .live-note { flex-basis: 100%; margin: 0; color: var(--danger); font-size: 12px; display: flex; align-items: center; gap: 10px; }
 .live-view .live-note:has(span:empty):has(.live-press[hidden]) { display: none; }
 .live-view .live-press { padding: 3px 10px; font-size: 12px; }
 .live-view .live-press[hidden] { display: none; }
 
-/* Remote: other Macs' agents, in every project's panel. */
-.remote-group .panel-head { margin: 17px 0 7px; }
+/* A person's Macs: each Mac's name heads its lead, and the lead's agents nest under it. */
+.agents > .mac-head:not(.agent) { display: flex; align-items: center; gap: 6px; margin: 8px 0 2px; font-size: 12px; color: var(--muted); list-style: none; }
+.mac-head .kind svg { width: 14px; height: 14px; }
+.agents > .agent.on-mac { margin-inline-start: 16px; }
+.agents > .agent.agent-child.on-mac { margin-inline-start: 32px; }
+.remote-mac .who { color: var(--muted); }
+.remote-mac .kind svg { width: 14px; height: 14px; }
 .session-group h2 { margin-top: 22px; }
 /* A long name is cut short, not its mark. */
 .session-group .kind { flex: none; }
@@ -165,3 +172,9 @@
 .remote-access-guide pre { min-width: 0; overflow-x: auto; white-space: pre; font-size: 11px; }
 .remote-access-guide .remote-reference { font-size: 11px; text-align: left; }
 .remote-access-guide .remote-reference-status:empty { margin: 0; }
+/* With more than one person's agents in a project, or a person's other Macs, each person's avatar
+   and name head their agents. */
+.agents > .owner-head { display: flex; align-items: center; gap: 7px; margin: 14px 0 4px; padding-block-start: 8px; border-block-start: 1px solid var(--rule); font-size: 12.5px; font-weight: 600; color: var(--ink); list-style: none; }
+.owner-head .owner-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.owner-head .avatar { width: 20px; height: 20px; font-size: 10px; }
+.agents > .owner-head:first-child { margin-block-start: 0; padding-block-start: 0; border-block-start: 0; }

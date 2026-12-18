@@ -2696,6 +2696,7 @@ dependencies = [
  "block2",
  "objc2",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
  "objc2-quartz-core",
  "objc2-uniform-type-identifiers",
@@ -4994,6 +4995,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
+name = "unicode-normalization"
+version = "0.1.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
+dependencies = [
+ "tinyvec",
+]
+
+[[package]]
 name = "unicode-segmentation"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5938,7 +5948,7 @@ dependencies = [
 
 [[package]]
 name = "yoke"
-version = "0.1.23"
+version = "0.1.26"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -5959,10 +5969,12 @@ dependencies = [
  "objc2-av-foundation",
  "objc2-avf-audio",
  "objc2-foundation",
+ "objc2-web-kit",
  "portable-pty",
  "qrcode",
  "regex",
  "reqwest",
+ "ring",
  "rustls",
  "security-framework",
  "serde",
@@ -5979,6 +5991,7 @@ dependencies = [
  "tempfile",
  "tungstenite",
  "ulid",
+ "unicode-normalization",
  "ureq",
  "wait-timeout",
  "x25519-dalek",

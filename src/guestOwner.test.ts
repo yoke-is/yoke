@@ -79,23 +79,23 @@ describe("an Owner guest's people", () => {
       { id: "m2", name: "Kim", admitted: false, role: "viewer", photo: "https://img.clerk.com/kim" },
     ]);
     const buttons = () => [...guestFacts(project).querySelectorAll("button")];
-    expect(buttons().map(b => b.textContent)).toEqual(["See who's here", "Leave project…"]);
+    expect(buttons().map(b => b.textContent)).toEqual(["See who's here", "See jobs", "Leave project…"]);
     buttons()[0].click();
     await settle();
-    expect(app.call.mock.calls).toEqual([["guest_members", { id: "r", act: "list" }]]);
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "guest_members")).toEqual([["guest_members", { id: "r", act: "list" }]]);
     const roster = guestFacts(project);
     expect(roster.textContent).toContain("DROdio · Owner · runs this project");
     expect(roster.textContent).toContain("Kim · Viewer · waiting");
-    expect(buttons().map(b => b.textContent)).toEqual(["Check again", "Leave project…"]);
+    expect(buttons().map(b => b.textContent)).toEqual(["Check again", "See jobs", "Leave project…"]);
     expect(roster.querySelector("select")).toBeNull();
 
     for (const person of [{ access: "viewer" }, { access: "collaborator" }, { access: "owner", admitted: false }, { access: "owner", removed: true }, { access: "owner", connected: false }]) {
       app.state.joined = view(person);
-      expect(buttons().map(b => b.textContent)).toEqual(["Leave project…"]);
+      expect(buttons().map(b => b.textContent)).toEqual(["See jobs", "Leave project…"]);
       expect(guestFacts(project).textContent).not.toContain("Kim");
     }
     app.state.joined = view({ access: "owner", member: "m3" });
-    expect(buttons().map(b => b.textContent)).toEqual(["See who's here", "Leave project…"]);
+    expect(buttons().map(b => b.textContent)).toEqual(["See who's here", "See jobs", "Leave project…"]);
     expect(guestFacts(project).textContent).not.toContain("Kim");
   });
 
@@ -184,7 +184,7 @@ describe("an Owner guest's people", () => {
     app.call.mockClear();
     click(ownerPeople(yoke, "m1"), "Remove…");
     let el = ownerPeople(yoke, "m1");
-    expect(el.textContent).toContain("Remove Kim? They'd need a new invite to come back.");
+    expect(el.textContent).toContain("Remove Kim? A live secret link to this project would let them back in.");
     expect(app.call).not.toHaveBeenCalled();
     click(el, "Keep");
     el = ownerPeople(yoke, "m1");

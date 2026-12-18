@@ -222,6 +222,12 @@ export class CloudflareError extends Error {
   constructor(message: string, readonly status?: number) { super(message); }
 }
 
+/** A scan never gates its request: with the Worker's context it runs after the response. */
+async function scanAfter(ctx: ExecutionContext | undefined, scan: Promise<void>): Promise<void> {
+  if (ctx) ctx.waitUntil(scan);
+  else await scan;
+}
+
 /** Asks Cloudflare's URL Scanner to scan a published preview, unlisted, and logs the scan's id so
  * an operator can read its report. A refused or slow scan is only logged: it is a record for
  * review, not a gate on publishing. */
@@ -416,12 +422,35 @@ async function links(request: Request, env: Env, project: string, id?: string): 
   }
 }
 
+/** GET /api/deploys lists the caller's own previews that are up, each by its id with its address and
+ * billing. The relay never has a product's name or folder, so none is listed. A Mac that closed after
+ * the relay published a first upload, before it logged it, finds that preview here. */
+async function hosted(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+  const person = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
+  if (!person) return json({ error: "unauthorized" }, 401);
+  try {
+    const live = await env.CREDITS.get(env.CREDITS.idFromName(person.user)).liveDeploys();
+    // One preview whose meter can't answer is left out, not every other one with it.
+    const read = await Promise.allSettled(live.map(async (id) => {
+      const meter = env.DEPLOY_METERS.get(env.DEPLOY_METERS.idFromName(await scriptName(person.user, id)));
+      return { id, url: await meter.previewUrl(), ...await meter.status() };
+    }));
+    if (read.some((r) => r.status === "rejected")) console.error("deploy list: a preview's meter failed");
+    return json({ previews: read.flatMap((r) => r.status === "fulfilled" ? [r.value] : []) }, 200);
+  } catch (e) {
+    console.error("deploy list failed", e instanceof Error ? e.message : e);
+    return json({ error: "status_unavailable" }, 502);
+  }
+}
+
 /** POST /api/deploys/<project> deploys a static bundle; DELETE takes it down; GET says whether it
  * is live or paused, until when it is paid for, and the price; POST
  * /api/deploys/<project>/rollback re-points it to the upload before. `<project>` is the project's
  * Yoke id for the project's own preview, or `<project>.<product>` for a named product: a preview
  * of its own, with its own Worker, live place, access and charges. */
 export async function deploys(request: Request, env: Env, path: string, ctx?: ExecutionContext): Promise<Response> {
+  if (path === "") return hosted(request, env);
   const blocked = path.match(/^\/block\/(user_[A-Za-z0-9]{1,64})$/)?.[1];
   if (blocked) return block(request, env, blocked);
   const [, shared, id] = path.match(/^\/([A-Za-z0-9_-]{1,64}(?:\.[A-Za-z0-9_-]{1,64})?)\/links(?:\/([0-9a-f]{32}))?$/) ?? [];
@@ -471,8 +500,14 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
       if (readBody instanceof Response) return readBody;
       const body = readBody.body;
       if (!body || (body.access !== "public" && body.access !== "permissioned") || (body.room !== undefined && (typeof body.room !== "string" || !/^[0-9a-f]{32}$/.test(body.room)))) return json({ error: "invalid_access" }, 400);
-      const result = await (await meterFor()).changeAccess(person.user, body.access as "public" | "permissioned", body.room as string | undefined);
-      return result.ok ? json({ access: body.access, before: result.before }, 200) : json({ error: "not_project_owner" }, 403);
+      const meter = await meterFor();
+      const result = await meter.changeAccess(person.user, body.access as "public" | "permissioned", body.room as string | undefined);
+      if (!result.ok) return json({ error: "not_project_owner" }, 403);
+      if (body.access === "public" && result.before !== "public") {
+        const url = await meter.previewUrl();
+        if (url) await scanAfter(ctx, scanPreview(env, url));
+      }
+      return json({ access: body.access, before: result.before }, 200);
     }
     if (rollback) {
       // A rollback republishes earlier files, so a block refuses it as it does a deploy. It makes
@@ -610,10 +645,9 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
       await account.setDeployLive(project, false);
       return json({ error: "blocked" }, 403);
     }
-    // The scan never gates the deploy: with the Worker's context it runs after the response.
-    const scan = scanPreview(env, url);
-    if (ctx) ctx.waitUntil(scan);
-    else await scan;
+    // A Permissioned preview shows an anonymous scanner only its sign-in refusal: it is scanned
+    // when it is made Public instead.
+    if (await meter.access() === "public") await scanAfter(ctx, scanPreview(env, url));
     return json({ url }, 200);
   } catch (e) {
     console.error("deploy failed", e instanceof CloudflareError ? e.message : e);

@@ -45,9 +45,21 @@ pub struct Bead {
     pub updated_at: Option<String>,
     #[serde(default)]
     pub closed_at: Option<String>,
+    /// How many comments bd's list counted; comments don't change `updated_at`. Stays on this
+    /// Mac: nothing serializes it.
+    #[serde(default, skip_serializing)]
+    pub comment_count: Option<u64>,
     /// Who created it, as bd recorded them: a person or an agent.
     #[serde(default)]
     pub created_by: Option<String>,
+    /// What the closer wrote when closing it (bd `close_reason`): for most shipped work, the
+    /// pull request or release it went out in. Stays on this Mac: room frames leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_reason: Option<String>,
+    /// When bd stops hiding it from `bd ready` (`bd update ID --defer DATE`): until then the
+    /// claim command can't take it, though it stays open. bd writes an RFC 3339 time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defer_until: Option<String>,
     /// An epic's place in the Epics column, 1 at the top, from `metadata.rank`
     /// (`bd update ID --set-metadata rank=N`); none until someone orders it.
     #[serde(
@@ -130,6 +142,50 @@ pub(crate) fn blocked_ids(
         .collect())
 }
 
+/// Transfer the retired agent's unfinished tasks on the project's tracker.
+pub(crate) fn transfer_tasks(
+    b: &KitchenBridge,
+    project: &Project,
+    from: &str,
+    to: &str,
+    before_write: impl FnOnce() -> Result<()>,
+) -> Result<Vec<String>> {
+    if !b.has_beads(project)? {
+        return Ok(Vec::new());
+    }
+    let who = format!("--assignee={from}");
+    let tasks: Vec<_> = parse_list(&bd_read(
+        b,
+        project,
+        &["list", &who, "--limit", "0", "--json"],
+    )?)?
+    .into_iter()
+    .filter(|task| {
+        task.assignee.as_deref() == Some(from)
+            && task.status != "closed"
+            && task.issue_type != "epic"
+    })
+    .collect();
+    if tasks.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut args = vec!["update"];
+    for task in &tasks {
+        check_bead_id(&task.id)?;
+        args.push(&task.id);
+    }
+    let assignee = assignee_arg(to)?;
+    let actor = b.host_author().name;
+    args.extend([assignee.as_str(), "--actor", actor.as_str()]);
+    before_write()?;
+    bd(b, project, &args)?;
+    Ok(tasks
+        .iter()
+        .map(|task| format!("task-{}", task.id.rsplit('-').next().unwrap_or(&task.id)))
+        .collect())
+}
+
 /// The list's version, and the list itself unless the caller already holds that version
 /// (`known`): an unchanged list of a few thousand beads is ~2 MB the window needn't parse
 /// again. The version is a hash of bd's answer, so a store change that leaves the answer
@@ -138,6 +194,22 @@ pub fn list_since(
     b: &KitchenBridge,
     project: &Project,
     known: Option<&str>,
+) -> Result<(String, Option<Vec<Bead>>)> {
+    list_since_within(b, project, known, READ_TIMEOUT)
+}
+
+/// [`list`], giving up after `timeout` when bd has to run, for a read a send shouldn't wait on.
+pub fn list_within(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result<Vec<Bead>> {
+    Ok(list_since_within(b, project, None, timeout)?
+        .1
+        .unwrap_or_default())
+}
+
+fn list_since_within(
+    b: &KitchenBridge,
+    project: &Project,
+    known: Option<&str>,
+    timeout: Duration,
 ) -> Result<(String, Option<Vec<Bead>>)> {
     // Taken before bd runs: a write that lands during the run changes the key, so the next
     // read runs bd again instead of keeping a list from before that write.
@@ -165,7 +237,12 @@ pub fn list_since(
             return Ok((version, beads));
         }
     }
-    let out = bd_read(b, project, &["list", "--json", "--all", "--limit", "0"])?;
+    let out = bd_within(
+        b,
+        project,
+        &["list", "--json", "--all", "--limit", "0"],
+        timeout,
+    )?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
@@ -259,9 +336,9 @@ pub fn is_idle(beads: &[Bead]) -> bool {
 }
 
 /// Whether an agent could pick up one of these beads now: an open, unassigned task (not an
-/// epic) that waits on no person (`needs-you`), isn't a retro lesson, and has no open
-/// blocker. This is the work order's `bd ready --unassigned --exclude-label retro`, minus
-/// tasks only a person can move.
+/// epic) that waits on no person (`needs-you`, or `one-reading` until people agree one reading
+/// of their asks), isn't a retro lesson, and has no open blocker. This is the work order's
+/// `bd ready --unassigned --exclude-label retro,one-reading`, minus tasks only a person can move.
 fn has_ready_work(beads: &[Bead]) -> bool {
     let open: std::collections::HashSet<&str> = beads
         .iter()
@@ -272,7 +349,10 @@ fn has_ready_work(beads: &[Bead]) -> bool {
         b.status == "open"
             && b.issue_type != "epic"
             && b.assignee.as_deref().is_none_or(str::is_empty)
-            && !b.labels.iter().any(|l| l == "retro" || l == "needs-you")
+            && !b
+                .labels
+                .iter()
+                .any(|l| matches!(l.as_str(), "retro" | "needs-you" | "one-reading"))
             && !b
                 .dependencies
                 .iter()
@@ -282,13 +362,497 @@ fn has_ready_work(beads: &[Bead]) -> bool {
 
 /// One bead with its comments, for the card detail.
 pub fn show(b: &KitchenBridge, project: &Project, id: &str) -> Result<BeadDetail> {
+    show_checked(b, project, id, || Ok(()))
+}
+
+/// Read a bead with a caller check between the detail and comments commands.
+pub(crate) fn show_checked(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    before_comments: impl FnOnce() -> Result<()>,
+) -> Result<BeadDetail> {
     check_bead_id(id)?;
     let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
         .into_iter()
         .next()
         .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
+    before_comments()?;
     let comments = parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)?;
     Ok(BeadDetail { bead, comments })
+}
+
+/// One bead's comments, oldest first.
+pub fn comments(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<Comment>> {
+    check_bead_id(id)?;
+    parse_comments(&bd_read(b, project, &["comments", id, "--json"])?)
+}
+
+/// One project's comment times: per task, the comment count last read and the newest comment's
+/// time. Saved in `comment-times/<project id>.json`, so a launch reads only the tasks whose count
+/// moved. They count for the host and folder they were read from, and nowhere else. A comment
+/// deleted and another added leaves the count, and so the saved time, as it was.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+struct CommentTimes {
+    host: String,
+    folder: String,
+    tasks: std::collections::BTreeMap<String, (u64, Option<String>)>,
+}
+
+/// Each project's comment times since launch, by project id.
+static KNOWN: std::sync::Mutex<Option<std::collections::HashMap<String, CommentTimes>>> =
+    std::sync::Mutex::new(None);
+
+/// How many tasks' comments are read at once.
+const COMMENT_READS: usize = 4;
+
+fn comment_times_file(b: &KitchenBridge, project: &Project) -> Option<std::path::PathBuf> {
+    let id = &project.id;
+    (!id.is_empty()
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
+    .then(|| {
+        b.store()
+            .dir()
+            .join("comment-times")
+            .join(format!("{id}.json"))
+    })
+}
+
+/// One change bd recorded to a bead's status, priority, assignee or labels, or a claim of it, with
+/// who made it, for the task's audit log. bd keeps them all as audit events, which `bd history
+/// --events` prints from bd 1.3 on; for an older bd, its `interactions.jsonl` has the status,
+/// priority and assignee changes as `field_change` lines. A label change has `field` `label` and
+/// the label taken off in `before`, the one put on in `after`; a claim has `field` `claim` and who
+/// claimed it in `after`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FieldChange {
+    pub at: String,
+    pub by: String,
+    pub field: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// What the closer wrote when the change closed the bead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// How long the tracker folder `bd where` gave is used before it is asked again: a task page
+/// reads its changes on every poll, and a tracker moves rarely.
+const TRACKER_DIR_TTL: Duration = Duration::from_secs(300);
+
+/// Each change bd recorded to `id`, oldest first: from its audit events, or from a bd too old to
+/// read them, its `interactions.jsonl`, which bd 1.3 and later write only with `audit.enabled` on.
+/// The tracker's folder comes from `bd where`, as the project's folder may point bd at another one,
+/// asked again once it is `TRACKER_DIR_TTL` old; the lines are read with `grep` there, on the
+/// project's own Mac, in the C locale so its message for a missing file reads the same everywhere.
+/// A tracker with no such file has no changes yet.
+pub fn field_changes(b: &KitchenBridge, project: &Project, id: &str) -> Result<Vec<FieldChange>> {
+    changes_within(b, project, id, EVENTS_REFUSED_TTL)
+}
+
+fn changes_within(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    ask_again: Duration,
+) -> Result<Vec<FieldChange>> {
+    match event_changes(b, project, id, ask_again)? {
+        Some(changes) => Ok(changes),
+        None => field_changes_within(b, project, id, TRACKER_DIR_TTL),
+    }
+}
+
+fn field_changes_within(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    ttl: Duration,
+) -> Result<Vec<FieldChange>> {
+    type Dirs = std::collections::HashMap<(String, String), (String, std::time::Instant)>;
+    static DIRS: std::sync::OnceLock<std::sync::Mutex<Dirs>> = std::sync::OnceLock::new();
+    check_bead_id(id)?;
+    let key = (project.kitchen.host.clone(), project.folder.clone());
+    let dirs = DIRS.get_or_init(Default::default);
+    let cached = dirs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .filter(|(_, at)| at.elapsed() < ttl)
+        .map(|(dir, _)| dir.clone());
+    let dir = match cached {
+        Some(dir) => dir,
+        None => {
+            let dir = tracker_dir(&bd_read(b, project, &["where", "--json"])?)?;
+            dirs.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, (dir.clone(), std::time::Instant::now()));
+            dir
+        }
+    };
+    Ok(read_field_changes(b, project, id, &dir)?.unwrap_or_default())
+}
+
+/// `id`'s field changes in the tracker folder `dir`, or None when it has no interactions file.
+fn read_field_changes(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    dir: &str,
+) -> Result<Option<Vec<FieldChange>>> {
+    let argv = [
+        "/usr/bin/env".to_string(),
+        "LC_ALL=C".into(),
+        "grep".into(),
+        "-F".into(),
+        "-e".into(),
+        format!("\"issue_id\":\"{id}\""),
+        "--".into(),
+        format!("{dir}/interactions.jsonl"),
+    ];
+    let out = b.run(
+        &project.kitchen.host,
+        Some(&project.folder),
+        &argv,
+        READ_TIMEOUT,
+    )?;
+    match out.code {
+        Some(0) => Ok(Some(parse_field_changes(&out.stdout, id))),
+        // No line names it.
+        Some(1) => Ok(Some(Vec::new())),
+        Some(2) if out.stderr.contains("No such file") => Ok(None),
+        _ => Err(BridgeError::Failed(format!(
+            "reading the tracker's changes: {}",
+            first_line(out.stderr.trim())
+        ))),
+    }
+}
+
+/// How long a bd that refused `--events` is taken at its word before it is asked again.
+const EVENTS_REFUSED_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// Each change of `id` bd recorded as an audit event, oldest first, or None from a bd too old to
+/// read them (before 1.3, which refuses `--events`). That refusal is kept per host and folder
+/// for `ask_again`, so polling an open task doesn't start a bd that can't answer each time, and
+/// an upgraded bd is still noticed.
+fn event_changes(
+    b: &KitchenBridge,
+    project: &Project,
+    id: &str,
+    ask_again: Duration,
+) -> Result<Option<Vec<FieldChange>>> {
+    static REFUSED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(String, String), std::time::Instant>>,
+    > = std::sync::OnceLock::new();
+    check_bead_id(id)?;
+    let key = (project.kitchen.host.clone(), project.folder.clone());
+    let refused = REFUSED.get_or_init(Default::default);
+    if refused
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .is_some_and(|at| at.elapsed() < ask_again)
+    {
+        return Ok(None);
+    }
+    match bd_read(b, project, &["history", id, "--events", "--json"]) {
+        Ok(out) => {
+            refused
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+            Ok(Some(parse_events(&parse_array(
+                "bd history --events",
+                &out,
+            )?)))
+        }
+        Err(e) if refuses_events(&e) => {
+            refused
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, std::time::Instant::now());
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether bd's answer to `history --events` says it has no such flag (bd 1.2 prints
+/// `Error: unknown flag: --events`), not that the read failed.
+fn refuses_events(e: &BridgeError) -> bool {
+    matches!(e, BridgeError::Failed(m) if m.contains("unknown flag"))
+}
+
+/// The status, priority, assignee and label changes and the claims among bd's audit events.
+/// An update (`updated`, `status_changed`, and `closed` or `reopened` made by `bd update`) has
+/// the bead as it was in `old_value` and the fields set in `new_value`; `bd close` and
+/// `bd reopen` put only the reason in `new_value`. A claim is one row, not also its status and
+/// assignee.
+fn parse_events(events: &[serde_json::Value]) -> Vec<FieldChange> {
+    let text = |v: &serde_json::Value| match v {
+        serde_json::Value::String(s) if !s.is_empty() => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    };
+    let json = |v: &serde_json::Value| {
+        v.as_str()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+            .filter(serde_json::Value::is_object)
+    };
+    let mut out = Vec::new();
+    for e in events {
+        let (Some(kind), Some(at)) = (e["event_type"].as_str(), e["created_at"].as_str()) else {
+            continue;
+        };
+        let comment = e["comment"].as_str().unwrap_or_default();
+        let mut push = |field: &str, before, after, reason| {
+            out.push(FieldChange {
+                at: at.to_string(),
+                by: e["actor"].as_str().unwrap_or_default().to_string(),
+                field: field.to_string(),
+                before,
+                after,
+                reason,
+            })
+        };
+        match (kind, json(&e["new_value"])) {
+            ("updated" | "status_changed" | "closed" | "reopened", Some(set)) => {
+                let was = json(&e["old_value"]).unwrap_or_default();
+                for field in ["status", "priority", "assignee"] {
+                    let Some(after) = set.get(field) else {
+                        continue;
+                    };
+                    let (before, after) = (text(&was[field]), text(after));
+                    if before != after {
+                        push(field, before, after, None);
+                    }
+                }
+            }
+            ("closed", None) => push(
+                "status",
+                None,
+                Some("closed".into()),
+                text(&e["new_value"]).or_else(|| text(&e["comment"])),
+            ),
+            ("reopened", None) => push("status", Some("closed".into()), Some("open".into()), None),
+            ("label_added", _) => {
+                if let Some(label) = comment.strip_prefix("Added label: ") {
+                    push("label", None, Some(label.into()), None);
+                }
+            }
+            ("label_removed", _) => {
+                if let Some(label) = comment.strip_prefix("Removed label: ") {
+                    push("label", Some(label.into()), None, None);
+                }
+            }
+            ("label_renamed", _) => {
+                if let (Some(old), Some(new)) = (text(&e["old_value"]), text(&e["new_value"])) {
+                    push("label", Some(old), Some(new), None);
+                }
+            }
+            // Who it was claimed for is who claimed it; bd also writes it in `new_value`.
+            ("claimed", set) => {
+                let by = set
+                    .and_then(|s| text(&s["assignee"]))
+                    .or_else(|| text(&e["actor"]));
+                if by.is_some() {
+                    push("claim", None, by, None);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The tracker's folder from `bd where --json`: the object on the first line starting with `{`.
+fn tracker_dir(stdout: &str) -> Result<String> {
+    let start = stdout
+        .match_indices('{')
+        .find(|(i, _)| *i == 0 || stdout[..*i].ends_with('\n'))
+        .map(|(i, _)| i)
+        .ok_or_else(|| BridgeError::Parse(format!("bd where: {}", first_line(stdout.trim()))))?;
+    let v = serde_json::Deserializer::from_str(&stdout[start..])
+        .into_iter::<serde_json::Value>()
+        .next()
+        .and_then(|v| v.ok())
+        .ok_or_else(|| BridgeError::Parse("bd where json".into()))?;
+    v.get("path")
+        .and_then(|p| p.as_str())
+        .filter(|p| p.starts_with('/'))
+        .map(str::to_string)
+        .ok_or_else(|| BridgeError::Parse("bd where: no path".into()))
+}
+
+/// The `field_change` lines about exactly `id` (not a child such as `id.1`) in grep's output;
+/// a line that isn't one is skipped. An empty value (an assignee taken off) reads as none.
+fn parse_field_changes(stdout: &str, id: &str) -> Vec<FieldChange> {
+    let text = |v: Option<&serde_json::Value>| match v {
+        Some(serde_json::Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    };
+    stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|v| v["kind"] == "field_change" && v["issue_id"] == id)
+        .filter_map(|v| {
+            let extra = &v["extra"];
+            Some(FieldChange {
+                at: v["created_at"].as_str()?.to_string(),
+                by: v["actor"].as_str().unwrap_or_default().to_string(),
+                field: extra["field"].as_str()?.to_string(),
+                before: text(extra.get("old_value")),
+                after: text(extra.get("new_value")),
+                reason: text(extra.get("reason")),
+            })
+        })
+        .collect()
+}
+
+/// When each of `ids` last had a comment, for those that have one. bd's list doesn't say, and
+/// a comment leaves `updated_at` as it was. A task is read again only once its comment count
+/// changes, a few at once. One that can't be read at its current count is left out, so it shows
+/// its `updated_at` alone.
+pub fn last_comments(
+    b: &KitchenBridge,
+    project: &Project,
+    ids: &[String],
+) -> Result<std::collections::BTreeMap<String, String>> {
+    Ok(last_comments_in(b, project, &list(b, project)?, ids))
+}
+
+/// `last_comments` for a list already read, whose comment counts say which tasks to read again.
+pub fn last_comments_in(
+    b: &KitchenBridge,
+    project: &Project,
+    listed: &[Bead],
+    ids: &[String],
+) -> std::collections::BTreeMap<String, String> {
+    let counts: std::collections::HashMap<String, u64> = listed
+        .iter()
+        .filter_map(|bead| Some((bead.id.clone(), bead.comment_count?)))
+        .collect();
+    let file = comment_times_file(b, project);
+    let here = |t: &CommentTimes| t.host == project.kitchen.host && t.folder == project.folder;
+    let fresh = || CommentTimes {
+        host: project.kitchen.host.clone(),
+        folder: project.folder.clone(),
+        ..Default::default()
+    };
+    // Tasks gone from the list, or without comments now, are forgotten. Says whether any was.
+    let forget = |t: &mut CommentTimes| {
+        let before = t.tasks.len();
+        t.tasks
+            .retain(|id, _| counts.get(id).is_some_and(|&n| n > 0));
+        t.tasks.len() != before
+    };
+    let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let held = known()
+        .get_or_insert_default()
+        .get(&project.id)
+        .cloned()
+        .or_else(|| {
+            crate::store::read_json::<CommentTimes>(file.as_ref()?)
+                .ok()
+                .flatten()
+        })
+        .filter(here)
+        .unwrap_or_else(fresh);
+    let wanted: Vec<(&String, u64)> = ids
+        .iter()
+        .filter_map(|id| Some((id, *counts.get(id)?)))
+        .filter(|(id, count)| *count > 0 && check_bead_id(id).is_ok())
+        .collect();
+    let due: Vec<(&String, u64)> = wanted
+        .iter()
+        .copied()
+        .filter(|(id, count)| held.tasks.get(*id).is_none_or(|(seen, _)| seen != count))
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let read = || {
+        let mut got = Vec::new();
+        while let Some(&(id, count)) =
+            due.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        {
+            if let Ok(comments) = bd_read(b, project, &["comments", id, "--json"])
+                .and_then(|out| parse_comments(&out))
+            {
+                let at = comments.into_iter().filter_map(|c| c.created_at).max();
+                got.push((id.clone(), (count, at)));
+            }
+        }
+        got
+    };
+    // one-shot: at most COMMENT_READS readers, each ending once no task is left to read.
+    let read: Vec<_> = std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..COMMENT_READS.min(due.len()))
+            .map(|_| scope.spawn(read))
+            .collect();
+        readers
+            .into_iter()
+            .flat_map(|r| r.join().unwrap_or_default())
+            .collect()
+    });
+    // Merged into what is held now, which a call that overlapped this one may have added to.
+    let mut known = known();
+    let map = known.get_or_insert_default();
+    let mut times = map.remove(&project.id).filter(here).unwrap_or(held);
+    let changed = forget(&mut times) | !read.is_empty();
+    // The newest read of each task wins, its count higher or lower (a comment can be deleted).
+    // A call that listed earlier and finishes later can put back an older read; the answer
+    // still checks counts, so that costs one more read, never a wrong time.
+    times.tasks.extend(read);
+    if changed {
+        if let Some(path) = &file {
+            // Written under the lock, so one project's saves land in the order they were made;
+            // the file is a few KB. Unsaved, the times still hold until Yoke quits.
+            let _ = crate::store::write_json(path, &times);
+        }
+    }
+    // Only a time read at the task's current count: an older one may miss its newest comment.
+    let out = wanted
+        .iter()
+        .filter_map(|(id, count)| match times.tasks.get(*id)? {
+            (seen, Some(at)) if seen == count => Some(((*id).clone(), at.clone())),
+            _ => None,
+        })
+        .collect();
+    map.insert(project.id.clone(), times);
+    out
+}
+
+/// The list as a room's snapshot carries it: each in-progress task, not an epic, with
+/// `last_comment`, its newest comment time, or null when it has none, so a guest's Board tells
+/// when it last moved as the host's does (`last_comments`).
+pub fn with_last_comments(
+    beads: Vec<Bead>,
+    last: impl FnOnce(&[Bead], &[String]) -> std::collections::BTreeMap<String, String>,
+) -> serde_json::Result<serde_json::Value> {
+    let working: Vec<String> = beads
+        .iter()
+        .filter(|b| b.status == "in_progress" && b.issue_type != "epic")
+        .map(|b| b.id.clone())
+        .collect();
+    let times = if working.is_empty() {
+        Default::default()
+    } else {
+        last(&beads, &working)
+    };
+    let mut v = serde_json::to_value(beads)?;
+    for bead in v.as_array_mut().into_iter().flatten() {
+        let Some(id) = bead["id"]
+            .as_str()
+            .filter(|id| working.iter().any(|w| w == id))
+        else {
+            continue;
+        };
+        // Null for a task without comments: a guest then knows this host sends the times, and
+        // tells its age from `updated_at`; a host that sends none leaves a guest no age at all.
+        bead["last_comment"] = serde_json::json!(times.get(id));
+    }
+    Ok(v)
 }
 
 /// Set a bead's priority, 0 (urgent) to 4 (someday).
@@ -527,14 +1091,26 @@ pub fn start_refusal(bead: &Bead) -> Option<String> {
 /// Apply `w` to bead `id` as `actor`.
 pub fn write(b: &KitchenBridge, project: &Project, id: &str, w: &Write, actor: &str) -> Result<()> {
     let commands = write_commands(id, w, actor)?;
-    if matches!(w, Write::Status { status } if status == "in_progress") {
+    let starts = matches!(w, Write::Status { status } if status == "in_progress");
+    let gives = match w {
+        Write::Assignee { assignee } => Some(assignee.trim()).filter(|a| !a.is_empty()),
+        _ => None,
+    };
+    // An assignment is read first only when a blocking rule could refuse it.
+    let guarded = gives.is_some()
+        && !crate::rule_check::blocking_labels(b.store().dir(), &project.id).is_empty();
+    if starts || guarded {
         let bead = parse_list(&bd_read(b, project, &["show", id, "--json"])?)?
             .into_iter()
             .next()
             .ok_or_else(|| BridgeError::Failed(format!("no bead {id}")))?;
-        if let Some(why) = start_refusal(&bead) {
-            return Err(BridgeError::Refused(why));
+        if starts {
+            if let Some(why) = start_refusal(&bead) {
+                return Err(BridgeError::Refused(why));
+            }
         }
+        let agent = gives.or(bead.assignee.as_deref()).unwrap_or_default();
+        crate::rule_check::guard(b, project, &bead, agent, actor)?;
     }
     for args in commands {
         bd(
@@ -608,21 +1184,21 @@ fn write_args(id: &str, w: &Write, actor: &str) -> Result<Vec<String>> {
             ]
         }
         Write::Rank { rank: None } => s(&["update", id, "--unset-metadata", "rank"]),
-        Write::Assignee { assignee } if assignee.contains(['\n', '\r']) => {
-            return Err(BridgeError::Invalid("an assignee is one line".into()))
-        }
-        // `=` keeps a name that starts with `-` the flag's value.
-        Write::Assignee { assignee } => vec![
-            "update".into(),
-            id.into(),
-            format!("--assignee={}", assignee.trim()),
-        ],
+        Write::Assignee { assignee } => vec!["update".into(), id.into(), assignee_arg(assignee)?],
         _ => return Err(BridgeError::Invalid("nothing to write".into())),
     };
     // Flags go before `--`, which ends them for a comment's text.
     let at = args.iter().position(|a| a == "--").unwrap_or(args.len());
     args.splice(at..at, s(&["--actor", actor]));
     Ok(args)
+}
+
+fn assignee_arg(assignee: &str) -> Result<String> {
+    if assignee.contains(['\n', '\r']) {
+        return Err(BridgeError::Invalid("an assignee is one line".into()));
+    }
+    // `=` keeps a name that starts with `-` the flag's value.
+    Ok(format!("--assignee={}", assignee.trim()))
 }
 
 /// How long a read of the tracker may take. On a loaded Mac, with bd syncing in the
@@ -761,6 +1337,313 @@ fn is_label(l: &str) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn account_handover_updates_only_the_old_agents_unfinished_tasks() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path();
+        let folder = root.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        assert!(
+            transfer_tasks(&rig.bridge, &p, "eng", "eng-moved", || Ok(()))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(rig.calls().is_empty());
+
+        std::fs::create_dir(folder.join(".beads")).unwrap();
+        std::fs::write(
+            root.join("list.json"),
+            r#"[
+                {"id":"my-project-run","issue_type":"bug","status":"in_progress","assignee":"eng"},
+                {"id":"my-project-ask.2","issue_type":"task","status":"blocked","assignee":"eng","labels":["needs-you"]},
+                {"id":"my-project-done","issue_type":"task","status":"closed","assignee":"eng"},
+                {"id":"my-project-other","issue_type":"task","status":"open","assignee":"qa"},
+                {"id":"my-project-epic","issue_type":"epic","status":"open","assignee":"eng"}
+            ]"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            transfer_tasks(&rig.bridge, &p, "eng", "eng-moved", || Ok(())).unwrap(),
+            ["task-run", "task-ask.2"]
+        );
+        assert_eq!(
+            rig.calls(),
+            [
+                vec!["list", "--assignee=eng", "--limit", "0", "--json"],
+                vec![
+                    "update",
+                    "my-project-run",
+                    "my-project-ask.2",
+                    "--assignee=eng-moved",
+                    "--actor",
+                    "Pat",
+                ],
+            ]
+        );
+        let stopped = transfer_tasks(&rig.bridge, &p, "eng", "eng-moved", || {
+            Err(BridgeError::Refused("Stop is on".into()))
+        });
+        assert!(matches!(stopped, Err(BridgeError::Refused(_))));
+        assert_eq!(
+            rig.calls().last().unwrap(),
+            &["list", "--assignee=eng", "--limit", "0", "--json"]
+        );
+    }
+
+    #[test]
+    fn last_comments_reads_a_task_again_only_once_its_comment_count_changes() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path();
+        let folder = root.join("activity");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let list = |n: u64| {
+            std::fs::write(
+                root.join("list.json"),
+                format!(
+                    r#"[{{"id":"p-a","status":"in_progress","issue_type":"task","comment_count":{n}}},
+                        {{"id":"p-quiet","status":"in_progress","issue_type":"task","comment_count":0}}]"#
+                ),
+            )
+            .unwrap()
+        };
+        let comments = |json: &str| std::fs::write(root.join("comments-p-a.json"), json).unwrap();
+        let ids = [
+            "p-a".to_string(),
+            "p-quiet".to_string(),
+            "p-gone".to_string(),
+        ];
+        let reads = || {
+            rig.calls()
+                .iter()
+                .filter(|c| c.first().map(String::as_str) == Some("comments"))
+                .count()
+        };
+
+        list(2);
+        comments(
+            r#"[{"author":"a","text":"x","created_at":"2026-12-17T10:00:00Z"},
+                {"author":"b","text":"y","created_at":"2026-12-17T12:30:00Z"}]"#,
+        );
+        let got = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(
+            got.get("p-a").map(String::as_str),
+            Some("2026-12-17T12:30:00Z")
+        );
+        assert_eq!(got.len(), 1, "no comments, or not listed: nothing to add");
+        assert_eq!(reads(), 1, "a task without comments isn't read");
+
+        last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(reads(), 1, "same count: the time already read stands");
+
+        list(3);
+        comments(r#"[{"author":"c","text":"z","created_at":"2026-12-17T14:00:00Z"}]"#);
+        let got = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(
+            got.get("p-a").map(String::as_str),
+            Some("2026-12-17T14:00:00Z")
+        );
+        assert_eq!(reads(), 2);
+
+        // Its comments gone, it is forgotten: the same count later is read afresh.
+        list(0);
+        assert!(last_comments(&rig.bridge, &p, &ids).unwrap().is_empty());
+        list(3);
+        last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(reads(), 3);
+    }
+
+    /// As after a relaunch: nothing read this run for project `id` is held in memory.
+    fn forget_comment_times(id: &str) {
+        if let Some(map) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            map.remove(id);
+        }
+    }
+
+    #[test]
+    fn last_comments_after_a_launch_reads_only_tasks_whose_comments_changed() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path();
+        let folder = root.join("relaunch");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let ids: Vec<String> = (0..60).map(|n| format!("p-{n}")).collect();
+        let list = |bumped: usize| {
+            let rows: Vec<String> = (0..60)
+                .map(|n| {
+                    let count = if n == bumped { 3 } else { 2 };
+                    format!(r#"{{"id":"p-{n}","status":"in_progress","issue_type":"task","comment_count":{count}}}"#)
+                })
+                .collect();
+            std::fs::write(root.join("list.json"), format!("[{}]", rows.join(","))).unwrap();
+        };
+        for n in 0..60 {
+            std::fs::write(
+                root.join(format!("comments-p-{n}.json")),
+                format!(r#"[{{"author":"a","text":"x","created_at":"2026-12-17T10:{n:02}:00Z"}}]"#),
+            )
+            .unwrap();
+        }
+        // Read in parallel, so counted from the stand-in's own one-line log.
+        let reads = || {
+            std::fs::read_to_string(root.join("comments.log"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        list(usize::MAX);
+        let first = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(first.len(), 60);
+        assert_eq!(reads(), 60);
+
+        forget_comment_times(&p.id);
+        let warm = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(warm, first, "the saved times stand in for the reads");
+        assert_eq!(reads(), 60, "a warm start reads no task's comments");
+
+        // Its count moved and its comments can't be read: no time rather than the old one.
+        list(7);
+        std::fs::remove_file(root.join("comments-p-7.json")).unwrap();
+        let unread = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(unread.len(), 59);
+        assert!(!unread.contains_key("p-7"));
+        assert_eq!(reads(), 61);
+
+        forget_comment_times(&p.id);
+        std::fs::write(
+            root.join("comments-p-7.json"),
+            r#"[{"author":"a","text":"y","created_at":"2026-12-17T15:00:00Z"}]"#,
+        )
+        .unwrap();
+        let moved = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(moved["p-7"], "2026-12-17T15:00:00Z");
+        assert_eq!(
+            reads(),
+            62,
+            "only the task with a new comment is read again"
+        );
+
+        // Saved for another folder, the times don't count here.
+        forget_comment_times(&p.id);
+        let elsewhere = rig.project(crate::store::LOCAL, "chef", root.to_str().unwrap());
+        let mut moved_project = elsewhere.clone();
+        moved_project.id = p.id.clone();
+        last_comments(&rig.bridge, &moved_project, &ids).unwrap();
+        assert_eq!(reads(), 122);
+    }
+
+    #[test]
+    fn last_comments_follows_a_task_whose_comments_were_deleted() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path();
+        let folder = root.join("fewer");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        let ids = ["t-x".to_string()];
+        let set = |count: u64, at: &str| {
+            std::fs::write(
+                root.join("list.json"),
+                format!(r#"[{{"id":"t-x","status":"in_progress","issue_type":"task","comment_count":{count}}}]"#),
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("comments-t-x.json"),
+                format!(r#"[{{"author":"a","text":"x","created_at":"{at}"}}]"#),
+            )
+            .unwrap();
+        };
+        let reads = || {
+            std::fs::read_to_string(root.join("comments.log"))
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        set(3, "2026-12-17T12:00:00Z");
+        last_comments(&rig.bridge, &p, &ids).unwrap();
+        set(2, "2026-12-17T09:00:00Z");
+        let got = last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(got["t-x"], "2026-12-17T09:00:00Z");
+        assert_eq!(reads(), 2);
+        last_comments(&rig.bridge, &p, &ids).unwrap();
+        assert_eq!(reads(), 2, "the lower count, once read, stands");
+    }
+
+    #[test]
+    fn last_comments_reads_several_tasks_at_once() {
+        let rig = crate::bridge::tests::Rig::new();
+        let root = rig.dir.path();
+        let folder = root.join("together");
+        std::fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(crate::store::LOCAL, "chef", folder.to_str().unwrap());
+        std::fs::write(
+            root.join("list.json"),
+            r#"[{"id":"t-a","status":"in_progress","issue_type":"task","comment_count":1},
+                {"id":"t-b","status":"in_progress","issue_type":"task","comment_count":1}]"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("comments-together"), "").unwrap();
+        last_comments(&rig.bridge, &p, &["t-a".into(), "t-b".into()]).unwrap();
+        assert!(
+            !root.join("comments-alone").exists(),
+            "each task's comments were read while another's were"
+        );
+    }
+
+    #[test]
+    fn a_room_snapshot_carries_each_working_tasks_newest_comment_time() {
+        let epic = Bead {
+            issue_type: "epic".into(),
+            ..task("e", "in_progress")
+        };
+        let beads = vec![
+            task("a", "in_progress"),
+            task("quiet", "in_progress"),
+            task("o", "open"),
+            epic,
+        ];
+        let mut asked = Vec::new();
+        let v = with_last_comments(beads, |all, ids| {
+            assert_eq!(all.len(), 4, "the list itself is handed on, not read again");
+            asked = ids.to_vec();
+            [("a".to_string(), "2026-12-18T05:00:00Z".to_string())].into()
+        })
+        .unwrap();
+        assert_eq!(asked, ["a", "quiet"], "only in-progress tasks, not epics");
+        let at = |id: &str| {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["id"] == id)
+                .unwrap()
+                .get("last_comment")
+                .cloned()
+        };
+        assert_eq!(at("a"), Some(serde_json::json!("2026-12-18T05:00:00Z")));
+        assert_eq!(
+            at("quiet"),
+            Some(serde_json::Value::Null),
+            "a working task without comments says so"
+        );
+        assert_eq!(at("o"), None, "only working tasks carry it");
+        assert_eq!(at("e"), None);
+        // It goes to the room: fitting the list to a frame keeps it.
+        let fitted = crate::room::fit_beads(&v);
+        let kept = fitted["beads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["id"] == "a")
+            .unwrap();
+        assert_eq!(kept["last_comment"], "2026-12-18T05:00:00Z");
+        // With nothing in progress there is nothing to read.
+        with_last_comments(vec![task("o", "open")], |_, _| {
+            panic!("read comments for no task")
+        })
+        .unwrap();
+    }
+
     fn task(id: &str, status: &str) -> Bead {
         serde_json::from_value(serde_json::json!({
             "id": id, "status": status, "issue_type": "task"
@@ -854,6 +1737,10 @@ mod tests {
             },
             Bead {
                 labels: vec!["retro".into()],
+                ..task("a", "open")
+            },
+            Bead {
+                labels: vec!["one-reading".into()],
                 ..task("a", "open")
             },
         ] {
@@ -1165,7 +2052,7 @@ mod tests {
        "dependencies":[{"issue_id":"demo-bx9.3","depends_on_id":"demo-bx9","type":"parent-child"}],
        "parent":"demo-bx9"},
       {"id":"demo-bx9.1","title":"Columns","status":"closed","issue_type":"task","closed_at":"2026-12-11T06:34:30Z",
-       "dependencies":[{"issue_id":"demo-bx9.1","depends_on_id":"demo-bx9","type":"parent-child"}]},
+       "close_reason":"Merged in #12","dependencies":[{"issue_id":"demo-bx9.1","depends_on_id":"demo-bx9","type":"parent-child"}]},
       {"id":"demo-bx9","title":"Board view","status":"open","issue_type":"epic","assignee":"eng1"}
     ]"#;
 
@@ -1178,6 +2065,15 @@ mod tests {
         assert_eq!(beads[1].labels, vec!["stalled"]);
         assert_eq!(beads[3].issue_type, "epic");
         assert_eq!(beads[3].assignee.as_deref(), Some("eng1"));
+        assert_eq!(beads[2].close_reason.as_deref(), Some("Merged in #12"));
+        let deferred =
+            parse_list(r#"[{"id":"d-1","status":"open","defer_until":"2026-12-19T00:00:00Z"}]"#)
+                .unwrap();
+        assert_eq!(
+            deferred[0].defer_until.as_deref(),
+            Some("2026-12-19T00:00:00Z")
+        );
+        assert_eq!(beads[0].close_reason, None);
     }
 
     #[test]
@@ -1367,5 +2263,310 @@ mod tests {
         assert!(check_bead_id("a b").is_err());
         assert!(check_bead_id("a;rm").is_err());
         assert!(check_bead_id("").is_err());
+    }
+
+    #[test]
+    fn field_changes_are_this_beads_with_who_and_when() {
+        let out = concat!(
+            r#"{"id":"int-1","kind":"field_change","created_at":"2026-12-11T16:48:06Z","actor":"otter","issue_id":"yoke-a","extra":{"field":"status","new_value":"in_progress","old_value":"open"}}"#,
+            "\n",
+            // A child whose id starts with the same text, and another kind of line, are left out.
+            r#"{"id":"int-2","kind":"field_change","created_at":"2026-12-11T16:49:00Z","actor":"otter","issue_id":"yoke-a.1","extra":{"field":"status","new_value":"closed","old_value":"open"}}"#,
+            "\n",
+            r#"{"id":"int-3","kind":"llm_call","created_at":"2026-12-11T16:50:00Z","actor":"otter","issue_id":"yoke-a"}"#,
+            "\n",
+            r#"{"id":"int-4","kind":"field_change","created_at":"2026-12-11T22:54:25Z","actor":"DROdio","issue_id":"yoke-a","extra":{"field":"priority","new_value":1,"old_value":"2"}}"#,
+            "\n",
+            r#"{"id":"int-5","kind":"field_change","created_at":"2026-12-12T22:22:01Z","actor":"DROdio","issue_id":"yoke-a","extra":{"field":"assignee","new_value":"","old_value":"otter","reason":"released"}}"#,
+            "\n",
+            "not json\n",
+        );
+        let at = |s: &str| s.to_string();
+        assert_eq!(
+            parse_field_changes(out, "yoke-a"),
+            vec![
+                FieldChange {
+                    at: at("2026-12-11T16:48:06Z"),
+                    by: at("otter"),
+                    field: at("status"),
+                    before: Some(at("open")),
+                    after: Some(at("in_progress")),
+                    reason: None
+                },
+                FieldChange {
+                    at: at("2026-12-11T22:54:25Z"),
+                    by: at("DROdio"),
+                    field: at("priority"),
+                    before: Some(at("2")),
+                    after: Some(at("1")),
+                    reason: None
+                },
+                FieldChange {
+                    at: at("2026-12-12T22:22:01Z"),
+                    by: at("DROdio"),
+                    field: at("assignee"),
+                    before: Some(at("otter")),
+                    after: None,
+                    reason: Some(at("released"))
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn every_change_comes_from_bds_audit_events() {
+        // As `bd history ID --events --json` prints them (bd 1.3 and later).
+        let events: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[
+  {"id":"e1","issue_id":"yoke-a","event_type":"created","actor":"jasper","created_at":"2026-12-17T14:23:26-08:00"},
+  {"id":"e2","issue_id":"yoke-a","event_type":"label_added","actor":"jasper","comment":"Added label: size:S","created_at":"2026-12-17T14:23:26-08:00"},
+  {"id":"e3","issue_id":"yoke-a","event_type":"claimed","actor":"otter","old_value":"{\"id\":\"yoke-a\",\"status\":\"open\",\"priority\":2}","new_value":"{\"assignee\":\"otter\",\"status\":\"in_progress\"}","created_at":"2026-12-17T14:31:20-08:00"},
+  {"id":"e4","issue_id":"yoke-a","event_type":"status_changed","actor":"otter","old_value":"{\"id\":\"yoke-a\",\"status\":\"in_progress\",\"priority\":2,\"assignee\":\"otter\"}","new_value":"{\"status\":\"blocked\"}","created_at":"2026-12-17T14:40:00-08:00"},
+  {"id":"e5","issue_id":"yoke-a","event_type":"label_removed","actor":"yoke-pump","comment":"Removed label: size:S","created_at":"2026-12-17T15:00:00-08:00"},
+  {"id":"e6","issue_id":"yoke-a","event_type":"label_renamed","actor":"robin","old_value":"size:M","new_value":"size:L","comment":"Renamed label: 'size:M' to 'size:L'","created_at":"2026-12-17T15:05:00-08:00"},
+  {"id":"e7","issue_id":"yoke-a","event_type":"label_added","actor":"x","comment":"something else","created_at":"2026-12-17T15:06:00-08:00"},
+  {"id":"e8","issue_id":"yoke-a","event_type":"updated","actor":"DROdio","old_value":"{\"status\":\"blocked\",\"priority\":2,\"assignee\":\"otter\"}","new_value":"{\"priority\":1,\"assignee\":\"\",\"title\":\"t\"}","created_at":"2026-12-17T15:10:00-08:00"},
+  {"id":"e9","issue_id":"yoke-a","event_type":"updated","actor":"DROdio","old_value":"{\"priority\":1}","new_value":"{\"priority\":1,\"title\":\"u\"}","created_at":"2026-12-17T15:11:00-08:00"},
+  {"id":"e10","issue_id":"yoke-a","event_type":"closed","actor":"otter","new_value":"Shipped in #9","created_at":"2026-12-17T16:00:00-08:00"},
+  {"id":"e11","issue_id":"yoke-a","event_type":"reopened","actor":"robin","new_value":"not fixed","created_at":"2026-12-17T16:30:00-08:00"},
+  {"id":"e12","issue_id":"yoke-a","event_type":"closed","actor":"ana","old_value":"{\"status\":\"open\",\"priority\":1}","new_value":"{\"status\":\"closed\"}","created_at":"2026-12-17T17:00:00-08:00"}
+]"#,
+        )
+        .unwrap();
+        let change = |at: &str,
+                      by: &str,
+                      field: &str,
+                      before: Option<&str>,
+                      after: Option<&str>,
+                      reason: Option<&str>| FieldChange {
+            at: format!("2026-12-17T{at}-08:00"),
+            by: by.into(),
+            field: field.into(),
+            before: before.map(Into::into),
+            after: after.map(Into::into),
+            reason: reason.map(Into::into),
+        };
+        assert_eq!(
+            parse_events(&events),
+            vec![
+                change("14:23:26", "jasper", "label", None, Some("size:S"), None),
+                // One row for a claim, not also its status and assignee.
+                change("14:31:20", "otter", "claim", None, Some("otter"), None),
+                change(
+                    "14:40:00",
+                    "otter",
+                    "status",
+                    Some("in_progress"),
+                    Some("blocked"),
+                    None
+                ),
+                change("15:00:00", "yoke-pump", "label", Some("size:S"), None, None),
+                change(
+                    "15:05:00",
+                    "robin",
+                    "label",
+                    Some("size:M"),
+                    Some("size:L"),
+                    None
+                ),
+                change("15:10:00", "DROdio", "priority", Some("2"), Some("1"), None),
+                change("15:10:00", "DROdio", "assignee", Some("otter"), None, None),
+                change(
+                    "16:00:00",
+                    "otter",
+                    "status",
+                    None,
+                    Some("closed"),
+                    Some("Shipped in #9")
+                ),
+                change(
+                    "16:30:00",
+                    "robin",
+                    "status",
+                    Some("closed"),
+                    Some("open"),
+                    None
+                ),
+                change(
+                    "17:00:00",
+                    "ana",
+                    "status",
+                    Some("open"),
+                    Some("closed"),
+                    None
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn changes_come_from_bds_events_and_from_interactions_only_when_bd_refuses_them() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("interactions.jsonl"),
+            "{\"kind\":\"field_change\",\"created_at\":\"2026-12-17T10:00:00Z\",\"actor\":\"ana\",\"issue_id\":\"t-3\",\"extra\":{\"field\":\"priority\",\"old_value\":\"2\",\"new_value\":\"1\"}}\n",
+        )
+        .unwrap();
+        // A stand-in bd counts each call; `where` names the folder, `history` answers with
+        // `answer`: events, a refusal or a failure.
+        let (calls, answer) = (tmp.path().join("calls"), tmp.path().join("answer"));
+        let bd = tmp.path().join("bd");
+        std::fs::write(
+            &bd,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nif [ \"$1\" = where ]; then echo '{{\"path\": \"{}\"}}'; exit 0; fi\n. '{}'\n",
+                calls.display(),
+                tmp.path().display(),
+                answer.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let answer_with = |script: &str| std::fs::write(&answer, script).unwrap();
+        let asked = || {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.starts_with("history"))
+                .count()
+        };
+        let home = tempfile::tempdir().unwrap();
+        let b = KitchenBridge::open(crate::store::Store::new(home.path().to_path_buf()));
+        b.set_tool("bd", Some(bd.to_str().unwrap())).unwrap();
+        let p = Project {
+            id: "p".into(),
+            name: "p".into(),
+            folder: tmp.path().to_str().unwrap().into(),
+            kitchen: crate::store::KitchenRef {
+                host: crate::store::LOCAL.into(),
+                name: String::new(),
+            },
+            chief: String::new(),
+            subtitle: String::new(),
+            remote_agent: None,
+            improving: false,
+        };
+        let long = Duration::from_secs(600);
+        let read = |ask_again| {
+            changes_within(&b, &p, "t-3", ask_again).map(|c| {
+                c.into_iter()
+                    .map(|c| format!("{} {}", c.by, c.field))
+                    .collect::<Vec<_>>()
+            })
+        };
+        // bd answers: its events alone, not interactions.jsonl as well.
+        answer_with(
+            r#"echo '[{"event_type":"updated","actor":"ben","old_value":"{\"priority\":2}","new_value":"{\"priority\":0}","created_at":"2026-12-17T11:00:00Z"}]'"#,
+        );
+        assert_eq!(read(long).unwrap(), ["ben priority"]);
+        assert_eq!(asked(), 1);
+        // A failed read is the caller's to show, and is asked again next time.
+        answer_with("echo 'Error: database is locked' >&2; exit 1\n");
+        assert!(read(long).is_err());
+        assert!(read(long).is_err());
+        assert_eq!(asked(), 3);
+        // bd 1.2 refuses the flag: interactions.jsonl, and bd isn't asked for events again while
+        // that answer holds.
+        answer_with("echo 'Error: unknown flag: --events' >&2; exit 1\n");
+        assert_eq!(read(long).unwrap(), ["ana priority"]);
+        assert_eq!(read(long).unwrap(), ["ana priority"]);
+        assert_eq!(asked(), 4);
+        // Once that answer is older than the wait, an upgraded bd is asked, and answers.
+        answer_with("echo '[]'\n");
+        assert!(read(Duration::ZERO).unwrap().is_empty());
+        assert_eq!(asked(), 5);
+        assert!(read(long).unwrap().is_empty());
+        assert_eq!(asked(), 6, "an answer forgets the refusal");
+    }
+
+    #[test]
+    fn a_bd_without_audit_events_is_told_apart_from_a_failed_read() {
+        // bd 1.2.2's answer, as `bd_read` words it.
+        assert!(refuses_events(&BridgeError::Failed(
+            "bd history: Error: unknown flag: --events".into()
+        )));
+        assert!(!refuses_events(&BridgeError::Failed(
+            "bd history: Error: database is locked".into()
+        )));
+        assert!(!refuses_events(&BridgeError::Timeout(
+            "unknown flag".into()
+        )));
+    }
+
+    #[test]
+    fn the_tracker_dir_is_bd_wheres_path() {
+        let out = "Note: a notice {not json}\n{\n  \"database_path\": \"/x/.beads/embeddeddolt\",\n  \"path\": \"/x/.beads\"\n}\n";
+        assert_eq!(tracker_dir(out).unwrap(), "/x/.beads");
+        assert!(tracker_dir("{\"path\": \"relative/.beads\"}").is_err());
+        assert!(tracker_dir("no tracker here").is_err());
+    }
+
+    #[test]
+    fn field_changes_ask_bd_where_once_until_it_is_stale() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (old, new) = (tmp.path().join("old"), tmp.path().join("new"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        let line = |by: &str| {
+            format!("{{\"kind\":\"field_change\",\"created_at\":\"2026-12-17T10:00:00Z\",\"actor\":\"{by}\",\"issue_id\":\"t-1\",\"extra\":{{\"field\":\"priority\",\"old_value\":\"2\",\"new_value\":\"1\"}}}}\n")
+        };
+        std::fs::write(old.join("interactions.jsonl"), line("ana")).unwrap();
+        // A stand-in bd: each `bd where` is counted, and names the folder in `points`.
+        let (calls, points) = (tmp.path().join("calls"), tmp.path().join("points"));
+        std::fs::write(&points, old.to_str().unwrap()).unwrap();
+        let bd = tmp.path().join("bd");
+        std::fs::write(
+            &bd,
+            format!(
+                "#!/bin/sh\necho x >> '{}'\nprintf '{{\"path\": \"%s\"}}\\n' \"$(cat '{}')\"\n",
+                calls.display(),
+                points.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let b = KitchenBridge::open(crate::store::Store::new(home.path().to_path_buf()));
+        b.set_tool("bd", Some(bd.to_str().unwrap())).unwrap();
+        let p = Project {
+            id: "p".into(),
+            name: "p".into(),
+            folder: tmp.path().to_str().unwrap().into(),
+            kitchen: crate::store::KitchenRef {
+                host: crate::store::LOCAL.into(),
+                name: String::new(),
+            },
+            chief: String::new(),
+            subtitle: String::new(),
+            remote_agent: None,
+            improving: false,
+        };
+        let asked = || {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let by = |c: Vec<FieldChange>| c.into_iter().map(|c| c.by).collect::<Vec<_>>();
+        let hour = Duration::from_secs(3600);
+        let read = |ttl| by(field_changes_within(&b, &p, "t-1", ttl).unwrap());
+        assert_eq!(read(hour), ["ana"]);
+        assert_eq!(read(hour), ["ana"]);
+        assert_eq!(asked(), 1, "the folder is asked for once");
+        // The tracker moves. Until the folder is stale its old place reads as no changes, with
+        // no second `bd where`; once stale, bd is asked again.
+        std::fs::remove_file(old.join("interactions.jsonl")).unwrap();
+        std::fs::write(new.join("interactions.jsonl"), line("ben")).unwrap();
+        std::fs::write(&points, new.to_str().unwrap()).unwrap();
+        assert!(read(hour).is_empty());
+        assert_eq!(asked(), 1);
+        assert_eq!(read(Duration::ZERO), ["ben"]);
+        assert_eq!(asked(), 2);
+        // A tracker with no file yet has no changes, isn't an error, and asks bd nothing more.
+        std::fs::remove_file(new.join("interactions.jsonl")).unwrap();
+        assert!(read(hour).is_empty());
+        assert_eq!(asked(), 2);
     }
 }

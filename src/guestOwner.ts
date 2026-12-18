@@ -2,14 +2,16 @@
 // secret links. Each one asks the host's app, which checks the role and does it with the host's
 // own sign-in.
 
+import { Link } from "lucide";
 import { call, render, state } from "./app";
 import { writeClipboard } from "./components/copyButton";
+import { icon } from "./components/icons";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
 import { ROLES, type Member, type RoomRole } from "./room";
-import { ROLE_CARDS, joinedText, linkFor, type LinkView } from "./shareLogic";
+import { ASKED_AGAIN, ROLE_CARDS, joinedText, linkFor, type LinkView } from "./shareLogic";
 
 const label = (r: RoomRole | undefined) => ROLES.find((x) => x.role === r)?.label ?? "Collaborator";
 
@@ -110,10 +112,10 @@ export function ownerPeople(at: At, me: string, readOnly = false): HTMLElement {
   show.disabled = busy;
   const controls = h("div", {}, show, busy ? " · Asking the project owner's Yoke…" : null);
   if (!readOnly) {
-    const pick = h("select", { class: "room-role", "aria-label": "Invite as" }, ...ROLES.map((r) => h("option", { value: r.role }, r.label)));
+    const pick = h("select", { class: "room-role", "aria-label": "Invite as" }, ...ROLES.map((r) => h("option", { value: r.role }, r.label))) as HTMLSelectElement;
     pick.value = st.role;
     pick.addEventListener("change", () => (st.role = pick.value as RoomRole));
-    const copy = button("Copy invite link", () => void invite(at), "link");
+    const copy = button([icon(Link, 14), "Copy invite link"], () => void invite(at), "link link-action");
     copy.disabled = busy;
     controls.prepend(pick, " ", copy, " · ");
   }
@@ -129,7 +131,7 @@ export function ownerPeople(at: At, me: string, readOnly = false): HTMLElement {
           "div",
           {},
           memberAvatar(initials(m.name), m.name, photo(m.photo), null),
-          ` ${m.name} · ${label(m.role)}${m.admitted ? "" : " · waiting"}`,
+          ` ${m.name} · ${label(m.role)}${m.admitted ? "" : m.asked_again ? ` · ${ASKED_AGAIN.toLowerCase()}` : " · waiting"}`,
         );
         if (readOnly) return row;
         row.append(" · ");
@@ -139,7 +141,7 @@ export function ownerPeople(at: At, me: string, readOnly = false): HTMLElement {
             ? h(
                 "span",
                 {},
-                `Remove ${m.name}? They'd need a new invite to come back. `,
+                `Remove ${m.name}? A live secret link to this project would let them back in. `,
                 button(`Remove ${m.name}`, () => ((st.removing = null), void members(key, at, "remove", m.id)), "link"),
                 " · ",
                 button("Keep", () => ((st.removing = null), render()), "link"),
@@ -192,8 +194,8 @@ export function ownerLinks(at: At): HTMLElement {
   const row = (card: (typeof ROLE_CARDS)[number]) => {
     const l = linkFor(links ?? undefined, card.role);
     const acts = l
-      ? [button(`Copy ${card.label} link`, () => void copyLink(at, l), "link"), " · ", button(`Revoke ${card.label} link`, () => void revokeLink(at, l), "link"), l.joined === null ? null : ` · ${joinedText(l.joined)}`]
-      : [button(`Create ${card.label} link`, () => void createLink(at, card.role), "link")];
+      ? [button([icon(Link, 14), `Copy ${card.label} link`], () => void copyLink(at, l), "link link-action"), " · ", button(`Revoke ${card.label} link`, () => void revokeLink(at, l), "link"), l.joined === null ? null : ` · ${joinedText(l.joined)}`]
+      : [button([icon(Link, 14), `Create ${card.label} link`], () => void createLink(at, card.role), "link link-action")];
     for (const b of acts) if (b instanceof HTMLButtonElement) b.disabled = busy;
     return h("div", {}, `${card.label} · `, ...acts);
   };

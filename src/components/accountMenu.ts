@@ -1,6 +1,6 @@
 // The sidebar's bottom row: who is signed in (or Sign up / Sign in), and a menu above it with
 // Settings, Help, Sign out and Yoke's version and updates.
-import { ChevronDown, ChevronRight } from "lucide";
+import { ChevronDown, ChevronRight, LogIn } from "lucide";
 import { call, render, setMode, state } from "../app";
 import { button, h } from "../dom";
 import { avatar } from "../photos";
@@ -128,7 +128,7 @@ export function accountMenu(): HTMLElement {
     const more = iconButton(ChevronDown, "Settings and updates", () => setOpen(!open), "account-more");
     more.setAttribute("aria-haspopup", "menu");
     more.setAttribute("aria-expanded", String(open));
-    row = h("div", { class: "account-row signed-out" }, button("Sign up / Sign in", () => { close(); startSignIn(); }, "btn sign-in"), more);
+    row = h("div", { class: "account-row signed-out" }, button([icon(LogIn), h("span", { class: "label" }, "Sign up / Sign in")], () => { close(); startSignIn(); }, "btn sign-in"), more);
   }
   // A ready update marks the row, so it is seen without opening the menu.
   if (updateReady()) row.append(h("span", { class: "update-dot", role: "img", "aria-label": "Update ready" }));

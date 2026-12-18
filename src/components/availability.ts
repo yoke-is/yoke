@@ -3,11 +3,14 @@ import { render, state } from "../app";
 import { availability, availabilitySettings, configureAvailability, setAvailability, retryAvailability } from "../availability";
 import { button, h } from "../dom";
 import { icon } from "./icons";
+import { browserGuest } from "../platform";
 import "../availability.css";
 
-export function availabilityControl(): HTMLElement | null {
-  if (state.role !== "host") return null;
-  const value = availability.value;
+export function availabilityControl(owner = false): HTMLElement | null {
+  const local = state.role === "host" && !browserGuest;
+  if (!local && !owner) return null;
+  const unavailable = "Here and Away use your own Mac’s Yoke and iMessage setup.";
+  const value = local ? availability.value : null;
   const disabled = availability.busy || !value;
   const modes = h("span", { class: "availability-modes", role: "group", "aria-label": "Here or Away" });
   for (const mode of ["here", "away"] as const) {
@@ -16,10 +19,12 @@ export function availabilityControl(): HTMLElement | null {
     const b = button([h("span", { class: "mode-icon" }, icon(mode === "here" ? House : Smartphone, 12)), h("span", { class: "mode-word" }, word)], () => void setAvailability(mode));
     b.setAttribute("aria-label", word);
     b.setAttribute("aria-pressed", String(value?.mode === mode));
-    b.title = mode === "here" ? "Here: agents post in Yoke only" : "Away: also copy agent feedback to iMessage through Plow";
+    b.title = !local ? unavailable : mode === "here" ? "Here: agents post in Yoke only" : "Away: also copy agent feedback to iMessage through Plow";
+    if (!local) b.setAttribute("aria-description", unavailable);
     b.disabled = disabled;
     modes.append(b);
   }
+  if (!local) return h("span", { class: "availability" }, modes);
   const settings = button(icon(ChevronDown, 12), () => void availabilitySettings(), "availability-settings");
   settings.setAttribute("aria-label", "Here/Away settings");
   settings.setAttribute("aria-expanded", String(availability.open));

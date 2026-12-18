@@ -25,8 +25,14 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   const roomEnv = (person: string): GuestEnv => ({
     ...env,
     changed: () => { env.changed(); emit('guest-changed'); },
+    canvasChanged: source => { if (room === source && sub() === person) emit('guest-canvas'); },
     stale: () => { if (sub() === person) env.stale(); },
     forgotten: (id, joinId) => { if (sub() === person) forgotten(id, joinId); },
+    // A background recovery that settled has nothing left to do until the person opens that project.
+    joined: source => {
+      if (source === room || recoveries.get(source.record.room) !== source) return;
+      recoveries.delete(source.record.room); source.stop(); emit('guest-changed');
+    },
   });
   const thread = (record: RoomRecord | undefined) => Object.entries(record?.events ?? {})
     .sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)))
@@ -37,7 +43,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       return named.type === 'sent' ? { ...named, to: record?.room } : named;
     });
   const drop = () => { room?.stop(); room = null; for (const pending of recoveries.values()) pending.stop(); recoveries.clear(); emit('guest-changed'); };
-  async function openStored(record: GuestRoom['record'], person: string, select = true) {
+  async function openStored(record: GuestRoom['record'], person: string, select = true, wait = true) {
     if (!trusted.includes(record.relay)) throw new Error('This project uses an untrusted relay. Ask the host for a new link.');
     if (room && room.sub === person && sameJoin(room.record, record)) return room;
     let opened = recoveries.get(record.room);
@@ -48,12 +54,13 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       if (room?.record.secret) recoveries.set(room.record.room, room); else room?.stop();
       room = opened; recoveries.delete(record.room);
     }
-    if (fresh) await opened.connect();
+    if (fresh) { const connecting = opened.connect(); if (wait) await connecting; }
     return opened;
   }
+  /** Starts each pending join's recovery without waiting on its sign-in token or socket. */
   async function recoverPending() {
     const person = sub();
-    for (const record of await store.rooms(person)) if (record.secret && trusted.includes(record.relay)) await openStored(record, person, !room);
+    for (const record of await store.rooms(person)) if (record.secret && trusted.includes(record.relay)) await openStored(record, person, !room, false);
   }
   async function notifyLeave(person: string, record: RoomRecord) {
     const { relay, room, member, admitted } = record;
@@ -125,6 +132,18 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = (await openStored(record, person)).view(); break;
       }
       case 'guest_view': result = room?.view() ?? null; break;
+      case 'guest_canvas_take': {
+        result = commandRoom(args.id)?.takeCanvas() ?? { parts: [], resync: false, cursors: [] };
+        break;
+      }
+      case 'guest_canvas_send': {
+        await commandRoom(args.id)?.sendCanvas(args.parts);
+        break;
+      }
+      case 'guest_canvas_cursor': {
+        await commandRoom(args.id)?.sendCanvasCursor(args.cursor);
+        break;
+      }
       case 'list_projects': result = records.filter(r => r.member && !r.secret && trusted.includes(r.relay)).map(r => ({ id: r.room, name: r.projectName || 'Shared project', folder: '', kitchen: { host: "the host's Mac", name: 'kitchen' }, chief: (r.agents as any)?.chief ?? '', subtitle: '', remote_agent: null, improving: false })); break;
       case 'guest_leave': {
         const leaving = commandRoom(args.id);
@@ -142,7 +161,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         break;
       }
       case 'chat_send': {
-        if (args.steer) throw { kind: 'not_in_browser', message: 'Owner steering is not available yet.' };
+        if (args.steer) throw { kind: 'not_in_browser', message: "A steer can't go from the browser. Press Enter to send it as a message." };
         const destination = commandRoom(args.id);
         if (!destination) throw new Error('Open a project first.');
         await destination.send(args.text, args.context, args.cook);

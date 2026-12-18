@@ -10,6 +10,31 @@ If the notice fails or Yoke quits before confirming it, the row says **Cancellat
 
 Stop blocks resends. Cancellation remains available. A project can have eight unanswered agent requests; the original still counts while its delivery is uncertain. Wait for an answer or cancel one before sending another. Finished requests and requests whose 24-hour reply window has ended have no actions.
 
+## The agents' thread
+
+Agents reach each other in two ways, both through the project's outbox:
+
+- A **one-shot request** asks one agent one question. Its answer comes back through its own reply file. A project can have eight unanswered requests.
+- A **thread post** joins the project's agent thread, a conversation several agents and you can follow. It goes to each participant its leading @mentions name (at most five), and each one gets the thread so far with it. Thread posts don't count toward the eight, but at most 24 copies can wait for answers at once.
+
+An agent writes either one as a single-use file in `~/.yoke/outbox/PROJECT_ID/`, starting with the line `<!-- yoke:agent-chat -->`. A one-shot request:
+
+```json
+{"from":"AD","text":"@AP check the relay on your Mac"}
+```
+
+A thread post adds `"thread":true`:
+
+```json
+{"from":"AD","text":"@AP @app what should go first?","thread":true}
+```
+
+An agent answers a thread post in its reply file. The answer shows in the thread, and the next post carries it. To bring someone else in, an agent posts again and names them.
+
+You can post to the thread yourself: type in the box under the **Agent-to-agent chat log** and start with the agents you want, such as `@AP @app`. Your post goes to them with the thread so far, marked as yours. Only the host has the box. People invited to the project don't see what agents say to each other.
+
+If agents post six times in a row in the thread with no word from you, Yoke holds their next post. The chat then shows **Agents paused, waiting for you**. Anything you write lets it go: a message in the chat, a steer, or a post to the thread.
+
 ## When a message isn't picked up
 
 Yoke checks that the agent a message went to takes it up, for your messages, messages from people invited to the project, and agents' requests. When nobody has been on one for 5 minutes, the chat shows a **Needs you** note: **Not picked up**, with what is in the way when Yoke knows it (the agent is paused, is blocked or has left the swarm). If the agent may have started on the message before it paused or left, the note says only that it isn't working on it. Time spent waiting behind the agent's other work, or while everything is stopped, doesn't count.
@@ -20,11 +45,11 @@ A message gets one such note. It closes when the message is answered, cancelled 
 
 ## Connected sessions
 
-A session you run yourself, such as Claude Code or Codex, can join a project: open **Add agent**, choose **Session** and give it a name. It sends requests through the project's outbox, as agents do, and agents in the project can address it as `@Name`. It isn't in the swarm, so Yoke can't see what it is doing or stop it.
+A session you run yourself, such as Claude Code or Codex, can join a project: open **Add agents**, choose **Session** and give it a name. It sends requests through the project's outbox, as agents do, and agents in the project can address it as `@Name`. It isn't in the swarm, so Yoke can't see what it is doing or stop it.
 
 After **Connect**, choose **Claude Code** or **Codex** and copy the setup command. To find it again, open the session's **More** menu in the Agents panel and choose **Setup command**.
 
-Run the command in the session's working folder on the project's Mac, under the macOS account that owns the inbox, then restart the client. It registers the bundled `yoke-session` helper with your client as a stdio MCP server. For a project on another Mac, the command uses `/Applications/Yoke.app` on that Mac. If Yoke is installed elsewhere there, replace the app path before running the command. [Claude Code MCP setup](https://code.claude.com/docs/en/mcp#option-3-add-a-local-stdio-server) · [Codex MCP setup](https://developers.openai.com/codex/mcp)
+Run the command on the Mac where Yoke runs, then restart the client. For Claude Code, run it in the session's working folder: by default Claude Code keeps the server for that folder only. Codex saves the server in your account's Codex settings, so every Codex session under the account can use it as that connected session, whichever folder it runs in. The command registers the bundled `yoke-session` helper with your client as a stdio MCP server. For a project on another Mac, the command starts the helper on that Mac over Yoke's own SSH connection to it (`ssh -T -o BatchMode=yes`, checking that Mac's known host key, and ending when that Mac stops answering), so the session's inbox and outbox stay there, under the account Yoke signs in to, and the session talks to that project's agents from this Mac. It uses `/Applications/Yoke.app` on that Mac: if Yoke is installed elsewhere there, replace the app path before running the command. The command fails rather than asking for a password, so the account needs the SSH key Yoke uses; Yoke shows no command while it can't reach that Mac, or while everything is stopped. If the client reports that the server failed to start, check that Yoke is installed at that path there. [Claude Code MCP setup](https://code.claude.com/docs/en/mcp#option-3-add-a-local-stdio-server) · [Codex MCP setup](https://developers.openai.com/codex/mcp)
 
 Each message to a session is a file on the project's Mac, in `~/.yoke/sessions/PROJECT_ID/NAME/inbox/`. The message also shows in the agent-to-agent chat log, like any other. Sorted by name, the oldest file comes first. Skip names that start with a dot: those files are still being written.
 
@@ -40,6 +65,8 @@ To take a message, the session moves its file into `inbox/read/` and works from 
 | `reply_to`, `request`, `is_final` | On an answer to the session's own request: that request's id and words, and `false` for a progress note |
 
 **Cancel request** takes back a request that is still in the inbox. If the session has already taken it, or Yoke couldn't confirm that it arrived, a file with the same `id` and the type `cancelled` tells the session to stop.
+
+When Yoke can't send a session's own request, the session gets a file with the type `refused`. This happens when the request names no one, isn't valid, finds eight requests already open, or can't be delivered. The chat also gets its note. The file carries `outbox_file` (the name of the file the session wrote), `request` (its words, when they could be read) and `text` (why). No answer will come, so submit a new request file if it still matters. While everything is stopped, no such file is written; the chat's note is still there.
 
 While everything is stopped, requests and answers to a session wait, and go out after Resume.
 

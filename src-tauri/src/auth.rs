@@ -6,7 +6,6 @@
 use crate::yoke_account::Profile;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
-use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read as _, Write};
@@ -17,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 const SCOPES: &str = "openid profile email offline_access user:org:read";
+pub(crate) const OPEN_YOKE_URL: &str = "yoke://open";
 /// How long a browser tab can sit before sign-in gives up on it.
 const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
 
@@ -149,33 +149,26 @@ pub struct Keychain {
     pub service: String,
 }
 
-/// `errSecItemNotFound`.
-const NOT_FOUND: i32 = -25300;
-
 impl Vault for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
-        match passwords::get_generic_password(&self.service, "refresh") {
-            Ok(bytes) => String::from_utf8(bytes)
+        match crate::keychain::get(&self.service, "refresh") {
+            Ok(Some(bytes)) => String::from_utf8(bytes)
                 .map(Some)
                 .map_err(|_| "the Keychain item isn't text".into()),
-            Err(e) if e.code() == NOT_FOUND => Ok(None),
-            Err(e) => Err(format!("Keychain read failed ({})", e.code())),
+            Ok(None) => Ok(None),
+            Err(code) => Err(format!("Keychain read failed ({code})")),
         }
     }
     fn set(&self, token: &str) -> Result<(), String> {
         if token.is_empty() {
             return self.clear();
         }
-        passwords::set_generic_password(&self.service, "refresh", token.as_bytes())
-            .map_err(|e| format!("Keychain write failed ({})", e.code()))
+        crate::keychain::set(&self.service, "refresh", token.as_bytes())
+            .map_err(|code| format!("Keychain write failed ({code})"))
     }
     fn clear(&self) -> Result<(), String> {
-        match passwords::delete_generic_password(&self.service, "refresh") {
-            Err(e) if e.code() != NOT_FOUND => {
-                Err(format!("Keychain delete failed ({})", e.code()))
-            }
-            _ => Ok(()),
-        }
+        crate::keychain::delete(&self.service, "refresh")
+            .map_err(|code| format!("Keychain delete failed ({code})"))
     }
 }
 
@@ -722,12 +715,12 @@ fn await_callback(
         }
         let target = line.split_whitespace().nth(1).unwrap_or("");
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
-        let mut reply = |status: &str, text: &str| {
-            let page = format!("<!doctype html><meta charset=utf-8><title>Yoke</title><p style=\"font:16px system-ui;margin:3em\">{text}</p>");
-            let _ = write!(stream.0, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+        let mut reply = |status: &str, text: &str, head: &str| {
+            let page = format!("<!doctype html><meta charset=utf-8><title>Yoke</title>{head}<p style=\"font:16px system-ui;margin:3em\">{text}</p>");
+            let _ = write!(stream.0, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
         };
         if path != "/callback" {
-            reply("404 Not Found", "Not found.");
+            reply("404 Not Found", "Not found.", "");
             continue;
         }
         let param = |k: &str| {
@@ -741,6 +734,7 @@ fn await_callback(
             reply(
                 "400 Bad Request",
                 "This sign-in didn't start in this copy of Yoke. Start again from Yoke.",
+                "",
             );
             return Err(AuthError::Refused("state mismatch".into()));
         }
@@ -750,13 +744,18 @@ fn await_callback(
                 Some(url) => {
                     let _ = write!(stream.0, "HTTP/1.1 303 See Other\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 }
-                None => reply("200 OK", "Signed in. Back to Yoke."),
+                None => reply(
+                    "200 OK",
+                    &format!("Signed in. Back to Yoke. <a href=\"{OPEN_YOKE_URL}\">Open Yoke</a>"),
+                    &format!("<meta http-equiv=\"refresh\" content=\"0; url={OPEN_YOKE_URL}\">"),
+                ),
             }
             return Ok(code);
         }
         reply(
             "400 Bad Request",
             "Sign-in didn't finish. Go back to Yoke to try again.",
+            "",
         );
         return Err(AuthError::Refused(
             param("error")
@@ -1303,7 +1302,7 @@ pub(crate) mod tests {
             out.contains("\r\nLocation: https://relay.test/signed-in\r\n"),
             "{out}"
         );
-        // Without one, a one-line page says so where it is.
+        // Without one, the loopback page still offers to open the app.
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let browser = full(format!(
@@ -1312,7 +1311,18 @@ pub(crate) mod tests {
         await_callback(&l, "s2", wait(), &AtomicBool::new(false), None).unwrap();
         let out = browser.join().unwrap();
         assert!(out.starts_with("HTTP/1.1 200 OK"), "{out}");
-        assert!(out.contains("Signed in. Back to Yoke."), "{out}");
+        assert!(
+            out.contains("http-equiv=\"refresh\" content=\"0; url=yoke://open\""),
+            "{out}"
+        );
+        assert!(
+            out.contains("<a href=\"yoke://open\">Open Yoke</a>"),
+            "{out}"
+        );
+        assert!(
+            out.contains("\r\nReferrer-Policy: no-referrer\r\n"),
+            "{out}"
+        );
         // An address that would split the header stays on the loopback page.
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();

@@ -108,6 +108,26 @@ pub enum Reply {
     },
 }
 
+impl Reply {
+    /// The reply as a guest receives it: without whether an item is still the host's own or its
+    /// title was typed ([`crate::library::Item::host_added`], `titled`), which only the host's
+    /// agents use.
+    pub fn for_guests(mut self) -> Self {
+        match &mut self {
+            Reply::Items { items } => {
+                for item in items {
+                    (item.host_added, item.titled) = (false, false);
+                }
+            }
+            Reply::Added { item } | Reply::Changed { item } => {
+                (item.host_added, item.titled) = (false, false);
+            }
+            _ => {}
+        }
+        self
+    }
+}
+
 /// One part of a Library message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -296,6 +316,13 @@ pub fn is_library(body: &str) -> bool {
     body.starts_with(PREFIX)
 }
 
+/// Reads the request id from a Library part's wire id without opening it, so it is unverified.
+pub fn request_id(body: &str) -> Option<&str> {
+    let (id, _) = body.split_once('.')?;
+    let (req, _) = id.strip_prefix(PREFIX)?.rsplit_once('-')?;
+    Some(req)
+}
+
 /// Opens a sealed Library part from `sender`.
 pub fn open(key: &RoomKey, sender: Sender, room: &str, body: &str) -> Result<Part, String> {
     let (id, plain) = key
@@ -468,6 +495,40 @@ fn decode(data: &str) -> Result<Message, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guest_never_learns_whether_an_item_is_still_the_hosts() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = crate::library::Library::of(dir.path(), "P1").unwrap();
+        let item = lib
+            .add(
+                crate::library::NewItem {
+                    kind: Some(crate::library::Kind::Url),
+                    url: Some("https://example.com".into()),
+                    title: "Site".into(),
+                    titled: true,
+                    ..Default::default()
+                },
+                "Pat",
+                1,
+            )
+            .unwrap();
+        assert!(item.host_added && item.titled);
+        for reply in [
+            Reply::Items {
+                items: vec![item.clone()],
+            },
+            Reply::Added { item: item.clone() },
+            Reply::Changed { item: item.clone() },
+        ] {
+            let sent = serde_json::to_string(&reply.for_guests()).unwrap();
+            assert!(
+                !sent.contains("host_added") && !sent.contains("titled"),
+                "{sent}"
+            );
+            assert!(sent.contains("https://example.com"), "{sent}");
+        }
+    }
     use crate::seal::RoomKey;
 
     fn parts_of(key: &RoomKey, sender: Sender, frames: &[Frame]) -> Vec<Part> {
@@ -484,7 +545,8 @@ mod tests {
         let header = Reply::Content {
             mime: "image/png".into(),
         };
-        let frames = seal_reply(&key, "r1", &new_req(), "m1", true, &header, &bytes).unwrap();
+        let req = new_req();
+        let frames = seal_reply(&key, "r1", &req, "m1", true, &header, &bytes).unwrap();
         assert!(frames.len() > 1);
         for f in &frames {
             assert_eq!(f.kind, REPLY_KIND);
@@ -492,6 +554,7 @@ mod tests {
             // The relay refuses a body over 256 KB.
             assert!(f.body.as_ref().unwrap().len() < 256 * 1024);
             assert!(is_library(f.body.as_ref().unwrap()));
+            assert_eq!(request_id(f.body.as_ref().unwrap()), Some(req.as_str()));
         }
         let mut a = Assembler::default();
         let now = Instant::now();
@@ -626,6 +689,8 @@ mod tests {
             added_by: "Sam".into(),
             added_at: 0,
             inline_text: false,
+            host_added: false,
+            titled: false,
         };
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 10).is_ok());
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 11).is_err());

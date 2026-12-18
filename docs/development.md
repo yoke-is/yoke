@@ -64,6 +64,12 @@ it writes to `~/.yoke/replies/<message-id>.md`; `target/debug/yoke-chat --thread
 sends through a project's chat thread and waits for the answer; and `target/debug/yoke-live`
 drives the agent live view (peek, brief, type).
 
+`target/debug/yoke-roundtrip --isolated` needs no swarm and messages no one. It makes a throwaway home
+with a stand-in `ssh` and `kitchen`, refuses to go on unless the app's scripts see that folder as their
+home, and runs them for a ticket and its reply, an agent request and its answer, and a request to a
+connected session and its answer. It exits non-zero naming the step that failed; `--keep` leaves the
+folder for a look.
+
 ## Changelog
 
 [yoke.is/changelog](https://yoke.is/changelog) has one plain-language entry per user-facing change on `main`. The `Changelog sync` workflow (`.github/workflows/changelog-sync.yml`) runs on every push to `main`: `scripts/changelog/build-changelog.mjs` leaves out commits yoke.is already has, records chores, CI, docs, version bumps and commits that change no product file as skips, and sends the rest to Claude Haiku (`claude-haiku-5-5`) in batches of 8, through headless Claude Code (`claude -p`) on a Claude subscription rather than an API key. The model writes a title, a summary, up to four bullets, a type (feature, enhancement, bug fix) and one to three areas, or judges the commit not user-facing. The script posts both to yoke.is, which emails subscribers about new entries: at most 10 from one run, and none for a commit more than 3 days old. An entry that contains an email address, key, file path, PR number or bead id is held back and written again on the next run. `Changelog health` runs daily and fails if a commit older than 2 hours is in neither list.
