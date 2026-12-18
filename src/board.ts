@@ -50,6 +50,9 @@ import {
   columnTitle,
   commentTicket,
   newestComments,
+  posted,
+  type Posted,
+  unlisted,
   splitComments,
   auditLog,
   createdEntry,
@@ -307,6 +310,8 @@ class Board {
   /** A title or comment write is in flight; each control waits only for its own. */
   private renaming = false;
   private posting = false;
+  /** Comments bd took from this window that its reads of the task don't list yet, by task. */
+  private postedHere = new Map<string, Posted[]>();
   /** Priorities set here and not yet settled by bd: a poll that ran before can't undo them. */
   private pending = new Map<string, number>();
   /** bd's last list as it came, and its version: a poll that finds it unchanged reads it again. */
@@ -879,10 +884,26 @@ class Board {
     this.posting = false;
     if (actor !== null) {
       if (!keepDraft) this.draft = "";
-      if (!(await this.tell(commentTicket(b, actor, text)))) this.toast("Posted, but couldn't tell the Concierge.");
+      // bd holds it now: it shows on the task at once, whatever the read back or the ticket take.
+      const listed = this.detail?.id === b.id && this.detail.data && !("kind" in this.detail.data) ? this.detail.data.comments : [];
+      const mine = posted({ author: actor, text: text.trim(), created_at: new Date().toISOString() }, listed);
+      this.postedHere.set(b.id, [...(this.postedHere.get(b.id) ?? []), mine]);
+      this.render();
+      void this.tell(commentTicket(b, actor, text)).then(
+        (told) => told || this.toast("Posted, but couldn't tell the Concierge."),
+        () => this.toast("Posted, but couldn't tell the Concierge."),
+      );
       await this.reload(b.id);
     }
     this.render();
+  }
+
+  /** A task's comments as bd last listed them, with any posted here that it doesn't list yet. */
+  private withPosted(id: string, listed: BeadDetail["comments"]): BeadDetail["comments"] {
+    const mine = unlisted(this.postedHere.get(id) ?? [], listed);
+    if (mine.length) this.postedHere.set(id, mine);
+    else this.postedHere.delete(id);
+    return [...listed, ...mine.map((p) => p.comment)];
   }
 
   /** A card from the host's snapshot: loading until it arrives. */
@@ -2249,7 +2270,7 @@ class Board {
         }) : null,
         this.room ? (hasCanvas(b.issue_type) ? this.hostCanvasesSection(b.id) : null) : fromList ? null : this.canvasesSection(b.id, data.comments),
         // The host's snapshot carries no comments: say so rather than count none.
-        ...(this.room ? [h("p", { class: "muted" }, "Comments stay on the project owner's Mac.")] : fromList ? [fromList] : this.commentsAndLog(b, data.comments)),
+        ...(this.room ? [h("p", { class: "muted" }, "Comments stay on the project owner's Mac.")] : fromList ? [fromList] : this.commentsAndLog(b, this.withPosted(b.id, data.comments))),
       ].filter((n): n is HTMLElement => n !== null);
     }
     const head = this.taskHeader(id, data);

@@ -731,6 +731,25 @@ export function newestComments(comments: readonly Comment[]): Comment[] {
   return [...comments].reverse().sort((a, b) => time(b) - time(a));
 }
 
+/** A comment bd took from this window, with how many like it the task listed when it was
+ *  posted: it is bd's own once a read lists more than that. */
+export interface Posted {
+  comment: Comment;
+  before: number;
+}
+
+const sameComment = (a: Comment, b: Comment) => a.author === b.author && a.text.trim() === b.text.trim();
+
+export function posted(comment: Comment, listed: readonly Comment[]): Posted {
+  return { comment, before: listed.filter((c) => sameComment(c, comment)).length };
+}
+
+/** The posted comments a read of the task doesn't list yet: a slow or failed read, or one that
+ *  started before the write, would otherwise take a comment bd already holds off the task. */
+export function unlisted(mine: readonly Posted[], listed: readonly Comment[]): Posted[] {
+  return mine.filter((p) => listed.filter((c) => sameComment(c, p.comment)).length <= p.before);
+}
+
 /** One change of who is Accountable for a task, as the host's app logged it. */
 export interface AccountableChange {
   at: number;
