@@ -8097,7 +8097,7 @@ mod tests {
     /// Every place outside guest.rs that asks what this whole Mac is, with its question.
     const SITES: &[&str] = &[
         "lib.rs host_only_refusal reads",
-        "lib.rs list_projects != Host",
+        "lib.rs list_projects == Host",
         "lib.rs capture_anywhere_key == Guest",
         "lib.rs host_work_paused != Host",
         "lib.rs app_mode reads",
