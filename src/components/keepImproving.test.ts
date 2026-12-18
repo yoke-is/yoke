@@ -49,6 +49,8 @@ describe("Keep improving switch", () => {
     await vi.waitFor(() => expect(b.disabled).toBe(false));
     expect(call).toHaveBeenCalledWith("set_improving", { id: "site", on: true });
     expect(tellConcierge.mock.calls[0][1]).toContain("Keep improving is now on for Site");
+    // Sent unwatched: a paused Concierge takes it later without a note in Needs your answer.
+    expect(tellConcierge.mock.calls[0][2]).toBe(true);
   });
 
   it("asks the Concierge to take it down when turned off", async () => {
@@ -56,6 +58,7 @@ describe("Keep improving switch", () => {
     await vi.waitFor(() => expect(tellConcierge).toHaveBeenCalled());
     expect(call).toHaveBeenCalledWith("set_improving", { id: "site", on: false });
     expect(tellConcierge.mock.calls[0][1]).toContain("Keep improving is now off for Site");
+    expect(tellConcierge.mock.calls[0][2]).toBe(true);
   });
 
   it("a failed save leaves the switch as it was and tells nobody", async () => {

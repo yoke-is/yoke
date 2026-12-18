@@ -21,7 +21,7 @@ async function setup(fail = false, guest = false, list?: () => Promise<Record<st
     if (cmd === "beads_list") return [{ ...bead }];
     if (cmd === "bead_show") return { bead: { ...bead }, comments: [] };
     if (cmd === "host_name") return "DROdio";
-    if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
+    if (cmd === "room_view") return { online: true, members, held: [] };
     if (cmd === "accountable_list") return list ? list() : { ...chosen };
     if (cmd === "accountable_set") {
       if (fail) throw { kind: "invalid", message: "nope" };
@@ -133,7 +133,7 @@ it("a task an agent filed from someone's chat message defaults to that person", 
     if (cmd === "beads_list") return [{ ...filed }];
     if (cmd === "bead_show") return { bead: { ...filed }, comments: [] };
     if (cmd === "host_name") return "DROdio";
-    if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
+    if (cmd === "room_view") return { online: true, members, held: [] };
     if (cmd === "accountable_list") return {};
     return null;
   });

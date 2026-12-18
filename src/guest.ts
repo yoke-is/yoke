@@ -16,15 +16,19 @@ import { quotedContext } from "./components/chatReply";
 import { dropScrollers, showInChat } from "./components/chatView";
 import { dropComposers } from "./components/composer";
 import { openJobs } from "./components/dialogs";
-import { admittedOwner, isGuestIn, viewerIn, viewerOf } from "./role";
+import { admittedOwner, isGuestIn, shutOut, viewerIn, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from "./signin";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
+import { projectAccountableGuest } from "./components/projectAccountable";
 import { browserGuest } from "./platform";
 import { parseInvitePath } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
+import { confirmDialog } from "./components/confirmDialog";
+import { icon } from "./components/icons";
+import { LogOut } from "lucide";
 
 /** The invite link's fragment field `key`, if it matches `valid`. */
 function fragmentField(link: string, key: string, valid: RegExp): string | null {
@@ -351,6 +355,8 @@ export function watchGuest(onRefresh?: (room: GuestView) => void) {
   // A hosting Mac can leave one room and join another without a new window.
   if (watching) return;
   watching = true;
+  // A guest removed while Yoke was closed: the room no longer connects, so no change comes.
+  if (state.joined && leavesOnItsOwn(state.joined)) void leaveShutOut(state.joined);
   const refresh = async () => {
     const room = await refreshGuest();
     if (room) onRefresh?.(room);
@@ -383,6 +389,13 @@ async function refreshGuest() {
   const v = await call<GuestView | null>("guest_view").catch(() => null);
   if (!v || v.room !== room || state.joined?.room !== room || leavePending || (browserGuest && state.selected !== room)) return;
   state.joined = v;
+  if (leavesOnItsOwn(v)) {
+    // Nothing more to tell someone who is out.
+    clearTimeout(telling);
+    tellBy = 0;
+    void leaveShutOut(v);
+    return;
+  }
   const viewer = v.access === "viewer";
   if (viewer !== wasViewer) {
     wasViewer = viewer;
@@ -423,6 +436,8 @@ export function guestBanner(p?: Project): HTMLElement | null {
     ? "This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another."
     : v.removed
       ? "The host removed you from this project. Leave it to join another."
+      : v.other_account
+      ? "You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another."
       : v.problem
       ? v.problem
       : !v.connected
@@ -436,8 +451,29 @@ export function guestBanner(p?: Project): HTMLElement | null {
   const slot = `guest:${v.room}`;
   // All clear: the next notice in this room shows, even one closed before.
   if (!why) forgetBanner(slot);
-  if (!why || isClosed(slot, why)) return null;
-  return h("div", { class: "banner" }, h("span", {}, why), h("span", { class: "spacer" }), closeControl(slot, why, "Close this notice"));
+  // A close saved by an older build that let it be closed doesn't hide the way out.
+  if (!why || (!shutOut(v) && isClosed(slot, why))) return null;
+  // Nothing is left to do in a project the guest is shut out of but leave it, so the notice does that in one press.
+  const out = shutOut(v) ? button(leavePending ? "Leaving…" : "Leave project", () => void leaveRoom(p?.id ?? v.room), "btn") : null;
+  if (out) (out as HTMLButtonElement).disabled = leavePending;
+  // Shut out, the notice is the way out, so it stays until they leave.
+  return h("div", { class: "banner" }, h("span", {}, why), h("span", { class: "spacer" }), out, out ? null : closeControl(slot, why, "Close this notice"));
+}
+
+/** The sidebar's Leave for the joined project: a press asks first, unless the guest is shut out already. */
+export function guestLeaveButton(p: Project): HTMLElement | null {
+  const v = state.joined;
+  if (!v || !isGuestIn(p.id) || v.room !== p.id) return null;
+  const label = `Leave ${p.name}`;
+  const go = () => void leaveRoom(p.id);
+  const b = withContext(
+    button(icon(LogOut, 14), () => (shutOut(v) ? go() : confirmDialog({ title: `Leave ${p.name}?`, detail: "You'd need a new invite to come back.", yes: "Leave project", from: b, act: go })), "trash leave"),
+    controlContext("Leave this project"),
+  );
+  (b as HTMLButtonElement).disabled = leavePending;
+  b.setAttribute("aria-label", label);
+  b.setAttribute("title", label);
+  return b;
 }
 
 let leaving = false;
@@ -477,6 +513,7 @@ export function guestFacts(p?: Project): HTMLElement {
     h("dt", {}, "You"),
     h("dd", {}, `${me?.user_id === v.member ? shownName(me) : v.name}${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ", invited to this project"}`),
     ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member)), h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
+    ...(p ? projectAccountableGuest(p) : []),
     h("dt", {}, "Jobs"),
     h("dd", {}, button(owner ? "Edit jobs" : "See jobs", () => p && openJobs(p.id), "link")),
     h("dt", {}, "Project"),
@@ -484,13 +521,81 @@ export function guestFacts(p?: Project): HTMLElement {
   );
 }
 
-async function leaveRoom(room: string) {
-  if (state.joined?.room !== room || leavePending) return;
+/** The host removed this guest, or stopped sharing or deleted the project. Not a guest the relay
+ *  only stopped letting in (4001, which a sign-in to another account also gets), nor one whose
+ *  account left the host's organization (`left_org`): signing in to the right one fixes those. */
+const leavesOnItsOwn = (v: GuestView) => v.removed && !v.left_org && (v.revoked === true || v.deleted === true);
+
+/** What a guest is told once their Yoke has left a project the host shut them out of. Kept in
+ *  storage until shown, since leaving reloads a guest's window. */
+const SHUT_OUT_NOTE = "yoke.guest.shutOutNote";
+/** The room this window is leaving on its own now, so refreshes meanwhile don't start another
+ *  leave. A leave that fails is tried again at the next refresh (the window back in front, or a
+ *  change from the room), and a room joined again can be left again. */
+let autoLeaving: string | null = null;
+
+/** The words of that note. */
+export function shutOutNote(v: GuestView, project: string): string {
+  const host = v.host?.name?.trim() || "The host";
+  return v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`;
+}
+
+/** Leave a project the host shut this guest out of, as Leave does, so the project goes from the
+ *  sidebar and this Yoke can take a new invite. */
+async function leaveShutOut(v: GuestView) {
+  if (autoLeaving === v.room || leavePending) return;
+  autoLeaving = v.room;
+  try {
+    // At the window's start the project list may not be in yet: its name goes in the note.
+    if (!state.projects.some((p) => p.id === v.room)) await loadProjects().catch(() => {});
+    const note = shutOutNote(v, state.projects.find((p) => p.id === v.room)?.name || "the project");
+    try {
+      localStorage.setItem(SHUT_OUT_NOTE, JSON.stringify({ room: v.room, note }));
+    } catch {
+      /* told now instead, unless leaving reloads */
+    }
+    const left = await leaveRoom(v.room);
+    // A reloading window shows the kept note when it starts again.
+    if (left === "left") tellShutOut(note);
+    else if (left === "failed") forgetShutOutNote();
+  } finally {
+    autoLeaving = null;
+  }
+}
+
+function forgetShutOutNote() {
+  try {
+    localStorage.removeItem(SHUT_OUT_NOTE);
+  } catch {
+    /* nothing kept */
+  }
+}
+
+/** Show the note of a project left on its own, once; after a reload, at the window's start,
+ *  unless that project is still joined (the window closed before the leave went through). */
+export function tellShutOut(note?: string) {
+  let kept: { room?: string; note?: string } | null = null;
+  try {
+    kept = JSON.parse(localStorage.getItem(SHUT_OUT_NOTE) ?? "null");
+  } catch {
+    /* only the note passed in */
+  }
+  forgetShutOutNote();
+  const text = note ?? (kept?.room && kept.room !== state.joined?.room ? kept.note : undefined);
+  if (text) toast(text);
+}
+
+/** Whether the guest left; a guest's own window reloads to start over. */
+async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed"> {
+  if (state.joined?.room !== room || leavePending) return "failed";
   leavePending = true;
   render();
   try {
     await call("guest_leave", browserGuest ? { id: room } : {});
-    if (browserGuest || state.role === "guest") return location.reload();
+    if (browserGuest || state.role === "guest") {
+      location.reload();
+      return "reloading";
+    }
     // The host's own drafts and terminals stay on screen.
     await Promise.allSettled([
       import("./canvas/live").then((m) => m.guestLeft()),
@@ -508,8 +613,10 @@ async function leaveRoom(room: string) {
       joinError = null;
       setMode({ kind: "add" });
     }
+    return "left";
   } catch (e) {
     toast((e as UiError).message);
+    return "failed";
   } finally {
     leavePending = false;
     render();

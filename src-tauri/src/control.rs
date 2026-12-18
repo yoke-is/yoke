@@ -3499,6 +3499,7 @@ mod tests {
         Event::Sent {
             ticket: None,
             group_id: None,
+            unwatched: false,
             id: id.into(),
             at: 1,
             text: text.into(),

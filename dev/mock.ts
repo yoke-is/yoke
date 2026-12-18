@@ -42,8 +42,8 @@
 //   firstsignin         the person is DROdio in a 'Yoke project' organization
 //   folder              a Claude login in its own folder, not yet asked about your projects
 //   grok                a Plow alias for Grok is configured
-//   hands               the Hands list has items
-//   handsfail           saving that the Hands list was shown today fails once, to show the retry
+//   hands               the Inbox lists two things only you can do
+//   held                with members: an admitted member's message to @AD waits for the host's Approve
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
@@ -63,7 +63,7 @@
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   members=N           the first room is open with N admitted people and one waiting; the Share
-//                       dialog also needs relay=up, and update=none keeps the update toast away
+//                       dialog also needs relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
 //   merge=N             one more needs-you task asking to merge PR #N (default 49)
 //   mode=fresh          a first run: no projects until Host setup opens one
@@ -91,6 +91,7 @@
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
 //   photos              every other room member has a photo
 //   posted              the local Concierge posts unasked, as from its outbox
+//   removed             the host removed the guest (mode=guest) from the room; it is still on screen
 //   presence=away|auto|failed|setup|demo  Here/Away: Away (auto: by the timer, with one copy
 //                       pending; failed: a copy failed), no chat chosen yet, or one copy pending
 //   pressfail=timeout|unreachable|failed  the page's first Press Enter fails that way
@@ -102,6 +103,8 @@
 //   realthread          the local thread is read from dev/thread.local.jsonl
 //   relay=up            the relay answers, so Share and Invite people show
 //   release=VERSION     What's new shows the bundled release notes for VERSION
+//   revoked[=deleted]   the relay said the host removed the guest (mode=guest or joined), or the
+//                       host stopped sharing: the guest's Yoke leaves on its own
 //   remote[=KIND]       remote projects fail over ssh: identity, identity-unconfirmed, local-access,
 //                       local-key, login, refused, dns or swarm-down; otherwise no route to host
 //   remote-recovery     a remote permission recovery, with no network calls
@@ -119,8 +122,10 @@
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopped[=unreadable]  everything is stopped (by the key, or by an unreadable record)
+//   testserver          a project shared from here is on Yoke's test server, with Move to the live server
 //   unreachable         remote hosts are unreachable
-//   update=none|error   no update is offered, or the check fails; default: one is ready
+//   update=ready|error  an update is ready (its prompt opens a second after load), or the
+//                       check fails; default: none is offered, so no prompt covers a shot
 //   updated             the page reloaded after an update (the mock sets it)
 //   visual-work         the production media renderer fixture
 //   voice[=denied|notyou|unchecked]  the mock's voice replay: mic denied, or a voice judged not
@@ -195,7 +200,7 @@ const photoOf = (i: number) => (params.has("photos") && i % 2 === 0 ? { photo: `
 if (params.has("members")) {
   const names = ["Sam Ortiz", params.has("namesakes") ? "Sam Ortiz" : "Priya Nair", "Bo Chen", "Ada Lovelace", "Kenji Sato", "Lena Fischer", "Omar Haddad"];
   const n = Math.min(Number(params.get("members")) || 3, names.length);
-  rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true, ...photoOf(i) })), { id: "mw", name: "Wren Ito", admitted: false, ...photoOf(8), ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}), ...(params.get("waiting") === "again" ? { asked_again: true } : {}) }] });
+  rooms.set("01SEEDLOCAL", { online: true, held: [], members: [...names.slice(0, n).map((name, i) => ({ id: `m${i}`, name, admitted: true, ...photoOf(i) })), { id: "mw", name: "Wren Ito", admitted: false, ...photoOf(8), ...(params.get("waiting") === "viewer" ? { role: "viewer" } : {}), ...(params.get("waiting") === "again" ? { asked_again: true } : {}) }] });
 }
 // `?people=1`: the People page as a host sees it: they own the agents, and two guests are in the first project's room.
 const peopleDemo = params.has("people");
@@ -216,10 +221,13 @@ if (params.has("dms") && params.get("mode") === "guest") {
     { id: "dm-2", from: "m0", to: "host-me", text: "No rush, just not in the main thread.", at: t + 60_000, delivered: true, when: t + 60_000 },
   ]]]));
 }
-if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, hold: false, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner" }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
+if (peopleDemo) rooms.set("01SEEDLOCAL", { online: true, held: [], members: [{ id: "m0", name: "Priya Nair", admitted: true, role: "owner" }, { id: "m1", name: "Sam Ortiz", admitted: true, role: "viewer" }] });
 // Wren has written already: the host's app holds a message from someone not admitted yet.
 if (params.has("members"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.push({ member: "mw", id: "held-wren-1", text: "Hi! Could the Concierge add me to the launch checklist?" });
+// `&held`: an admitted member's message to a named agent waits for the host's Approve too.
+if (params.has("members") && params.has("held"))
+  (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-sam-1", text: "@AD can you draft the release notes for v0.2 from the merged PRs?", cook: "AD" });
 if (params.has("members") && params.has("requests"))
   (rooms.get("01SEEDLOCAL") as { requests?: unknown[] }).requests = [
     { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },
@@ -328,7 +336,7 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false })] : []),
     ]
   : [];
-// Updates: `?update=ready` (default), `?update=none` or `?update=error`; `?noauto=1` starts
+// Updates: `?update=none` (default), `?update=ready` or `?update=error`; `?noauto=1` starts
 // with the launch check off. Checks take a second; "Restart to update" reloads at v0.2.0.
 const AUTO_KEY = "yoke-mock-auto-update";
 const BACKLOG_SWEEP_KEY = "yoke-mock-backlog-sweep";
@@ -447,6 +455,17 @@ if (MERGE_PR) NEEDS_BEADS.push({ id: "yoke-m1", title: "Land the voice composer"
 if (!hooli) SAMPLE_BEADS.push(...NEEDS_BEADS);
 /** Priorities changed from a card's pill, over whatever the beads say. */
 const priorities = new Map<string, number>();
+/** Each change to a task's status, priority, assignee or labels, and each claim, as
+ *  `bd history --events` reads them. The mock agent claimed
+ *  its task and asked for a person an hour ago, with its own bd calls. */
+const fieldLog: { bead: string; at: string; by: string; field: string; before: string | null; after: string | null }[] = [
+  { bead: "yoke-7k2.7", at: new Date(Date.now() - 65 * 60_000).toISOString(), by: "mock", field: "claim", before: null, after: "mock" },
+  { bead: "yoke-7k2.7", at: new Date(Date.now() - 60 * 60_000).toISOString(), by: "mock", field: "label", before: null, after: "needs-you" },
+];
+const logField = (bead: string, field: string, before: unknown, after: unknown) => {
+  const text = (v: unknown) => (v === null || v === undefined || v === "" ? null : String(v));
+  if (text(before) !== text(after)) fieldLog.push({ bead, at: new Date().toISOString(), by: "Me", field, before: text(before), after: text(after) });
+};
 type MockKitchen = { host: string; name: string; id?: string; before?: string; result: string; problem?: string };
 /** The kitchens a stop leaves: `?stopped=partial` has one still running and one out of reach. */
 const stoppedKitchens = (how: string | null): MockKitchen[] => [
@@ -491,6 +510,9 @@ const mockFrontDesks = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null; before_id?: string; after_id?: string }[] = [];
+/** The mock project's own Accountable person, as `accountable.rs` keeps it. */
+let projectAccountable: import("../src/projectAccountableLogic").ProjectAccountable = { name: "Me", chosen: false };
+let projectAccountableVersion = 0;
 /** The project's jobs, as `src-tauri/src/jobs.rs` keeps them: each job and its change count. */
 type MockJob = { on: boolean; lead?: string; workers?: string[]; rules?: { id: string; text: string; check?: unknown; blocking?: boolean }[]; version: number };
 const jobs = new Map<string, MockJob>();
@@ -526,7 +548,7 @@ const seed: Project[] = [
 for (const [name, count] of (params.get("waiting") ?? "").split(",").filter(Boolean).map((s) => s.split(":"))) {
   const id = seed.find((p) => p.name === name || p.id === name)?.id;
   if (!id) continue;
-  const r = (rooms.get(id) ?? { online: true, hold: false, held: [], members: [] }) as { members: { id: string; name: string; admitted: boolean }[] };
+  const r = (rooms.get(id) ?? { online: true, held: [], members: [] }) as { members: { id: string; name: string; admitted: boolean }[] };
   const who = ["Mika Hart", "Theo Park", "Noor Aziz", "Iris Vale", "Juno Reyes"];
   for (const [i, n] of who.slice(0, Number(count) || 1).entries()) r.members.push({ id: `w-${id}-${i}`, name: n, admitted: false });
   rooms.set(id, r);
@@ -586,6 +608,11 @@ function mockHost() {
 
 // ?cutoff: the guest (mode=guest) or the host's first room is out of the host's organization.
 const cutOff = params.has("cutoff");
+// ?revoked (or revoked=deleted): the relay said the host removed the guest (mode=guest or joined),
+// or the host stopped sharing. The guest's Yoke leaves on its own, so a guest-only window that
+// reloads starts fresh. (?removed alone stays on screen, as a removal the relay didn't confirm.)
+const removedBy = params.get("revoked");
+const LEFT_REMOVED = "mock.leftRemoved";
 /** What the app answers a cut-off guest's send, steer or canvas ask (`GuestRoom::ended` in guest.rs). */
 const CUT_OFF = { kind: "failed", message: "This project no longer lets your Yoke account in." };
 // ?access=viewer (or owner): the guest's role in the room; Collaborator otherwise.
@@ -606,7 +633,7 @@ const INVITED = "a".repeat(32);
 const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || (joined && id === INVITED);
 /** Set when a `?mode=guest` Mac chooses to host, as from a joined guest's Add project. */
 let hostsToo = false;
-const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff, left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
+const guestView = () => ({ room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -1300,6 +1327,7 @@ mockIPC(async (cmd, args) => {
           document.documentElement.dataset.appModePaused = "";
         });
       }
+      if (removedBy !== null && sessionStorage.getItem(LEFT_REMOVED)) return { mode: "fresh", room: null };
       if (params.get("mode") === "guest" || (joined && firstRun)) return { mode: "guest", room: guestView() };
       return { mode: params.get("mode") === "fresh" ? "fresh" : "host", room: joined ? guestView() : null };
     case "guest_view":
@@ -1317,6 +1345,7 @@ mockIPC(async (cmd, args) => {
     }
     case "guest_leave":
       joined = false;
+      if (removedBy !== null) sessionStorage.setItem(LEFT_REMOVED, "1");
       return null;
     // `?invite=1`: Yoke was opened with an invite link, which the window takes once.
     case "take_join_link": {
@@ -1524,9 +1553,11 @@ mockIPC(async (cmd, args) => {
       if (cook && !listing.agents.some((x) => x.name === cook && x.role !== "sous") && !peopleAgents.some((x) => params.has("people") && x.name === cook) && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
       // A steer is typed into the cook's session, as lib.rs's chat_send does: no ticket.
       if (a.steer) {
-        // An Owner guest's steer goes through the host's app, which refuses anyone else.
-        if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can steer an agent." };
+        // The host's app refuses every guest's steer: someone removed is told so, anyone but an
+        // Owner that only Owners steer, and an Owner that the host approves each request first.
         if (guestIn(a.id) && cutOff) throw CUT_OFF;
+        if (guestIn(a.id) && params.get("access") !== "owner") throw { kind: "invalid", message: "Only an Owner who has been let in can steer an agent." };
+        if (guestIn(a.id)) throw { kind: "invalid", message: "The host approves each request to their agents first, so a steer can't go. Send it as a message instead." };
         if (!cook || cook === "sous") throw { kind: "invalid", message: "Steer goes to one agent: start the message with its @name." };
         const agent = status.agents.find((x) => x.name === cook);
         if (agent && (agent.state === "blocked" || agent.blocked)) throw { kind: "invalid", message: `${cook} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message.` };
@@ -1627,6 +1658,7 @@ mockIPC(async (cmd, args) => {
         return version === null ? list : { version, beads: list };
       }
     case "bead_set_priority":
+      logField(a.bead, "priority", priorities.get(a.bead) ?? (SAMPLE_BEADS.find((x) => x.id === a.bead) as { priority?: number } | undefined)?.priority, Number(a.priority));
       priorities.set(a.bead, Number(a.priority));
       return null;
     // Each asked task's newest comment, counted back from now in turn: 1 h, 2 days, 21 min, 17 s.
@@ -1721,6 +1753,16 @@ mockIPC(async (cmd, args) => {
     }
     case "accountable_list":
       return Object.fromEntries(accountable);
+    case "project_accountable":
+      return { now: projectAccountable, choices: ["Me", { id: "user_sam", name: "Sam" }], version: projectAccountableVersion };
+    case "project_accountable_set": {
+      const { name, member, version } = args as { name: string; member: string | null; version: number };
+      if (version !== projectAccountableVersion) throw { kind: "invalid", message: "Someone changed who is Accountable since" };
+      const before = projectAccountable;
+      projectAccountable = member ? { name, id: member, chosen: true } : { name: "Me", chosen: false };
+      projectAccountableVersion += 1;
+      return { now: projectAccountable, choices: ["Me", { id: "user_sam", name: "Sam" }], version: projectAccountableVersion, before };
+    }
     case "room_task_changes":
       return [
         { at: 1, title: "Sign the Mac build", to: "done", tell: { user_sam: "accountable" } },
@@ -1730,6 +1772,7 @@ mockIPC(async (cmd, args) => {
     case "room_accountable":
       return guestIn(a.id) ? {
         host: "Ana Lee", people: ["Ana Lee", "Sam"], choices: ["Ana Lee", { id: "user_sam", name: "Sam" }],
+        project: { name: "Ana Lee", chosen: false },
         chosen: Object.fromEntries([...accountable].map(([b, e]) => [b, pickName(e)])),
         chosen_ids: Object.fromEntries([...accountable].flatMap(([b, e]) => (typeof e === "string" ? [] : [[b, e.id]]))),
       } : null;
@@ -1766,6 +1809,8 @@ mockIPC(async (cmd, args) => {
       jobChanges.set(job, [...log, before ?? { on: false, version: 0 }]);
       return jobsView();
     }
+    case "bead_field_changes":
+      return fieldLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
     case "accountable_history":
       return accountableLog.filter((c) => c.bead === a.bead).map(({ bead: _, ...c }) => c);
     case "bead_write": {
@@ -1777,17 +1822,26 @@ mockIPC(async (cmd, args) => {
       if (b && w.kind === "status" && w.status === "in_progress" && b.issue_type !== "epic" && !String(b.assignee ?? "").trim())
         throw { kind: "refused", message: "Nobody is Responsible for this task yet. Pick who has it before it goes In progress." };
       if (b && w.kind === "status") {
+        logField(a.bead, "status", b.status, w.status);
         b.status = w.status;
-        if (w.status !== "blocked") b.labels = ((b.labels ?? []) as string[]).filter((label) => label !== "needs-you");
+        const labels = (b.labels ?? []) as string[];
+        if (w.status !== "blocked" && labels.includes("needs-you")) {
+          logField(a.bead, "label", "needs-you", null);
+          b.labels = labels.filter((label) => label !== "needs-you");
+        }
       }
       if (b && w.kind === "rank") b.rank = (w as { rank?: number | null }).rank ?? null;
-      if (b && w.kind === "assignee") b.assignee = (w as { assignee?: string }).assignee?.trim() || null;
+      if (b && w.kind === "assignee") {
+        const to = (w as { assignee?: string }).assignee?.trim() || null;
+        logField(a.bead, "assignee", b.assignee, to);
+        b.assignee = to;
+      }
       if (w.kind === "comment") comments.set(a.bead, [...(comments.get(a.bead) ?? []), { author: "Me", text: w.text!, created_at: new Date().toISOString() }]);
       return "Me";
     }
     case "update_schedule":
       // Stands in for the backend's first background check.
-      if (!updated && autoUpdate() && (params.get("update") ?? "ready") === "ready")
+      if (!updated && autoUpdate() && params.get("update") === "ready")
         setTimeout(() => void emit("update-ready", { kind: "ready", version: "0.2.0" }), 1000);
       return { check_ms: 3_600_000, e2e_restart_ms: null };
     case "app_version":
@@ -1827,7 +1881,7 @@ mockIPC(async (cmd, args) => {
     case "update_check": {
       updateChecks.push(new Date().toISOString());
       await new Promise((r) => setTimeout(r, 1000));
-      const mode = params.get("update") ?? "ready";
+      const mode = params.get("update") ?? "none";
       if (updated || mode === "none") return { kind: "up-to-date" };
       if (mode === "error") return { kind: "error", message: "could not reach the release server" };
       return { kind: "ready", version: "0.2.0" };
@@ -1902,9 +1956,16 @@ mockIPC(async (cmd, args) => {
     case "room_create": {
       if (params.get("quota") === "full")
         throw { kind: "failed", message: "You've reached 50 shared projects. Stop sharing one you no longer use to share another." };
-      const r = { online: !cutOff, cut_off: cutOff, hold: false, members: [{ id: "m1", name: "Sam", admitted: false, role: "collaborator" }, { id: "m2", name: "Ada", admitted: true, role: "viewer" }], held: [] };
+      const r = { online: !cutOff, cut_off: cutOff, movable: params.has("testserver"), members: [{ id: "m1", name: "Sam", admitted: false, role: "collaborator" }, { id: "m2", name: "Ada", admitted: true, role: "viewer" }], held: [] };
       rooms.set(a.id, r);
       return r;
+    }
+    case "room_move": {
+      const r = rooms.get(a.id) as Record<string, unknown> | undefined;
+      if (!r) throw { kind: "failed", message: "this project has no room" };
+      const moved = { ...r, movable: false };
+      rooms.set(a.id, moved);
+      return moved;
     }
     // Your rooms: one for an open project, one opened elsewhere; ?quota=full refuses a new one.
     case "room_owned":
@@ -2318,15 +2379,6 @@ mockIPC(async (cmd, args) => {
       const next = hands();
       const item = next.items.find(i => i.id === a.id);
       if (item) item.done = Boolean(a.done);
-      localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
-      return next;
-    }
-    case "hands_seen": {
-      if (params.has("handsfail") && !sessionStorage.getItem("yoke-mock-hands-failed")) {
-        sessionStorage.setItem("yoke-mock-hands-failed", "1");
-        throw { kind: "failed", message: "disk full" };
-      }
-      const next = hands(); next.last_shown = String(a.day);
       localStorage.setItem("yoke-mock-hands", JSON.stringify(next));
       return next;
     }

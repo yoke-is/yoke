@@ -24,7 +24,7 @@ async function setup(guest = false, fail = false, informed: ArciEntry[] = [], is
     if (cmd === "beads_list") return [{ ...task, issue_type }];
     if (cmd === "bead_show") return { bead: { ...task, issue_type }, comments: [] };
     if (cmd === "host_name") return "DROdio";
-    if (cmd === "room_view") return { online: true, hold: false, members: roomMembers, member_names, held: [] };
+    if (cmd === "room_view") return { online: true, members: roomMembers, member_names, held: [] };
     if (cmd === "accountable_list") return { "demo-1": "Ana" };
     if (cmd === "arci_lists") return structuredClone(lists);
     if (cmd === "arci_list_set") {

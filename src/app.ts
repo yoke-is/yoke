@@ -46,13 +46,19 @@ export interface GuestView {
   /** What the host let this guest do; a Viewer can't type or act. */
   access?: "owner" | "collaborator" | "viewer";
   removed: boolean;
+  /** The relay said the host removed this guest (a sign-in to another account is only `removed`). */
+  revoked?: boolean;
   /** The host deleted the room: it is gone for everyone. */
   deleted?: boolean;
   /** The guest is no longer in the host's organization. */
   left_org?: boolean;
+  /** Signed in as another Yoke account than the one that joined: the relay won't let it in. */
+  other_account?: boolean;
   problem: string | null;
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
+  /** How many of those were open; an older Yoke doesn't say. */
+  omitted_open_beads?: number;
   outbox: Pending[];
   /** The host's own name, and where their photo is when they have one; none from an older Yoke. */
   host?: { name: string; photo?: string | null } | null;

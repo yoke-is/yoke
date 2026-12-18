@@ -2,6 +2,7 @@ pub mod account_launch;
 pub mod account_signin;
 pub mod accountable;
 pub mod accounts;
+pub mod agent_autonomy;
 pub mod agent_models;
 pub mod agent_transport;
 pub mod agents;
@@ -38,6 +39,7 @@ pub mod hired_on;
 pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
+mod item_share_mentions;
 mod item_share_snapshots;
 mod item_shares;
 pub mod jobs;
@@ -139,6 +141,7 @@ const HOST_ONLY: &[&str] = &[
     "autoscale_set",
     "autoscale_state",
     "autoscale_undo",
+    "bead_field_changes",
     "capacity_estimate",
     "deploy_inspect",
     "deploy_merged_count",
@@ -167,6 +170,8 @@ const HOST_ONLY: &[&str] = &[
     "product_links",
     "product_thumbnail",
     "products",
+    "project_accountable",
+    "project_accountable_set",
     "pull_request",
     "set_allocation",
     "set_autonomy_instructions",
@@ -224,6 +229,9 @@ const HOST_ONLY: &[&str] = &[
     "add_project",
     "agent_answer",
     "agent_attach_command",
+    "agent_autonomy",
+    "agent_autonomy_set",
+    "agent_autonomy_undo",
     "agent_brief",
     "agent_hire",
     "agent_instructions",
@@ -295,6 +303,7 @@ const HOST_ONLY: &[&str] = &[
     "room_join_request",
     "room_link",
     "room_link_revoke",
+    "room_move",
     "room_owned",
     "room_view",
     "session_connect",
@@ -1367,6 +1376,9 @@ async fn remove_project(
         if let Err(e) = hired_on::forget_project(b.store(), &id) {
             eprintln!("yoke: couldn't forget the removed project's agents' accounts: {e}");
         }
+        if let Err(e) = agent_autonomy::forget_project(b.store().dir(), &id) {
+            eprintln!("yoke: couldn't clear the removed project's agents' autonomy: {e}");
+        }
         if let Err(e) = limit_move::forget_ticket_routes(b.store(), &id) {
             eprintln!("yoke: couldn't forget the removed project's ticket routes: {e}");
         }
@@ -2306,6 +2318,7 @@ async fn chat_send(
     steer: Option<bool>,
     group_id: Option<String>,
     sketches: Option<Vec<String>>,
+    unwatched: Option<bool>,
 ) -> R<Option<Event>> {
     let steer = steer.unwrap_or(false);
     let invalid = |why: &str| UiError {
@@ -2315,6 +2328,12 @@ async fn chat_send(
     let mode = send_mode(&g, &id, &to).map_err(invalid)?;
     if let Some(why) = steer_refusal(mode, steer, cook.as_deref(), context.as_deref()) {
         return Err(invalid(why));
+    }
+    let unwatched = unwatched.unwrap_or(false);
+    if unwatched_refusal(mode, unwatched, steer, cook.as_deref()) {
+        return Err(invalid(
+            "Yoke's setup message can go only from the host, to the Concierge.",
+        ));
     }
     // A guest's message waits in the outbox; the thread shows it once the host has it.
     if mode != guest::Mode::Host {
@@ -2336,6 +2355,10 @@ async fn chat_send(
         let to = b.store().get_project(&to)?;
         if let (true, Some(cook)) = (steer, cook.as_deref()) {
             return Ok(Some(t.steer_cook(b, &id, &to, cook, &text)?));
+        }
+        // Yoke's own setup message for a switch the host turned, to the lead.
+        if unwatched {
+            return Ok(Some(t.send_setup_from_host(b, &id, &to, &text)?));
         }
         // Naming the Concierge ("sous") skips the front desk and goes to the lead.
         let intake = cook.as_deref() != Some("sous");
@@ -2417,6 +2440,12 @@ fn steer_refusal(
         return Some("A quote can't be steered. Remove it, or press Enter to queue the message.");
     }
     None
+}
+
+/// Whether an unwatched send is refused: it is only the host's own queued message to the
+/// Concierge, as Yoke's setup for a switch they turned.
+fn unwatched_refusal(mode: guest::Mode, unwatched: bool, steer: bool, cook: Option<&str>) -> bool {
+    unwatched && (mode != guest::Mode::Host || steer || cook != Some("sous"))
 }
 
 /// Put the host's `emoji` on message `target` in project `id`'s thread, or take it back.
@@ -2779,6 +2808,24 @@ async fn bead_show(b: State<'_, Bridge>, id: String, bead: String) -> R<beads::B
     .await
 }
 
+/// Each change bd recorded to `bead`'s status, priority, assignee or labels, and each claim of
+/// it, oldest first, for the task's audit log.
+#[tauri::command]
+async fn bead_field_changes(
+    b: State<'_, Bridge>,
+    id: String,
+    bead: String,
+) -> R<Vec<beads::FieldChange>> {
+    blocking(&b, move |b| {
+        Ok(beads::field_changes(
+            b,
+            &b.store().get_project(&id)?,
+            &bead,
+        )?)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn bead_set_priority(b: State<'_, Bridge>, id: String, bead: String, priority: u8) -> R<()> {
     blocking(&b, move |b| {
@@ -2920,7 +2967,7 @@ async fn accountable_set(
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
-        let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
+        let members = rooms.members(&id);
         let choices = accountable::choices(&host, &members);
         Ok(accountable_answer(accountable::set(
             b.store().dir(),
@@ -2936,6 +2983,63 @@ async fn accountable_set(
                 version,
             },
         )?))
+    })
+    .await
+}
+
+/// Who answers for everything done in project `id` (`accountable::ProjectAccountable`), with
+/// whom the host may name instead and how many changes it has had, to send back with a change.
+#[tauri::command]
+async fn project_accountable(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    id: String,
+) -> R<serde_json::Value> {
+    let rooms = Arc::clone(r.inner());
+    blocking(&b, move |b| Ok(project_accountable_view(b, &rooms, &id)?)).await
+}
+
+fn project_accountable_view(
+    b: &KitchenBridge,
+    rooms: &rooms::Rooms,
+    id: &str,
+) -> bridge::Result<serde_json::Value> {
+    let host = b.host_author().name;
+    let members = rooms.members(id);
+    let view = accountable::project_view(b.store().dir(), id, &host, &members)?;
+    serde_json::to_value(view).map_err(|e| bridge::BridgeError::Failed(e.to_string()))
+}
+
+/// Make the member `member`, or with none whoever is called `name`, Accountable for all of
+/// project `id`, as the host, if it has had `version` changes; answers as `project_accountable`
+/// does, with who it was before.
+#[tauri::command]
+async fn project_accountable_set(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    id: String,
+    name: String,
+    member: Option<String>,
+    version: usize,
+) -> R<serde_json::Value> {
+    let rooms = Arc::clone(r.inner());
+    blocking(&b, move |b| {
+        let host = b.host_author().name;
+        let members = rooms.members(&id);
+        let choices = accountable::choices(&host, &members);
+        let changed = accountable::set_project(
+            b.store().dir(),
+            &id,
+            &name,
+            member.as_deref(),
+            &host,
+            None,
+            &host,
+            &choices,
+            version,
+        )?;
+        let answer = accountable::project_change(changed, &host, choices);
+        Ok(serde_json::to_value(answer).map_err(|e| bridge::BridgeError::Failed(e.to_string()))?)
     })
     .await
 }
@@ -3063,7 +3167,7 @@ async fn arci_list_set(
     let rooms = Arc::clone(r.inner());
     blocking(&b, move |b| {
         let host = b.host_author().name;
-        let members = rooms.view(&id).map(|v| v.members).unwrap_or_default();
+        let members = rooms.members(&id);
         let people = accountable::people(&host, &members);
         arci_lists::set(b.store().dir(), &id, &bead, &list, &names, &host, &people)?;
         Ok(host)
@@ -5147,6 +5251,12 @@ async fn room_create(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
     on_rooms(r, move |r| r.create(&id)).await
 }
 
+/// Move project `id`'s room from Yoke's test server to this app's relay, keeping its members.
+#[tauri::command]
+async fn room_move(r: RoomsState<'_>, id: String) -> R<rooms::RoomView> {
+    on_rooms(r, move |r| r.move_room(&id)).await
+}
+
 /// The signed-in person's project rooms on the relay, for Settings to list.
 #[tauri::command]
 async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
@@ -5246,6 +5356,7 @@ async fn item_share_create(
     title: String,
     text: String,
     visibility: item_shares::Visibility,
+    who: Option<Vec<item_shares::Mention>>,
 ) -> R<item_shares::LinkView> {
     let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
@@ -5254,14 +5365,17 @@ async fn item_share_create(
         if !may_send() {
             return Err("Resume Yoke on the host Mac to share this item.".into());
         }
-        let snapshot = match target.kind {
+        let mut snapshot = match target.kind {
             item_shares::Kind::Message => {
-                item_share_snapshots::message_snapshot(&target, title, text)?
+                let mut snapshot = item_share_snapshots::message_snapshot(&target, title, text)?;
+                snapshot.more.project = item_share_snapshots::project_name(&bridge, &id);
+                snapshot
             }
             item_shares::Kind::Task | item_shares::Kind::Epic => {
                 item_share_snapshots::task_snapshot(&bridge, &id, &target)?
             }
         };
+        snapshot.who = item_share_mentions::known(who.unwrap_or_default());
         let (room, api) = r
             .item_share_room(&id, true, &may_send)?
             .ok_or("This project’s sharing is unavailable.")?;
@@ -5551,7 +5665,7 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 }
 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
-/// `hold` on or off, `approve`/`discard` a held message, or `close` the room.
+/// `approve`/`discard` (deny) a held message, or `close` the room.
 #[tauri::command]
 async fn room_act(
     r: RoomsState<'_>,
@@ -5559,7 +5673,6 @@ async fn room_act(
     act: String,
     member: Option<String>,
     msg: Option<String>,
-    on: Option<bool>,
 ) -> R<Option<rooms::RoomView>> {
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
@@ -5574,10 +5687,6 @@ async fn room_act(
                 (done, frames)
             }
             "revoke" => (h.revoke(&m, api), Vec::new()),
-            "hold" => {
-                h.set_hold(on.unwrap_or(false));
-                (Ok(()), Vec::new())
-            }
             "approve" => {
                 let (frames, done) = h.approve(&m, &msg, sous);
                 (done, frames)
@@ -5622,6 +5731,10 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
         }
         if let Err(e) = hired_on::retired(b.store(), &id, &cook) {
             eprintln!("yoke: couldn't forget {cook}'s account: {e}");
+        }
+        // Its autonomy goes with it: a later agent of its name starts below YOLO.
+        if let Err(e) = agent_autonomy::forget(b.store().dir(), &id, &cook) {
+            eprintln!("yoke: couldn't clear {cook}'s autonomy: {e}");
         }
         Ok(())
     })
@@ -5792,6 +5905,95 @@ async fn agent_instructions(
 ) -> R<instructions::AgentInstructions> {
     blocking(&b, move |b| {
         Ok(instructions::get(b, &b.store().get_project(&id)?, &cook)?)
+    })
+    .await
+}
+
+/// Refused unless `cook` is the signed-in person's own agent (or has no recorded owner): only
+/// an agent's owner sets how freely it takes others' requests.
+fn own_agent(b: &bridge::KitchenBridge, id: &str, cook: &str) -> bridge::Result<()> {
+    let owners = owners::load(b.store())?;
+    let Some(owner) = owners.projects.get(id).and_then(|p| p.get(cook)) else {
+        return Ok(());
+    };
+    let me = owners::current(b);
+    let mine = me
+        .as_ref()
+        .is_some_and(|me| match (&owner.who.user_id, &me.user_id) {
+            (Some(x), Some(y)) => x == y,
+            (None, None) => owner.who.name == me.name,
+            _ => false,
+        });
+    if mine {
+        Ok(())
+    } else {
+        Err(bridge::BridgeError::Refused(format!(
+            "Only {}, whose agent {cook} is, can change its autonomy.",
+            owner.who.name
+        )))
+    }
+}
+
+/// An agent's own autonomy: its level, what it follows without one, and whose requests go
+/// ahead without the owner's Approve.
+#[tauri::command]
+async fn agent_autonomy(b: State<'_, Bridge>, id: String, cook: String) -> R<agent_autonomy::View> {
+    blocking(&b, move |b| {
+        let dir = b.store().dir();
+        Ok(agent_autonomy::view(
+            dir,
+            &risk::for_settings(dir).0,
+            &id,
+            &cook,
+        )?)
+    })
+    .await
+}
+
+/// Save an agent's autonomy, if it has had `expect` changes. YOLO takes `responsible`: the
+/// owner ticked that they stay responsible for what it runs.
+#[tauri::command]
+async fn agent_autonomy_set(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    setting: agent_autonomy::Setting,
+    responsible: bool,
+    expect: usize,
+) -> R<agent_autonomy::View> {
+    blocking(&b, move |b| {
+        own_agent(b, &id, &cook)?;
+        let dir = b.store().dir();
+        let by = b.host_author().name;
+        let defs = risk::for_settings(dir).0;
+        Ok(agent_autonomy::set(
+            dir,
+            &defs,
+            &id,
+            &cook,
+            setting,
+            &by,
+            responsible,
+            expect,
+        )?)
+    })
+    .await
+}
+
+/// Undo an agent's last autonomy change, if it has had `expect` changes.
+#[tauri::command]
+async fn agent_autonomy_undo(
+    b: State<'_, Bridge>,
+    id: String,
+    cook: String,
+    expect: usize,
+) -> R<agent_autonomy::View> {
+    blocking(&b, move |b| {
+        own_agent(b, &id, &cook)?;
+        let dir = b.store().dir();
+        let by = b.host_author().name;
+        let defs = risk::for_settings(dir).0;
+        Ok(agent_autonomy::undo(dir, &defs, &id, &cook, &by, expect)?)
     })
     .await
 }
@@ -6617,6 +6819,8 @@ pub fn run() {
             bead_write,
             accountable_list,
             accountable_set,
+            project_accountable,
+            project_accountable_set,
             jobs_list,
             jobs_set,
             jobs_start_over,
@@ -6627,6 +6831,7 @@ pub fn run() {
             arci_lists,
             arci_list_set,
             accountable_history,
+            bead_field_changes,
             host_name,
             canvas_load,
             canvas_stamp,
@@ -6747,6 +6952,9 @@ pub fn run() {
             agent_move_back,
             agent_instructions,
             agent_instructions_set,
+            agent_autonomy,
+            agent_autonomy_set,
+            agent_autonomy_undo,
             agent_instructions_reset,
             set_default_instructions,
             instruction_scan_status,
@@ -6763,6 +6971,7 @@ pub fn run() {
             room_canvas_refuse,
             room_canvas_cursor,
             room_create,
+            room_move,
             item_share_get,
             item_share_members_apart,
             item_share_create,
@@ -7013,6 +7222,7 @@ mod tests {
         let events = vec![crate::chat::Event::Sent {
             ticket: None,
             group_id: None,
+            unwatched: false,
             id: "m1".into(),
             at: 5,
             text: "Ship it".into(),
@@ -7439,6 +7649,24 @@ mod tests {
     }
 
     #[test]
+    fn who_may_be_picked_is_read_from_the_saved_room_before_it_connects() {
+        // The live view has no members until the room connects; `Rooms::members` falls back to
+        // the saved room, so a pick of a member isn't refused or dropped meanwhile.
+        let live_only = [
+            "view(&id).map(|v| v.members)",
+            "view(id).map(|v| v.members)",
+        ];
+        let src = include_str!("lib.rs");
+        let body = &src[..src.find("#[cfg(test)]\nmod tests").unwrap_or(src.len())];
+        for pattern in live_only {
+            assert!(
+                !body.contains(pattern),
+                "use rooms.members(..) instead of .{pattern}"
+            );
+        }
+    }
+
+    #[test]
     fn every_command_list_is_sorted_within_its_groups() {
         // Kept in order so that two pull requests adding commands touch different lines.
         let lists = [
@@ -7487,6 +7715,30 @@ mod tests {
                 vec!["c_cmd".to_string()]
             ]
         );
+    }
+
+    #[test]
+    fn only_the_hosts_queued_message_to_the_concierge_goes_unwatched() {
+        use crate::guest::Mode;
+        assert!(!super::unwatched_refusal(
+            Mode::Host,
+            true,
+            false,
+            Some("sous")
+        ));
+        for (mode, steer, cook) in [
+            (Mode::Guest, false, Some("sous")),
+            (Mode::Fresh, false, Some("sous")),
+            (Mode::Host, true, Some("sous")),
+            (Mode::Host, false, Some("eng1")),
+            (Mode::Host, false, None),
+        ] {
+            assert!(
+                super::unwatched_refusal(mode, true, steer, cook),
+                "{mode:?} {steer} {cook:?}"
+            );
+            assert!(!super::unwatched_refusal(mode, false, steer, cook));
+        }
     }
 
     #[test]
