@@ -131,6 +131,8 @@ struct Live {
     outbox: Sender<Frame>,
     stop: Arc<AtomicBool>,
     online: Arc<AtomicBool>,
+    /// What the room's links room last listed, shared by its poll and the host's answers.
+    links_seen: LinksSeen,
 }
 
 /// A single-use invite the host asked Yoke to email.
@@ -311,12 +313,14 @@ impl Rooms {
         let key = project.clone();
         let url = relay::socket_url(&h.room);
         let token = relay::clerk_token();
+        let links_seen = LinksSeen::default();
         let api = JoinRooms::new(
             Api::new(&h.room),
             &self.dir,
             &project,
             &self.relay,
             token.clone(),
+            Arc::clone(&links_seen),
         );
         let (outbox, rx) = mpsc::channel();
         let live = Live {
@@ -324,6 +328,7 @@ impl Rooms {
             outbox,
             stop: Arc::default(),
             online: Arc::default(),
+            links_seen,
         };
         let (room, stop, online) = (
             Arc::clone(&live.room),
@@ -1033,9 +1038,10 @@ impl Rooms {
         name: &str,
         stopped: impl Fn() -> bool,
     ) -> Result<(EmailInvite, String), String> {
+        let seen = self.links_seen(project);
         let (made, mailer) = self.with(project, |h, _, api| {
             let role = room::RoomRole::Viewer;
-            let rooms = self.join_rooms(project, api);
+            let rooms = self.join_rooms(project, api, seen);
             let made = h.invite_requester(member, name, &rooms, || api.new_invite(role));
             let made = made.map(|i| {
                 let mailer = i.emails.then(|| api.clone());
@@ -1063,9 +1069,10 @@ impl Rooms {
     /// Dismiss `member`'s request to join, open it again, or undo Admit on it (`act` is
     /// `dismiss`, `reopen` or `uninvite`), and log it, with the invite Undo withdrew.
     pub fn answer_request(&self, project: &str, member: &str, act: &str) -> Result<(), String> {
+        let seen = self.links_seen(project);
         let (done, withdrew) = self.with(project, |h, _, api| {
             let invite = h.requester_invite(member);
-            let rooms = self.join_rooms(project, api);
+            let rooms = self.join_rooms(project, api, seen);
             let done = match act {
                 "dismiss" => h.answer_request(member, room::JoinStatus::Dismissed, &rooms),
                 "reopen" => h.answer_request(member, room::JoinStatus::Open, &rooms),
@@ -1089,14 +1096,24 @@ impl Rooms {
     }
 
     /// The project room's routes `own`, answering requests to join from its links room too.
-    fn join_rooms(&self, project: &str, own: &Api) -> JoinRooms {
+    fn join_rooms(&self, project: &str, own: &Api, seen: LinksSeen) -> JoinRooms {
         JoinRooms::new(
             own.clone(),
             &self.dir,
             project,
             &self.relay,
             self.token.clone(),
+            seen,
         )
+    }
+
+    /// The live room's record of its links room's requests. Read before taking the room's lock:
+    /// `here` takes the rooms' map, then a room.
+    fn links_seen(&self, project: &str) -> LinksSeen {
+        let live = self.live.lock().unwrap();
+        live.get(project)
+            .map(|l| Arc::clone(&l.links_seen))
+            .unwrap_or_default()
     }
 
     fn log_request(
@@ -1265,23 +1282,36 @@ impl Rooms {
 /// A project's own room's routes, with its requests to join gathered from the room kept for its
 /// links alone (`item-rooms/`) too, which the host's app never connects to. Invites and members
 /// stay the project room's: Admit on a request from either room invites into the project's own.
-pub(crate) struct JoinRooms {
+struct JoinRooms {
     own: Api,
     dir: PathBuf,
     project: String,
     relay: String,
     token: relay::Token,
-    /// The links room's requests as last read, kept through a failed read of it.
-    links_seen: Mutex<Vec<room::JoinRequest>>,
+    links_seen: LinksSeen,
+}
+
+/// A links room's requests to join as last read, kept through a failed read of it and updated by
+/// each answer there.
+type LinksSeen = Arc<Mutex<Seen>>;
+
+#[derive(Default)]
+struct Seen {
+    /// The links room they were read from.
+    room: String,
+    requests: Vec<room::JoinRequest>,
+    /// Answers made there, so a read an answer overtook isn't kept.
+    answers: u64,
 }
 
 impl JoinRooms {
-    pub(crate) fn new(
+    fn new(
         own: Api,
         dir: &Path,
         project: &str,
         relay: &str,
         token: relay::Token,
+        links_seen: LinksSeen,
     ) -> Self {
         JoinRooms {
             own,
@@ -1289,16 +1319,49 @@ impl JoinRooms {
             project: project.into(),
             relay: relay.into(),
             token,
-            links_seen: Mutex::default(),
+            links_seen,
         }
     }
 
-    /// The links room's routes, read each time: it can be made after the project room connects.
-    fn links_room(&self) -> Option<Api> {
+    /// The links room's id and routes, read each time: it can be made after the project room
+    /// connects. Without one, what was seen of an earlier one is forgotten.
+    fn links_room(&self) -> Option<(String, Api)> {
         let room = load_item_room(&self.dir, &self.project)
             .inspect_err(|e| eprintln!("yoke: reading a project's links room: {e}"))
-            .ok()??;
-        relay::trusted(&room.relay, &self.relay).then(|| Api::with_token(&room, self.token.clone()))
+            .ok()
+            .flatten()
+            .filter(|r| relay::trusted(&r.relay, &self.relay));
+        let mut seen = self.seen();
+        match room {
+            Some(r) => {
+                if seen.room != r.room {
+                    *seen = Seen {
+                        room: r.room.clone(),
+                        ..Seen::default()
+                    };
+                }
+                Some((r.room.clone(), Api::with_token(&r, self.token.clone())))
+            }
+            None => {
+                *seen = Default::default();
+                None
+            }
+        }
+    }
+
+    fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
+        self.links_seen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Record an answer made in links room `room`, so a failed read after it can't show it open.
+    fn answered(&self, room: &str, member: &str, status: room::JoinStatus) {
+        let mut seen = self.seen();
+        if seen.room == room {
+            seen.answers += 1;
+            if let Some(r) = seen.requests.iter_mut().find(|r| r.member == member) {
+                r.status = status;
+            }
+        }
     }
 }
 
@@ -1326,13 +1389,17 @@ impl room::Members for JoinRooms {
     /// its last requests, so a links room that stays unreadable can't hold up the project's own.
     fn join_requests(&self) -> Result<Vec<room::JoinRequest>, String> {
         let mut all = room::Members::join_requests(&self.own)?;
-        if let Some(links) = self.links_room() {
-            let mut seen = self.links_seen.lock().unwrap_or_else(|e| e.into_inner());
-            match room::Members::join_requests(&links) {
-                Ok(list) => *seen = list,
+        if let Some((id, links)) = self.links_room() {
+            let before = self.seen().answers;
+            let read = room::Members::join_requests(&links);
+            let mut seen = self.seen();
+            match read {
+                // Unless the room changed or an answer landed while it was read.
+                Ok(list) if seen.room == id && seen.answers == before => seen.requests = list,
+                Ok(_) => {}
                 Err(e) => eprintln!("yoke: reading the requests to join of a links room: {e}"),
             }
-            for r in seen.iter().cloned() {
+            for r in seen.requests.iter().cloned() {
                 if !all.iter().any(|o| o.member == r.member) {
                     all.push(r);
                 }
@@ -1346,15 +1413,20 @@ impl room::Members for JoinRooms {
     /// failing is only logged: the project room's copy, which the host sees, was answered.
     fn set_join_request(&self, member: &str, status: room::JoinStatus) -> Result<(), String> {
         let own = room::Members::set_join_request(&self.own, member, status);
-        let Some(links) = self.links_room() else {
+        let Some((id, links)) = self.links_room() else {
             return own;
         };
-        match own {
-            Err(e) if e == room::NO_REQUEST || e == room::NO_JOIN_REQUESTS => {
-                room::Members::set_join_request(&links, member, status)
+        let there = || {
+            let r = room::Members::set_join_request(&links, member, status);
+            if r.is_ok() {
+                self.answered(&id, member, status);
             }
+            r
+        };
+        match own {
+            Err(e) if e == room::NO_REQUEST || e == room::NO_JOIN_REQUESTS => there(),
             Ok(()) => {
-                match room::Members::set_join_request(&links, member, status) {
+                match there() {
                     Err(e) if e != room::NO_REQUEST => {
                         eprintln!("yoke: answering a request to join in the links room: {e}")
                     }
@@ -2045,6 +2117,7 @@ mod tests {
             "p",
             &base,
             token,
+            LinksSeen::default(),
         );
         let members = &rooms as &dyn room::Members;
 
@@ -2058,6 +2131,14 @@ mod tests {
         let mut item = room::new_room("p", &base, ITEM_ROOM, "org_1", 0);
         item.item_shares_only = true;
         save_item_room(d.path(), &item).unwrap();
+        links_down.store(true, Ordering::SeqCst);
+        let listed = members.join_requests().unwrap();
+        assert_eq!(
+            listed.iter().map(|r| r.member.as_str()).collect::<Vec<_>>(),
+            ["user_both"],
+            "a links room that can't be read holds up none of the project room's requests"
+        );
+        links_down.store(false, Ordering::SeqCst);
         let listed = members.join_requests().unwrap();
         assert_eq!(
             listed
@@ -2104,9 +2185,15 @@ mod tests {
         links_down.store(true, Ordering::SeqCst);
         let listed = members.join_requests().unwrap();
         assert_eq!(
-            listed.iter().map(|r| r.member.as_str()).collect::<Vec<_>>(),
-            ["user_links", "user_both"],
-            "a links room that can't be read keeps its last requests and holds up none of the project's"
+            listed
+                .iter()
+                .map(|r| (r.member.as_str(), r.status))
+                .collect::<Vec<_>>(),
+            [
+                ("user_links", room::JoinStatus::Invited),
+                ("user_both", room::JoinStatus::Open)
+            ],
+            "a links room that can't be read keeps its last requests, as the host answered them"
         );
     }
 
