@@ -13,10 +13,11 @@ const app = vi.hoisted(() => ({
 vi.mock("../app", () => app);
 const board = vi.hoisted(() => ({ landOn: vi.fn(), openBead: vi.fn() }));
 vi.mock("../board", () => board);
-const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" } }));
+const chat = vi.hoisted(() => ({ threads: new Map<string, ChatEvent[]>(), viewer: { name: "", role: "host" }, beadMarks: new Map<string, Map<string, { epic: boolean }>>() }));
 vi.mock("../chat", () => ({ chat, savedThread: (id: string) => chat.threads.get(id), writableAgents: () => new Set<string>(), beadTitle: (_p: string, id: string) => (id === "t-1" ? "Approve the release" : undefined) }));
-const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[] }));
+const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false }));
 vi.mock("./hands", () => ({ handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
+  if (hands.hide) return null;
   const s = document.createElement("section");
   s.setAttribute("aria-label", "Only you can do");
   return s;
@@ -51,7 +52,9 @@ beforeEach(() => {
   handles.own = [];
   hands.count = 0;
   hands.tasks = [];
+  hands.hide = false;
   needs.ids = [];
+  chat.beadMarks = new Map();
   chat.threads = new Map([["p", events]]);
   app.state.mode = { kind: "inbox" };
   app.select.mockReset();
@@ -72,11 +75,12 @@ it("starts each project read up to now, so only what comes after shows; a questi
   const found = sections(el);
   expect(found["Needs you"]).toHaveLength(1);
   expect(found["Needs you"][0]).toContain("Deploy now?");
-  expect([found.Mentions, found["New in your threads"]]).toEqual([[], []]);
-  // Until the host's name is read, mentions of them can't be found, and the section says so.
-  expect(el.textContent).toContain("Mentions show once Yoke knows your name.");
+  // Nothing new under Mentions or your threads, so neither section shows.
+  expect(Object.keys(found)).toEqual(["Needs you", "Only you can do"]);
+  // Until the host's name is read, mentions of them can't be found, and the Inbox says so.
+  expect(el.textContent).toContain("Mentions of you show once Yoke knows your name.");
   await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
-  expect(inboxView().textContent).toContain("No new mentions of you.");
+  expect(inboxView().textContent).not.toContain("Yoke knows your name");
 });
 
 it("a question opens its card, whose Discuss opens it in the chat", async () => {
@@ -102,7 +106,7 @@ it("a reply after the cursor shows under your threads, opens in its chat, and Ma
   expect(showInChat).toHaveBeenCalledWith("p", "s1");
   el = inboxView();
   [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
-  expect(sections(inboxView())["New in your threads"]).toHaveLength(0);
+  expect(sections(inboxView())["New in your threads"]).toBeUndefined();
   // The question still waits on an answer, but it has been seen: counted, no longer unread.
   expect([inboxBadge(), inboxUnreadCount()]).toEqual([1, 0]);
 });
@@ -204,41 +208,104 @@ it("a project whose agents were only hired or retired has no agent conversation 
   expect(hasAgentTalk("p")).toBe(false);
 });
 
-it("a task you're Accountable or Informed for that was blocked or done waits under Tasks, counted, until opened", async () => {
+it("a blocked task you're Accountable or Informed for waits under Tasks that need you, counted, until opened; a done one isn't listed", async () => {
   const { addTaskNews } = await import("../taskNews");
   addTaskNews("p", [{ change: { id: "t1", title: "Sign the Mac build", to: "blocked" }, why: "accountable" }, { change: { id: "t2", title: "Ship docs", to: "done" }, why: "informed" }], Date.now());
   // Another Mac's project isn't this inbox's.
-  addTaskNews("elsewhere", [{ change: { id: "t9", title: "Not here", to: "done" }, why: "accountable" }], Date.now());
-  const { inboxView, inboxBadge } = await import("./inboxView");
+  addTaskNews("elsewhere", [{ change: { id: "t9", title: "Not here", to: "blocked" }, why: "accountable" }], Date.now());
+  const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
   let el = inboxView();
-  expect(sections(el).Tasks).toEqual([
-    "YokeBlockedSign the Mac build. You're Accountable for it.just now",
-    "YokeDoneShip docs. You're on its Informed list.just now",
-  ]);
-  expect(inboxBadge()).toBe(3);
+  expect(el.querySelector("section[aria-label='Tasks']")).toBeNull();
+  expect(sections(el)["Tasks that need you"]).toEqual(["YokeBlockedSign the Mac build. You're Accountable for it.just now"]);
+  // The question and the blocked task: a done task needs nothing from the host. The question was
+  // there before this Mac first looked, so only the task is new.
+  expect([inboxBadge(), inboxUnreadCount()]).toEqual([2, 1]);
   app.state.view = "chat";
-  el.querySelector<HTMLButtonElement>("section[aria-label='Tasks'] .inbox-item")!.click();
+  el.querySelector<HTMLButtonElement>("section[aria-label='Tasks that need you'] .inbox-item")!.click();
   // A blocked task opens its card first; Discuss there opens it on its Board.
   expect(app.setMode).not.toHaveBeenCalled();
   const [source] = card.openInboxCard.mock.calls[0];
   expect(source).toMatchObject({ kind: "task", news: { id: "t1", to: "blocked" } });
   // Opening the card isn't acting on it: the task stays listed until approved or opened on the Board.
-  expect(sections(inboxView()).Tasks).toHaveLength(2);
+  expect(sections(inboxView())["Tasks that need you"]).toHaveLength(1);
   source.discuss();
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   expect(app.select).toHaveBeenCalledWith("p");
   expect(board.landOn).toHaveBeenCalledWith("t1", false);
   expect(app.setView).toHaveBeenCalledWith("board");
   el = inboxView();
-  expect(sections(el).Tasks).toHaveLength(1);
-  expect(inboxBadge()).toBe(2);
-  // On the project's Board already, the card opens at once.
-  app.state.view = "board";
-  el.querySelector<HTMLButtonElement>("section[aria-label='Tasks'] .inbox-item")!.click();
-  expect(board.openBead).toHaveBeenCalledWith("t2");
-  app.state.view = "chat";
-  expect(sections(inboxView()).Tasks).toEqual([]);
-  expect(inboxView().textContent).toContain("No task you're Accountable for or Informed on was blocked or done.");
+  // Nothing left in it, so the section goes.
+  expect(el.querySelector("section[aria-label='Tasks that need you']")).toBeNull();
+  expect(inboxBadge()).toBe(1);
+});
+
+it("lists a blocked task that is also labelled needs-you once, as blocked news", async () => {
+  const { addTaskNews } = await import("../taskNews");
+  addTaskNews("p", [{ change: { id: "t-1", title: "Approve the release", to: "blocked" }, why: "accountable" }], Date.now());
+  needs.ids = ["t-1", "t-2"];
+  const { inboxView, inboxBadge } = await import("./inboxView");
+  expect(sections(inboxView())["Tasks that need you"]).toEqual(["YokeBlockedApprove the release. You're Accountable for it.just now", "YokeNeeds yout-2"]);
+  expect(inboxBadge()).toBe(3);
+  // Approved on its card, it is no longer news, but its label still says it needs you: listed once,
+  // as that, and counted once.
+  inboxView().querySelector<HTMLButtonElement>("section[aria-label='Tasks that need you'] .inbox-item")!.click();
+  card.openInboxCard.mock.calls[0][0].approved();
+  expect(sections(inboxView())["Tasks that need you"]).toEqual(["YokeNeeds youApprove the release", "YokeNeeds yout-2"]);
+  expect(inboxBadge()).toBe(3);
+});
+
+it("Mark all read clears done task news too, though it isn't listed", async () => {
+  const { addTaskNews, readTaskNews } = await import("../taskNews");
+  addTaskNews("p", [{ change: { id: "t2", title: "Ship docs", to: "done" }, why: "informed" }, { change: { id: "t1", title: "Sign the Mac build", to: "blocked" }, why: "accountable" }], Date.now());
+  const { inboxView } = await import("./inboxView");
+  [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!.click();
+  expect(readTaskNews()).toEqual([]);
+});
+
+it("doesn't say nothing needs you while mentions of you can't be found yet", async () => {
+  chat.threads = new Map([["p", events.slice(0, 2)]]);
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: eventKey(events[1]), n: 1 } } }));
+  hands.hide = true;
+  vi.resetModules();
+  // The host's name hasn't come back yet.
+  let answer = (_name: string) => {};
+  const asked = new Promise<string>((resolve) => (answer = resolve));
+  const usual = app.call.getMockImplementation()!;
+  app.call.mockImplementation((...args: unknown[]) => (args[0] === "host_name" ? asked : (usual as (...a: unknown[]) => Promise<string>)(...args)));
+  const { inboxView } = await import("./inboxView");
+  const el = inboxView();
+  expect([el.querySelector(".inbox-empty"), el.querySelector(".inbox-note")?.textContent]).toEqual([null, "Mentions of you show once Yoke knows your name."]);
+  answer("DROdio");
+  await vi.waitFor(() => expect(inboxView().querySelector(".inbox-empty")?.textContent).toBe("Nothing needs you right now."));
+  app.call.mockImplementation(usual);
+});
+
+it("marks each row chat or task with a named icon, and a bead the Board marked an epic as an epic", async () => {
+  // The real needs-you list leaves epics out; this stands in for any source that names one.
+  needs.ids = ["t-1", "e-1"];
+  chat.beadMarks = new Map([["p", new Map([["t-1", { epic: false }], ["e-1", { epic: true }]])]]);
+  room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: "ship it" }, who: "Sam", admitted: true }];
+  const { inboxView } = await import("./inboxView");
+  const el = inboxView();
+  const kinds = (label: string) => [...el.querySelectorAll(`section[aria-label='${label}'] li > :first-child .inbox-kind, section[aria-label='${label}'] li > .inbox-kind`)].map((k) => [k.getAttribute("role"), k.getAttribute("aria-label"), k.querySelector("svg") !== null]);
+  expect(kinds("Needs you")).toEqual([["img", "Chat", true]]);
+  expect(kinds("Tasks that need you")).toEqual([["img", "Task", true], ["img", "Epic", true]]);
+  expect(kinds("Requests to your agents")).toEqual([["img", "Chat", true]]);
+});
+
+it("hides every empty section and says once that nothing needs you", async () => {
+  chat.threads = new Map([["p", events.slice(0, 2)]]);
+  localStorage.setItem("yoke.inbox.read", JSON.stringify({ host: { p: { k: eventKey(events[1]), n: 1 } } }));
+  const { inboxView } = await import("./inboxView");
+  // The Hands mock always draws its section; its own hiding is tested in hands.test.ts.
+  const labels = [...inboxView().querySelectorAll("section")].map((s) => s.getAttribute("aria-label"));
+  expect(labels).toEqual(["Only you can do"]);
+  hands.hide = true;
+  // Once the host's name is read, so that mentions of them can be looked for.
+  await vi.waitFor(() => expect(inboxView().querySelector(".inbox-note")).toBeNull());
+  const el = inboxView();
+  expect(el.querySelectorAll("section")).toHaveLength(0);
+  expect(el.querySelector(".inbox-empty")?.textContent).toBe("Nothing needs you right now.");
 });
 
 it("Mark all read clears task news too", async () => {
@@ -248,7 +315,7 @@ it("Mark all read clears task news too", async () => {
   const markRead = [...inboxView().querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Mark all read")!;
   expect(markRead.disabled).toBe(false);
   markRead.click();
-  expect(sections(inboxView()).Tasks).toEqual([]);
+  expect(sections(inboxView())["Tasks that need you"]).toBeUndefined();
   expect(inboxBadge()).toBe(1);
 });
 
@@ -329,9 +396,9 @@ it("lists the tasks that need you and what only you can do, counts both, and ope
   expect(inboxBadge()).toBe(5);
 });
 
-it("says so when no task waits on you", async () => {
+it("leaves Tasks that need you out when no task waits on you", async () => {
   const { inboxView } = await import("./inboxView");
-  expect(inboxView().querySelector("section[aria-label='Tasks that need you']")!.textContent).toBe("Tasks that need youNo task is waiting on you.");
+  expect(inboxView().querySelector("section[aria-label='Tasks that need you']")).toBeNull();
 });
 
 it("counts a task once when a Hands item already stands for it, listing it there with its steps", async () => {
@@ -346,15 +413,65 @@ it("counts a task once when a Hands item already stands for it, listing it there
   expect(inboxBadge()).toBe(3);
 });
 
-it("a blocked task leaves Tasks once its card's Approve records the approval", async () => {
+it("a blocked task leaves Tasks that need you once its card's Approve records the approval", async () => {
   const { addTaskNews } = await import("../taskNews");
   addTaskNews("p", [{ change: { id: "t1", title: "Sign the Mac build", to: "blocked" }, why: "accountable" }], Date.now());
   const { inboxView } = await import("./inboxView");
-  inboxView().querySelector<HTMLButtonElement>("section[aria-label='Tasks'] .inbox-item")!.click();
+  inboxView().querySelector<HTMLButtonElement>("section[aria-label='Tasks that need you'] .inbox-item")!.click();
   const [source] = card.openInboxCard.mock.calls[0];
-  expect(sections(inboxView()).Tasks).toHaveLength(1);
+  expect(sections(inboxView())["Tasks that need you"]).toHaveLength(1);
   source.approved();
-  expect(sections(inboxView()).Tasks).toEqual([]);
+  expect(sections(inboxView())["Tasks that need you"]).toBeUndefined();
+});
+
+it("a question the lead asks inside an Inbox card stays listed and opens that card's conversation", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const { inboxView } = await import("./inboxView");
+  const context = encodeCardChat({ card: "ask:p:q1", about: "AD asks: Deploy now?" });
+  chat.threads = new Map([["p", [
+    ...events,
+    { type: "sent", id: "c1", at: 40, text: "What would deploying now break?", to: "p", label: "AD", context },
+    { type: "reply", id: "c1", at: 50, file: "h", seq: 1, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nNothing; shall I go ahead?` },
+  ]]]);
+  const el = inboxView();
+  const answer = sections(el)["Needs you"];
+  // The person's own message in the card came after the card's question, so only the lead's is left.
+  expect(answer).toHaveLength(1);
+  expect(answer[0]).toContain("shall I go ahead?");
+  const row = [...el.querySelectorAll<HTMLButtonElement>("section[aria-label='Needs you'] .inbox-item")].find((b) => b.textContent?.includes("shall I go ahead?"))!;
+  row.click();
+  const [source] = card.openInboxCard.mock.calls[0];
+  expect(source).toMatchObject({ kind: "ask", item: { key: "c1" }, card: { card: "ask:p:q1", about: "AD asks: Deploy now?" } });
+  // Not a jump to the main chat, which doesn't show it.
+  source.discuss();
+  expect(showAnswerInChat).not.toHaveBeenCalled();
+  expect(showInChat).not.toHaveBeenCalled();
+});
+
+it("the lead's answer inside a card is listed as new in your threads, and opens that card", async () => {
+  const { encodeCardChat } = await import("../cardChatLogic");
+  const { inboxView } = await import("./inboxView");
+  const context = encodeCardChat({ card: "ask:p:q1", about: "AD asks: Deploy now?" });
+  // Read up to now first, so only what comes after counts as new.
+  inboxView();
+  chat.threads = new Map([["p", [
+    ...events,
+    { type: "sent", id: "c1", at: Date.now() + 1000, text: "What would deploying now break?", to: "p", label: "AD", context },
+    { type: "reply", id: "c1", at: Date.now() + 2000, file: "h", seq: 1, is_final: true, text: "Nothing that isn't behind a flag." },
+    { type: "sent", id: "m1", at: Date.now() + 3000, text: "Ship the docs too", to: "p", label: "AD" },
+    { type: "reply", id: "m1", at: Date.now() + 4000, file: "i", seq: 1, is_final: true, text: "Docs shipped." },
+  ]]]);
+  const el = inboxView();
+  const replies: (string | null)[] = sections(el)["New in your threads"];
+  expect(replies.some((r) => r?.includes("Docs shipped."))).toBe(true);
+  // The person's card message took the question off Needs you, so this row is the way back to it.
+  expect(sections(el)["Needs you"]).toBeUndefined();
+  const row = [...el.querySelectorAll<HTMLButtonElement>("section[aria-label='New in your threads'] .inbox-item")].find((b) => b.textContent?.includes("behind a flag"));
+  expect(row).toBeDefined();
+  row!.click();
+  const [source] = card.openInboxCard.mock.calls[0];
+  expect(source).toMatchObject({ kind: "ask", item: { key: "c1" }, card: { card: "ask:p:q1", about: "AD asks: Deploy now?" } });
+  expect(showInChat).not.toHaveBeenCalled();
 });
 
 it("doesn't open a question with your own name: the Inbox is yours", async () => {
@@ -362,7 +479,7 @@ it("doesn't open a question with your own name: the Inbox is yours", async () =>
   const { inboxView } = await import("./inboxView");
   inboxView();
   // The host's name is read on the first draw.
-  await vi.waitFor(() => expect(inboxView().textContent).toContain("No new mentions of you."));
+  await vi.waitFor(() => expect(inboxView().querySelector(".inbox-note")).toBeNull());
   const rows = sections(inboxView())["Needs you"];
   expect(rows.some((r: string | null) => r?.includes("merge PR #12 now?"))).toBe(true);
   expect(rows.some((r: string | null) => r?.includes("DROdio"))).toBe(false);
@@ -414,14 +531,15 @@ it("counts and lists a held request beside what only you can do and the tasks th
   hands.count = 2;
   room.held = [{ project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: "ship it" }, who: "Sam", admitted: true }];
   const order = [...inboxView().querySelectorAll("section")].map((s) => s.getAttribute("aria-label"));
-  expect(order.slice(0, 5)).toEqual(["Needs you", "Only you can do", "Tasks that need you", "Requests to your agents", "Direct messages"]);
+  // No unread direct message, so that section isn't shown.
+  expect(order).toEqual(["Needs you", "Only you can do", "Tasks that need you", "Requests to your agents"]);
   // The question waiting on an answer, two Hands items, one task and one held request.
   expect(inboxBadge()).toBe(5);
   // The held request is unread until answered; Hands items and tasks need acting on, not seeing.
   expect(inboxUnreadCount()).toBe(unread + 1);
 });
 
-it("says so when nobody you invited is waiting on your Approve", async () => {
+it("leaves Requests to your agents out when nobody you invited is waiting on your Approve", async () => {
   const { inboxView } = await import("./inboxView");
-  expect(inboxView().querySelector("section[aria-label='Requests to your agents']")!.textContent).toContain("Nobody you invited is waiting on your Approve.");
+  expect(inboxView().querySelector("section[aria-label='Requests to your agents']")).toBeNull();
 });

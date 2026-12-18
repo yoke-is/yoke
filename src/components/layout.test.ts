@@ -87,6 +87,12 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 const esc = (t: EventTarget = document.body) => t.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 const byLabel = (el: ParentNode, label: string) => el.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
 const withText = (el: ParentNode, text: string) => [...el.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === text);
+/** The sidebar with its project dropdown open. */
+const openSidebar = async () => {
+  const m = await import("./sidebar");
+  m.setProjectMenu(true);
+  return m.sidebar();
+};
 
 beforeEach(() => {
   accounts = null;
@@ -224,31 +230,33 @@ describe("resizing and drag-to-chat", () => {
 });
 
 describe("sidebar", () => {
+  beforeEach(async () => (await import("./sidebar")).setProjectMenu(false));
+
   it("keeps People open on the project picked, as Library and Memory stay open", async () => {
-    const { sidebar } = await import("./sidebar");
     app.state.mode = { kind: "people" };
-    sidebar().querySelector<HTMLButtonElement>("button.proj")!.click();
+    (await openSidebar()).querySelector<HTMLButtonElement>("button.proj")!.click();
     expect(app.select).toHaveBeenCalledWith("p");
     expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people" });
     app.state.mode = { kind: "view" };
     vi.mocked(app.setMode).mockClear();
-    sidebar().querySelector<HTMLButtonElement>("button.proj")!.click();
+    (await openSidebar()).querySelector<HTMLButtonElement>("button.proj")!.click();
     expect(app.setMode).not.toHaveBeenCalled();
   });
 
-  it("has a boxed + beside Projects instead of Add project at the bottom, and Lucide icons", async () => {
-    const el = (await import("./sidebar")).sidebar();
-    expect(withText(el, "Add project")).toBeUndefined();
-    const plus = el.querySelector<HTMLElement>(".side-head h2 + button.add-proj")!;
-    expect([plus.getAttribute("aria-label"), await drawn(plus, "Plus")]).toEqual(["Add project", true]);
-    plus.click();
+  it("lists the projects in a dropdown that ends with New project, and Lucide icons", async () => {
+    const { sidebar } = await import("./sidebar");
+    expect(sidebar().querySelector(".projects, .new-project")).toBeNull();
+    const el = await openSidebar();
+    const make = el.querySelector<HTMLElement>(".project-menu > button.new-project")!;
+    expect([make.textContent, await drawn(make, "Plus"), el.querySelector(".project-menu")!.lastElementChild]).toEqual(["New project", true, make]);
+    make.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
     // Settings, Swarms and the version moved into the account menu: the account row ends the sidebar.
     expect([withText(el, "Settings"), withText(el, "Swarms"), el.lastElementChild?.className]).toEqual([undefined, undefined, "account"]);
     expect(await drawn(el.querySelector(".trash"), "Trash2")).toBe(true);
     // A guest's sets up this Mac to host its own projects.
     app.state.role = "guest";
-    expect((await import("./sidebar")).sidebar().querySelector(".add-proj")).not.toBeNull();
+    expect((await openSidebar()).querySelector(".new-project")).not.toBeNull();
   });
 
   it("renames in place like the row: name and subtitle, focused; clicking away saves, Escape cancels", async () => {
@@ -273,13 +281,41 @@ describe("sidebar", () => {
     expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
   });
 
-  it("opens Memory from its row at the foot of the sidebar, and leaves it out for a guest", async () => {
+  it("puts People, Library and Memory indented under the current project's name, following it", async () => {
+    const { sidebar } = await import("./sidebar");
+    const other = { ...p, id: "q", name: "Site" };
+    const saved = app.selectedProject;
+    try {
+      const el = sidebar();
+      const group = el.querySelector<HTMLElement>(".project-sections")!;
+      // Right under the project's name, before anything else in the sidebar.
+      expect(group.previousElementSibling?.className).toBe("project-switcher");
+      expect([...group.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["People", "Library", "Memory"]);
+      expect(group.getAttribute("aria-label")).toBe("Yoke: People, Library, Memory");
+      // Another project picked: the same pages, now named for it.
+      app.state.projects = [p, other];
+      app.state.selected = "q";
+      app.selectedProject = () => other;
+      expect(sidebar().querySelector(".project-sections")!.getAttribute("aria-label")).toBe("Site: People, Library, Memory");
+      // Folded to icons, there is no name to sit under: they stay at the foot of the rail.
+      const { setSideCollapsed } = await import("./panes");
+      setSideCollapsed(true);
+      const rail = sidebar();
+      expect([rail.querySelector(".project-sections"), withText(rail, "Memory")?.parentElement?.tagName]).toEqual([null, "NAV"]);
+    } finally {
+      (await import("./panes")).setSideCollapsed(false);
+      app.state.projects = [p];
+      app.state.selected = "p";
+      app.selectedProject = saved;
+    }
+  });
+
+  it("opens Memory from its row, the last of the project's pages, and leaves it out for a guest", async () => {
     const { sidebar } = await import("./sidebar");
     try {
       app.state.mode = { kind: "settings" };
       const memory = withText(sidebar(), "Memory")!;
-      // Search moved up beside the logo; Memory sits right after Library.
-      expect([memory.previousElementSibling?.textContent, memory.getAttribute("aria-current")]).toEqual(["Library", null]);
+      expect([memory.nextElementSibling, memory.parentElement?.className, memory.getAttribute("aria-current")]).toEqual([null, "project-sections", null]);
       expect(memory.querySelector("svg path")?.getAttribute("d")).toContain("M19.5 4.7832V7.6709");
       memory.click();
       expect([app.state.mode, app.setView.mock.lastCall?.[0]]).toEqual([{ kind: "view" }, "memory"]);
@@ -1326,17 +1362,28 @@ describe("toolbar", () => {
       expect(!!byLabel(bar, label), label).toBe(owner);
     }
     expect(!!withText(sidebar(), "People"), "People").toBe(owner);
-    const add = byLabel(sidebar(), "Add project");
+    const add = (await openSidebar()).querySelector<HTMLElement>(".new-project")!;
     expect(!!add).toBe(true);
     add.click();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "add" });
     if (!owner) return;
-    expect((byLabel(bar, "Add agents") as HTMLButtonElement).disabled).toBe(true);
+    expect((byLabel(bar, "Add agents") as HTMLButtonElement).disabled).toBe(false);
     expect((byLabel(bar, "Away") as HTMLButtonElement).disabled).toBe(true);
     byLabel(bar, "Invite people").click();
     const dialog = (await import("./dialogs")).dialogOverlay()!;
     expect(dialog.querySelector(".dialog")?.textContent).toContain("Copy invite link");
     expect(call).not.toHaveBeenCalledWith("room_view", expect.anything());
+    // Add agents asks the host's app, which starts the agent on the host's Mac.
+    byLabel(bar, "Add agents").click();
+    const adding = (await import("./dialogs")).dialogOverlay()!;
+    const form = adding.querySelector<HTMLFormElement>('form[aria-label="New agent"]')!;
+    expect(form).not.toBeNull();
+    expect(adding.querySelector('[name="folder"]')).toBeNull();
+    withText(adding, "Codex")!.closest("button")!.click();
+    form.querySelector<HTMLInputElement>('[name="cook"]')!.value = "helper";
+    form.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(call).toHaveBeenCalledWith("guest_hire", { id: p.id, name: "helper", backend: "codex" });
+    expect(call).not.toHaveBeenCalledWith("agent_hire", expect.anything());
     app.state.joined.access = "collaborator";
     expect((await import("./dialogs")).dialogOverlay()).toBeNull();
   });
@@ -1344,7 +1391,7 @@ describe("toolbar", () => {
   it.each([["collaborator", false], ["viewer", false], ["owner", false], ["collaborator", true], ["owner", true]] as const)("gives a Mac that only joined, as %s (removed %s), Add project for a project of its own", async (access, removed) => {
     app.state.role = "guest";
     app.state.joined = { room: p.id, member: "m", name: "Mary", access, admitted: true, removed, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
-    byLabel((await import("./sidebar")).sidebar(), "Add project").click();
+    (await openSidebar()).querySelector<HTMLElement>(".new-project")!.click();
     expect(app.setMode).toHaveBeenLastCalledWith({ kind: "add" });
   });
 });
