@@ -32,7 +32,6 @@ try {
   const states = {
     unpaired: ['Keep agents connected', null],
     pairing: [null, "Copying Yoke's node…"],
-    waiting: [null, 'Pairing waits: Log in on imac to finish pairing'],
     paired: ['Unpair', 'Agents stay connected'],
     needs_update: ['Update', "imac needs Yoke's node updated"],
     key_changed: ['Unpair', 'imac answered with a different key, so Yoke stopped using it. Unpair, then pair it again if you changed it'],

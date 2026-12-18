@@ -4,10 +4,10 @@
 //! hash, writes its `machine.json`, loads its launchd agent, and sends `connect` through
 //! `yoked call` until the node answers. Where the node lives, its agent, its settings and its
 //! messages are `yoked::contract`'s. Which Mac answers is what SSH says: the bridge runs ssh
-//! with `StrictHostKeyChecking=yes`, so a Mac whose host key changed isn't reached at all. Nodes
-//! show no key of their own yet (that comes with their own key exchange), so the pin below waits:
-//! a node's key is pinned with the Mac's row the first time a node shows one, and from then on
-//! another key is refused. Each step on the other Mac is saved
+//! with `StrictHostKeyChecking=yes`, so a Mac whose host key changed isn't reached at all. The
+//! node's answer also carries its own public key: it is pinned with the Mac's row the first time,
+//! and from then on another key is refused. A node that can't read its Keychain shows no key, and
+//! then SSH's host check alone says which Mac it is. Each step on the other Mac is saved
 //! with the row before it runs, so a pairing that fails, or hasn't finished in ten minutes, is
 //! undone in reverse even after Yoke restarts. Unpair forgets the pinned key here and, when SSH
 //! answers, removes the agent and its folder there.
@@ -22,7 +22,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::yoked::contract;
+use crate::yoked::{contract, key};
 
 pub const STATE_FILE: &str = "machines.json";
 pub const LOG_FILE: &str = "machines.jsonl";
@@ -61,10 +61,8 @@ impl Step {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum State {
     Unpaired,
-    /// Under way; `reason` is what holds it up (as `yoked` wrote it), if anything.
     Pairing {
         step: Step,
-        reason: Option<String>,
     },
     Paired {
         version: String,
@@ -93,7 +91,7 @@ pub struct Machine {
     pub host: String,
     #[serde(flatten)]
     pub state: State,
-    /// The other node's public key, pinned the first time it answered.
+    /// The other node's public key, pinned the first time it showed one.
     #[serde(default)]
     pub key: Option<String>,
     /// The steps done and not yet undone, in order: what a failed pairing undoes in reverse.
@@ -131,21 +129,13 @@ pub struct Welcome {
     pub version: String,
     /// Whether the node speaks a protocol version this app does.
     pub compatible: bool,
-    /// The node's public key, once a node shows one; pinned the first time it does.
+    /// The node's public key; none when it can't read its Keychain.
     pub key: Option<String>,
 }
 
-/// Whether `key` is an Ed25519 public key in unpadded base64url.
-fn valid_key(key: &str) -> bool {
-    use base64::Engine;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(key)
-        .is_ok_and(|raw| raw.len() == 32)
-}
-
 /// Whether `w` can come from the node pinned as `pinned`. Only a key shown and different from
-/// the pin says it can't: until a key is pinned there is nothing to compare, and an answer
-/// through `yoked call` shows none, since SSH has already checked which Mac it reached.
+/// the pin says it can't: until a key is pinned there is nothing to compare, and for a node that
+/// shows none SSH has already checked which Mac it reached.
 fn same_node(pinned: Option<&str>, w: &Welcome) -> bool {
     match (pinned, w.key.as_deref()) {
         (Some(p), Some(k)) => p == k,
@@ -187,13 +177,14 @@ pub trait Yoked: Send + Sync {
     /// The `yoked` bundled in this app.
     fn binary(&self) -> Result<Vec<u8>, String>;
     fn version(&self) -> String;
-    /// `machine.json` for the node on `host`: who paired it, and the projects it serves.
-    fn machine(&self, host: &str) -> Result<contract::Machine, String>;
+    /// The folders on `host` of the projects its node serves, absolute paths.
+    fn projects(&self, host: &str) -> Result<Vec<String>, String>;
 }
 
-/// `machine.json` for the node on `host`.
-fn settings(ends: &Ends, host: &str) -> Result<String, String> {
-    serde_json::to_string(&ends.yoked.machine(host)?).map_err(|e| e.to_string())
+/// `machine.json` for the node on `host`, owned by this Mac's node key `owner`.
+fn settings(ends: &Ends, host: &str, owner: String) -> Result<String, String> {
+    let projects = ends.yoked.projects(host)?;
+    serde_json::to_string(&contract::Machine { owner, projects }).map_err(|e| e.to_string())
 }
 
 /// The id of pairing's `connect` request; each `yoked call` is a connection of its own.
@@ -229,7 +220,7 @@ fn read_connected(out: &str) -> Result<Welcome, String> {
             return Ok(Welcome {
                 compatible: contract::negotiate(ours, c.versions).is_some(),
                 version: c.node,
-                key: None,
+                key: c.key,
             });
         }
         // No version in common: the node says which it speaks, `[oldest, newest]`.
@@ -265,45 +256,13 @@ pub trait Keys: Send + Sync {
     fn own(&self) -> Result<String, String>;
 }
 
-/// This Mac's node key in the login Keychain: an Ed25519 key, kept as its PKCS#8 document.
+/// This Mac's node key in its login Keychain.
 pub struct Keychain;
-
-const KEY_SERVICE: &str = "is.yoke.node";
-const KEY_ACCOUNT: &str = "node";
 
 impl Keys for Keychain {
     fn own(&self) -> Result<String, String> {
-        // Two pairings at once must not each make a key, the later one replacing the first.
-        static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _held = MAKING.lock().unwrap_or_else(|e| e.into_inner());
-        let refused = |code| format!("the Keychain refused this Mac's node key ({code})");
-        let doc = match crate::keychain::get(KEY_SERVICE, KEY_ACCOUNT).map_err(refused)? {
-            Some(doc) => doc,
-            None => {
-                let doc = new_key()?;
-                crate::keychain::set(KEY_SERVICE, KEY_ACCOUNT, &doc).map_err(refused)?;
-                doc
-            }
-        };
-        public_of(&doc)
+        key::own()
     }
-}
-
-/// A new Ed25519 key as a PKCS#8 document.
-fn new_key() -> Result<Vec<u8>, String> {
-    let rng = ring::rand::SystemRandom::new();
-    ring::signature::Ed25519KeyPair::generate_pkcs8(&rng)
-        .map(|doc| doc.as_ref().to_vec())
-        .map_err(|_| "couldn't make a node key".to_string())
-}
-
-/// The public half of a PKCS#8 Ed25519 key, in unpadded base64url.
-fn public_of(doc: &[u8]) -> Result<String, String> {
-    use base64::Engine;
-    use ring::signature::KeyPair;
-    let pair = ring::signature::Ed25519KeyPair::from_pkcs8(doc)
-        .map_err(|_| "this Mac's node key isn't a valid Ed25519 key".to_string())?;
-    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()))
 }
 
 /// Everything pairing talks to, and how long it waits.
@@ -451,10 +410,7 @@ fn step(
     f: impl FnOnce(&mut Machine) -> Result<(), String>,
 ) -> Result<(), (Step, String)> {
     let on_mac = matches!(s, Step::Copy | Step::Settings | Step::Agent);
-    m.state = State::Pairing {
-        step: s,
-        reason: None,
-    };
+    m.state = State::Pairing { step: s };
     if on_mac {
         m.done.push(s);
     }
@@ -509,7 +465,12 @@ pub fn pair(ends: &Ends, dir: &Path, host: &str, stopped: &dyn Fn() -> bool) -> 
             m.state = State::Paired { version: w.version };
             m.key = w.key;
             let _ = rows.put(&m);
-            rows.log("pair", &m, "paired", Some("unpair"));
+            let how = if m.key.is_some() {
+                "paired"
+            } else {
+                "paired; its node shows no key, so SSH's host check says which Mac it is"
+            };
+            rows.log("pair", &m, how, Some("unpair"));
         }
         Err((s, reason)) => fail(ends, &rows, &mut m, s, reason),
     }
@@ -538,14 +499,17 @@ fn pair_steps(
 ) -> Result<Welcome, (Step, String)> {
     let host = m.host.clone();
     let binary = ends.yoked.binary().map_err(|e| (Step::Copy, e))?;
-    // This Mac's node key is made now, while a person is pairing, so it is there before
-    // anything needs it; nodes meet it once they exchange keys.
-    step(rows, m, Step::Key, |_| ends.keys.own().map(drop))?;
+    let mut owner = String::new();
+    step(rows, m, Step::Key, |_| {
+        owner = ends.keys.own()?;
+        Ok(())
+    })?;
     step(rows, m, Step::Copy, |_| {
         ends.remote.install(&host, &binary, &sha256_hex(&binary))
     })?;
     step(rows, m, Step::Settings, |_| {
-        ends.remote.write_settings(&host, &settings(ends, &host)?)
+        ends.remote
+            .write_settings(&host, &settings(ends, &host, owner)?)
     })?;
     step(rows, m, Step::Agent, |_| {
         ends.remote
@@ -553,11 +517,10 @@ fn pair_steps(
     })?;
     m.state = State::Pairing {
         step: Step::Welcome,
-        reason: None,
     };
     rows.put(m).map_err(|e| (Step::Welcome, e))?;
     let w = wait_welcome(ends, &host, started, stopped)?;
-    if w.key.as_deref().is_some_and(|k| !valid_key(k)) {
+    if w.key.as_deref().is_some_and(|k| !key::valid(k)) {
         return Err((
             Step::Welcome,
             "The node answered without a valid key".into(),
@@ -578,7 +541,9 @@ fn pair_steps(
             return Err((Step::Welcome, "The node answered with another key".into()));
         }
         if current(ends, &next) {
-            return Ok(next);
+            // The first key shown is the one to pin, even when the new node can't read it.
+            let key = w.key.or(next.key);
+            return Ok(Welcome { key, ..next });
         }
         if started.elapsed() >= ends.deadline {
             return Err((Step::Welcome, "The Mac still runs an older node".into()));
@@ -633,12 +598,7 @@ pub fn on_welcome(
     if !same_node(m.key.as_deref(), w) {
         return refused(&rows, m, "refused: another key");
     }
-    if m.key.is_none() {
-        if let Some(k) = w.key.as_ref().filter(|k| valid_key(k)) {
-            m.key = Some(k.clone());
-            rows.log("welcome", &m, "pinned its key", None);
-        }
-    }
+    pin(&rows, &mut m, w);
     m.state = if w.compatible {
         State::Paired {
             version: w.version.clone(),
@@ -661,6 +621,16 @@ pub fn on_welcome(
     m
 }
 
+/// Pin the key `w` shows, when no key is pinned yet.
+fn pin(rows: &Machines, m: &mut Machine, w: &Welcome) {
+    if m.key.is_none() {
+        if let Some(k) = w.key.as_ref().filter(|k| key::valid(k)) {
+            m.key = Some(k.clone());
+            rows.log("welcome", m, "pinned its key", None);
+        }
+    }
+}
+
 fn refused(rows: &Machines, mut m: Machine, why: &str) -> Machine {
     m.state = State::KeyChanged;
     let _ = rows.put(&m);
@@ -669,7 +639,7 @@ fn refused(rows: &Machines, mut m: Machine, why: &str) -> Machine {
 }
 
 /// Install the bundled `yoked` on a paired Mac again and wait for its new `welcome`, from the
-/// pinned key. When it doesn't go, the row keeps its state and says why.
+/// pinned key; another key is refused. When it doesn't go, the row keeps its state and says why.
 pub fn update(ends: &Ends, dir: &Path, host: &str, stopped: &dyn Fn() -> bool) -> Machine {
     let rows = Machines::new(dir);
     let mut m = rows.get(host);
@@ -689,11 +659,8 @@ pub fn update(ends: &Ends, dir: &Path, host: &str, stopped: &dyn Fn() -> bool) -
                 return Err("Everything was stopped".to_string());
             }
             if let Some(w) = ask(ends, host)? {
-                if !same_node(pinned.as_deref(), &w) {
-                    return Err("The node answered with another key".to_string());
-                }
-                if current(ends, &w) {
-                    return Ok(w.version);
+                if !same_node(pinned.as_deref(), &w) || current(ends, &w) {
+                    return Ok(w);
                 }
             }
             if Instant::now() >= deadline {
@@ -703,8 +670,12 @@ pub fn update(ends: &Ends, dir: &Path, host: &str, stopped: &dyn Fn() -> bool) -
         }
     })();
     match result {
-        Ok(v) => {
-            m.state = State::Paired { version: v };
+        Ok(w) if !same_node(pinned.as_deref(), &w) => {
+            return refused(&rows, m, "refused: another key");
+        }
+        Ok(w) => {
+            pin(&rows, &mut m, &w);
+            m.state = State::Paired { version: w.version };
             m.problem = None;
             let _ = rows.put(&m);
             rows.log("update", &m, "updated", None);
@@ -775,7 +746,7 @@ pub fn settle_interrupted(ends: &Ends, dir: &Path) {
         // Read again now that no thread can change it: one may have just finished.
         let mut m = rows.get(&host);
         match m.state.clone() {
-            State::Pairing { step: s, .. } => {
+            State::Pairing { step: s } => {
                 fail(ends, &rows, &mut m, s, "Yoke quit while pairing".into())
             }
             State::Failed { step: s, reason } if !m.done.is_empty() => {

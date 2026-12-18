@@ -43,6 +43,7 @@ fn answer(w: &Welcome) -> String {
             node: w.version.clone(),
             mac: "imac".into(),
             methods: vec!["attach".into()],
+            key: w.key.clone(),
         };
         contract::Message::ok(CONNECT_ID, serde_json::to_value(c).unwrap())
     } else {
@@ -126,12 +127,9 @@ impl Yoked for Y {
     fn version(&self) -> String {
         "1.2.0".into()
     }
-    fn machine(&self, host: &str) -> Result<contract::Machine, String> {
+    fn projects(&self, host: &str) -> Result<Vec<String>, String> {
         assert_eq!(host, "imac");
-        Ok(contract::Machine {
-            owner: "user_1".into(),
-            projects: vec!["/Users/a/site".into()],
-        })
+        Ok(vec!["/Users/a/site".into()])
     }
 }
 
@@ -142,7 +140,7 @@ impl Keys for K {
     }
 }
 
-/// The node's answer to `connect`: no key travels that way yet.
+/// The answer to `connect` of a node that can't read its Keychain, so shows no key.
 fn welcome(version: &str, compatible: bool) -> Option<Welcome> {
     Some(Welcome {
         version: version.into(),
@@ -151,7 +149,7 @@ fn welcome(version: &str, compatible: bool) -> Option<Welcome> {
     })
 }
 
-/// A `welcome` that shows the node's key, as a node will once it has one of its own.
+/// A `welcome` that shows the node's key.
 fn keyed(version: &str, compatible: bool, key: &str) -> Option<Welcome> {
     Some(Welcome {
         key: Some(key.into()),
@@ -182,10 +180,10 @@ fn calls(w: &W) -> Vec<String> {
     c
 }
 
-/// Pair imac, then have its node show its key, which pins it.
-fn paired(e: &Ends, dir: &Path) {
-    pair(e, dir, "imac", NEVER);
-    let m = on_welcome(e, dir, "imac", &keyed("1.2.0", true, IMAC).unwrap(), NEVER);
+/// Pair imac, whose node shows its key, which pins it.
+fn paired(w: &W, e: &Ends, dir: &Path) {
+    w.lock().unwrap().welcomes = vec![keyed("1.2.0", true, IMAC)];
+    let m = pair(e, dir, "imac", NEVER);
     assert_eq!(m.key.as_deref(), Some(IMAC));
 }
 const NEVER: &dyn Fn() -> bool = &|| false;
@@ -193,7 +191,7 @@ const NEVER: &dyn Fn() -> bool = &|| false;
 #[test]
 fn pairing_runs_each_step_in_order_and_writes_the_nodes_files_as_its_contract_says() {
     let dir = tempfile::tempdir().unwrap();
-    let w = world(vec![welcome("1.2.0", true)]);
+    let w = world(vec![keyed("1.2.0", true, IMAC)]);
     let m = pair(&ends(&w), dir.path(), "imac", NEVER);
     assert_eq!(
         m.state,
@@ -201,7 +199,7 @@ fn pairing_runs_each_step_in_order_and_writes_the_nodes_files_as_its_contract_sa
             version: "1.2.0".into()
         }
     );
-    assert_eq!(m.key, None, "nothing to pin until the node shows a key");
+    assert_eq!(m.key.as_deref(), Some(IMAC), "its key is pinned");
     assert_eq!(
         calls(&w),
         [
@@ -215,7 +213,8 @@ fn pairing_runs_each_step_in_order_and_writes_the_nodes_files_as_its_contract_sa
     let w = w.lock().unwrap();
     assert_eq!(
         w.settings.as_deref(),
-        Some(r#"{"owner":"user_1","projects":["/Users/a/site"]}"#)
+        Some(format!(r#"{{"owner":"{OWN}","projects":["/Users/a/site"]}}"#).as_str()),
+        "the owner is this Mac's node key"
     );
     assert_eq!(
         w.plist.as_deref(),
@@ -330,7 +329,7 @@ fn a_paired_mac_answering_with_another_key_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let w = world(vec![welcome("1.2.0", true)]);
     let e = ends(&w);
-    paired(&e, dir.path());
+    paired(&w, &e, dir.path());
     w.lock().unwrap().calls.clear();
     let m = on_welcome(
         &e,
@@ -344,14 +343,8 @@ fn a_paired_mac_answering_with_another_key_is_refused() {
     assert!(calls(&w).is_empty(), "nothing sent to the Mac");
     // Only unpairing and pairing again pins a new key.
     unpair(&e, dir.path(), "imac").unwrap();
-    pair(&e, dir.path(), "imac", NEVER);
-    let m = on_welcome(
-        &e,
-        dir.path(),
-        "imac",
-        &keyed("1.2.0", true, OTHER).unwrap(),
-        NEVER,
-    );
+    w.lock().unwrap().welcomes = vec![keyed("1.2.0", true, OTHER)];
+    let m = pair(&e, dir.path(), "imac", NEVER);
     assert_eq!(m.key.as_deref(), Some(OTHER));
 }
 
@@ -439,7 +432,7 @@ fn unpair_forgets_the_key_and_removes_the_node_and_logs_its_undo() {
     let dir = tempfile::tempdir().unwrap();
     let w = world(vec![welcome("1.2.0", true)]);
     let e = ends(&w);
-    paired(&e, dir.path());
+    paired(&w, &e, dir.path());
     w.lock().unwrap().calls.clear();
     let m = unpair(&e, dir.path(), "imac").unwrap();
     assert_eq!(m.state, State::Unpaired);
@@ -462,7 +455,7 @@ fn unpair_without_ssh_forgets_the_key_and_keeps_the_row_until_it_reaches_the_mac
     let dir = tempfile::tempdir().unwrap();
     let w = world(vec![welcome("1.2.0", true)]);
     let e = ends(&w);
-    paired(&e, dir.path());
+    paired(&w, &e, dir.path());
     w.lock().unwrap().fail = Some("remove_all");
     let m = unpair(&e, dir.path(), "imac").unwrap();
     assert_eq!(
@@ -505,7 +498,6 @@ fn a_pairing_interrupted_by_quitting_is_undone_at_the_next_start() {
     m.done = vec![Step::Key, Step::Copy, Step::Settings];
     m.state = State::Pairing {
         step: Step::Settings,
-        reason: None,
     };
     rows.put(&m).unwrap();
     let w = world(vec![]);
@@ -526,10 +518,7 @@ fn a_mac_is_taken_by_one_thread_at_a_time_and_settling_skips_it() {
     let rows = Machines::new(dir.path());
     let mut m = Machine::unpaired("busy-mac");
     m.done = vec![Step::Key, Step::Copy];
-    m.state = State::Pairing {
-        step: Step::Copy,
-        reason: None,
-    };
+    m.state = State::Pairing { step: Step::Copy };
     rows.put(&m).unwrap();
     let held = Busy::take("busy-mac").unwrap();
     assert!(Busy::take("busy-mac").is_none());
@@ -562,25 +551,11 @@ fn a_failed_pairing_with_steps_not_undone_is_undone_before_it_pairs_again() {
 }
 
 #[test]
-fn this_macs_node_key_is_ed25519_and_its_public_half_is_32_bytes_in_base64url() {
-    use base64::Engine;
-    let doc = new_key().unwrap();
-    let public = public_of(&doc).unwrap();
-    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(&public)
-        .unwrap();
-    assert_eq!(raw.len(), 32);
-    assert_eq!(public_of(&doc).unwrap(), public, "the same key every time");
-    assert_ne!(public_of(&new_key().unwrap()).unwrap(), public);
-    assert!(public_of(b"not a key").is_err());
-}
-
-#[test]
 fn a_mac_whose_key_changed_is_neither_paired_nor_updated_until_it_is_unpaired() {
     let dir = tempfile::tempdir().unwrap();
     let w = world(vec![welcome("1.2.0", true)]);
     let e = ends(&w);
-    paired(&e, dir.path());
+    paired(&w, &e, dir.path());
     on_welcome(
         &e,
         dir.path(),
@@ -606,7 +581,7 @@ fn unpair_tried_again_after_a_leftover_logs_what_it_did_this_time() {
     let dir = tempfile::tempdir().unwrap();
     let w = world(vec![welcome("1.2.0", true)]);
     let e = ends(&w);
-    paired(&e, dir.path());
+    paired(&w, &e, dir.path());
     w.lock().unwrap().fail = Some("remove_all");
     unpair(&e, dir.path(), "imac").unwrap();
     w.lock().unwrap().fail = None;
@@ -693,11 +668,60 @@ fn a_paired_node_is_pinned_the_first_time_it_shows_a_valid_key() {
     );
     let log = std::fs::read_to_string(dir.path().join(LOG_FILE)).unwrap();
     assert!(log.contains("pinned its key"));
-    // An answer through SSH shows no key: the pin stays and the Mac stays paired.
+    // A node that can't read its Keychain shows no key: the pin stays and the Mac stays paired.
     let m = update(&e, dir.path(), "imac", NEVER);
     assert!(matches!(m.state, State::Paired { .. }));
     assert_eq!(m.problem, None);
     assert_eq!(m.key.as_deref(), Some(IMAC));
+}
+
+#[test]
+fn a_node_that_shows_no_key_pairs_on_sshs_check_and_the_log_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![welcome("1.2.0", true)]);
+    let m = pair(&ends(&w), dir.path(), "imac", NEVER);
+    assert!(matches!(m.state, State::Paired { .. }));
+    assert_eq!(m.key, None);
+    let log = std::fs::read_to_string(dir.path().join(LOG_FILE)).unwrap();
+    assert!(log.contains("SSH's host check says which Mac it is"));
+}
+
+#[test]
+fn pairing_pins_the_first_key_shown_even_when_the_reinstalled_node_shows_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![keyed("1.1.0", true, IMAC), welcome("1.2.0", true)]);
+    let m = pair(&ends(&w), dir.path(), "imac", NEVER);
+    assert_eq!(m.key.as_deref(), Some(IMAC));
+    // Another key after the reinstall fails the pairing.
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![
+        keyed("1.1.0", true, IMAC),
+        keyed("1.2.0", true, OTHER),
+    ]);
+    let m = pair(&ends(&w), dir.path(), "imac", NEVER);
+    assert_eq!(
+        m.state,
+        State::Failed {
+            step: Step::Welcome,
+            reason: "The node answered with another key".into()
+        }
+    );
+}
+
+#[test]
+fn an_update_pins_the_first_key_shown_and_refuses_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![welcome("1.2.0", true)]);
+    let e = ends(&w);
+    pair(&e, dir.path(), "imac", NEVER);
+    w.lock().unwrap().welcomes = vec![keyed("1.2.0", true, IMAC)];
+    let m = update(&e, dir.path(), "imac", NEVER);
+    assert_eq!(m.key.as_deref(), Some(IMAC));
+    w.lock().unwrap().welcomes = vec![keyed("1.2.0", true, OTHER)];
+    let m = update(&e, dir.path(), "imac", NEVER);
+    assert_eq!(m.state, State::KeyChanged);
+    assert_eq!(m.key.as_deref(), Some(IMAC), "the pin stays");
+    assert_eq!(Machines::new(dir.path()).get("imac"), m);
 }
 
 #[test]
@@ -710,6 +734,8 @@ fn connect_is_read_from_the_nodes_lines_as_the_contract_writes_them() {
     );
     let none = read_connected(&answer(&welcome("", false).unwrap())).unwrap();
     assert!(!none.compatible);
+    let keyed = read_connected(&answer(&keyed("1.3.0", true, IMAC).unwrap())).unwrap();
+    assert_eq!(keyed.key.as_deref(), Some(IMAC));
     let refused = contract::Message::error(CONNECT_ID, "connect sends versions").to_line();
     assert!(read_connected(&refused).is_err());
     let other = contract::Message::ok("someone-else", serde_json::json!({})).to_line();

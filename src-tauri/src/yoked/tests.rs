@@ -443,6 +443,10 @@ fn connect_settles_a_version_and_comes_first() {
         (Some(true), Some(1))
     );
     assert!(ok["methods"].as_array().unwrap().contains(&json!("attach")));
+    assert!(ok.get("key").is_none(), "no key shown until it is read");
+    n.shared.lock().set_key("a2V5".into());
+    let keyed = body(&c.ask("c3", "connect", json!({"versions": [1, 1]})));
+    assert_eq!(keyed["key"], "a2V5");
     assert_eq!(body(&c.ask("x2", "node.status", json!({})))["ok"], true);
 }
 

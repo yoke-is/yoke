@@ -4,7 +4,7 @@ export type Step = "key" | "copy" | "settings" | "agent" | "welcome";
 
 export type Machine = { host: string; problem?: string | null } & (
   | { state: "unpaired" }
-  | { state: "pairing"; step: Step; reason: string | null }
+  | { state: "pairing"; step: Step }
   | { state: "paired"; version: string }
   | { state: "needs_update"; version: string }
   | { state: "key_changed" }
@@ -56,8 +56,7 @@ export function machineLine(host: string, m: Machine | undefined, available: boo
   const unpair = (label: string) => (available ? { kind: "unpair" as const, label } : null);
   switch (m.state) {
     case "pairing":
-      // A reason means it is held up, which the person may have to act on: it stays in words.
-      return { text: m.reason ? `Pairing waits: ${m.reason}` : `${DOING[m.step]}…`, tone: m.reason ? "warn" : "muted", action: null };
+      return { text: `${DOING[m.step]}…`, tone: "muted", action: null };
     case "paired":
       return m.problem
         ? { text: `Agents stay connected. Updating Yoke's node didn't work: ${m.problem}`, tone: "warn", action: unpair("Unpair") }

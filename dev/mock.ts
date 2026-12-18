@@ -64,9 +64,8 @@
 //   limitpause          every agent but the Concierge is paused on a spend limit
 //   links=two|fail      a room's reusable links: two used ones, or the read fails
 //   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
-//   machines=STATE      Settings → Macs: imac's pairing with Yoke's node is pairing, waiting (the node
-//                       says why it waits), paired, needs_update, key_changed or failed;
-//                       =unavailable offers no pairing
+//   machines=STATE      Settings → Macs: imac's pairing with Yoke's node is pairing, paired,
+//                       needs_update, key_changed or failed; =unavailable offers no pairing
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   members=N           the first room is open with N admitted people and one waiting; the Share
@@ -1605,8 +1604,7 @@ mockIPC(async (cmd, args) => {
       if (!mockMachines && flag && flag !== "unavailable") {
         const at = { host: "imac", key: "imac-node-key", done: [], started: 0 };
         mockMachines = new Map([["imac", {
-          pairing: { ...at, state: "pairing", step: "copy", reason: null },
-          waiting: { ...at, state: "pairing", step: "welcome", reason: "Log in on imac to finish pairing" },
+          pairing: { ...at, state: "pairing", step: "copy" },
           paired: { ...at, state: "paired", version: "0.1.28" },
           needs_update: { ...at, state: "needs_update", version: "0.2.0" },
           key_changed: { ...at, state: "key_changed" },
@@ -1619,7 +1617,7 @@ mockIPC(async (cmd, args) => {
     case "machine_update": {
       const host = String(a.host);
       mockMachines ??= new Map();
-      mockMachines.set(host, { host, key: null, done: [], started: 0, state: "pairing", step: "copy", reason: null });
+      mockMachines.set(host, { host, key: null, done: [], started: 0, state: "pairing", step: "copy" });
       setTimeout(() => mockMachines!.set(host, { host, key: "imac-node-key", done: [], started: 0, state: "paired", version: "0.1.28" }), 3000);
       return null;
     }

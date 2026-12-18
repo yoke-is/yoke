@@ -8,11 +8,8 @@ it("offers to keep agents connected on an unpaired Mac, and nothing in a build t
   expect(machineLine("imac", at({ state: "unpaired" }), false).action).toBeNull();
 });
 
-it("says what pairing is doing, and what holds it up in words", () => {
-  expect(machineLine("imac", at({ state: "pairing", step: "copy", reason: null }), true)).toEqual({ text: "Copying Yoke's node…", tone: "muted", action: null });
-  expect(machineLine("imac", at({ state: "pairing", step: "welcome", reason: "Log in on imac to finish pairing" }), true)).toEqual({
-    text: "Pairing waits: Log in on imac to finish pairing", tone: "warn", action: null,
-  });
+it("says what pairing is doing", () => {
+  expect(machineLine("imac", at({ state: "pairing", step: "copy" }), true)).toEqual({ text: "Copying Yoke's node…", tone: "muted", action: null });
 });
 
 it("names the step that failed and offers to pair again", () => {
@@ -29,7 +26,7 @@ it("offers Unpair when paired and Update when the node speaks another protocol",
 
 it("is busy only while a Mac is pairing", () => {
   expect(busy({ available: true, machines: [at({ state: "paired", version: "1" })] })).toBe(false);
-  expect(busy({ available: true, machines: [at({ state: "pairing", step: "key", reason: null })] })).toBe(true);
+  expect(busy({ available: true, machines: [at({ state: "pairing", step: "key" })] })).toBe(true);
 });
 
 it("offers only Unpair, or Remove after a failure, on a Mac where no project of the person's runs", () => {

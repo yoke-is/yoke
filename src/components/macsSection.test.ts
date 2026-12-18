@@ -130,7 +130,7 @@ it("offers no pairing in a build that can't pair, and says why an action was ref
 
 it("follows a pairing every 2 seconds until it ends", async () => {
   vi.useFakeTimers();
-  let rows = { available: true, machines: [{ host: "imac.local", state: "pairing", step: "copy", reason: null, key: null, done: [], started: 0 }] };
+  let rows = { available: true, machines: [{ host: "imac.local", state: "pairing", step: "copy", key: null, done: [], started: 0 }] };
   const call = backend(() => [card({ host: "imac.local" })], () => rows);
   const s = macsSection(call as never);
   stop = s.stop;
@@ -179,7 +179,7 @@ it("reads again after an action that came while a read was on its way", async ()
   const call = vi.fn((cmd: string) => {
     if (cmd === "kitchens_overview") return new Promise<KitchenCard[]>((r) => kitchens.push(r));
     if (cmd === "machine_pair") { paired = true; return Promise.resolve(null); }
-    return Promise.resolve({ available: true, machines: paired ? [{ host: "imac.local", state: "pairing", step: "key", reason: null, key: null, done: [], started: 0 }] : [] });
+    return Promise.resolve({ available: true, machines: paired ? [{ host: "imac.local", state: "pairing", step: "key", key: null, done: [], started: 0 }] : [] });
   });
   const s = macsSection(call as never);
   stop = s.stop;
