@@ -433,6 +433,24 @@ describe("@ a cook", () => {
     }
   });
 
+  it("names the agent a bare @name reaches once a task is attached, and the send goes there", async () => {
+    const m = await load();
+    m.chat.threads.set("p", []);
+    const { composer, referTo } = await import("./composer");
+    document.body.replaceChildren(composer(p as never));
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    const to = document.querySelector<HTMLElement>(".composer-to")!;
+    text.value = "@codex-1";
+    text.dispatchEvent(new Event("input"));
+    expect(to.hidden).toBe(true);
+    // The task goes after the name, so the agent has something to act on.
+    referTo(p as never, "yoke-7k2");
+    expect(to.hidden ? null : to.textContent).toBe("Goes to Builder");
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(call.mock.calls.filter(([c]) => c === "chat_send").at(-1)?.[1]).toEqual(expect.objectContaining({ cook: "codex-1" }));
+  });
+
   it("names the agent an invited person's draft will reach, and no one for a bare @name", async () => {
     Object.assign(app.state, { role: "guest", joined: { name: "Sam", member: "guest", room: "p", access: "collaborator", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] } });
     const m = await load();

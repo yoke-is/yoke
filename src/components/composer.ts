@@ -264,10 +264,27 @@ function showRef(b: Built) {
 const TO_REFRESH_MS = 15_000;
 
 /** Names who the draft will reach when that isn't the Concierge, worked out as the send will. */
+/** The message the words typed in `p`'s composer go out as, with what's attached to it now. */
+function assemble(p: Project, text: string) {
+  const about = refs.get(p.id);
+  const mentions = taskMentions.get(p.id);
+  const pasted = pastes.get(p.id) ?? [];
+  // References are context, never leading @names that could route to an agent.
+  const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
+  // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
+  // A leading agent's name still says who it's for, so the references go after it.
+  const lead = references.length ? leadingMention(text) : null;
+  const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
+  const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
+  const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
+  return { about, mentions, pasted, references, outgoing };
+}
+
 function showTo(b: Built) {
   const p = current;
   const reply = p ? replyFor(p.id) : null;
-  const names = p ? draftRecipients(p, b.text.value, reply ? encodeReply(reply) : undefined) : [];
+  const text = b.text.value;
+  const names = p ? draftRecipients(p, assemble(p, text).outgoing.message, reply ? encodeReply(reply) : undefined, text) : [];
   const said = names.length ? `Goes to ${andList(names)}` : "";
   if (b.to.textContent !== said) b.to.textContent = said;
   b.to.hidden = !said;
@@ -493,18 +510,8 @@ function build(): Built {
       let ok = false;
       let failed: { error: unknown } | null = null;
       // A task picked while this is on its way is the next message's.
-      const about = refs.get(p.id);
+      const { about, mentions, pasted, references, outgoing } = assemble(p, text);
       const reply = replyFor(p.id);
-      const mentions = taskMentions.get(p.id);
-      const pasted = pastes.get(p.id) ?? [];
-      // References are context, never leading @names that could route to an agent.
-      const references = [...new Set([...(about ? [about] : []), ...(mentions ?? [])])];
-      // Pastes go after the words, each fenced on lines of its own, so the agent reads all of it.
-      // A leading agent's name still says who it's for, so the references go after it.
-      const lead = references.length ? leadingMention(text) : null;
-      const split = lead && projectCooks(p).some((c) => c.name.toLowerCase() === lead[1].toLowerCase()) ? lead[0].length : 0;
-      const words = references.reduceRight((w, id) => withRef(id, w), split ? text.slice(split).trimStart() : text);
-      const outgoing = messageFor(p.id, withPastes([text.slice(0, split).trim(), words].filter(Boolean).join(" "), pasted.map((x) => x.text)));
       if (reply && isBareHelp(outgoing.message)) throw { kind: "send", message: "Remove the quote to open Help, or write a message about the quoted text." };
       // A steer is typed into the agent as one line, so it carries the words alone.
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };

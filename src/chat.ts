@@ -331,10 +331,11 @@ function bodyFor(text: string, cook: string): string {
 
 /**
  * Who a draft in `p`'s composer would reach if sent now, by the labels the thread will show, when
- * that isn't `p`'s Concierge alone: worked out as `sendMessage` does. Empty for the Concierge, Help,
- * or a Plow bot. `context` carries a chosen Reply, as the send gets it.
+ * that isn't `p`'s Concierge alone: worked out as `sendMessage` does, from the same `text` (the
+ * message as it will go, references and attachments included), `recipientText` (the words typed)
+ * and `context` (a chosen Reply). Empty for the Concierge, Help, or a Plow bot.
  */
-export function draftRecipients(p: Project, text: string, context?: string): string[] {
+export function draftRecipients(p: Project, text: string, context?: string, recipientText = text): string[] {
   if (!saysSomething(text) || isBareHelp(text)) return [];
   if (isGuestIn(p.id)) {
     const g = routeIn(p, continueHelp(text, threadTurns(p.id)));
@@ -342,8 +343,8 @@ export function draftRecipients(p: Project, text: string, context?: string): str
     return g.kind === "cook" && saysSomething(g.body) ? [g.label] : [];
   }
   const groups = agentGroups(p);
-  if (goesToHelp(p, text, text, groups)) return [];
-  const targets = hostTargets(p, text, text, context, groups);
+  if (goesToHelp(p, text, recipientText, groups)) return [];
+  const targets = hostTargets(p, text, recipientText, context, groups);
   const [only] = targets;
   if (targets.length === 1 && only.kind === "kitchen" && only.project === p.id) return [];
   if (targets.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only.cook))) return [];
