@@ -3975,7 +3975,14 @@ impl HostRoom {
         if first.is_none() || try_all {
             match self.refresh(members) {
                 // The relay has lost the room: nobody is left in it to remove.
-                Err(e) if e == ROOM_GONE => self.room.members.clear(),
+                Err(e) if e == ROOM_GONE => {
+                    let by = self.host_label();
+                    for m in &self.room.members {
+                        self.withdraw_held(&m.id, Some(&by));
+                    }
+                    self.room.members.clear();
+                    self.room.held.clear();
+                }
                 Err(e) => drop(first.get_or_insert(e)),
                 Ok(()) => {}
             }
@@ -6446,6 +6453,28 @@ pub(crate) mod tests {
         });
         h.shut(&Lost, false).unwrap();
         assert!(h.is_closed() && h.room.members.is_empty());
+
+        // A request still waiting when it closes is entered as withdrawn, as a Remove enters it.
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let body = serde_json::json!({"text": "hi", "cook": "rev"});
+        let out = h.on_frame(send(&h, 1, "m1", "c1", body), &sous, &sam());
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        h.shut(&Lost, false).unwrap();
+        let by = Approval::WithdrawnBy {
+            name: "the host".into(),
+        };
+        let link = || "message:c1".to_string();
+        assert_eq!(
+            gate_entries(d.path()),
+            [
+                ("request".to_string(), Approval::Pending, link()),
+                ("withdrawal".to_string(), by, link())
+            ]
+        );
+        assert!(h.is_closed() && h.room.held.is_empty());
     }
 
     /// A key-less invite made in `h`, as the host's app makes one: its token.
