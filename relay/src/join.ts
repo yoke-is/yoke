@@ -17,7 +17,7 @@ interface JoinWindow extends Pick<EventTarget, "addEventListener" | "removeEvent
   document: Pick<EventTarget, "addEventListener"> & {
     hidden: boolean;
     hasFocus(): boolean;
-    getElementById(id: string): EventTarget & { hidden: boolean; href: string; className: string; textContent: string | null; after?(node: unknown): void } | null;
+    getElementById(id: string): EventTarget & { hidden: boolean; href: string; className: string; textContent: string | null; after(node: unknown): void } | null;
   };
   setTimeout(fn: () => void, delay: number): number;
   clearTimeout(id: number): void;
@@ -61,7 +61,7 @@ export function joinPage(w: JoinWindow, webRelay = "", webApp = "", parsePath = 
   if (app && macFirst) {
     open.className = "mac";
     // The smaller link goes under the main button, as it does everywhere else on the page.
-    if (mac.after) mac.after(open);
+    mac.after(open);
   }
   var status = d.getElementById("mac-status")!;
   var launchCheck = 0;

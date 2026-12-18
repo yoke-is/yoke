@@ -7,9 +7,9 @@ const ROOM = "0123456789abcdef0123456789abcdef";
 
 function fakeWindow(url: string, navigator?: { userAgent: string; maxTouchPoints: number }) {
   const u = new URL(url);
-  const els: Record<string, EventTarget & { hidden: boolean; href: string; className: string; textContent: string }> = {};
+  const els: Record<string, EventTarget & { hidden: boolean; href: string; className: string; textContent: string; moved?: unknown[]; after(node: unknown): void }> = {};
   for (const id of ["invite", "missing", "open", "mac", "download", "name", "mark", "invitation", "mac-status"])
-    els[id] = Object.assign(new EventTarget(), { hidden: ["invite", "missing", "download", "mark"].includes(id), href: "#", className: { open: "button", mac: "mac", download: "mac" }[id] ?? "", textContent: "" });
+    els[id] = Object.assign(new EventTarget(), { hidden: ["invite", "missing", "download", "mark"].includes(id), href: "#", className: { open: "button", mac: "mac", download: "mac" }[id] ?? "", textContent: "", after(node: unknown) { (this as { moved?: unknown[] }).moved = [...((this as { moved?: unknown[] }).moved ?? []), node]; } });
   const replaced: string[] = [];
   const document = Object.assign(new EventTarget(), {
     hidden: false,
@@ -188,17 +188,21 @@ describe("join page", () => {
     expect(onMac.download.hidden).toBe(false);
     // Yoke for Mac may not be installed yet: the download is offered under it.
     expect(onMac.download.className).toBe("mac");
+    // The smaller browser link goes under the main button.
+    expect(onMac.mac.moved).toEqual([onMac.open]);
     for (const nav of [iphone, ipad, undefined]) {
       const phone = page("i=INV&w=TOKEN", nav);
       expect(phone.mac.className).toBe("mac");
       expect(phone.open.className).toBe("button");
       expect(phone.open.hidden).toBe(false);
       expect(phone.download.hidden).toBe(true);
+      expect(phone.mac.moved).toBeUndefined();
     }
     // A reusable link isn't spent, so the browser stays first on a Mac too.
     const reusable = page("k=KEY&i=INV", mac);
     expect(reusable.mac.className).toBe("mac");
     expect(reusable.open.className).toBe("button");
+    expect(reusable.mac.moved).toBeUndefined();
   });
 
   it("reads the fragment once, clears it, and hands it to the app", () => {
@@ -364,7 +368,6 @@ describe("Mac launch fallback", () => {
     if (!browser) expect(els.download.className).toBe("button");
   });
 
-
   it("on a Mac, a single-use invite offers the download and the browser without saying the app failed", () => {
     const mac = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", maxTouchPoints: 0 };
     const { w, els } = fakeWindow(`${relay}/join/${ROOM}#w=TOKEN&i=INV`, mac);
@@ -376,10 +379,12 @@ describe("Mac launch fallback", () => {
     expect(els.download.className).toBe("button");
     expect(els.mac.className).toBe("mac");
     expect(els.open.hidden).toBe(false);
+    expect(els.open.className).toBe("mac");
     els.mac.dispatchEvent(new Event("click"));
     expect(els["mac-status"].textContent).toBe("");
     expect(els.mac.className).toBe("button");
   });
+
   it.each(["visibilitychange", "pagehide"])("cancels a launch attempt on %s", (event) => {
     const { w, els } = fakeWindow(invite);
     joinPage(w);
