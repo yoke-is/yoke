@@ -292,7 +292,6 @@ const HOST_ONLY: &[&str] = &[
     "item_share_visibility",
     "jobs_accept",
     "jobs_start_over",
-    "jobs_status",
     "kitchens_overview",
     "last_project_action",
     "list_kitchens",
@@ -417,6 +416,7 @@ const GUEST_SAFE: &[&str] = &[
     "accountable_set",
     "jobs_list",
     "jobs_set",
+    "jobs_status",
     "room_accountable",
     "room_memory",
     "room_task_changes",
@@ -3335,10 +3335,16 @@ async fn jobs_set(
 #[tauri::command]
 async fn jobs_status(
     b: State<'_, Bridge>,
+    g: GuestState<'_>,
     id: String,
-) -> R<std::collections::BTreeMap<String, rule_check::JobStatus>> {
+) -> R<Option<serde_json::Value>> {
+    // A member reads what the host worked out with the agents it sent.
+    if g.mode_in(&id) != guest::Mode::Host {
+        return from_room(g.with(&id, |r| r.job_status()));
+    }
     blocking(&b, move |b| {
-        Ok(rule_check::read(b, &b.store().get_project(&id)?)?)
+        let status = rule_check::read(b, &b.store().get_project(&id)?)?;
+        Ok(Some(serde_json::json!(status)))
     })
     .await
 }

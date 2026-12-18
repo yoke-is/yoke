@@ -4102,6 +4102,9 @@ pub struct AppSous<'a> {
     pub project: String,
     /// The first word of each active ticket, kept while the ticket is active.
     pub tickets: std::sync::Mutex<TicketWords>,
+    /// The tasks the beads snapshot just read, for the agents snapshot that follows it in
+    /// `gather`; none when that read failed, and `agents` then reads them itself.
+    pub read: std::sync::Mutex<Option<Vec<crate::beads::Bead>>>,
     /// The bridge again, for work started off the room's thread; without it that work runs in
     /// place.
     pub shared: Option<std::sync::Arc<crate::bridge::KitchenBridge>>,
@@ -4160,8 +4163,10 @@ impl Sous for AppSous<'_> {
             .map_err(|e| e.to_string())
     }
     fn beads(&self) -> Result<serde_json::Value, String> {
+        *self.read.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let project = self.project()?;
         let list = crate::beads::list(self.bridge, &project).map_err(|e| e.to_string())?;
+        *self.read.lock().unwrap_or_else(|e| e.into_inner()) = Some(list.clone());
         crate::beads::with_last_comments(list, |all, ids| {
             crate::beads::last_comments_in(self.bridge, &project, all, ids)
         })
@@ -4262,9 +4267,21 @@ impl Sous for AppSous<'_> {
         drop(words);
         let signed_in = crate::auth::person().ok().flatten();
         let host = shared_host(signed_in, &self.bridge.host_author().name);
+        let jobs = self.jobs();
+        let read = self.read.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // Whether each job's rules hold, worked out here so members see the host's view of them.
+        let status = jobs.as_ref().and_then(|_| {
+            let agents = st.agents.clone();
+            crate::rule_check::read_with(self.bridge, &p, read, || {
+                crate::rule_check::roles_of(self.bridge, &p, agents)
+            })
+            .map_err(|e| eprintln!("yoke: room job status: {e}"))
+            .ok()
+        });
         let mut v = shared_agents(st, &p.chief, &tasks, &host);
-        if let (Some(jobs), Some(o)) = (self.jobs(), v.as_object_mut()) {
+        if let (Some(jobs), Some(o)) = (jobs, v.as_object_mut()) {
             o.insert("jobs".into(), serde_json::json!(jobs));
+            o.insert("job_status".into(), serde_json::json!(status));
         }
         Ok(v)
     }
@@ -6352,6 +6369,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: None,
         };
         let sam = Author::guest("m1", "Sam");
@@ -6411,6 +6429,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: None,
         };
         let mut h = HostRoom::new(
@@ -6514,6 +6533,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: None,
         };
         let mut h = HostRoom::new(
@@ -6567,6 +6587,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: None,
         };
         let error = sous
@@ -6592,6 +6613,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: None,
         };
         let error = sous
@@ -6612,6 +6634,7 @@ pub(crate) mod tests {
             threads: &threads,
             project: p.id.clone(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: None,
         };
         let error = sous

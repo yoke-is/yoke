@@ -350,6 +350,7 @@ impl Rooms {
                 threads: &threads,
                 project: project.clone(),
                 tickets: Default::default(),
+                read: Default::default(),
                 shared: Some(Arc::clone(&bridge)),
             };
             let changed = || {
@@ -889,6 +890,7 @@ impl Rooms {
             threads: &self.threads,
             project: project.into(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: Some(Arc::clone(&self.bridge)),
         };
         let api = Api::with_token(&h.room, self.token.clone());
