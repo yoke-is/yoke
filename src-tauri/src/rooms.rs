@@ -835,6 +835,24 @@ impl Rooms {
             .map(|p| p.id)
     }
 
+    pub(crate) fn registry_status(&self, project: &str) -> (Option<String>, bool, bool) {
+        if let Some((room, _, online)) = self.live(project) {
+            let h = room.lock().unwrap_or_else(|e| e.into_inner());
+            if !h.is_closed() {
+                return (
+                    Some(h.room.room.clone()),
+                    online.load(Ordering::Relaxed),
+                    h.registry_supported,
+                );
+            }
+        }
+        (
+            crate::registry::saved_room(&self.dir, project),
+            false,
+            false,
+        )
+    }
+
     pub fn view(&self, project: &str) -> Option<RoomView> {
         let (room, _, online) = self.live(project)?;
         let h = room.lock().unwrap_or_else(|e| e.into_inner());

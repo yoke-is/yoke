@@ -69,7 +69,7 @@ import { withImages } from "../chatImages";
 import { iconButton } from "./icons";
 import { msgMenu } from "./msgMenu";
 import { canShareSecretItem, secretLinkButton } from "./secretLinkButton";
-import { openAudit, openDialog, openJobs } from "./dialogs";
+import { openAudit, openDialog, openJobs, openLinear } from "./dialogs";
 import { Trash2 } from "lucide";
 import { memoryPill } from "./memoryReference";
 import { unwrapPills } from "./pillParens";
@@ -1157,8 +1157,10 @@ export function tickClocks() {
 
 function facts(p: Project): HTMLElement {
   const beads = state.beads.get(p.id);
-  const label = beadsLabel(p.folder, beads);
-  const canInit = beads === false && !!p.folder;
+  const linear = p.task_tracker === "linear";
+  const postgres = p.task_tracker === "postgres";
+  const label = linear ? "Linear" : postgres ? "Postgres" : `Beads · ${beadsLabel(p.folder, beads)}`;
+  const canInit = !linear && !postgres && beads === false && !!p.folder;
   const content = withContext(
     h(
       "dl",
@@ -1167,13 +1169,15 @@ function facts(p: Project): HTMLElement {
       h("dd", {}, `${conciergeName(p)}, ${kitchenLabel(p)}`),
       h("dt", {}, "Folder"),
       h("dd", {}, p.folder || "not known yet"),
-      h("dt", {}, "Beads"),
+      h("dt", {}, "Tasks"),
       h(
         "dd",
         {},
         label,
         canInit ? " · " : null,
         canInit ? withContext(button("Run bd init", () => initBeads(p), "link"), controlContext("Set up beads in this project's folder", p)) : null,
+        postgres ? null : " · ",
+        postgres ? null : button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"),
       ),
       h("dt", {}, "Jobs"),
       h("dd", {}, withContext(button("Set up jobs", () => openJobs(p.id), "link"), controlContext("Lead agents and their rules for this project", p))),
