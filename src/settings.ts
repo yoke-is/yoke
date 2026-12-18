@@ -340,7 +340,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     }
     finally { setRiskSaving(false); }
   }, "save-autonomy");
-  const docsNote = h("span", {});
+  const docsNote = h("span", { "aria-live": "polite" });
   const docsLink = btn("Who answers for your agents", () => {
     docsNote.textContent = "";
     void call("open_url", { url: AUTONOMY_DOCS_URL }).catch(() => (docsNote.textContent = ` Couldn't open it: ${AUTONOMY_DOCS_URL.replace("https://", "")}`));
