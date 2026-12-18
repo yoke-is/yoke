@@ -1289,6 +1289,9 @@ fn session(
                     Message::Text(t) => match serde_json::from_str::<Frame>(&t) {
                         Ok(f) if f.kind == "hello" => {
                             greeted = true;
+                            // What a read found while away can be hours old by now.
+                            thread.next(false);
+                            tasks.next(false);
                             // Its seq marks where the backlog of what came while away ends.
                             lock().on_frame(f, sous, members);
                             // Announce at once, before the member list is read.
@@ -2540,6 +2543,106 @@ mod tests {
             (1..10).contains(&parts),
             "{parts} parts went out before the chat message was answered"
         );
+    }
+
+    /// A project whose tasks are read once `go` says what they are.
+    struct TasksFrom(Mutex<Receiver<&'static str>>, mpsc::Sender<()>);
+
+    impl Sous for TasksFrom {
+        fn send(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: &crate::chat::Author,
+        ) -> Result<crate::chat::Event, String> {
+            Err("not sent here".into())
+        }
+        fn thread(&self) -> Result<Vec<crate::chat::Event>, String> {
+            Ok(Vec::new())
+        }
+        fn beads(&self) -> Result<serde_json::Value, String> {
+            let _ = self.1.send(());
+            let title = (self.0.lock().unwrap().recv()).map_err(|e| e.to_string())?;
+            Ok(serde_json::json!([{"id": "t-1", "title": title, "status": "open"}]))
+        }
+        fn agents(
+            &self,
+            _: &std::collections::BTreeSet<String>,
+        ) -> Result<serde_json::Value, String> {
+            Err("not read".into())
+        }
+    }
+
+    #[test]
+    fn a_task_list_read_while_the_connection_was_down_is_not_sent_when_it_is_back() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        h.admit("m1", &FakeSous::default(), &sam()).1.unwrap();
+        let key = crate::seal::RoomKey::decode(&h.room.key).unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room_id = room.room.clone();
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let (tasks, go) = mpsc::channel();
+        let (began, begun) = mpsc::channel();
+        let sous = TasksFrom(Mutex::new(go), began);
+        let quiet = FakeSous::default();
+        let first = std::thread::scope(|s| {
+            let relay = s.spawn(|| {
+                let (tasks, begun) = (tasks, begun);
+                let greet = || {
+                    let (tcp, _) = l.accept().unwrap();
+                    let mut ws = tungstenite::accept(tcp).unwrap();
+                    ws.read().unwrap();
+                    ws
+                };
+                let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 0});
+                let hello = || Message::text(hello.to_string());
+                let mut ws = greet();
+                ws.send(hello()).unwrap();
+                begun.recv().unwrap();
+                drop(ws);
+                let mut ws = greet();
+                tasks.send("old").unwrap();
+                // Time for that read to end before the relay says hello.
+                std::thread::sleep(Duration::from_secs(1));
+                ws.send(hello()).unwrap();
+                tasks.send("new").unwrap();
+                let first = loop {
+                    let Ok(Message::Text(t)) = ws.read() else {
+                        continue;
+                    };
+                    let f: Frame = serde_json::from_str(&t).unwrap();
+                    if f.kind == "beads" {
+                        break f.body.unwrap();
+                    }
+                };
+                stop.store(true, Ordering::Relaxed);
+                first
+            });
+            run(
+                &room,
+                &quiet,
+                Some(&sous),
+                &sam(),
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+            relay.join().unwrap()
+        });
+        let (_, plain) = key
+            .open(crate::seal::Sender::Host, "beads", &room_id, &first)
+            .unwrap();
+        let sent: serde_json::Value = serde_json::from_slice(&plain).unwrap();
+        assert_eq!(sent["beads"][0]["title"], "new");
     }
 
     /// A project whose thread is read just as everything is stopped.
