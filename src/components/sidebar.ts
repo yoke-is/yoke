@@ -54,7 +54,11 @@ function listenForMenuClose(): void {
     pressing = true;
     pressedOutside = menuOpen && !kept(ev.target);
   }, true);
-  document.addEventListener("pointerup", () => (pressing = false), true);
+  const released = () => (pressing = false);
+  document.addEventListener("pointerup", released, true);
+  document.addEventListener("pointercancel", () => (pressing = pressedOutside = false), true);
+  // A press that ended without a click (a drag) doesn't close the menu on a later key's click.
+  document.addEventListener("keydown", () => (pressedOutside = false), true);
   document.addEventListener("click", () => {
     if (!pressedOutside) return;
     pressedOutside = false;
@@ -102,16 +106,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
       const mentioned = mentions.get(p.id) ?? 0;
       // Folded to icons, the initial carries a dot for what's new or mentions you; the counts are in its tooltip.
       const dot = unread || mentioned ? h("span", { class: mentioned ? "rail-dot mentioned" : "rail-dot", "aria-hidden": "true" }) : null;
-      const row = button([mono, dot, h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat"), mentionBadge(mentioned)), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => {
-        setProjectMenu(false);
-        if (browserGuest) void openBrowserRoom(p.id);
-        else {
-          // People follows the picked project, as Library and Memory do.
-          const people = state.mode.kind === "people";
-          select(p.id);
-          if (people) setMode({ kind: "people" });
-        }
-      }), mentioned ? "proj mentioned" : "proj");
+      const row = button([mono, dot, h("span", { class: "name" }, h("span", { class: "name-text" }, p.name), unreadBadge(unread, "new in its chat"), mentionBadge(mentioned)), h("span", { class: "sub" }, subtitle(p))], () => navigate(() => openProject(p.id)), mentioned ? "proj mentioned" : "proj");
       if (i < 9) withShortcut(row, `project-${i + 1}`);
       if (current) row.setAttribute("aria-current", "true");
       li.append(row);
@@ -171,6 +166,18 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   return nav;
 }
 
+/** Opens a project picked in the sidebar, from its row or its needs-you line, and closes the menu. */
+function openProject(id: string): void {
+  setProjectMenu(false);
+  if (browserGuest) void openBrowserRoom(id);
+  else {
+    // People follows the picked project, as Library and Memory do.
+    const people = state.mode.kind === "people";
+    select(id);
+    if (people) setMode({ kind: "people" });
+  }
+}
+
 /** The current project as a button that opens every project in a menu, with New project under them.
  *  Closed, it still shows what the other projects hold that needs the person. */
 function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProject[]): HTMLElement {
@@ -180,7 +187,8 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
   const p = state.projects.find((x) => x.id === state.selected && !isRemoteAgent(x));
   const light = p ? lightOf(p) : null;
   const hidden = hiddenAttention(rows, p?.id ?? null);
-  const hiddenWhy = hiddenText(hidden);
+  // Which projects need you is listed under the button; its tooltip adds only the counts.
+  const hiddenWhy = hiddenText({ ...hidden, needYou: [] });
   const marks = h(
     "span",
     { class: "switch-marks" },
@@ -221,7 +229,7 @@ function projectSwitcher(navigate: Navigate, list: HTMLElement, rows: MenuProjec
   // Another project that needs the person stays in sight, with why, while the menu is closed.
   const needYou = open || !hidden.needYou.length
     ? null
-    : h("ul", { class: "switch-needs" }, ...hidden.needYou.map((x) => h("li", {}, button([h("span", { class: "mono red", "aria-hidden": "true" }, initial(x.name)), h("span", {}, `${x.name} needs you: ${x.why}`)], () => navigate(() => select(x.id)), "switch-need"))));
+    : h("ul", { class: "switch-needs" }, ...hidden.needYou.map((x) => h("li", {}, button([h("span", { class: "mono red", "aria-hidden": "true" }, initial(x.name)), h("span", {}, `${x.name} needs you: ${x.why}`)], () => navigate(() => openProject(x.id)), "switch-need"))));
   return h("div", { class: "project-switcher" }, trigger, menu, needYou);
 }
 

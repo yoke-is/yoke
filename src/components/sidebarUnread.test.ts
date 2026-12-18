@@ -146,8 +146,12 @@ it("keeps another project that needs you in sight, with why, while the dropdown 
   setProjectMenu(false);
   const need = sidebar().querySelector<HTMLButtonElement>(".switch-needs .switch-need")!;
   expect(need.textContent).toBe("YYoke needs you: 2 blocked tasks");
+  // It opens the project as its row does: People follows it.
+  app.state.mode = { kind: "people" };
   need.click();
   expect(app.select).toHaveBeenCalledWith("p");
+  expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people" });
+  app.state.mode = { kind: "view" };
   // The open one's own light is on its button, not listed again.
   lights.set("q", { color: "red", why: "a question" });
   expect([...sidebar().querySelectorAll(".switch-need")].map((b) => b.textContent)).toEqual(["YYoke needs you: 2 blocked tasks"]);
