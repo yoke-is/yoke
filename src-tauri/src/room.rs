@@ -401,7 +401,8 @@ pub struct Room {
     placed_before: Option<BTreeMap<String, String>>,
 }
 
-/// How many messages sent before that the room's people are told the channel of, newest first.
+/// How many messages sent before that the room's people are told the channel of, newest first, so
+/// the list fits in a frame. An older one shows in General for them.
 const PLACED_BEFORE_MAX: usize = 1000;
 
 /// A thread event as the room gets it, saying the channel it is in when that isn't General. A
@@ -2151,10 +2152,11 @@ impl HostRoom {
                         logged: false,
                     };
                     let refused = self.channel_refusal(member, &asked);
-                    let done = match self.passes(member, Some(cook), &sous.host_name()) {
-                        _ if refused.is_some() => Err(refused.unwrap_or_default()),
-                        None => Err(STEER_HELD.to_string()),
-                        Some(approval) => {
+                    let passes = self.passes(member, Some(cook), &sous.host_name());
+                    let done = match (refused, passes) {
+                        (Some(why), _) => Err(why),
+                        (None, None) => Err(STEER_HELD.to_string()),
+                        (None, Some(approval)) => {
                             let mut f = self.gate_fact(&asked, &approval);
                             f.action.push_str(" (a steer)");
                             // As the steer's own entry hashes it.

@@ -78,8 +78,8 @@ function menuDataFor(p: Project, then: () => void): MenuData {
     menuReads.add(p.id);
     const quiet = <T,>(cmd: string, fallback: T) => call<T>(cmd, { id: p.id }).catch(() => fallback);
     void Promise.all([
-      // channels_list is the host's; an invited person has the ones shared with them.
-      isGuestIn(p.id) ? Promise.resolve<unknown>(channelsOf(p.id)) : quiet<unknown>("channels_list", null),
+      // channels_list is the host's.
+      isGuestIn(p.id) ? Promise.resolve<unknown>(null) : quiet<unknown>("channels_list", null),
       quiet<LibraryItem[]>("library_list", []),
       isGuestIn(p.id) ? Promise.resolve([] as SavedMemory[]) : quiet<SavedMemory[]>("memories_list", []),
     ]).then(([channels, library, memories]) => {
@@ -94,8 +94,9 @@ function menuDataFor(p: Project, then: () => void): MenuData {
       then();
     });
   }
-  // A guest's chats need no reading, so they don't wait for the host's Library.
-  return had ?? { at: 0, chats: isGuestIn(p.id) ? channelsOf(p.id).channels : [], library: [], memories: [] };
+  const data = had ?? { at: 0, chats: [], library: [], memories: [] };
+  // An invited person's channels need no reading: the ones shared with them now.
+  return isGuestIn(p.id) ? { ...data, chats: channelsOf(p.id).channels } : data;
 }
 
 /** A memory's row name: its first words, on one line. */

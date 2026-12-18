@@ -16,6 +16,12 @@ try {
   const names = () => panel.locator(".channel-name").allTextContents();
 
   await open("members=3&relay=up");
+  // A first read refused while the swarm is being prepared is asked again by a redraw 30 s on:
+  // move the page's clock there, and redraw by going to the Board and back.
+  await page.evaluate(() => { const now = Date.now.bind(Date); Date.now = () => now() + 31_000; });
+  const tab = (name) => page.locator(".sub-bar").getByRole("button", { name, exact: true });
+  await tab("Board").click();
+  await tab("Chat").click();
   await panel.getByText("hiring").waitFor();
   assert.deepEqual(await names(), ["General", "launch", "design", "hiring"]);
   await panel.locator('[data-channel="c-launch"]').click();
@@ -39,6 +45,12 @@ try {
   const said = page.locator(".thread").getByText("The pricing page is ready to check.");
   await said.waitFor();
   await shot(page, "guest-channel");
+  // A channel he can read is a pill that opens it; one he can't is only the words he typed.
+  await box.fill("As said in #design and #hiring.");
+  await box.press("Enter");
+  const pills = page.locator(".thread .msg", { hasText: "As said in" }).locator(".channel-mention");
+  await pills.first().waitFor();
+  assert.deepEqual(await pills.allTextContents(), ["#design"]);
   await panel.locator('[data-channel="general"]').click();
   await said.waitFor({ state: "detached" });
   await panel.locator('[data-channel="c-launch"]').click();
@@ -48,7 +60,7 @@ try {
   await page.setViewportSize({ width: 400, height: 800 });
   await page.locator(".window.compact-guest").waitFor();
   const [strip, thread] = [await panel.boundingBox(), await page.locator(".thread-box > .thread").boundingBox()];
-  assert.ok(strip.y + strip.height <= thread.y + 1 && thread.width > 350, `beside each other: ${JSON.stringify([strip, thread])}`);
+  assert.ok(strip.y + strip.height <= thread.y + 1 && thread.width > 350, `the channels aren't above the thread: ${JSON.stringify([strip, thread])}`);
   await said.waitFor();
   await shot(page, "guest-narrow");
   await page.setViewportSize({ width: 1280, height: 800 });
