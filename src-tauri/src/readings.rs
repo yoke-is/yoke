@@ -448,6 +448,7 @@ impl Desk<'_> {
             None,
             &[],
             false,
+            None,
         )?;
         let Event::Sent { id, .. } = &sent else {
             return Ok(());
