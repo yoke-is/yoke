@@ -1898,6 +1898,15 @@ mockIPC(async (cmd, args) => {
         project: { name: "Ana Lee", chosen: false },
         chosen: Object.fromEntries([...accountable].map(([b, e]) => [b, pickName(e)])),
         chosen_ids: Object.fromEntries([...accountable].flatMap(([b, e]) => (typeof e === "string" ? [] : [[b, e.id]]))),
+        // The host's Mac sends its own default for each task whose default turns on a cited chat
+        // message (its own or its epic's). The mock's host can't find who sent those, so each one
+        // falls to the project owner, as `default_for` in accountable.rs does.
+        defaults: await (async () => {
+          const all = (await beads()) as { id: string; parent?: string; description?: string }[];
+          const cites = (b?: { description?: string }) => /\bmsg-[0-9A-Z]{6,}/.test(b?.description ?? "");
+          const byId = new Map(all.map((b) => [b.id, b]));
+          return Object.fromEntries(all.filter((b) => cites(b) || cites(byId.get(b.parent ?? ""))).map((b) => [b.id, { name: "Ana Lee", from: "host" }]));
+        })(),
       } : null;
     case "accountable_set": {
       const { name: raw, member, expect, expect_member } = args as { name?: string; member?: string; expect?: string; expect_member?: string };
