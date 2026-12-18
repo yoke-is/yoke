@@ -448,11 +448,10 @@ impl Store {
             .unwrap_or_default())
     }
 
-    pub(crate) fn change_tracker(
+    pub(crate) fn change_storage(
         &self,
         id: &str,
-        from: crate::storage::Tasks,
-        to: crate::storage::Tasks,
+        select: impl FnOnce(crate::storage::Plan) -> crate::bridge::Result<crate::storage::Plan>,
         apply: impl FnOnce(
             crate::storage::Plan,
             &dyn Fn() -> io::Result<()>,
@@ -466,31 +465,29 @@ impl Store {
             .find(|p| p.id == id)
             .ok_or_else(|| not_found(id))?;
         let old = file.storage.get(id).copied().unwrap_or_default();
-        if old.tasks != from {
-            return Err(crate::bridge::BridgeError::Refused(
-                "The task tracker changed. Reopen the project and try again.".into(),
-            ));
-        }
+        let plan = select(old)?;
+        let (from, to) = (old.tasks, plan.tasks);
         if project.improving && to != crate::storage::Tasks::Beads {
             return Err(crate::bridge::BridgeError::Refused(
                 "Turn off Keep improving before changing trackers. Its schedule needs Beads."
                     .into(),
             ));
         }
-        let plan = crate::storage::Plan { tasks: to, ..old };
         if plan == Default::default() {
             file.storage.remove(id);
         } else {
             file.storage.insert(id.to_owned(), plan);
         }
-        file.tracker_changes
-            .entry(id.to_owned())
-            .or_default()
-            .push(TrackerChange {
-                at: crate::chat::now_ms(),
-                from,
-                to,
-            });
+        if from != to {
+            file.tracker_changes
+                .entry(id.to_owned())
+                .or_default()
+                .push(TrackerChange {
+                    at: crate::chat::now_ms(),
+                    from,
+                    to,
+                });
+        }
         apply(old, &|| self.save_projects_file(&file))
     }
 

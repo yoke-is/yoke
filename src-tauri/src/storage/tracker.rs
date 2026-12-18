@@ -142,54 +142,90 @@ pub(crate) fn switch(
     } else {
         (Tasks::Linear, Tasks::Beads)
     };
-    store.change_tracker(id, from, to, |plan, save| {
-        running(store.dir())?;
-        let original = keychain::get(SERVICE, id).map_err(|_| refused(KEYCHAIN))?;
-        let other = Plan {
-            tasks: Tasks::Beads,
-            ..plan
-        }
-        .remote();
-        let mut c = if other {
-            serde_json::from_slice::<Credentials>(
-                original.as_deref().ok_or_else(|| refused(KEYCHAIN))?,
-            )
-            .map_err(|_| refused(KEYCHAIN))?
-        } else {
-            Credentials::default()
-        };
-        if let Some((key, d)) = checked {
-            c.linear = key;
-            c.team_id = d.team_id;
-            c.team = d.key;
-            c.linear_project = d.project_id;
-        } else {
-            c.linear.clear();
-            c.team_id.clear();
-            c.team.clear();
-            c.linear_project = None;
-        }
-        let updated = if other || to == Tasks::Linear {
-            Some(serde_json::to_vec(&c).map_err(|_| refused(KEYCHAIN))?)
-        } else {
-            None
-        };
-        let replace = |value: Option<&[u8]>| {
-            match value {
-                Some(bytes) => keychain::set(SERVICE, id, bytes),
-                None => keychain::delete(SERVICE, id),
+    store.change_storage(
+        id,
+        |plan| {
+            if plan.tasks != from {
+                return Err(refused(
+                    "The task tracker changed. Reopen the project and try again.",
+                ));
             }
-            .map_err(|_| refused(KEYCHAIN))
-        };
-        running(store.dir())?;
-        replace(updated.as_deref())?;
-        if let Err(e) = save() {
-            replace(original.as_deref())?;
-            return Err(e.into());
-        }
-        Ok(())
-    })?;
+            Ok(Plan { tasks: to, ..plan })
+        },
+        |plan, save| {
+            replace_credentials(
+                store,
+                id,
+                plan,
+                to == Tasks::Linear
+                    || Plan {
+                        tasks: Tasks::Beads,
+                        ..plan
+                    }
+                    .remote(),
+                save,
+                |c| {
+                    if let Some((key, d)) = checked {
+                        c.linear = key;
+                        c.team_id = d.team_id;
+                        c.team = d.key;
+                        c.linear_project = d.project_id;
+                    } else {
+                        c.linear.clear();
+                        c.team_id.clear();
+                        c.team.clear();
+                        c.linear_project = None;
+                    }
+                },
+            )
+        },
+    )?;
     Ok(to)
+}
+
+// Keep provider secrets in one Keychain item. Retain unrelated providers on
+// each update, and restore the previous item if the atomic file write fails.
+pub(super) fn replace_credentials(
+    store: &Store,
+    id: &str,
+    plan: Plan,
+    keep: bool,
+    save: &dyn Fn() -> std::io::Result<()>,
+    update: impl FnOnce(&mut Credentials),
+) -> Result<()> {
+    running(store.dir())?;
+    let original = keychain::get(SERVICE, id).map_err(|_| refused(KEYCHAIN))?;
+    let mut c = if plan.remote() {
+        match original.as_deref() {
+            Some(bytes) => {
+                serde_json::from_slice::<Credentials>(bytes).map_err(|_| refused(KEYCHAIN))?
+            }
+            None if !keep => Credentials::default(),
+            None => return Err(refused(KEYCHAIN)),
+        }
+    } else {
+        Credentials::default()
+    };
+    update(&mut c);
+    let updated = if keep {
+        Some(serde_json::to_vec(&c).map_err(|_| refused(KEYCHAIN))?)
+    } else {
+        None
+    };
+    let replace = |value: Option<&[u8]>| {
+        match value {
+            Some(bytes) => keychain::set(SERVICE, id, bytes),
+            None => keychain::delete(SERVICE, id),
+        }
+        .map_err(|_| refused(KEYCHAIN))
+    };
+    running(store.dir())?;
+    replace(updated.as_deref())?;
+    if let Err(e) = save() {
+        replace(original.as_deref())?;
+        return Err(e.into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -139,6 +139,7 @@ fn postgres_round_trip() {
             tasks: Tasks::Postgres,
             memories: Memories::Postgres,
             chat: Chat::Postgres,
+            ..Default::default()
         },
         credentials: Credentials {
             database: std::env::var("YOKE_TEST_POSTGRES").unwrap(),

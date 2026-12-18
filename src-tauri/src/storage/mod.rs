@@ -10,6 +10,8 @@ use std::path::Path;
 use tests::keychain;
 
 mod chat;
+mod cloud;
+pub(crate) use cloud::{change_memory, MemoryChoice};
 mod linear;
 mod tracker;
 pub(crate) use tracker::{linear_destinations, switch, verify_selection, Destination, Selection};
@@ -36,6 +38,7 @@ pub enum Memories {
     Markdown,
     Postgres,
     MemoryStack,
+    MemoryCloud,
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,7 +51,18 @@ pub enum Chat {
 }
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Environment {
+    #[default]
+    Local,
+    Staging,
+    Prod,
+}
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plan {
+    #[serde(default)]
+    pub environment: Environment,
     pub tasks: Tasks,
     pub memories: Memories,
     pub chat: Chat,
@@ -64,7 +78,7 @@ impl Plan {
     pub fn remote(self) -> bool {
         self.postgres()
             || self.tasks == Tasks::Linear
-            || self.memories == Memories::MemoryStack
+            || matches!(self.memories, Memories::MemoryStack | Memories::MemoryCloud)
             || self.chat == Chat::WebDav
     }
 
@@ -100,6 +114,9 @@ struct Credentials {
     linear_project: Option<String>,
     endpoint: String,
     memorystack: String,
+    memorycloud: String,
+    graph: String,
+    cloud_url: String,
     archive: String,
     username: String,
     password: String,
@@ -144,6 +161,9 @@ impl Setup {
         {
             return Err(refused("Enter a Linear team key and personal API key."));
         }
+        if self.plan.memories == Memories::MemoryCloud {
+            cloud::validate(c)?;
+        }
         if self.plan.memories == Memories::MemoryStack
             && (c.memorystack.trim().is_empty() || !secure_url(&c.endpoint))
         {
@@ -179,6 +199,9 @@ impl Setup {
         let c = &self.credentials;
         if self.plan.memories == Memories::MemoryStack {
             memories::list_stack(dir, id, c)?;
+        }
+        if self.plan.memories == Memories::MemoryCloud {
+            cloud::list(dir, id, c)?;
         }
         if self.plan.chat == Chat::WebDav {
             chat::check_folder(dir, c)?;
@@ -287,6 +310,9 @@ pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Br
         Memories::Postgres => Some(format!(
             "Use Postgres yoke.memories with project_id '{id}', key and body.
              Scope every read and write to that project_id."
+        )),
+        Memories::MemoryCloud => Some(format!(
+            "Use the configured MemoryCloud graph for saved project memories. Scope every node to content.yoke_project '{id}' and content.yoke_key KEY. Only use active nodes."
         )),
         Memories::MemoryStack => Some(format!(
             "Use the configured MemoryStack deployment with user_id '{id}'.

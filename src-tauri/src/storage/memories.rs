@@ -48,6 +48,11 @@ pub(crate) fn read_memories(store: &Store, id: &str) -> Result<Option<Entries>> 
                 );
             }
         }
+        Memories::MemoryCloud => {
+            for (key, (_, body)) in cloud::list(dir, id, &credentials(dir, id)?)? {
+                items.insert(key, body);
+            }
+        }
         Memories::MemoryStack => {
             for (key, (_, body)) in list_stack(dir, id, &credentials(dir, id)?)? {
                 items.insert(key, body);
@@ -94,6 +99,9 @@ pub(crate) fn save_memory(
                 return Err(conflict());
             }
         }
+        Memories::MemoryCloud => {
+            cloud::write(dir, id, &credentials(dir, id)?, key, Some(body), restore)?
+        }
         Memories::MemoryStack => {
             let c = credentials(dir, id)?;
             let metadata = json!({"yoke_project":id,"yoke_key":key});
@@ -136,6 +144,7 @@ pub(crate) fn delete_memory(store: &Store, id: &str, key: &str) -> Result<bool> 
                 ));
             }
         }
+        Memories::MemoryCloud => cloud::write(dir, id, &credentials(dir, id)?, key, None, false)?,
         Memories::MemoryStack => {
             let c = credentials(dir, id)?;
             let entries = list_stack(dir, id, &c)?;
