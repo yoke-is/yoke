@@ -88,6 +88,29 @@ export function claimableNow(b: Bead, byId: Map<string, Bead>): boolean {
     && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0;
 }
 
+/** Each claimable task's place in the line agents claim from, 1 first. It is the claim command's
+ *  sort (`WORK_ORDER` in src-tauri/src/preamble.rs): priority, then its epic's place among open
+ *  epics (a task outside an open epic after every epic's), then oldest first. */
+export function workOrder(all: Bead[]): Map<string, number> {
+  const byId = new Map(all.map((b) => [b.id, b]));
+  const epicAt = new Map(epicRankOrder(all).map((id, i) => [id, i]));
+  const at = (b: Bead) => epicAt.get(b.parent ?? "") ?? Infinity;
+  // jq compares strings by code point, so a missing date ("~") sorts after every real one.
+  const age = (b: Bead) => b.created_at ?? "~";
+  const line = all.filter((b) => claimableNow(b, byId)).sort((a, b) =>
+    (a.priority ?? 9) - (b.priority ?? 9) || (at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1)
+    || (age(a) === age(b) ? 0 : age(a) < age(b) ? -1 : 1));
+  return new Map(line.map((b, i) => [b.id, i + 1]));
+}
+
+/** How a card says its place in that line. */
+export function placeInLine(n: number): string {
+  if (n === 1) return "Next for an agent";
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] ?? "th";
+  return `${n}${suffix} in line for an agent`;
+}
+
 /** Why a task may not go In progress: it needs someone Responsible (its assignee) first. An
  *  epic's status comes from its tasks. The same rule refuses the write in the backend. */
 export function startRefusal(b: Pick<Bead, "issue_type" | "assignee">): string | null {
