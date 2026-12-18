@@ -12,11 +12,11 @@ const THREAD_HISTORY_POSTS: usize = 20;
 const THREAD_HISTORY_BYTES: usize = 16 * 1024;
 /// How many participants one thread post may name, and how many thread copies may wait for an
 /// answer in a project at once: a thread post skips the cap on requests, not every bound.
-const MAX_THREAD_MENTIONS: usize = 5;
-const MAX_OPEN_THREAD_COPIES: usize = 24;
+pub(crate) const MAX_THREAD_MENTIONS: usize = 5;
+pub(crate) const MAX_OPEN_THREAD_COPIES: usize = 24;
 /// How many agent thread posts may follow one another with no word from a person before Yoke
 /// holds the next one, so agents can't keep each other talking unattended.
-const MAX_AGENT_POSTS_IN_A_ROW: usize = 6;
+pub(crate) const MAX_AGENT_POSTS_IN_A_ROW: usize = 6;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

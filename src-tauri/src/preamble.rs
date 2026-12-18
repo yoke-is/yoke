@@ -304,11 +304,12 @@ YOKE_AGENT_JSON
   several agents and the host follow, post to this project's agent thread
   instead, with \"thread\":true in the same file:
   {\"from\":\"YOUR_ROSTER_NAME\",\"text\":\"@AP @app what should go first?\",\"thread\":true}
-  It reaches each participant its leading @mentions name (at most five), with
-  the thread so far, and doesn't count toward the eight. Answer a thread post
-  in its reply file; to bring someone in, post again naming them. The host
-  reads the thread and posts in it too. After six agent posts in a row with no
-  word from the host, Yoke holds the next until the host writes.
+  It reaches each participant its leading @mentions name (at most 5), with
+  the thread so far, and doesn't count toward the eight; at most 24 copies, one
+  per participant, may wait for answers. Answer a thread post in its reply
+  file; to bring someone in, post again naming them. The host reads the thread
+  and posts in it too. After 6 agent posts in a row with no word from the
+  host, Yoke holds the next until the host writes.
 ";
 
 /// Free text that goes inside a preamble line: one line.
@@ -2374,7 +2375,18 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
             r#"{"from":"YOUR_ROSTER_NAME","text":"@AP @app what should go first?","thread":true}"#
         ));
         assert!(t.contains("one question, one reply file"), "{t}");
-        assert!(t.contains("After six agent posts in a row"), "{t}");
+        // The limits it names are the ones Yoke applies.
+        use crate::chat::agent_limits as limits;
+        for said in [
+            format!("(at most {})", limits::MAX_THREAD_MENTIONS),
+            format!("at most {} copies", limits::MAX_OPEN_THREAD_COPIES),
+            format!(
+                "After {} agent posts in a row",
+                limits::MAX_AGENT_POSTS_IN_A_ROW
+            ),
+        ] {
+            assert!(t.contains(&said), "{said}: {t}");
+        }
         assert!(t.contains("never over Plow or iMessage"), "{t}");
         assert!(!t.contains("for conversations with humans"), "{t}");
         // Without configured Plow agents there is no Plow block or command at all.
