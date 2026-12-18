@@ -17,7 +17,8 @@ beforeEach(() => {
 it("keeps an answer just given over a read that began before it", async () => {
   const r = await import("./readings");
   let finish = (_: ReadingAnswer[]) => {};
-  call.mockImplementation((cmd: string) => (cmd === "readings_list" ? new Promise((ok) => (finish = ok)) : Promise.resolve([answer])));
+  let reads = 0;
+  call.mockImplementation((cmd: string) => (cmd === "readings_list" && !reads++ ? new Promise((ok) => (finish = ok)) : Promise.resolve([answer])));
   const read = r.loadAnswers("p");
   const given = r.answerReading("p", card, "agree", "CSV");
   expect(r.readingBusy("p", card)).toBe(true);
@@ -26,6 +27,7 @@ it("keeps an answer just given over a read that began before it", async () => {
   await given;
   finish([]);
   await read;
+  expect(reads).toBe(2);
   expect(r.answersIn("p")).toEqual([answer]);
   expect(r.readingBusy("p", card)).toBe(false);
   expect(call.mock.calls.filter(([cmd]) => cmd === "reading_answer")).toHaveLength(1);

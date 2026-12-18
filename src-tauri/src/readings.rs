@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::asks::ONE_READING;
 use crate::beads::{self, Bead};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
-use crate::chat::{Author, Event, Threads};
+use crate::chat::{Event, Threads};
 use crate::stop::Stop;
 use crate::store::Project;
 
@@ -280,8 +280,8 @@ impl Desk<'_> {
         let host = self.bridge.host_author().name;
         let reading = match choice {
             Choice::Agree => proposal.trim(),
-            Choice::PickA => ask(&events, &card.a).map_or("", |(_, text)| text.trim()),
-            Choice::PickB => ask(&events, &card.b).map_or("", |(_, text)| text.trim()),
+            Choice::PickA => ask(&events, &card.a),
+            Choice::PickB => ask(&events, &card.b),
             Choice::KeepBoth => "",
         };
         if choice != Choice::KeepBoth && reading.is_empty() {
@@ -508,17 +508,15 @@ fn withdrawn(choice: Choice, by: &str) -> String {
     format!("{what} by {by}.")
 }
 
-/// Who sent message `id` in the thread, and their words.
-fn ask<'a>(events: &'a [Event], id: &str) -> Option<(&'a Author, &'a str)> {
-    events.iter().find_map(|e| match e {
-        Event::Sent {
-            id: i,
-            text,
-            author,
-            ..
-        } if i == id => Some((author, text.as_str())),
-        _ => None,
-    })
+/// The words of message `id` in the thread, as its author sent them.
+fn ask<'a>(events: &'a [Event], id: &str) -> &'a str {
+    events
+        .iter()
+        .find_map(|e| match e {
+            Event::Sent { id: i, text, .. } if i == id => Some(text.trim()),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 fn is_epic(bead: &Bead) -> bool {
@@ -679,6 +677,7 @@ pub fn start(
 mod tests {
     use super::*;
     use crate::bridge::tests::Rig;
+    use crate::chat::Author;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     const A: &str = "01MA2R7PVQZH4EQDN36ZJBBQ8H";

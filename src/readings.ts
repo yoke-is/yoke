@@ -8,6 +8,8 @@ import type { ReadingAnswer, ReadingCard, ReadingChoice } from "./readingLogic";
 
 const answers = new Map<string, readonly ReadingAnswer[]>();
 const loading = new Set<string>();
+/** Projects whose answers may have changed during the read under way: read them once more. */
+const again = new Set<string>();
 /** Projects whose last read failed. */
 const unread = new Set<string>();
 /** Each project's card whose answer is being saved, by `cardKey`, and why its last one was refused. */
@@ -43,12 +45,13 @@ export function answersIn(project: string): readonly ReadingAnswer[] | null {
 export const answersUnread = (project: string): boolean => unread.has(project);
 
 export async function loadAnswers(project: string) {
-  if (loading.has(project)) return;
+  if (loading.has(project)) return void again.add(project);
   loading.add(project);
   const before = written.get(project);
   try {
     const read = await call<ReadingAnswer[]>("readings_list", { id: project });
     if (written.get(project) === before) answers.set(project, read);
+    else again.add(project);
     unread.delete(project);
   } catch {
     unread.add(project);
@@ -56,6 +59,7 @@ export async function loadAnswers(project: string) {
     loading.delete(project);
   }
   changed();
+  if (again.delete(project)) await loadAnswers(project);
 }
 
 export const readingBusy = (project: string, card: ReadingCard): boolean => busy.has(cardKey(project, card));
