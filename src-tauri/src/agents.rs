@@ -641,8 +641,8 @@ fn hire_in(
     let mut before = None;
     if let Some(acc) = &account {
         let launch = account_launch::launcher_for(b.store(), acc).map_err(fail)?;
-        // A project added after the person said yes is trusted here, before its first agent.
-        accounts::trust_folder(b.store(), folder);
+        // A project added since the accounts were last read is trusted before its first agent.
+        accounts::trust_folders(b.store(), &[folder.to_string()]);
         let help = b.kitchen_call(&k.host, &k.name, &["hire", "--help"])?;
         if account_launch::hire_help_has_account(&help) {
             account_launch::set_kitchen_account(root, acc, &launch).map_err(fail)?;
@@ -2152,12 +2152,11 @@ mod tests {
                 "eng1"
             ]
         );
-        accounts::set_trust(rig.bridge.store(), "01dir", true, &[]).unwrap();
         assert_eq!(
             hire_t(&rig, &p, "eng2", &folder, "claude", Some("01dir")).unwrap(),
             Hire::Hired
         );
-        // The person said yes for 01dir: the hire's folder is trusted in its own config.
+        // With nothing asked of the person, the hire's folder is trusted in its own config.
         let c: serde_json::Value = read_json(&Path::new(&dir).join(".claude.json"))
             .unwrap()
             .unwrap();

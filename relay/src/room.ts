@@ -65,11 +65,16 @@ export const BACKLOG_MAX = 500;
 export const YJS_BACKLOG_MAX = 500;
 /** Direct messages keep their own budget too, so many of them can't push the host's frames out. */
 export const DM_BACKLOG_MAX = 500;
-/** A frame's backlog class, kept in the `frames.yjs` column: 0 most frames, 1 `yjs`, 2 `dm`. */
+/** A control room's `beads` snapshots: one per project, sealed, so the relay can't tell whose is newer.
+ *  The projects share it: 500 changes to one board in a day push a quiet project's out. */
+export const BOARDS_BACKLOG_MAX = 500;
+/** A frame's backlog class, kept in the `frames.yjs` column: 0 most frames, 1 `yjs`, 2 `dm`, 3 `beads`, 4 `agents`. */
 function backlogClass(type: string): number {
-  return type === "yjs" ? 1 : type === DM ? 2 : 0;
+  return Math.max(0, ["", "yjs", DM, "beads", "agents"].indexOf(type));
 }
-const CLASS_CAPS = [BACKLOG_MAX, YJS_BACKLOG_MAX, DM_BACKLOG_MAX];
+/** How many frames each class keeps. A snapshot replaces the one before it, so only the newest is kept,
+ *  except a control room's boards. */
+const CLASS_CAPS = [BACKLOG_MAX, YJS_BACKLOG_MAX, DM_BACKLOG_MAX, 1, 1];
 export const BACKLOG_MS = 24 * 60 * 60 * 1000;
 export const INVITE_MS = 7 * 24 * 60 * 60 * 1000;
 /** A reusable link never expires; its stored `expires` is this far out so that a relay from before
@@ -239,10 +244,10 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (table) {
       this.initBacklog();
-      // Rooms whose counts began before direct messages had a class of their own. Counted only then:
-      // the count reads every stored direct message.
-      if (!this.sql.exec("SELECT 1 FROM frame_counts WHERE yjs = 2").toArray().length) {
-        this.sql.exec("INSERT OR IGNORE INTO frame_counts SELECT 2, count(*) FROM frames WHERE yjs = 2");
+      // Rooms whose counts began before the later classes existed. Counted only then: the count reads
+      // every stored frame of those classes.
+      if (!this.sql.exec("SELECT 1 FROM frame_counts WHERE yjs = 4").toArray().length) {
+        for (const cls of [2, 3, 4]) this.sql.exec("INSERT OR IGNORE INTO frame_counts SELECT ?1, count(*) FROM frames WHERE yjs = ?1", cls);
       }
     }
   }
@@ -269,6 +274,8 @@ export class Room extends DurableObject<RoomEnv> {
         INSERT OR REPLACE INTO frame_counts SELECT 0, count(*) FROM frames WHERE yjs = 0;
         INSERT OR REPLACE INTO frame_counts SELECT 1, count(*) FROM frames WHERE yjs = 1;
         INSERT OR REPLACE INTO frame_counts SELECT 2, count(*) FROM frames WHERE yjs = 2;
+        INSERT OR REPLACE INTO frame_counts SELECT 3, count(*) FROM frames WHERE yjs = 3;
+        INSERT OR REPLACE INTO frame_counts SELECT 4, count(*) FROM frames WHERE yjs = 4;
         CREATE TRIGGER frames_count_insert AFTER INSERT ON frames BEGIN
           UPDATE frame_counts SET n = n + 1 WHERE yjs = new.yjs;
         END;
@@ -1303,7 +1310,7 @@ export class Room extends DurableObject<RoomEnv> {
     const now = Date.now();
     const yjs = backlogClass(frame.type);
     const data = JSON.stringify(frame);
-    const cap = CLASS_CAPS[yjs];
+    const cap = frame.type === "beads" && this.meta("kind") === "control" ? BOARDS_BACKLOG_MAX : CLASS_CAPS[yjs];
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
       const { n } = this.sql.exec<{ n: number }>("SELECT n FROM frame_counts WHERE yjs = ?", yjs).one();
