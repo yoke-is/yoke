@@ -512,6 +512,13 @@ impl Store {
 
     /// Turn Keep improving on or off for the project.
     pub fn set_improving(&self, id: &str, on: bool) -> io::Result<Project> {
+        // The improver schedule runs bd ready. Don't announce a working
+        // schedule to the Concierge if it would check the wrong tracker.
+        if on && self.storage(id)?.tasks != crate::storage::Tasks::Beads {
+            return Err(io::Error::other(
+                "Keep improving requires Beads for tasks in this project.",
+            ));
+        }
         self.modify_project(id, |p| p.improving = on)
     }
 
@@ -954,6 +961,25 @@ mod tests {
         assert!(reopened.get_project(&a.id).unwrap().improving);
         assert!(!s.set_improving(&a.id, false).unwrap().improving);
         assert!(s.set_improving("nope", true).is_err());
+    }
+
+    #[test]
+    fn keep_improving_cannot_schedule_beads_on_another_tracker() {
+        use crate::storage::{Plan, Tasks};
+        let (_dir, s) = store();
+        for tasks in [Tasks::Linear, Tasks::Postgres] {
+            let plan = Plan {
+                tasks,
+                ..Plan::default()
+            };
+            let p = s
+                .add_with_storage(new_id(), "Alpha", "/tmp/a", local("a"), plan)
+                .unwrap();
+            let error = s.set_improving(&p.id, true).unwrap_err();
+            assert!(error.to_string().contains("requires Beads"));
+            assert!(!s.get_project(&p.id).unwrap().improving);
+            assert!(!s.set_improving(&p.id, false).unwrap().improving);
+        }
     }
 
     #[test]
