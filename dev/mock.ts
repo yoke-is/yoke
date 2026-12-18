@@ -33,6 +33,7 @@
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
+//   channelagents       with demochannels, a fourth channel, build, that holds only the agent mock
 //   demochannels        three channels with messages: one for everyone, one private with the guest Sam,
 //                       and one private without Sam
 //   deploy=1            mounts the deploy-tab mock instead of the app
@@ -136,6 +137,7 @@
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted  the local project's preview site
+//   slowswarm           each Mac takes 4 s to get its projects' swarms ready
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
@@ -846,6 +848,7 @@ if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) 
     { id: "c-launch", name: "launch", at: 1 },
     { id: "c-design", name: "design", at: 2, people: [sam, bo] },
     { id: "c-hiring", name: "hiring", at: 3, people: [bo] },
+    ...(params.has("channelagents") ? [{ id: "c-build", name: "build", at: 4, agents: ["mock"] }] : []),
   );
   const said = (id: string, text: string, channel: string, minutes: number, guest?: string) => {
     if (!thread("01SEEDLOCAL").some((e) => e.id === id))
@@ -1525,6 +1528,7 @@ mockIPC(async (cmd, args) => {
     case "relay_up":
       return params.get("relay") === "up";
     case "ensure_project_swarms": {
+      if (params.has("slowswarm")) await new Promise((r) => setTimeout(r, 4000));
       const projects = load().map(p => ({ ...p, kitchen: { host: p.kitchen.host, name: p.folder.split("/").filter(Boolean).pop() || p.id } }));
       save(projects); return projects;
     }

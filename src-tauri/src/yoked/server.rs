@@ -12,7 +12,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Requests that change something: each runs once by id.
@@ -31,6 +31,8 @@ pub struct Server {
     stopped: bool,
     /// Files already in the log and not yet settled.
     seen: HashSet<String>,
+    /// Whether the last scan left a file for later because it was still being written.
+    unsettled: bool,
     acked: u64,
     started: Instant,
     status: Option<Value>,
@@ -56,6 +58,20 @@ pub enum Step {
     Run { id: String, method: String },
     /// A request id sent again while it still runs: [`Server::wait`] for its final response.
     Wait { id: String },
+}
+
+/// How long a file must go unchanged before it is read: its writer may not be done sooner.
+pub const SETTLE: Duration = Duration::from_millis(250);
+
+/// Whether `path` changed within [`SETTLE`]. A change time ahead of the clock counts as done,
+/// so a clock set back can't hold a file forever.
+fn still_written(path: &Path) -> bool {
+    let Ok(changed) = fs::metadata(path).and_then(|m| m.modified()) else {
+        return false;
+    };
+    SystemTime::now()
+        .duration_since(changed)
+        .is_ok_and(|age| age < SETTLE)
 }
 
 fn response(e: &Entry) -> Message {
@@ -91,6 +107,7 @@ impl Server {
             done,
             stopped,
             seen: HashSet::new(),
+            unsettled: false,
             acked: 0,
             started: Instant::now(),
             status: None,
@@ -121,14 +138,20 @@ impl Server {
     }
 
     /// Log every new reply and outbox file; how many there were. Old log days and request ids
-    /// go first, so a node that runs for weeks keeps 7 days of log and 14 of ids.
+    /// go first, so a node that runs for weeks keeps 7 days of log and 14 of ids. A file
+    /// changed in the last [`SETTLE`] may still be being written, so it waits for a later scan.
     pub fn scan(&mut self) -> io::Result<usize> {
         self.log.rotate(now_secs() / 86_400)?;
         self.done.prune(now_secs())?;
+        self.unsettled = false;
         let mut n = 0;
         for f in watch::scan(&self.yoke)? {
             let k = f.key();
             if self.seen.contains(&k) {
+                continue;
+            }
+            if still_written(&f.path) {
+                self.unsettled = true;
                 continue;
             }
             let Ok(bytes) = fs::read(&f.path) else {
@@ -144,6 +167,12 @@ impl Server {
             n += 1;
         }
         Ok(n)
+    }
+
+    /// Whether the last scan left a file that was still being written, so another should
+    /// follow soon rather than wait for the next change in the folders.
+    pub fn unsettled(&self) -> bool {
+        self.unsettled
     }
 
     /// Events after `cursor`, oldest first.

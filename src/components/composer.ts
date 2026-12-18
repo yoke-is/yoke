@@ -6,7 +6,7 @@ import { beadLabel } from "../boardLogic";
 import { call, render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
 import { andList } from "../addAgent";
-import { chat, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
+import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { codeRanges } from "../markdown";
@@ -260,7 +260,8 @@ export function composer(p: Project): HTMLElement {
   built.vc.refresh();
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);
-  else if (current.id === p.id && current !== p) label(built, (current = p));
+  // Each draw: switching channels can change who the box writes to.
+  else if (current.id === p.id) label(built, (current = p));
   return built.wrap;
 }
 
@@ -383,14 +384,15 @@ function withRef(id: string | undefined, text: string): string {
   return id ? [`re: ${id}`, text].filter(Boolean).join(" ") : text;
 }
 
-/** Who the box writes to, by the Concierge's name as it is now. */
+/** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */
 function label(b: Built, p: Project) {
   const guest = isGuestIn(p.id);
   // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
   const canSteer = roleIn(p.id) === "host";
   const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
-  b.text.placeholder = `Message ${conciergeName(p)}${hint}`;
-  withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${conciergeName(p)}`, p));
+  const to = composerAgent(p)?.label ?? conciergeName(p);
+  b.text.placeholder = `Message ${to}${hint}`;
+  withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
 
 /**
@@ -605,7 +607,7 @@ function build(): Built {
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true);
       } catch (error) {
         failed = { error };
       }

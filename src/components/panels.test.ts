@@ -48,6 +48,31 @@ describe("agents panel", () => {
     const { agentsPanel } = await import("./agentsPanel");
     return agentsPanel(p as never);
   }
+
+  it("lists only the agents of the channel on screen, and every agent in General", async () => {
+    const channels = [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["app"] }, { id: "c2", name: "review", at: 2, agents: ["rev", "ops"] }, { id: "c3", name: "old", at: 3, agents: ["gone"] }, { id: "c4", name: "all", at: 4 }];
+    call.mockImplementation(async (...a: unknown[]) => (a[0] === "channels_list" ? { channels, placed: {} } : null));
+    try {
+      const { channelsOf, choose } = await import("./channelsPanel");
+      channelsOf("p");
+      await vi.waitFor(() => expect(channelsOf("p").channels).toHaveLength(5));
+      const shown = async (channel: string) => {
+        choose("p", channel);
+        const el = await panel();
+        return [el.querySelector("h2")!.textContent, ...[...el.querySelectorAll(".agent .name")].map((n) => n.textContent)];
+      };
+      const everyone = await shown("general");
+      expect(everyone[0]).toBe("Agents in Yoke");
+      expect(everyone).toHaveLength(5);
+      expect(await shown("c1")).toEqual(["Agents in #build", "app"]);
+      expect((await shown("c2")).sort()).toEqual(["Agents in #review", "ops", "rev"]);
+      expect(await shown("c3")).toEqual(["Agents in #old"]);
+      expect((await panel()).textContent).toContain("None of this channel's agents are in the project now.");
+      expect(await shown("c4")).toEqual(everyone);
+    } finally {
+      call.mockImplementation(async () => null);
+    }
+  });
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name)!;
   it("groups two people's agents under a header per person, for the host and for a guest", async () => {
     const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
