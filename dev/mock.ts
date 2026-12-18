@@ -109,6 +109,8 @@
 //                       local-key, login, refused, dns or swarm-down; otherwise no route to host
 //   remote-recovery     a remote permission recovery, with no network calls
 //   remotecooks         the remote project shows AP and four agents
+//   macs                with signedin: the first project's agents are DROdio's, recorded under his sign-in and
+//                       under this Mac's account, plus two of Mark's; the remote project shows AP and four agents
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
 //   shared              a second local project, DROdio's
@@ -674,7 +676,19 @@ const peopleAgents: KitchenStatus["agents"] = [
   { name: "crawler", role: "eng", state: "idle", active: null, backend: "claude" },
 ].map((x) => ({ ...x, owner: { name: "Ana Lee", user_id: "user_mock", this_mac: false } }));
 // `?remotecooks`: AP plus four cooks; the hook changes the next polled snapshot.
-const remoteSample = (id: string) => params.has("remotecooks") && id === "01SEEDREMOTE";
+const remoteSample = (id: string) => (params.has("remotecooks") || params.has("macs")) && id === "01SEEDREMOTE";
+/** `?macs`: one person's agents on two Macs, recorded under two names, and a guest's. */
+const macsMe = { name: "DROdio", this_mac: true };
+const macsSignedIn = { name: "ana@example.com", user_id: "user_mock", this_mac: false };
+const macsGuest = { name: "Mark Ku", user_id: "user_mark", this_mac: false };
+const macsAgents: KitchenStatus["agents"] = [
+  { name: "sous", role: "sous", state: "idle", active: null, backend: "claude", owner: macsMe },
+  { name: "hazel", role: "eng", state: "busy", active: "424d9c61", backend: "claude", owner: macsSignedIn },
+  { name: "maple", role: "eng", state: "busy", active: "a0ec9e61", backend: "codex", owner: macsSignedIn },
+  { name: "otter", role: "reviewer", state: "idle", active: null, backend: "claude", owner: macsMe },
+  { name: "mark-1", role: "eng", state: "busy", active: "b17c0d2e", backend: "claude", owner: macsGuest },
+  { name: "mark-2", role: "eng", state: "idle", active: null, backend: "codex", owner: macsGuest },
+];
 const remoteStatus: KitchenStatus = { kitchen_id: "mock-remote", agents: [
   { name: "sous", role: "sous", state: "busy", active: null, backend: "claude", owner: DROdio },
   { name: "ph-1", role: "eng", state: "busy", active: "remote-1", backend: "codex", owner: DROdio },
@@ -1514,7 +1528,7 @@ mockIPC(async (cmd, args) => {
       // `?limitpause`: kitchen's pause on a spend limit, as the 2026-12 one read, for the red banner.
       const limitPaused = (x: KitchenStatus["agents"][number]) => (params.has("limitpause") && !limitMoved && x.role !== "sous" ? { ...x, state: "paused", paused: "rate_limit: You've hit your monthly spend limit · your weekly limit resets 3pm" } : x);
       const own = added(a.id) ? status.agents.filter((x) => x.role === "sous") : status.agents;
-      const listed = remoteSample(a.id) ? remoteStatus.agents : [...own, ...joined];
+      const listed = remoteSample(a.id) ? remoteStatus.agents : params.has("macs") && a.id === "01SEEDLOCAL" ? macsAgents : [...own, ...joined];
       // A guest's agents come from the host's room, which names each ticket's task by its bead (room.rs task_beads).
       const shared = (x: KitchenStatus["agents"][number]) => {
         if (!guestIn(a.id)) return x;

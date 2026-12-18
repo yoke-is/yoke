@@ -31,7 +31,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   syncAllocation();
   const list = h("ul", { class: "projects" });
   const mentions = mentionCounts();
-  // Other Macs' agents are listed under Remote in the agents panel instead.
+  // Other Macs' agents are listed under each of the person's Macs in the agents panel instead.
   for (const [i, p] of state.projects.filter((x) => !isRemoteAgent(x)).entries()) {
     const current = p.id === state.selected;
     const li = withContext(h("li", {}), projectContext(p, current));

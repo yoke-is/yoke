@@ -10,15 +10,17 @@ import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
-import { ownerGroups, rowOwnerLine, ownerTitle } from "../ownerLogic";
+import { ownerGroups, rowOwnerLine, ownerTitle, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
-import { signedInPerson } from "../signin";
+import { shownName, signedInPerson } from "../signin";
 import { isGuestIn } from "../role";
 import { ChevronRight, Pencil } from "lucide";
 import { isOpen, setOpen } from "../agentOpen";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
-import { makeRemoteAgent, remoteGroup } from "./remoteAgents";
+import { macRows, makeRemoteAgent, otherMacs, thisMacHead } from "./remoteAgents";
+import { avatar } from "../photos";
+import { ownPhoto } from "../profile";
 import { sessionGroup } from "./sessionMembers";
 import { keepImproving } from "./keepImproving";
 import { liveCook, openLive } from "./liveView";
@@ -74,22 +76,39 @@ export function agentsPanel(p: Project): HTMLElement {
       }
     }
     const ul = h("ul", { class: "agents" });
-    // With more than one person's agents here, each person gets a header with their agents under it.
+    // With more than one person's agents here, or the person's other Macs, each person gets a header
+    // with their agents under it. The person's own come first: each of their Macs, this one first,
+    // with its lead and that lead's agents nested under it.
     const groups = ownerGroups(orderAgents(st.agents), signedInPerson()?.user_id ?? null, isGuestIn(p.id));
+    const macs = otherMacs(p);
+    if (macs.length && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
     for (const g of groups) {
-      if (groups.length > 1) ul.append(h("li", { class: "owner-head", ...(g.owner ? { title: ownerTitle(g.owner, isGuestIn(p.id)) } : {}) }, g.owner?.name.trim() ?? "Owner unknown"));
+      if (groups.length > 1 || macs.length) ul.append(personHead(g, isGuestIn(p.id)));
+      const onMacs = g.you && macs.length > 0;
+      if (onMacs && g.agents.length) ul.append(thisMacHead(p));
       const hasLead = g.agents[0]?.role === "sous";
       for (const a of g.agents) {
         const agent = row(p, a);
         if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
+        if (onMacs) agent.classList.add("on-mac");
         ul.append(withContext(agent, agentContext(p, a)));
       }
+      if (g.you) ul.append(...macRows(p, (r, a) => remoteAgentRow(r, a, p.id)));
     }
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
   }
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), frontDesk, body, sessionGroup(p, (name) => openSessionSetup(p.id, name)), remoteGroup(p, (r, a) => remoteAgentRow(r, a, p.id)));
+  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), frontDesk, body, sessionGroup(p, (name) => openSessionSetup(p.id, name)));
+}
+
+/** A person's header: their avatar and name. The viewer's own shows their sign-in's name and photo,
+ *  whichever names their agents were recorded under. */
+function personHead(g: OwnerGroup<AgentState>, guest: boolean): HTMLElement {
+  const me = g.you ? signedInPerson() : null;
+  const name = (me && shownName(me)) || g.owner?.name.trim() || (g.you ? "You" : "Owner unknown");
+  const title: Record<string, string> = g.owner && !me ? { title: ownerTitle(g.owner, guest) } : {};
+  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, h("span", { class: "owner-name" }, name));
 }
 
 /** Choose the existing agent that handles incoming chat in this project. */
@@ -110,7 +129,7 @@ function frontDeskPicker(p: Project, roster: AgentState[]): HTMLElement | null {
   return h("label", { class: "keep-improving" }, "Front desk", picker);
 }
 
-/** A row for an agent on another Mac, under Remote: a local row, live screen and ⋯ actions included.
+/** A row for an agent on another Mac, under that Mac: a local row, live screen and ⋯ actions included.
  *  Its screen is read over SSH only while the row is open, as on that Mac's own panel. */
 export function remoteAgentRow(r: Project, a: AgentState, panel: string | null = state.selected): HTMLElement {
   return withContext(row(r, a, true, panel), agentContext(r, a));

@@ -1032,16 +1032,16 @@ export const SCENES = {
     alt: 'Another Mac’s agents in the Agents panel, one of them open',
     query: 'remotecooks',
     steps: [
-      { text: 'Your other Macs’ agents are listed under Remote. Click one to open it.', at: 'aside.panel .remote-group .remote-cook button.agent-pill' },
-      { text: 'Open, it shows the agent’s task, and you can rename it.', at: 'aside.panel .remote-group .remote-cook span.agent-pill' },
+      { text: 'Your other Macs’ agents are listed under each Mac. Click one to open it.', at: 'aside.panel .remote-cooks .remote-cook.agent-child button.agent-pill' },
+      { text: 'Open, it shows the agent’s task, and you can rename it.', at: 'aside.panel .remote-cooks .remote-cook span.agent-pill' },
     ],
     run: async ({ page }) => {
-      const group = page.locator('aside.panel .remote-group');
+      const group = page.locator('aside.panel .remote-cooks');
       await group.locator('.remote-cook').first().waitFor();
       await group.scrollIntoViewIfNeeded();
-      await group.locator('.remote-cook.busy button.agent-pill').first().click();
+      await group.locator('.remote-cook.agent-child.busy button.agent-pill').first().click();
       await group.locator('.remote-cook span.agent-pill').first().waitFor();
-      return { selector: 'aside.panel .remote-group', pad: 16 };
+      return { selector: 'aside.panel .remote-cooks', pad: 16 };
     },
   },
   'retire-now': {
