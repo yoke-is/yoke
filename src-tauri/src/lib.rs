@@ -117,6 +117,7 @@ pub mod stop;
 mod storage;
 pub mod store;
 pub mod task_changes;
+mod task_informed;
 pub mod team;
 pub mod terminal;
 pub mod unblocker;
@@ -7170,6 +7171,25 @@ pub fn run() {
             });
         })
     };
+    // Tells the agents on a task's Informed list when it becomes blocked or done.
+    let informed_loop = {
+        let (b, t, r) = (
+            Arc::clone(&bridge),
+            Arc::clone(&threads),
+            Arc::clone(&rooms),
+        );
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(task_informed::EVERY, move || {
+            // Whether this Mac hosts a project is asked of each project, in the tick.
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = task_informed::tick(&b, &t, &r, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Informed agents: {e}"));
+            }
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -7335,6 +7355,8 @@ pub fn run() {
             presence_loop.start();
             stop.govern(Arc::clone(&presence_for_agents) as Arc<dyn stop::Halt>);
             presence_for_agents.start();
+            stop.govern(Arc::clone(&informed_loop) as Arc<dyn stop::Halt>);
+            informed_loop.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(

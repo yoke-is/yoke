@@ -343,7 +343,8 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 group_id,
                 ..
             } => {
-                if deleted.contains(id.as_str()) {
+                // Yoke's notices to agents are a log line, not anything someone said.
+                if deleted.contains(id.as_str()) || author.role == crate::chat::Role::Notice {
                     continue;
                 }
                 if let Some(c) = cook {
