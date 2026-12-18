@@ -112,34 +112,41 @@ export function approvalMessage(asker: string | undefined, card: Pick<InboxCard,
   return asker ? `@${asker} ${text}` : text;
 }
 
+/** "merge", "merges" or "merging" as a verb: not "merged" (that one is done), nor the merge queue,
+ *  a merge commit or a merge conflict. */
+const MERGE_VERB = /\bmerg(?:e|es|ing)\b(?![\s-]+(?:queue|commits?|conflicts?|button|method|base)\b)/i;
 /** Just before a pull request the words name as the one to merge, with at most three words between:
- *  "merging PR ", "merge the open fix PR ", "Merge: ". Not "merged": that one is done. A word such
- *  as "after" between them points at another pull request: "merging the release after #12". */
-const MERGE_BEFORE = /\bmerg(?:e|ing)\b[:\s]+(?:(?!(?:after|before|once|until|when|with|following|than)\b)[\w'-]+\s+){0,3}$/i;
+ *  "merging PR ", "merge the open fix PR ", "Merge: ". A word such as "after" between them points at
+ *  another pull request: "merging the release after #12". */
+const MERGE_BEFORE = new RegExp(`${MERGE_VERB.source}[:\\s]+(?:(?!(?:after|before|once|until|when|with|following|than)\\b)[\\w'-]+\\s+){0,3}$`, "i");
 
 export type MergeAsk = { repo: string | null; number: number } | "unclear";
 
-/** The pull request a merge approval asks for: one named shortly after "merge" or "merging", looked
- *  for in what it needs from the person first, then the recommendation, then why it waits. `repo` is
- *  null for a bare number, which is the project's own repository's. "unclear" when the card speaks
- *  of merging and names a pull request, but none as the one to merge; null when it names none. */
+/** The pull request a merge approval asks for: one named shortly after a word for merging in what it
+ *  needs from the person, the recommendation or why it waits, with any other pull request in the
+ *  rest of that sentence taken as asked for too. `repo` is null for a bare number, which is the
+ *  project's own repository's. "unclear" when that comes to more than one pull request (one Approve
+ *  can't stand for them all), or when the card asks about merging and names a pull request but none
+ *  as the one to merge; null when it names none. */
 export function mergePr(card: InboxCard): MergeAsk | null {
+  const fields = [card.needs, card.recommend, card.why];
+  const asked = new Map<string, { repo: string | null; number: number }>();
   let named = false;
-  for (const text of [card.needs, card.recommend, card.why]) {
-    const runs = prReferences(text, true);
+  for (const text of fields) {
     let at = 0;
-    for (const [i, ref] of runs.entries()) {
-      if (ref.kind === "pr") {
+    let merging = false;
+    for (const ref of prReferences(text, true)) {
+      if (ref.kind === "text") {
+        if (/[.;!?](?:\s|$)/.test(ref.text)) merging = false;
+      } else {
         named = true;
-        if (MERGE_BEFORE.test(text.slice(Math.max(0, at - 60), at))) {
-          // "merge #12 and #13": one Approve can't stand for both.
-          const [between, next] = [runs[i + 1], runs[i + 2]];
-          const another = (between?.kind === "pr") || (between?.kind === "text" && /^\s*(?:,|&|\+|and|or)\s*$/i.test(between.text) && next?.kind === "pr");
-          return another ? "unclear" : { repo: ref.repo, number: ref.number };
-        }
+        merging ||= MERGE_BEFORE.test(text.slice(Math.max(0, at - 60), at));
+        if (merging) asked.set(`${ref.repo ?? ""}#${ref.number}`, { repo: ref.repo, number: ref.number });
       }
       at += ref.text.length;
     }
   }
-  return named && /\bmerg(?:e|ing)\b/i.test([card.needs, card.recommend, card.why].join("\n")) ? "unclear" : null;
+  if (asked.size === 1) return [...asked.values()][0];
+  if (asked.size > 1) return "unclear";
+  return named && fields.some((t) => MERGE_VERB.test(t)) ? "unclear" : null;
 }

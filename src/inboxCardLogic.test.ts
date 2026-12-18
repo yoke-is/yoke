@@ -164,6 +164,13 @@ it("finds the pull request a merge approval names, only when it speaks of mergin
   expect(mergePr(card("Merge the open fix PR #12."))).toEqual({ repo: null, number: 12 });
   expect(mergePr(card("Merge the new open fix PR #12."))).toBe("unclear");
   expect(mergePr(card("Approve merging #12 and #13 together."))).toBe("unclear");
+  expect(mergePr(card("Approve merging #12, then #13."))).toBe("unclear");
+  expect(mergePr(card("Approve merging #12. It replaces #11."))).toEqual({ repo: null, number: 12 });
+  expect(mergePr({ needs: "Approve merging PR #12.", why: "", recommend: "Then merge #13.", approve: true, recommended: false })).toBe("unclear");
+  expect(mergePr({ needs: "Approve merging PR #49.", why: "", recommend: "Merge PR #49 once CI is green.", approve: true, recommended: false })).toEqual({ repo: null, number: 49 });
+  expect(mergePr(card("Approve: Hazel merges #12."))).toEqual({ repo: null, number: 12 });
+  expect(mergePr(card("Approve queueing #12 in the merge queue."))).toBeNull();
+  expect(mergePr(card("Approve deploy; the merge commit of #5 is live."))).toBeNull();
   expect(mergePr(card("After #12 lands, approve merging PR #30."))).toEqual({ repo: null, number: 30 });
   expect(mergePr({ needs: "Approve it.", why: "#12 broke the build.", recommend: "Merge https://github.com/o/r/pull/31 after CI.", approve: true, recommended: false }))
     .toEqual({ repo: "o/r", number: 31 });
