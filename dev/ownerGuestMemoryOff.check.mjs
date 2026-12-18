@@ -14,6 +14,8 @@ try {
   console.log("note:", text.replace(/\s+/g, " "));
   await p.screenshot({ path: `${out}/${tag}-owner-memory-off.png` });
   if (/Settings/.test(text)) throw new Error("an Owner guest is pointed at Settings");
+  const controls = await p.locator("main.memory button, main.memory a").allInnerTexts();
+  if (controls.some((c) => /Settings/.test(c))) throw new Error(`a control points at Settings: ${controls.join(" | ")}`);
 } finally {
   await b.close();
 }

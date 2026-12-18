@@ -446,11 +446,10 @@ function emptyNote(m: MemoryState | "loading", guest: boolean): string {
 /** Why Sparkle's items are missing, in one line; nothing when they're there or on their way. */
 function sparkleNote(p: Project, m: MemoryState | "loading", guest: boolean): HTMLElement | null {
   if (m === "loading") return null;
-  // Memory's switches are in the host's Settings: an invited Owner can only read again.
-  if (guest) {
-    const words = m.state === "off" ? "The host hasn't turned on Memory for this project. Only the host can turn it on." : m.state === "error" ? m.message : m.state === "ready" ? m.notice : null;
-    return words ? h("div", { class: "mem-notice" }, h("span", {}, words), button("Try again", () => void load(p), "")) : null;
-  }
+  // The host's app answers an invited Owner with its finds or with why it can't (Memory off,
+  // not ready): never a notice, key or reading state, which are about the host's own reads.
+  // Memory's switches are the host's, so an Owner can only read again.
+  if (guest) return m.state === "error" ? h("div", { class: "mem-notice" }, h("span", {}, m.message), button("Try again", () => void load(p), "")) : null;
   if (m.state === "ready") {
     const words = [m.notice ?? null, m.key === "own" ? "Using your own Sparkle key instead of Yoke credits." : null, missingNote(m.missing), m.reading ? "Sparkle is still reading the newest lines. Open Memory again in a minute for what it finds in them." : null].filter((w) => w !== null);
     return words.length ? h("div", { class: "mem-notice" }, ...words.map((w) => h("span", {}, w)), m.notice ? m.notice === "AI Enabled is off on this Mac." ? toSettings() : button("Try again", () => void load(p), "") : null) : null;

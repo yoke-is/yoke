@@ -101,9 +101,11 @@ describe("the Memory view", () => {
     const { state } = await import("../app");
     (state as { role: string }).role = "guest";
     try {
+      // "off" and "no_key" describe this Mac's own Memory, which a room answer never carries.
       for (const shown of [
         { state: "off" },
-        { state: "ready", moments: [], notice: "AI Enabled is off on this Mac." },
+        { state: "no_key" },
+        { state: "ready", moments: [] },
         { state: "error", message: "The host hasn't turned on Memory for this project." },
       ]) {
         resetMemory();
@@ -113,7 +115,8 @@ describe("the Memory view", () => {
         const note = el.querySelector(".mem-notice")?.textContent ?? "";
         expect(note, shown.state).not.toContain("Settings");
         expect([...el.querySelectorAll("button")].map((b) => b.textContent), shown.state).not.toContain("Open Settings");
-        if (shown.state === "off") expect(note).toContain("Only the host can turn it on");
+        if (shown.state === "error") expect(note).toBe("The host hasn't turned on Memory for this project.Try again");
+        else expect(note).toBe("");
       }
     } finally {
       (state as { role: string }).role = "host";
