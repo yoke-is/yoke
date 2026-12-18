@@ -1,5 +1,14 @@
 import type { Target } from "./thread";
 
+/** Whether this window offers Cancel on its own unanswered message: always in a project this Mac
+ *  runs; in a joined one, to an admitted Owner or Collaborator the project still lets in, in Yoke
+ *  for Mac (the browser can't ask yet). The project owner's app checks the role and that the
+ *  message is theirs again. */
+export function mayCancel(role: "host" | "guest" | "fresh", room?: { access?: string; admitted: boolean; removed: boolean; deleted?: boolean; left_org?: boolean } | null, browser = false): boolean {
+  if (role === "host") return true;
+  return role === "guest" && !browser && !!room && room.admitted && !room.removed && !room.deleted && !room.left_org && (room.access === "owner" || room.access === "collaborator");
+}
+
 /** The longest line the swarm runtime types into an agent's session. */
 export const STEER_MAX = 500;
 

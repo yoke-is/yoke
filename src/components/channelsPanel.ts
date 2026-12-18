@@ -52,8 +52,14 @@ async function loadChannels(project: string) {
   try {
     const view = readChannels(await call<unknown>("channels_list", { id: project }));
     if (view) views.set(project, view);
-  } catch {
-    // General alone, as before channels; the next draw asks again.
+  } catch (e) {
+    // Refused before the swarm is ready: the app draws once it is, and that draw reads again. Not
+    // drawn now, or the draw would ask at once and be refused again.
+    if ((e as UiError | null)?.kind === "preparing") {
+      asked.delete(project);
+      return;
+    }
+    // General alone, as before channels; a draw after RETRY_MS asks again.
   } finally {
     loading.delete(project);
   }
@@ -65,6 +71,13 @@ async function loadChannels(project: string) {
 export function currentChannel(project: string): string {
   // What was read already: a send doesn't start a read.
   return shownChannel(views.get(project) ?? ONLY_GENERAL, chosen.get(project));
+}
+
+/** The channel on screen when it holds only some of the project's agents; null when it holds every one. */
+export function limitedChannel(project: string): { name: string; agents: string[] } | null {
+  const current = currentChannel(project);
+  const c = views.get(project)?.channels.find((x) => x.id === current);
+  return c?.agents ? { name: c.name, agents: c.agents } : null;
 }
 
 /** The messages the chat shows for the channel on screen. */

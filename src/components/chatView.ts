@@ -85,6 +85,7 @@ import type { AgentState } from "../logic";
 import { readAloudVoice } from "../voices";
 import { browserGuest } from "../platform";
 import { admittedOwner, isGuestIn, ownProjects, roleIn, viewerIn } from "../role";
+import { mayCancel } from "../steerLogic";
 
 /** Which board column's colour each work state's mark takes. */
 const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", blocked: "blocked", done: "done" };
@@ -1011,8 +1012,8 @@ function interruptedNote(p: Project, t: Turn): HTMLElement {
 function working(p: Project, t: Turn, target: Project | undefined, mine: boolean, name: string, grouped: boolean): HTMLElement {
   const st = target ? state.status.get(target.id) : undefined;
   const all = st && st !== "loading" && !("kind" in st) ? (st as KitchenStatus).agents : undefined;
-  // Only the host's own messages: the host's kitchen is the one told to drop it.
-  const cancel = mine && roleIn(p.id) === "host" ? withContext(iconButton(Trash2, grouped ? `Cancel message to ${name}` : "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
+  // Only this person's own messages; in a joined project the project owner's app drops it for them.
+  const cancel = mine && mayCancel(roleIn(p.id), isGuestIn(p.id) ? state.joined : null, browserGuest) ? withContext(iconButton(Trash2, grouped ? `Cancel message to ${name}` : "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
   if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
   if (t.cook) {
     // A cook works its tickets in turn: busy may be on something else, so this says only that.

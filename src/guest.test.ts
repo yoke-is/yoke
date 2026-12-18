@@ -678,6 +678,29 @@ describe("pending turns", () => {
     const line = pendingTurns(project as never)[0].querySelector(".working")!.textContent;
     expect(line).toBe("Waiting for the host's approval");
   });
+
+  it.each([
+    ["held", "collaborator", true],
+    ["held", "owner", true],
+    ["held", "viewer", false],
+    // Not let in yet, the host takes no ask from them.
+    ["waiting", "collaborator", false],
+  ])("a %s message from a %s can be cancelled: %s", async (status, access, offered) => {
+    const outbox = [{ id: "o1", at: 1, text: "Can I help?", ack: { status } }];
+    Object.assign(app.state, { mode: { kind: "view" } });
+    app.state.joined = view({ room: "p", access, admitted: status === "held", host_online: true, outbox });
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const cancel = () => [...pendingTurns(project as never)[0].querySelectorAll("button")].find((b) => b.textContent === "Cancel this message");
+    expect(!!cancel()).toBe(offered);
+    if (!offered) return;
+    let answer!: (thread: unknown[]) => void;
+    app.call.mockImplementation((cmd: string) => cmd === "chat_cancel" ? new Promise((r) => (answer = r)) : Promise.resolve(cmd === "guest_view" ? view({ room: "p", access, admitted: true }) : []));
+    cancel()!.click();
+    expect(app.call).toHaveBeenCalledWith("chat_cancel", { id: "p", message: "o1" });
+    expect(cancel()!.disabled).toBe(true);
+    answer([]);
+    await vi.waitFor(() => expect(pendingTurns(project as never)).toEqual([]));
+  });
 });
 
 describe("an invited person's facts", () => {
