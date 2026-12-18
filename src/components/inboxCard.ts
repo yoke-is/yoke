@@ -134,14 +134,17 @@ function mergeLines(check: MergeCheck | null): { lines: HTMLElement[]; approvabl
     case "checking":
       return { lines: [part("Pull request", `Checking #${check.number} on GitHub…`)], approvable: false };
     case "confirmed":
-      return { lines: [part("Pull request", `${named(check.repo)} · ${check.state}`)], approvable: true };
+      // A merged or closed one has nothing left to approve.
+      return check.state === "open"
+        ? { lines: [part("Pull request", `${named(check.repo)} · open`)], approvable: true }
+        : { lines: [part("Pull request", `${named(check.repo)} · ${check.state}, so there's nothing to merge`)], approvable: false };
     case "unchecked":
       return { lines: [part("Pull request", `${named(check.repo)} · only the host's Mac reads GitHub, so it isn't checked here`)], approvable: true };
     case "stopped":
       return { lines: [part("Pull request", `${named(check.repo)} · not checked on GitHub while everything is stopped`)], approvable: false };
     case "missing":
       return {
-        lines: [part("Pull request", `Couldn't confirm ${named(check.repo)} in this project's repository on GitHub. Check it, or Discuss it, before approving.`)],
+        lines: [part("Pull request", `GitHub didn't confirm ${named(check.repo)} for this project just now. Check it, or Discuss it, before approving; opening the card again checks again.`)],
         approvable: false,
       };
   }
@@ -360,10 +363,11 @@ export function inboxCardOverlay(): HTMLElement | null {
   if (talk && talk.el.parentElement !== talkSlot) talkSlot.replaceChildren(talk.el);
   if (!talk && talkSlot.firstChild) talkSlot.replaceChildren();
   drawTalk(source);
-  // A merge approval offers Approve only for a pull request GitHub confirmed in this project, and
-  // only while the project is still in Yoke.
+  // A blocked task's merge approval offers Approve only for an open pull request GitHub confirmed in
+  // this project (or named as the note gives it, for an invited person, whose Yoke can't read
+  // GitHub), and only while the project is still in Yoke.
   const checked = source.kind === "task" ? mergeLines(merge) : { lines: [], approvable: true };
-  const known = !!project(projectOf(source));
+  const known = source.kind !== "task" || !!project(source.news.project);
   const key = JSON.stringify([title, where, card, note, sending, done, problem, !!talk, merge, known]);
   if (key !== drawn) {
     drawn = key;

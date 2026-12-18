@@ -112,11 +112,19 @@ export function approvalMessage(asker: string | undefined, card: Pick<InboxCard,
   return asker ? `@${asker} ${text}` : text;
 }
 
-/** The pull request a merge approval asks for: the first one its card names, when it speaks of
- *  merging. `repo` is null for a bare number, which is the project's own repository's. */
+/** Just before a pull request the words name as the one to merge: "merging PR ", "merge the pull request ". */
+const MERGE_BEFORE = /\bmerg(?:e|es|ed|ing)\s+(?:(?:the|this|pull\s+request|PR)\s+)*$/i;
+
+/** The pull request a merge approval asks for: one named right after a word for merging, looked for
+ *  in what it needs from the person first, then the recommendation, then why it waits. `repo` is
+ *  null for a bare number, which is the project's own repository's. */
 export function mergePr(card: InboxCard): { repo: string | null; number: number } | null {
-  const text = [card.needs, card.why, card.recommend].join("\n");
-  if (!/\bmerg/i.test(text)) return null;
-  for (const ref of prReferences(text, true)) if (ref.kind === "pr") return { repo: ref.repo, number: ref.number };
+  for (const text of [card.needs, card.recommend, card.why]) {
+    let at = 0;
+    for (const ref of prReferences(text, true)) {
+      if (ref.kind === "pr" && MERGE_BEFORE.test(text.slice(Math.max(0, at - 40), at))) return { repo: ref.repo, number: ref.number };
+      at += ref.text.length;
+    }
+  }
   return null;
 }

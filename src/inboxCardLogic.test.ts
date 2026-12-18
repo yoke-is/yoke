@@ -154,4 +154,8 @@ it("finds the pull request a merge approval names, only when it speaks of mergin
   expect(mergePr(card("Approve merging yoke-is/yoke-site#12 after CI."))).toEqual({ repo: "yoke-is/yoke-site", number: 12 });
   expect(mergePr(card("Approve merging the release PR."))).toBeNull();
   expect(mergePr(card("Approve asking for microphone access, see #12."))).toBeNull();
+  expect(mergePr(card("Approve merging the release after #12 lands."))).toBeNull();
+  expect(mergePr(card("After #12 lands, approve merging PR #30."))).toEqual({ repo: null, number: 30 });
+  expect(mergePr({ needs: "Approve it.", why: "#12 broke the build.", recommend: "Merge https://github.com/o/r/pull/31 after CI.", approve: true, recommended: false }))
+    .toEqual({ repo: "o/r", number: 31 });
 });
