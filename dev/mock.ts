@@ -1840,12 +1840,16 @@ mockIPC(async (cmd, args) => {
     case "open_spoken_content":
       ((window as unknown as { __opened?: string[] }).__opened ??= []).push("System Settings > Spoken Content");
       return null;
+    case "bead_comments":
     case "bead_show": {
       if ((window as unknown as { __bdFails?: unknown }).__bdFails) throw (window as unknown as { __bdFails: unknown }).__bdFails;
       const b = (remoteSample(a.id) ? remoteTasks : await beads()).find((x) => (x as { id: string }).id === a.bead);
       if (!b) throw { kind: "failed", message: `no bead ${a.bead}` };
-      return { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: params.has("prs") ? "Review PR #326 and yoke-site#58." : params.has("media") && a.bead === "yoke-7k2.4" ? `Filed from the Yoke chat.\n\n![Comment image](${mockThumb(240)})` : "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }, ...(comments.get(a.bead) ?? [])] };
+      const detail = { bead: bead(b as Record<string, unknown>), comments: [{ author: "AD", text: params.has("prs") ? "Review PR #326 and yoke-site#58." : params.has("media") && a.bead === "yoke-7k2.4" ? `Filed from the Yoke chat.\n\n![Comment image](${mockThumb(240)})` : "Filed from the Yoke chat.", created_at: "2026-12-11T07:55:00Z" }, ...(comments.get(a.bead) ?? [])] };
+      return cmd === "bead_comments" ? detail.comments : detail;
     }
+    case "bead_blocked_comments":
+      return Object.fromEntries(((args as { beads?: string[] }).beads ?? []).map((id) => [id, comments.get(id) ?? []]));
     case "host_name":
       return "Me";
     case "session_launch": {
