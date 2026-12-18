@@ -662,6 +662,16 @@ let ownerGuests = [
  *  with projects of its own has Sam's room, `INVITED`, next to them. `?joined` starts that way. */
 let joined = params.has("joined");
 const INVITED = "a".repeat(32);
+/** Each task's newest comment, counted back from now in turn: 1 h, 2 days, 21 min, 17 s. */
+const commentTimes = (ids: string[]) => {
+  const ages = [3_600_000, 2 * 86_400_000, 21 * 60_000, 17_000];
+  return Object.fromEntries(ids.map((id, i) => [id, new Date(Date.now() - ages[i % ages.length]).toISOString()]));
+};
+/** The tasks as a room's snapshot carries them: in-progress tasks with `last_comment` (`with_last_comments` in beads.rs). */
+const withLastComments = (list: Record<string, unknown>[]) => {
+  const times = commentTimes(list.filter((b) => b.status === "in_progress" && b.issue_type !== "epic").map((b) => String(b.id)));
+  return list.map((b) => (times[String(b.id)] ? { ...b, last_comment: times[String(b.id)] } : b));
+};
 /** Whether this Mac is a guest in project `id`. A `?mode=guest` Mac that chose to host owns the
  *  projects it adds from then on. */
 const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || (joined && id === INVITED);
@@ -1751,15 +1761,15 @@ mockIPC(async (cmd, args) => {
       w.__clickBanner = (i) => void emit("attention://open", { thread: (w.__banners![i] as { thread: string }).thread });
       return null;
     }
-    case "beads_list":
+    case "beads_list": {
       // `window.__bdFails = { kind, message }` makes bd's reads fail, as bd timing out under load.
       if ((window as unknown as { __bdFails?: unknown }).__bdFails) throw (window as unknown as { __bdFails: unknown }).__bdFails;
-      if (remoteSample(a.id)) return remoteTasks;
-      if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
-      if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
-      if (a.id === INVITED) return invitedBeads.map(bead);
-      if (added(a.id)) return typeof a.known !== "string" ? [] : a.known === "empty" ? { version: "empty" } : { version: "empty", beads: [] };
-      {
+      const listed = await (async () => {
+        if (remoteSample(a.id)) return remoteTasks;
+        if (find(a.id)?.kitchen.host !== "local") throw { kind: "failed", message: "command failed: bd list: Error: no beads database found" };
+        if (a.id === SHARED) return sharedBeads().map((b) => bead(b as Record<string, unknown>));
+        if (a.id === INVITED) return invitedBeads.map(bead);
+        if (added(a.id)) return typeof a.known !== "string" ? [] : a.known === "empty" ? { version: "empty" } : { version: "empty", beads: [] };
         const version = typeof a.known === "string" ? await beadsVersion() : null;
         if (version !== null && version === a.known) return { version };
         const list = (await beads()).map((b) => {
@@ -1767,17 +1777,19 @@ mockIPC(async (cmd, args) => {
           return bead(priorities.has(String(x.id)) ? { ...x, priority: priorities.get(String(x.id)) } : x);
         });
         return version === null ? list : { version, beads: list };
-      }
+      })();
+      // A guest's list is the host's snapshot: each in-progress task carries its newest comment time.
+      if (!guestIn(a.id)) return listed;
+      if (Array.isArray(listed)) return withLastComments(listed as Record<string, unknown>[]);
+      const answer = listed as { beads?: Record<string, unknown>[] };
+      return answer.beads ? { ...answer, beads: withLastComments(answer.beads) } : listed;
+    }
     case "bead_set_priority":
       logField(a.bead, "priority", priorities.get(a.bead) ?? (SAMPLE_BEADS.find((x) => x.id === a.bead) as { priority?: number } | undefined)?.priority, Number(a.priority));
       priorities.set(a.bead, Number(a.priority));
       return null;
-    // Each asked task's newest comment, counted back from now in turn: 1 h, 2 days, 21 min, 17 s.
-    case "bead_activity": {
-      const ages = [3_600_000, 2 * 86_400_000, 21 * 60_000, 17_000];
-      const ids = (args as { beads?: string[] }).beads ?? [];
-      return Object.fromEntries(ids.map((id, i) => [id, new Date(Date.now() - ages[i % ages.length]).toISOString()]));
-    }
+    case "bead_activity":
+      return commentTimes((args as { beads?: string[] }).beads ?? []);
     case "canvas_load":
       return localStorage.getItem(`${CANVAS_KEY}${a.bead}/${a.canvas ?? "canvas"}`);
     // Edit the stored scene in devtools while a room is open to see it taken in.

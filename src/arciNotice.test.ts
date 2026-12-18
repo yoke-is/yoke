@@ -118,6 +118,7 @@ it("the notice names the change and why the host hears it, and several changes s
   expect(noticeFor([])).toBeNull();
   expect(noticeFor([{ change: c, why: "accountable" }])).toEqual({ title: "Done: Ship it", body: "You're Accountable for it." });
   expect(noticeFor([{ change: { ...c, to: "blocked" }, why: "informed" }])).toEqual({ title: "Blocked: Ship it", body: "You're on its Informed list." });
+  expect(noticeFor([{ change: c, why: "asked" }])).toEqual({ title: "Done: Ship it", body: "You asked for it." });
   expect(noticeFor([{ change: c, why: "accountable" }, { change: { ...c, title: "Test it", to: "blocked" }, why: "informed" }]))
     .toEqual({ title: "2 tasks changed", body: "Done: Ship it; Blocked: Test it" });
 });
