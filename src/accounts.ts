@@ -54,10 +54,12 @@ export function showsTrust(a: AccountView): boolean {
   return a.provider === "claude" && a.dir !== "" && !a.keychain && (a.logged_in || a.trust_projects === true);
 }
 
-/** The project-trust line of an account's card: on unless the person stopped it. */
+/** The project-trust line of an account's card: on unless the person stopped it, and said to be on
+ * only once Yoke has saved it. */
 function trustRow(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void): HTMLElement | null {
   if (!showsTrust(a)) return null;
-  const trusts = a.trust_projects !== false;
+  if (a.trust_projects == null) return h("p", { class: "muted" }, "Yoke hasn't marked your projects as trusted on this account yet. It will on its own.");
+  const trusts = a.trust_projects;
   return h(
     "div",
     { class: "row trust" },

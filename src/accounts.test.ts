@@ -152,19 +152,21 @@ describe("accountsSection", () => {
   });
 
   it("trusts projects with nothing to allow, and offers Stop trusting projects and its way back", async () => {
-    let list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w" }, { ...base, id: "k", label: "Token", dir: "/a/k", keychain: true }];
+    let list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w", trust_projects: true }, { ...base, id: "n", label: "New", dir: "/a/n" }, { ...base, id: "k", label: "Token", dir: "/a/k", keychain: true }];
     const call = vi.fn(async (cmd: string, args?: { allow?: boolean }) => {
       if (cmd === "account_trust") list = list.map((a) => (a.id === "w" ? { ...a, trust_projects: args!.allow } : a));
       return cmd === "accounts_list" ? list : undefined;
     }) as never;
     const el = accountsSection(call, () => 1_000_000);
-    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(3));
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(4));
     const buttons = (id: string) => [...el.querySelectorAll<HTMLButtonElement>(`.account[data-id="${id}"] button`)];
     const labels = (id: string) => buttons(id).map((b) => b.textContent);
     for (const a of list) expect(labels(a.id)).not.toContain("Allow");
     for (const a of list) expect(labels(a.id)).not.toContain("Not now");
     expect(labels(base.id)).not.toContain("Stop trusting projects");
     expect(labels("k")).not.toContain("Stop trusting projects");
+    // Trust Yoke couldn't save yet isn't claimed.
+    expect(el.querySelector('.account[data-id="n"]')?.textContent).toContain("Yoke hasn't marked your projects as trusted on this account yet.");
     expect(el.querySelector('.account[data-id="w"]')?.textContent).toContain("Agents on this account can work in your projects.");
     buttons("w").find((b) => b.textContent === "Stop trusting projects")!.click();
     await vi.waitFor(() => expect(labels("w")).toContain("Let agents work in your projects"));

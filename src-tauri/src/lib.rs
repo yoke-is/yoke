@@ -5089,7 +5089,9 @@ async fn accounts_list(
     blocking(&b, move |b| {
         let usage = b.cook_usage();
         // Before the list, so a new sign-in's card already says its projects are trusted.
-        accounts::trust_folders(b.store(), &local_folders(b).unwrap_or_default());
+        if !stopped {
+            accounts::trust_folders(b.store(), &local_folders(b).unwrap_or_default());
+        }
         let views = accounts::list(b.store(), &usage)?;
         let views = accounts::check_sign_ins(b.store(), views, !stopped)?;
         Ok(spend::annotate(views, stopped))
@@ -7151,11 +7153,13 @@ pub fn run() {
                 std::thread::spawn(move || split.announce_split());
             }
             let accounts_bridge = Arc::clone(app.state::<Bridge>().inner());
-            // one-shot: saved accounts trust the projects added since Yoke last looked
-            std::thread::spawn(move || {
-                let folders = local_folders(&accounts_bridge).unwrap_or_default();
-                accounts::trust_folders(accounts_bridge.store(), &folders);
-            });
+            if !stop.is_stopped() {
+                // one-shot: saved accounts trust the projects added since Yoke last looked
+                std::thread::spawn(move || {
+                    let folders = local_folders(&accounts_bridge).unwrap_or_default();
+                    accounts::trust_folders(accounts_bridge.store(), &folders);
+                });
+            }
             stop.govern(Arc::clone(&item_share_refresh) as Arc<dyn stop::Halt>);
             item_share_refresh.start();
             stop.govern(Arc::clone(&limit_watch) as Arc<dyn stop::Halt>);
