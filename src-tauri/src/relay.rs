@@ -647,7 +647,87 @@ fn link_answer(
     Ok((id, secret, created))
 }
 
+/// The relay's refusal of a sharing domain, in words; anything else as any sharing failure.
+fn domain_refused(e: ureq::Error) -> String {
+    let ureq::Error::Status(code @ (400 | 409), r) = e else {
+        return identity(e);
+    };
+    let body = r.into_json::<serde_json::Value>().unwrap_or_default();
+    match body["error"].as_str() {
+        Some("free_domain") => {
+            "Free email domains like gmail.com can't be added. Invite people by email instead."
+                .into()
+        }
+        Some("bad_domain") => "That isn't a domain. Type one like example.com.".into(),
+        Some("domain_exists") => "This project is already shared with that domain.".into(),
+        Some("too_many_domains") => "A project can be shared with at most 10 domains.".into(),
+        Some("domain_needs_project_scope") => crate::room::NO_DOMAINS.into(),
+        other => {
+            eprintln!(
+                "yoke: the relay refused a domain ({code} {})",
+                other.unwrap_or("?")
+            );
+            SHARING_FAILED.into()
+        }
+    }
+}
+
+/// The relay's answer to a new sharing domain's invite: only one that names the domain it will
+/// check is one. A relay from before domains makes a plain reusable link and says nothing of one.
+fn domain_answer(
+    r: &serde_json::Value,
+    role: crate::room::RoomRole,
+) -> Result<(String, String, String, u64), String> {
+    let domain = r["domain"].as_str().filter(|d| !d.is_empty());
+    let Some(domain) = domain else {
+        return Err(crate::room::NO_DOMAINS.into());
+    };
+    let (id, secret, created) = link_answer(r, role)?;
+    Ok((id, secret, domain.to_string(), created))
+}
+
 impl crate::room::Links for Api {
+    fn create_domain(
+        &self,
+        role: crate::room::RoomRole,
+        domain: &str,
+    ) -> Result<(String, String, String, u64), String> {
+        let r: serde_json::Value = agent()
+            .post(&format!("{}/invites", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "role": role, "reusable": true, "domain": domain }))
+            .map_err(domain_refused)?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        domain_answer(&r, role).inspect_err(|_| {
+            // Nobody will hold this one's link: withdraw it, best effort.
+            if let Some(id) = r["id"].as_str() {
+                let _ = self.drop_invite(id);
+            }
+        })
+    }
+
+    fn drop_domain(&self, id: &str) -> Result<Vec<String>, String> {
+        let r = agent()
+            .delete(&format!("{}/invites/{id}", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .call();
+        if let Err(ureq::Error::Status(404, _)) = r {
+            gone(r, &["no_invite", "no_room"])?;
+            return Ok(Vec::new());
+        }
+        let v: serde_json::Value = r
+            .map_err(identity)?
+            .into_json()
+            .map_err(|e| e.to_string())?;
+        Ok(v["removed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.as_str().map(str::to_string))
+            .collect())
+    }
+
     fn create_link(&self, role: crate::room::RoomRole) -> Result<(String, String, u64), String> {
         let r: serde_json::Value = agent()
             .post(&format!("{}/invites", self.url))

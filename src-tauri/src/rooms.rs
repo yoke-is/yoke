@@ -49,6 +49,39 @@ pub fn log_link(
     }
 }
 
+/// One sharing-domain line of `room-links.jsonl`: a domain added or removed by the host, or a
+/// member let in or taken out through one by the relay's check (`member`). Never a link.
+pub struct DomainLine<'a> {
+    pub action: &'a str,
+    pub domain: &'a str,
+    pub role: Option<room::RoomRole>,
+    pub member: Option<&'a str>,
+    pub undo: &'a str,
+}
+
+/// Write one such line in `dir`.
+pub fn log_domain(dir: &Path, project: &str, l: &DomainLine) {
+    use std::io::Write;
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let mut line = serde_json::json!({
+        "at": at, "project": project, "action": l.action, "domain": l.domain, "role": l.role,
+        "undo": l.undo,
+    });
+    if let Some(m) = l.member {
+        line["member"] = m.into();
+    }
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(LINK_LOG))
+        .and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(e) = written {
+        eprintln!("yoke: logging a sharing domain for {project}: {e}");
+    }
+}
+
 /// Every answer the host gave a request to join, and each Admit that went through by itself when
 /// the person who asked used the invite, one JSON line each, with its undo. Never an address
 /// or a link.
@@ -195,6 +228,9 @@ pub struct RoomView {
     pub held: Vec<Held>,
     /// Requests to join from shared items that wait on the host or were answered with an invite.
     pub requests: Vec<RequestView>,
+    /// The domains the project is shared with, as the relay stored them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<String>,
 }
 
 /// A request to join, and the item whose shared link they asked from, when this Mac has it.
@@ -833,6 +869,7 @@ impl Rooms {
                     request: r.clone(),
                 })
                 .collect(),
+            domains: h.domain_names(),
         })
     }
 
@@ -982,6 +1019,53 @@ impl Rooms {
         let mut view = self.with(project, |h, _, api| (h.sharing(api, now), Vec::new()))?;
         view.links = view.links.into_iter().map(|l| l.named(name)).collect();
         Ok(view)
+    }
+
+    /// Share `project` with everyone at `domain` (as the host typed it), at `role`, and log it.
+    /// Its link names the project `name` for the join page.
+    pub fn add_domain(
+        &self,
+        project: &str,
+        domain: &str,
+        role: room::RoomRole,
+        name: &str,
+    ) -> Result<room::DomainView, String> {
+        let view = self.with(project, |h, _, api| {
+            (h.add_domain(domain, role, api), Vec::new())
+        })?;
+        log_domain(
+            &self.dir,
+            project,
+            &DomainLine {
+                action: "domain_add",
+                domain: &view.domain,
+                role: Some(role),
+                member: None,
+                undo: "remove the domain",
+            },
+        );
+        Ok(view.named(name))
+    }
+
+    /// Stop sharing `project` with the domain `id`, removing the people who joined through it,
+    /// and log it. How many people went.
+    pub fn remove_domain(&self, project: &str, id: &str) -> Result<usize, String> {
+        let gone = self.with(project, |h, _, api| (h.remove_domain(id, api), Vec::new()))?;
+        let Some((d, removed)) = gone else {
+            return Ok(0);
+        };
+        log_domain(
+            &self.dir,
+            project,
+            &DomainLine {
+                action: "domain_remove",
+                domain: &d.domain,
+                role: Some(d.role),
+                member: None,
+                undo: "add it again, with a new link; people it removed rejoin through that link",
+            },
+        );
+        Ok(removed.len())
     }
 
     /// Revoke one of the project room's secret links, or withdraw an invite to it, and log it.
@@ -2248,6 +2332,142 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["action"], "email_unconfirmed");
         assert_eq!(lines[0]["undo"], "withdraw the invite");
+    }
+
+    /// A relay that makes a sharing domain's invite with `made`, answers each other request from
+    /// `replies` by its start, and keeps every request.
+    fn domain_relay(
+        made: serde_json::Value,
+        replies: Vec<(&'static str, &'static str, String)>,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let kept = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for tcp in l.incoming() {
+                let mut tcp = tcp.unwrap();
+                let request = read_whole(&mut tcp);
+                let reply = match replies
+                    .iter()
+                    .find(|(start, _, _)| request.starts_with(start))
+                {
+                    Some((_, status, body)) => json_reply(status, body),
+                    None if request.starts_with("POST ") && request.contains("/invites HTTP") => {
+                        json_reply("201 Created", &made.to_string())
+                    }
+                    None => json_reply("200 OK", "{}"),
+                };
+                kept.lock().unwrap().push(request);
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
+        (base, asked)
+    }
+
+    #[test]
+    fn adding_and_removing_a_domain_asks_the_relay_and_logs_each_with_its_undo() {
+        let d = tempfile::tempdir().unwrap();
+        let made = serde_json::json!({"id": "d1", "secret": "dsecret", "role": "viewer", "reusable": true, "created": 7, "domain": "ibm.com"});
+        let removed = (
+            "DELETE ",
+            "200 OK",
+            r#"{"domain":"ibm.com","removed":["user_a","user_b"]}"#.to_string(),
+        );
+        let (base, asked) = domain_relay(made, vec![removed]);
+        let r = hosting(d.path(), &base);
+        let v = r
+            .add_domain("p", "IBM.com ", RoomRole::Viewer, "Site")
+            .unwrap();
+        assert_eq!((v.id.as_str(), v.domain.as_str()), ("d1", "ibm.com"));
+        assert!(
+            v.url.contains("i=dsecret") && v.url.contains("&w="),
+            "{}",
+            v.url
+        );
+        assert!(!v.url.contains("k="), "no room key");
+        assert_eq!(r.remove_domain("p", "d1").unwrap(), 2);
+        assert_eq!(
+            r.remove_domain("p", "d1").unwrap(),
+            0,
+            "already gone: nothing to ask"
+        );
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 2);
+        assert!(
+            asked[0].contains(r#""domain":"IBM.com ""#),
+            "the relay normalizes it"
+        );
+        assert!(asked[0].contains(r#""reusable":true"#));
+        assert!(asked[1].starts_with(&format!("DELETE /api/rooms/{ROOM}/invites/d1 HTTP")));
+        let (lines, text) = link_log(d.path());
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["action"], "domain_add");
+        assert_eq!(lines[0]["domain"], "ibm.com");
+        assert_eq!(lines[0]["role"], "viewer");
+        assert_eq!(lines[0]["undo"], "remove the domain");
+        assert_eq!(lines[1]["action"], "domain_remove");
+        assert_eq!(
+            lines[1]["undo"],
+            "add it again, with a new link; people it removed rejoin through that link"
+        );
+        assert!(!text.contains("dsecret"), "never the link");
+    }
+
+    #[test]
+    fn a_relay_that_doesnt_check_domains_makes_no_domain_and_keeps_no_link() {
+        let d = tempfile::tempdir().unwrap();
+        // A relay from before domains makes a plain reusable link and names no domain.
+        let made = serde_json::json!({"id": "l1", "secret": "s", "role": "viewer", "reusable": true, "created": 7});
+        let (base, asked) = domain_relay(made, Vec::new());
+        let r = hosting(d.path(), &base);
+        let refused = r.add_domain("p", "ibm.com", RoomRole::Viewer, "Site");
+        assert_eq!(refused.unwrap_err(), room::NO_DOMAINS);
+        let asked = asked.lock().unwrap();
+        assert!(asked[1].starts_with(&format!("DELETE /api/rooms/{ROOM}/invites/l1 HTTP")));
+        assert!(link_log(d.path()).0.is_empty());
+        let view = r
+            .with("p", |h, _, _| (Ok(h.domain_names()), Vec::new()))
+            .unwrap();
+        assert!(view.is_empty());
+    }
+
+    #[test]
+    fn the_relays_refusals_of_a_domain_are_said_in_words() {
+        let cases = [
+            (
+                "free_domain",
+                "Free email domains like gmail.com can't be added. Invite people by email instead.",
+            ),
+            (
+                "bad_domain",
+                "That isn't a domain. Type one like example.com.",
+            ),
+            (
+                "domain_exists",
+                "This project is already shared with that domain.",
+            ),
+            (
+                "too_many_domains",
+                "A project can be shared with at most 10 domains.",
+            ),
+        ];
+        for (code, words) in cases {
+            let d = tempfile::tempdir().unwrap();
+            let status = if code.ends_with("domain") {
+                "400 Bad Request"
+            } else {
+                "409 Conflict"
+            };
+            let refusal = ("POST ", status, format!(r#"{{"error":"{code}"}}"#));
+            let (base, _) = domain_relay(serde_json::Value::Null, vec![refusal]);
+            let r = hosting(d.path(), &base);
+            assert_eq!(
+                r.add_domain("p", "x", RoomRole::Viewer, "").unwrap_err(),
+                words,
+                "{code}"
+            );
+        }
     }
 
     #[test]

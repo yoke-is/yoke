@@ -687,7 +687,8 @@ export class Room extends DurableObject<RoomEnv> {
       const people = this.sql
         .exec<{ id: string; invite: string }>("SELECT id, invite FROM members WHERE invite IS NOT NULL ORDER BY created")
         .toArray();
-      return json({ invites, people });
+      // Whether this room can be shared with a domain, so the app shows its Domain row.
+      return json({ invites, people, domains: this.meta("guest_scope") === "project" });
     }
     if (pathname === "/invite-email" && method === "POST") {
       if (control) return error("control_room", 409);
@@ -918,7 +919,7 @@ export class Room extends DurableObject<RoomEnv> {
     // A domain's link carries no room key, so like a single-use invite it is keyless: the joiner asks
     // the host's Mac for the key. It lets in only someone Clerk says holds a verified address there.
     const domain = invite.domain;
-    if (domain && !caller.person.domains?.includes(domain)) return error("not_at_domain", 403);
+    if (domain && !caller.person.domains?.includes(domain)) return json({ error: "not_at_domain", domain }, 403);
     const keyless = !reusable || !!domain;
     // Removed by the host: a reusable link lets them back in, as it does anyone who opens it (they
     // hold its room key already: a removal doesn't change it); a single-use invite lets them wait

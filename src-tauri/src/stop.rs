@@ -1117,6 +1117,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("reveal_file", "show a file in Finder"),
     ("room_act", "manage sharing"),
     ("room_create", "share a project"),
+    ("room_domain_add", "invite someone"),
     ("room_invite", "invite someone"),
     ("room_invite_email", "invite someone"),
     ("room_join_request", "answer a request to join"),
@@ -1398,6 +1399,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_share_members_apart",
     "item_share_revoke",
     "room_delete",
+    "room_domain_remove",
     "room_link_revoke",
     "room_owned",
 ];

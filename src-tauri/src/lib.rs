@@ -297,6 +297,8 @@ const HOST_ONLY: &[&str] = &[
     "room_act",
     "room_create",
     "room_delete",
+    "room_domain_add",
+    "room_domain_remove",
     "room_invite",
     "room_invite_email",
     "room_invites",
@@ -5303,6 +5305,28 @@ async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<bool
     on_rooms(r, move |r| r.revoke_link(&id, &link)).await
 }
 
+/// Share the project with everyone who signs in with a verified address at `domain`, at `role`.
+/// Its link carries no room key; it names the project `name` for the join page.
+#[tauri::command]
+async fn room_domain_add(
+    r: RoomsState<'_>,
+    id: String,
+    domain: String,
+    role: String,
+    name: Option<String>,
+) -> R<room::DomainView> {
+    let role = invite_role(Some(&role))?;
+    let name = name.unwrap_or_default();
+    on_rooms(r, move |r| r.add_domain(&id, &domain, role, &name)).await
+}
+
+/// Stop sharing the project with the domain whose invite is `invite`: no one else joins
+/// through it, and the people who did are removed. How many went.
+#[tauri::command]
+async fn room_domain_remove(r: RoomsState<'_>, id: String, invite: String) -> R<usize> {
+    on_rooms(r, move |r| r.remove_domain(&id, &invite)).await
+}
+
 type ItemSharesState<'a> = State<'a, Arc<item_shares::Shares>>;
 
 #[tauri::command]
@@ -6968,6 +6992,8 @@ pub fn run() {
             room_invite_email,
             room_join_request,
             room_link,
+            room_domain_add,
+            room_domain_remove,
             room_invites,
             room_link_revoke,
             room_act,
@@ -7811,10 +7837,20 @@ mod tests {
 
     #[test]
     fn while_stopped_the_host_can_still_cut_people_off_but_not_invite_them() {
-        for cmd in ["room_link_revoke", "room_delete", "room_invites"] {
+        for cmd in [
+            "room_link_revoke",
+            "room_domain_remove",
+            "room_delete",
+            "room_invites",
+        ] {
             assert!(super::stopped_refusal(true, cmd).is_none(), "{cmd}");
         }
-        for cmd in ["room_link", "room_invite", "room_invite_email"] {
+        for cmd in [
+            "room_link",
+            "room_domain_add",
+            "room_invite",
+            "room_invite_email",
+        ] {
             assert_eq!(
                 super::stopped_refusal(true, cmd).unwrap().message,
                 "Everything is stopped. Resume to invite someone.",

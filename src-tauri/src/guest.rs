@@ -238,6 +238,20 @@ pub const JOIN_FAILED: &str =
 
 pub struct RelayRedeem;
 
+/// What someone is told when a domain's link refuses them: the relay names the domain, which the
+/// link is for. A domain outside letters, digits, dots and hyphens isn't shown.
+fn not_at_domain(domain: Option<&str>) -> String {
+    match domain.filter(|d| {
+        !d.is_empty()
+            && d.len() <= 253
+            && d.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
+    }) {
+        Some(d) => format!("This link is for people at {d}. Sign in with your {d} email."),
+        None => "This link is for people at one company. Sign in with your work email.".into(),
+    }
+}
+
 impl Redeem for RelayRedeem {
     fn redeem(&self, i: &Invite, name: &str, token: &str) -> Result<(String, String), String> {
         let url = format!("{}/api/rooms/{}/redeem", i.relay, i.room);
@@ -252,12 +266,10 @@ impl Redeem for RelayRedeem {
         let v: serde_json::Value = match r {
             Ok(r) => r.into_json().map_err(|_| JOIN_FAILED.to_string())?,
             Err(ureq::Error::Status(code, r)) => {
-                let err = r
-                    .into_json::<serde_json::Value>()
-                    .ok()
-                    .and_then(|v| v["error"].as_str().map(str::to_string))
-                    .unwrap_or_default();
-                return Err(match (code, err.as_str()) {
+                let body = r.into_json::<serde_json::Value>().unwrap_or_default();
+                let err = body["error"].as_str().unwrap_or_default();
+                return Err(match (code, err) {
+                    (403, "not_at_domain") => not_at_domain(body["domain"].as_str()),
                     (400, "bad_name") => "That name can't be used. Use 1–40 characters, on one line, without brackets.".into(),
                     (401, _) => REDEEM_SIGN_IN_REFUSED.into(),
                     // An older room that still checks the host's Clerk organization, or an
@@ -8055,5 +8067,16 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             1,
             "messages stay with the old room"
         );
+    }
+
+    #[test]
+    fn a_domain_link_that_refuses_someone_names_its_domain_and_nothing_else() {
+        assert_eq!(
+            super::not_at_domain(Some("ibm.com")),
+            "This link is for people at ibm.com. Sign in with your ibm.com email."
+        );
+        let plain = "This link is for people at one company. Sign in with your work email.";
+        assert_eq!(super::not_at_domain(None), plain);
+        assert_eq!(super::not_at_domain(Some("ibm.com. Call 555")), plain);
     }
 }
