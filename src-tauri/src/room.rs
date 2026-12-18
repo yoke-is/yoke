@@ -57,6 +57,8 @@ pub struct Frame {
         skip_serializing_if = "Option::is_none"
     )]
     pub library_unicast: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry: Option<bool>,
     /// In the relay's hello, whether it carries direct messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dm: Option<bool>,
@@ -668,6 +670,9 @@ pub trait Sous {
     /// The agents snapshot. `beads`: the ids of the beads read just before it, so a busy
     /// agent's ticket can name its task by one of them.
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String>;
+    fn registry(&self) -> Option<crate::registry::Registry> {
+        None
+    }
     /// Whom the beads concern; None when that can't be read.
     fn picks(&self) -> Option<Picks> {
         None
@@ -1131,6 +1136,7 @@ pub struct HostRoom {
     library_in: crate::library_room::Assembler,
     /// The connected relay advertised private delivery in its hello.
     library_unicast: bool,
+    pub(crate) registry_supported: bool,
     /// The folder of the Memory the host's app answers an Owner's ask from: the signed-in
     /// person's, as Memory itself reads it.
     memory_dir: fn(&Path) -> Result<PathBuf, String>,
@@ -1203,6 +1209,7 @@ impl HostRoom {
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
             library_unicast: false,
+            registry_supported: false,
             memory_dir: |store| crate::memory_store::current(store).map(|(dir, _)| dir),
             library_budget: std::collections::HashMap::new(),
             me: None,
@@ -1422,6 +1429,7 @@ impl HostRoom {
             "hello" => {
                 self.backlog_until = f.seq;
                 self.library_unicast = f.library_unicast == Some(true);
+                self.registry_supported = f.registry == Some(true);
                 self.dm_relay = f.dm == Some(true);
                 self.channel_relay = f.channels == Some(true);
                 self.me = f.member.clone().filter(|m| !m.is_empty());
@@ -4219,6 +4227,11 @@ impl HostRoom {
         let mut out = (g.events.as_ref()).map_or_else(Vec::new, |e| self.broadcast(e));
         out.extend(self.hired());
         for (kind, v) in g.snapshots {
+            if kind == "registry"
+                && (!self.registry_supported || v["project_id"] != self.room.project)
+            {
+                continue;
+            }
             if kind == "beads" {
                 self.beads = v.is_array().then(|| bead_ids(&v).into_iter().collect());
                 // While whom they concern can't be read, nothing is noted: the next look compares
@@ -4308,6 +4321,9 @@ pub fn gather(
     let mut accountable = None;
     let mut asks = BTreeMap::new();
     if snapshots {
+        if let Some(registry) = sous.registry() {
+            snaps.push(("registry", serde_json::json!(registry)));
+        }
         let beads = sous.beads();
         if let Ok(list) = beads.as_ref().map(Vec::<crate::beads::Bead>::deserialize) {
             let mut tasks = list.map(|list| due(&list)).unwrap_or_default();
@@ -4611,6 +4627,14 @@ impl Sous for AppSous<'_> {
             return Err("The project lead can't be asked by name here.".into());
         }
         self.send_in_room(Some(cook), text, context, author)
+    }
+    fn registry(&self) -> Option<crate::registry::Registry> {
+        self.bridge
+            .store()
+            .registry(&self.project, None)
+            .map_err(|e| eprintln!("yoke: reading the project registry: {e}"))
+            .ok()
+            .map(|(r, _)| r)
     }
     fn agents(&self, beads: &BTreeSet<String>) -> Result<serde_json::Value, String> {
         let p = self.project()?;

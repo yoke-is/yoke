@@ -4,7 +4,9 @@
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
 import { call, refreshProject, render, selectedProject, showNotice, state } from "../app";
 import { agents, keepAgent } from "../agents";
-import { loadBots } from "../chat";
+import { linearForm } from "./linearDialog";
+import { stopBoard } from "../board";
+import { loadBots, resetTracker } from "../chat";
 import { button, focusAgain, h } from "../dom";
 import type { KitchenStatus, Project, UiError } from "../logic";
 import { admittedOwner, isGuestIn, ownProjects } from "../role";
@@ -32,6 +34,7 @@ import { autonomyForm } from "./autonomyDialog";
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
 type Open = { kind: "invite" | "bots"; project: string; bead?: string; canvas?: string }
   | { kind: "session"; project: string; name: string }
+  | { kind: "linear"; project: string }
   | { kind: "jobs"; project: string }
   | { kind: "audit"; project: string }
   | { kind: "autonomy"; project: string; cook: string; shown: string }
@@ -41,6 +44,7 @@ let open: Open = null;
 let botsEl: HTMLElement | null = null;
 let instructionsEl: HTMLElement | null = null;
 let sessionEl: HTMLElement | null = null;
+let linearEl: HTMLElement | null = null;
 let jobsEl: HTMLElement | null = null;
 let auditEl: HTMLElement | null = null;
 let autonomyEl: HTMLElement | null = null;
@@ -113,7 +117,23 @@ export function openSessionSetup(project: string, name: string) {
   document.querySelector<HTMLSelectElement>(".dialog .session-setup select")?.focus();
 }
 
+export function openLinear(project: string) {
+  if (isGuestIn(project)) return;
+  noteOpener();
+  open = { kind: "linear", project };
+  linearEl = null;
+  render();
+  document.querySelector<HTMLInputElement>(".dialog .linear-form input")?.focus();
+}
+
+function clearLinear() {
+  const key = linearEl?.querySelector("input");
+  if (key) key.value = "";
+  linearEl = null;
+}
+
 export function closeDialog() {
+  clearLinear();
   if (!open) return;
   open = botsEl = instructionsEl = sessionEl = jobsEl = auditEl = autonomyEl = null;
   invite = null;
@@ -156,6 +176,7 @@ export function dialogOverlay(): HTMLElement | null {
   if (!open || !p || p.id !== open.project || (guest && open.kind !== "jobs" && ((open.kind !== "invite" && open.kind !== "bots") || !owner))) {
     invite = null;
     opener = null;
+    clearLinear();
     return (open = null);
   }
   if (open.kind === "invite") {
@@ -170,6 +191,18 @@ export function dialogOverlay(): HTMLElement | null {
   if (open.kind === "instructions") {
     const o = open;
     return (instructionsEl ??= modal(instructionsCopy(o.shown, o.reset, null).title, instructionsForm(p, o)));
+  }
+  if (open.kind === "linear") {
+    const active = open;
+    return (linearEl ??= modal(`Linear for ${p.name}`, linearForm(p, (tracker) => {
+      const current = state.projects.find(q => q.id === p.id);
+      if (current) current.task_tracker = tracker;
+      if (state.selected === p.id) stopBoard();
+      resetTracker(p);
+      if (open === active) closeDialog();
+      showNotice(`${p.name} now uses ${tracker === "linear" ? "Linear" : "Beads"} for tasks.`);
+      void refreshProject(p.id);
+    })));
   }
   if (open.kind === "jobs") return (jobsEl ??= modal(`Jobs in ${p.name}`, jobsForm(p)));
   if (open.kind === "audit") return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p)));

@@ -8,6 +8,18 @@ Invite people continues directly into the Share dialog after authorization. It o
 
 New invite links include the project and offered role in the address, as in `/join/arcanist/editor/<room>` for a Collaborator invite. The join server receives that path. The invite secret stays in the fragment after `#`. The fragment names a relay only when it differs from the link's host. The relay grants the role stored for the invite secret, and existing links still open.
 
+## Project registry
+
+Select a project and open **Project registry** in the sidebar. The host can use **Edit repositories** to list up to 64 GitHub repositories, one `owner/repo` per line. **Undo last change** restores the previous list. The list starts empty so sharing a folder never automatically publishes its Git remotes. The other fields come from [project storage](project-storage.md). JSONL stays on the host Mac even when chat is also archived.
+
+Share the project through **Invite people**. Opening the same checkout separately creates a separate Yoke project. To check a connection, compare both the **Project ID** and **Room ID**. The project ID identifies the host’s project and scopes storage. The room ID identifies the current shared space and changes if the host recreates or moves it. A matching name or GitHub repository alone cannot confirm a match. Have a teammate choose **Copy for an agent** and paste their details into **Compare with a teammate**. Yoke checks both IDs and the copied settings locally.
+
+The host’s Yoke includes project details in new agent tickets. Guests send work to that same swarm. **Copy for an agent** gives a separate assistant the IDs, repos and provider names for comparison. The copy does not join a room or grant access to GitHub or a storage provider. Use your own authorized accounts.
+
+The host saves repository edits and their history in `projects.json`. A shared project publishes the latest record at the next room sync. The relay keeps one encrypted record per room until replaced or the room is deleted. Admitted members, including Viewers, can receive it when the host is offline. A disconnected app can show a saved copy. Reopen the registry to refresh it. Removing a member stops future access but cannot recall copies they already received.
+
+An older host or relay may provide no registry. Update the relay and host, then reconnect. Local projects still have a registry on the host. Yoke has no public directory of projects.
+
 ## Hosting and joining on one Mac
 
 A Mac that hosts projects can also join one project someone shares with it. Opening an invite link there opens Add a project with the link filled in, and the joined project then shows in the sidebar next to the Mac's own, marked Shared by its host. It can be in one shared project at a time, so another link asks the person to leave the first.

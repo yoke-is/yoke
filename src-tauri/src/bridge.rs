@@ -1555,6 +1555,7 @@ impl KitchenBridge {
         let text = with_library(self.store.dir(), project, thread, author, text);
         let guidelines = self.store.guidelines_or_empty();
         let mut scope = self.scope(project);
+        scope.storage = crate::storage::brief(self.store(), project)?;
         let jobs =
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
         scope.jobs = preamble::jobs_brief(&jobs, agent);
@@ -2307,6 +2308,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         share: None,
         library: None,
         jobs: None,
+        storage: Default::default(),
         asked: Vec::new(),
     }
 }
@@ -4588,6 +4590,21 @@ esac
         for host in [LOCAL, "box"] {
             let rig = Rig::new();
             let p = rig.project(host, "chef", "/work/chef");
+            let store = rig.bridge.store();
+            store
+                .registry(
+                    &p.id,
+                    Some(crate::registry::Edit {
+                        revision: 0,
+                        repositories: vec!["team/site".into()],
+                    }),
+                )
+                .unwrap();
+            crate::room::HostRoom::new(
+                store.dir(),
+                crate::room::new_room(&p.id, "https://relay.test", "abc123", "org", 0),
+            )
+            .unwrap();
             let sent = rig
                 .bridge
                 .send_to_sous(&p, "it's $HOME `x`\nline two")
@@ -4603,6 +4620,8 @@ esac
             let body = &argv[5];
             assert!(body.contains(&format!("~/.yoke/replies/{}.md", sent.message_id)));
             assert!(body.contains("from Pat"));
+            assert!(body.contains(&format!("Yoke project ID {}, room abc123", p.id)));
+            assert!(body.contains("team/site"));
             assert!(
                 body.ends_with("it's $HOME `x`\nline two\n"),
                 "host {host}: {body:?}"

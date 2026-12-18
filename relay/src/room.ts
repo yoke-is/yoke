@@ -35,7 +35,7 @@ const SHARE_REPLY_ID = /^[A-Za-z0-9_-]{16,32}$/;
 const SHARE_REPLY_MAX = 12 * 1024;
 // The Library part ID prefix in src-tauri/src/library_room.rs.
 const LIBRARY_PREFIX = "lib-";
-export const FRAME_TYPES = ["send", "event", "beads", "agents", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY, DM, EPOCH, CHANNEL, SHARE_REPLY] as const;
+export const FRAME_TYPES = ["send", "event", "beads", "agents", "registry", "presence", "ack", "yjs", "control", "ask", "notify", LIBRARY_REPLY, DM, EPOCH, CHANNEL, SHARE_REPLY] as const;
 export type FrameType = (typeof FRAME_TYPES)[number];
 // Everything else (event, beads, agents, ack, ask, notify) is the host's to say.
 const GUEST_TYPES: ReadonlySet<string> = new Set(["send", "presence", "yjs", DM]);
@@ -1121,7 +1121,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   private hello(ws: WebSocket, att: Attachment) {
     // `host` names the room's creator, so a guest can tell the host's frames from another guest's.
-    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), ...(att.role === "host" && { libraryUnicast: true, channels: true }), ...(att.role !== "remote" && { dm: true }), host: this.meta("owner"), seq: this.seq }));
+    post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), ...(att.role === "host" && { libraryUnicast: true, channels: true, registry: this.meta("kind") === "project" }), ...(att.role !== "remote" && { dm: true }), host: this.meta("owner"), seq: this.seq }));
   }
 
   /** The host, or an invited person the host has admitted: who may be sent a direct message. */
@@ -1130,6 +1130,12 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private replay(ws: WebSocket, att: Attachment) {
+    // A new member may join after all the chat has expired. Replay the current
+    // sealed directory independently of the chat cursor, including after Admit.
+    if (att.role === "guest" && att.admitted) {
+      const latest = this.meta("registry");
+      if (latest && deliverable(JSON.parse(latest), att)) post(ws, latest);
+    }
     const rows = this.sql.exec<{ frame: string }>(
       "SELECT frame FROM frames WHERE seq > ? AND ts >= ? ORDER BY seq",
       att.since ?? 0,
@@ -1199,6 +1205,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (typeof msg.body !== "string" || msg.body.length > MAX_BODY) return this.reject(ws, "bad_body");
     if (type === SHARE_REPLY) return this.reject(ws, "relay_only");
     if (att.role === "guest" && !GUEST_TYPES.has(type)) return this.reject(ws, "host_only");
+    if (type === "registry" && (att.role !== "host" || this.meta("kind") !== "project")) return this.reject(ws, "host_only");
     const keyAsk = type === "send" && KEY_ASK.test(msg.body);
     // A Viewer may still ask for the room key, which a single-use invite's link doesn't carry, and send
     // `yjs`, to ask for a canvas; the host, which can read it, refuses any change.
@@ -1277,7 +1284,8 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Stores the frame (unless it is presence or an epoch announcement) and passes it to every socket that may see it. */
   private forward(frame: Frame, sender?: WebSocket) {
-    if (frame.type !== "presence" && frame.type !== EPOCH) frame.seq = this.store(frame);
+    if (frame.type === "registry") this.setMeta("registry", JSON.stringify(frame));
+    else if (frame.type !== "presence" && frame.type !== EPOCH) frame.seq = this.store(frame);
     const { to: _to, ...wire } = frame;
     const text = JSON.stringify(wire);
     for (const other of this.ctx.getWebSockets()) {
@@ -1347,6 +1355,7 @@ function post(ws: WebSocket, text: string) {
 export function deliverable(frame: Frame, to: Attachment): boolean {
   if (!to.member) return false;
   if (to.member === frame.from && (frame.device ?? "guest") === to.role) return false;
+  if (frame.type === "registry") return to.role === "guest" && !!to.admitted;
   if (frame.type === DM) return to.role !== "remote" && !!to.admitted && to.member === frame.to;
   if (frame.to !== undefined) return to.role === "guest" && !!to.admitted && to.member === frame.to;
   if (to.role === "host") return true;
