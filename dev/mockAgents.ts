@@ -153,7 +153,7 @@ const PROMPT = {
 
 const MULTI = { question: "Which colours do you like?", subject: "Ask · Colours", options: undefined, multi_select: true };
 
-/** Settings' "Count my Claude Code and Codex sessions" switch: on unless set to "off". */
+/** Settings' "Count agent sessions on this Mac" switch: on unless set to "off". */
 export const AGENT_SESSIONS_KEY = "yoke-mock-agent-sessions";
 
 export async function agentMock(cmd: string, a: Record<string, string>): Promise<unknown> {

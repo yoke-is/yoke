@@ -78,7 +78,7 @@ export function shippingSection(p: Project, only?: string): HTMLElement | null {
 
 const shipped = (n: number) => `${n} shipped`;
 const QUIET = "closed without naming a merge";
-const sessionCount = (n: number) => `${n} agent session${n === 1 ? "" : "s"}`;
+const sessionCount = (n: number) => `${n} agent session${n === 1 ? "" : "s"} from this Mac`;
 const tally = (p: PersonShipped, sessions = 0) => `${shipped(p.total)} in the last year${p.closedTotal ? `, and ${p.closedTotal} more ${QUIET}` : ""}${sessions ? `; ${sessionCount(sessions)}` : ""}`;
 const longDay = (key: string) => {
   const [y, m, d] = key.split("-").map(Number);
@@ -134,7 +134,7 @@ export function shippingView(projectId: string, value: ShippingData | undefined,
   const legend = h("div", { class: "ship-legend", "aria-hidden": "true" }, "Less",
     ...[0, 1, 2, 3, 4].map((l) => h("span", { class: `ship-day ship-l${l}` })), "More",
     h("span", { class: "ship-day ship-l0 ship-closed ship-legend-gap" }), "Closed without naming a merge",
-    ...(rows.some((r) => ran(r)?.total) ? [h("span", { class: "ship-day ship-l0 ship-sessions ship-legend-gap" }), "Your Claude Code and Codex sessions"] : []));
+    ...(rows.some((r) => ran(r)?.total) ? [h("span", { class: "ship-day ship-l0 ship-sessions ship-legend-gap" }), "Agent sessions on this Mac (yours and your agents')"] : []));
   return h("section", { class: "ship-stats", "aria-label": label, "data-project": projectId }, ...head, stale,
     rows.some((r) => r.total || r.closedTotal || ran(r)?.total) ? null : h("p", {}, "Nothing shipped in the last year yet."),
     h("ul", {}, ...rows.map((r) => h("li", { "data-person": r.name },

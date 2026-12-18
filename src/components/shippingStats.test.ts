@@ -129,13 +129,13 @@ it("rings the host's own row on each day their agent sessions started, and only 
   const at = (d: number, h: number) => new Date(2026, 11, d, h).toISOString();
   const view = shippingView("p", value, false, now, undefined, [[at(14, 9), 12], [at(14, 15), 3], [at(15, 9), 1]]);
   const row = (name: string) => view.querySelector(`li[data-person="${name}"]`)!;
-  expect(row("Me").querySelector(".ship-person span")?.textContent).toBe("1 shipped in the last year; 3 agent sessions");
+  expect(row("Me").querySelector(".ship-person span")?.textContent).toBe("1 shipped in the last year; 3 agent sessions from this Mac");
   const monday = row("Me").querySelector('[data-day="2026-12-14"]')!;
   expect(monday.classList.contains("ship-sessions")).toBe(true);
   expect(monday.getAttribute("data-sessions")).toBe("2");
-  expect(monday.getAttribute("title")).toBe("1 shipped; 2 agent sessions on Mon, Dec 14, 2026");
+  expect(monday.getAttribute("title")).toBe("1 shipped; 2 agent sessions from this Mac on Mon, Dec 14, 2026");
   expect(row("Sam").querySelectorAll(".ship-sessions")).toHaveLength(0);
-  expect(view.querySelector(".ship-legend")?.textContent).toContain("Your Claude Code and Codex sessions");
+  expect(view.querySelector(".ship-legend")?.textContent).toContain("Agent sessions on this Mac (yours and your agents')");
   // Turned off in Settings (null), or none yet: no rings and no legend entry.
   for (const off of [null, undefined, []]) {
     const plain = shippingView("p", value, false, now, undefined, off);

@@ -54,7 +54,7 @@ interface SettingsData {
   /** The percent of an account's limit at which running agents move to another; 0 is off. */
   switch_at: number;
   backlog_sweep: boolean;
-  /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions. */
+  /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions, the host's own and their agents'. */
   agent_sessions?: boolean;
   guidelines: string;
   risk_levels_error?: string | null;
@@ -675,7 +675,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         "section",
         {},
         h("h2", {}, "Shipped chart"),
-        h("label", { class: "check" }, sessionsBox, "Count my Claude Code and Codex sessions"),
+        h("label", { class: "check" }, sessionsBox, "Count agent sessions on this Mac, yours and your agents'"),
         settingsHelp("Yoke reads each session's start time, folder and message count from this Mac's agent history, never what was said. It keeps them on this Mac and shows them only on your own row of a project's Shipped chart. Turning this off deletes what it kept."),
       ),
       h(
