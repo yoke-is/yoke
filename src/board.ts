@@ -494,7 +494,7 @@ class Board {
     const read = this.readDetail(id);
     // With no copy to show, the comments alone are one bd read, quicker than the whole task's two.
     this.panelComments.delete(id);
-    if (this.detail.data === null) void this.readPanelComments(id);
+    if (this.detail.data === null && !this.room) void this.readPanelComments(id);
     this.render();
     await read;
   }
@@ -510,6 +510,7 @@ class Board {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       if (!latest()) return;
       keepDetail(this.project, id, d);
+      this.panelComments.delete(id);
       if (this.detail?.id === id) {
         this.detail.data = d;
         this.detailError = null;
@@ -1448,10 +1449,14 @@ class Board {
     if (this.stopped || gen !== this.generation) return;
     if (got) {
       this.blockedVersion = version;
-      const before = this.blockedComments;
-      this.blockedComments = new Map(Object.entries(got).filter((e): e is [string, BeadDetail["comments"]] => Array.isArray(e[1])));
       const open = this.detail?.id;
-      if (open && JSON.stringify(before.get(open)) !== JSON.stringify(this.blockedComments.get(open))) this.render();
+      const before = open ? this.blockedComments.get(open) : undefined;
+      // A task whose read failed is missing from the answer: what was read of it before stands
+      // until it leaves the blocked tasks.
+      const asked = new Set(ids);
+      for (const id of [...this.blockedComments.keys()]) if (!asked.has(id)) this.blockedComments.delete(id);
+      for (const [id, comments] of Object.entries(got)) if (Array.isArray(comments)) this.blockedComments.set(id, comments);
+      if (open && JSON.stringify(before) !== JSON.stringify(this.blockedComments.get(open))) this.render();
     }
     if (owed && got && this.blockedStale()) void this.readBlockedComments();
   }
@@ -1459,8 +1464,11 @@ class Board {
   /** A panel opened with no copy of the task: its comments alone, so its Unblock note shows before
    *  bd's read of the whole task answers. A failure leaves that read to tell. */
   private async readPanelComments(id: string) {
+    const gen = this.generation;
     const comments = await this.call<BeadDetail["comments"]>("bead_comments", { id: this.project.id, bead: id }).catch(() => null);
-    if (this.stopped || !Array.isArray(comments) || this.detail?.id !== id) return;
+    if (this.stopped || gen !== this.generation || !Array.isArray(comments) || this.detail?.id !== id) return;
+    // The whole read answered first: it is newer.
+    if (this.detail.data && !("kind" in this.detail.data)) return;
     this.panelComments.set(id, comments);
     this.render();
   }
