@@ -225,6 +225,15 @@ class Board {
   /** The latest comment-time read failed; the next poll asks again. Shown only before the first answer. */
   private commentsFailed = false;
   private commentsOwed = false;
+  /** Blocked task id → its comments, read again only when bd counts a new one (host only), so a
+   *  panel still waiting on bd's read of the whole task can draw its Unblock note. */
+  private blockedComments = new Map<string, BeadDetail["comments"]>();
+  /** The list version whose blocked tasks' comments were read, and whether a read runs or is owed. */
+  private blockedVersion: string | null | undefined = undefined;
+  private readingBlocked = false;
+  private blockedOwed = false;
+  /** Task id → its comments from a read of them alone, started when its panel opened with no copy. */
+  private panelComments = new Map<string, BeadDetail["comments"]>();
   /** In-progress tasks the stale filter hides now. */
   private staleHidden = 0;
   /** On a guest's board, each claimable task's place in the agents' line. */
@@ -420,6 +429,7 @@ class Board {
       this.error = null;
       if (changed) this.render();
       if (!this.room && this.commentsStale()) void this.readLastComments();
+      if (!this.room && this.blockedStale()) void this.readBlockedComments();
       this.land(beads);
       this.landShared(beads);
       this.onBeads(beads, read);
@@ -482,6 +492,9 @@ class Board {
     }
     void this.loadPeople();
     const read = this.readDetail(id);
+    // With no copy to show, the comments alone are one bd read, quicker than the whole task's two.
+    this.panelComments.delete(id);
+    if (this.detail.data === null && !this.room) void this.readPanelComments(id);
     this.render();
     await read;
   }
@@ -497,6 +510,7 @@ class Board {
       const d = await this.call<BeadDetail>("bead_show", { id: this.project.id, bead: id });
       if (!latest()) return;
       keepDetail(this.project, id, d);
+      this.panelComments.delete(id);
       if (this.detail?.id === id) {
         this.detail.data = d;
         this.detailError = null;
@@ -1408,6 +1422,67 @@ class Board {
     return version === null || version !== this.lastCommentsVersion;
   }
 
+  /** The list changed since its blocked tasks' comments were read; one without a version always has. */
+  private blockedStale(): boolean {
+    const version = this.listed?.version ?? null;
+    return version === null || version !== this.blockedVersion;
+  }
+
+  /** The blocked tasks' comments, once per list version and one read at a time; bd reads a task's
+   *  again only when its comment count moved. A failed read waits for the next poll. */
+  private async readBlockedComments() {
+    if (this.readingBlocked) {
+      this.blockedOwed = true;
+      return;
+    }
+    const version = this.listed?.version ?? null;
+    const byId = new Map((this.beads ?? []).map((b) => [b.id, b]));
+    const ids = (this.beads ?? []).filter((b) => b.issue_type !== "epic" && columnOf(b, byId) === "blocked").map((b) => b.id);
+    this.readingBlocked = true;
+    const gen = this.generation;
+    const got = ids.length
+      ? await this.call<Record<string, BeadDetail["comments"] | null> | null>("bead_blocked_comments", { id: this.project.id, beads: ids }).catch(() => null)
+      : {};
+    this.readingBlocked = false;
+    const owed = this.blockedOwed;
+    this.blockedOwed = false;
+    if (this.stopped || gen !== this.generation) return;
+    if (got) {
+      // A task whose read failed answers null; the next poll asks again.
+      if (!Object.values(got).includes(null)) this.blockedVersion = version;
+      const open = this.detail?.id;
+      const before = open ? this.blockedComments.get(open) : undefined;
+      // A task whose read failed answers null and is skipped: what was read of it before stands
+      // until it leaves the blocked tasks.
+      const asked = new Set(ids);
+      for (const id of [...this.blockedComments.keys()]) if (!asked.has(id)) this.blockedComments.delete(id);
+      for (const [id, comments] of Object.entries(got)) if (Array.isArray(comments)) this.blockedComments.set(id, comments);
+      if (open && JSON.stringify(before) !== JSON.stringify(this.blockedComments.get(open))) this.render();
+    }
+    if (owed && got && this.blockedStale()) void this.readBlockedComments();
+  }
+
+  /** A panel opened with no copy of the task: its comments alone, so its Unblock note shows before
+   *  bd's read of the whole task answers. A failure leaves that read to tell. */
+  private async readPanelComments(id: string) {
+    const gen = this.generation;
+    const comments = await this.call<BeadDetail["comments"]>("bead_comments", { id: this.project.id, bead: id }).catch(() => null);
+    if (this.stopped || gen !== this.generation || !Array.isArray(comments) || this.detail?.id !== id) return;
+    // The whole read answered first: it is newer.
+    if (this.detail.data && !("kind" in this.detail.data)) return;
+    this.panelComments.set(id, comments);
+    this.render();
+  }
+
+  /** Comments known for a task whose whole read hasn't answered: the longer of the two early reads. */
+  private earlyComments(id: string): BeadDetail["comments"] | undefined {
+    const panel = this.panelComments.get(id);
+    const blocked = this.blockedComments.get(id);
+    if (!panel) return blocked;
+    if (!blocked) return panel;
+    return panel.length > blocked.length ? panel : blocked;
+  }
+
   /** Newest comment times for the in-progress tasks: a comment is movement too. Read once per
    *  list version (a new comment changes bd's list through its count), one read at a time. */
   private async readLastComments() {
@@ -2215,7 +2290,9 @@ class Board {
       const size = sizeOf(b);
       const labels = plainLabels(known);
       const risk = this.riskPill({ ...known, labels: b.labels }, true);
-      const unblock = this.unblockSection(known, byId, data.comments, !!fromList);
+      // Drawn from the list, the box uses comments read on their own, when there are any.
+      const early = fromList ? this.earlyComments(b.id) : undefined;
+      const unblock = this.unblockSection(known, byId, early ?? data.comments, !!fromList && !early);
       const waitsForPerson = needsYou(known);
       if (waitsForPerson) needsYouSection = unblock;
       body = [
