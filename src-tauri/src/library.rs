@@ -1957,6 +1957,11 @@ mod tests {
         // The window is told the same, so it offers Open only where Open works.
         assert!(deck.clone().shown(true).opens);
         assert!(shouty.shown(true).opens);
+        // The window reads the item's fields and `opens` side by side.
+        let v = serde_json::to_value(deck.clone().shown(true)).unwrap();
+        assert_eq!(v["opens"], true);
+        assert_eq!(v["id"], deck.id.as_str());
+        assert!(v.get("item").is_none());
         // A guest's Library never opens a file on the host's Mac.
         assert!(!deck.shown(false).opens);
         let link = l

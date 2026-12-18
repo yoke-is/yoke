@@ -138,7 +138,10 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
       const s = shelf.find((x) => x.item.id === a.item);
       if (!s?.item.file) throw { kind: "invalid", message: "A link has no saved content." };
       if (cmd === "library_open" && !opens(s.item.file)) throw { kind: "invalid", message: "This file can only be downloaded." };
-      return cmd === "library_open" ? null : s.item.title;
+      if (cmd === "library_open") return null;
+      // The core names the copy by its title, with the saved file's extension when the title lacks it.
+      const ext = /\.[^./]+$/.exec(s.item.file)?.[0] ?? ".bin";
+      return s.item.title.toLowerCase().endsWith(ext.toLowerCase()) ? s.item.title : `${s.item.title}${ext}`;
     }
     case "library_edit": {
       const s = shelf.find((x) => x.item.id === a.item);

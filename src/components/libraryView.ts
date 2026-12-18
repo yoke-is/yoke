@@ -274,6 +274,7 @@ async function openItem(p: Project, item: LibraryItem) {
     s.error = undefined;
     s.downloaded = undefined;
   } catch (e) {
+    s.downloaded = undefined;
     s.error = `Couldn't open ${item.title}: ${(e as UiError).message}`;
   }
   render();
@@ -357,6 +358,7 @@ async function saveEdit(p: Project, i: LibraryItem) {
     s.edited = { item: i.id, title: e.before.title, edit: { before, expected: version(after) } };
     s.editing = undefined;
     s.error = undefined;
+    s.downloaded = undefined;
   } catch (err) {
     e.saving = false;
     s.error = `Couldn't save ${i.title}: ${(err as UiError).message}`;
@@ -369,6 +371,7 @@ async function undoEdit(p: Project) {
   const was = s.edited;
   if (!was) return;
   s.edited = undefined;
+  s.downloaded = undefined;
   render();
   try {
     const back = await call<LibraryItem>("library_restore", { id: p.id, item: was.item, edit: was.edit });
@@ -954,7 +957,7 @@ function card(p: Project, i: LibraryItem): HTMLElement {
     : i.file && roleIn(p.id) === "host"
       ? focusKeyed(button(i.title, () => void (i.opens ? openItem(p, i) : downloadItem(p, i)), "lib-name link"), `library-name:${i.id}`)
       : h("span", { class: "lib-name" }, i.title);
-  title.setAttribute("title", i.title);
+  title.setAttribute("title", i.file && !i.url && !i.opens && roleIn(p.id) === "host" ? `Download ${i.title}` : i.title);
   const e = shelf(p.id).editing;
   if (e?.id === i.id) return h("li", { class: "lib-item editing", "data-kind": i.kind }, editor(p, i, e));
   const on = focused?.project === p.id && focused.item === i.id;

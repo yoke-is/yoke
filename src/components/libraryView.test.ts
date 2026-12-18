@@ -89,6 +89,12 @@ describe("Library file items", () => {
     expect(calls("library_download")).toEqual([{ id: "p1", item: "h1" }]);
   });
 
+  it("says on the name of a file that only downloads that it downloads", () => {
+    const name = (t: string) => [...show().querySelectorAll<HTMLElement>(".lib-name")].find((b) => b.textContent === t)!;
+    expect(name("page.html").title).toBe("Download page.html");
+    expect(name("deck.pdf").title).toBe("deck.pdf");
+  });
+
   it("says where a download went", async () => {
     button("Download deck.pdf")!.click();
     await flush();
