@@ -334,6 +334,7 @@ impl Threads {
                         &[Event::Cancelled {
                             id: message.into(),
                             at: now_ms(),
+                            deleted: false,
                         }],
                     )?;
                 }
@@ -439,6 +440,7 @@ mod tests {
             &[Event::Cancelled {
                 id: id.clone(),
                 at: now_ms(),
+                deleted: false,
             }],
         )
         .unwrap();
@@ -461,7 +463,15 @@ mod tests {
         assert_eq!(t.agent_requests(&p.id).unwrap()[0].id, id);
         fs::remove_file(t.path(&p.id)).unwrap();
         assert!(t.agent_requests(&p.id).unwrap().is_empty());
-        t.append(&p.id, &[Event::Cancelled { id, at: 1 }]).unwrap();
+        t.append(
+            &p.id,
+            &[Event::Cancelled {
+                id,
+                at: 1,
+                deleted: false,
+            }],
+        )
+        .unwrap();
         assert!(t.agent_requests(&p.id).unwrap().is_empty());
     }
 
@@ -752,6 +762,7 @@ mod tests {
             &[Event::Cancelled {
                 id: id.clone(),
                 at: now_ms(),
+                deleted: false,
             }],
         )
         .unwrap();

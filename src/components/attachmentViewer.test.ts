@@ -23,15 +23,19 @@ const shown = () => [...document.querySelectorAll<HTMLImageElement>(".viewer-pag
 
 describe("the attachment viewer", () => {
   let call: ReturnType<typeof vi.fn>;
+  /** The blogs' own commands, kept apart so the sharing tests above see only theirs. */
+  let blogCall: ReturnType<typeof vi.fn>;
   let host = true;
   beforeEach(() => {
+    blogCall = vi.fn(async (cmd: string) => (cmd === "blog_list" ? [] : undefined));
     host = true;
     call = vi.fn(async (_cmd: string, a: { from: number; count: number }) => {
       const pages = [];
       for (let i = a.from; i < Math.min(6, a.from + a.count); i++) pages.push(page(i));
       return { total: 6, pages };
     });
-    useViewerBackend(async () => ({ call: call as never, host }));
+    const both = (cmd: string, a: never) => (cmd.startsWith("blog_") ? blogCall(cmd, a) : call(cmd, a));
+    useViewerBackend(async () => ({ call: both as never, host }));
   });
   afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
 
@@ -227,6 +231,123 @@ describe("the attachment viewer", () => {
     expect(call).toHaveBeenCalledTimes(1);
   });
 
+  it("saves a draft with the picture on a ticked blog, in rich text, and Undo deletes it", async () => {
+    call.mockResolvedValue(undefined);
+    blogCall.mockImplementation(async (cmd: string) => {
+      if (cmd === "blog_list") return [{ id: "b1", name: "Team blog", url: "https://example.com/mcp", can_undo: true }];
+      if (cmd === "blog_draft") return { content: "c1", preview: "https://example.com/p/c1", undo: "delete the draft" };
+      return null;
+    });
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    viewer.querySelector("img")!.src = page(1);
+    shareButton(viewer).click();
+    setCaption(viewer, "Look at this & that");
+    await flush();
+    const pick = viewer.querySelector<HTMLInputElement>(".blog-picks input[type=checkbox]")!;
+    expect(pick.parentElement!.textContent).toBe("Draft on Team blog");
+    const save = shareChoice(viewer, "Save draft");
+    expect(save.hidden).toBe(true);
+    pick.checked = true;
+    pick.dispatchEvent(new Event("change"));
+    // Ticked, the caption becomes the post's editor, with its words.
+    expect(viewer.querySelector<HTMLElement>(".viewer-share-caption")!.hidden).toBe(true);
+    const editor = viewer.querySelector<HTMLElement>(".blog-editor")!;
+    expect(editor.innerHTML).toBe("<p>Look at this &amp; that</p>");
+    expect(save.disabled).toBe(true);
+    const title = viewer.querySelector<HTMLInputElement>('[aria-label="Post title"]')!;
+    title.value = "A title";
+    title.dispatchEvent(new Event("input"));
+    editor.innerHTML = "<p>Look at <b>this</b></p>";
+    editor.dispatchEvent(new Event("input"));
+    // Social posts still get plain text.
+    expect(captionField(viewer).value).toBe("Look at this");
+    expect(save.disabled).toBe(false);
+    save.click();
+    await flush();
+    expect(blogCall).toHaveBeenCalledWith("blog_draft", { id: "b1", title: "A title", html: "<p>Look at <strong>this</strong></p>", picture: page(1) });
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Draft saved on Team blog. It isn't published.");
+    // Saved, it can't be saved twice until the post changes.
+    expect(save.disabled).toBe(true);
+    title.value = "A new title";
+    title.dispatchEvent(new Event("input"));
+    expect(save.disabled).toBe(false);
+    // Nothing goes to the social or share-sheet commands.
+    expect(call).not.toHaveBeenCalled();
+    const undo = [...viewer.querySelectorAll<HTMLButtonElement>(".blog-result button")].find((b) => b.textContent === "Undo")!;
+    undo.click();
+    await flush();
+    expect(blogCall).toHaveBeenCalledWith("blog_undo", { id: "b1", content: "c1" });
+    expect(viewer.querySelector(".blog-result")!.textContent).toBe("Draft on Team blog deleted.");
+    // Deleted there, the same post can be saved again, and its line replaces the deleted one.
+    expect(save.disabled).toBe(false);
+    save.click();
+    await flush();
+    expect([...viewer.querySelectorAll(".blog-result p")].map((p) => p.textContent)).toEqual(["Draft on Team blog. Open draft Undo"]);
+    // A changed post saved again keeps the first draft's line, and its Undo, beside the new one.
+    title.value = "Another";
+    title.dispatchEvent(new Event("input"));
+    save.click();
+    await flush();
+    expect(viewer.querySelectorAll(".blog-result p")).toHaveLength(2);
+    expect([...viewer.querySelectorAll(".blog-result button")].filter((b) => b.textContent === "Undo")).toHaveLength(2);
+    // Undoing the older draft leaves the post on screen saved there.
+    [...viewer.querySelectorAll<HTMLButtonElement>(".blog-result button")].find((b) => b.textContent === "Undo")!.click();
+    await flush();
+    expect(save.disabled).toBe(true);
+  });
+
+  it("saves a post once on each blog: ticking another blog saves it only there", async () => {
+    blogCall.mockImplementation(async (cmd: string, a: { id: string }) => {
+      if (cmd === "blog_list") return [{ id: "b1", name: "One", url: "https://a.example/mcp", can_undo: true }, { id: "b2", name: "Two", url: "https://b.example/mcp", can_undo: true }];
+      if (cmd === "blog_draft") return { content: `c-${a.id}`, undo: "delete the draft" };
+      return null;
+    });
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    shareButton(viewer).click();
+    await flush();
+    const [one, two] = viewer.querySelectorAll<HTMLInputElement>(".blog-picks input");
+    one.checked = true;
+    one.dispatchEvent(new Event("change"));
+    const title = viewer.querySelector<HTMLInputElement>('[aria-label="Post title"]')!;
+    title.value = "T";
+    title.dispatchEvent(new Event("input"));
+    const save = shareChoice(viewer, "Save draft");
+    save.click();
+    await flush();
+    expect(save.disabled).toBe(true);
+    two.checked = true;
+    two.dispatchEvent(new Event("change"));
+    expect(save.disabled).toBe(false);
+    save.click();
+    await flush();
+    const drafts = blogCall.mock.calls.filter(([cmd]) => cmd === "blog_draft").map(([, a]) => (a as { id: string }).id);
+    expect(drafts).toEqual(["b1", "b2"]);
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Draft saved on Two. It isn't published.");
+  });
+
+  it("points to Settings when no blog is connected and says why a draft failed", async () => {
+    const viewer = openViewer({ name: "Screenshot.png", picture: page(0) })!;
+    shareButton(viewer).click();
+    await flush();
+    expect(viewer.querySelector(".viewer-share-blogs")!.textContent).toBe("Connect a blog in Settings → Blogs to save a draft there.");
+    blogCall.mockImplementation(async (cmd: string) => {
+      if (cmd === "blog_list") return [{ id: "b1", name: "Team blog", url: "https://example.com/mcp", can_undo: false }];
+      throw { kind: "stopped", message: "stopped" };
+    });
+    shareButton(viewer).click();
+    shareButton(viewer).click();
+    await flush();
+    const pick = viewer.querySelector<HTMLInputElement>(".blog-picks input")!;
+    pick.checked = true;
+    pick.dispatchEvent(new Event("change"));
+    const title = viewer.querySelector<HTMLInputElement>('[aria-label="Post title"]')!;
+    title.value = "T";
+    title.dispatchEvent(new Event("input"));
+    shareChoice(viewer, "Save draft").click();
+    await flush();
+    expect(viewer.querySelector(".viewer-note")?.textContent).toBe("Resume Yoke to share this image.");
+  });
+
   it("copies the currently displayed PNG from the click, without opening a browser", async () => {
     const item = vi.fn();
     const NativeClipboardItem = globalThis.ClipboardItem;
@@ -420,7 +541,7 @@ describe("attachment thumbnails", () => {
     const strip = sentAttachmentStrip([
       { path: "/a/shot.png", name: "shot.png", picture: page(1), pdf: false },
       { path: "/a/notes.txt", name: "notes.txt", pdf: false },
-    ]);
+    ], "p");
     expect([...strip.children].map((c) => [!!c.querySelector(".attach-tile"), c.textContent])).toEqual([[true, "shot.png"], [false, "notes.txt"]]);
     expect(strip.querySelector(".attach-kind")).toBeNull();
   });
@@ -430,7 +551,7 @@ describe("attachment thumbnails", () => {
     const strip = document.body.appendChild(sentAttachmentStrip([
       { path: "/tmp/yoke-shots/Screenshot-1.png", name: "Screenshot-1.png", picture: page(1), pdf: false },
       { path: "/Users/me/photo.png", name: "photo.png", picture: page(2), pdf: false },
-    ], false, "msg", undefined, viewScreenshot));
+    ], "p", false, "msg", undefined, viewScreenshot));
     const [shot, photo] = strip.querySelectorAll<HTMLButtonElement>(".attach-open");
     shot.click();
     expect(viewScreenshot).toHaveBeenCalledWith({ name: "Screenshot-1.png", picture: page(1) }, expect.any(Function));
@@ -452,7 +573,7 @@ describe("attachment thumbnails", () => {
   it("in a sent message, never show a file's path; the host's file names show the file in Finder", async () => {
     const revealed: string[] = [];
     useReveal(async (path) => { revealed.push(path); });
-    const strip = document.body.appendChild(sentAttachmentStrip(files(), true));
+    const strip = document.body.appendChild(sentAttachmentStrip(files(), "p", true));
     expect(seen(strip)).not.toContain("/private");
     const names = [...strip.querySelectorAll<HTMLButtonElement>("button.attach-caption")];
     expect(names.map((b) => b.textContent)).toEqual(["Screenshot-1.png", "deck.pdf"]);
@@ -462,7 +583,7 @@ describe("attachment thumbnails", () => {
   });
 
   it("show a guest the file names as plain text, with nothing to click", () => {
-    const strip = sentAttachmentStrip(files(), false);
+    const strip = sentAttachmentStrip(files(), "p", false);
     expect(seen(strip)).not.toContain("/private");
     expect(strip.querySelector("button.attach-caption")).toBeNull();
     expect([...strip.querySelectorAll(".attach-caption")].map((c) => c.textContent)).toEqual(["Screenshot-1.png", "deck.pdf"]);
@@ -475,7 +596,7 @@ describe("attachment thumbnails", () => {
       [{ kind: "failed", message: "open: /usr/bin/open exited 1" }, "Finder couldn't show that file."],
     ] as const) {
       useReveal(async () => { throw err; });
-      document.body.replaceChildren(sentAttachmentStrip(files(), true));
+      document.body.replaceChildren(sentAttachmentStrip(files(), "p", true));
       document.querySelector<HTMLButtonElement>("button.attach-caption")!.click();
       await flush();
       expect(document.querySelector(".toast")?.textContent).toBe(said);

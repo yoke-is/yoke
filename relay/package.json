@@ -10,7 +10,8 @@
     "check:hosting": "tsc --project tsconfig.hosting.json && wrangler deploy --dry-run --env=\"\" --config ../hosting/wrangler.toml --outdir ../hosting/dist && wrangler deploy --dry-run --env=\"\" --config ../hosting/outbound.toml --outdir ../hosting/dist-outbound && wrangler deploy --dry-run --env production --config ../hosting/wrangler.toml --outdir ../hosting/dist/production && wrangler deploy --dry-run --env production --config ../hosting/outbound.toml --outdir ../hosting/dist-outbound/production",
     "typecheck": "tsc --noEmit",
     "check:bundle": "wrangler deploy --dry-run --env=\"\" --outdir dist && wrangler deploy --dry-run --env=production --outdir dist-prod && node scripts/check-bundle.mjs dist/index.js dist-prod/index.js",
-    "deploy:staging": "wrangler deploy --env=\"\""
+    "deploy:staging": "wrangler deploy --env=\"\"",
+    "check:production-access": "CI=1 wrangler deployments list --env production > /dev/null && echo 'Production relay reachable (read access only; deploy rights not checked).'"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.11.3",

@@ -8,7 +8,6 @@ export const JOIN_ERRORS: Record<string, string> = {
   is_host: "This is your own project: open it from your projects instead.",
   identity_unavailable: "Yoke's sign-in service can't be reached right now. Try again in a minute.",
   invite_used_or_unknown: USED,
-  removed: "The host removed you from this project. Ask them for a new invite.",
   invite_expired: "This invite has expired. Ask the host for a new link.",
   no_room: "This project is no longer shared. Ask the host for a new link.",
 };

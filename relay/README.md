@@ -29,18 +29,54 @@ npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
-                                       # /api/account/photo, /api/credits*, /api/health, /join/*, /s/*, /sign-in*, /sign-up*,
-                                       # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-* and /api/deploys/* (see wrangler.toml)
+                                       # /api/account/photo, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
+                                       # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
+
+Both relay Workers, `yoke-relay` and `yoke-relay-staging`, are in one Cloudflare account. It isn't the
+user-content account the hosting plane uses ([hosting/README.md](../hosting/README.md)). When your
+`wrangler login` can see more than one account, every wrangler command run without a prompt fails with
+"More than one account available but unable to select one in non-interactive mode". Set
+`CLOUDFLARE_ACCOUNT_ID` to the relay account's id for those commands, for example
+`CLOUDFLARE_ACCOUNT_ID=<relay account id> npx wrangler deploy --env production`. `npx wrangler whoami`
+lists the accounts your login sees with their ids. The id isn't kept in this repo.
 
 A merge to main that changes `relay/` deploys staging by itself (`.github/workflows/relay-staging.yml`),
 once the `relay-staging` environment holds a `CLOUDFLARE_API_TOKEN` that can deploy only the
 staging Worker. Until then that run skips with a notice and staging is deployed by hand as above.
 Production is never deployed from CI.
 
+Before asking anyone to approve a production deploy, run `npm run check:production-access` on the Mac
+and in the folder the deploy will run from. It reads production's deployment list and fails when a
+deploy from there couldn't reach the production Worker: not signed in to Cloudflare, no
+`CLOUDFLARE_API_TOKEN`, or a login that sees more than one account with no `CLOUDFLARE_ACCOUNT_ID`.
+It proves read access only: a token scoped to read Workers passes, so a deploy token still needs edit rights.
+Wrangler remembers an account picked earlier in that folder's `node_modules/.cache`, so another checkout
+can differ. `wrangler whoami` is not enough: it exits 0 when signed out.
+If the check fails, put the sign-in step in the same approval request, so the approval isn't spent on a
+deploy that can't start.
+
 After a staging deploy, check the sign-in page the way the app reaches it, through Clerk's authorize
 URL, not the bare `/sign-in` (it can render while the real flow lands elsewhere). From the repo root:
 `YOKE_CLERK_ISSUER=… YOKE_CLERK_CLIENT_ID=… node scripts/clerk-sign-in-e2e.mjs probe <profileDir> <shotPrefix>`.
+
+Before asking for a redirect URI to be registered on a Clerk OAuth client (a dashboard step only
+the Clerk account's owner can take), check whether it already is. Without signing in, follow Clerk's authorize URL
+for that client and redirect; the first hop is a 302 either way, so follow the redirects:
+
+```sh
+issuer=https://clerk.yoke.is   # or the development instance's issuer
+client=…                       # the client id, as the relay's /sign-in page shows it
+redirect=https://app.yoke.is/oauth/callback
+curl -s -o /dev/null -L --max-redirs 4 -w '%{http_code} %{url_effective}\n' -G "$issuer/oauth/authorize" \
+  --data-urlencode response_type=code --data-urlencode "client_id=$client" --data-urlencode "redirect_uri=$redirect" \
+  --data-urlencode code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM \
+  --data-urlencode code_challenge_method=S256 --data-urlencode state=x
+```
+
+Read the last URL, not the status: a registered redirect goes on to the sign-in page
+(`403 https://accounts.yoke.is/sign-in` as of December 2026), and an unregistered one ends at
+Clerk's `400 https://clerk.yoke.is/oauth/authorize/continue` (`redirect_uri does not match`). Ask only for what the probe can't confirm.
 
 Then re-check multiplayer with two Clerk test-mode accounts on different teams. Sign each in with
 `YOKE_TOKEN_OUT=<new file> node scripts/clerk-sign-in-e2e.mjs app <name+clerk_test@…> <profileDir> <shotPrefix>`.
@@ -50,9 +86,54 @@ moves the guest up to Collaborator on its open socket, and passes frames both wa
 fresh room, a reusable Collaborator link lets the guest in without Admit. It targets staging only
 and prints no tokens. `relay/scripts/smoke.mjs` covers the older same-team flow.
 
+To check a waiting browser member's Leave, sign in three test-mode accounts (host, Viewer,
+Collaborator) the same way, reading the Clerk key once for all three: one `op run` (or `yoke-op
+run`) around the three sign-ins, with `CLERK_SECRET_KEY` given as an `op://` reference by item id.
+Then run `node relay/scripts/leave-smoke.mjs <host file> <viewer file> <collaborator file> [screenshot]`
+and delete the files and browser profiles. It shares a disposable room, admits the Viewer and leaves the
+Collaborator waiting. Then, in headless Chromium on `https://app-staging.yoke.is`, the Collaborator's
+socket opens and the page sends the web client's own Leave request. The script checks the CORS
+preflight and the POST's allowed origin, the host's `member` frame with `left: true`, and a
+member list holding only the admitted, online Viewer. It deletes the room even when a check fails.
+The script's header has the full commands.
+
 The Clerk and APNs settings live in the Cloudflare dashboard. `keep_vars = true` in `wrangler.toml` keeps
 them through a deploy; without it a deploy would replace them with the file's (none) and switch room
 sign-in off.
+
+To read which Clerk instances a relay is configured with, without the dashboard or a secret, ask
+its sign-in page, on the real hosts: production is `https://yoke.is` (there is no `relay.yoke.is`)
+and staging `https://relay-staging.yoke.is`. A bare `/sign-in` shows only the first instance
+(`CLERK_ISSUER`); the page serves the second (`CLERK_ALT_*`) only when `?redirect_url=` (or
+`?resume=`) points at that instance's issuer, so ask once for each:
+
+```sh
+for relay in https://yoke.is https://relay-staging.yoke.is; do
+  for to in "" "?redirect_url=https://clerk.yoke.is/x" "?redirect_url=https://accepted-rattler-8017.clerk.accounts.dev/x"; do
+    echo "$relay/sign-in$to: $(curl -s "$relay/sign-in$to" | grep -o '{"issuer"[^}]*}' | head -1)"
+  done
+done
+```
+
+Each answer names the issuer, its OAuth `client`, and `mac` when that instance has the Mac's own
+client set (`CLERK_MAC_AUDIENCE` for the first instance, `CLERK_ALT_MAC_AUDIENCE` for the second);
+an empty one means the page couldn't serve sign-in. The two issuers above are the instances in use
+as of December 2026. A `redirect_url` that isn't a configured second instance, or a second instance
+missing any of its `CLERK_ALT_ISSUER`, `CLERK_ALT_AUDIENCE` and `CLERK_ALT_PUBLISHABLE_KEY`, gets
+the first instance, so two identical answers mean "no such second instance", not a second instance
+equal to the first.
+
+## Storage reads
+
+Durable Object SQL storage is billed by rows read, and a hibernating object runs its
+constructor again on every wake. So a constructor's schema setup and any lookup each message
+repeats count as much as the handler's own query. A full room once read about 820 rows per
+wake, from a `count(*)` over its messages, `pragma_table_info` and whole `sqlite_master`
+scans, while each append had been measured at a few. To ask whether a table or column exists,
+select it with `LIMIT 0` (`has()` in `src/room.ts`), which reads no row. Bound new storage work
+with a test that sums `cursor.rowsRead` over a fresh object built on a full store, as
+`relay/test/relay.test.ts` does in "wakes a room with a full backlog reading only a few rows",
+as well as over the handler's own path.
 
 ## Identity (Clerk)
 
@@ -60,10 +141,13 @@ Room routes use a Clerk OAuth access token, except for the public pages and shar
 `Authorization: Bearer <token>` or in the socket's `auth` frame. The relay checks
 its signature against `CLERK_JWT_KEY` (or the issuer's JWKS), `exp` and `nbf`,
 `iss` = `CLERK_ISSUER`, the app named in `client_id` or `azp` = `CLERK_AUDIENCE`
-(at least one present, and each one present must match; `aud`, if the token has
-one, must include it or the issuer, which Clerk may fill in when the app names
-no resource) and the header `typ: at+jwt`,
-and uses only `sub` (a `user_…` id). It then asks Clerk's Backend API whether
+or, when set, `CLERK_MAC_AUDIENCE` (the Mac app's own OAuth client, which skips
+Clerk's consent screen; the iPhone and web keep the shared one). At least one
+must be present, each one present must name the same app, and `aud`, if the
+token has one, must include it or the issuer, which Clerk may fill in when the
+app names no resource. The header must be `typ: at+jwt`. The relay uses only
+`sub` (a `user_…` id), and its hosted sign-in page resumes a
+`CLERK_MAC_AUDIENCE` authorization only back to the Mac's loopback listener. The relay then asks Clerk's Backend API whether
 that user is a member of the room's org and caches the answer (role, name,
 email, photo address) for 5 minutes, for that Clerk instance only. A room
 belongs to one org. Its **host** is the person who created it, and no one else:
@@ -105,8 +189,12 @@ fresh random 16-byte id in lowercase hex and a separate random 256-bit AES-GCM k
 in base64url. The key stays in the fragment. The reader decrypts on the device and
 renders the snapshot's title and text as text. The shape is `{kind, id?, title, text}`,
 where `kind` is `message`, `task`, or `epic`. The optional canonical item id enables
-opening the item in an existing project for signed-in members. The handoff carries
-the room, kind and item id, with browser availability following `WEB_JOIN_RELAY`.
+opening the item in an existing project. Open in app, at the top of the page beside the title,
+hands `yoke://shared-item?room&kind&id` to Yoke for Mac for any reader who can see the item: the
+app is signed in with its own account and opens it only in a project it has, whoever is signed
+in on the page. Open in browser, when `WEB_JOIN_RELAY`
+gives a browser app, is offered to signed-in members, and to a reader who isn't signed in as a
+sign-in first. The handoff carries only the room, kind and item id.
 The snapshot sent to the relay is `sealed`: unpadded base64url of
 a fresh 12-byte nonce followed by ciphertext and its AES-GCM tag.
 
@@ -120,12 +208,26 @@ All methods below use `/api/rooms/<room>/shares/<id>` on a project room.
 | GET | Anyone for `anyone`, or the host and currently admitted members for `members` | Returns `{sealed}`, with `member: true` when the bearer belongs to the host or a currently admitted member. A member read can use a same-origin Clerk browser session. Room changes still require desktop OAuth. No stored content is returned when the item is revoked or access is refused. |
 | DELETE | Host | Removes the snapshot. Subsequent reads and refreshes of that link are refused. |
 
+Someone signed in who holds a live item's link can ask the host to let them into the project. The
+ask records who asked, from Clerk, and nothing else: it adds no member, opens no socket and reads
+no item. The host answers by inviting them, so a share link never works as an invite.
+
+| Route | Who | Result |
+|---|---|---|
+| `POST /api/rooms/<room>/shares/<id>/join` | anyone signed in (in a team room, a member of the team); in a project room also the shared item page's browser session, sent to this relay's sign-in origin and pinned to it, as on its reads | 201 `{status: "requested"}`; 200 the same when they asked before, keeping that request's status and age. 404 when the item isn't live, 409 `is_host` or `already_member`, 429 `requests_full` when 50 requests are open, or `rate_limited` per client address |
+| `GET /api/rooms/<room>/shares/<id>/join` | the same | Clerk isn't asked in a project room. `{status}`: `none`, `requested` (a dismissed request reads the same), `waiting` (a member waiting for Admit) or `member` |
+| `POST /api/rooms/<room>/shares/<id>/reply` `{id, sealed}` | the host or an admitted member who isn't a Viewer; a same-origin browser session will do | 202 `{status: "sent"}`: stored as a `share-reply` frame for the host's app, body `{share, id, sealed}`. `id` is the page's reply id (16 to 32 of `A-Za-z0-9_-`), which the host's app takes once; `sealed` is the reply `{text}` sealed with the link's key, as a snapshot is, at most 12 KiB. 400 `bad_reply`, 401, 403 `not_member` or `viewer`, 404 when the item isn't live, 409 `no_host_app` while the host's app (not the phone) has never signed in to the room with `shareReplies: true` in its `auth`, as in a room kept only for links |
+| `GET /api/rooms/<room>/join-requests` | host | `{requests: [{member, name, email, photo, share, status, created, returning}]}`, oldest first. `status` is `open`, `dismissed` or `invited`. A request goes when its person redeems an invite, or 30 days after it was first made, a dismissed one too: asking again after that starts a new, open request |
+| `PATCH /api/rooms/<room>/join-requests/<user>` `{status}` | host | 204; 400 `bad_status`, 404 `no_request`, 429 `requests_full` when reopening one while 50 are open. Any status to any other, so a dismissal or an invite can be undone |
+
 For the browser check, run `relay/scripts/fake-clerk.mjs <fixture-dir> <port> <relay-origin>`
 and run this relay on loopback with its `relay.env`. Omit the staging custom-domain
 route from the local Wrangler config so the loopback request keeps its own origin.
 From the repo root run
 `node dev/sharedItem.check.mjs <relay-origin> <fixture-dir>`. It creates a synthetic
-room, checks both visibilities and revocation in Chromium, and deletes the room.
+room, checks both visibilities, what the sign-in tab offers once signed in, the join prompt that Post opens for a reader who
+isn't a member, Request to join from that prompt and from a members-only item (recorded once for
+the host, then shown as already asked), and revocation in Chromium, and deletes the room.
 
 Device routes on a project room get 409 `not_control_room`. A device name is
 cleaned to one line of at most 40 characters with no brackets.
@@ -212,12 +314,31 @@ refuses it. Alerts for one room replace each other on the phone
 | `control` | the phone only | host only | yes |
 | `presence` | anyone admitted | guest Library parts (`lib-` IDs) go to the host only. Other presence goes to everyone else | no (no `seq`) |
 | `library-reply` | host only | the admitted guest named in `to`, as `presence` | no (no `seq`) |
+| `epoch` | host only | the admitted guest named in `to` | no (no `seq`) |
+| `dm` | the host or an admitted guest (a Viewer too) | the Mac of the admitted member or host named in `to`, never the phone | yes |
 | `yjs` | anyone admitted | everyone else | yes |
 | `member` | the relay only (`from: "relay"`) | host only | yes |
+| `share-reply` | the relay only, from `POST …/shares/<id>/reply` (`from` is the member who posted); a socket that sends one gets `relay_only` | the host's Mac only, never the phone or a guest | yes |
 
 The relay's host `hello` advertises `libraryUnicast: true`. A host checks this
 before applying Library requests. A `library-reply` uses a sealed `lib-` body
 and is delivered as ordinary `presence` without the routing field.
+
+An `epoch` carries the host's signed announcement of the room's current key
+epoch to one admitted member whose frames still come under an older key. Its
+`to` must name an admitted member other than the host, or the relay answers
+`bad_epoch`. Like
+`presence` it is never stored, and it is forwarded without `to`.
+
+A `dm` is one person's sealed message to one other: its `to` must name the host
+or an admitted member other than the sender, or the relay answers `bad_dm`. It
+is stored, so a recipient who is offline gets it on replay within the backlog
+window, and is forwarded without `to`. Direct messages keep a backlog budget of
+their own (`DM_BACKLOG_MAX`), as `yjs` updates do, so many of them can't push
+the host's frames out of the replay. Who may start one is the apps' rule; the
+relay sees only who sent it to whom, when, and how big it is. Removing a member
+deletes the direct messages to and from them. Every `hello` but the phone's
+says `dm: true`, so a client can tell this relay carries them.
 
 The relay writes one frame itself. It sends a `member` frame when someone
 redeems an invite, so the host can offer Admit without polling `/members`.
@@ -349,7 +470,11 @@ Mac app below. With the setting absent or for other relays, Open in Yoke for Mac
 is primary. The fragment keeps `r=` as the role hint and `relay=` as the original
 relay. The page cannot make network requests.
 
-Set `WEB_STAGING_INVITES=true` on the production Relay to offer the existing
+The site Worker (yoke-is/yoke-site), not this one, serves the join page at
+`https://yoke.is/join/`, with the same two settings; this Worker's page serves
+links on its own address, such as relay-staging.yoke.is or a self-hosted relay.
+
+Set `WEB_STAGING_INVITES=true` on the Worker serving yoke.is to offer the existing
 staging web app from `https://yoke.is/join/` for invitations that explicitly name
 the staging Relay and carry a room key. This option is only used when
 `WEB_JOIN_RELAY` is unset. Remove it or set it to `false` to roll back the join-page
@@ -489,7 +614,7 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   5 s) scan is only logged (`deploy scan refused`, `deploy scan failed` or `deploy scan answered without an id`); the deploy or the switch still
   answers 200.
 - Configure all four as Worker secrets, for example
-  `CLOUDFLARE_API_TOKEN='op://Yoke/Yoke Cloudflare API Token/credential' yoke-op run -- npx wrangler secret put DEPLOY_ENABLED --env=""`.
+  `CLOUDFLARE_API_TOKEN=<token> npx wrangler secret put DEPLOY_ENABLED --env=""`.
   Setting `DEPLOY_ENABLED` to anything but `1` stops new deploys and takedowns at once.
 - User sites share the relay's Cloudflare account until they get an account and domain of
   their own, so the allowlist names everyone who may deploy.

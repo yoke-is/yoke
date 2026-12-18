@@ -12,7 +12,7 @@ import { credentials, stagingNamespace, api, STAGING_NAMESPACE } from './namespa
 
 if (process.argv[2] !== '--run') {
   console.log('Plan: check/create only yoke-user-staging; deploy uniquely named probe Workers; exercise real dispatch/limits/outbound; delete every probe. Membership is simulated, not a Clerk end-to-end proof.');
-  console.log('Run with yoke-op-injected CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN: node hosting/scripts/staging-smoke.mjs --run [evidence.json]');
+  console.log('Run with CLOUDFLARE_ACCOUNT_ID (the hosting account) and CLOUDFLARE_API_TOKEN: node hosting/scripts/staging-smoke.mjs --run [evidence.json]');
   process.exit(0);
 }
 const auth = credentials(), id = randomBytes(5).toString('hex');

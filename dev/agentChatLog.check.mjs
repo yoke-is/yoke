@@ -1,5 +1,5 @@
 // Headless check: the agent-to-agent chat log reads like a log file, newest first, opens from the
-// icons beside the Agents and Remote headings, and its pills open what they name.
+// icons beside the Agents heading and on each other Mac's row, and its pills open what they name.
 //   scripts/slot.sh -- python3 scripts/check-ui.py --timeout 400 [--base origin/main] -- node dev/agentChatLog.check.mjs OUT_DIR
 // The run against the base (SHOT_TAG=before) takes the pictures without the checks.
 import { chromium, webkit } from 'playwright-core';
@@ -59,7 +59,7 @@ const focused = (page) => page.evaluate(() => document.activeElement?.getAttribu
 
 async function headings(page) {
   assert.equal(await page.locator('.panel > .panel-head > h2 + button').getAttribute('title'), NAME, 'the icon is right after the Agents heading');
-  assert.equal(await page.locator('.remote-group .panel-head > h2 + button').getAttribute('title'), `${NAME}: Pool House iMac`, 'and one after Remote');
+  assert.equal(await page.locator('.remote-mac .agent-log-button').getAttribute('title'), `${NAME}: Pool House iMac`, 'and one on the other Mac\'s row');
   assert.equal(await page.locator(`.app-bar [title="${NAME}"]`).count(), 0, 'and no longer in the toolbar');
   assert.doesNotMatch(await page.locator('main.chat').innerText(), /Agents exchanged|Open log/);
 }
@@ -94,6 +94,10 @@ async function pills(page, panel) {
   const pr = line.locator('> summary .pr-pill');
   await pr.click();
   assert.deepEqual(await page.evaluate(() => window.__opened), ['https://github.com/yoke-is/yoke/pull/952']);
+  // A bare number an agent wrote becomes a pill once GitHub has that pull request.
+  const bare = panel.locator(`[data-msg="${id(26)}"] > summary .pr-pill`); // Second look at #955
+  await bare.waitFor();
+  assert.equal(await bare.getAttribute('data-href'), 'https://github.com/yoke-is/yoke/pull/955');
   // A task opens over the log, which comes back where it was.
   await panel.locator('.agent-chat-log').evaluate((list) => { list.scrollTop = 100; });
   await page.waitForTimeout(100);
@@ -175,7 +179,7 @@ for (const [name, engine] of [['webkit', webkit], ['chromium', chromium]]) {
     }
     await remote.click();
     await panel.locator('details').first().waitFor();
-    assert.equal(await panel.locator('details').count(), 3, 'the Remote icon opens that Mac\'s own log');
+    assert.equal(await panel.locator('details').count(), 3, 'the other Mac\'s icon opens that Mac\'s own log');
     assert.deepEqual(page.errors, []);
     await page.close();
 

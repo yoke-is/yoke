@@ -15,6 +15,7 @@ check() { # name expected actual
 
 rl() { env -u APPLE_SIGNING_IDENTITY scripts/release-local.sh "$@" >/dev/null 2>"$tmp/err"; echo $?; }
 said() { grep -q "$1" "$tmp/err" && echo yes || echo no; }
+said_out() { grep -qF -- "$1" "$tmp/out" && echo yes || echo no; }
 
 check "an unknown flag is a usage error" "2 yes" "$(rl --bogus) $(said usage:)"
 check "--test-config without a value is a usage error" "2 yes" "$(rl --test-config) $(said usage:)"
@@ -36,7 +37,8 @@ check "a plain run is not a test build" "1 no yes" "$(rl --install) $(said 'TEST
 
 # Clerk's settings come from the environment, else `gh variable get`; a stand-in gh answers here.
 mkdir -p "$tmp/bin"
-printf '#!/bin/sh\n[ "$1 $2" = "variable get" ] && [ -n "$GH_ANSWERS" ] && echo "$3-value" && exit 0\nexit 1\n' > "$tmp/bin/gh"
+# GH_ANSWERS=1 answers every variable; otherwise it lists the only ones that have a value.
+printf '#!/bin/sh\n[ "$1 $2" = "variable get" ] && { [ "$GH_ANSWERS" = 1 ] || case " $GH_ANSWERS " in *" $3 "*) true;; *) false;; esac; } && echo "$3-value" && exit 0\nexit 1\n' > "$tmp/bin/gh"
 chmod +x "$tmp/bin/gh"
 clerk() { env -u YOKE_CLERK_ISSUER -u YOKE_CLERK_CLIENT_ID PATH="$tmp/bin:$PATH" "$@" sh -c 'rl() { env -u APPLE_SIGNING_IDENTITY scripts/release-local.sh >/dev/null 2>"$0"; }; rl' "$tmp/err"; }
 clerk GH_ANSWERS=; check "no Clerk settings anywhere warns that sign-in won't work" yes "$(said "can't sign in")"
@@ -44,6 +46,9 @@ clerk GH_ANSWERS=1; check "Clerk settings from the repository variables" no "$(s
 clerk GH_ANSWERS= YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y; check "Clerk settings from the environment" no "$(said "can't sign in")"
 clerk GH_ANSWERS=1 YOKE_CLERK_ISSUER=https://x; check "half the Clerk settings in the environment stops the release" yes "$(said 'set both')"
 clerk GH_ANSWERS=1 YOKE_CLERK_CLIENT_ID=y; check "the other half alone stops it too" yes "$(said 'set both')"
+clerk GH_ANSWERS=1; check "the Mac's own client id wins over the shared one" yes "$(said 'Clerk client YOKE_CLERK_MAC_CLIENT_ID-value')"
+clerk GH_ANSWERS="YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID"; check "without the Mac's own client id, the shared one" yes "$(said 'Clerk client YOKE_CLERK_CLIENT_ID-value')"
+clerk GH_ANSWERS=1 YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y; check "the environment wins over both" yes "$(said 'Clerk client y$')"
 
 # Notarization: the keychain profile unless NOTARY_PROFILE is unset and an App Store Connect key
 # (or Apple ID) is given, in which case notary.sh's route is used, and a partial one stops at once.
@@ -133,6 +138,13 @@ $staged
 $(steps)
 $(leaked)"
 check "it ends by naming what it signed, notarized and stapled" yes "$(grep -q 'Signed, notarized and stapled' "$tmp/out" && echo yes)"
+mkdir -p "$repo/src-tauri"; printf '{\n  "productName": "Yoke",\n  "version": "0.1.30",\n' > "$repo/src-tauri/tauri.conf.json"
+release >/dev/null
+check "the publish steps name the version tauri.conf.json gives" yes "$(said_out "gh release edit v0.1.30 --draft=false")"
+rm -r "$repo/src-tauri/tauri.conf.json"
+release >/dev/null
+check "it prints the publish steps, with the notes it was given and the DMG also as Yoke.dmg" "yes yes yes yes" \
+  "$(said_out "--draft --target BUMP_COMMIT_SHA --title 'Yoke vX.Y.Z' --notes-file $tmp/notes.md") $(said_out "/Yoke.dmg ") $(said_out 'gh release edit vX.Y.Z --draft=false') $([ -e "$repo/src-tauri/target/release/bundle/Yoke.dmg" ] && echo yes)"
 check "the zip that carried the app to Apple is gone" no "$([ -e "$repo/src-tauri/target/release/bundle/macos/Yoke.zip" ] && echo yes || echo no)"
 K="--key AuthKey.p8 --key-id ABC --issuer iss"
 check "an App Store Connect key notarizes both, and the build never sees it" "0

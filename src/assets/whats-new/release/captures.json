@@ -1,77 +1,106 @@
 {
-  "version": "0.1.23",
-  "source": "ebaf977c156a1526049efa78919083c201b20bee",
+  "version": "0.1.26",
+  "source": "c224b15389a580ba8568c853bd7398ea98765ea9",
   "images": [
     {
-      "id": "invite-people",
-      "file": "invite-people.png",
-      "alt": "Share the project, with an email invite and someone waiting to be admitted",
+      "id": "move-live",
+      "file": "move-live.png",
+      "alt": "Share, for a project on Yoke’s test server, with Move to the live server",
       "steps": [
         {
-          "text": "Choose a role and enter the person’s email address.",
-          "x": 41.3,
-          "y": 62.3
+          "text": "A project shared on the test server says so in Share.",
+          "x": 49.4,
+          "y": 50.1
         },
         {
-          "text": "Select Email invite to prepare the single-use invitation.",
-          "x": 59.1,
-          "y": 62.2
-        },
-        {
-          "text": "When the person joins, admitting them sends the project key.",
-          "x": 74.8,
-          "y": 81.7
+          "text": "Move it to the live server. Everyone you let in keeps their access, with no new link.",
+          "x": 79.1,
+          "y": 52
         }
       ]
     },
     {
-      "id": "edit-profile",
-      "file": "edit-profile.png",
-      "alt": "Edit profile, with a name, photo, and Save button",
+      "id": "inbox-needs-you",
+      "file": "inbox-needs-you.png",
+      "alt": "The Inbox, with what only you can do and the tasks that need you",
       "steps": [
         {
-          "text": "Enter the name you want people in projects to see.",
-          "x": 50,
-          "y": 60.9
+          "text": "Only you can do: the steps no agent can take for you. Mark each one handled.",
+          "x": 29.3,
+          "y": 60.6
         },
         {
-          "text": "Save your name and photo.",
-          "x": 84.3,
-          "y": 84.6
+          "text": "Tasks that need you, in all your projects. Click one to open it on its Board.",
+          "x": 58.8,
+          "y": 98.7
         }
       ]
     },
     {
-      "id": "connected-session",
-      "file": "connected-session.png",
-      "alt": "A connected session with its client and setup command",
+      "id": "epic-discussion",
+      "file": "epic-discussion.png",
+      "alt": "An epic’s panel, with its Discussion and the box to post in it",
       "steps": [
         {
-          "text": "Choose the client you use for the session.",
-          "x": 35.9,
-          "y": 21.2
+          "text": "Every chat message about the epic, with its replies and the tasks filed from it.",
+          "x": 11.9,
+          "y": 27.6
         },
         {
-          "text": "Copy the setup command and run it in the session’s working folder.",
-          "x": 92.3,
-          "y": 52.3
+          "text": "Write here to post in the project chat about this epic.",
+          "x": 50.7,
+          "y": 54.5
         }
       ]
     },
     {
-      "id": "named-products",
-      "file": "named-products.png",
-      "alt": "The Add a product form on Deploy",
+      "id": "board-kinds",
+      "file": "board-kinds.png",
+      "alt": "The Board’s Show row, with epics on dark cards among the tasks",
       "steps": [
         {
-          "text": "Give the product a name.",
-          "x": 26.8,
-          "y": 39.9
+          "text": "Show epics, tasks or both.",
+          "x": 28.3,
+          "y": 8.7
         },
         {
-          "text": "Choose the folder containing its built site.",
-          "x": 17.8,
-          "y": 49.6
+          "text": "Epics are dark cards, so they stand apart from their tasks.",
+          "x": 52.4,
+          "y": 30.7
+        }
+      ]
+    },
+    {
+      "id": "audit-fields",
+      "file": "audit-fields.png",
+      "alt": "A task’s audit log, with a priority change and who made it",
+      "steps": [
+        {
+          "text": "A task’s audit log lists each change to its status, priority or assignee.",
+          "x": 12.7,
+          "y": 56.5
+        },
+        {
+          "text": "Each one says who made it and when.",
+          "x": 14.6,
+          "y": 51.2
+        }
+      ]
+    },
+    {
+      "id": "agent-requests",
+      "file": "agent-requests.png",
+      "alt": "The Inbox’s Requests to your agents, with Approve and Deny",
+      "steps": [
+        {
+          "text": "A message from someone you invited waits here, saying who sent it and which agent it’s for.",
+          "x": 59.7,
+          "y": 55.6
+        },
+        {
+          "text": "Approve sends it to that agent. Deny tells them you declined it.",
+          "x": 85.9,
+          "y": 55.5
         }
       ]
     }

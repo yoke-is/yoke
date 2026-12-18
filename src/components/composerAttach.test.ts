@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
@@ -74,7 +75,7 @@ describe("the composer's attachments", () => {
     // Sent: nothing attached, nothing typed, Send is off again, and Enter sends nothing.
     expect(document.querySelector(".attach-strip")).toBeNull();
     expect(send().disabled).toBe(true);
-    const enter = () => document.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    const enter = () => document.querySelector<TextBox>(".vc-text")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     const sends = () => call.mock.calls.filter(([c]) => c === "chat_send").length;
     enter();
     await flush();
@@ -132,7 +133,7 @@ describe("a screenshot from the clipboard or Finder", () => {
       Object.defineProperty(event, method === "paste" ? "clipboardData" : "dataTransfer", {
         value: { files: [file], types: ["Files"], getData: () => "" },
       });
-      document.querySelector("textarea")!.dispatchEvent(event);
+      document.querySelector<TextBox>(".vc-text")!.dispatchEvent(event);
       expect(event.defaultPrevented).toBe(true);
       await vi.waitFor(() => expect(document.querySelector("img.attach-thumb")?.getAttribute("src")).toBe(picture));
 

@@ -16,8 +16,8 @@ try {
   await box.locator('.attach-tile').nth(1).waitFor({ timeout: 10000 });
   // The composer's own thumbnails have nothing to keep yet.
   assert.equal(await box.locator('.lib-keep').count(), 0);
-  await box.locator('textarea').fill('Here is the review deck and what I see on screen.');
-  await box.locator('textarea').press('Enter');
+  await box.locator('.vc-text').fill('Here is the review deck and what I see on screen.');
+  await box.locator('.vc-text').press('Enter');
   const sent = page.locator('.msg.me').last();
   const tile = sent.locator('.attach-strip.sent .attach-tile').first();
   await tile.waitFor({ timeout: 10000 });

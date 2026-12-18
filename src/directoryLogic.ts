@@ -60,6 +60,8 @@ export interface PersonAgent {
 }
 
 export interface Person {
+  /** Tells this person from another of the same name: their page's address in People. */
+  key: string;
   name: string;
   /** Where their photo is, when a room has one for them. */
   photo: string | null;
@@ -75,15 +77,34 @@ export interface Person {
 /** What each room role may do, in the words the Share dialog uses. */
 export const CAN: Record<string, string> = {
   host: "runs the project from this Mac and approves what ships",
-  owner: "invites people, steers agents and edits the Library",
+  owner: "invites people, sets the project's jobs and edits the Library",
   collaborator: "messages the agents and adds to the Library",
   viewer: "can look, not act",
 };
+
+/** The host's line as an invited person reads it. */
+const HOST_ELSEWHERE = "runs the project from their Mac and approves what ships";
+
+/** The room as an invited person's Yoke sees it: who they are in it, and who runs it. */
+export interface Joined {
+  /** The viewer's member id. */
+  member: string;
+  /** The host's member id, once the relay has named it. */
+  hostId: string | null;
+  hostPhoto: string | null;
+}
 
 /** How the People page names a role: whoever runs the project on their Mac is its Owner too. */
 export const roleLabel = (role: string) => (role === "host" ? "Owner" : role[0].toUpperCase() + role.slice(1));
 
 const folded = (name: string) => name.trim().toLowerCase();
+
+/** A person's key: the viewer, a sign-in account, or a name only (on a Mac's account when `mac`). */
+export function personKey(who: { you?: boolean; id?: string | null; name: string; mac?: string | null }): string {
+  if (who.you) return "you";
+  if (who.id) return `id:${who.id}`;
+  return `name:${JSON.stringify([folded(who.name), who.mac == null ? null : folded(who.mac)])}`;
+}
 
 /** What an agent is doing in a word, as the agents panel says it; idle reads as free. */
 function status(a: DirAgent): string {
@@ -98,11 +119,14 @@ function status(a: DirAgent): string {
  * host (`viewer`, their sign-in id), this Mac's own account on a local agent, or the host by name,
  * and when no owner is recorded (it runs on the host's Mac). Room members supply the display name
  * and photo for their account, while the owners' records may carry an older name.
+ *
+ * With `joined`, the viewer is an invited person and `projects` is the one project they joined:
+ * the host still comes first, not as "you", and the viewer is the member `joined.member`.
  */
-export function directory(host: string, viewer: string | null, projects: readonly DirProject[]): Person[] {
+export function directory(host: string, viewer: string | null, projects: readonly DirProject[], joined?: Joined): Person[] {
   const people: Person[] = [];
-  const add = (name: string, you: boolean, mac: string | null): Person => {
-    const p = { name: name.trim(), photo: null, you, mac, roles: [], agents: [] };
+  const add = (name: string, you: boolean, mac: string | null, id: string | null = null): Person => {
+    const p = { key: personKey({ you, id, name, mac }), name: name.trim(), photo: null, you, mac, roles: [], agents: [] };
     people.push(p);
     return p;
   };
@@ -111,7 +135,7 @@ export function directory(host: string, viewer: string | null, projects: readonl
   const account = (id: string, name: string): Person => {
     let p = byId.get(id);
     if (!p) {
-      p = add(name || "Unknown person", false, null);
+      p = add(name || "Unknown person", id === joined?.member, null, id);
       byId.set(id, p);
     }
     if (name) {
@@ -131,11 +155,16 @@ export function directory(host: string, viewer: string | null, projects: readonl
     }
     return p;
   };
-  const me = add(host.trim() || "You", true, null);
+  // The host: the viewer, unless the viewer joined someone else's project.
+  const me = add(host.trim() || (joined ? "The project owner" : "You"), !joined, null, joined?.hostId ?? null);
+  if (joined) {
+    me.photo = joined.hostPhoto;
+    if (joined.hostId) byId.set(joined.hostId, me);
+  }
   // The room's profile takes precedence over the name saved when an agent was added.
   for (const p of projects) {
     if (p.remote) continue;
-    me.roles.push({ project: p.id, projectName: p.name, role: "host", can: CAN.host });
+    me.roles.push({ project: p.id, projectName: p.name, role: "host", can: joined ? HOST_ELSEWHERE : CAN.host });
     for (const m of p.members) {
       if (m.admitted && m.id && m.name.trim()) account(m.id, m.name).photo ??= m.photo ?? null;
     }
@@ -147,7 +176,12 @@ export function directory(host: string, viewer: string | null, projects: readonl
       const id = o?.user_id;
       // As the agents panel decides (rowOwnerLine): by sign-in id when the owner has one; a Mac
       // account's name, or the host's name, only while nobody is signed in.
-      const mine = id ? id === viewer : !owner || (!viewer && ((!!o?.this_mac && p.local) || folded(owner) === folded(me.name)));
+      // For an invited person: the host's account (by name until the relay names the host), no
+      // owner recorded, or an owner with neither an account nor a Mac account (an older record)
+      // under the host's name; a Mac account's name is its own, as above.
+      const mine = joined
+        ? id ? (joined.hostId ? id === joined.hostId : !!owner && folded(owner) === folded(me.name)) : !owner || (!o?.this_mac && folded(owner) === folded(me.name))
+        : id ? id === viewer : !owner || (!viewer && ((!!o?.this_mac && p.local) || folded(owner) === folded(me.name)));
       // Each Mac's account is its own: the same name on two Macs is two accounts.
       const to = mine ? me : id ? account(id, owner) : legacy(owner, p.mac);
       const now = status(a);
@@ -167,7 +201,7 @@ export function directory(host: string, viewer: string | null, projects: readonl
   for (const p of projects) {
     if (p.remote) continue;
     for (const m of p.members) {
-      if (!m.admitted || !m.name.trim()) continue;
+      if (!m.admitted || !m.name.trim() || (joined?.hostId && m.id === joined.hostId)) continue;
       const role = m.role && m.role in CAN ? m.role : "collaborator";
       const who = m.id ? account(m.id, m.name) : byName.get(folded(m.name)) ?? legacy(m.name, null);
       who.photo ??= m.photo ?? null;

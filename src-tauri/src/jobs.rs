@@ -37,6 +37,10 @@ pub const CHANGED_SINCE: &str =
 /// Why nothing can be read or changed while the saved file isn't readable.
 pub const UNREADABLE: &str = "The saved jobs can't be read. Start over to replace them; the unreadable file is kept beside it";
 
+/// Why a message isn't sent while the saved jobs can't be read: its agent would work without
+/// the rules the owner set.
+pub const SEND_UNREADABLE: &str = "The project's jobs can't be read, so their rules can't go with this message. Open Project details → Set up jobs and start over before sending.";
+
 /// Held across each read, change and write of the file, so two edits can't lose one.
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -106,13 +110,95 @@ pub struct Change {
     pub undo: bool,
 }
 
-/// A line of `jobs.jsonl`.
+/// What a line of the log records besides a change of a job, under the rule's version then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Record {
+    /// Yoke refused to give `bead` to `agent`, or to start it with them.
+    Refused {
+        bead: String,
+        agent: String,
+        rule: String,
+        version: u32,
+    },
+    /// The owner let `bead` stay with `assignee` though the rule doesn't allow them.
+    Accepted {
+        bead: String,
+        assignee: String,
+        rule: String,
+        version: u32,
+    },
+    /// The owner took back that acceptance: Undo of `Accepted`.
+    Withdrawn {
+        bead: String,
+        assignee: String,
+        rule: String,
+        version: u32,
+    },
+}
+
+/// A record from the log, with its job and when it was made (epoch ms).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Noted {
+    pub job: String,
+    pub at: u64,
+    pub record: Record,
+}
+
+/// A line of `jobs.jsonl`: a change, or a record with no job before or after.
 #[derive(Serialize, Deserialize)]
 struct Logged {
     project: String,
     job: String,
     #[serde(flatten)]
     change: Change,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    record: Option<Record>,
+}
+
+fn append(dir: &Path, line: &Logged) -> Result<()> {
+    let line = serde_json::to_string(line).map_err(|e| BridgeError::Failed(e.to_string()))?;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(LOG))
+        .and_then(|mut f| writeln!(f, "{line}"))?;
+    Ok(())
+}
+
+/// Log `record` for `project`'s `job`, as `by`.
+pub fn note(dir: &Path, project: &str, job: &str, by: &str, record: Record) -> Result<()> {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    append(
+        dir,
+        &Logged {
+            project: project.to_string(),
+            job: job.to_string(),
+            change: Change {
+                at: crate::chat::now_ms(),
+                by: by.to_string(),
+                before: None,
+                after: None,
+                undo: false,
+            },
+            record: Some(record),
+        },
+    )
+}
+
+/// `project`'s refusals and accepted exceptions, oldest first.
+pub fn records(dir: &Path, project: &str) -> Result<Vec<Noted>> {
+    Ok(lines(dir)?
+        .into_iter()
+        .filter(|l| l.project == project)
+        .filter_map(|l| {
+            Some(Noted {
+                job: l.job,
+                at: l.change.at,
+                record: l.record?,
+            })
+        })
+        .collect())
 }
 
 fn read(dir: &Path) -> Result<Saved> {
@@ -135,6 +221,17 @@ pub fn view(dir: &Path, project: &str) -> Result<View> {
         }
     }
     Ok(View { jobs, changes })
+}
+
+/// `project`'s jobs that are turned on, read afresh for each message, so a rule changed since
+/// the last one applies from the next.
+pub fn for_ticket(dir: &Path, project: &str) -> std::result::Result<BTreeMap<String, Job>, String> {
+    let mut jobs = read(dir)
+        .map_err(|_| SEND_UNREADABLE.to_string())?
+        .remove(project)
+        .unwrap_or_default();
+    jobs.retain(|_, j| j.on);
+    Ok(jobs)
 }
 
 /// What a room sends of `project`'s jobs with its agents: nothing for a project that never had a
@@ -230,24 +327,21 @@ fn record(
         saved.remove(project);
     }
     write_json(&path, &saved)?;
-    let line = serde_json::to_string(&Logged {
-        project: project.to_string(),
-        job: job.to_string(),
-        change: Change {
-            at: crate::chat::now_ms(),
-            by: by.to_string(),
-            before,
-            after,
-            undo,
+    append(
+        dir,
+        &Logged {
+            project: project.to_string(),
+            job: job.to_string(),
+            change: Change {
+                at: crate::chat::now_ms(),
+                by: by.to_string(),
+                before,
+                after,
+                undo,
+            },
+            record: None,
         },
-    })
-    .map_err(|e| BridgeError::Failed(e.to_string()))?;
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join(LOG))
-        .and_then(|mut f| writeln!(f, "{line}"))?;
-    Ok(())
+    )
 }
 
 /// `job` made fit to keep: names trimmed, new rules given ids and the version raised when the
@@ -358,6 +452,15 @@ fn checked(mut job: Job, before: Option<&Job>, others: &[&Job]) -> Result<Job> {
 /// Every change of `job` in `project`, oldest first. A line that doesn't read as one (a torn
 /// write) is skipped.
 pub fn history(dir: &Path, project: &str, job: &str) -> Result<Vec<Change>> {
+    Ok(lines(dir)?
+        .into_iter()
+        .filter(|l| l.project == project && l.job == job && l.record.is_none())
+        .map(|l| l.change)
+        .collect())
+}
+
+/// Every line of the log that reads as one; a torn write is skipped.
+fn lines(dir: &Path) -> Result<Vec<Logged>> {
     let text = match std::fs::read_to_string(dir.join(LOG)) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -366,8 +469,6 @@ pub fn history(dir: &Path, project: &str, job: &str) -> Result<Vec<Change>> {
     Ok(text
         .lines()
         .filter_map(|l| serde_json::from_str::<Logged>(l).ok())
-        .filter(|l| l.project == project && l.job == job)
-        .map(|l| l.change)
         .collect())
 }
 

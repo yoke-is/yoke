@@ -1,0 +1,20 @@
+# Merged into the Xcode project `tauri ios init` generates (scripts/ios-project.sh).
+# A device build in the Release configuration (the one signed for TestFlight) uses production
+# APNs; debug and simulator builds use the sandbox. The entitlement and Info.plist's
+# YokeAPNsEnvironment change together (plugins/push/README.md). In a project made by `tauri ios
+# init` alone the setting is empty, and the app refuses to register for push rather than guess.
+targets:
+  yoke-ios_iOS:
+    entitlements:
+      properties:
+        aps-environment: $(YOKE_APS_ENTITLEMENT)
+    settings:
+      configs:
+        debug:
+          YOKE_APNS_ENVIRONMENT: sandbox
+          YOKE_APS_ENTITLEMENT: development
+        release:
+          YOKE_APNS_ENVIRONMENT: production
+          YOKE_APS_ENTITLEMENT: production
+          "YOKE_APNS_ENVIRONMENT[sdk=iphonesimulator*]": sandbox
+          "YOKE_APS_ENTITLEMENT[sdk=iphonesimulator*]": development

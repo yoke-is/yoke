@@ -2,6 +2,7 @@ import { createWebAuth, type WebAuthConfig, type WebAuthEnv } from './auth';
 import { BrowserStore } from './store';
 import { createGuestBridge, installBridge } from './tauri';
 import { parseLink, takeFragment, type GuestEnv } from './guest';
+import { forgetTold } from '../toldKey';
 
 const JOIN_AFTER_SIGN_IN = 'yoke.web.pendingInvite';
 
@@ -79,6 +80,7 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
           return storage.signOut(owner, forget, snapshot.fingerprint, () => {
             // Consent still matches the stored rooms and outbox in this transaction.
             clear();
+            if (forget) forgetTold();
             selectedInvite = null;
             joinLink = null;
             takeSignInInvite(authEnv.session);
