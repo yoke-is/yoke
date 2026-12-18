@@ -367,3 +367,14 @@ fn previous_memory_destination_cannot_mutate_the_new_one() {
         .with_memory(&p.id, Memories::Markdown, || Ok(()))
         .unwrap();
 }
+
+#[test]
+fn forgetting_a_project_never_reopens_the_default_memory_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().into());
+    let p = project(&store, Setup::default());
+    store.remove_project(&p.id).unwrap();
+    assert!(store
+        .with_memory::<()>(&p.id, Memories::Beads, || panic!("project was removed"))
+        .is_err());
+}

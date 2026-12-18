@@ -456,6 +456,15 @@ impl Store {
             .unwrap_or_default())
     }
 
+    fn memory_lock(&self, id: &str) -> std::sync::Arc<Mutex<()>> {
+        self.memory_writes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(id.to_owned())
+            .or_default()
+            .clone()
+    }
+
     /// Hold from the first read through the last write, including provider changes.
     /// Never hold the projects file lock across a provider request.
     pub(crate) fn with_memory<T>(
@@ -464,14 +473,10 @@ impl Store {
         expected: crate::storage::Memories,
         work: impl FnOnce() -> crate::bridge::Result<T>,
     ) -> crate::bridge::Result<T> {
-        let lock = self
-            .memory_writes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(id.to_owned())
-            .or_default()
-            .clone();
+        let lock = self.memory_lock(id);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        // A missing plan defaults to Beads only while the project still exists.
+        self.get_project(id)?;
         if self.storage(id)?.memories != expected {
             return Err(crate::bridge::BridgeError::Refused(
                 "Memory storage changed. Reopen the project before editing.".into(),
@@ -677,6 +682,10 @@ impl Store {
     }
 
     fn remove_project_record(&self, id: &str, relay: Option<&str>) -> io::Result<()> {
+        // Take these in the same order as a provider change. A write in progress
+        // must finish before its plan and Keychain entry go away.
+        let memory = self.memory_lock(id);
+        let _memory = memory.lock().unwrap_or_else(|e| e.into_inner());
         let _g = self.lock();
         let mut file = self.load_projects_file()?.unwrap_or_default();
         let project = file
