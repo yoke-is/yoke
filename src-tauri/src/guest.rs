@@ -5277,6 +5277,212 @@ pub(crate) mod tests {
         gt.join().unwrap();
     }
 
+    /// A guest the host removes, through a running relay with two real sign-ins: the relay closes
+    /// them with 4003 and their Yoke takes it as the host's removal (the window then leaves on its
+    /// own); the same reusable link lets them back in without the host's Admit; and Leave stops
+    /// them, forgets the room on their Mac and is accepted by the relay. Run it as `through_a_live_relay` is, e.g.
+    /// `YOKE_TEST_RELAY=… YOKE_TEST_HOST_TOKEN=… YOKE_TEST_GUEST_TOKEN=… \
+    ///  cargo test -- --ignored --nocapture removed_rejoins_and_leaves_through_a_live_relay`
+    #[test]
+    #[ignore]
+    fn removed_rejoins_and_leaves_through_a_live_relay() {
+        use crate::relay::{self, Api, Token};
+        use crate::room::Members;
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
+        let base = var("YOKE_TEST_RELAY");
+        let fixed = |t: String| -> Token { Arc::new(move || Ok(t.clone())) };
+        let (host_token, guest_token) = (
+            fixed(var("YOKE_TEST_HOST_TOKEN")),
+            fixed(var("YOKE_TEST_GUEST_TOKEN")),
+        );
+        assert!(relay::answers(&base), "the relay answers");
+        let d = tempfile::tempdir().unwrap();
+        let (room_id, org) = relay::share_project(&base, &host_token, None).unwrap();
+        let _cleanup = LiveRoom {
+            base: base.clone(),
+            token: host_token.clone(),
+            id: room_id.clone(),
+        };
+        let room = crate::room::new_room("P", &base, &room_id, &org, 0);
+        let api = Api::with_token(&room, host_token.clone());
+        let host = Arc::new(Mutex::new(
+            HostRoom::new(&d.path().join("host"), room).unwrap(),
+        ));
+        // The host's reusable link, as Share makes it.
+        let (view, _) = host
+            .lock()
+            .unwrap()
+            .link(RoomRole::default(), &api)
+            .unwrap();
+        let link = view.url.clone();
+        let sous = Arc::new(EchoSous::default());
+        let hstop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ht = {
+            let (h, s, url, token, stop) = (
+                Arc::clone(&host),
+                Arc::clone(&sous),
+                relay::socket_url(&host.lock().unwrap().room),
+                host_token.clone(),
+                Arc::clone(&hstop),
+            );
+            std::thread::spawn(move || {
+                let api = Api::with_token(&h.lock().unwrap().room, token.clone());
+                let online = Arc::new(AtomicBool::new(false));
+                relay::run(
+                    &h,
+                    s.as_ref(),
+                    &api,
+                    &token,
+                    &url,
+                    &rx,
+                    &stop,
+                    &online,
+                    &|| {},
+                );
+            })
+        };
+        let gdir = d.path().join("guest");
+        let url = format!("{}/api/rooms/{room_id}/ws", base.replace("http", "ws"));
+        let start_guest = |guest: &Arc<Mutex<GuestRoom>>, stop: &Arc<AtomicBool>| {
+            let (g, s) = (Arc::clone(guest), Arc::clone(stop));
+            let (url, token) = (url.clone(), guest_token.clone());
+            std::thread::spawn(move || run(&g, &token, &url, &s, &|| {}))
+        };
+        let join = || {
+            Arc::new(Mutex::new(
+                GuestRoom::join(&gdir, &link, "Sam", &base, &RelayRedeem, &guest_token).unwrap(),
+            ))
+        };
+        let in_room = |guest: &Arc<Mutex<GuestRoom>>| {
+            let g = guest.lock().unwrap();
+            g.j.admitted && !g.j.key.is_empty() && g.has_beads()
+        };
+        let say = |step: &str, what: String| eprintln!("yoke: {step}: {what}");
+
+        // 1. The guest joins by the secret link and is admitted.
+        let guest = join();
+        let member = guest.lock().unwrap().j.member.clone();
+        let gstop = Arc::new(AtomicBool::new(false));
+        let gt = start_guest(&guest, &gstop);
+        wait_for("the host listing the guest", 30, || {
+            host.lock()
+                .unwrap()
+                .room
+                .members
+                .iter()
+                .any(|m| m.id == member)
+        });
+        let pressed = !host
+            .lock()
+            .unwrap()
+            .room
+            .members
+            .iter()
+            .any(|m| m.id == member && m.admitted);
+        if pressed {
+            let (frames, r) = host.lock().unwrap().admit(&member, sous.as_ref(), &api);
+            r.unwrap();
+            frames.into_iter().for_each(|f| tx.send(f).unwrap());
+        }
+        wait_for(
+            "the guest in the project, with the key and its tasks",
+            40,
+            || in_room(&guest),
+        );
+        say(
+            "step 1 PASS",
+            format!(
+                "joined by the secret link and admitted ({})",
+                if pressed {
+                    "host pressed Admit"
+                } else {
+                    "no Admit needed"
+                }
+            ),
+        );
+
+        // 2. The host removes them: the relay closes their socket with 4003, and their Yoke
+        // takes it as the host's removal, which the window leaves on (`leavesOnItsOwn`).
+        host.lock().unwrap().revoke(&member, &api).unwrap();
+        wait_for("the guest's connection closed by the relay", 40, || {
+            gt.is_finished()
+        });
+        gt.join().unwrap();
+        let v = guest.lock().unwrap().view(Instant::now());
+        assert!(
+            v.removed && v.revoked && !v.left_org && !v.deleted,
+            "removed {} revoked {} left_org {} deleted {}",
+            v.removed,
+            v.revoked,
+            v.left_org,
+            v.deleted
+        );
+        // What the window's leave does on that view (Guest::leave): close and forget the room,
+        // and tell the relay.
+        guest.lock().unwrap().close().unwrap();
+        let told = relay::leave_room(&base, &guest_token, &room_id);
+        assert!(!gdir.join(FILE).exists(), "the room is forgotten");
+        assert!(
+            told.is_ok(),
+            "the relay takes a removed guest's leave: {told:?}"
+        );
+        say(
+            "step 2 PASS",
+            format!(
+                "closed with 4003 (revoked, not left_org or deleted); left on its own, the relay told: {}",
+                match &told {
+                    Ok(()) => "ok".to_string(),
+                    Err(e) => format!("refused ({e})"),
+                }
+            ),
+        );
+
+        // 3. The same secret link lets them back in, with no Admit.
+        let guest = join();
+        assert_eq!(guest.lock().unwrap().j.member, member, "the same person");
+        let gstop = Arc::new(AtomicBool::new(false));
+        let gt = start_guest(&guest, &gstop);
+        wait_for("the guest back in the project, with no Admit", 60, || {
+            in_room(&guest)
+        });
+        wait_for("the host listing them admitted again", 30, || {
+            let h = host.lock().unwrap();
+            h.room.members.iter().any(|m| m.id == member && m.admitted)
+                && !h.room.revoked.iter().any(|r| r == &member)
+        });
+        say(
+            "step 3 PASS",
+            "back in by the same secret link: admitted, key and tasks, host lists them admitted, no Admit pressed".into(),
+        );
+
+        // 4. While in the project, they Leave (Guest::leave): stop, forget the room, tell the relay.
+        gstop.store(true, Ordering::Relaxed);
+        gt.join().unwrap();
+        guest.lock().unwrap().close().unwrap();
+        relay::leave_room(&base, &guest_token, &room_id).unwrap();
+        assert!(!gdir.join(FILE).exists(), "the room is forgotten");
+        let listed = api.list().unwrap();
+        let still: Vec<_> = listed
+            .iter()
+            .filter(|m| m.id == member)
+            .map(|m| format!("admitted {}", m.admitted))
+            .collect();
+        // An admitted member's leave changes nothing on the relay's list: the host removes them
+        // (relay/src/room.ts, `leave`).
+        assert_eq!(
+            still,
+            ["admitted true"],
+            "the relay keeps an admitted member who leaves"
+        );
+        say(
+            "step 4 PASS",
+            format!("left while in the project: connection stopped, room forgotten on this Mac, the relay accepted the leave; its list for them, unchanged by design: {still:?}"),
+        );
+        hstop.store(true, Ordering::Relaxed);
+        ht.join().unwrap();
+    }
+
     /// Two people, each on a Mac that hosts a project, open each other's Owner invite, through a
     /// running relay: the app's own `Rooms` and `Guest`, in one process each with a home folder and
     /// sign-in of its own, and a stand-in for the swarm. Run it as `through_a_live_relay` is, e.g.
