@@ -20,6 +20,9 @@ use std::io::Write;
 const LOG: &str = "limit-moves.jsonl";
 const TICKET_ROUTES: &str = "limit-move-tickets.json";
 const HANDOFF_PROBLEM: &str = "Yoke couldn't move the agent: The ticket handover needs attention. ";
+/// Opens the `detail` of a failed handover whose old agent is gone for certain.
+/// [`held_agents`] reads it back from the log.
+const OLD_RETIRED: &str = "The old agent was retired.";
 const HANDOFF_PENDING: &str = "handoff_pending";
 const LEAD_PENDING: &str = "lead_pending";
 const LEAD_BUTTON_PENDING: &str = "lead_button_pending";
@@ -599,7 +602,9 @@ fn handoff_failures(store: &Store) -> Result<Vec<HandoffFailure>> {
 }
 
 /// Agents the watcher leaves alone: their latest logged move was a person's move back, or a
-/// failed attempt. A person's own press of Move paused agents still moves them.
+/// failed attempt. A person's own press of Move paused agents still moves them. The log knows an
+/// agent only by name, so a name whose agent was replaced and retired isn't held: whoever has it
+/// now is another agent.
 pub fn held_agents(store: &Store) -> Result<BTreeSet<(String, String)>> {
     let text = move_log(store)?;
     let mut latest = std::collections::BTreeMap::new();
@@ -618,7 +623,18 @@ pub fn held_agents(store: &Store) -> Result<BTreeSet<(String, String)>> {
             ) => v["cook"].as_str(),
             _ => v["renamed"].as_str().or(v["cook"].as_str()),
         };
+        let old_retired = v["how"] == "failed"
+            && v["detail"]
+                .as_str()
+                .is_some_and(|d| d.starts_with(OLD_RETIRED));
         if let (Some(p), Some(c)) = (v["project"].as_str(), name) {
+            if let Some(old) = v["cook"].as_str().filter(|old| *old != c) {
+                latest.remove(&(p.to_string(), old.to_string()));
+            }
+            if old_retired {
+                latest.remove(&(p.to_string(), c.to_string()));
+                continue;
+            }
             latest.insert(
                 (p.to_string(), c.to_string()),
                 matches!(
@@ -768,7 +784,13 @@ pub(crate) fn forget_ticket_routes(store: &Store, project: &str) -> Result<()> {
 
 /// Kitchen keeps ticket text and appends an interruption report even after removing the cook.
 /// The tickets are returned in queue order. Completed work and other interruptions stay behind.
-fn interrupted_tickets(status: &str, cook: &str) -> Result<Vec<InterruptedTicket>> {
+/// A ticket a usage limit stopped stays `paused` through the retirement; it is returned when
+/// `pending` ([`pending_tickets`]) names it.
+fn interrupted_tickets(
+    status: &str,
+    cook: &str,
+    pending: &[String],
+) -> Result<Vec<InterruptedTicket>> {
     let v: serde_json::Value = serde_json::from_str(status)
         .map_err(|_| failed("the swarm couldn't give Yoke its ticket history"))?;
     let (Some(tickets), Some(reports)) = (v["tickets"].as_array(), v["reports"].as_array()) else {
@@ -793,10 +815,17 @@ fn interrupted_tickets(status: &str, cook: &str) -> Result<Vec<InterruptedTicket
             return Err(failed("two tickets have the same reported ID"));
         }
     }
+    let left = |t: &serde_json::Value| match t["status"].as_str() {
+        Some("interrupted") => t["id"].as_str().is_some_and(|id| interrupted.contains(id)),
+        Some("paused") => t["full_id"]
+            .as_str()
+            .or_else(|| t["id"].as_str())
+            .is_some_and(|id| pending.iter().any(|p| p == id)),
+        _ => false,
+    };
     tickets
         .iter()
-        .filter(|t| t["cook"] == cook && t["status"] == "interrupted")
-        .filter(|t| t["id"].as_str().is_some_and(|id| interrupted.contains(id)))
+        .filter(|t| t["cook"] == cook && left(t))
         .map(|t| {
             let (Some(short_id), Some(text)) = (t["id"].as_str(), t["text"].as_str()) else {
                 return Err(failed("an interrupted ticket couldn't be read"));
@@ -811,20 +840,24 @@ fn interrupted_tickets(status: &str, cook: &str) -> Result<Vec<InterruptedTicket
         .collect()
 }
 
+/// The tickets `cook` has yet to finish, in queue order, with the one a usage limit stopped when
+/// the agent is paused on it now.
 fn pending_tickets(status: &str, cook: &str) -> Result<Vec<String>> {
     let v: serde_json::Value = serde_json::from_str(status)
         .map_err(|_| failed("the swarm couldn't give Yoke its ticket history"))?;
     let tickets = v["tickets"]
         .as_array()
         .ok_or_else(|| failed("the swarm couldn't give Yoke its ticket history"))?;
+    let stopped = limit_stopped(&v, cook);
     tickets
         .iter()
         .filter(|t| {
             t["cook"] == cook
-                && matches!(
-                    t["status"].as_str(),
-                    Some("queued" | "delivering" | "delivered")
-                )
+                && match t["status"].as_str() {
+                    Some("queued" | "delivering" | "delivered") => true,
+                    Some("paused") => t["id"].as_str().is_some_and(|id| stopped.contains(id)),
+                    _ => false,
+                }
         })
         .map(|t| {
             t["full_id"]
@@ -836,6 +869,29 @@ fn pending_tickets(status: &str, cook: &str) -> Result<Vec<String>> {
         .collect()
 }
 
+/// The reported ids of the tickets behind `cook`'s present limit pause: those of its latest
+/// reports, back to the first that isn't a limit pause. An earlier pause it has worked since
+/// doesn't count. Empty when it isn't paused on a limit now.
+fn limit_stopped<'v>(status: &'v serde_json::Value, cook: &str) -> BTreeSet<&'v str> {
+    let on_limit = |text: &serde_json::Value| match text {
+        serde_json::Value::String(s) => is_limit_pause(s),
+        other => is_limit_pause(&other.to_string()),
+    };
+    let list = |key: &str| status[key].as_array().into_iter().flatten();
+    if !list("agents")
+        .map(|a| &a["agent"])
+        .any(|a| a["name"] == cook && on_limit(&a["paused"]))
+    {
+        return BTreeSet::new();
+    }
+    list("reports")
+        .rev()
+        .filter(|r| r["cook"] == cook)
+        .take_while(|r| r["outcome"] == "paused" && on_limit(&r["text"]))
+        .filter_map(|r| r["ticket"].as_str())
+        .collect()
+}
+
 /// The steps of a move where kitchen can't move an agent in place.
 trait Hands {
     /// The names of the agents in the project now.
@@ -843,7 +899,8 @@ trait Hands {
     /// Hire `name` on the move's new account; `Some` is a problem in plain words.
     fn hire(&self, name: &str) -> Result<Option<String>>;
     fn prepare_handoff(&self, m: &Move, replacement: &str, pending: &[String]) -> Result<()>;
-    fn interrupted(&self, name: &str) -> Result<Vec<InterruptedTicket>>;
+    /// The tickets `name` left unfinished when it was retired ([`interrupted_tickets`]).
+    fn interrupted(&self, name: &str, pending: &[String]) -> Result<Vec<InterruptedTicket>>;
     fn retire(&self, name: &str) -> Result<()>;
     fn transfer_tasks(&self, from: &str, to: &str) -> Result<Vec<String>>;
     fn hand_off(&self, name: &str, text: &str, original: Option<&str>) -> Result<()>;
@@ -883,16 +940,16 @@ fn rehire(
     let tasks = h.transfer_tasks(&m.cook, &name).map_err(|error| {
         eprintln!("yoke: couldn't confirm task handover from {} to {name}: {error}", m.cook);
         BridgeError::Failed(format!(
-            "{HANDOFF_PROBLEM}The old agent was retired. Yoke couldn't confirm that its tasks moved to the new agent. Check the Board and the new agent's queue before resending tickets.{}",
+            "{HANDOFF_PROBLEM}{OLD_RETIRED} Yoke couldn't confirm that its tasks moved to the new agent. Check the Board and the new agent's queue before resending tickets.{}",
             pending_detail(pending)
         ))
     })?;
     let tickets: Vec<_> = h
-        .interrupted(&m.cook)
-        .or_else(|_| h.interrupted(&m.cook))
+        .interrupted(&m.cook, pending)
+        .or_else(|_| h.interrupted(&m.cook, pending))
         .map_err(|_| {
             BridgeError::Failed(format!(
-                "{HANDOFF_PROBLEM}The old agent was retired. Check its interrupted tickets in the swarm's history before sending them to the new agent.{}",
+                "{HANDOFF_PROBLEM}{OLD_RETIRED} Check its interrupted tickets in the swarm's history before sending them to the new agent.{}",
                 pending_detail(pending)
             ))
         })?
@@ -901,7 +958,7 @@ fn rehire(
         .collect();
     if !pending.is_empty() && tickets.is_empty() {
         return Err(BridgeError::Failed(format!(
-            "{HANDOFF_PROBLEM}Yoke couldn't confirm any interrupted tickets from the old agent. Check which tickets finished before sending work to the new agent.{}",
+            "{HANDOFF_PROBLEM}{OLD_RETIRED} Yoke couldn't confirm its interrupted tickets. Check which tickets finished before sending work to the new agent.{}",
             pending_detail(pending)
         )));
     }
@@ -922,7 +979,7 @@ fn rehire(
         }
         h.hand_off(&name, &brief, None).map_err(|_| {
             BridgeError::Failed(format!(
-                "{HANDOFF_PROBLEM}The old agent was retired. Check the new agent's queue and the interrupted work before resending any tickets."
+                "{HANDOFF_PROBLEM}{OLD_RETIRED} Check the new agent's queue and the interrupted work before resending any tickets."
             ))
         })?;
     }
@@ -945,7 +1002,7 @@ fn rehire(
             if matches!(&error, BridgeError::Failed(message) if message.starts_with(HANDOFF_PROBLEM)) {
                 return error;
             }
-            BridgeError::Failed(format!("{HANDOFF_PROBLEM}The old agent was retired. Check the new agent's queue before resending interrupted ticket {} or any later tickets from the swarm's history.", ticket.id))
+            BridgeError::Failed(format!("{HANDOFF_PROBLEM}{OLD_RETIRED} Check the new agent's queue before resending interrupted ticket {} or any later tickets from the swarm's history.", ticket.id))
         })?;
     }
     Ok(name)
@@ -1399,7 +1456,7 @@ impl Mover for Live<'_> {
             return Ok(Applied::Moved(None));
         }
         let full = b.kitchen_call(&k.host, &k.name, &["status", "--full"])?;
-        let before = interrupted_tickets(&full, &m.cook)?;
+        let before = interrupted_tickets(&full, &m.cook, &[])?;
         let pending = pending_tickets(&full, &m.cook)?;
         let (folder, mut profile) = rehire_profile(&full, &m.cook, &p.folder);
         // An agent on Yoke's own instructions keeps its text; one on a kitchen role has the role's.
@@ -1512,13 +1569,13 @@ impl Hands for LiveHands<'_> {
         }
     }
 
-    fn interrupted(&self, name: &str) -> Result<Vec<InterruptedTicket>> {
+    fn interrupted(&self, name: &str, pending: &[String]) -> Result<Vec<InterruptedTicket>> {
         let full = self.b.kitchen_call(
             &self.kitchen.host,
             &self.kitchen.name,
             &["status", "--full"],
         )?;
-        interrupted_tickets(&full, name)
+        interrupted_tickets(&full, name, pending)
     }
 
     fn prepare_handoff(&self, m: &Move, _replacement: &str, pending: &[String]) -> Result<()> {
@@ -2889,9 +2946,9 @@ mod tests {
             self.steps.borrow_mut().push(format!("hire {name}"));
             self.hire_says.clone().map_err(BridgeError::Failed)
         }
-        fn interrupted(&self, name: &str) -> Result<Vec<InterruptedTicket>> {
+        fn interrupted(&self, name: &str, pending: &[String]) -> Result<Vec<InterruptedTicket>> {
             assert!(self.steps.borrow().iter().any(|s| s == "retire eng"));
-            interrupted_tickets(self.after, name)
+            interrupted_tickets(self.after, name, pending)
         }
         fn prepare_handoff(&self, _m: &Move, replacement: &str, _pending: &[String]) -> Result<()> {
             self.steps
@@ -2989,7 +3046,9 @@ mod tests {
             r#"{"tickets":[{"id":"old","cook":"eng","status":"interrupted","text":"An old interruption"}],
                 "reports":[{"ticket":"old","cook":"eng","outcome":"interrupted","text":"cook clocked out"}]}"#,
             "eng",
-        ).unwrap();
+            &[],
+        )
+        .unwrap();
         let h = FakeHands {
             after: r#"{
                 "tickets":[
@@ -3118,13 +3177,131 @@ mod tests {
             serde_json::to_value(move_state(&store, 0).unwrap()).unwrap(),
             serde_json::json!({
                 "last": null,
-                "held": [{"project": "p", "cook": "eng"}],
+                "held": [],
                 "switch_at": 0,
                 "failures": [{"at": NOW, "detail": detail, "project": "p", "cook": "eng"}]
             })
         );
         log_move(&store, &m, "auto", NOW + 1).unwrap();
         assert!(move_state(&store, 0).unwrap().failures.is_empty());
+    }
+
+    /// Kitchen marks the ticket a limit stopped `paused`, not `interrupted`, and leaves it so when
+    /// the agent is retired.
+    #[test]
+    fn a_paused_agents_replacement_resumes_the_ticket_the_limit_stopped() {
+        let history = |pause: &str, stopped: &str| {
+            serde_json::json!({
+                "agents": [{"agent": {"name": "eng", "paused": pause}}],
+                "tickets": [
+                    {"id": "old", "cook": "eng", "status": "paused", "text": "Stopped long ago"},
+                    {"id": "done", "cook": "eng", "status": "completed", "text": "Finished"},
+                    {"id": "now", "full_id": "now-full", "cook": "eng", "status": stopped, "text": "Fix the login", "from": "sous"},
+                    {"id": "hers", "cook": "qa", "status": "paused", "text": "Belongs to another cook"},
+                    {"id": "next", "cook": "eng", "status": "queued", "text": "Then the logout"},
+                ],
+                "reports": [
+                    {"ticket": "old", "cook": "eng", "outcome": "paused", "text": SPEND},
+                    {"ticket": "done", "cook": "eng", "outcome": "completed", "text": "Finished"},
+                    {"ticket": "now", "cook": "eng", "outcome": "paused", "text": SPEND},
+                    {"ticket": "hers", "cook": "qa", "outcome": "paused", "text": SPEND},
+                    {"ticket": null, "cook": "eng", "outcome": "paused", "text": SPEND},
+                ],
+            })
+        };
+        let full = history(SPEND, "paused").to_string();
+        let pending = pending_tickets(&full, "eng").unwrap();
+        assert_eq!(pending, ["now-full", "next"]);
+        // Paused for another reason, or since finished: not the limit's to hand over.
+        let login = history("authentication_failed: Login expired", "paused").to_string();
+        assert_eq!(pending_tickets(&login, "eng").unwrap(), ["next"]);
+        let finished = history(SPEND, "completed").to_string();
+        assert_eq!(pending_tickets(&finished, "eng").unwrap(), ["next"]);
+
+        let mut after = history(SPEND, "paused");
+        after["tickets"][4]["status"] = "interrupted".into();
+        after["reports"].as_array_mut().unwrap().push(serde_json::json!(
+            {"ticket": "next", "cook": "eng", "outcome": "interrupted", "text": "cook clocked out"}
+        ));
+        let h = FakeHands {
+            after: after.to_string().leak(),
+            ..hands(Ok(None))
+        };
+        rehire(&h, &eng_to_work(), &[], &pending).unwrap();
+        let tickets = h.tickets.borrow();
+        assert_eq!(tickets.len(), 2, "{tickets:?}");
+        assert!(tickets[0].contains("Its open ticket was now-full"));
+        assert!(tickets[0].ends_with("Fix the login"));
+        assert!(tickets[1].ends_with("Then the logout"));
+    }
+
+    /// The log names agents, and a name is used again: once a replacement took over, a new agent
+    /// under the old name starts free.
+    #[test]
+    fn an_agent_given_a_moved_agents_name_moves_when_it_pauses_even_to_an_account_with_no_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let eng = eng_to_work();
+        let qa = Move {
+            cook: "qa".into(),
+            ..eng.clone()
+        };
+        let held = || held_agents(&store).unwrap();
+        let names = |n: &[&str]| -> BTreeSet<(String, String)> {
+            n.iter().map(|n| ("p".into(), n.to_string())).collect()
+        };
+        for m in [&eng, &qa] {
+            log_move_detail(&store, m, HANDOFF_PENDING, NOW, Some("Check it.")).unwrap();
+        }
+        assert_eq!(held(), names(&["eng", "qa"]));
+        // Eng's handover finished. Qa's didn't, but the old qa was retired.
+        let renamed = Move {
+            renamed: Some("eng-moved".into()),
+            ..eng
+        };
+        log_move(&store, &renamed, "auto", NOW + 1).unwrap();
+        let h = FakeHands {
+            after: "",
+            ..hands(Ok(None))
+        };
+        let BridgeError::Failed(error) = rehire(&h, &eng_to_work(), &[], &[]).unwrap_err() else {
+            panic!("expected a handover error");
+        };
+        let detail = error.strip_prefix(HANDOFF_PROBLEM).unwrap();
+        log_move_detail(&store, &qa, "failed", NOW + 1, Some(detail)).unwrap();
+        assert_eq!(held(), names(&[]));
+        // The person is still told to check that handover.
+        assert_eq!(handoff_failures(&store).unwrap().len(), 1);
+
+        let mut f = fake(false, false);
+        f.held = held();
+        f.expired.insert("w".into());
+        f.accts.push(acct("s", "Spare", None));
+        let out = move_next(&f, NOW, "auto").unwrap();
+        assert!(matches!(out, Outcome::Moved { moved } if moved.to == "s"));
+        assert_eq!(
+            *f.logged.borrow(),
+            ["refused:Out eng Main->Work", "auto eng Main->Spare"]
+        );
+
+        // A Move back still holds the agent under the name it came back with.
+        let back = Move {
+            cook: "eng-moved".into(),
+            renamed: Some("eng".into()),
+            ..renamed
+        };
+        log_move(&store, &back, "undo", NOW + 2).unwrap();
+        assert_eq!(held(), names(&["eng"]));
+        // So does a handover whose old agent may still be running.
+        log_move_detail(
+            &store,
+            &qa,
+            "failed",
+            NOW + 3,
+            Some("The new agent is ready but Yoke couldn't confirm that the old one stopped."),
+        )
+        .unwrap();
+        assert_eq!(held(), names(&["eng", "qa"]));
     }
 
     #[test]
@@ -3138,7 +3315,7 @@ mod tests {
                 {"ticket":"abc12345","cook":"eng","outcome":"interrupted","text":"cook clocked out"}
             ]
         }"#;
-        assert!(interrupted_tickets(history, "eng").is_err());
+        assert!(interrupted_tickets(history, "eng", &[]).is_err());
     }
 
     #[test]
