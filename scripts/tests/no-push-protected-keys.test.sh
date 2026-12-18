@@ -46,7 +46,10 @@ mkdir -p "$repo/sub"
 CWD=$repo/sub expect block "git add ../new.txt && git commit -m x" "from a subfolder, an untracked file above it"
 msg=$(jq -n --arg d "$repo" '{cwd: $d, tool_input: {command: "git commit -m x"}}' | bash "$hook" 2>&1)
 if grep -q '^  new.txt$' <<<"$msg"; then echo "ok   names the file that holds the key"; else echo "FAIL names the file: $msg"; failures=$((failures + 1)); fi
-rm -f "$repo/new.txt"
+printf '%s\n' "$rk_live" >"$repo/two words.txt"
+msg=$(jq -n --arg d "$repo" '{cwd: $d, tool_input: {command: "git commit -m x"}}' | bash "$hook" 2>&1)
+if grep -q '^  two words.txt$' <<<"$msg" && grep -q '^  new.txt$' <<<"$msg"; then echo "ok   names each file, one with a space"; else echo "FAIL names files with spaces: $msg"; failures=$((failures + 1)); fi
+rm -f "$repo/new.txt" "$repo/two words.txt"
 printf '+%s\n' "$rk_live" >"$repo/plus.txt"; git -C "$repo" add plus.txt
 expect block "git commit -m x" "a key on a line that starts with +"
 reset; rm -f "$repo/plus.txt"
