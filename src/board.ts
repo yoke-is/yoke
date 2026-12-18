@@ -2788,6 +2788,10 @@ class Board {
       const tasks = l.reply ? [] : (filed.get(l.turn) ?? []).filter((t) => t !== id).flatMap((t) => byId.get(t) ?? []);
       const jump = messagePill(l.key, (key) => this.links.show(key));
       jump.dataset.msg = l.key;
+      if (l.agent) {
+        jump.title = "Show in the agent-to-agent chat log";
+        jump.setAttribute("aria-label", `${jump.textContent}. ${jump.title}`);
+      }
       return h("li", { class: `discussion-line${l.reply ? " reply" : ""}`, "data-msg": l.key },
         h("div", { class: "who" }, h("b", {}, l.who), ` ${when(new Date(l.at).toISOString())}`, jump),
         h("div", { class: "text" }, ...this.mediaProse(l.text)),
