@@ -10,11 +10,11 @@ const SVG = "<svg xmlns='http://www.w3.org/2000/svg'><script>x</script></svg>";
 const PHONE = { id: "0123456789abcdef", name: "iPhone 16 Pro", env: "production", created: 1 };
 
 function fake(devices = [PHONE], paired = devices.length > 0) {
-  const state = { devices, paired, failList: false, listError: null as string | null, failUnpair: false, pairs: 0 };
+  const state = { devices, paired, testServer: false, failList: false, listError: null as string | null, failUnpair: false, pairs: 0 };
   const call = vi.fn(async (cmd: string) => {
     if (cmd === "phone_devices") {
       if (state.failList) throw { kind: "failed", message: "offline" };
-      return { paired: state.paired, devices: state.devices, error: state.listError };
+      return { paired: state.paired, devices: state.devices, error: state.listError, test_server: state.testServer };
     }
     if (cmd === "phone_pair") {
       state.pairs++;
@@ -25,6 +25,7 @@ function fake(devices = [PHONE], paired = devices.length > 0) {
       if (state.failUnpair) throw { kind: "failed", message: "The pairing couldn't be forgotten." };
       state.devices = [];
       state.paired = false;
+      state.testServer = false;
       return null;
     }
     throw new Error(cmd);
@@ -50,6 +51,28 @@ afterEach(() => {
 });
 
 describe("Your phone", () => {
+  it("says a pairing is on the test server, and pairs again on the live server in one press", async () => {
+    const { call, state } = fake();
+    state.testServer = true;
+    const el = mount(call);
+    await flush();
+    expect(el.querySelector(".notice")?.textContent).toContain("paired through Yoke's test server");
+    expect(pairButton(el).textContent).toBe("Pair again on the live server");
+    pairButton(el).click();
+    await flush();
+    // The old room is forgotten before the new code is made, so the code is on the live server.
+    expect(call.mock.calls.map(([c]) => c).filter((c) => c !== "phone_devices")).toEqual(["phone_unpair", "phone_pair"]);
+    expect(el.querySelector("img.phone-qr")).not.toBeNull();
+    expect(el.textContent).not.toContain("test server");
+    // Paired on the live server, Pair iPhone makes a code and unpairs nothing.
+    vi.advanceTimersByTime(SHOW_MS);
+    await flush();
+    call.mockClear();
+    pairButton(el).click();
+    await flush();
+    expect(call.mock.calls.map(([c]) => c).filter((c) => c !== "phone_devices")).toEqual(["phone_pair"]);
+  });
+
   it("shows the pairing code as an image of the SVG, never as markup, and never the link", async () => {
     const { call } = fake([]);
     const el = mount(call);

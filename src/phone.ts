@@ -22,6 +22,8 @@ export interface Phones {
   devices: Device[];
   /** Why the list couldn't be read. */
   error: string | null;
+  /** The pairing is on Yoke's test server; pairing again moves it to the live one. */
+  test_server?: boolean;
 }
 
 const message = (e: unknown) => (e as { message?: string })?.message ?? String(e);
@@ -39,6 +41,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
   const el = h("section", { class: "phone" });
   let devices: Device[] = [];
   let paired = false;
+  let testServer = false;
   let unpairing = false;
   let pairing: Pairing | null = null;
   let shownAt = 0;
@@ -53,7 +56,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     watch = null;
   };
   /** What the section shows; a read that leaves it as last drawn redraws nothing. */
-  const shown = () => JSON.stringify([devices, paired, listError, status, !!pairing, pairingNow, unpairing]);
+  const shown = () => JSON.stringify([devices, paired, testServer, listError, status, !!pairing, pairingNow, unpairing]);
   let drawn = "";
   // One read at a time; one asked for meanwhile runs once the current one ends.
   let loading = false;
@@ -68,6 +71,7 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     try {
       const p = await call<Phones | null>("phone_devices");
       paired = !!p?.paired;
+      testServer = paired && !!p?.test_server;
       devices = Array.isArray(p?.devices) ? p.devices : [];
       listError = p?.error ? `Can't list your phones: ${p.error}` : "";
     } catch (e) {
@@ -90,6 +94,13 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
     pairingNow = true;
     draw();
     try {
+      // A phone holds the relay from its code, so moving off the test server is a new pairing:
+      // the old room is forgotten first, and the code is made on the live server.
+      if (testServer) {
+        await call("phone_unpair");
+        testServer = false;
+        devices = [];
+      }
       pairing = await call<Pairing>("phone_pair");
       // The room exists now; knowing it here keeps the next read from redrawing the code.
       paired = true;
@@ -127,12 +138,15 @@ export function phoneSection(call: Call, now = () => Date.now()): HTMLElement {
   };
 
   function draw() {
-    const pairButton = button(pairingNow ? "Making a code…" : "Pair iPhone", () => void pair(), "primary");
+    const pairButton = button(pairingNow ? "Making a code…" : testServer ? "Pair again on the live server" : "Pair iPhone", () => void pair(), "primary");
     pairButton.disabled = pairingNow || unpairing;
     const kids: (HTMLElement | null)[] = [
       h("h2", {}, "Your phone"),
       h("p", { class: "help" }, "Sealed relay; phones can act on your projects."),
       settingsHelp("Follow your projects from Yoke on your iPhone: chats, the board, and an alert when an agent is waiting on you. The phone talks to this Mac through Yoke's relay, sealed so the relay can't read it."),
+      testServer && !pairing
+        ? h("p", { class: "notice" }, "Your phones are paired through Yoke's test server. To move them to the live server, pair again: it cuts off every paired phone until you scan the new code with Yoke on each one.")
+        : null,
       status ? h("p", { class: "notice" }, status) : null,
       listError ? h("p", { class: "notice" }, listError) : null,
       pairing
