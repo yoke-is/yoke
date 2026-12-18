@@ -92,6 +92,7 @@ try {
   const kept = await page.evaluate(measure, [null, 'main.memory :is(.mem-pill, .msg-pill, .bead-pill)']);
   console.log(JSON.stringify({ tag, surface: 'memory', pills: kept }, null, 1));
   if (tag === 'after') {
+    assert.ok(kept.some((p) => p.kind.includes('mem-pill')), 'Memory shows memory pills');
     for (const p of [...chat, ...kept]) {
       // Centred in the pill's box, and on the label's lowercase letters within a pixel and a half
       // (a sans label's taller x-height leaves the PR icon about that far up).
