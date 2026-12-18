@@ -8693,6 +8693,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_look_at_the_tasks_with_an_older_thread_than_shared_shares_nothing_twice() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = admitted(d.path(), &FakeSous::default());
+        let posted = |n: u64| Event::Posted {
+            id: format!("p{n}"),
+            at: n,
+            file: format!("p{n}.md"),
+            text: format!("post {n}"),
+        };
+        let read = |looked, n| Gathered {
+            looked,
+            events: Some((0..n).map(posted).collect()),
+            snapshots: Vec::new(),
+            picks: None,
+            accountable: None,
+            asks: BTreeMap::new(),
+        };
+        let mut shared = |g| h.apply(g).iter().filter(|f| f.kind == "event").count();
+        assert_eq!(shared(read(false, 3)), 3);
+        assert_eq!(shared(read(true, 1)), 0);
+        assert_eq!(shared(read(false, 3)), 0);
+        assert_eq!(shared(read(true, 4)), 1);
+    }
+
+    #[test]
     fn shrinking_screenshots_stops_at_its_deadline_and_the_rest_get_the_notice() {
         use base64::Engine;
         let png = include_bytes!("../../test-fixtures/room-screenshot.png");

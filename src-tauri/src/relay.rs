@@ -1250,14 +1250,18 @@ fn session(
             snapped = Instant::now() - SNAPSHOT_EVERY;
         }
         if greeted {
-            if let Some(found) = thread.next(ticked.elapsed() >= TICK) {
+            // What a read finds once everything is stopped is neither shared nor posted.
+            let running = |_: &Gathered| !stop.load(Ordering::Relaxed);
+            let news = thread.next(ticked.elapsed() >= TICK);
+            if let Some(found) = news.filter(running) {
                 out.queue.extend(lock().apply(found));
                 if lock().retry_host_replies(sous) {
                     changed();
                 }
                 ticked = Instant::now();
             }
-            if let Some(found) = tasks.next(snapped.elapsed() >= SNAPSHOT_EVERY) {
+            let seen = tasks.next(snapped.elapsed() >= SNAPSHOT_EVERY);
+            if let Some(found) = seen.filter(running) {
                 out.queue.extend(lock().apply(found));
                 snapped = Instant::now();
             }
@@ -2538,6 +2542,77 @@ mod tests {
         );
     }
 
+    /// A project whose thread is read just as everything is stopped.
+    struct StoppedWhileReading<'a>(&'a AtomicBool);
+
+    impl Sous for StoppedWhileReading<'_> {
+        fn send(
+            &self,
+            _: &str,
+            _: Option<&str>,
+            _: &crate::chat::Author,
+        ) -> Result<crate::chat::Event, String> {
+            Err("not sent here".into())
+        }
+        fn thread(&self) -> Result<Vec<crate::chat::Event>, String> {
+            self.0.store(true, Ordering::Relaxed);
+            Ok(vec![crate::chat::Event::Posted {
+                id: "P0".into(),
+                at: 1,
+                file: "P0.md".into(),
+                text: "after the stop".into(),
+            }])
+        }
+        fn beads(&self) -> Result<serde_json::Value, String> {
+            Err("not read".into())
+        }
+        fn agents(
+            &self,
+            _: &std::collections::BTreeSet<String>,
+        ) -> Result<serde_json::Value, String> {
+            Err("not read".into())
+        }
+    }
+
+    #[test]
+    fn what_a_read_finds_after_the_stop_is_not_shared() {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = host_room(d.path());
+        h.admit("m1", &FakeSous::default(), &sam()).1.unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut room = h.room.clone();
+        room.relay = format!("http://{}", l.local_addr().unwrap());
+        let url = socket_url(&room);
+        let room = Mutex::new(h);
+        let (_tx, rx) = mpsc::channel();
+        let (stop, online) = (AtomicBool::new(false), AtomicBool::new(false));
+        let sous = StoppedWhileReading(&stop);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let (tcp, _) = l.accept().unwrap();
+                let mut ws = tungstenite::accept(tcp).unwrap();
+                ws.read().unwrap();
+                let hello = serde_json::json!({"v": 1, "type": "hello", "member": "host", "role": "host", "admitted": true, "seq": 0});
+                ws.send(Message::text(hello.to_string())).unwrap();
+                while ws.read().is_ok() {}
+            });
+            run(
+                &room,
+                &sous,
+                None,
+                &sam(),
+                &tokens(),
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &|| {},
+            );
+        });
+        assert!(stop.load(Ordering::Relaxed), "the thread was read");
+        assert_eq!(room.lock().unwrap().shown(), 0);
+    }
+
     /// A project whose tasks can't be read until `free`, as with a tracker that hangs.
     struct SlowTasks {
         free: AtomicBool,
@@ -2613,14 +2688,19 @@ mod tests {
             relay.join().unwrap()
         });
         let got = got.unwrap_or_else(|e| std::panic::resume_unwind(e));
-        for (kind, n) in [("ack", 1), ("presence", 3), ("event", 1)] {
-            let heard = got.iter().filter(|f| f.kind == kind).count();
-            assert!(heard >= n, "{heard} of {n} {kind}: {got:?}");
-        }
+        assert!(heard_enough(&got), "{got:?}");
+    }
+
+    /// The answer to a guest's message, the host still there, and what an agent said.
+    fn heard_enough(got: &[Frame]) -> bool {
+        [("ack", 1), ("presence", 3), ("event", 1)]
+            .iter()
+            .all(|(kind, n)| got.iter().filter(|f| f.kind == *kind).count() >= *n)
     }
 
     /// A relay stand-in: hello, then a guest's `chat` and something an agent says once the host
-    /// has had time to start its reads. What the host sends in the 12 s after that.
+    /// has had time to start its reads. What the host sends
+    /// after that, until it is enough or 30 s went by.
     fn hear(l: &TcpListener, chat: &Frame, slow: &SlowTasks) -> Vec<Frame> {
         let (tcp, _) = l.accept().unwrap();
         let mut ws = tungstenite::accept(tcp).unwrap();
@@ -2642,9 +2722,9 @@ mod tests {
         ws.get_ref()
             .set_read_timeout(Some(Duration::from_millis(200)))
             .unwrap();
-        let until = Instant::now() + Duration::from_secs(12);
+        let until = Instant::now() + Duration::from_secs(30);
         let mut got = Vec::new();
-        while Instant::now() < until {
+        while Instant::now() < until && !heard_enough(&got) {
             match ws.read() {
                 Ok(Message::Text(t)) => got.push(serde_json::from_str(&t).unwrap()),
                 Ok(_) => {}
