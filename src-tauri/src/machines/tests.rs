@@ -646,14 +646,6 @@ fn a_paired_node_is_pinned_the_first_time_it_shows_a_valid_key() {
     let w = world(vec![welcome("1.2.0", true)]);
     let e = ends(&w);
     pair(&e, dir.path(), "imac", NEVER);
-    let bad = on_welcome(
-        &e,
-        dir.path(),
-        "imac",
-        &keyed("1.2.0", true, "c2hvcnQ").unwrap(),
-        NEVER,
-    );
-    assert_eq!(bad.key, None, "a key that isn't 32 bytes is never pinned");
     let m = on_welcome(
         &e,
         dir.path(),
@@ -739,6 +731,24 @@ fn an_update_pins_the_first_key_shown_and_refuses_another() {
     assert_eq!(m.state, State::KeyChanged);
     assert_eq!(m.key.as_deref(), Some(IMAC), "the pin stays");
     assert_eq!(Machines::new(dir.path()).get("imac"), m);
+}
+
+#[test]
+fn a_malformed_key_is_refused_on_a_mac_with_no_key_pinned() {
+    let short = || keyed("1.2.0", true, "c2hvcnQ");
+    for updating in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let w = world(vec![welcome("1.2.0", true)]);
+        let e = ends(&w);
+        assert_eq!(pair(&e, dir.path(), "imac", NEVER).key, None);
+        w.lock().unwrap().welcomes = vec![short()];
+        let m = if updating {
+            update(&e, dir.path(), "imac", NEVER)
+        } else {
+            on_welcome(&e, dir.path(), "imac", &short().unwrap(), NEVER)
+        };
+        assert_eq!((m.state, m.key), (State::KeyChanged, None), "{updating}");
+    }
 }
 
 #[test]
