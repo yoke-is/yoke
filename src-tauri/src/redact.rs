@@ -10,7 +10,7 @@
 //! to the original and covers every character between its ends.
 
 use crate::secrets;
-use regex::{Captures, Regex};
+use regex::{Captures, Regex, RegexBuilder};
 use std::net::Ipv6Addr;
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -583,6 +583,27 @@ fn luhn(number: &str) -> bool {
 /// boundaries, `@mentions` included. A span that is exactly an agent's name is
 /// not a person.
 fn people_spans(text: &str, people: &People, hits: &mut Vec<(Range<usize>, Kind)>) {
+    people_spans_within(text, people, NAMES_LIMIT, hits);
+}
+
+/// The compiled size one names pattern may take (the `regex` crate's default).
+const NAMES_LIMIT: usize = 10 * (1 << 20);
+
+/// One case-insensitive, word-bounded pattern for `forms`, within `limit`.
+fn names_pattern(forms: &[String], limit: usize) -> Result<Regex, regex::Error> {
+    let alternatives: Vec<String> = forms.iter().map(|f| regex::escape(f)).collect();
+    RegexBuilder::new(&format!(r"\b(?:{})\b", alternatives.join("|")))
+        .case_insensitive(true)
+        .size_limit(limit)
+        .build()
+}
+
+fn people_spans_within(
+    text: &str,
+    people: &People,
+    limit: usize,
+    hits: &mut Vec<(Range<usize>, Kind)>,
+) {
     let mut forms: Vec<String> = Vec::new();
     for name in &people.names {
         let name = name.trim();
@@ -599,11 +620,8 @@ fn people_spans(text: &str, people: &People, hits: &mut Vec<(Range<usize>, Kind)
         return;
     }
     forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
-    forms.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    let pattern = |forms: &[String]| {
-        let alternatives: Vec<String> = forms.iter().map(|f| regex::escape(f)).collect();
-        Regex::new(&format!(r"(?i)\b(?:{})\b", alternatives.join("|")))
-    };
+    forms.dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
+    let pattern = |forms: &[String]| names_pattern(forms, limit);
     // One pattern for every name, or one per 64 names if that is too big to
     // build; names that still can't be matched withhold the whole text.
     let regexes: Vec<Regex> = match pattern(&forms) {
@@ -790,29 +808,64 @@ mod tests {
         }
     }
 
-    fn pattern_too_big(people: &People) -> bool {
-        let all: Vec<String> = people.names.iter().map(|n| regex::escape(n)).collect();
-        Regex::new(&format!(r"(?i)\b(?:{})\b", all.join("|"))).is_err()
+    fn member_names(n: usize) -> People {
+        let mut names: Vec<String> = (0..n).map(|i| format!("Pérsön Number{i}")).collect();
+        names.push("Dana Example".into());
+        People {
+            names,
+            agents: vec!["otter".into()],
+            ..People::default()
+        }
     }
 
     #[test]
-    fn a_name_list_too_big_for_one_pattern_still_hides_every_name() {
-        let mut names: Vec<String> = (0..20_000)
-            .map(|i| format!("Ünïcödé Pérsön Nämé Number{i} Ëxtrà"))
-            .collect();
-        names.push("Dana Example".into());
-        let people = People {
-            names,
-            ..People::default()
+    fn names_too_many_for_one_pattern_are_matched_in_groups() {
+        let people = member_names(1000);
+        let all: Vec<String> = people.names.clone();
+        let text = "ask Dana Example or Pérsön Number999, then @otter";
+        let spans_at = |limit: usize| {
+            let mut hits = Vec::new();
+            people_spans_within(text, &people, limit, &mut hits);
+            hits
         };
-        assert!(
-            pattern_too_big(&people),
-            "the list must overflow one pattern"
+        // The smallest limit at which the names are matched rather than the
+        // text withheld; at it, one pattern for every name can't be built.
+        let limit = (10..30)
+            .map(|p| 1usize << p)
+            .find(|l| spans_at(*l).iter().all(|(_, k)| *k != Kind::Withheld))
+            .unwrap();
+        assert!(names_pattern(&all, limit).is_err(), "limit {limit}");
+        let hits = spans_at(limit);
+        let found: Vec<&str> = hits.iter().map(|(r, _)| &text[r.clone()]).collect();
+        assert!(found.contains(&"Dana Example"), "{found:?}");
+        assert!(found.contains(&"Pérsön Number999"), "{found:?}");
+        assert!(!found.iter().any(|f| f.contains("otter")), "{found:?}");
+    }
+
+    #[test]
+    fn names_that_cannot_be_matched_withhold_the_whole_text() {
+        let mut hits = Vec::new();
+        let text = "ask Dana Example";
+        people_spans_within(text, &member_names(3), 1, &mut hits);
+        assert_eq!(hits, vec![(0..text.len(), Kind::Withheld)]);
+    }
+
+    #[test]
+    fn a_name_and_its_first_name_overlapping_become_one_placeholder() {
+        let out = redact("Dana Example", Level::Full, &member_names(0));
+        assert_eq!(out, "\u{E000}n12\u{E001}");
+    }
+
+    #[test]
+    fn an_agent_mention_stays_and_an_empty_roster_entry_hides_nothing() {
+        let mut people = member_names(0);
+        people.names.push("@".into());
+        people.names.push("  ".into());
+        let text = "@otter and @Otter, with Dana";
+        assert_eq!(
+            redact(text, Level::Full, &people),
+            "@otter and @Otter, with \u{E000}n4\u{E001}"
         );
-        let text = "ask Dana Example or Ünïcödé Pérsön Nämé Number19999 Ëxtrà";
-        let out = redact(text, Level::Full, &people);
-        assert!(!out.contains("Dana"), "{out}");
-        assert!(!out.contains("Number19999"), "{out}");
     }
 
     #[test]
