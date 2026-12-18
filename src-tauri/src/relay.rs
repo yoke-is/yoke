@@ -1107,6 +1107,9 @@ fn session(
                 continue;
             }
             out.queue.extend(lock().apply(found));
+            if lock().retry_host_replies(sous) {
+                changed();
+            }
             ticked = Instant::now();
             if snap {
                 snapped = ticked;

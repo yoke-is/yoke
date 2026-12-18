@@ -85,6 +85,28 @@ it("names the host Host when the Mac's account name couldn't be read", async () 
   expect([...shippingSection(p)!.querySelectorAll("li[data-person]")].map((r) => r.getAttribute("data-person"))).toEqual(["Host"]);
 });
 
+it("waits out a swarm still being prepared, and reads again on the next draw", async () => {
+  let ready = false;
+  vi.mocked(call).mockImplementation(async (cmd: string) => {
+    if (!ready) throw { kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." };
+    if (cmd === "beads_list") return [bead({ id: "a", close_reason: "Merged in #1" })];
+    if (cmd === "host_name") return "Me";
+    return null;
+  });
+  const p = { id: "preparing", name: "Preparing" } as Project;
+  shippingSection(p);
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("beads_list", { id: "preparing", known: "" }));
+  await new Promise((r) => setTimeout(r, 0));
+  const waiting = shippingSection(p)!;
+  expect(waiting.querySelector('[role="alert"]')).toBeNull();
+  expect(waiting.querySelector('[role="status"]')?.textContent).toBe("Reading tasks…");
+  // The app redraws once the swarm is ready; that draw reads the tasks.
+  ready = true;
+  shippingSection(p);
+  await vi.waitFor(() => expect(render).toHaveBeenCalled());
+  expect([...shippingSection(p)!.querySelectorAll("li[data-person]")].map((r) => r.getAttribute("data-person"))).toEqual(["Me"]);
+});
+
 it("says when nothing has shipped, and when the tasks couldn't be read", () => {
   const empty = shippingView("p", { beads: [], host: "Me", members: [], chosen: {} }, false, now);
   expect(empty.textContent).toContain("Nothing shipped in the last year yet.");

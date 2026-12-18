@@ -342,3 +342,126 @@ it("a message the card couldn't send keeps its words and says why", async () => 
   expect(chat.chat.sendError.has("p")).toBe(false);
   closeInboxCard();
 });
+
+it("tells two same-named projects' approvals of the same PR number apart, each by its own repository", async () => {
+  const projects = app.state.projects;
+  const { openInboxCard, closeInboxCard } = await import("./inboxCard");
+  app.state.projects = [
+    { id: "desk", name: "Yoke", chief: "AD", kitchen: { host: "local", name: "yoke" } },
+    { id: "site", name: "Yoke", chief: "AD", kitchen: { host: "imac", name: "yoke-site" } },
+  ] as never;
+  const asking = (id: string): BeadDetail => ({
+    bead: { ...detail.bead, id },
+    comments: [{ author: "app", text: "Unblock: approve merging PR #1072. It keeps unsent drafts.\n", created_at: "2026-12-17T10:00:00Z" }] as BeadDetail["comments"],
+  });
+  app.call.mockImplementation(async (cmd: string, a: { id: string; bead?: string; repo?: string | null; number?: number }) => {
+    if (cmd === "bead_show") return asking(a.bead!);
+    // Each project's bare number is its own repository's.
+    if (cmd === "pull_request") return { repo: a.id === "desk" ? "yoke-is/yoke" : "yoke-is/yoke-site", state: "open", url: "" };
+    return null;
+  });
+  const card = async (project: string) => {
+    openInboxCard({ kind: "task", news: { project, id: `t-${project}`, title: "Keep unsent drafts" }, discuss: vi.fn() });
+    await vi.waitFor(async () => expect((await shown()).textContent).toContain("· open"));
+    const el = await shown();
+    const read = { where: el.querySelector(".inbox-card-body > p.muted")!.textContent, pr: [...el.querySelectorAll(".inbox-card-part")].find((x) => x.querySelector("strong")!.textContent === "Pull request")!.querySelector("p")!.textContent, approve: !!buttonNamed(el, "Approve merge #1072") };
+    closeInboxCard();
+    return read;
+  };
+  try {
+    const desk = await card("desk");
+    const site = await card("site");
+    expect(desk).toEqual({ where: "Yoke · yoke on this Mac", pr: "yoke-is/yoke #1072 · open", approve: true });
+    expect(site).toEqual({ where: "Yoke · yoke-site on imac", pr: "yoke-is/yoke-site #1072 · open", approve: true });
+    expect(app.call).toHaveBeenCalledWith("pull_request", { id: "desk", repo: null, number: 1072 });
+    expect(app.call).toHaveBeenCalledWith("pull_request", { id: "site", repo: null, number: 1072 });
+  } finally {
+    app.state.projects = projects;
+  }
+});
+
+it("offers no Approve for a merge GitHub didn't confirm, and says what's missing", async () => {
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "bead_show") return { ...detail, comments: [{ author: "app", text: "Unblock: approve merging PR #77.\n", created_at: "2026-12-17T10:00:00Z" }] };
+    if (cmd === "pull_request") return { repo: "yoke-is/yoke", state: null, url: "" };
+    return null;
+  });
+  const { openInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge it" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("yoke-is/yoke #77 · GitHub didn't confirm it"));
+  const el = await shown();
+  expect(buttonNamed(el, "Approve")).toBeUndefined();
+  expect(buttonNamed(el, "Discuss")).toBeDefined();
+});
+
+it("offers no Approve on a task whose project is gone", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? detail : null));
+  const { openInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "gone", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("What it needs from you"));
+  const el = await shown();
+  expect(el.textContent).toContain("This project isn't in Yoke any more.");
+  expect(buttonNamed(el, "Approve")).toBeUndefined();
+});
+
+it("says a merge isn't checked while everything is stopped, and offers no Approve", async () => {
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "bead_show") return { ...detail, comments: [{ author: "app", text: "Unblock: approve merging PR #77.\n", created_at: "2026-12-17T10:00:00Z" }] };
+    if (cmd === "pull_request") throw { kind: "stopped", message: "Everything is stopped." };
+    return null;
+  });
+  const { openInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge it" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("#77 · not checked on GitHub while everything is stopped"));
+  expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
+});
+
+it("offers no Approve for a pull request that is already merged", async () => {
+  app.call.mockImplementation(async (cmd: string) => {
+    if (cmd === "bead_show") return { ...detail, comments: [{ author: "app", text: "Unblock: approve merging PR #78.\n", created_at: "2026-12-17T10:00:00Z" }] };
+    if (cmd === "pull_request") return { repo: "yoke-is/yoke", state: "merged", url: "" };
+    return null;
+  });
+  const { openInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge it" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("yoke-is/yoke #78 · merged, so there's nothing to merge"));
+  expect([...(await shown()).querySelectorAll("button")].some((b) => b.textContent?.startsWith("Approve"))).toBe(false);
+});
+
+it("shows every pull request a merge approval names, and offers Approve only once each is confirmed", async () => {
+  const states: Record<number, string | null> = { 30: "open", 12: null };
+  app.call.mockImplementation(async (cmd: string, a: { number?: number }) => {
+    if (cmd === "bead_show") return { ...detail, comments: [{ author: "app", text: "Unblock: approve merging PR #30 once #12 lands.\n", created_at: "2026-12-17T10:00:00Z" }] };
+    if (cmd === "pull_request") return { repo: "yoke-is/yoke", state: states[a.number!], url: "" };
+    return null;
+  });
+  const { openInboxCard, closeInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge it" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("yoke-is/yoke #12 · GitHub didn't confirm it"));
+  const el = await shown();
+  expect(el.textContent).toContain("Pull requests it names");
+  expect(el.textContent).toContain("yoke-is/yoke #30 · open");
+  expect(buttonNamed(el, "Approve")).toBeUndefined();
+  closeInboxCard();
+  states[12] = "open";
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge it" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("yoke-is/yoke #12 · open"));
+  // Two named: Approve doesn't claim to merge one of them.
+  expect(buttonNamed(await shown(), "Approve")).toBeDefined();
+  expect([...(await shown()).querySelectorAll("button")].some((b) => b.textContent?.startsWith("Approve merge"))).toBe(false);
+  // The next card opened starts without it.
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? detail : null));
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge the release" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("approve merging the release PR."));
+  expect((await shown()).textContent).not.toContain("Pull request");
+  expect(buttonNamed(await shown(), "Approve")).toBeDefined();
+});
+
+it("reads no more than five pull requests for one card, and then offers no Approve", async () => {
+  app.call.mockImplementation(async (cmd: string) => (cmd === "bead_show" ? { ...detail, comments: [{ author: "app", text: "Unblock: approve merging #1, #2, #3, #4, #5 and #6.\n", created_at: "2026-12-17T10:00:00Z" }] } : null));
+  const { openInboxCard } = await import("./inboxCard");
+  openInboxCard({ kind: "task", news: { project: "p", id: "yoke-9", title: "Merge them" }, discuss: vi.fn() });
+  await vi.waitFor(async () => expect((await shown()).textContent).toContain("More than 5, too many to check here"));
+  expect(buttonNamed(await shown(), "Approve")).toBeUndefined();
+  expect(app.call).not.toHaveBeenCalledWith("pull_request", expect.anything());
+});
