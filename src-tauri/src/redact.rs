@@ -616,7 +616,9 @@ fn name_forms(people: &People) -> Vec<String> {
 fn names_pattern(forms: &[String], limit: usize) -> Result<Regex, regex::Error> {
     // A word boundary only at an edge that is a word character, so a name
     // that ends in `Jr.` still matches whole.
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    // The regex engine's own `\w`, so the two agree on every character.
+    static WORD: LazyLock<Regex> = LazyLock::new(|| re(r"^\w$"));
+    let word = |c: Option<char>| c.is_some_and(|c| WORD.is_match(c.encode_utf8(&mut [0; 4])));
     let alternatives: Vec<String> = forms
         .iter()
         .map(|f| {
@@ -903,7 +905,12 @@ mod tests {
         let mut people = member_names(0);
         people.names.push("Rowan Fakename Jr.".into());
         let out = redact("Rowan Fakename Jr. said so", Level::Full, &people);
-        assert!(!out.contains("Fakename") && !out.contains("Jr"), "{out}");
+        let whole = placeholder(Kind::Person, "Rowan Fakename Jr.".len());
+        assert_eq!(out, format!("{whole} said so"));
+        // A form that starts with a word character still needs a boundary.
+        let out = redact("Danaher and (Dana)", Level::Full, &people);
+        let dana = placeholder(Kind::Person, "Dana".len());
+        assert_eq!(out, format!("Danaher and ({dana})"));
     }
 
     #[test]
