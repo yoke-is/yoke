@@ -5,8 +5,12 @@
 //! The protocol follows the Yoke nodes design: a connection carries JSON control messages, one
 //! per line, each a request, a response or an event. Every request has an id, and its response
 //! carries the same id; a request that changes something is run at most once per id, and the
-//! node remembers ids for [`IDS_KEPT_DAYS`]. A connection opens with `connect`, which settles the
-//! protocol version, then a client `attach`es with the last event it has (`since`).
+//! node remembers ids for [`IDS_KEPT_DAYS`]. Its response says how it ended, in `state`:
+//! `done`, `failed`, or `unknown` when the node restarted while it ran, so it may have taken
+//! effect. The same id sent again gets that same response; sent again while it still runs, on
+//! any connection, it gets nothing until the request ends, and then the same final response as
+//! the first. A connection opens with `connect`, which settles the protocol version, then a
+//! client `attach`es with the last event it has (`since`).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
