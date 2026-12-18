@@ -2694,7 +2694,8 @@ impl Guest {
     }
 
     /// Cancel `message`, which this Owner or Collaborator sent: one the host hasn't approved yet,
-    /// by its id here, or one no agent has answered. Done by the host's app. Cancelling it again changes nothing, so an unanswered ask just says to try again.
+    /// by its id here, or one no agent has answered. Done by the host's app. Cancelling it again
+    /// changes nothing, so an unanswered ask just says to try again.
     pub fn cancel(&self, room: &str, message: &str) -> Result<(), String> {
         if self.halted.load(Ordering::SeqCst) {
             return Err(CANCEL_STOPPED.into());
@@ -7385,11 +7386,29 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             Some(Err(format!("{}.", crate::room::CANCEL_ROLE)))
         );
         assert_eq!(sous.cancelled.borrow().len(), 2);
-        // One still waiting for the host's Approve goes from this window, and one that isn't here
-        // is the thread's to show.
+        // One still waiting for the host's Approve is dropped on the host by its id here, then
+        // goes from this window; one that isn't here is the thread's to show.
+        let relay = people(Collaborator, Collaborator);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        h.room.auto_approve = false;
         g.queue("hi", None).unwrap();
         let waiting = g.j.outbox[0].id.clone();
-        g.j.outbox[0].ack = Some(Ack::Held);
+        let sent = g.unacked().into_iter().map(|(_, f)| f).collect();
+        for f in relayed(sent, "m1", &mut seq) {
+            for back in relayed(h.on_frame(f, &sous, &relay), HOST, &mut seq) {
+                g.on_frame(back, Instant::now());
+            }
+        }
+        assert_eq!(g.j.outbox[0].ack, Some(Ack::Held));
+        assert_eq!(h.room.held.len(), 1);
+        let ask = OwnerAsk::Cancel {
+            message: waiting.clone(),
+        };
+        let (id, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
+        assert_eq!(g.answer(&id), Some(Ok(Answer::Cancelled)));
+        assert!(h.room.held.is_empty());
+        assert_eq!(sous.cancelled.borrow().len(), 2, "no agent had it");
         assert!(!g.withdraw("01MSG"));
         assert!(g.withdraw(&waiting) && g.j.outbox.is_empty());
         // A cancel the host's app confirmed shows at once, and once its own line comes, only that.
