@@ -45,6 +45,8 @@ interface Read {
   comments: Map<string, Comment[]>;
 }
 const reads = new Map<string, Read>();
+/** Redraws an Inbox left on screen, so it reads again. */
+let again: ReturnType<typeof setTimeout> | undefined;
 
 /** Read the comments of the tasks waiting in each project, where their Unblock notes are. */
 export function readMergeAsks(waiting: readonly Waiting[], now = Date.now()) {
@@ -71,7 +73,8 @@ export function readMergeAsks(waiting: readonly Waiting[], now = Date.now()) {
         read.loading = false;
       },
     ).finally(() => {
-      setTimeout(() => {
+      clearTimeout(again);
+      again = setTimeout(() => {
         if (state.mode.kind === "inbox" && !document.hidden) render(SOON);
       }, READ_MS);
     });
@@ -111,8 +114,10 @@ const byId = (project: string) => new Map(notedBeads(project).map((b) => [b.id, 
  *  while it isn't known. */
 const repos = new Map<string, { at: number; repo: string | null }>();
 
+const isAddress = (repo: string | null): repo is string => !!repo && /^[\w-][\w.-]*\/[\w-][\w.-]*$/.test(repo);
+
 function fullRepo(project: string, pr: { repo: string | null; number: number }, now: number): string | null {
-  if (pr.repo?.includes("/")) return pr.repo;
+  if (isAddress(pr.repo)) return pr.repo;
   const key = `${project} ${pr.repo ?? ""}`;
   const known = repos.get(key);
   if (!known?.repo && (!known || now - known.at > READ_MS)) {
@@ -179,10 +184,10 @@ function orphanItem(ask: KeptAsk): HTMLElement {
     render();
   };
   // Only an owner/name is an address; a bare number belonged to the project that is gone.
-  const at = ask.prs.find((pr) => pr.repo?.includes("/"));
+  const at = ask.prs.find((pr) => isAddress(pr.repo));
   const source = at ? button("View source", () => void call("open_url", { url: `https://github.com/${at.repo}/pull/${at.number}` }).catch((e) => console.error("open PR", e)), "merge-source") : null;
   source?.setAttribute("title", "Open the pull request on GitHub");
-  const numbers = ask.prs.map((pr) => `${pr.repo?.includes("/") ? `${pr.repo} ` : "PR "}#${pr.number}`).join(", ");
+  const numbers = ask.prs.map((pr) => `${isAddress(pr.repo) ? `${pr.repo} ` : "PR "}#${pr.number}`).join(", ");
   return h("li", { class: done ? "merge-ask unavailable handled" : "merge-ask unavailable" },
     h("div", { class: "merge-ask-about" },
       h("div", { class: "merge-ask-where" }, icon(TriangleAlert, 14), h("strong", {}, "Project unavailable"), h("span", {}, numbers)),

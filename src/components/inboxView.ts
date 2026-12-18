@@ -54,15 +54,10 @@ export function openInboxFor(project: string) {
   setMode({ kind: "inbox" });
 }
 
-/** Change part of the filter: kept as the person's pick, and shown now. */
+/** Change part of the filter: for this visit alone during one, else kept as the person's pick. */
 function pick(part: Partial<InboxFilter>) {
-  if (visit) visit = { ...visit, ...part };
-  saveFilter({ ...savedFilter(), ...part });
-}
-
-function showAllProjects() {
-  if (!visit) return pick({ project: null });
-  visit = { ...visit, project: null };
+  if (!visit) return saveFilter({ ...savedFilter(), ...part });
+  visit = { ...visit, ...part };
   render();
 }
 
@@ -77,10 +72,7 @@ function saveFilter(f: InboxFilter) {
 }
 
 /** Show every item again: the filter bar's Clear. */
-export const clearInboxFilter = () => {
-  visit = null;
-  saveFilter(NO_FILTER);
-};
+export const clearInboxFilter = () => pick(NO_FILTER);
 
 /** The filter as it applies to the projects the picker lists. */
 function filterNow(): InboxFilter {
@@ -111,7 +103,7 @@ const choiceName = (c: PriorityChoice) => (c === "none" ? "None" : `P${c}`);
 function filterBar(f: InboxFilter): HTMLElement {
   const chips = PRIORITY_CHOICES.map((c) => {
     const on = f.priorities.includes(c);
-    const b = button(choiceName(c), () => pick({ priorities: toggle(filterNow(), c).priorities }), on ? "inbox-filter-chip on" : "inbox-filter-chip");
+    const b = button(choiceName(c), () => pick({ priorities: toggle(visit ?? savedFilter(), c).priorities }), on ? "inbox-filter-chip on" : "inbox-filter-chip");
     b.setAttribute("aria-pressed", String(on));
     b.title = c === "none" ? "Items with no priority" : `${priorityLabel(c)} items`;
     return b;
@@ -123,7 +115,7 @@ function filterBar(f: InboxFilter): HTMLElement {
   select.addEventListener("change", () => pick({ project: select.value || null }));
   // A filter kept from before says so, with a way back to everything.
   const note = isFiltered(f) ? [h("span", { class: "inbox-filter-note" }, "Filtered: some items may be hidden."), 
-    ...(f.project === null ? [] : [button("Show all projects", showAllProjects, "link")]),
+    ...(f.project === null ? [] : [button("Show all projects", () => pick({ project: null }), "link")]),
     ...(f.priorities.length ? [button("Clear", clearInboxFilter, "link")] : [])] : [];
   return h("div", { class: "inbox-filter", role: "group", "aria-label": "Filter the Inbox" },
     h("span", { class: "muted" }, "Priority"), ...chips, select, ...note);
@@ -234,19 +226,17 @@ const nameKnown = () => !!myName;
 
 /** What the sidebar's Inbox row counts. */
 export function inboxBadge(): number {
-  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + taskNews().length + directMessages().length + handsCount() + tasksNeedingYou().length + requests().length + orphanCount() - listedTwice();
+  return state.role === "guest" ? 0 : inboxCount(currentInbox()) + newsToList().length + directMessages().length + handsCount() + tasksNeedingYou().length + requests().length + orphanCount();
 }
+
+/** The blocked news the Inbox lists: not a task an unhandled Hands item already stands for. */
+const newsToList = () => taskNews().filter((n) => !handsTaskIds(n.project).has(n.id));
 
 /** Every task that may ask for a merge, blocked news first: those Only you can do also stands for are
  *  among them, since a merge approval is listed under Merge approvals alone. */
 function waitingTasks(): Waiting[] {
   const news = taskNews().map((n) => ({ project: n.project, id: n.id, news: n }));
   return [...news, ...ownProjects().filter((p) => !isRemoteAgent(p)).flatMap((p) => needsYouTasks(p.id).map((id) => ({ project: p.id, id })))];
-}
-
-/** Merge approvals that are both blocked news and a Hands item: two counts for one card. */
-function listedTwice(): number {
-  return mergeAsks(waitingTasks()).filter((a) => a.news && handsTaskIds(a.project).has(a.id)).length;
 }
 
 /** Open a merge approval's card. Approving it there settles its news, and its task is read again. */
@@ -682,7 +672,7 @@ export function inboxView(): HTMLElement {
     mergeSection(ordered(asks, f, (a) => a.project, (a) => taskPriority(a.project, a.id), (a) => a.news?.at ?? 0), f.project === null ? orphans : [], now, reviewMerge, (a) => markTaskHandled(a.project, a.id)),
     section("Needs you", inbox.answer, now, f, true),
     handsSection((project, task) => keeps(f, project, task ? taskPriority(project, task) : null), (project, task) => (task ? taskPriority(project, task) : null), (project) => keeps({ ...f, priorities: [] }, project, null), (project, id) => merging.has(`${project} ${id}`)),
-    needsYouSection(needing.filter((t) => !isMerge(t)), news.filter((n) => !isMerge(n)), now, f),
+    needsYouSection(needing.filter((t) => !isMerge(t)), newsToList().filter((n) => !isMerge(n)), now, f),
     requestsSection(held, f),
     dmSection(dms, now, f),
     section("Mentions", inbox.mentions, now, f),

@@ -112,6 +112,8 @@ it("a merge Only you can do also stands for keeps its Mark handled here, and is 
   const { addTaskNews } = await import("../taskNews");
   addTaskNews("p", [{ change: { id: "t-1", title: "Show the total", to: "blocked" }, why: "accountable" }], Date.now());
   world.hands = ["t-1"];
+  // Counted the same before the Inbox has read what the task asks.
+  expect((await import("./inboxView")).inboxBadge()).toBe(3);
   const { inboxView, inboxBadge } = await inbox();
   expect([...inboxView().querySelectorAll(".merge-ask-title")].filter((t) => text(t) === "Show the total")).toHaveLength(1);
   expect(inboxBadge()).toBe(3);
@@ -127,6 +129,10 @@ it("the red count's project is shown whatever filter was picked, and Show all pr
   view.openInboxFor("p");
   expect(app.setMode).toHaveBeenCalledWith({ kind: "inbox" });
   expect(titles()).toEqual(["Show the total", "Pick a colour"]);
+  // A chip pressed on this visit changes it alone.
+  press(view.inboxView(), "P1");
+  expect(titles()).toEqual([]);
+  press(view.inboxView(), "P1");
   press(view.inboxView(), "Show all projects");
   expect(titles()).toEqual(["Sort the list", "Show the total", "Pick a colour"]);
   // Leaving the Inbox ends it: the person's own pick is as they left it.

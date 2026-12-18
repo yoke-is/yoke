@@ -68,9 +68,11 @@ export function pruneAsks(project: string, beads: readonly Bead[], store: Store 
   }), store);
 }
 
-/** Mark one handled, or not (Undo). */
+const past = (a: KeptAsk, now: number) => a.handled !== undefined && now - a.handled >= UNDO_MS;
+
+/** Mark one handled, or not (Undo). Those past their Undo go. */
 export function setAskHandled(ask: Pick<KeptAsk, "project" | "id">, handled: boolean, now: number, store: Store | undefined = globalThis.localStorage) {
-  save(keptAsks(store).map((a) => {
+  save(keptAsks(store).filter((a) => !past(a, now)).map((a) => {
     if (a.project !== ask.project || a.id !== ask.id) return a;
     const { handled: _, ...rest } = a;
     return handled ? { ...rest, handled: now } : rest;
@@ -82,6 +84,6 @@ export function setAskHandled(ask: Pick<KeptAsk, "project" | "id">, handled: boo
 export function orphanAsks(projects: readonly string[], now: number, store: Store | undefined = globalThis.localStorage): KeptAsk[] {
   const here = new Set(projects);
   return keptAsks(store)
-    .filter((a) => !here.has(a.project) && (a.handled === undefined || now - a.handled < UNDO_MS))
+    .filter((a) => !here.has(a.project) && !past(a, now))
     .sort((a, b) => Number(a.handled !== undefined) - Number(b.handled !== undefined));
 }
