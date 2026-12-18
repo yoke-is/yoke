@@ -3979,8 +3979,12 @@ impl Sous for AppSous<'_> {
             .map_err(|e| e.to_string())
     }
     fn beads(&self) -> Result<serde_json::Value, String> {
-        let list = crate::beads::list(self.bridge, &self.project()?).map_err(|e| e.to_string())?;
-        serde_json::to_value(list).map_err(|e| e.to_string())
+        let project = self.project()?;
+        let list = crate::beads::list(self.bridge, &project).map_err(|e| e.to_string())?;
+        crate::beads::with_last_comments(list, |all, ids| {
+            crate::beads::last_comments_in(self.bridge, &project, all, ids)
+        })
+        .map_err(|e| e.to_string())
     }
     fn asks(&self, tasks: &[String]) -> BTreeMap<String, Option<Vec<String>>> {
         let project = self.project();
