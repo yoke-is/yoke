@@ -34,7 +34,7 @@ async function setup(guest = false, fail = false, informed: ArciEntry[] = [], is
     }
     return null;
   });
-  const el = boardView(project as never, call as never, guest, vi.fn(async () => true), undefined, undefined, undefined, undefined, undefined, () => ["fern", "cl-106"]);
+  const el = boardView(project as never, call as never, guest, vi.fn(async () => true), undefined, undefined, undefined, undefined, undefined, () => ["fern", "cl-106"], () => ["fern", "cl-106"]);
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   await openBead("demo-1");
@@ -89,7 +89,7 @@ it("shows Consulted and Informed, offering people and agents not already listed"
 
 it("names someone on the Informed list whom the host hasn't let in, as they aren't told", async () => {
   const { list } = await setup(false, false, ["Cy", "Wren"]);
-  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Wren isn't told yet: Yoke tells only the project's people for now.");
+  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Wren isn't told: not in this project.");
 });
 
 it("doesn't say anyone is told of an epic, as no one is", async () => {
@@ -104,7 +104,7 @@ it("adding and removing save the whole list through Yoke, never bd, with an Undo
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: ["cl-106"] }));
   await vi.waitFor(() => expect(el.textContent).toContain("cl-106 is Informed now."));
   expect(informedNames()).toEqual(["cl-106"]);
-  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("cl-106 isn't told yet: Yoke tells only the project's people for now.");
+  expect(list("informed")!.querySelector(".arci-note")!.textContent).toBe("Yoke tells cl-106 in chat when it's blocked or done.");
   list("consulted")!.querySelector<HTMLButtonElement>('button[aria-label="Remove fern from Consulted"]')!.click();
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "consulted", names: [] }));
   await vi.waitFor(() => expect(el.textContent).toContain("Removed from Consulted."));

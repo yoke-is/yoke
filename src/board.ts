@@ -369,6 +369,9 @@ class Board {
     readonly presentation?: DetailPresentation,
     /** The project's agents by name, read at each render: who besides people can be Responsible. */
     private readonly roster: () => string[] = () => [],
+    /** The project's agents other than its Concierge, by the same names: those Yoke tells when
+     *  they're on a task's Informed list. */
+    private readonly informedAgents: () => string[] = () => [],
   ) {
     if (presentation) {
       this.el.classList.add("task-panel", "panel");
@@ -2563,7 +2566,7 @@ class Board {
   }
 
   /** Consulted and Informed, each a list of people and agents the host edits. Under Informed, who
-   *  of those who should be isn't told yet when it's blocked or done. A guest's board doesn't hold
+   *  of those who should be is told when it's blocked or done, and how. A guest's board doesn't hold
    *  the lists, so it shows neither row. */
   private arciRows(b: Bead, byId: ReadonlyMap<string, Bead>): HTMLElement[] {
     const p = this.people;
@@ -2622,7 +2625,7 @@ class Board {
           if (add.value) void this.setList(b, which, [...names, left[Number(add.value)]]);
         });
       }
-      const said = isEpic(b) ? "Yoke tells people about tasks, not epics, for now." : informedNote(host, guests, arciPerson(accountable.name, accountable.id), names, p.memberNames);
+      const said = isEpic(b) ? "Yoke tells people about tasks, not epics, for now." : informedNote(host, guests, arciPerson(accountable.name, accountable.id), names, p.memberNames, this.informedAgents());
       const note = said ? h("span", { class: "muted arci-note" }, said) : null;
       return [h("dt", {}, title), h("dd", { class: `arci-list arci-${which}` }, ...chips, add, note)];
     };
@@ -3062,10 +3065,11 @@ export function boardView(
   startReason?: () => string | null,
   presentation?: DetailPresentation,
   roster?: () => string[],
+  informedAgents?: () => string[],
 ): HTMLElement {
   if (current && (current.project.id !== project.id || current.project.folder !== project.folder || !!current.presentation !== !!presentation)) stopBoard();
   if (!current) {
-    current = new Board(project, call, room, tell, onBeads, links, workers, startReason, presentation, roster);
+    current = new Board(project, call, room, tell, onBeads, links, workers, startReason, presentation, roster, informedAgents);
     current.start();
   } else current.chatChanged();
   return current.el;

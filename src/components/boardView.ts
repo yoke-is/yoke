@@ -42,10 +42,10 @@ function workers(p: Project) {
 }
 
 /** The project's agents by the names the agents panel shows. */
-function roster(p: Project): string[] {
+function roster(p: Project, concierge = true): string[] {
   const st = state.status.get(p.id);
   const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
-  return list.map((a) => agentName(p, a, agents.aliases[p.id]));
+  return list.filter((a) => concierge || a.role !== "sous").map((a) => agentName(p, a, agents.aliases[p.id]));
 }
 
 export function taskDetailsView(p: Project, close: () => void, showLabel: (label: string) => void): HTMLElement {
@@ -73,7 +73,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
     omittedBeads: () => (isGuestIn(p.id) ? (state.joined?.omitted_open_beads ?? state.joined?.omitted_beads ?? 0) : 0),
-  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p));
+  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p), () => roster(p, false));
 }
 
 const syncing = new Set<string>();

@@ -61,6 +61,8 @@ pub enum Role {
     Host,
     Guest,
     Agent,
+    /// Yoke's own one-line notice to an agent, which asks for no reply.
+    Notice,
     /// Internal only: serialization and deserialization intentionally fail for this role.
     #[serde(skip)]
     Automatic,
@@ -1027,6 +1029,37 @@ impl Threads {
             false,
             id,
         )
+    }
+
+    /// Record a notice Yoke sent `cook` on its own, as kitchen ticket `ticket`, under the author
+    /// Yoke; without a cook, a line about one that didn't go. It is for the host's eyes: no reply
+    /// is waited for and it isn't anyone's ask.
+    pub(crate) fn record_notice(
+        &self,
+        project: &Project,
+        cook: Option<&str>,
+        ticket: Option<String>,
+        text: &str,
+    ) -> io::Result<()> {
+        let event = Event::Sent {
+            id: crate::store::new_id(),
+            at: now_ms(),
+            text: cook.map_or_else(|| text.to_string(), |cook| format!("@{cook} {text}")),
+            to: project.id.clone(),
+            label: cook.unwrap_or_default().into(),
+            cook: cook.map(str::to_owned),
+            context: None,
+            author: Author {
+                role: Role::Notice,
+                name: "Yoke".into(),
+                ..Author::default()
+            },
+            ticket,
+            group_id: None,
+            unwatched: true,
+        };
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append(&project.id, &[event])
     }
 
     /// Yoke's own setup message to `to`'s Concierge for the host, after they turned a switch:
@@ -2274,8 +2307,9 @@ impl OpenIndex {
                 to,
                 ticket,
                 unwatched,
+                author,
                 ..
-            } => self.asked.push(Asked {
+            } if author.role != Role::Notice => self.asked.push(Asked {
                 id: id.clone(),
                 at: *at,
                 to: to.clone(),
