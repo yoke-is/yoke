@@ -1002,12 +1002,13 @@ mod tests {
             assert!(post.starts_with("POST ") && !post.starts_with(&first));
             assert_eq!(body(&post)["visibility"], wire);
             assert!(link.visibility == visibility);
+            let mut expected = serde_json::to_value(snapshot).unwrap();
+            if !snapshot.who.is_empty() {
+                expected["mentions"] = serde_json::json!([{ "name": "Dragon", "agent": "claude" }]);
+            }
             assert_eq!(
                 decrypt(&link, body(&post)["sealed"].as_str().unwrap()),
-                serde_json::from_slice::<serde_json::Value>(
-                    &snapshot_bytes(&target, snapshot, &snapshot.who).unwrap()
-                )
-                .unwrap()
+                expected
             );
             // The same request again is the same link: nothing more is sent.
             assert_eq!(create(snapshot, visibility).unwrap().url, link.url);
