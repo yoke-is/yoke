@@ -1,5 +1,5 @@
 // Headless check of Settings' Macs section in the mock: the other Macs, a line under one it can't
-// reach, Add a Mac, and imac's pairing with Yoke's server in each of its states. No Swarms page is
+// reach, Add a Mac, and imac's pairing with Yoke's node in each of its states. No Swarms page is
 // left to open.
 //   python3 scripts/check-ui.py -- node dev/settingsMacs.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
@@ -31,11 +31,12 @@ try {
   // imac's row in each pairing state, then Keep agents connected followed to Paired.
   const states = {
     unpaired: ['Keep agents connected', null],
-    pairing: [null, "Copying Yoke's server…"],
+    pairing: [null, "Copying Yoke's node…"],
     waiting: [null, 'Pairing waits: Log in on imac to finish pairing'],
     paired: ['Unpair', 'Agents stay connected'],
-    needs_update: ['Update', "imac needs Yoke's server updated"],
-    failed: ['Keep agents connected', "Couldn't start Yoke's server: imac didn't answer over SSH"],
+    needs_update: ['Update', "imac needs Yoke's node updated"],
+    key_changed: ['Unpair', 'imac answered with a different key, so Yoke stopped using it. Unpair, then pair it again if you changed it'],
+    failed: ['Keep agents connected', "Couldn't start Yoke's node: imac didn't answer over SSH"],
   };
   for (const [state, [control, words]] of Object.entries(states)) {
     await page.goto(`${process.env.YOKE_MOCK_URL}?update=none&machines=${state}`);
@@ -56,7 +57,7 @@ try {
   await openSettings(page);
   const imac = page.locator('section.macs-section .macs li', { hasText: 'imac' });
   await imac.locator('button.mac-pair').click();
-  await imac.locator('.mac-pairing', { hasText: "Copying Yoke's server…" }).waitFor();
+  await imac.locator('.mac-pairing', { hasText: "Copying Yoke's node…" }).waitFor();
   await imac.locator('.mac-pairing', { hasText: 'Agents stay connected' }).waitFor({ timeout: 15_000 });
   assert.deepEqual(errors, []);
   console.log('settings macs: OK');

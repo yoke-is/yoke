@@ -1,16 +1,25 @@
 //! `Remote` over SSH: each operation is one short `/bin/sh` script sent on ssh's stdin, so file
-//! contents (the binary, the settings, the handoff file's key and token) travel in a heredoc and
-//! never in any process's arguments.
+//! contents (the binary and the settings) travel in a heredoc and never in any process's
+//! arguments.
 
-use super::{Remote, FOLDER, LABEL};
+use super::Remote;
 use crate::quote::sh_quote;
 use std::time::Duration;
 
 /// Runs `script` on `host`; gives back its exit code, stdout and stderr, or why it couldn't.
 pub type Run = dyn Fn(&str, &str, Duration) -> Result<(i32, String, String), String> + Send + Sync;
 
+/// Where the node lives on the other Mac, as `yoked` defines it.
+pub struct Layout {
+    /// The launchd agent's label, in `gui/<uid>`.
+    pub label: &'static str,
+    /// The node's folder, relative to the home folder.
+    pub folder: &'static str,
+}
+
 pub struct Ssh {
     run: Box<Run>,
+    prelude: String,
 }
 
 const CALL: Duration = Duration::from_secs(30);
@@ -23,8 +32,14 @@ const DONE: &str = "YOKE_SCRIPT_DONE";
 const SAYS: &str = "yoke: ";
 
 impl Ssh {
-    pub fn new(run: Box<Run>) -> Self {
-        Ssh { run }
+    pub fn new(run: Box<Run>, layout: Layout) -> Self {
+        let prelude = format!(
+            "set -e\nd=\"$HOME\"/{f}\nlabel={l}\nplist=\"$HOME/Library/LaunchAgents/$label.plist\"\n\
+             old=\"$d-log\"\n",
+            f = sh_quote(layout.folder),
+            l = sh_quote(layout.label)
+        );
+        Ssh { run, prelude }
     }
 
     /// Runs one script. Errors are in the app's own words: an ssh error never reaches the row.
@@ -52,15 +67,6 @@ impl Ssh {
     }
 }
 
-fn prelude() -> String {
-    format!(
-        "set -e\nd=\"$HOME\"/{f}\nlabel={l}\nplist=\"$HOME/Library/LaunchAgents/$label.plist\"\n\
-         old=\"$HOME/.yoke/yoked-log\"\n",
-        f = sh_quote(FOLDER),
-        l = sh_quote(LABEL)
-    )
-}
-
 /// Script lines that write `bytes` to `$tmp` with only this user able to read it.
 fn put(bytes: &[u8]) -> String {
     use base64::Engine;
@@ -76,10 +82,10 @@ fn put(bytes: &[u8]) -> String {
 }
 
 /// Write `bytes` to `$d/<name>` through a temp file beside it, mode 0600.
-fn write_file(name: &str, bytes: &[u8]) -> String {
+fn write_file(prelude: &str, name: &str, bytes: &[u8]) -> String {
     format!(
         "{p}(umask 077; mkdir -p \"$d\")\ntmp=\"$d\"/.{n}.tmp\nrm -f \"$tmp\"\n{put}mv -f \"$tmp\" \"$d\"/{n}\n",
-        p = prelude(),
+        p = prelude,
         n = sh_quote(name),
         put = put(bytes)
     )
@@ -99,26 +105,26 @@ impl Remote for Ssh {
              sum=$(shasum -a 256 \"$tmp\" 2>/dev/null) || {{ rm -f \"$tmp\"; echo '{SAYS}this Mac has no shasum to check the copy' >&2; exit 1; }}\n\
              if [ \"${{sum%% *}}\" != {sha} ]; then rm -f \"$tmp\"; echo \"{SAYS}the copy's SHA-256 didn't match\" >&2; exit 1; fi\n\
              chmod 755 \"$tmp\"\nmv -f \"$tmp\" \"$d/bin/yoked\"\n",
-            p = prelude(),
+            p = self.prelude,
             put = put(binary),
             sha = sh_quote(sha256)
         );
-        self.sh(host, "copying Yoke's server", &script).map(drop)
+        self.sh(host, "copying Yoke's node", &script).map(drop)
     }
 
     fn remove_binary(&self, host: &str) -> Result<(), String> {
         let script = format!(
             "{}rm -f \"$d/bin/yoked\" \"$d/bin/.yoked.new\"\n",
-            prelude()
+            self.prelude
         );
-        self.sh(host, "removing Yoke's server", &script).map(drop)
+        self.sh(host, "removing Yoke's node", &script).map(drop)
     }
 
     fn write_settings(&self, host: &str, json: &str) -> Result<(), String> {
         self.sh(
             host,
-            "writing the server's settings",
-            &write_file("machine.json", json.as_bytes()),
+            "writing the node's settings",
+            &write_file(&self.prelude, "machine.json", json.as_bytes()),
         )
         .map(drop)
     }
@@ -126,27 +132,9 @@ impl Remote for Ssh {
     fn remove_settings(&self, host: &str) -> Result<(), String> {
         let script = format!(
             "{}rm -f \"$d/machine.json\" \"$d/.machine.json.tmp\"\n",
-            prelude()
+            self.prelude
         );
-        self.sh(host, "removing the server's settings", &script)
-            .map(drop)
-    }
-
-    fn write_handoff(&self, host: &str, body: &str) -> Result<(), String> {
-        self.sh(
-            host,
-            "writing the handoff file",
-            &write_file("handoff", body.as_bytes()),
-        )
-        .map(drop)
-    }
-
-    fn remove_handoff(&self, host: &str) -> Result<(), String> {
-        let script = format!(
-            "{}rm -f \"$d/handoff\" \"$d/.handoff.tmp\" \"$d/handoff.err\"\n",
-            prelude()
-        );
-        self.sh(host, "removing the handoff file", &script)
+        self.sh(host, "removing the node's settings", &script)
             .map(drop)
     }
 
@@ -160,28 +148,32 @@ impl Remote for Ssh {
              sed \"s#@HOME@#$home#g\" \"$tmp\" > \"$plist\"\nrm -f \"$tmp\"\n\
              launchctl bootout \"gui/$(id -u)/$label\" >/dev/null 2>&1 || :\n\
              launchctl bootstrap \"gui/$(id -u)\" \"$plist\" 2>/dev/null || {{ sleep 1; launchctl bootstrap \"gui/$(id -u)\" \"$plist\"; }}\n",
-            p = prelude(),
+            p = self.prelude,
             put = put(plist.as_bytes())
         );
-        self.sh(host, "starting Yoke's server", &script).map(drop)
+        self.sh(host, "starting Yoke's node", &script).map(drop)
     }
 
     fn unload_agent(&self, host: &str) -> Result<(), String> {
-        let script = format!("{}{BOOTOUT}", prelude());
-        self.sh(host, "stopping Yoke's server", &script).map(drop)
+        let script = format!("{}{BOOTOUT}", self.prelude);
+        self.sh(host, "stopping Yoke's node", &script).map(drop)
     }
 
     fn restart_agent(&self, host: &str) -> Result<(), String> {
         let script = format!(
             "{}launchctl kickstart -k \"gui/$(id -u)/$label\"\n",
-            prelude()
+            self.prelude
         );
-        self.sh(host, "restarting Yoke's server", &script).map(drop)
+        self.sh(host, "restarting Yoke's node", &script).map(drop)
     }
 
-    fn handoff_err(&self, host: &str) -> Result<Option<String>, String> {
-        let script = format!("{}cat \"$d/handoff.err\" 2>/dev/null || :\n", prelude());
-        let out = self.sh(host, "reading why pairing waits", &script)?;
+    fn why_waiting(&self, host: &str, file: &str) -> Result<Option<String>, String> {
+        let script = format!(
+            "{}cat \"$d\"/{} 2>/dev/null || :\n",
+            self.prelude,
+            sh_quote(file)
+        );
+        let out = self.sh(host, "reading why the node waits", &script)?;
         let reason: String = out.trim().chars().take(200).collect();
         Ok((!reason.is_empty()).then_some(reason))
     }
@@ -193,9 +185,9 @@ impl Remote for Ssh {
             "{p}{BOOTOUT}{OLD_LOG}\
              if [ -d \"$d/log\" ]; then rm -rf \"$old\"; mv \"$d/log\" \"$old\"; touch \"$old\"; fi\n\
              rm -rf \"$d\"\n",
-            p = prelude()
+            p = self.prelude
         );
-        self.sh(host, "removing Yoke's server", &script).map(drop)
+        self.sh(host, "removing Yoke's node", &script).map(drop)
     }
 }
 
@@ -203,6 +195,11 @@ impl Remote for Ssh {
 mod tests {
     use super::*;
     use std::fs;
+
+    const LAYOUT: fn() -> Layout = || Layout {
+        label: "is.yoke.yoked",
+        folder: ".yoke/yoked",
+    };
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
@@ -224,30 +221,33 @@ mod tests {
         fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
         let home = home.to_path_buf();
         let path = format!("{}:/usr/bin:/bin", bin.display());
-        let ssh = Ssh::new(Box::new(move |_, script, _| {
-            use std::io::Write as _;
-            let mut child = std::process::Command::new("/bin/sh")
-                .env_clear()
-                .env("HOME", &home)
-                .env("PATH", &path)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|e| e.to_string())?;
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(script.as_bytes())
-                .map_err(|e| e.to_string())?;
-            let out = child.wait_with_output().map_err(|e| e.to_string())?;
-            Ok((
-                out.status.code().unwrap_or(-1),
-                String::from_utf8_lossy(&out.stdout).into(),
-                String::from_utf8_lossy(&out.stderr).into(),
-            ))
-        }));
+        let ssh = Ssh::new(
+            Box::new(move |_, script, _| {
+                use std::io::Write as _;
+                let mut child = std::process::Command::new("/bin/sh")
+                    .env_clear()
+                    .env("HOME", &home)
+                    .env("PATH", &path)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(script.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                let out = child.wait_with_output().map_err(|e| e.to_string())?;
+                Ok((
+                    out.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&out.stdout).into(),
+                    String::from_utf8_lossy(&out.stderr).into(),
+                ))
+            }),
+            LAYOUT(),
+        );
         (ssh, log)
     }
 
@@ -276,30 +276,26 @@ mod tests {
     }
 
     #[test]
-    fn the_handoff_file_is_private_and_its_body_never_in_the_script_as_text() {
+    fn the_settings_are_private_and_the_nodes_reason_for_waiting_is_read() {
         let home = tempfile::tempdir().unwrap();
         let (ssh, _) = local(home.path());
-        let body = r#"{"key":"a2V5","token":"secret-token"}"#;
-        assert!(!write_file("handoff", body.as_bytes()).contains("secret-token"));
-        ssh.write_handoff("imac", body).unwrap();
-        let f = home.path().join(".yoke/yoked/handoff");
-        assert_eq!(fs::read_to_string(&f).unwrap(), body);
+        let body = r#"{"owner":"a2V5"}"#;
+        ssh.write_settings("imac", body).unwrap();
+        let f = home.path().join(".yoke/yoked/machine.json");
         assert_eq!(
             fs::metadata(&f).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        assert_eq!(ssh.why_waiting("imac", "start.err").unwrap(), None);
         fs::write(
-            home.path().join(".yoke/yoked/handoff.err"),
+            home.path().join(".yoke/yoked/start.err"),
             "Log in on imac\n",
         )
         .unwrap();
         assert_eq!(
-            ssh.handoff_err("imac").unwrap().as_deref(),
+            ssh.why_waiting("imac", "start.err").unwrap().as_deref(),
             Some("Log in on imac")
         );
-        ssh.remove_handoff("imac").unwrap();
-        assert!(!f.exists());
-        assert_eq!(ssh.handoff_err("imac").unwrap(), None);
     }
 
     #[test]
@@ -317,8 +313,8 @@ mod tests {
     fn the_agent_is_written_with_this_home_and_loaded_restarted_and_unloaded() {
         let home = tempfile::tempdir().unwrap();
         let (ssh, log) = local(home.path());
-        let plist = super::super::plist(&["~/.yoke/yoked/bin/yoked".into()], "@HOME@");
-        ssh.load_agent("imac", &plist).unwrap();
+        let plist = "<plist><string>@HOME@/.yoke/yoked/bin/yoked</string></plist>\n";
+        ssh.load_agent("imac", plist).unwrap();
         let at = home.path().join("Library/LaunchAgents/is.yoke.yoked.plist");
         let written = fs::read_to_string(&at).unwrap();
         assert!(written.contains(&format!(
@@ -355,8 +351,8 @@ mod tests {
     fn a_home_with_sed_characters_is_written_as_it_is_and_no_login_is_named() {
         let dir = tempfile::Builder::new().prefix("a#b&c").tempdir().unwrap();
         let (ssh, _) = local(dir.path());
-        let plist = super::super::plist(&["~/bin/yoked".into()], "@HOME@");
-        ssh.load_agent("imac", &plist).unwrap();
+        let plist = "<plist><string>@HOME@/bin/yoked</string></plist>\n";
+        ssh.load_agent("imac", plist).unwrap();
         let written =
             fs::read_to_string(dir.path().join("Library/LaunchAgents/is.yoke.yoked.plist"))
                 .unwrap();
@@ -366,7 +362,7 @@ mod tests {
         )));
         fs::write(dir.path().join("logged-out"), "").unwrap();
         assert_eq!(
-            ssh.load_agent("imac", &plist).unwrap_err(),
+            ssh.load_agent("imac", plist).unwrap_err(),
             "no one is logged in on this Mac"
         );
     }
@@ -387,42 +383,50 @@ mod tests {
 
     #[test]
     fn a_failed_script_says_what_it_was_doing_in_the_apps_words() {
-        let ssh = Ssh::new(Box::new(|_, _, _| {
-            Ok((255, String::new(), "ssh: no route".into()))
-        }));
-        let other = Ssh::new(Box::new(|_, _, _| {
-            Ok((1, String::new(), "rm: denied".into()))
-        }));
+        let ssh = Ssh::new(
+            Box::new(|_, _, _| Ok((255, String::new(), "ssh: no route".into()))),
+            LAYOUT(),
+        );
+        let other = Ssh::new(
+            Box::new(|_, _, _| Ok((1, String::new(), "rm: denied".into()))),
+            LAYOUT(),
+        );
         assert_eq!(
             other.remove_binary("imac").unwrap_err(),
-            "removing Yoke's server on imac didn't work (exit 1)"
+            "removing Yoke's node on imac didn't work (exit 1)"
         );
         assert_eq!(
             ssh.remove_binary("imac").unwrap_err(),
             "imac didn't answer over SSH"
         );
         // A script cut off partway can exit 0 without reaching its end.
-        let cut = Ssh::new(Box::new(|_, _, _| Ok((0, "partial".into(), String::new()))));
+        let cut = Ssh::new(
+            Box::new(|_, _, _| Ok((0, "partial".into(), String::new()))),
+            LAYOUT(),
+        );
         assert_eq!(
             cut.remove_binary("imac").unwrap_err(),
             "imac didn't answer over SSH"
         );
-        let gone = Ssh::new(Box::new(|_, _, _| Err("timed out".into())));
+        let gone = Ssh::new(Box::new(|_, _, _| Err("timed out".into())), LAYOUT());
         assert_eq!(
             gone.remove_binary("imac").unwrap_err(),
             "imac didn't answer over SSH"
         );
         // A tool's own exit code is no refusal of the script's: its words stay off the row.
-        let tool = Ssh::new(Box::new(|_, _, _| {
-            Ok((
-                3,
-                String::new(),
-                "Boot-out failed: 3: No such process".into(),
-            ))
-        }));
+        let tool = Ssh::new(
+            Box::new(|_, _, _| {
+                Ok((
+                    3,
+                    String::new(),
+                    "Boot-out failed: 3: No such process".into(),
+                ))
+            }),
+            LAYOUT(),
+        );
         assert_eq!(
             tool.restart_agent("imac").unwrap_err(),
-            "restarting Yoke's server on imac didn't work (exit 3)"
+            "restarting Yoke's node on imac didn't work (exit 3)"
         );
     }
 }

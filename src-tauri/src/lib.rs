@@ -2245,7 +2245,7 @@ async fn worker_setup(
     })?
 }
 
-/// Each other Mac's pairing with Yoke's server, and whether this build can pair one.
+/// Each other Mac's pairing with Yoke's node, and whether this build can pair one.
 #[derive(serde::Serialize)]
 struct MachineRows {
     available: bool,
@@ -2269,7 +2269,7 @@ async fn machine_state(b: State<'_, Bridge>) -> R<MachineRows> {
     .await
 }
 
-/// Start pairing `host` with Yoke's server; `machine_state` follows it.
+/// Start pairing `host` with Yoke's node; `machine_state` follows it.
 #[tauri::command]
 async fn machine_pair(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>, host: String) -> R<()> {
     machine_in_background(&b, &s, host, "machine-pair", |ends, dir, host, stopped| {

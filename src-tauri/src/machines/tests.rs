@@ -8,10 +8,8 @@ struct World {
     fail: Option<&'static str>,
     /// What `welcome` answers, one per ask; the last one repeats. Empty means no answer.
     welcomes: Vec<Option<Welcome>>,
-    handoff_err: Option<String>,
-    keys: BTreeMap<String, [u8; 32]>,
+    why_waiting: Option<String>,
     settings: Option<String>,
-    handoff: Option<String>,
     plist: Option<String>,
 }
 
@@ -24,19 +22,6 @@ fn call(w: &W, name: &'static str) -> Result<(), String> {
         return Err(format!("{name} refused"));
     }
     Ok(())
-}
-
-struct R(W);
-impl Relay for R {
-    fn create_room(&self) -> Result<String, String> {
-        call(&self.0, "create_room").map(|()| "room-1".into())
-    }
-    fn make_token(&self, _: &str) -> Result<String, String> {
-        call(&self.0, "make_token").map(|()| "token-1".into())
-    }
-    fn revoke_token(&self, _: &str) -> Result<(), String> {
-        call(&self.0, "revoke_token")
-    }
 }
 
 struct M(W);
@@ -56,14 +41,6 @@ impl Remote for M {
     fn remove_settings(&self, _: &str) -> Result<(), String> {
         call(&self.0, "remove_settings")
     }
-    fn write_handoff(&self, _: &str, body: &str) -> Result<(), String> {
-        call(&self.0, "write_handoff")?;
-        self.0.lock().unwrap().handoff = Some(body.into());
-        Ok(())
-    }
-    fn remove_handoff(&self, _: &str) -> Result<(), String> {
-        call(&self.0, "remove_handoff")
-    }
     fn load_agent(&self, _: &str, plist: &str) -> Result<(), String> {
         call(&self.0, "load_agent")?;
         self.0.lock().unwrap().plist = Some(plist.into());
@@ -75,9 +52,10 @@ impl Remote for M {
     fn restart_agent(&self, _: &str) -> Result<(), String> {
         call(&self.0, "restart_agent")
     }
-    fn handoff_err(&self, _: &str) -> Result<Option<String>, String> {
-        call(&self.0, "handoff_err")?;
-        Ok(self.0.lock().unwrap().handoff_err.clone())
+    fn why_waiting(&self, _: &str, file: &str) -> Result<Option<String>, String> {
+        assert_eq!(file, "start.err");
+        call(&self.0, "why_waiting")?;
+        Ok(self.0.lock().unwrap().why_waiting.clone())
     }
     fn remove_all(&self, _: &str) -> Result<(), String> {
         call(&self.0, "remove_all")
@@ -92,19 +70,16 @@ impl Yoked for Y {
     fn version(&self) -> String {
         "1.2.0".into()
     }
-    fn protocol(&self) -> u32 {
-        1
+    fn plist(&self, home: &str) -> String {
+        format!("<string>{home}/.yoke/yoked/bin/yoked</string>")
     }
-    fn program(&self) -> Vec<String> {
-        vec!["~/.yoke/yoked/bin/yoked".into()]
+    fn settings(&self, owner: &str) -> String {
+        format!("{{\"owner\":\"{owner}\"}}")
     }
-    fn settings(&self, room: &str) -> String {
-        format!("{{\"room\":\"{room}\"}}")
+    fn waiting_file(&self) -> &'static str {
+        "start.err"
     }
-    fn handoff(&self, _: &[u8; 32], token: &str) -> String {
-        format!("{{\"token\":\"{token}\"}}")
-    }
-    fn welcome(&self, _: &str, _: &[u8; 32], _: &str) -> Result<Option<Welcome>, String> {
+    fn welcome(&self, _: &str) -> Result<Option<Welcome>, String> {
         let mut w = self.0.lock().unwrap();
         w.calls.push("welcome".into());
         let next = if w.welcomes.len() > 1 {
@@ -118,31 +93,26 @@ impl Yoked for Y {
 
 struct K(W);
 impl Keys for K {
-    fn set(&self, host: &str, key: &[u8; 32]) -> Result<(), String> {
-        call(&self.0, "key_set")?;
-        self.0.lock().unwrap().keys.insert(host.into(), *key);
-        Ok(())
-    }
-    fn get(&self, host: &str) -> Result<Option<[u8; 32]>, String> {
-        Ok(self.0.lock().unwrap().keys.get(host).copied())
-    }
-    fn delete(&self, host: &str) -> Result<(), String> {
-        call(&self.0, "key_delete")?;
-        self.0.lock().unwrap().keys.remove(host);
-        Ok(())
+    fn own(&self) -> Result<String, String> {
+        call(&self.0, "own_key").map(|()| "this-mac-key".into())
     }
 }
 
-fn welcome(version: &str, protocol: u32) -> Option<Welcome> {
+/// A `welcome` from node key `imac-key` unless `key` says otherwise.
+fn welcome(version: &str, compatible: bool) -> Option<Welcome> {
+    keyed(version, compatible, "imac-key")
+}
+
+fn keyed(version: &str, compatible: bool, key: &str) -> Option<Welcome> {
     Some(Welcome {
         version: version.into(),
-        protocol,
+        compatible,
+        key: key.into(),
     })
 }
 
 fn ends(w: &W) -> Ends {
     Ends {
-        relay: Box::new(R(w.clone())),
         remote: Box::new(M(w.clone())),
         yoked: Box::new(Y(w.clone())),
         keys: Box::new(K(w.clone())),
@@ -168,9 +138,9 @@ fn calls(w: &W) -> Vec<String> {
 const NEVER: &dyn Fn() -> bool = &|| false;
 
 #[test]
-fn pairing_runs_each_step_in_order_and_ends_paired() {
+fn pairing_runs_each_step_in_order_and_pins_the_nodes_key() {
     let dir = tempfile::tempdir().unwrap();
-    let w = world(vec![welcome("1.2.0", 1)]);
+    let w = world(vec![welcome("1.2.0", true)]);
     let m = pair(&ends(&w), dir.path(), "imac", NEVER);
     assert_eq!(
         m.state,
@@ -178,83 +148,50 @@ fn pairing_runs_each_step_in_order_and_ends_paired() {
             version: "1.2.0".into()
         }
     );
+    assert_eq!(m.key.as_deref(), Some("imac-key"));
     assert_eq!(
         calls(&w),
         [
-            "create_room",
-            "key_set",
-            "make_token",
+            "own_key",
             "install",
             "write_settings",
-            "write_handoff",
             "load_agent",
             "welcome"
         ]
     );
     let w = w.lock().unwrap();
-    assert!(w.handoff.as_deref().unwrap().contains("token-1"));
-    assert!(w.keys.contains_key("imac"));
-    let plist = w.plist.as_deref().unwrap();
-    assert!(plist.contains("<string>@HOME@/.yoke/yoked/bin/yoked</string>"));
-    assert!(plist.contains("<key>SuccessfulExit</key>\n    <false/>"));
-    // The row and the log are plain files in the app folder, the token in neither.
+    // The node is told whose it is: this Mac's public key, never a secret.
+    assert_eq!(w.settings.as_deref(), Some(r#"{"owner":"this-mac-key"}"#));
+    assert_eq!(
+        w.plist.as_deref(),
+        Some("<string>@HOME@/.yoke/yoked/bin/yoked</string>")
+    );
     let row = Machines::new(dir.path()).get("imac");
-    assert_eq!(row.room.as_deref(), Some("room-1"));
+    assert_eq!(row.key.as_deref(), Some("imac-key"));
     let log = std::fs::read_to_string(dir.path().join(LOG_FILE)).unwrap();
     assert!(log.contains("\"action\":\"pair\"") && log.contains("\"undo\":\"unpair\""));
-    let state = std::fs::read_to_string(dir.path().join(STATE_FILE)).unwrap();
-    assert!(!state.contains("token-1") && !log.contains("token-1"));
 }
 
 #[test]
 fn each_failed_step_is_named_and_what_came_before_is_undone_in_reverse() {
     // A step on the other Mac may stop partway, so it is undone too.
-    let cases: [(&str, Step, &[&str]); 7] = [
-        ("create_room", Step::Room, &[]),
-        ("key_set", Step::Key, &[]),
-        ("make_token", Step::Token, &["key_delete"]),
-        (
-            "install",
-            Step::Copy,
-            &["remove_binary", "revoke_token", "key_delete"],
-        ),
+    let cases: [(&str, Step, &[&str]); 4] = [
+        ("own_key", Step::Key, &[]),
+        ("install", Step::Copy, &["remove_binary"]),
         (
             "write_settings",
             Step::Settings,
-            &[
-                "remove_settings",
-                "remove_binary",
-                "revoke_token",
-                "key_delete",
-            ],
-        ),
-        (
-            "write_handoff",
-            Step::Handoff,
-            &[
-                "remove_handoff",
-                "remove_settings",
-                "remove_binary",
-                "revoke_token",
-                "key_delete",
-            ],
+            &["remove_settings", "remove_binary"],
         ),
         (
             "load_agent",
             Step::Agent,
-            &[
-                "unload_agent",
-                "remove_handoff",
-                "remove_settings",
-                "remove_binary",
-                "revoke_token",
-                "key_delete",
-            ],
+            &["unload_agent", "remove_settings", "remove_binary"],
         ),
     ];
     for (op, failed, undone) in cases {
         let dir = tempfile::tempdir().unwrap();
-        let w = world(vec![welcome("1.2.0", 1)]);
+        let w = world(vec![welcome("1.2.0", true)]);
         w.lock().unwrap().fail = Some(op);
         let m = pair(&ends(&w), dir.path(), "imac", NEVER);
         assert_eq!(
@@ -268,18 +205,17 @@ fn each_failed_step_is_named_and_what_came_before_is_undone_in_reverse() {
         let all = calls(&w);
         let after = &all[all.iter().position(|c| c == op).unwrap() + 1..];
         assert_eq!(after, undone, "{op}");
-        assert!(m.done.is_empty(), "{op}");
-        assert!(w.lock().unwrap().keys.is_empty(), "{op}");
+        assert!(m.done.is_empty() && m.key.is_none(), "{op}");
         let log = std::fs::read_to_string(dir.path().join(LOG_FILE)).unwrap();
         assert!(log.contains(&format!("failed: {}", failed.label())), "{op}");
     }
 }
 
 #[test]
-fn with_no_welcome_the_row_names_handoff_err_and_after_the_deadline_all_is_undone() {
+fn with_no_welcome_the_row_says_why_the_node_waits_and_after_the_deadline_all_is_undone() {
     let dir = tempfile::tempdir().unwrap();
     let w = world(vec![None]);
-    w.lock().unwrap().handoff_err = Some("Log in on imac to finish pairing".into());
+    w.lock().unwrap().why_waiting = Some("Log in on imac to finish pairing".into());
     let e = ends(&w);
     let seen = Arc::new(Mutex::new(None));
     // one-shot: a thread that watches the row while the test pairs
@@ -315,15 +251,8 @@ fn with_no_welcome_the_row_names_handoff_err_and_after_the_deadline_all_is_undon
     );
     let all = calls(&w);
     assert_eq!(
-        all[all.len() - 6..],
-        [
-            "unload_agent",
-            "remove_handoff",
-            "remove_settings",
-            "remove_binary",
-            "revoke_token",
-            "key_delete"
-        ]
+        all[all.len() - 3..],
+        ["unload_agent", "remove_settings", "remove_binary"]
     );
 }
 
@@ -341,9 +270,9 @@ fn a_pairing_with_no_welcome_at_all_is_undone_after_the_deadline() {
             reason: "No answer in 10 minutes".into()
         }
     );
-    assert!(calls(&w).contains(&"revoke_token".to_string()));
+    assert!(calls(&w).contains(&"remove_binary".to_string()));
     // The row offers to pair again: a second pairing starts over.
-    w.lock().unwrap().welcomes = vec![welcome("1.2.0", 1)];
+    w.lock().unwrap().welcomes = vec![welcome("1.2.0", true)];
     let again = pair(&ends(&w), dir.path(), "imac", NEVER);
     assert!(matches!(again.state, State::Paired { .. }));
 }
@@ -360,13 +289,13 @@ fn stop_ends_the_wait_and_undoes_the_pairing() {
             ..
         }
     ));
-    assert!(w.lock().unwrap().keys.is_empty());
+    assert!(m.done.is_empty());
 }
 
 #[test]
-fn an_older_welcome_reinstalls_and_a_new_welcome_follows() {
+fn an_older_welcome_reinstalls_and_a_new_welcome_from_the_same_key_follows() {
     let dir = tempfile::tempdir().unwrap();
-    let w = world(vec![welcome("1.1.0", 1), welcome("1.2.0", 1)]);
+    let w = world(vec![welcome("1.1.0", true), welcome("1.2.0", true)]);
     let m = pair(&ends(&w), dir.path(), "imac", NEVER);
     assert_eq!(
         m.state,
@@ -389,12 +318,60 @@ fn an_older_welcome_reinstalls_and_a_new_welcome_follows() {
 }
 
 #[test]
-fn a_paired_mac_with_another_protocol_major_needs_update_and_update_fixes_it() {
+fn a_new_welcome_from_another_key_during_pairing_fails_it() {
     let dir = tempfile::tempdir().unwrap();
-    let w = world(vec![welcome("1.2.0", 1)]);
+    let w = world(vec![
+        welcome("1.1.0", true),
+        keyed("1.2.0", true, "other-key"),
+    ]);
+    let m = pair(&ends(&w), dir.path(), "imac", NEVER);
+    assert_eq!(
+        m.state,
+        State::Failed {
+            step: Step::Welcome,
+            reason: "The node answered with another key".into()
+        }
+    );
+    assert!(m.key.is_none());
+}
+
+#[test]
+fn a_paired_mac_answering_with_another_key_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![welcome("1.2.0", true)]);
     let e = ends(&w);
     pair(&e, dir.path(), "imac", NEVER);
-    let m = on_welcome(&e, dir.path(), "imac", &welcome("2.0.0", 2).unwrap(), NEVER);
+    w.lock().unwrap().calls.clear();
+    let m = on_welcome(
+        &e,
+        dir.path(),
+        "imac",
+        &keyed("1.2.0", true, "other-key").unwrap(),
+        NEVER,
+    );
+    assert_eq!(m.state, State::KeyChanged);
+    assert_eq!(m.key.as_deref(), Some("imac-key"), "the pin stays");
+    assert!(calls(&w).is_empty());
+    // Only unpairing and pairing again pins a new key.
+    unpair(&e, dir.path(), "imac").unwrap();
+    w.lock().unwrap().welcomes = vec![keyed("1.2.0", true, "other-key")];
+    let m = pair(&e, dir.path(), "imac", NEVER);
+    assert_eq!(m.key.as_deref(), Some("other-key"));
+}
+
+#[test]
+fn a_paired_mac_in_another_protocol_needs_update_and_update_fixes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![welcome("1.2.0", true)]);
+    let e = ends(&w);
+    pair(&e, dir.path(), "imac", NEVER);
+    let m = on_welcome(
+        &e,
+        dir.path(),
+        "imac",
+        &welcome("2.0.0", false).unwrap(),
+        NEVER,
+    );
     assert_eq!(
         m.state,
         State::NeedsUpdate {
@@ -413,39 +390,79 @@ fn a_paired_mac_with_another_protocol_major_needs_update_and_update_fixes_it() {
 }
 
 #[test]
-fn a_paired_mac_with_an_older_server_is_updated_on_its_welcome() {
+fn a_paired_mac_with_an_older_node_is_updated_on_its_welcome() {
     let dir = tempfile::tempdir().unwrap();
-    let w = world(vec![welcome("1.2.0", 1)]);
+    let w = world(vec![welcome("1.2.0", true)]);
     let e = ends(&w);
     pair(&e, dir.path(), "imac", NEVER);
     w.lock().unwrap().calls.clear();
-    let m = on_welcome(&e, dir.path(), "imac", &welcome("1.0.9", 1).unwrap(), NEVER);
+    let m = on_welcome(
+        &e,
+        dir.path(),
+        "imac",
+        &welcome("1.0.9", true).unwrap(),
+        NEVER,
+    );
     assert!(matches!(m.state, State::Paired { .. }));
     assert_eq!(calls(&w), ["install", "restart_agent", "welcome"]);
 }
 
 #[test]
-fn unpair_revokes_the_token_first_then_removes_the_agent_and_logs_its_undo() {
+fn an_update_that_doesnt_go_keeps_the_row_and_says_why_and_waits_an_hour_to_try_again() {
     let dir = tempfile::tempdir().unwrap();
-    let w = world(vec![welcome("1.2.0", 1)]);
+    let w = world(vec![welcome("1.2.0", true)]);
+    let e = ends(&w);
+    pair(&e, dir.path(), "imac", NEVER);
+    w.lock().unwrap().fail = Some("restart_agent");
+    w.lock().unwrap().calls.clear();
+    let old = welcome("1.0.9", true).unwrap();
+    let m = on_welcome(&e, dir.path(), "imac", &old, NEVER);
+    assert_eq!(
+        m.state,
+        State::Paired {
+            version: "1.0.9".into()
+        }
+    );
+    assert_eq!(m.problem.as_deref(), Some("restart_agent refused"));
+    assert_eq!(calls(&w), ["install", "restart_agent"]);
+    w.lock().unwrap().calls.clear();
+    on_welcome(&e, dir.path(), "imac", &old, NEVER);
+    assert!(calls(&w).is_empty(), "no second update within the hour");
+    // Stop holds an update back too.
+    let rows = Machines::new(dir.path());
+    let mut row = rows.get("imac");
+    row.tried = 0;
+    rows.put(&row).unwrap();
+    on_welcome(&e, dir.path(), "imac", &old, &|| true);
+    assert!(calls(&w).is_empty());
+}
+
+#[test]
+fn unpair_forgets_the_key_and_removes_the_node_and_logs_its_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![welcome("1.2.0", true)]);
     let e = ends(&w);
     pair(&e, dir.path(), "imac", NEVER);
     w.lock().unwrap().calls.clear();
     let m = unpair(&e, dir.path(), "imac").unwrap();
     assert_eq!(m.state, State::Unpaired);
-    assert_eq!(calls(&w), ["revoke_token", "key_delete", "remove_all"]);
+    assert_eq!(calls(&w), ["remove_all"]);
     assert!(Machines::new(dir.path()).all().is_empty());
     let log = std::fs::read_to_string(dir.path().join(LOG_FILE)).unwrap();
-    let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
-    assert_eq!(last["action"], "unpair");
-    assert_eq!(last["undo"], "pair");
-    assert_eq!(last["room"], "room-1");
+    let lines: Vec<serde_json::Value> = log
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let first = &lines[lines.len() - 2];
+    assert_eq!(first["action"], "unpair");
+    assert_eq!(first["key"], "imac-key");
+    assert_eq!(first["undo"], "pair");
 }
 
 #[test]
-fn unpair_without_ssh_still_cuts_the_mac_off_and_keeps_the_row_until_it_reaches_it() {
+fn unpair_without_ssh_forgets_the_key_and_keeps_the_row_until_it_reaches_the_mac() {
     let dir = tempfile::tempdir().unwrap();
-    let w = world(vec![welcome("1.2.0", 1)]);
+    let w = world(vec![welcome("1.2.0", true)]);
     let e = ends(&w);
     pair(&e, dir.path(), "imac", NEVER);
     w.lock().unwrap().fail = Some("remove_all");
@@ -453,67 +470,16 @@ fn unpair_without_ssh_still_cuts_the_mac_off_and_keeps_the_row_until_it_reaches_
     assert_eq!(
         m.state,
         State::Leftover {
-            reason: "its server stays until imac is reachable: remove_all refused".into()
+            reason: "its node keeps running until imac is reachable: remove_all refused".into()
         }
     );
-    assert!(calls(&w).contains(&"revoke_token".to_string()));
-    let log = std::fs::read_to_string(dir.path().join(LOG_FILE)).unwrap();
-    assert!(log.contains("its server stays until imac is reachable"));
-    // The row stays until Unpair reaches the Mac.
+    assert!(m.key.is_none());
     w.lock().unwrap().fail = None;
     assert_eq!(
         unpair(&e, dir.path(), "imac").unwrap().state,
         State::Unpaired
     );
     assert!(Machines::new(dir.path()).all().is_empty());
-}
-
-#[test]
-fn unpair_keeps_the_mac_paired_when_the_relay_wont_revoke() {
-    let dir = tempfile::tempdir().unwrap();
-    let w = world(vec![welcome("1.2.0", 1)]);
-    let e = ends(&w);
-    pair(&e, dir.path(), "imac", NEVER);
-    w.lock().unwrap().fail = Some("revoke_token");
-    w.lock().unwrap().calls.clear();
-    assert!(unpair(&e, dir.path(), "imac").is_err());
-    assert_eq!(calls(&w), ["revoke_token"]);
-    assert!(matches!(
-        Machines::new(dir.path()).get("imac").state,
-        State::Paired { .. }
-    ));
-}
-
-#[test]
-fn a_pairing_interrupted_by_quitting_is_undone_at_the_next_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let rows = Machines::new(dir.path());
-    let mut m = Machine::unpaired("imac");
-    m.room = Some("room-1".into());
-    m.done = vec![Step::Room, Step::Key, Step::Token, Step::Copy];
-    m.state = State::Pairing {
-        step: Step::Settings,
-        reason: None,
-    };
-    rows.put(&m).unwrap();
-    let w = world(vec![]);
-    settle_interrupted(&ends(&w), dir.path());
-    assert_eq!(calls(&w), ["remove_binary", "revoke_token", "key_delete"]);
-    assert_eq!(
-        rows.get("imac").state,
-        State::Failed {
-            step: Step::Settings,
-            reason: "Yoke quit while pairing".into()
-        }
-    );
-}
-
-#[test]
-fn versions_compare_by_number() {
-    assert!(older("0.1.9", "0.1.10"));
-    assert!(!older("0.1.10", "0.1.9"));
-    assert!(!older("1.2.0", "1.2.0"));
-    assert!(older("v1.2", "1.2.1"));
 }
 
 #[test]
@@ -528,37 +494,26 @@ fn unpair_refuses_a_mac_that_isnt_paired() {
 }
 
 #[test]
-fn an_update_that_doesnt_go_keeps_the_row_and_says_why_and_waits_an_hour_to_try_again() {
+fn a_pairing_interrupted_by_quitting_is_undone_at_the_next_start() {
     let dir = tempfile::tempdir().unwrap();
-    let w = world(vec![welcome("1.2.0", 1)]);
-    let e = ends(&w);
-    pair(&e, dir.path(), "imac", NEVER);
-    w.lock().unwrap().fail = Some("restart_agent");
-    w.lock().unwrap().calls.clear();
-    let m = on_welcome(&e, dir.path(), "imac", &welcome("1.0.9", 1).unwrap(), NEVER);
+    let rows = Machines::new(dir.path());
+    let mut m = Machine::unpaired("imac");
+    m.done = vec![Step::Key, Step::Copy, Step::Settings];
+    m.state = State::Pairing {
+        step: Step::Settings,
+        reason: None,
+    };
+    rows.put(&m).unwrap();
+    let w = world(vec![]);
+    settle_interrupted(&ends(&w), dir.path());
+    assert_eq!(calls(&w), ["remove_settings", "remove_binary"]);
     assert_eq!(
-        m.state,
-        State::Paired {
-            version: "1.0.9".into()
+        rows.get("imac").state,
+        State::Failed {
+            step: Step::Settings,
+            reason: "Yoke quit while pairing".into()
         }
     );
-    assert_eq!(m.problem.as_deref(), Some("restart_agent refused"));
-    assert_eq!(calls(&w), ["install", "restart_agent"]);
-    w.lock().unwrap().calls.clear();
-    on_welcome(&e, dir.path(), "imac", &welcome("1.0.9", 1).unwrap(), NEVER);
-    assert!(calls(&w).is_empty(), "no second update within the hour");
-    // Stop holds an update back too.
-    let mut row = Machines::new(dir.path()).get("imac");
-    row.tried = 0;
-    Machines::new(dir.path()).put(&row).unwrap();
-    on_welcome(
-        &e,
-        dir.path(),
-        "imac",
-        &welcome("1.0.9", 1).unwrap(),
-        &|| true,
-    );
-    assert!(calls(&w).is_empty());
 }
 
 #[test]
@@ -566,9 +521,9 @@ fn a_mac_is_taken_by_one_thread_at_a_time_and_settling_skips_it() {
     let dir = tempfile::tempdir().unwrap();
     let rows = Machines::new(dir.path());
     let mut m = Machine::unpaired("busy-mac");
-    m.done = vec![Step::Room, Step::Key];
+    m.done = vec![Step::Key, Step::Copy];
     m.state = State::Pairing {
-        step: Step::Token,
+        step: Step::Copy,
         reason: None,
     };
     rows.put(&m).unwrap();
@@ -580,24 +535,46 @@ fn a_mac_is_taken_by_one_thread_at_a_time_and_settling_skips_it() {
     assert_eq!(rows.get("busy-mac"), m);
     drop(held);
     settle_interrupted(&ends(&w), dir.path());
-    assert_eq!(calls(&w), ["key_delete"]);
+    assert_eq!(calls(&w), ["remove_binary"]);
 }
 
 #[test]
 fn a_failed_pairing_with_steps_not_undone_is_undone_before_it_pairs_again() {
     let dir = tempfile::tempdir().unwrap();
     let w = world(vec![None]);
-    w.lock().unwrap().fail = Some("revoke_token");
+    w.lock().unwrap().fail = Some("remove_binary");
     let m = pair(&ends(&w), dir.path(), "imac", &|| true);
-    assert_eq!(m.done, [Step::Token]);
+    assert_eq!(m.done, [Step::Copy]);
     let State::Failed { reason, .. } = &m.state else {
         panic!("{m:?}")
     };
     assert!(reason.contains("Not undone yet"), "{reason}");
     w.lock().unwrap().fail = None;
-    w.lock().unwrap().welcomes = vec![welcome("1.2.0", 1)];
+    w.lock().unwrap().welcomes = vec![welcome("1.2.0", true)];
     w.lock().unwrap().calls.clear();
     let m = pair(&ends(&w), dir.path(), "imac", NEVER);
     assert!(matches!(m.state, State::Paired { .. }));
-    assert_eq!(calls(&w)[..2], ["revoke_token", "create_room"]);
+    assert_eq!(calls(&w)[..2], ["remove_binary", "own_key"]);
+}
+
+#[test]
+fn this_macs_node_key_is_ed25519_and_its_public_half_is_32_bytes_in_base64url() {
+    use base64::Engine;
+    let doc = new_key().unwrap();
+    let public = public_of(&doc).unwrap();
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(&public)
+        .unwrap();
+    assert_eq!(raw.len(), 32);
+    assert_eq!(public_of(&doc).unwrap(), public, "the same key every time");
+    assert_ne!(public_of(&new_key().unwrap()).unwrap(), public);
+    assert!(public_of(b"not a key").is_err());
+}
+
+#[test]
+fn versions_compare_by_number() {
+    assert!(older("0.1.9", "0.1.10"));
+    assert!(!older("0.1.10", "0.1.9"));
+    assert!(!older("1.2.0", "1.2.0"));
+    assert!(older("v1.2", "1.2.1"));
 }

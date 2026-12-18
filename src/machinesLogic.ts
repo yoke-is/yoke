@@ -1,12 +1,13 @@
-// What Settings → Macs says about each Mac's pairing with Yoke's server (the Rust `Machine`).
+// What Settings → Macs says about each Mac's pairing with Yoke's node (the Rust `Machine`).
 
-export type Step = "room" | "key" | "token" | "copy" | "settings" | "handoff" | "agent" | "welcome";
+export type Step = "key" | "copy" | "settings" | "agent" | "welcome";
 
 export type Machine = { host: string; problem?: string | null } & (
   | { state: "unpaired" }
   | { state: "pairing"; step: Step; reason: string | null }
   | { state: "paired"; version: string }
   | { state: "needs_update"; version: string }
+  | { state: "key_changed" }
   | { state: "failed"; step: Step; reason: string }
   | { state: "leftover"; reason: string }
 );
@@ -19,26 +20,20 @@ export interface MachineRows {
 
 /** What a step does, as "Couldn't …" names a failed one. */
 const DOES: Record<Step, string> = {
-  room: "make the Mac's room on the relay",
-  key: "save the Mac's key here",
-  token: "get the Mac's token from the relay",
-  copy: "copy Yoke's server to the Mac",
-  settings: "write the server's settings",
-  handoff: "hand the key and token to the Mac",
-  agent: "start Yoke's server",
-  welcome: "hear from Yoke's server",
+  key: "read this Mac's node key",
+  copy: "copy Yoke's node to the Mac",
+  settings: "write the node's settings",
+  agent: "start Yoke's node",
+  welcome: "hear from Yoke's node",
 };
 
 /** What a step is doing while it runs. */
 const DOING: Record<Step, string> = {
-  room: "Making the Mac's room",
-  key: "Saving the Mac's key",
-  token: "Getting the Mac's token",
-  copy: "Copying Yoke's server",
-  settings: "Writing the server's settings",
-  handoff: "Handing over the key and token",
-  agent: "Starting Yoke's server",
-  welcome: "Waiting for Yoke's server to answer",
+  key: "Reading this Mac's node key",
+  copy: "Copying Yoke's node",
+  settings: "Writing the node's settings",
+  agent: "Starting Yoke's node",
+  welcome: "Waiting for Yoke's node to answer",
 };
 
 export type Action = "pair" | "update" | "unpair";
@@ -65,14 +60,17 @@ export function machineLine(host: string, m: Machine | undefined, available: boo
       return { text: m.reason ? `Pairing waits: ${m.reason}` : `${DOING[m.step]}…`, tone: m.reason ? "warn" : "muted", action: null };
     case "paired":
       return m.problem
-        ? { text: `Agents stay connected. Updating Yoke's server didn't work: ${m.problem}`, tone: "warn", action: unpair("Unpair") }
+        ? { text: `Agents stay connected. Updating Yoke's node didn't work: ${m.problem}`, tone: "warn", action: unpair("Unpair") }
         : { text: "Agents stay connected", tone: "ok", action: unpair("Unpair") };
     case "needs_update":
       return {
-        text: m.problem ? `${host} needs Yoke's server updated. The last try didn't work: ${m.problem}` : `${host} needs Yoke's server updated`,
+        text: m.problem ? `${host} needs Yoke's node updated. The last try didn't work: ${m.problem}` : `${host} needs Yoke's node updated`,
         tone: "warn",
         action: available && ours ? { kind: "update", label: "Update" } : unpair("Unpair"),
       };
+    case "key_changed":
+      // Another Mac may be answering in its place: nothing goes to it until the person pairs again.
+      return { text: `${host} answered with a different key, so Yoke stopped using it. Unpair, then pair it again if you changed it`, tone: "error", action: unpair("Unpair") };
     case "failed":
       return { text: `Couldn't ${DOES[m.step]}: ${m.reason}`, tone: "error", action: pair ?? unpair("Remove") };
     case "leftover":

@@ -91,8 +91,8 @@ it("shows each Mac's pairing with its one control, and a paired Mac with no proj
   const rows = {
     available: true,
     machines: [
-      { host: "imac.local", state: "failed", step: "agent", reason: "imac.local didn't answer over SSH", room: null, done: [], started: 0 },
-      { host: "old.local", state: "paired", version: "0.1.28", room: "r", done: [], started: 0 },
+      { host: "imac.local", state: "failed", step: "agent", reason: "imac.local didn't answer over SSH", key: null, done: [], started: 0 },
+      { host: "old.local", state: "paired", version: "0.1.28", key: "k", done: [], started: 0 },
     ],
   };
   const call = backend(() => [card({ host: "air.local" }), card({ host: "imac.local" })], () => rows);
@@ -102,7 +102,7 @@ it("shows each Mac's pairing with its one control, and a paired Mac with no proj
   const rowsShown = [...s.element.querySelectorAll(".macs li")];
   expect(rowsShown.map((r) => r.querySelector("strong")!.textContent)).toEqual(["air.local", "imac.local", "old.local"]);
   expect(rowsShown[0].querySelector("button.mac-pair")!.textContent).toBe("Keep agents connected");
-  expect(rowsShown[1].querySelector(".mac-pairing")!.textContent).toBe("Couldn't start Yoke's server: imac.local didn't answer over SSH");
+  expect(rowsShown[1].querySelector(".mac-pairing")!.textContent).toBe("Couldn't start Yoke's node: imac.local didn't answer over SSH");
   expect(rowsShown[1].querySelector("button.mac-pair")).not.toBeNull();
   expect(rowsShown[2].querySelector(".mac-pairing")!.textContent).toBe("Agents stay connected");
   rowsShown[2].querySelector<HTMLButtonElement>("button.mac-unpair")!.click();
@@ -116,7 +116,7 @@ it("offers no pairing in a build that can't pair, and says why an action was ref
   expect(quiet.element.querySelector("button.mac-pair")).toBeNull();
   quiet.stop();
   const call = vi.fn(async (cmd: string) => {
-    if (cmd === "machine_pair") throw { kind: "stopped", message: "Everything is stopped. Resume to pair a Mac with Yoke's server." };
+    if (cmd === "machine_pair") throw { kind: "stopped", message: "Everything is stopped. Resume to pair a Mac with Yoke's node." };
     return cmd === "machine_state" ? { available: true, machines: [] } : [card({ host: "imac.local" })];
   });
   const s = macsSection(call as never);
@@ -125,18 +125,18 @@ it("offers no pairing in a build that can't pair, and says why an action was ref
   s.element.querySelector<HTMLButtonElement>("button.mac-pair")!.click();
   await settle();
   await settle();
-  expect(s.element.querySelector(".mac-action-error")!.textContent).toBe("Everything is stopped. Resume to pair a Mac with Yoke's server.");
+  expect(s.element.querySelector(".mac-action-error")!.textContent).toBe("Everything is stopped. Resume to pair a Mac with Yoke's node.");
 });
 
 it("follows a pairing every 2 seconds until it ends", async () => {
   vi.useFakeTimers();
-  let rows = { available: true, machines: [{ host: "imac.local", state: "pairing", step: "copy", reason: null, room: null, done: [], started: 0 }] };
+  let rows = { available: true, machines: [{ host: "imac.local", state: "pairing", step: "copy", reason: null, key: null, done: [], started: 0 }] };
   const call = backend(() => [card({ host: "imac.local" })], () => rows);
   const s = macsSection(call as never);
   stop = s.stop;
   await vi.advanceTimersByTimeAsync(0);
-  expect(s.element.querySelector(".mac-pairing")!.textContent).toBe("Copying Yoke's server…");
-  rows = { available: true, machines: [{ host: "imac.local", state: "paired", version: "1", room: "r", done: [], started: 0 }] as never };
+  expect(s.element.querySelector(".mac-pairing")!.textContent).toBe("Copying Yoke's node…");
+  rows = { available: true, machines: [{ host: "imac.local", state: "paired", version: "1", key: "k", done: [], started: 0 }] as never };
   await vi.advanceTimersByTimeAsync(2_000);
   expect(s.element.querySelector(".mac-pairing")!.textContent).toBe("Agents stay connected");
   const reads = call.mock.calls.filter(([c]) => c === "machine_state").length;
@@ -145,7 +145,7 @@ it("follows a pairing every 2 seconds until it ends", async () => {
 });
 
 it("updates from its row, keeps the last pairings when a read of them fails, and names a refusal under its own Mac", async () => {
-  let rows: unknown = { available: true, machines: [{ host: "imac.local", state: "needs_update", version: "2", room: "r", done: [], started: 0 }] };
+  let rows: unknown = { available: true, machines: [{ host: "imac.local", state: "needs_update", version: "2", key: "k", done: [], started: 0 }] };
   let refuse = false;
   const call = vi.fn(async (cmd: string) => {
     if (cmd === "machine_update" && refuse) throw "imac.local is already being paired or updated.";
@@ -167,7 +167,7 @@ it("updates from its row, keeps the last pairings when a read of them fails, and
   imac().querySelector<HTMLButtonElement>("button.mac-update")!.click();
   await settle();
   await settle();
-  expect(imac().querySelector(".mac-pairing")!.textContent).toBe("imac.local needs Yoke's server updated");
+  expect(imac().querySelector(".mac-pairing")!.textContent).toBe("imac.local needs Yoke's node updated");
   expect(imac().querySelector(".mac-action-error")!.textContent).toBe("imac.local is already being paired or updated.");
   expect(s.element.querySelectorAll(".mac-action-error")).toHaveLength(1);
 });
@@ -179,7 +179,7 @@ it("reads again after an action that came while a read was on its way", async ()
   const call = vi.fn((cmd: string) => {
     if (cmd === "kitchens_overview") return new Promise<KitchenCard[]>((r) => kitchens.push(r));
     if (cmd === "machine_pair") { paired = true; return Promise.resolve(null); }
-    return Promise.resolve({ available: true, machines: paired ? [{ host: "imac.local", state: "pairing", step: "room", reason: null, room: null, done: [], started: 0 }] : [] });
+    return Promise.resolve({ available: true, machines: paired ? [{ host: "imac.local", state: "pairing", step: "key", reason: null, key: null, done: [], started: 0 }] : [] });
   });
   const s = macsSection(call as never);
   stop = s.stop;
@@ -196,5 +196,5 @@ it("reads again after an action that came while a read was on its way", async ()
   expect(kitchens).toHaveLength(1);
   kitchens.shift()!([card({ host: "imac.local" })]);
   await vi.advanceTimersByTimeAsync(0);
-  expect(s.element.querySelector(".mac-pairing")?.textContent).toBe("Making the Mac's room…");
+  expect(s.element.querySelector(".mac-pairing")?.textContent).toBe("Reading this Mac's node key…");
 });

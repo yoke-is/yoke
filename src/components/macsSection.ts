@@ -1,5 +1,5 @@
 // Settings' Macs: each other Mac Yoke runs swarms on, a line for one it can't reach, its pairing
-// with Yoke's server, and Add a Mac. Read when Settings opens and every few seconds while it stays open.
+// with Yoke's node, and Add a Mac. Read when Settings opens and every few seconds while it stays open.
 import { button, h } from "../dom";
 import { macsFrom, type KitchenCard, type MacLine } from "../kitchensLogic";
 import { busy, machineLine, type Action, type Machine, type MachineRows } from "../machinesLogic";
