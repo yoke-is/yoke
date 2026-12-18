@@ -293,8 +293,9 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead(task.id);
     expect(drawer(el)!.querySelector("dd[data-status=blocked]")?.textContent).toBe("Blocked");
-    expect(drawer(el)!.querySelector(`.task-risk[data-risk=${code}]`)?.textContent).toBe(name);
-    expect(card(el).querySelector(".risk-pill")?.textContent).toBe(`${name} risk`);
+    // The same pill, the level's name, on the card and in the task panel.
+    expect(drawer(el)!.querySelector(`.risk-pill[data-risk=${code}]`)?.textContent).toBe(name);
+    expect(card(el).querySelector(".risk-pill")?.textContent).toBe(name);
   });
 
   it("shows Size on its own row and each other label as a chip that filters the board until cleared", async () => {

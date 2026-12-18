@@ -100,6 +100,7 @@ async function readItem(key, token) {
 
 const SVG = 'http://www.w3.org/2000/svg';
 const COLUMNS = [['backlog', 'Backlog'], ['blocked', 'Blocked'], ['in_progress', 'In progress'], ['done', 'Done']];
+const RISK_NAMES = { low: 'Low', medium: 'Medium', high: 'High', 'very-high': 'Very high' };
 const COLUMN_NAMES = Object.fromEntries(COLUMNS);
 /** The app's status colours (STATUS_COLOR, NEEDS_YOU_COLOR in src/boardLogic.ts). */
 const COLOR = { backlog: '#807e77', blocked: '#b05e00', in_progress: '#2a8f52', done: 'var(--done)' };
@@ -307,7 +308,13 @@ function showItem(item) {
   words.style.setProperty('--dot', colorOf(self));
   row('Status', words);
   row('Priority', self.priority === null ? el('span', 'prio outline', 'P–') : chiclet(self.priority));
-  if (typeof item.risk === 'string' && item.risk) row('Risk', el('span', 'risk', item.risk[0].toUpperCase() + item.risk.slice(1, 40)));
+  if (typeof item.risk === 'string' && item.risk) {
+    // The level's name in the purple pill the app draws: "Very high", not the label's "very-high".
+    const name = RISK_NAMES[item.risk] || item.risk[0].toUpperCase() + item.risk.slice(1, 40);
+    const risk = el('span', 'risk', name);
+    risk.title = `${name} risk`;
+    row('Risk', risk);
+  }
   if (self.size) row('Size', el('span', 'size', self.size));
   const parent = byId.get(item.parent);
   if (parent) row('Epic', beadPill(parent));
