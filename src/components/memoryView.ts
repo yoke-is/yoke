@@ -164,10 +164,13 @@ async function load(p: Project, redraw = true) {
   // Reopening while feedback is being written must read after that write, not restore a stale view.
   await feedbackWrites.get(p.id);
   const read = beadsRead();
+  // An invited Owner reads what the host's Memory found, from the host's app; saved memories
+  // stay on the host's Mac.
+  const guest = isGuestIn(p.id);
   const [memory, beads, saved] = await Promise.allSettled([
-    call<MemoryState>("memory_read", { id: p.id }),
+    call<MemoryState>(guest ? "room_memory" : "memory_read", { id: p.id }),
     call<Bead[]>("beads_list", { id: p.id }),
-    call<SavedMemory[]>("memories_list", { id: p.id }),
+    guest ? Promise.resolve([] as SavedMemory[]) : call<SavedMemory[]>("memories_list", { id: p.id }),
   ]);
   loaded.set(p.id, {
     failed: loaded.get(p.id)?.failed,
@@ -177,7 +180,7 @@ async function load(p: Project, redraw = true) {
     saved: saved.status === "fulfilled" ? saved.value : (saved.reason as UiError),
   });
   if (beads.status === "fulfilled") noteBeads(p.id, beads.value, read);
-  if (saved.status === "fulfilled") forPills.set(p.id, { list: saved.value, read: Date.now() });
+  if (saved.status === "fulfilled" && !guest) forPills.set(p.id, { list: saved.value, read: Date.now() });
   render();
   revealFocus();
 }
@@ -417,8 +420,8 @@ export function memoryView(p: Project): HTMLElement {
   }
   const history = h("section", { class: "mem-history", "aria-label": "Memory history" },
     h("header", { class: "mem-history-head" }, h("h2", {}, "Timeline"), scope, button("Newest", () => { const list = document.querySelector(".mem-timeline"); if (list) list.scrollTop = 0; })),
-    savedNotes(p, got, saved, historyItems.length > 0),
-    historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus) : h("p", { class: "mem-note" }, emptyNote(m)));
+    isGuestIn(p.id) ? h("div", { class: "mem-saved-notes" }, h("p", { class: "mem-empty mem-host-note" }, "What the host's Memory has found in this chat. Saved memories, and dismissing a find, stay on the host's Mac.")) : savedNotes(p, got, saved, historyItems.length > 0),
+    historyItems.length ? timeline(p, nav.contextOnly ? scoped : historyItems, nav.focus) : h("p", { class: "mem-note" }, isGuestIn(p.id) && m !== "loading" && m.state === "ready" && kindFilter === null && filter === "all" ? "The host's Memory hasn't found anything in this chat yet." : emptyNote(m)));
   const map = memoryMap(graph, nav, (id) => explore(p.id, id), () => closePanel(p.id, nav), (node) => destination(p, node),
     (node) => node.item?.origin === "saved" && node.item.key === editing ? editor(p, node.item) : null,
     (text) => isGuestIn(p.id) ? [text] : libraryRuns(p.id, text),
@@ -671,9 +674,11 @@ function timeline(p: Project, items: Item[], selected: string | null): HTMLEleme
       list.append(row); continue;
     }
     const k = { icon: KIND_ICON[it.kind] ?? KIND[it.category].icon, word: kindLabel(it.kind) };
-    const dismiss = button("Dismiss find", () => void giveFeedback(p, it.id, true), "mem-dismiss");
-    dismiss.disabled = feedbackPending.has(p.id);
-    dismiss.title = "Hide this find locally. You can undo it in Dismissed finds.";
+    const dismiss = isGuestIn(p.id) ? null : button("Dismiss find", () => void giveFeedback(p, it.id, true), "mem-dismiss");
+    if (dismiss) {
+      dismiss.disabled = feedbackPending.has(p.id);
+      dismiss.title = "Hide this find locally. You can undo it in Dismissed finds.";
+    }
     const row = h(
       "li",
       { class: `mem-row ${it.category}${selected === `item:${it.id}` ? " on" : ""}`, "data-id": it.id, "data-thought": `item:${it.id}` },

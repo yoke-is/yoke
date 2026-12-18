@@ -98,6 +98,9 @@ const LIBRARY_UNREADABLE: &str = "The Library on the project owner's Mac can't b
 
 /// A Library error as a guest may see it. The Library's own messages pass; a file that can't
 /// be parsed is logged on the host and answered without its path.
+/// What an Owner's Memory ask hears while the host's app can't tell whose Memory to read.
+const MEMORY_UNREADY: &str = "The host's Memory isn't ready yet. Try again in a moment.";
+
 fn guest_library_error(e: std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::InvalidData {
         eprintln!("yoke: answering a guest's Library ask: {e}");
@@ -1049,6 +1052,9 @@ pub struct HostRoom {
     library_in: crate::library_room::Assembler,
     /// The connected relay advertised private delivery in its hello.
     library_unicast: bool,
+    /// The folder of the Memory the host's app answers an Owner's ask from: the signed-in
+    /// person's, as Memory itself reads it.
+    memory_dir: fn(&Path) -> Result<PathBuf, String>,
     /// How many more Library parts each guest may send now.
     library_budget: std::collections::HashMap<String, crate::library_room::Budget>,
     /// The host's own member id, as the relay's hello named it: who its direct messages are from.
@@ -1116,6 +1122,7 @@ impl HostRoom {
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
             library_unicast: false,
+            memory_dir: |store| crate::memory_store::current(store).map(|(dir, _)| dir),
             library_budget: std::collections::HashMap::new(),
             me: None,
             dm_relay: false,
@@ -2226,6 +2233,7 @@ impl HostRoom {
                 .map_or(0, |i| i.size),
             Ask::Add { .. } | Ask::Edit { .. } => payload.len() as u64,
             Ask::Remove { .. } | Ask::Restore { .. } => 0,
+            Ask::Memory {} => crate::library_room::LIST_COST,
         };
         if !self
             .library_budget
@@ -2248,6 +2256,20 @@ impl HostRoom {
             .member(member)
             .map_or_else(|| member.to_string(), |m| m.name.clone());
         match ask {
+            Ask::Memory {} => {
+                self.confirm_role(
+                    member,
+                    members,
+                    |r| r == RoomRole::Owner,
+                    crate::library_room::OWNERS_MEMORY,
+                )?;
+                let dir = (self.memory_dir)(&self.store_dir).map_err(|e| {
+                    eprintln!("yoke: an Owner's Memory ask found no Memory folder: {e}");
+                    MEMORY_UNREADY.to_string()
+                })?;
+                let moments = crate::library_room::memory_for_guest(&dir, &self.room.project);
+                Ok((Reply::Memory { moments }, Vec::new()))
+            }
             Ask::List {} => Ok((
                 Reply::Items {
                     items: lib.list().map_err(guest_library_error)?,
@@ -5869,6 +5891,115 @@ pub(crate) mod tests {
         );
         assert!(!error.contains("line 1"), "{error}");
         assert_eq!(error, LIBRARY_UNREADABLE);
+    }
+
+    /// The host's Memory as an Owner's ask reaches it through the relay, and what comes back.
+    fn memory_answer(
+        h: &mut HostRoom,
+        members: &FakeMembers,
+    ) -> Option<crate::library_room::Reply> {
+        use crate::library_room::{open, Ask, Assembler, REPLY_KIND};
+        let frames = h.on_frame(
+            library_ask(h, "m1", &Ask::Memory {}),
+            &FakeSous::default(),
+            members,
+        );
+        if frames.is_empty() {
+            return None;
+        }
+        let mut whole = Assembler::default();
+        let mut got = None;
+        for f in frames {
+            // Only the asker is sent the answer.
+            assert_eq!((f.kind.as_str(), f.to.as_deref()), (REPLY_KIND, Some("m1")));
+            let part = open(&h.key, Sender::Host, "r1", f.body.as_deref().unwrap()).unwrap();
+            got = whole.take("host", part, std::time::Instant::now());
+        }
+        let (header, _) = got.unwrap().unwrap();
+        Some(serde_json::from_slice(&header).unwrap())
+    }
+
+    /// A host whose Memory found two things in project P, one of them dismissed and one read
+    /// from a Library item.
+    fn host_with_memory(dir: &Path) -> HostRoom {
+        let mut h = admitted(dir, &FakeSous::default());
+        h.memory_dir = |store| Ok(store.to_path_buf());
+        let moment = |id: &str, library: Option<&str>| {
+            serde_json::json!({
+                "id": id, "kind": "decision", "title": null, "text": format!("Found {id}"),
+                "speaker": {"key": "human:AD", "name": "AD"}, "at": 1, "turn_ids": ["t1"],
+                "library_item": library,
+            })
+        };
+        let cache = serde_json::json!({
+            "turn_ids": ["t1"],
+            "moments": [moment("kept", Some("lib-secret")), moment("hidden", None)],
+            "noise": {"fires": {}, "actions": [
+                {"action": 1, "moment": "hidden", "dismissed": true, "actor": "AD", "at": 2}
+            ]},
+        });
+        let file = dir.join("memory").join(format!("{}.json", h.room.project));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, cache.to_string()).unwrap();
+        h
+    }
+
+    #[test]
+    fn only_an_admitted_owner_reads_the_hosts_memory_finds() {
+        use crate::library_room::{Reply, OWNERS_MEMORY};
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        let as_role = |h: &mut HostRoom, role: RoomRole| {
+            h.room.members[0].role = role;
+            let mut relay = sam();
+            relay.0[0].role = role;
+            relay
+        };
+
+        let owner = as_role(&mut h, RoomRole::Owner);
+        let Some(Reply::Memory { moments }) = memory_answer(&mut h, &owner) else {
+            panic!("an admitted Owner gets the host's Memory");
+        };
+        // What the host dismissed stays hidden; which Library item a find came from stays here.
+        assert_eq!(moments.len(), 1);
+        assert_eq!(moments[0].id, "kept");
+        assert_eq!(moments[0].library_item, None);
+
+        for role in [RoomRole::Collaborator, RoomRole::Viewer] {
+            let relay = as_role(&mut h, role);
+            assert_eq!(
+                memory_answer(&mut h, &relay),
+                Some(Reply::Refused {
+                    error: OWNERS_MEMORY.into()
+                }),
+                "{role:?}"
+            );
+        }
+
+        // The host's record says Owner, but the relay says the host made them a Collaborator.
+        as_role(&mut h, RoomRole::Owner);
+        let mut demoted = sam();
+        demoted.0[0].role = RoomRole::Collaborator;
+        assert!(matches!(
+            memory_answer(&mut h, &demoted),
+            Some(Reply::Refused { .. })
+        ));
+
+        // Removed: nothing goes back at all.
+        let owner = as_role(&mut h, RoomRole::Owner);
+        h.room.revoked.push("m1".into());
+        assert_eq!(memory_answer(&mut h, &owner), None);
+    }
+
+    #[test]
+    fn an_owner_not_yet_admitted_gets_no_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = host_with_memory(dir.path());
+        h.room.members[0].role = RoomRole::Owner;
+        h.room.members[0].admitted = false;
+        let mut relay = sam();
+        relay.0[0].role = RoomRole::Owner;
+        assert_eq!(memory_answer(&mut h, &relay), None);
     }
 
     #[test]

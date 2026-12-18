@@ -5,6 +5,8 @@
 //! sealed with the room key as `presence` frames under ids `lib-<request>-<part>`: the relay
 //! passes a guest's parts only to the host. It delivers each host reply only to its admitted
 //! requester as transient presence. A guest also checks the sealed recipient before using it.
+//! An admitted Owner reads the project's Memory finds the same way: the host's app answers
+//! with what its own Memory has found, to that Owner only.
 
 use crate::room::Frame;
 use crate::seal::{RoomKey, Sender};
@@ -70,6 +72,8 @@ pub enum Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         edit: Option<crate::library::UndoEdit>,
     },
+    /// What the host's Memory has found in the project's chat: an admitted Owner's only.
+    Memory {},
 }
 
 impl Ask {
@@ -84,6 +88,8 @@ impl Ask {
 
 /// Why a guest who isn't an Owner can't change or remove an item.
 pub const OWNERS_EDIT: &str = "Only Owners can change or remove Library items";
+/// Why a guest who isn't an admitted Owner can't open the project's Memory.
+pub const OWNERS_MEMORY: &str = "Only an Owner the host let in can open the project's Memory";
 
 /// The host's answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,6 +112,10 @@ pub enum Reply {
     Refused {
         error: String,
     },
+    /// The host's Memory finds, as [`memory_for_guest`] gives them.
+    Memory {
+        moments: Vec<crate::sparkle::Moment>,
+    },
 }
 
 impl Reply {
@@ -121,6 +131,11 @@ impl Reply {
             }
             Reply::Added { item } | Reply::Changed { item } => {
                 (item.host_added, item.titled) = (false, false);
+            }
+            Reply::Memory { moments } => {
+                for moment in moments {
+                    moment.library_item = None;
+                }
             }
             _ => {}
         }
@@ -197,6 +212,39 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
     };
     Ok((ask, payload))
 }
+
+/// The finds the host's Memory keeps for `project` in `dir` (its signed-in person's Memory
+/// folder), as an admitted Owner sees them: none the host dismissed, and without which Library
+/// item a find came from, which stays on the host's Mac. Reading sends nothing to Sparkle.
+pub fn memory_for_guest(dir: &std::path::Path, project: &str) -> Vec<crate::sparkle::Moment> {
+    let crate::sparkle::MemoryState::Ready {
+        moments, feedback, ..
+    } = crate::sparkle::cached(dir, project)
+    else {
+        return Vec::new();
+    };
+    moments
+        .into_iter()
+        .filter(|m| !feedback.iter().any(|f| f.moment == m.id))
+        .map(|mut m| {
+            m.library_item = None;
+            m
+        })
+        .collect()
+}
+
+/// What an Owner's window says when the host's app couldn't answer a Memory ask: an older host
+/// can't read the ask at all, which its parser's own words would only confuse.
+pub fn memory_refusal(error: String) -> String {
+    if error.to_ascii_lowercase().starts_with("not a library ask") {
+        return MEMORY_HOST_UPDATE.into();
+    }
+    error
+}
+
+/// What an Owner's window says when the host's Yoke predates sharing Memory.
+pub const MEMORY_HOST_UPDATE: &str =
+    "The host's Yoke needs an update before it can share the project's Memory.";
 
 /// A fresh request id.
 pub fn new_req() -> String {
@@ -708,5 +756,19 @@ mod tests {
         assert!(serde_json::from_str::<Ask>(r#"{"op":"edit","item":"x","role":"owner"}"#).is_err());
         assert!(serde_json::from_str::<Ask>(r#"{"op":"remove","item":"x"}"#).is_ok());
         assert!(serde_json::from_str::<Ask>(r#"{"op":"list","role":"owner"}"#).is_err());
+        assert!(serde_json::from_str::<Ask>(r#"{"op":"memory"}"#).is_ok());
+        assert!(serde_json::from_str::<Ask>(r#"{"op":"memory","role":"owner"}"#).is_err());
+    }
+
+    #[test]
+    fn an_older_host_that_cant_read_a_memory_ask_says_to_update() {
+        // What an older host's parser answers, as the guest's wait gives it back.
+        let old =
+            serde_json::from_str::<Ask>(r#"{"op":"memory"}"#.replace("memory", "mem").as_str())
+                .map(|_| ())
+                .map_err(|e| format!("not a Library ask: {e}."))
+                .unwrap_err();
+        assert_eq!(memory_refusal(old), MEMORY_HOST_UPDATE);
+        assert_eq!(memory_refusal(OWNERS_MEMORY.into()), OWNERS_MEMORY);
     }
 }

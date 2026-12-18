@@ -1585,6 +1585,11 @@ impl GuestRoom {
         if ask.owners_only() && self.j.access != crate::room::RoomRole::Owner {
             return Err(format!("{}.", crate::library_room::OWNERS_EDIT));
         }
+        if matches!(ask, crate::library_room::Ask::Memory {})
+            && self.j.access != crate::room::RoomRole::Owner
+        {
+            return Err(format!("{}.", crate::library_room::OWNERS_MEMORY));
+        }
         self.may_send()?;
         if !self.connected || !self.host_online(Instant::now()) {
             return Err(LIBRARY_OFFLINE.into());
