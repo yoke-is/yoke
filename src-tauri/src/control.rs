@@ -1129,6 +1129,10 @@ pub mod api {
             ureq::Error::Status(403, _) => {
                 "the relay refused: you're not in that organization".into()
             }
+            // The relay answered, but the phones' room on it failed: not a sign-in problem.
+            ureq::Error::Status(503, r) if r.header("x-yoke-error") == Some("room_unavailable") => {
+                "the relay can't open your phone pairing right now. Try again in a minute.".into()
+            }
             ureq::Error::Status(503, _) => "the relay can't reach Yoke's sign-in service".into(),
             ureq::Error::Status(c, _) => format!("the relay answered {c}"),
             ureq::Error::Transport(t) => format!("couldn't reach the relay: {t}"),
@@ -2059,6 +2063,36 @@ mod tests {
         });
         assert_eq!(open(&ctl.lock().unwrap(), &answer)["n"], 7);
         assert!(took < TICK / 2, "answered on arrival: {took:?}");
+    }
+
+    #[test]
+    fn a_phone_list_the_room_failed_is_not_blamed_on_sign_in() {
+        let listed = |header: &'static str| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", l.local_addr().unwrap());
+            let relay = std::thread::spawn(move || {
+                use std::io::{BufRead, Write};
+                let (tcp, _) = l.accept().unwrap();
+                let mut lines = std::io::BufReader::new(&tcp).lines();
+                let asked = lines.next().unwrap().unwrap();
+                while !lines.next().unwrap().unwrap().is_empty() {}
+                write!(
+                    &tcp,
+                    "HTTP/1.1 503 Service Unavailable\r\n{header}content-length: 2\r\nconnection: close\r\n\r\n{{}}"
+                )
+                .unwrap();
+                asked
+            });
+            let token: crate::relay::Token = Arc::new(|| Ok("tok".into()));
+            let got = api::devices(&base, "r1", &token).unwrap_err();
+            assert_eq!(relay.join().unwrap(), "GET /api/rooms/r1/devices HTTP/1.1");
+            got
+        };
+        assert_eq!(
+            listed("x-yoke-error: room_unavailable\r\n"),
+            "the relay can't open your phone pairing right now. Try again in a minute."
+        );
+        assert_eq!(listed(""), "the relay can't reach Yoke's sign-in service");
     }
 
     #[test]
