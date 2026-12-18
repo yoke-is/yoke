@@ -81,7 +81,8 @@ import { aiStatusNow } from "./listenButton";
 import { readAloudOffered } from "../speech/speaker";
 import type { AgentState } from "../logic";
 import { readAloudVoice } from "../voices";
-import { isGuestIn, ownProjects, roleIn, viewerIn } from "../role";
+import { browserGuest } from "../platform";
+import { admittedOwner, isGuestIn, ownProjects, roleIn, viewerIn } from "../role";
 
 /** Which board column's colour each work state's mark takes. */
 const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", blocked: "blocked", done: "done" };
@@ -983,7 +984,10 @@ function stoppedSince(events: readonly ChatEvent[], t: Turn): boolean {
  *  work, which a "go on" would be typed into. */
 function interruptedWait(p: Project, t: Turn, name: string, slow: boolean, grouped: boolean): HTMLElement {
   const later = threadTurns(p.id).some((x) => x.cook === t.cook && x.to === t.to && x.at > t.at && !x.answered && !x.cancelled);
-  const back = roleIn(p.id) === "host" && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
+  // "Go on" is a steer: the host's, or an admitted Owner's, which the host's app takes when the agent
+  // lets that person's requests through and otherwise refuses with its reason. No steer goes from a browser.
+  const steers = roleIn(p.id) === "host" || (!!admittedOwner(p.id) && !browserGuest);
+  const back = steers && !later && !busy(t) ? button("Tell it to go on", () => void goOn(p, t.to, t.cook!), "link") : null;
   // Past 10 minutes, the sender can still ask again, as for any message left unanswered.
   const again = slow ? withContext(button(grouped ? `Ask ${name} again` : "Ask again", () => void askAgain(p, t), "link"), controlContext(`Send this message to ${name} again`, p)) : null;
   return h("div", { class: "working note interrupted-wait" }, `${name} was interrupted, so no answer will come until it's told to go on. `, back, back && again ? " " : null, again);
