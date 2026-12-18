@@ -146,6 +146,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_field_changes",
     "capacity_estimate",
     "channel_add",
+    "channel_people",
     "channel_remove",
     "channels_list",
     "deploy_inspect",
@@ -291,7 +292,6 @@ const HOST_ONLY: &[&str] = &[
     "item_share_visibility",
     "jobs_accept",
     "jobs_start_over",
-    "jobs_status",
     "kitchens_overview",
     "last_project_action",
     "list_kitchens",
@@ -416,6 +416,7 @@ const GUEST_SAFE: &[&str] = &[
     "accountable_set",
     "jobs_list",
     "jobs_set",
+    "jobs_status",
     "room_accountable",
     "room_memory",
     "room_task_changes",
@@ -2460,12 +2461,31 @@ async fn channel_add(
     id: String,
     name: String,
     agents: Option<Vec<String>>,
+    people: Option<Vec<String>>,
 ) -> R<serde_json::Value> {
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let author = b.host_author().name;
-        let (channel, view) = channels::add(b.store().dir(), &id, &name, agents, &author)?;
+        let (channel, view) = channels::add(b.store().dir(), &id, &name, agents, people, &author)?;
         Ok(serde_json::json!({ "channel": channel, "view": view }))
+    })
+    .await
+}
+
+/// Make channel `channel` of project `id` for `people`, room member ids (everyone in the project
+/// when absent). Logged; its Undo is this again with the `before` it answers.
+#[tauri::command]
+async fn channel_people(
+    b: State<'_, Bridge>,
+    id: String,
+    channel: String,
+    people: Option<Vec<String>>,
+) -> R<serde_json::Value> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let author = b.host_author().name;
+        let (view, before) = channels::set_people(b.store().dir(), &id, &channel, people, &author)?;
+        Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
 }
@@ -3315,10 +3335,16 @@ async fn jobs_set(
 #[tauri::command]
 async fn jobs_status(
     b: State<'_, Bridge>,
+    g: GuestState<'_>,
     id: String,
-) -> R<std::collections::BTreeMap<String, rule_check::JobStatus>> {
+) -> R<Option<serde_json::Value>> {
+    // A member reads what the host worked out with the agents it sent.
+    if g.mode_in(&id) != guest::Mode::Host {
+        return from_room(g.with(&id, |r| r.job_status()));
+    }
     blocking(&b, move |b| {
-        Ok(rule_check::read(b, &b.store().get_project(&id)?)?)
+        let status = rule_check::read(b, &b.store().get_project(&id)?)?;
+        Ok(Some(serde_json::json!(status)))
     })
     .await
 }
@@ -5630,9 +5656,7 @@ async fn item_share_create(
         }
         let mut snapshot = match target.kind {
             item_shares::Kind::Message => {
-                let mut snapshot = item_share_snapshots::message_snapshot(&target, title, text)?;
-                snapshot.more.project = item_share_snapshots::project_name(&bridge, &id);
-                snapshot
+                item_share_snapshots::shared_message(&bridge, &id, &target, title, text)?
             }
             item_shares::Kind::Task | item_shares::Kind::Epic => {
                 item_share_snapshots::task_snapshot(&bridge, &id, &target)?
@@ -7091,6 +7115,7 @@ pub fn run() {
             jobs_set,
             channels_list,
             channel_add,
+            channel_people,
             channel_remove,
             jobs_start_over,
             jobs_status,

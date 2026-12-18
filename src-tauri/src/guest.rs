@@ -1897,6 +1897,14 @@ impl GuestRoom {
             .filter(|j| j.is_object())
     }
 
+    /// Whether each job's rules hold, as the host worked it out with the agents
+    /// (`rule_check::JobStatus` by job); None when it sent none.
+    pub fn job_status(&self) -> Option<serde_json::Value> {
+        (self.j.agents.as_ref())
+            .map(|a| a["job_status"].clone())
+            .filter(|s| s.is_object())
+    }
+
     /// The jobs after this guest's change, shown at once rather than put back by the
     /// snapshot from before it.
     fn note_jobs(&mut self, view: &crate::jobs::View) {
@@ -8023,7 +8031,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         fn admit(&self, m: &str) -> Result<(), String> {
             self.people.admit(m)
         }
-        fn revoke(&self, m: &str) -> Result<(), String> {
+        fn revoke(&self, m: &str) -> Result<bool, String> {
             self.people.revoke(m)
         }
         fn drop_invite(&self, id: &str) -> Result<bool, String> {

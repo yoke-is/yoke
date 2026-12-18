@@ -350,6 +350,7 @@ impl Rooms {
                 threads: &threads,
                 project: project.clone(),
                 tickets: Default::default(),
+                read: Default::default(),
                 shared: Some(Arc::clone(&bridge)),
             };
             let changed = || {
@@ -889,6 +890,7 @@ impl Rooms {
             threads: &self.threads,
             project: project.into(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: Some(Arc::clone(&self.bridge)),
         };
         let api = Api::with_token(&h.room, self.token.clone());
@@ -1364,7 +1366,7 @@ impl room::Members for JoinRooms {
     fn admit(&self, member: &str) -> Result<(), String> {
         room::Members::admit(&self.own, member)
     }
-    fn revoke(&self, member: &str) -> Result<(), String> {
+    fn revoke(&self, member: &str) -> Result<bool, String> {
         room::Members::revoke(&self.own, member)
     }
     fn drop_invite(&self, invite: &str) -> Result<bool, String> {
