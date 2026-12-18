@@ -128,6 +128,27 @@ pub struct Welcome {
     pub compatible: bool,
     /// The node's public key.
     pub key: String,
+    /// The node key of the Mac it runs for, from its settings.
+    pub owner: String,
+}
+
+/// Whether `key` is an Ed25519 public key in unpadded base64url.
+fn valid_key(key: &str) -> bool {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(key)
+        .is_ok_and(|raw| raw.len() == 32)
+}
+
+/// Why a `welcome` can't be taken from a node this Mac paired, if it can't.
+fn refuse(w: &Welcome, owner: &str) -> Option<String> {
+    if w.owner != owner {
+        Some("The node there runs for another Mac".into())
+    } else if !valid_key(&w.key) {
+        Some("The node answered without a valid key".into())
+    } else {
+        None
+    }
 }
 
 /// The other Mac, over SSH.
@@ -177,6 +198,9 @@ const KEY_ACCOUNT: &str = "node";
 
 impl Keys for Keychain {
     fn own(&self) -> Result<String, String> {
+        // Two pairings at once must not each make a key, the later one replacing the first.
+        static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _held = MAKING.lock().unwrap_or_else(|e| e.into_inner());
         let refused = |code| format!("the Keychain refused this Mac's node key ({code})");
         let doc = match crate::keychain::get(KEY_SERVICE, KEY_ACCOUNT).map_err(refused)? {
             Some(doc) => doc,
@@ -464,6 +488,9 @@ fn pair_steps(
     };
     rows.put(m).map_err(|e| (Step::Welcome, e))?;
     let w = wait_welcome(ends, rows, m, started, stopped)?;
+    if let Some(why) = refuse(&w, &owner) {
+        return Err((Step::Welcome, why));
+    }
     if current(ends, &w) {
         return Ok(w);
     }
@@ -477,6 +504,9 @@ fn pair_steps(
         let next = wait_welcome(ends, rows, m, started, stopped)?;
         if next.key != w.key {
             return Err((Step::Welcome, "The node answered with another key".into()));
+        }
+        if let Some(why) = refuse(&next, &owner) {
+            return Err((Step::Welcome, why));
         }
         if current(ends, &next) {
             return Ok(next);
@@ -583,6 +613,7 @@ pub fn update(ends: &Ends, dir: &Path, host: &str, stopped: &dyn Fn() -> bool) -
     let _ = rows.put(&m);
     let pinned = m.key.clone().unwrap_or_default();
     let result = (|| {
+        let owner = ends.keys.own()?;
         let binary = ends.yoked.binary()?;
         ends.remote.install(host, &binary, &sha256_hex(&binary))?;
         ends.remote.restart_agent(host)?;
@@ -594,6 +625,9 @@ pub fn update(ends: &Ends, dir: &Path, host: &str, stopped: &dyn Fn() -> bool) -
             if let Ok(Some(w)) = ends.yoked.welcome(host) {
                 if w.key != pinned {
                     return Err("The node answered with another key".to_string());
+                }
+                if let Some(why) = refuse(&w, &owner) {
+                    return Err(why);
                 }
                 if current(ends, &w) {
                     return Ok(w.version);
@@ -634,22 +668,33 @@ pub fn unpair(ends: &Ends, dir: &Path, host: &str) -> Result<Machine, String> {
         State::Unpaired => return Err(format!("{host} isn't paired")),
         _ => {}
     }
-    rows.log("unpair", &m, "forgot its key", Some("pair"));
-    m.key = None;
+    let pinned = m.key.take();
     m.done.clear();
     m.problem = None;
-    match ends.remote.remove_all(host) {
-        Ok(()) => {
-            m.state = State::Unpaired;
-            rows.log("unpair", &m, "removed its node", Some("pair"));
-        }
-        Err(e) => {
-            let reason = format!("its node keeps running until {host} is reachable: {e}");
-            rows.log("unpair", &m, &reason, Some("pair"));
-            m.state = State::Leftover { reason };
-        }
-    }
+    let removed = ends.remote.remove_all(host);
+    m.state = match &removed {
+        Ok(()) => State::Unpaired,
+        Err(e) => State::Leftover {
+            reason: format!("its node keeps running until {host} is reachable: {e}"),
+        },
+    };
     rows.put(&m)?;
+    // One line, written once the outcome is known, naming the key it forgot. Pairing again is
+    // its undo only once the node is gone; until then Unpair itself is what's left to do.
+    let mut line = m.clone();
+    line.key = pinned;
+    match (&removed, &m.state) {
+        (Ok(()), _) => rows.log(
+            "unpair",
+            &line,
+            "forgot its key and removed its node",
+            Some("pair"),
+        ),
+        (Err(_), State::Leftover { reason }) => {
+            rows.log("unpair", &line, &format!("forgot its key; {reason}"), None)
+        }
+        _ => {}
+    }
     Ok(m)
 }
 

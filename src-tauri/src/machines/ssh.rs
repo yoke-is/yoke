@@ -144,7 +144,7 @@ impl Remote for Ssh {
         let script = format!(
             "{p}launchctl print \"gui/$(id -u)\" >/dev/null 2>&1 || {{ echo '{SAYS}no one is logged in on this Mac' >&2; exit 1; }}\n\
              mkdir -p \"$HOME/Library/LaunchAgents\"\ntmp=\"$plist.tmp\"\nrm -f \"$tmp\"\n{put}\
-             home=$(printf '%s' \"$HOME\" | sed 's/[#&\\\\]/\\\\&/g')\n\
+             home=$(printf '%s' \"$HOME\" | sed -e 's/&/\\&amp;/g' -e 's/</\\&lt;/g' -e 's/>/\\&gt;/g' | sed 's/[#&\\\\]/\\\\&/g')\n\
              sed \"s#@HOME@#$home#g\" \"$tmp\" > \"$plist\"\nrm -f \"$tmp\"\n\
              launchctl bootout \"gui/$(id -u)/$label\" >/dev/null 2>&1 || :\n\
              launchctl bootstrap \"gui/$(id -u)\" \"$plist\" 2>/dev/null || {{ sleep 1; launchctl bootstrap \"gui/$(id -u)\" \"$plist\"; }}\n",
@@ -348,7 +348,7 @@ mod tests {
     }
 
     #[test]
-    fn a_home_with_sed_characters_is_written_as_it_is_and_no_login_is_named() {
+    fn a_home_with_sed_and_xml_characters_is_written_as_valid_xml_and_no_login_is_named() {
         let dir = tempfile::Builder::new().prefix("a#b&c").tempdir().unwrap();
         let (ssh, _) = local(dir.path());
         let plist = "<plist><string>@HOME@/bin/yoked</string></plist>\n";
@@ -356,10 +356,12 @@ mod tests {
         let written =
             fs::read_to_string(dir.path().join("Library/LaunchAgents/is.yoke.yoked.plist"))
                 .unwrap();
-        assert!(written.contains(&format!(
-            "<string>{}/bin/yoked</string>",
-            dir.path().display()
-        )));
+        // In the plist the home is XML: `&` is written `&amp;`, or launchd can't read it.
+        let home = dir.path().display().to_string().replace('&', "&amp;");
+        assert!(
+            written.contains(&format!("<string>{home}/bin/yoked</string>")),
+            "{written}"
+        );
         fs::write(dir.path().join("logged-out"), "").unwrap();
         assert_eq!(
             ssh.load_agent("imac", plist).unwrap_err(),

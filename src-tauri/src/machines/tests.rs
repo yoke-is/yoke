@@ -15,6 +15,11 @@ struct World {
 
 type W = Arc<Mutex<World>>;
 
+/// Node keys: this Mac's, the other Mac's, and a third node's, as 32 bytes in base64url.
+const OWN: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
+const IMAC: &str = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI";
+const OTHER: &str = "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM";
+
 fn call(w: &W, name: &'static str) -> Result<(), String> {
     let mut w = w.lock().unwrap();
     w.calls.push(name.into());
@@ -94,20 +99,25 @@ impl Yoked for Y {
 struct K(W);
 impl Keys for K {
     fn own(&self) -> Result<String, String> {
-        call(&self.0, "own_key").map(|()| "this-mac-key".into())
+        call(&self.0, "own_key").map(|()| OWN.into())
     }
 }
 
-/// A `welcome` from node key `imac-key` unless `key` says otherwise.
+/// A `welcome` from the other Mac's node, running for this Mac.
 fn welcome(version: &str, compatible: bool) -> Option<Welcome> {
-    keyed(version, compatible, "imac-key")
+    keyed(version, compatible, IMAC)
 }
 
 fn keyed(version: &str, compatible: bool, key: &str) -> Option<Welcome> {
+    owned(version, compatible, key, OWN)
+}
+
+fn owned(version: &str, compatible: bool, key: &str, owner: &str) -> Option<Welcome> {
     Some(Welcome {
         version: version.into(),
         compatible,
         key: key.into(),
+        owner: owner.into(),
     })
 }
 
@@ -148,7 +158,7 @@ fn pairing_runs_each_step_in_order_and_pins_the_nodes_key() {
             version: "1.2.0".into()
         }
     );
-    assert_eq!(m.key.as_deref(), Some("imac-key"));
+    assert_eq!(m.key.as_deref(), Some(IMAC));
     assert_eq!(
         calls(&w),
         [
@@ -161,13 +171,16 @@ fn pairing_runs_each_step_in_order_and_pins_the_nodes_key() {
     );
     let w = w.lock().unwrap();
     // The node is told whose it is: this Mac's public key, never a secret.
-    assert_eq!(w.settings.as_deref(), Some(r#"{"owner":"this-mac-key"}"#));
+    assert_eq!(
+        w.settings.as_deref(),
+        Some(format!("{{\"owner\":\"{OWN}\"}}").as_str())
+    );
     assert_eq!(
         w.plist.as_deref(),
         Some("<string>@HOME@/.yoke/yoked/bin/yoked</string>")
     );
     let row = Machines::new(dir.path()).get("imac");
-    assert_eq!(row.key.as_deref(), Some("imac-key"));
+    assert_eq!(row.key.as_deref(), Some(IMAC));
     let log = std::fs::read_to_string(dir.path().join(LOG_FILE)).unwrap();
     assert!(log.contains("\"action\":\"pair\"") && log.contains("\"undo\":\"unpair\""));
 }
@@ -320,10 +333,7 @@ fn an_older_welcome_reinstalls_and_a_new_welcome_from_the_same_key_follows() {
 #[test]
 fn a_new_welcome_from_another_key_during_pairing_fails_it() {
     let dir = tempfile::tempdir().unwrap();
-    let w = world(vec![
-        welcome("1.1.0", true),
-        keyed("1.2.0", true, "other-key"),
-    ]);
+    let w = world(vec![welcome("1.1.0", true), keyed("1.2.0", true, OTHER)]);
     let m = pair(&ends(&w), dir.path(), "imac", NEVER);
     assert_eq!(
         m.state,
@@ -346,17 +356,17 @@ fn a_paired_mac_answering_with_another_key_is_refused() {
         &e,
         dir.path(),
         "imac",
-        &keyed("1.2.0", true, "other-key").unwrap(),
+        &keyed("1.2.0", true, OTHER).unwrap(),
         NEVER,
     );
     assert_eq!(m.state, State::KeyChanged);
-    assert_eq!(m.key.as_deref(), Some("imac-key"), "the pin stays");
+    assert_eq!(m.key.as_deref(), Some(IMAC), "the pin stays");
     assert!(calls(&w).is_empty());
     // Only unpairing and pairing again pins a new key.
     unpair(&e, dir.path(), "imac").unwrap();
-    w.lock().unwrap().welcomes = vec![keyed("1.2.0", true, "other-key")];
+    w.lock().unwrap().welcomes = vec![keyed("1.2.0", true, OTHER)];
     let m = pair(&e, dir.path(), "imac", NEVER);
-    assert_eq!(m.key.as_deref(), Some("other-key"));
+    assert_eq!(m.key.as_deref(), Some(OTHER));
 }
 
 #[test]
@@ -386,7 +396,10 @@ fn a_paired_mac_in_another_protocol_needs_update_and_update_fixes_it() {
             version: "1.2.0".into()
         }
     );
-    assert_eq!(calls(&w), ["install", "restart_agent", "welcome"]);
+    assert_eq!(
+        calls(&w),
+        ["own_key", "install", "restart_agent", "welcome"]
+    );
 }
 
 #[test]
@@ -404,7 +417,10 @@ fn a_paired_mac_with_an_older_node_is_updated_on_its_welcome() {
         NEVER,
     );
     assert!(matches!(m.state, State::Paired { .. }));
-    assert_eq!(calls(&w), ["install", "restart_agent", "welcome"]);
+    assert_eq!(
+        calls(&w),
+        ["own_key", "install", "restart_agent", "welcome"]
+    );
 }
 
 #[test]
@@ -424,7 +440,7 @@ fn an_update_that_doesnt_go_keeps_the_row_and_says_why_and_waits_an_hour_to_try_
         }
     );
     assert_eq!(m.problem.as_deref(), Some("restart_agent refused"));
-    assert_eq!(calls(&w), ["install", "restart_agent"]);
+    assert_eq!(calls(&w), ["own_key", "install", "restart_agent"]);
     w.lock().unwrap().calls.clear();
     on_welcome(&e, dir.path(), "imac", &old, NEVER);
     assert!(calls(&w).is_empty(), "no second update within the hour");
@@ -453,10 +469,11 @@ fn unpair_forgets_the_key_and_removes_the_node_and_logs_its_undo() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    let first = &lines[lines.len() - 2];
-    assert_eq!(first["action"], "unpair");
-    assert_eq!(first["key"], "imac-key");
-    assert_eq!(first["undo"], "pair");
+    // One line for the unpair, written once the node is gone, naming the key it forgot.
+    let unpairs: Vec<_> = lines.iter().filter(|l| l["action"] == "unpair").collect();
+    assert_eq!(unpairs.len(), 1);
+    assert_eq!(unpairs[0]["key"], IMAC);
+    assert_eq!(unpairs[0]["undo"], "pair");
 }
 
 #[test]
@@ -474,6 +491,12 @@ fn unpair_without_ssh_forgets_the_key_and_keeps_the_row_until_it_reaches_the_mac
         }
     );
     assert!(m.key.is_none());
+    // Not undoable by pairing again while the node still runs there: Unpair is what's left.
+    let log = std::fs::read_to_string(dir.path().join(LOG_FILE)).unwrap();
+    let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!(last["action"], "unpair");
+    assert_eq!(last["key"], IMAC);
+    assert!(last["undo"].is_null());
     w.lock().unwrap().fail = None;
     assert_eq!(
         unpair(&e, dir.path(), "imac").unwrap().state,
@@ -569,6 +592,87 @@ fn this_macs_node_key_is_ed25519_and_its_public_half_is_32_bytes_in_base64url() 
     assert_eq!(public_of(&doc).unwrap(), public, "the same key every time");
     assert_ne!(public_of(&new_key().unwrap()).unwrap(), public);
     assert!(public_of(b"not a key").is_err());
+}
+
+#[test]
+fn a_node_running_for_another_mac_or_without_a_valid_key_is_never_pinned() {
+    for (answer, why) in [
+        (
+            owned("1.2.0", true, IMAC, OTHER),
+            "The node there runs for another Mac",
+        ),
+        (
+            keyed("1.2.0", true, ""),
+            "The node answered without a valid key",
+        ),
+        (
+            keyed("1.2.0", true, "c2hvcnQ"),
+            "The node answered without a valid key",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let w = world(vec![answer]);
+        let m = pair(&ends(&w), dir.path(), "imac", NEVER);
+        assert_eq!(
+            m.state,
+            State::Failed {
+                step: Step::Welcome,
+                reason: why.into()
+            }
+        );
+        assert!(m.key.is_none());
+        assert!(m.done.is_empty(), "undone: {:?}", calls(&w));
+    }
+}
+
+#[test]
+fn an_update_answered_by_another_key_or_owner_keeps_the_pin_and_says_why() {
+    for (answer, why) in [
+        (
+            keyed("1.2.0", true, OTHER),
+            "The node answered with another key",
+        ),
+        (
+            owned("1.2.0", true, IMAC, OTHER),
+            "The node there runs for another Mac",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let w = world(vec![welcome("1.2.0", true)]);
+        let e = ends(&w);
+        pair(&e, dir.path(), "imac", NEVER);
+        w.lock().unwrap().welcomes = vec![answer];
+        let m = update(&e, dir.path(), "imac", NEVER);
+        assert_eq!(m.problem.as_deref(), Some(why));
+        assert_eq!(m.key.as_deref(), Some(IMAC));
+        assert!(matches!(m.state, State::Paired { .. }));
+    }
+}
+
+#[test]
+fn a_mac_whose_key_changed_is_neither_paired_nor_updated_until_it_is_unpaired() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(vec![welcome("1.2.0", true)]);
+    let e = ends(&w);
+    pair(&e, dir.path(), "imac", NEVER);
+    on_welcome(
+        &e,
+        dir.path(),
+        "imac",
+        &keyed("1.2.0", true, OTHER).unwrap(),
+        NEVER,
+    );
+    w.lock().unwrap().calls.clear();
+    assert_eq!(pair(&e, dir.path(), "imac", NEVER).state, State::KeyChanged);
+    assert_eq!(
+        update(&e, dir.path(), "imac", NEVER).state,
+        State::KeyChanged
+    );
+    assert!(calls(&w).is_empty());
+    w.lock().unwrap().fail = Some("remove_all");
+    let m = unpair(&e, dir.path(), "imac").unwrap();
+    assert!(matches!(m.state, State::Leftover { .. }));
+    assert!(m.key.is_none());
 }
 
 #[test]
