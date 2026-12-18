@@ -77,6 +77,7 @@ pub mod products;
 pub mod pull_requests;
 pub mod quote;
 mod readings;
+pub mod redact;
 pub mod registry;
 pub mod relay;
 mod remote_recovery;
@@ -99,6 +100,7 @@ mod session_inbox;
 pub mod session_members;
 pub mod setup;
 mod share_image;
+pub mod share_privacy;
 mod shared_item_link;
 pub mod shortcuts;
 pub mod site_deploy;
@@ -115,6 +117,7 @@ pub mod stop;
 mod storage;
 pub mod store;
 pub mod task_changes;
+mod task_informed;
 pub mod team;
 pub mod terminal;
 pub mod unblocker;
@@ -214,7 +217,6 @@ const HOST_ONLY: &[&str] = &[
     "room_canvas_take",
     // Attaching reads the host's files and screen.
     "chat_attach",
-    "chat_cancel",
     "chat_record",
     "drawing_save",
     "pdf_pages",
@@ -495,6 +497,8 @@ const GUEST_SAFE: &[&str] = &[
     // These answer a guest from the joined room, not from the host's tools.
     "agent_aliases",
     "beads_list",
+    // An Owner's or Collaborator's own message: the host's app checks both.
+    "chat_cancel",
     "chat_history",
     "chat_outbox",
     "chat_poll",
@@ -2797,15 +2801,31 @@ async fn chat_record(
 }
 
 /// Cancel unanswered message `message` in project `id`'s thread, or with `delete` delete it while
-/// no agent has replied, so it is gone for everyone; returns the whole thread.
+/// no agent has replied, so it is gone for everyone; returns the whole thread. In a joined project
+/// the host's app cancels it, if this person sent it; deleting is the host's alone.
 #[tauri::command]
 async fn chat_cancel(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
     id: String,
     message: String,
     delete: Option<bool>,
 ) -> R<Vec<Event>> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        if delete == Some(true) {
+            return Err(UiError {
+                kind: "invalid".into(),
+                message: "Only the project owner can delete a message.".into(),
+            });
+        }
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| {
+            from_room(g.cancel(&id, &message))?;
+            from_room(g.with(&id, |r| r.thread()))
+        })
+        .await;
+    }
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         Ok(if delete == Some(true) {
@@ -7151,6 +7171,25 @@ pub fn run() {
             });
         })
     };
+    // Tells the agents on a task's Informed list when it becomes blocked or done.
+    let informed_loop = {
+        let (b, t, r) = (
+            Arc::clone(&bridge),
+            Arc::clone(&threads),
+            Arc::clone(&rooms),
+        );
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(task_informed::EVERY, move || {
+            // Whether this Mac hosts a project is asked of each project, in the tick.
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = task_informed::tick(&b, &t, &r, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Informed agents: {e}"));
+            }
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -7316,6 +7355,8 @@ pub fn run() {
             presence_loop.start();
             stop.govern(Arc::clone(&presence_for_agents) as Arc<dyn stop::Halt>);
             presence_for_agents.start();
+            stop.govern(Arc::clone(&informed_loop) as Arc<dyn stop::Halt>);
+            informed_loop.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(

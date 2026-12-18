@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
+import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgent, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const design = { id: "c-design", name: "design", at: 3 };
@@ -66,6 +66,16 @@ describe("channels", () => {
     expect(v.channels[0].agents).toBeUndefined();
     expect(channelAgentsLine(v.channels[1], [{ name: "app", label: "App" }])).toBe("App, gone");
     expect(channelAgentsLine(v.channels[0], [])).toBe("");
+  });
+
+  it("gives a message naming no one to one of the channel's agents still in the project", () => {
+    const cooks = [{ name: "app" }, { name: "rev" }, { name: "ops" }];
+    expect(channelAgent(["rev", "ops"], cooks)?.name).toBe("rev");
+    expect(channelAgent(["rev", "ops"], cooks, "ops")?.name).toBe("ops");
+    // One that asked its question outside the channel doesn't catch what is said in it.
+    expect(channelAgent(["rev", "ops"], cooks, "app")?.name).toBe("rev");
+    expect(channelAgent(["gone", "ops"], cooks)?.name).toBe("ops");
+    expect(channelAgent(["gone"], cooks)).toBeUndefined();
   });
 
   it("says who a channel is for: nothing for everyone, else you and the people chosen", () => {
