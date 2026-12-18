@@ -243,23 +243,16 @@ fn review_holder(reviewer: Option<&str>) -> String {
     reviewer.map_or_else(|| "the project's Concierge".into(), str::to_string)
 }
 
-fn report_held_reply(
-    bridge: &KitchenBridge,
-    project: &Project,
-    source: &str,
-    hash: &str,
-    reviewer: Option<&str>,
-) -> bool {
+fn report_held_reply(bridge: &KitchenBridge, project: &Project, source: &str, hash: &str) -> bool {
     // Ask for help through the local checklist without copying unreviewed reply text.
     if source.starts_with("task/") {
         return false;
     }
     let need = crate::hands::Need {
         title: "Restore review for a held reply".into(),
-        steps: vec![format!(
-            "Open Agents for this project and check {} so Yoke can review the held reply.",
-            reviewer.unwrap_or("the Concierge")
-        )],
+        // A resend can go to another agent, so the step points at the notice, which names the
+        // agent the latest send went to.
+        steps: vec!["Open Agents for this project and check the agent the held reply's notice names (a reviewer, or the Concierge) so Yoke can review it.".into()],
     };
     if let Err(error) = crate::hands::collect(
         bridge,
@@ -669,8 +662,7 @@ fn dispatch(
                 reported: false,
             });
             if !retry.reported {
-                retry.reported =
-                    report_held_reply(bridge, project, source, hash, review.reviewer.as_deref());
+                retry.reported = report_held_reply(bridge, project, source, hash);
             }
             // Reuse the ID so a late verdict for the original send is still usable. If this
             // resend fails, it keeps the original failed_since, so the next retry may go to
@@ -683,7 +675,7 @@ fn dispatch(
             };
             if !retry.reported
                 && now.saturating_sub(retry.failed_since) >= WAIT_MS
-                && report_held_reply(bridge, project, source, hash, review.reviewer.as_deref())
+                && report_held_reply(bridge, project, source, hash)
             {
                 retry.reported = true;
                 review.retry = Some(retry);
@@ -734,8 +726,7 @@ fn dispatch(
             let now = crate::chat::now_ms();
             let mut retry = DispatchRetry::after_failure(review.retry, now);
             if !retry.reported && now.saturating_sub(retry.failed_since) >= WAIT_MS {
-                retry.reported =
-                    report_held_reply(bridge, project, source, hash, reviewer.as_deref());
+                retry.reported = report_held_reply(bridge, project, source, hash);
             }
             review.submitting = false;
             review.retry = Some(retry);
@@ -2417,6 +2408,8 @@ mod failure_tests {
             retry.next_attempt = 0;
             store::write_json(&path, &review).unwrap();
         }
+        // Past the deadline each resend goes to an agent other than the last one (see
+        // `dispatch`), so with one pool reviewer the sends alternate with the Concierge.
         assert_eq!(
             sent_to,
             [None, Some("peer".to_string())].into_iter().collect(),
@@ -2433,6 +2426,13 @@ mod held_notice_tests {
     use super::failure_tests::reviewer_rig;
     use super::*;
     use std::fs;
+
+    fn tickets(rig: &crate::bridge::tests::Rig) -> usize {
+        rig.calls()
+            .iter()
+            .filter(|call| call[0] == "ticket")
+            .count()
+    }
 
     /// A held reply says which agent to check: the pool reviewer its review was sent to, and
     /// the Concierge only when the Concierge took it.
@@ -2460,22 +2460,25 @@ mod held_notice_tests {
         let path = review_path(&rig.bridge, &hash);
         let mut review: Review = store::read_json(&path).unwrap().unwrap();
         assert_eq!(review.reviewer.as_deref(), Some("peer"));
-        // Still within the deadline, its retry is not due yet: the notice names peer.
+        // The deadline is reached and the resend isn't due yet: the notice names peer, and no
+        // ticket is sent.
         let mut retry = review.retry.unwrap();
         retry.failed_since = crate::chat::now_ms().saturating_sub(WAIT_MS);
         retry.next_attempt = u64::MAX;
         review.retry = Some(retry);
         store::write_json(&path, &review).unwrap();
+        let tickets_before = tickets(&rig);
         assert_eq!(
             candidate_text(&rig.bridge, &threads, &project, source, text)
                 .unwrap_err()
                 .to_string(),
             "Reply review: This reply is held. Check peer in Agents to restore review."
         );
+        assert_eq!(tickets_before, tickets(&rig));
         let items = crate::hands::read(&rig.bridge).unwrap().items;
         assert_eq!(
             items[0].need.steps,
-            ["Open Agents for this project and check peer so Yoke can review the held reply."]
+            ["Open Agents for this project and check the agent the held reply's notice names (a reviewer, or the Concierge) so Yoke can review it."]
         );
     }
 }
