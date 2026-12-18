@@ -1046,6 +1046,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("hands_refresh", "checking tasks for the daily checklist"),
     ("pull_request", "read pull request state"),
     (
+        "pull_request_stage",
+        "read where a pull request has shipped",
+    ),
+    (
         "set_front_desk",
         "Choose a front desk after resuming the swarm.",
     ),
@@ -1054,6 +1058,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_hire", "hire an agent"),
     ("agent_paste_image", "send to an agent"),
     ("agent_press", "send to an agent"),
+    ("agent_thread_post", "post to the agent thread"),
     ("agent_type", "send to an agent"),
     ("auth_photo", "load your photo"),
     ("autoscale_undo", "undo the latest staffing change"),

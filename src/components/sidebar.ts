@@ -91,7 +91,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   const list = h("ul", { class: "projects" });
   const mentions = mentionCounts();
   const rows: MenuProject[] = [];
-  // Other Macs' agents are listed under Remote in the agents panel instead.
+  // Other Macs' agents are listed under each of the person's Macs in the agents panel instead.
   for (const [i, p] of state.projects.filter((x) => !isRemoteAgent(x)).entries()) {
     rows.push({ id: p.id, name: p.name, light: lightOf(p), unread: unreadCount(p.id, "chat"), mentions: mentions.get(p.id) ?? 0 });
     const current = p.id === state.selected;
@@ -141,7 +141,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
   const nav = h(
     "nav",
     { class: rail ? "side collapsed" : "side", "aria-label": "Projects" },
-    h("div", { class: "side-top" }, rail ? null : img(logoUrl, "lockup lockup-line", "Yoke"), drawer ? null : sideToggle(rail)),
+    h("div", { class: "side-top" }, rail ? null : img(logoUrl, "lockup lockup-line", "Yoke"), h("div", { class: "side-tools" }, browserGuest ? null : commandPaletteButton(beforeCommand), drawer ? null : sideToggle(rail))),
     // What waits on you comes first, above the projects.
     inboxRow(navigate, rail),
     guestDmRow(navigate),
@@ -163,7 +163,6 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     switcher?.needs ?? null,
     h("div", { class: "grow" }),
     ...(rail ? sections : []),
-    browserGuest ? null : commandPaletteButton(beforeCommand),
     accountMenu(),
   );
   // Folded, each row's hidden label is its tooltip.

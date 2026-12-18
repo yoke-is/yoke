@@ -74,16 +74,17 @@ describe("@-mentioning the project's people", () => {
     app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }] });
   });
 
-  it("offers the host the people admitted to the room, by first name, never themself or someone waiting", async () => {
+  it("offers the host the people admitted to the room, by first name, then themself, never someone waiting", async () => {
     const { text, type, rows } = await composerOn();
     await type("thanks @ma");
     expect(rows()).toEqual(["@marble Agent here", "@Mark Mark Smith, person here", "@Mary Person here"]);
     await type("thanks @");
-    expect(rows().filter((r) => /person here$/i.test(r!) && !r!.startsWith("@all"))).toEqual(["@Mark Mark Smith, person here", "@Mary Person here"]);
+    expect(rows().filter((r) => /(person here|You)$/i.test(r!) && !r!.startsWith("@all"))).toEqual(["@Mark Mark Smith, person here", "@Mary Person here", "@Ana You"]);
     await type("@wr");
     expect(rows()).toEqual([]);
+    // A reminder to themself: their own name is offered too, after everyone else's.
     await type("@an");
-    expect(rows()).toEqual([]);
+    expect(rows()).toEqual(["@Ana You"]);
     await type("thanks @Mark-");
     expect(rows()).toEqual(["@Mark-Smith Mark Smith, person here"]);
     await type("thanks @mar");
@@ -212,11 +213,30 @@ describe("@-mentioning the project's people", () => {
     }
   });
 
-  it("offers a guest the host and the room's other people, not themself", async () => {
+  it("offers the host themself in a project no one else has joined, to leave a reminder, and draws it as their pill", async () => {
+    const saved = members.splice(0);
+    try {
+      const { type, rows } = await composerOn();
+      await type("note to self @an");
+      expect(rows()).toEqual(["@Ana You"]);
+      const { chat } = await import("../chat");
+      const view = await import("./chatView");
+      chat.threads.set("p", [{ type: "sent", id: "r1", at: 1, text: "@Ana renew the domain", to: "p", label: "AD" }] as never);
+      for (let i = 0; i < 3; i++) {
+        document.body.replaceChildren(view.chatView(p as never));
+        await settle();
+      }
+      expect([...document.querySelectorAll(".msg .bubble .person-mention")].map((m) => m.textContent)).toEqual(["AL@Ana"]);
+    } finally {
+      members.push(...saved);
+    }
+  });
+
+  it("offers a guest the host and the room's other people, then themself", async () => {
     app.state.role = "guest";
     app.state.joined = { room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true };
     const { type, rows } = await composerOn();
     await type("hi @");
-    expect(rows().filter((r) => /person here$/i.test(r!) && !r!.startsWith("@all"))).toEqual(["@Ana Ana Lee, person here", "@Mark Mark Smith, person here"]);
+    expect(rows().filter((r) => /(person here|You)$/i.test(r!) && !r!.startsWith("@all"))).toEqual(["@Ana Ana Lee, person here", "@Mark Mark Smith, person here", "@Sam You"]);
   });
 });

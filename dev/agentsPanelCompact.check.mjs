@@ -14,7 +14,7 @@ try {
   const panel = page.locator('aside.panel');
   await panel.locator('.agent .caret').first().waitFor();
   // The project's own agents; other Macs and their agents keep their rows below.
-  const rows = panel.locator('ul.agents:not(.remote-cook-list):not(.remote) > .agent');
+  const rows = panel.locator('ul.agents:not(.remote-cook-list):not(.remote) > .agent:not(.mac-head)');
   const n = await rows.count();
   assert.ok(n > 1, `${n} agents`);
   assert.equal(await panel.locator('.caret[aria-expanded="true"]').count(), 0, 'all closed by default');

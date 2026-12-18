@@ -173,6 +173,7 @@ const HOST_ONLY: &[&str] = &[
     "project_accountable",
     "project_accountable_set",
     "pull_request",
+    "pull_request_stage",
     "set_allocation",
     "set_autonomy_instructions",
     "set_backlog_sweep",
@@ -214,6 +215,8 @@ const HOST_ONLY: &[&str] = &[
     "chat_react",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
     "chat_agent_action",
+    // The host posts into the agent thread as themself; a guest reads it only.
+    "agent_thread_post",
     "chat_image",
     // The terminal is the person's own shell on this Mac.
     "account_accept",
@@ -2488,16 +2491,25 @@ async fn chat_record(
     .await
 }
 
-/// Cancel unanswered message `message` in project `id`'s thread; returns the whole thread.
+/// Cancel unanswered message `message` in project `id`'s thread, or with `delete` delete it while
+/// no agent has replied, so it is gone for everyone; returns the whole thread.
 #[tauri::command]
 async fn chat_cancel(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
     id: String,
     message: String,
+    delete: Option<bool>,
 ) -> R<Vec<Event>> {
     let t = Arc::clone(t.inner());
-    blocking(&b, move |b| Ok(t.cancel(b, &id, &message)?)).await
+    blocking(&b, move |b| {
+        Ok(if delete == Some(true) {
+            t.delete(b, &id, &message)?
+        } else {
+            t.cancel(b, &id, &message)?
+        })
+    })
+    .await
 }
 
 fn presence_host(mode: guest::Mode) -> R<()> {
@@ -2621,6 +2633,42 @@ async fn chat_agent_action(
             host,
             confirm,
             &|| !s.is_stopped(),
+            since,
+        )?
+        .refer_images(&id))
+    })
+    .await
+}
+
+/// The host posts into the project's agent thread; it reaches each agent its @mentions name.
+#[tauri::command]
+async fn agent_thread_post(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    text: String,
+    since: Option<u64>,
+) -> R<Polled> {
+    if !g.hosts(&id) {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "Only the host can post to the agents' thread.".into(),
+        });
+    }
+    let t = Arc::clone(t.inner());
+    let s = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        let name = b.host_author().name;
+        Ok(t.host_thread_post(
+            b,
+            &project,
+            &name,
+            &text,
+            &|| !s.is_stopped(),
+            &agent_transport::Ssh::in_threads(b, &t),
             since,
         )?
         .refer_images(&id))
@@ -2772,6 +2820,26 @@ async fn pull_request(
             repo.as_deref(),
             number,
             destination_only.unwrap_or_default(),
+        )?)
+    })
+    .await
+}
+
+/// How far one PR has shipped: its state and, once merged, whether what the repository last
+/// released or deployed holds it.
+#[tauri::command]
+async fn pull_request_stage(
+    b: State<'_, Bridge>,
+    id: Option<String>,
+    repo: Option<String>,
+    number: u64,
+) -> R<pull_requests::Stage> {
+    blocking(&b, move |b| {
+        Ok(pull_requests::stage(
+            b,
+            id.as_deref(),
+            repo.as_deref(),
+            number,
         )?)
     })
     .await
@@ -6838,6 +6906,7 @@ pub fn run() {
             chat_cancel,
             chat_react,
             chat_agent_action,
+            agent_thread_post,
             beads_list,
             bead_show,
             bead_activity,
@@ -6867,6 +6936,7 @@ pub fn run() {
             canvas_export,
             open_url,
             pull_request,
+            pull_request_stage,
             open_spoken_content,
             open_in_app,
             get_settings,

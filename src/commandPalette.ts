@@ -205,6 +205,11 @@ export function installCommandPalette(beforeActivate?: () => void) {
     }
   }, true);
 }
+/** A magnifier with its ⌘K hint, beside the logo. */
 export function commandPaletteButton(beforeActivate?: () => void) {
-  return button([icon(Search), h("span", { class: "label" }, "Search"), h("kbd", {}, "⌘K")], () => openCommandPalette(beforeActivate), "add command-launch");
+  const b = button([icon(Search), h("kbd", { "aria-hidden": "true" }, "⌘K")], () => openCommandPalette(beforeActivate), "command-launch");
+  b.setAttribute("aria-label", "Search");
+  b.setAttribute("aria-keyshortcuts", "Meta+K");
+  b.title = "Search (⌘K)";
+  return b;
 }

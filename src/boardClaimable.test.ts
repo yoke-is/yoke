@@ -89,8 +89,10 @@ it("says so when no Backlog task can be claimed", async () => {
   expect(el.querySelector('[data-column="backlog"] .lane-claimable')?.textContent).toBe("0 claimable now");
 });
 
-it("doesn't count a task whose epic waits on an open task: bd's ready list leaves it out", () => {
-  const gate = bead("gate");
+// bd refuses an epic that depends on a task ("epics can only block other epics"); an epic that
+// depends on an open epic drops its tasks from bd ready until that epic closes (checked on bd 1.2.2).
+it("doesn't count a task whose epic waits on an open epic: bd's ready list leaves it out", () => {
+  const gate = bead("gate", { issue_type: "epic" });
   const epic = bead("epic-w", { issue_type: "epic", dependencies: [{ issue_id: "epic-w", depends_on_id: "gate", type: "blocks" }] as never });
   const child = bead("epic-w.1", { parent: "epic-w" });
   const all = new Map([gate, epic, child].map((b) => [b.id, b]));

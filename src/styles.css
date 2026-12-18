@@ -85,9 +85,15 @@ input, select { font: inherit; color: inherit; }
 
 /* Sidebar */
 .side { container: side / inline-size; grid-row: 1 / 3; background: var(--side); border-right: 1px solid var(--rule); display: flex; flex-direction: column; padding: 16px 10px 12px; min-height: 0; }
-.side .lockup { width: 92px; margin: 4px 10px 14px; }
+.side .lockup { width: 92px; margin: 4px 10px 14px; object-fit: contain; object-position: left; }
 .side .lockup-line { width: auto; height: 22px; margin: 6px 10px 14px; }
 .side-top { display: flex; align-items: flex-start; justify-content: space-between; }
+.side-top .lockup { min-width: 0; }
+.side-tools { flex: none; display: flex; align-items: center; gap: 2px; }
+/* A narrow sidebar keeps the magnifier and drops its ⌘K hint, still in its tooltip, before the logo shrinks.
+   The query measures the content box: about 177px fits the one-line logo, the magnifier with its hint
+   and the fold button, so the hint shows from a 198px sidebar (232px by default) and goes below that. */
+@container side (max-width: 176px) { .side .command-launch kbd { display: none; } }
 .side .side-toggle { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); }
 .side .side-toggle:hover, .side .side-toggle:focus-visible { background: var(--side-hover); color: var(--ink); }
 .proj .rail-dot { display: none; }
@@ -95,6 +101,7 @@ input, select { font: inherit; color: inherit; }
 /* Folded to its icons: each row is a centred icon, its words kept for screen readers and tooltips. */
 .side.collapsed { padding: 12px 8px; align-items: stretch; }
 .side.collapsed .side-top { justify-content: center; margin-bottom: 10px; }
+.side.collapsed .side-tools { flex-direction: column; }
 .side.collapsed :is(.label, .proj .name, .proj .sub, .side-head h2, .account-row .name, .command-launch kbd) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .side.collapsed .side-head { justify-content: center; margin: 10px 0 6px; }
 .side.collapsed .projects li > :not(.proj) { display: none; }
@@ -540,6 +547,7 @@ input, select { font: inherit; color: inherit; }
 .msg .msg-menu .items { position: absolute; z-index: 6; top: calc(100% + 4px); left: 0; width: max-content; min-width: 150px; display: grid; padding: 4px; background: #fff; border-radius: 8px; box-shadow: 0 0 0 1px var(--rule), 0 6px 18px rgba(21, 20, 15, 0.14); }
 .msg .msg-menu .item { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 0; border-radius: 5px; background: none; font: 13px/1.3 var(--text); color: var(--ink); text-align: left; cursor: pointer; white-space: nowrap; }
 .msg .msg-menu .item:hover, .msg .msg-menu .item:focus-visible { background: var(--side); }
+.msg .msg-menu .item[hidden] { display: none; }
 .msg .msg-menu .item .product-icon { display: inline-grid; place-items: center; width: 14px; height: 14px; }
 .msg .msg-menu .item .product-icon > svg { width: 14px; height: 14px; }
 .msg.me .bubble > :is(.copy, .message-reply, .message-secret-link, .msg-menu) { position: absolute; top: -9px; }
@@ -679,6 +687,14 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 /* It reads like a log file: the type and ground of an agent's live screen (agents.css), newest line first. */
 .agent-chat-log { container: agent-log / inline-size; flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 16px; background: #eef0f2; color: var(--ink); font: 11.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; }
 .agent-chat-log .msg { margin: 0; }
+/* The host's box under the agent chat log: the log scrolls, the box stays at the bottom. */
+.agent-thread-compose { display: flex; flex-direction: column; gap: 6px; padding: 10px 18px 14px; border-top: 1px solid var(--rule); background: var(--white); }
+.agent-thread-compose[hidden] { display: none; }
+.agent-thread-box { width: 100%; resize: vertical; font: inherit; padding: 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
+.agent-thread-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.agent-thread-hint { margin-right: auto; font-size: 12px; }
+.agent-thread-error { margin: 0; color: var(--danger); font-size: 12px; }
+.agent-thread-error:empty { display: none; }
 .agent-chat-log .agent-needs-you { margin: 6px 12px; background: var(--white); }
 .agent-chat-log > .note { padding: 6px 18px; font-size: inherit; }
 .agents { list-style: none; margin: 0; padding: 0; }
@@ -1000,12 +1016,15 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .markdown-table th { font-weight: 600; background: var(--side); }
 /* Shared identity pills keep the badges inside the same padded outline on every surface. */
 .chip.bead-pill.task-id-pill { display: inline-flex; flex-wrap: wrap; max-width: 100%; box-sizing: border-box; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 5px; font: 500 11.5px/1.2 ui-monospace, "SF Mono", monospace; background: var(--side); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule); border: 0; white-space: nowrap; vertical-align: middle; cursor: pointer; }
-/* A message pill is the same box as a task or epic pill beside it. Both are as tall as a pill holding a
-   priority badge (10.5px type, 2px padding, 1px border, inside the pill's 4px padding), with or without one.
-   Element-qualified so it outranks each surface's generic .chip rule. */
-.chip.bead-pill.task-id-pill, :is(button, span).chip.msg-pill { min-height: 24.5px; }
-:is(button, span).chip.msg-pill { display: inline-flex; box-sizing: border-box; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 5px; font: 500 11.5px/1.2 ui-monospace, "SF Mono", monospace; background: var(--side); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule); border: 0; white-space: nowrap; vertical-align: middle; }
+/* Message and memory pills are the same box as a task or epic pill beside it. All are as tall as a pill holding a
+   priority badge (10.5px type, 2px padding, 1px border, inside the pill's 4px padding), with or without one, and
+   leave as much room between icon and label as a task pill's .pill-open does. Element-qualified so it outranks each surface's generic .chip rule. */
+.chip.bead-pill.task-id-pill, :is(button, span).chip:is(.msg-pill, .mem-pill) { min-height: 24.5px; }
+:is(button, span).chip:is(.msg-pill, .mem-pill) { display: inline-flex; box-sizing: border-box; align-items: center; gap: 5px; padding: 4px 6px; border-radius: 5px; font: 500 11.5px/1.2 ui-monospace, "SF Mono", monospace; background: var(--side); color: var(--ink); box-shadow: inset 0 0 0 1px var(--rule); border: 0; white-space: nowrap; vertical-align: middle; }
 .chip.bead-pill.task-id-pill::before { content: none; }
+/* The speech bubble's tail fills the bottom of its box, so its body reads high when the box is centred. */
+:is(button, span).chip.msg-pill > .icon { flex: none; transform: translateY(0.5px); }
+:is(button, span).chip.mem-pill > .icon { flex: none; }
 .task-id-pill .pill-open { display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .task-id-pill .pill-open:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 .chip.task-id-pill .prio { border-radius: 4px; }

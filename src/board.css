@@ -82,7 +82,7 @@
 /* A long owner's name ends in an ellipsis; the tooltip has it whole. */
 .board-view .card .s .worker { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
-.board-view .chip:not(:where(.task-id-pill, .msg-pill)), .board-view .drawer .chip:not(:where(.task-id-pill, .msg-pill)) {
+.board-view .chip:not(:where(.task-id-pill, .msg-pill, .mem-pill)), .board-view .drawer .chip:not(:where(.task-id-pill, .msg-pill, .mem-pill)) {
   display: inline-flex; align-items: center; gap: 5px;
   font: 500 11.5px/1 ui-monospace, "SF Mono", Menlo, monospace; padding: 3px 7px 3px 6px;
   border-radius: 5px; background: #fff; border: 1px solid var(--b-rule); color: var(--ink); white-space: nowrap;
@@ -405,6 +405,9 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 
 /* An in-progress card's last line: how long since its task last moved. */
 .board-view .card .card-age { margin: 6px 0 0; font-size: 11.5px; color: var(--b-faint); }
+/* A done task's shipping stage: PR open, Merged or In production. */
+.board-view .card .card-ship { display: flex; align-items: center; gap: 4px; margin: 6px 0 0; font-size: 11.5px; color: var(--b-faint); }
+.board-view .card .card-ship[hidden] { display: none; }
 /* "In progress, not updated in": always over the lanes on the host's board. */
 .board-view .board-stale select,
 .board-view .board-stale input {

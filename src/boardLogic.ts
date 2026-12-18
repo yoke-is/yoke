@@ -91,7 +91,8 @@ export function claimableNow(b: Bead, byId: Map<string, Bead>): boolean {
     && !ancestorWaits(b, byId);
 }
 
-/** Whether an epic above `b` waits on an open task: bd's ready list then leaves `b` out too. */
+/** Whether an epic above `b` waits on something open (in bd, only another epic can block an
+ *  epic): bd's ready list then leaves `b` out too. */
 function ancestorWaits(b: Bead, byId: Map<string, Bead>): boolean {
   const seen = new Set([b.id]);
   for (let up = b.parent ? byId.get(b.parent) : undefined; up && !seen.has(up.id); up = up.parent ? byId.get(up.parent) : undefined) {
