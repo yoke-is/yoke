@@ -19,6 +19,14 @@ describe("mentionMarks", () => {
     expect(mentionMarks(turns, HOST, me, new Set(), new Set(), NOW).map((t) => t.id)).toEqual(["a"]);
   });
 
+  it("marks the viewer's own message that names them, a reminder to themself, but not one to everyone", () => {
+    const turns = [turn("r", "@dan renew the domain on Friday", HOST), turn("g", "@all-people standup moved", HOST), turn("o", "@all-people from Mark")];
+    const handles = ["dan", "all-people"];
+    expect(mentionMarks(turns, HOST, handles, new Set(), new Set(), NOW, ["dan"]).map((t) => t.id)).toEqual(["r", "o"]);
+    // Opened, it is done with, as any mention.
+    expect(mentionMarks(turns, HOST, handles, new Set(["r"]), new Set(), NOW, ["dan"]).map((t) => t.id)).toEqual(["o"]);
+  });
+
   it("drops a mention once opened, and leaves it red when it also waits on the viewer's answer", () => {
     const turns = [turn("a", "@dan one"), turn("b", "@dan two")];
     expect(mentionMarks(turns, HOST, me, new Set(["a"]), new Set(), NOW).map((t) => t.id)).toEqual(["b"]);
