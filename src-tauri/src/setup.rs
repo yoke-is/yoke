@@ -576,7 +576,7 @@ pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
     if changed {
         write_private(&claude_json, &config)?;
     }
-    crate::accounts::trust_folder(b.store(), folder);
+    crate::accounts::trust_folders(b.store(), &[folder.to_string()]);
     // Everything kitchen's supervisor needs, on the PATH it keeps.
     let tools = kitchen_tools(&b.tools(LOCAL)?, &claude, &tmux);
     let out = run(
