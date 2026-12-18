@@ -53,8 +53,18 @@ impl Log {
             last: 0,
             id,
         };
-        log.last = log
-            .files()?
+        let files = log.files()?;
+        // A crash mid-write leaves a last line with no end: end it, so the next event starts on
+        // a line of its own. `read` skips the torn line.
+        if let Some(newest) = files.last() {
+            let bytes = fs::read(newest)?;
+            if bytes.last().is_some_and(|&b| b != b'\n') {
+                let mut f = OpenOptions::new().append(true).open(newest)?;
+                f.write_all(b"\n")?;
+                f.sync_all()?;
+            }
+        }
+        log.last = files
             .iter()
             .rev()
             .find_map(|f| read(f).ok()?.last().map(|(s, _)| *s))
@@ -92,7 +102,8 @@ impl Log {
         let line = serde_json::json!({"seq": seq, "at": now_secs(), "ev": event});
         let path = self.dir.join(format!("{}.jsonl", day_name(day)));
         let mut f = OpenOptions::new().create(true).append(true).open(path)?;
-        writeln!(f, "{line}")?;
+        // One write for the whole line, so a crash leaves at most one torn line at the end.
+        f.write_all(format!("{line}\n").as_bytes())?;
         f.sync_all()?;
         self.last = seq;
         Ok(seq)
@@ -170,6 +181,22 @@ mod tests {
         assert_eq!(log.append(json!({"n": 3})).unwrap(), 4);
         let after: Vec<u64> = log.since(2).unwrap().iter().map(|(s, _)| *s).collect();
         assert_eq!(after, vec![3, 4]);
+    }
+
+    #[test]
+    fn a_torn_last_line_is_ended_and_skipped() {
+        let d = tempfile::tempdir().unwrap();
+        let mut log = Log::open(d.path()).unwrap();
+        log.append_on(100, json!({"n": 1})).unwrap();
+        let f = d.path().join(format!("{}.jsonl", day_name(100)));
+        let mut torn = OpenOptions::new().append(true).open(&f).unwrap();
+        torn.write_all(br#"{"seq":2,"ev":{"n""#).unwrap();
+        drop(torn);
+        let mut log = Log::open(d.path()).unwrap();
+        assert_eq!(log.last(), 1);
+        assert_eq!(log.append_on(100, json!({"n": 2})).unwrap(), 2);
+        let seqs: Vec<u64> = log.since(0).unwrap().iter().map(|(s, _)| *s).collect();
+        assert_eq!(seqs, vec![1, 2]);
     }
 
     #[test]

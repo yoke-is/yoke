@@ -30,7 +30,7 @@ impl Kitchen for StandInKitchen {
         }])
     }
     fn status(&self, _: &str) -> Result<String, String> {
-        Ok(r#"{"agents":[]}"#.into())
+        Ok(r#"{"kitchen_id":"k1","agents":[{"name":"eng1","role":"eng","state":"busy"}]}"#.into())
     }
     fn suspend(&self, id: &str) -> Result<(), String> {
         self.suspended.lock().unwrap().push(id.into());
@@ -320,6 +320,94 @@ fn yoked_call_attaches_gets_the_events_so_far_and_ends() {
         (got[2]["event"].as_u64(), got[2]["file"].as_str()),
         (Some(1), Some("r.md"))
     );
+}
+
+#[test]
+fn status_is_kept_in_memory_by_agent_and_never_logged() {
+    let d = tempfile::tempdir().unwrap();
+    let n = node(d.path(), Arc::default(), Timing::default());
+    let s = super::server::read_status(n.shared.kitchen.as_ref());
+    n.shared.lock().set_status(s);
+    let mut c = Client::connected(&n);
+    let st = body(&c.ask("q1", "node.status", json!({})));
+    assert_eq!(
+        st["kitchens"]["chef"]["agents"],
+        json!([{"name": "eng1", "state": "busy"}])
+    );
+    assert_eq!(n.shared.lock().last(), 0, "status went into the log");
+}
+
+#[test]
+fn a_full_reattach_still_gets_the_unsettled_replies_and_ack_stops_at_last() {
+    let d = tempfile::tempdir().unwrap();
+    let y = d.path();
+    fs::create_dir_all(y.join("replies")).unwrap();
+    fs::write(y.join("replies/a.md"), "a").unwrap();
+    fs::write(y.join("replies/b.md"), "b").unwrap();
+    let n = node(y, Arc::default(), Timing::default());
+    wait_for("two replies logged", &|| n.shared.lock().last() == 2);
+    let mut c = Client::connected(&n);
+    c.ask("k0", "ack", json!({"through": 1}));
+    assert!(y.join("replies/shown/a.md").exists());
+    // A client in another log reattaches: full, but b.md, still unsettled, comes with it.
+    let a = body(&c.ask("a1", "attach", json!({"since": 0, "log": "other"})));
+    assert_eq!(a["full"], true);
+    assert_eq!(body(&c.next(&event))["file"], "b.md");
+    assert!(c.next_within(&event, Duration::from_millis(300)).is_none());
+    // An ack past the last event settles only what exists.
+    c.ask("k1", "ack", json!({"through": 99}));
+    fs::write(y.join("replies/c.md"), "c").unwrap();
+    assert_eq!(body(&c.next(&event))["file"], "c.md");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        y.join("replies/c.md").exists(),
+        "an ack from before c.md settled it"
+    );
+}
+
+#[test]
+fn only_lines_the_node_reads_are_limited() {
+    let d = tempfile::tempdir().unwrap();
+    let y = d.path();
+    fs::create_dir_all(y.join("replies")).unwrap();
+    let big = "x".repeat(super::contract::MAX_LINE + 10);
+    fs::write(y.join("replies/big.md"), &big).unwrap();
+    let n = node(y, Arc::default(), Timing::default());
+    wait_for("the big reply logged", &|| n.shared.lock().last() == 1);
+    let mut c = Client::connected(&n);
+    c.ask("a1", "attach", json!({"since": 0}));
+    assert_eq!(
+        body(&c.next(&event))["text"].as_str().map(str::len),
+        Some(big.len())
+    );
+    let mut c = Client::connected(&n);
+    writeln!(c.out, "{big}").unwrap();
+    let r = c.next(&|m| matches!(m, Message::Response { ok: false, .. }));
+    assert!(body(&r)["error"].as_str().unwrap().contains("1 MiB"));
+}
+
+#[test]
+fn resume_deletes_stopped_json_and_a_second_yoked_finds_the_lock_held() {
+    let d = tempfile::tempdir().unwrap();
+    let y = d.path();
+    let mut s = Server::open(y, None).unwrap();
+    let p = serde_json::Map::new();
+    assert!(matches!(
+        s.handle("s1", "stop", &p).unwrap(),
+        Step::Run { .. }
+    ));
+    assert!(y.join("yoked/stopped.json").exists());
+    assert!(matches!(
+        s.handle("r1", "resume", &p).unwrap(),
+        Step::Run { .. }
+    ));
+    assert!(!y.join("yoked/stopped.json").exists());
+    let dir = y.join("yoked");
+    let first = super::lock(&dir).unwrap();
+    assert!(first.is_some());
+    assert!(super::lock(&dir).unwrap().is_none());
+    drop(first);
+    assert!(super::lock(&dir).unwrap().is_some());
 }
 
 #[test]

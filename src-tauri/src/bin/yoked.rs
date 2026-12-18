@@ -74,6 +74,18 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
         kitchen,
     });
     static QUIT: AtomicBool = AtomicBool::new(false);
+    // Held until the process ends: a second yoked leaves the socket and files to the first.
+    let _lock = match yoked::lock(dir) {
+        Ok(Some(f)) => f,
+        Ok(None) => {
+            eprintln!("yoked: another yoked is already running");
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!("yoked: can't take its lock: {e}");
+            return ExitCode::from(1);
+        }
+    };
     let listener = match call::listen(dir) {
         Ok(l) => l,
         Err(e) => {

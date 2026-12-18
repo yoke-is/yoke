@@ -25,7 +25,9 @@ pub const PING_EVERY: Duration = Duration::from_secs(15);
 /// ...and treats the other as offline, and closes, after this long with nothing from it.
 pub const OFFLINE_AFTER: Duration = Duration::from_secs(45);
 
-/// The longest line either side reads; a longer one ends the connection.
+/// The longest line the node reads: a longer one gets an error and ends the connection. It
+/// doesn't apply to what the node writes; an event carries a whole reply, so a client reads
+/// lines of any length.
 pub const MAX_LINE: usize = 1024 * 1024;
 
 /// A client that is further behind than this gets the full state instead of the events.
