@@ -220,7 +220,9 @@ fn node_pairing(
         _ => {
             // The server revoked the old key, and never takes it again: pairing again needs a
             // new one. It is made first, outside the lock, as the Keychain can be slow: if that
-            // fails, the pairing stays, so Unpair can be pressed again.
+            // fails, the pairing stays, so Unpair can be pressed again. A signature made with the
+            // old key meanwhile is one the server already refuses. Once the key is swapped, a
+            // server.json left behind is one the new key didn't sign, which counts as none.
             let new = (shared.new_key)().map_err(|e| e.to_string())?;
             let mut s = shared.lock();
             s.set_key(new.public().to_string());

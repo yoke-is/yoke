@@ -1391,14 +1391,34 @@ fn an_unpairing_whose_new_key_fails_keeps_the_pairing_to_try_again() {
         home.path(),
         Arc::new(StandInKitchen::default()),
         Timing::default(),
-        || Err(super::key::KeyError::Locked),
+        || {
+            if LOCKED.load(Ordering::SeqCst) {
+                Err(super::key::KeyError::Locked)
+            } else {
+                Ok(super::key::for_test())
+            }
+        },
     );
+    static LOCKED: AtomicBool = AtomicBool::new(true);
     let mut c = Client::connected(&n);
     let file = super::pairing::Paired::path(&n.dir);
     fs::write(&file, "the pairing").unwrap();
     let r = c.ask("u1", "node.unpaired", json!({}));
     assert!(body(&r)["error"].is_string(), "{r:?}");
     assert_eq!(fs::read_to_string(&file).unwrap(), "the pairing");
+
+    // Pressed again once the Keychain is open, it goes through, and a confirm for the old key
+    // pairs nothing.
+    LOCKED.store(false, Ordering::SeqCst);
+    n.shared.lock().pending_pair = Some(super::pairing::Pending {
+        server: "https://yoke.is".into(),
+        user: "user_abc".into(),
+        until: std::time::Instant::now() + super::pairing::PENDING_FOR,
+    });
+    let r = c.ask("u2", "node.unpaired", json!({}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert!(!file.exists());
+    assert!(n.shared.lock().pending_pair.is_none());
 }
 
 #[test]
