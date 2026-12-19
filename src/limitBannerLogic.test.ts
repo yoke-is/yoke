@@ -289,9 +289,19 @@ describe("pauseBanner", () => {
     ];
     const b = pauseBanner(accounts, [{ paused: spend }, { paused: spend, account: "p" }], NOW)!;
     expect(b.text).toContain("Agents paused: “Personal” hit its limit. 2 agents on it are paused until someone resumes them.");
-    expect(b.text).not.toContain("more paused on other accounts");    // Closing it while only agents on one name were paused keeps it closed for the other name.
+    expect(b.text).not.toContain("more paused on other accounts");
+    // Closing it while only agents on one name were paused keeps it closed for the other name.
     expect(b.key).toBe(JSON.stringify(["paused", ["p"]]));
     expect(pauseBanner(accounts, [{ paused: spend }], NOW)!.key).toBe(b.key);
+  });
+
+  it("names this Mac's login, not a signed-out saved account Settings shows apart, for agents paused on it", () => {
+    const accounts = [
+      acct("claude-default", "This Mac's Claude login", [["5h", 100]], { same_login_as: "Personal" }),
+      acct("p", "Personal", [["5h", 100]], { mac_login: true, sign_in: "out", logged_in: false }),
+    ];
+    const b = pauseBanner(accounts, [{ paused: spend }], NOW)!;
+    expect(b.text).toContain("Agents paused: “This Mac's Claude login” hit its limit.");
   });
 
   it("never offers the saved account as room for agents paused on this Mac's login, its own login", () => {

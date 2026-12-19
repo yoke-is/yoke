@@ -843,16 +843,10 @@ fn list_with(
         // that one warns of nothing, and any other account still warns (the limit mover keeps
         // agents off a login that warns).
         views[m].warning = None;
-        // One login has one usage: both get the newer reading, so agents on this Mac's login
-        // show on the card that stands for it, and neither looks like room the other lacks.
-        let newer = if views[m].meter.as_ref().map(|x| x.as_of)
-            > views[j].meter.as_ref().map(|x| x.as_of)
-        {
-            m
-        } else {
-            j
-        };
-        let meter = views[newer].meter.clone();
+        // One login has one usage: both get the saved account's reading, which is always this
+        // login's (the Mac's own can be from the login it had before), or the Mac's when the
+        // saved account has none yet, so agents on this Mac's login show on the card for it.
+        let meter = views[j].meter.clone().or_else(|| views[m].meter.clone());
         views[m].meter = meter.clone();
         views[j].meter = meter;
     }
@@ -2211,6 +2205,23 @@ mod tests {
             .as_ref()
             .expect("the Mac's reading shows on its card");
         assert_eq!(meter.windows[0].used_percent, 62.0);
+        assert_eq!(mac_view(&views).meter, personal.meter);
+
+        // Once the saved account has its own reading, it is the one both show.
+        let readings = [
+            readings[0].clone(),
+            (
+                Some("personal".to_string()),
+                serde_json::json!({"five_hour": {"used_percentage": 10.0, "resets_at": 9_000}}),
+            ),
+        ];
+        let views = list_with(&s, &readings, |_| None, 100, &home).unwrap();
+        let personal = views.iter().find(|v| v.account.id == "personal").unwrap();
+        assert_eq!(
+            personal.meter.as_ref().unwrap().windows[0].used_percent,
+            10.0
+        );
+        assert_eq!(mac_view(&views).meter, personal.meter);
     }
 
     #[test]

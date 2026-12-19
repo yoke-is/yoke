@@ -341,7 +341,8 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   // This Mac's own login folded into a saved account is that account here, as in Settings.
   const mac = accounts.find((x) => x.same_login_as);
   const saved = accounts.find((x) => x.mac_login);
-  const loginOf = (x: PausedCook) => (mac && saved && keyOf(x) === mac.id ? saved.id : keyOf(x));
+  const folded = !!mac && !!saved && shownAsSaved(mac, accounts);
+  const loginOf = (x: PausedCook) => (folded && keyOf(x) === mac!.id ? saved!.id : keyOf(x));
   const id = loginOf(c);
   const key = JSON.stringify(["paused", [...new Set(hit.map(loginOf))].sort()]);
   // Accounts lists this Mac's logins; a remote kitchen's usual login is none of them.

@@ -214,8 +214,12 @@ pub fn annotate(views: Vec<AccountView>, stopped: bool) -> Vec<Listed> {
 fn share_twins(mut listed: Vec<Listed>) -> Vec<Listed> {
     let mac = listed.iter().position(|l| l.view.same_login_as.is_some());
     let saved = listed.iter().position(|l| l.view.mac_login);
+    // Only once the saved account was read: a signed-out one isn't asked, and the Mac's login,
+    // which then has its own card, keeps its own reading.
     if let (Some(m), Some(s)) = (mac, saved) {
-        listed[m].spend = listed[s].spend;
+        if listed[s].view.logged_in {
+            listed[m].spend = listed[s].spend;
+        }
     }
     listed
 }
@@ -290,6 +294,20 @@ mod tests {
                 "others keep theirs"
             );
         }
+        // A signed-out saved account wasn't asked: the Mac's working login keeps its own reading.
+        let mut l = vec![
+            Listed {
+                view: view("claude-default", true, false),
+                spend: at(Some(95.0)),
+            },
+            Listed {
+                view: view("personal", false, true),
+                spend: None,
+            },
+        ];
+        l[1].view.logged_in = false;
+        let l = share_twins(l);
+        assert_eq!(l[0].spend.and_then(|s| s.used_percent), Some(95.0));
     }
 
     #[test]
