@@ -125,9 +125,11 @@ it("a remote cook's live screen selects its Mac's project first, so it stays ope
   const el = await view();
   el.querySelector<HTMLButtonElement>('.remote-cook[data-cook="ph-1"] .peek')!.click();
   expect(app.state.selected).toBe(remote.id);
-  const { liveCook, liveOverlay } = await import("./liveView");
+  const { closeLive, liveCook, liveOverlay } = await import("./liveView");
   expect(liveOverlay()).not.toBeNull();
   expect(liveCook()).toEqual({ project: remote.id, cook: "ph-1" });
+  // Its screen poll outlives vi.resetModules and would call app.call in later tests.
+  closeLive();
   (await import("./agentPreview")).stopPreviews();
 });
 
@@ -179,6 +181,9 @@ it("loads remote ticket and task facts through existing commands, while guests i
   expect((await view(false)).querySelectorAll('.task-pill')).toHaveLength(4);
   vi.resetModules(); app.call.mockClear(); app.state.role = 'guest';
   await view(false);
+  // Long enough for any poll an earlier test left running (the live screen's) to have fired.
+  const { PEEK_MS } = await import("./liveView");
+  await new Promise((r) => setTimeout(r, PEEK_MS + 200));
   expect(app.call).not.toHaveBeenCalled();
 });
 
