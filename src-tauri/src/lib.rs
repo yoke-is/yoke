@@ -6927,7 +6927,19 @@ async fn agent_move_paused(
     let s = Arc::clone(&s);
     blocking(&b, move |b| {
         let live = limit_move::Live { b, stop: &s };
-        Ok(limit_move::move_all(&live, limit_move::now_secs(), 50)?)
+        let mut moved = limit_move::move_all(&live, limit_move::now_secs(), 50)?;
+        // Then each other Mac's kitchens, among their own accounts.
+        let me = owners::current(b);
+        for host in limit_move::remote_hosts(b)? {
+            let remote = limit_move::Remote::new(b, &s, &host, me.clone());
+            match limit_move::move_all(&remote, limit_move::now_secs(), 50) {
+                Ok(more) => moved.extend(more),
+                Err(e) => {
+                    applog::write(&format!("Moving limit-paused agents on {host} failed: {e}"))
+                }
+            }
+        }
+        Ok(moved)
     })
     .await
 }
@@ -7784,6 +7796,16 @@ pub fn run() {
             let live = limit_move::Live { b: &b, stop: &s };
             if let Err(e) = limit_move::move_next(&live, limit_move::now_secs(), "auto") {
                 applog::write(&format!("Moving a limit-paused agent failed: {e}"));
+            }
+            // Each other Mac's kitchens move among that Mac's own accounts.
+            let me = owners::current(&b);
+            for host in limit_move::remote_hosts(&b).unwrap_or_default() {
+                let remote = limit_move::Remote::new(&b, &s, &host, me.clone());
+                if let Err(e) = limit_move::move_next(&remote, limit_move::now_secs(), "auto") {
+                    applog::write(&format!(
+                        "Moving a limit-paused agent on {host} failed: {e}"
+                    ));
+                }
             }
         })
     };
