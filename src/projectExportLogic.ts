@@ -22,10 +22,17 @@ export function agreement(lost: readonly LostProject[]): string {
 
 export const exportFile = (p: LostProject, now: Date) => `${projectName(p)} ${now.toISOString().slice(0, 10)}`;
 
-/** The server names someone with no name by their email address; the copy is passed on, so it never does. */
-const shown = (name: string) => (/^[^\s@]+@[^\s@]+$/.test(name.trim()) ? "Someone with no name" : name);
-
 export function buildExport(p: LostProject, read: ProjectRead, now: Date): string {
+  // The server names someone with no name by their email address; the copy is passed on, so it
+  // never does. Each such person gets a number instead, the same wherever they appear, given in the
+  // order the copy first names them.
+  const nameless = new Map<string, number>();
+  const shown = (name: string) => {
+    const address = name.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+$/.test(address)) return name;
+    if (!nameless.has(address)) nameless.set(address, nameless.size + 1);
+    return `Someone with no name (${nameless.get(address)})`;
+  };
   const names = new Map<string, string>();
   // Someone who left is named by the line that says they joined.
   for (const e of read.events) if (e.kind === "member" && e.data.name) names.set(e.ref, e.data.name);
