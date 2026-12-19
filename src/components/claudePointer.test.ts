@@ -32,6 +32,7 @@ async function addAgent(host: string, tile: string) {
   openDialog("bots", "p");
   const el = dialogOverlay()!;
   document.body.append(el);
+  el.querySelector<HTMLButtonElement>(".where-here")!.click();
   [...el.querySelectorAll<HTMLButtonElement>(".type-tile")].find((b) => b.textContent?.includes(tile))!.click();
   await settle();
   return el;

@@ -664,10 +664,40 @@ describe("toolbar", () => {
     withText(bar, "Add agents")!.click();
     const { dialogOverlay } = await import("./dialogs");
     const d = dialogOverlay()!;
+    d.querySelector<HTMLElement>(".where-here")!.click();
     if (chats) d.querySelector<HTMLElement>(".type-tile.type-plow")!.click();
     await flush();
     return { bar, d, dialogOverlay };
   };
+
+  it("opens on where the agents run: this Mac, or a worker Mac set up from Settings", async () => {
+    const bar = (await import("./toolbar")).toolbar();
+    withText(bar, "Add agents")!.click();
+    const { dialogOverlay } = await import("./dialogs");
+    const d = dialogOverlay()!;
+    document.body.append(d);
+    const boxes = [...d.querySelectorAll<HTMLButtonElement>(".add-where button")];
+    expect(boxes.map((b) => [b.querySelector(".label")!.textContent, b.className])).toEqual([
+      ["On this Mac", "where-box where-here"],
+      ["+ Add a worker Mac", "where-box where-worker"],
+    ]);
+    expect(d.querySelector(".type-tile")).toBeNull();
+    boxes[0].click();
+    expect(d.querySelector(".add-where")).toBeNull();
+    expect(d.querySelectorAll(".agent-types .type-tile").length).toBeGreaterThan(0);
+    expect(document.activeElement).toBe(d.querySelector(".agent-types .type-tile"));
+    // Opened again, it asks again.
+    d.querySelector<HTMLElement>(".dialog-x")!.click();
+    withText(bar, "Add agents")!.click();
+    const again = dialogOverlay()!;
+    withText(again, "+ Add a worker Mac")!.click();
+    expect(dialogOverlay()).toBeNull();
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "settings" });
+    // Settings' Macs draws with Add a Mac's steps open.
+    const macs = (await import("./macsSection")).macsSection(call as never);
+    expect(macs.element.querySelector<HTMLElement>("#mac-setup")!.hidden).toBe(false);
+    macs.stop();
+  });
 
   it("opens on a tile per kind of agent, with the chat picker under Advanced", async () => {
     const { d } = await openAddAgent(false);
@@ -1130,6 +1160,8 @@ describe("toolbar", () => {
       openDialog("bots", "p");
       const d = dialogOverlay()!;
       document.body.append(d);
+      expect(withText(d, "On imac")).toBeDefined();
+      withText(d, "On imac")!.click();
       withText(d, "Claude")!.click();
       expect(withText(d, "Choose…")).toBeUndefined();
       expect(withText(d, "Claude accountSign in")).toBeUndefined();

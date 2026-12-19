@@ -44,20 +44,37 @@ function line(m: MacLine, row: Row, available: boolean, act: (a: Action, host: s
   );
 }
 
+/** Asked for before Settings drew the section: it draws with Add a Mac open. */
+let addAsked = false;
+let openShown: (() => void) | null = null;
+
+/** Opens Add a Mac's steps: in the section Settings shows, or else in the next one it draws. */
+export function openAddMac(): void {
+  addAsked = true;
+  openShown?.();
+}
+
 /** The section, and a stop for its reads (Settings calls it when it closes). */
 export function macsSection(call: Call): { element: HTMLElement; stop: () => void } {
   const list = h("ul", { class: "macs" });
   let adding = false;
   const steps = h("div", { id: "mac-setup" }, workerSetup());
   steps.hidden = true;
-  const add = button("Add a Mac", () => {
+  const toggle = () => {
     adding = !adding;
     steps.hidden = !adding;
     add.setAttribute("aria-expanded", String(adding));
     if (adding) workerSetupShown();
-  }, "btn");
+  };
+  const add = button("Add a Mac", toggle, "btn");
   add.setAttribute("aria-expanded", "false");
   add.setAttribute("aria-controls", "mac-setup");
+  const opener = () => {
+    addAsked = false;
+    if (!adding) toggle();
+  };
+  openShown = opener;
+  if (addAsked) opener();
   let shown = "";
   let reading = false;
   let stopped = false;
@@ -129,6 +146,7 @@ export function macsSection(call: Call): { element: HTMLElement; stop: () => voi
     element: h("section", { class: "macs-section" }, h("h2", {}, "Macs"), list, add, steps),
     stop: () => {
       stopped = true;
+      if (openShown === opener) openShown = null;
       clearInterval(timer);
       if (soon !== null) clearTimeout(soon);
     },

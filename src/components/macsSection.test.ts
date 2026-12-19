@@ -198,3 +198,27 @@ it("reads again after an action that came while a read was on its way", async ()
   await vi.advanceTimersByTimeAsync(0);
   expect(s.element.querySelector(".mac-pairing")?.textContent).toBe("Reading this Mac's node key…");
 });
+
+it("opens Add a Mac's steps when asked from elsewhere, before or after Settings draws the section", async () => {
+  const { openAddMac } = await import("./macsSection");
+  setup.shown.mockClear();
+  openAddMac();
+  const s = macsSection((async () => []) as never);
+  stop = s.stop;
+  const add = [...s.element.querySelectorAll("button")].find((b) => b.textContent === "Add a Mac")!;
+  const steps = s.element.querySelector<HTMLElement>("#mac-setup")!;
+  expect([steps.hidden, add.getAttribute("aria-expanded")]).toEqual([false, "true"]);
+  expect(setup.shown).toHaveBeenCalledTimes(1);
+  // Asked again while it is open, it stays open.
+  openAddMac();
+  expect(steps.hidden).toBe(false);
+  add.click();
+  expect(steps.hidden).toBe(true);
+  openAddMac();
+  expect([steps.hidden, add.getAttribute("aria-expanded")]).toEqual([false, "true"]);
+  // A later Settings opens with it closed again.
+  stop();
+  const next = macsSection((async () => []) as never);
+  stop = next.stop;
+  expect(next.element.querySelector<HTMLElement>("#mac-setup")!.hidden).toBe(true);
+});

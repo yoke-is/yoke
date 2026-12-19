@@ -185,6 +185,7 @@ it("keeps the Claude account picker attached and focused through a roster refres
   const { refreshProject } = await import("./app");
   await open("Harbor");
   press(".app-bar", "Add agents");
+  press('[role="dialog"][aria-label="Add agents"]', "On this Mac");
   press('[role="dialog"][aria-label="Add agents"]', "Claude");
   const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agents"]')!;
   try {

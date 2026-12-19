@@ -337,6 +337,11 @@ input, select { font: inherit; color: inherit; }
 .dialog .confirm .row { justify-content: flex-end; margin: 0; }
 .dialog .aliases .reaches { margin-left: 8px; color: var(--danger); }
 .dialog .manual .code-chip code { font-size: 12px; }
+.dialog .add-where { margin-top: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.dialog .where-box { min-height: 96px; padding: 16px; border-radius: 8px; display: grid; place-items: center; font-weight: 600; }
+.dialog .where-here { border: 1px solid var(--line); }
+.dialog .where-worker { border: 2px dotted var(--line); color: var(--muted); }
+.dialog .where-box:hover { background: rgba(21, 20, 15, 0.04); }
 .dialog .agent-types { list-style: none; margin: 10px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .dialog .agent-types li { display: flex; }
 .dialog .type-tile { flex: 1; display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; padding: 10px; text-align: left; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--line); }

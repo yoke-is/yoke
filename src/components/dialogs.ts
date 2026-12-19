@@ -2,13 +2,13 @@
 // Codex cook in the project's kitchen, or a bot in one of this Mac's Plow chats). Escape, a click
 // outside or the close button closes them.
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
-import { call, refreshProject, render, selectedProject, showNotice, state, type GuestView } from "../app";
+import { call, refreshProject, render, selectedProject, setMode, showNotice, state, type GuestView } from "../app";
 import { agents, keepAgent } from "../agents";
 import { linearForm } from "./linearDialog";
 import { stopBoard } from "../board";
 import { loadBots, resetTracker } from "../chat";
 import { button, focusAgain, h } from "../dom";
-import type { KitchenStatus, Project, UiError } from "../logic";
+import { LOCAL, type KitchenStatus, type Project, type UiError } from "../logic";
 import { admittedOwner, isGuestIn, ownProjects } from "../role";
 import { ownerLinks, ownerPeople } from "../guestOwner";
 import { browserGuest } from "../platform";
@@ -30,6 +30,8 @@ import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers
 import { jobsForm } from "./jobsDialog";
 import { auditForm } from "./auditDialog";
 import { autonomyForm } from "./autonomyDialog";
+import { openAddMac } from "./macsSection";
+import { focusSettingsSection } from "../settings";
 
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
 type Open = { kind: "invite" | "bots"; project: string; bead?: string; canvas?: string }
@@ -208,7 +210,27 @@ export function dialogOverlay(): HTMLElement | null {
   if (open.kind === "audit") return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p)));
   if (open.kind === "autonomy") return (autonomyEl ??= modal(`${open.shown}'s autonomy`, autonomyForm(p, open.cook, open.shown)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
-  return (botsEl ??= modal("Add agents", guest ? ownerAddAgentForm(p) : addAgentForm(p)));
+  return (botsEl ??= modal("Add agents", guest ? ownerAddAgentForm(p) : addAgentWhere(p)));
+}
+
+/** Add agents opens on where they run: the Mac the project's swarm is on, or another of the
+ *  person's Macs, set up as a worker in Settings' Macs. */
+function addAgentWhere(p: Project): HTMLElement {
+  const where = p.kitchen.host === LOCAL ? "this Mac" : p.kitchen.host;
+  const box = (label: string, cls: string, act: () => void) => button([h("span", { class: "label" }, label)], act, `where-box ${cls}`);
+  const here = box(`On ${where}`, "where-here", () => {
+    const form = addAgentForm(p);
+    chooser.replaceWith(form);
+    form.querySelector<HTMLElement>(".agent-types .type-tile")?.focus();
+  });
+  const worker = box("+ Add a worker Mac", "where-worker", () => {
+    closeDialog();
+    openAddMac();
+    setMode({ kind: "settings" });
+    focusSettingsSection("Macs");
+  });
+  const chooser = h("div", { class: "add-where", role: "group", "aria-label": "Where the agents run" }, here, worker);
+  return chooser;
 }
 
 /** An admitted Owner's Add agents: a Claude or Codex agent the host's app starts on the host's Mac,
