@@ -9,7 +9,7 @@
 
 //! Codex, as `codex app-server`: JSON-RPC, a message per line each way.
 
-use super::{status, Adapter, Event, Launch, Outcome, Protocol, Step, Want};
+use super::{status, Access, Adapter, Event, Launch, Outcome, Protocol, Step, Want};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -62,6 +62,7 @@ impl Adapter for Codex {
             model: want.model.map(String::from),
             effort: want.effort.map(String::from),
             resume: want.resume.map(String::from),
+            access: want.access,
             thread: None,
             turn: None,
             said: Default::default(),
@@ -74,6 +75,7 @@ struct Talk {
     model: Option<String>,
     effort: Option<String>,
     resume: Option<String>,
+    access: Access,
     thread: Option<String>,
     turn: Option<String>,
     /// The last thing it said this turn, and whether that was marked as its answer.
@@ -81,9 +83,11 @@ struct Talk {
 }
 
 impl Talk {
-    /// Open the thread, limited to its folder. `config` is the person's own: the sandbox covers
-    /// commands only, so each tool server in it is turned off, with apps and plugins, which add
-    /// more, and hooks, which an agent could write into its folder for a later one to run.
+    /// Open the thread, limited to its folder: read-only at [`Access::Ask`], writable at
+    /// [`Access::Edit`]; at [`Access::Bypass`], with no sandbox at all. `config` is the person's
+    /// own: the sandbox covers commands only, so each tool server in it is turned off, with apps
+    /// and plugins, which add more, and hooks, which an agent could write into its folder for a
+    /// later one to run.
     fn open_thread(&self, config: &Value) -> String {
         let servers = config["mcp_servers"].as_object().into_iter().flatten();
         let off: Map<String, Value> = servers
@@ -99,7 +103,7 @@ impl Talk {
                     ":minimal": "read",
                     ":slash_tmp": "deny",
                     ":tmpdir": "deny",
-                    ":project_roots": {".": "write"},
+                    ":project_roots": {".": if self.access == Access::Ask { "read" } else { "write" }},
                 },
                 format!("permissions.{PROFILE}.network"): {"enabled": false},
                 "mcp_servers": off,
@@ -108,6 +112,14 @@ impl Talk {
                 "features.hooks": false,
             },
         });
+        if self.access == Access::Bypass {
+            // Codex takes a sandbox or a profile: this one runs commands as the person does.
+            params["sandbox"] = json!("danger-full-access");
+            let p = params.as_object_mut().expect("an object");
+            p.remove("permissions");
+            let c = p["config"].as_object_mut().expect("an object");
+            c.retain(|k, _| k != "default_permissions" && !k.starts_with("permissions."));
+        }
         if let Some(model) = &self.model {
             params["model"] = json!(model);
         }

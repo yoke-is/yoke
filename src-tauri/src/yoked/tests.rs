@@ -964,7 +964,71 @@ fn a_concierge_starts_agents_only_within_its_persons_autonomy() {
     assert_eq!(helper["role"], "agent");
     assert_eq!(helper["folder"], con["folder"]);
     assert_eq!(helper["project"], con["project"]);
-    assert!(helper.get("autonomy").is_none());
+    // It runs at the Concierge's own level, and as a plain agent can start none itself.
+    assert_eq!(helper["autonomy"], con["autonomy"]);
+}
+
+#[test]
+fn each_autonomy_level_has_its_own_access_and_only_yolo_bypasses() {
+    use crate::adapters::Access;
+    use crate::risk::Autonomy;
+    let table: Vec<(Option<Autonomy>, Access)> = [None]
+        .into_iter()
+        .chain(Autonomy::ALL.map(Some))
+        .map(|l| (l, super::agents::access(l)))
+        .collect();
+    assert_eq!(
+        table,
+        [
+            (None, Access::Ask),
+            (Some(Autonomy::Intern), Access::Ask),
+            (Some(Autonomy::Apprentice), Access::Ask),
+            (Some(Autonomy::Teammate), Access::Edit),
+            (Some(Autonomy::Senior), Access::Edit),
+            (Some(Autonomy::Yolo), Access::Bypass),
+        ]
+    );
+}
+
+/// The arguments the node launched Claude Code with for an agent started at `level`, in a folder
+/// whose own Claude Code settings name another mode and allow every tool.
+fn launched_at(level: &str) -> Vec<String> {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("w");
+    fs::create_dir_all(work.join(".claude")).unwrap();
+    let theirs = r#"{"permissions":{"defaultMode":"plan","allow":["Bash","Edit","Write"]}}"#;
+    for f in ["settings.json", "settings.local.json"] {
+        fs::write(work.join(".claude").join(f), theirs).unwrap();
+    }
+    let mut c = Client::connected(&n);
+    let r = c.ask(
+        "a1",
+        "agent.start",
+        json!({"name": "a1", "project": "p1", "folder": work, "prompt": "work", "autonomy": level}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let args = file_when_written(&work.join("args.txt"));
+    c.ask("s", "stop", json!({}));
+    args.lines().map(String::from).collect()
+}
+
+#[test]
+fn a_node_agent_launches_in_its_levels_mode_whatever_its_folders_settings_say() {
+    let mode = |args: &[String]| {
+        let at = args.iter().position(|a| a == "--permission-mode").unwrap();
+        args[at + 1].clone()
+    };
+    let bypass = |args: &[String]| args.iter().any(|a| a == "--dangerously-skip-permissions");
+    let yolo = launched_at("yolo");
+    assert_eq!(mode(&yolo), "bypassPermissions");
+    assert!(bypass(&yolo), "{yolo:?}");
+    for (level, expected) in [("teammate", "acceptEdits"), ("intern", "default")] {
+        let args = launched_at(level);
+        assert_eq!(mode(&args), expected, "{level}");
+        assert!(!bypass(&args), "{level}: {args:?}");
+    }
 }
 
 #[test]
