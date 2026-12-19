@@ -1124,6 +1124,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("machine_pair", "pair a Mac with Yoke's node"),
     ("machine_update", "update Yoke's node on a Mac"),
     ("memory_read", "update Memory"),
+    ("node_agent_start", "start an agent"),
     ("open_local_web", "open the local web app"),
     ("page_preview_open", "load a live page preview"),
     ("phone_pair", "pair a phone"),
@@ -1141,6 +1142,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
     ("setup_open", "add a project"),
+    ("stream_create", "start a live stream"),
     ("sync_project_tasks", "sync tasks"),
     ("tts_charge", "read a reply aloud"),
     ("tts_natural", "read a reply aloud"),
@@ -1212,11 +1214,19 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "deploy_merged_count",
     "deploy_note_read",
     "nearby_macs",
+    "node_agent_stop",
+    // Reads the node's list of its agents; it starts nothing, not even the node.
+    "node_agents",
     "site_deploy_state",
     // Reads deploys.jsonl and the thumbnails beside it.
     "product_thumbnail",
     "products",
     "starter_ci_state",
+    // A live stream's stop and narrowing end exposure, so they go while stopped; its state reads
+    // streams.json alone; widening is refused while stopped.
+    "stream_set_visibility",
+    "stream_state",
+    "stream_stop",
     // Reads the latest move from the log; moving back is refused.
     "agent_last_move",
     "autoscale_kept",
@@ -1318,6 +1328,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_rename",
     "account_signin_cancel",
     "account_signin_poll",
+    "account_stop_token",
     "account_trust",
     "accounts_list",
     "agent_aliases",
@@ -1436,6 +1447,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_share_get",
     "item_share_members_apart",
     "item_share_revoke",
+    "item_shares_made_before",
     "room_delete",
     "room_link_revoke",
     "room_old_link_revoke",

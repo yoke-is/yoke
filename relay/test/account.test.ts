@@ -64,6 +64,13 @@ describe("DELETE /api/account", () => {
     expect(await account.reserveDeploy("site-c", "2026-12-15"), "deploys stay blocked after deletion").toEqual({ ok: false, error: "blocked" });
   });
 
+  it("revokes the person's node keys before deleting their Clerk user", async () => {
+    const hub = env.NODES.get(env.NODES.idFromName("user_me"));
+    await runInDurableObject(hub, (_, state) => void state.storage.sql.exec("INSERT INTO nodes (id, key, machine, name, paired) VALUES ('n-0000000000000001', 'k', 'mac-000000000001', 'Mac', 1)"));
+    expect((await call()).status).toBe(204);
+    expect((await hub.list()).map((n) => n.revoked?.reason)).toEqual(["account_deleted"]);
+  });
+
   it("keeps the Clerk user when previews are live but deploys aren't configured", async () => {
     await withPreviews();
     settings = { ...settings, CLOUDFLARE_DEPLOY_TOKEN: undefined } as Env;
@@ -168,7 +175,7 @@ describe("DELETE /api/account", () => {
       if (init) await setUp();
       const at = (id: string) => `https://relay.test/shares/${id.repeat(32)}`;
       const publish = (id: string) => stub.fetch(at(id), {
-        method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ visibility: "anyone", sealed: "A".repeat(40) }),
+        method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ visibility: "anyone", level: "floor", sealed: "A".repeat(40) }),
       });
       const read = (id: string) => stub.fetch(at(id)).then((r) => r.status);
       return { room, stub, setUp, at, publish, read };
@@ -284,7 +291,7 @@ describe("DELETE /api/account", () => {
       for (const r of [own, links]) {
         expect((await r.stub.fetch(r.at("a"), {
           method: "POST", headers: { authorization: `Bearer ${bearer}` },
-          body: JSON.stringify({ visibility: "anyone", sealed: "A".repeat(40), preview: { name: "Me", text: "hello" } }),
+          body: JSON.stringify({ visibility: "anyone", level: "floor", sealed: "A".repeat(40), preview: { name: "Me", text: "hello" } }),
         })).status).toBe(201);
       }
       expect((await call()).status).toBe(204);
