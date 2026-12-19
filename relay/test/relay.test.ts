@@ -2244,6 +2244,28 @@ describe("sockets", () => {
     await ac.quiet();
   });
 
+  it("asks Clerk again at once when a member says their profile changed, and tells the host before anything they send after", async () => {
+    const r = await createRoom();
+    const ada = await guest(r, { access: "viewer" });
+    const host = await authed(r.room, r.hostToken, 1);
+    const ac = await authed(r.room, ada.token, 1);
+    await host.quiet();
+    // Their name changes in Clerk while the room's copy is still fresh.
+    clerk.orgs.get(r.org)!.get(ada.member)!.first = "ADA";
+    const told = await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token });
+    expect(told.status).toBe(204);
+    const about = { v: 1, from: "relay", type: "member", body: "", member: ada.member, email: "ada@example.com", role: "viewer" };
+    expect(await host.next()).toMatchObject({ ...about, name: "ADA Lovelace" });
+    // Nothing changed since: nothing more to tell.
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token })).status).toBe(204);
+    await host.quiet();
+    await ac.quiet();
+    // Only someone in the room can ask.
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST" })).status).toBe(401);
+    const stranger = await token("user_stranger");
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: stranger })).status).toBe(403);
+  });
+
   it("says nothing of a changed name when the person isn't in the room: its host, or someone removed while Clerk was asked", async () => {
     const r = await createRoom();
     const ada = await guest(r);

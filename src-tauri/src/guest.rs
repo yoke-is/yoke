@@ -2833,6 +2833,25 @@ impl Guest {
         Ok(())
     }
 
+    /// Tell the joined room this person changed their name or photo, unless everything is stopped,
+    /// and wait for its answer: a message they send after then reaches the host behind the new
+    /// name. A room that can't be told finds it out by itself within minutes.
+    pub fn profile_changed(&self) {
+        self.profile_changed_with(crate::relay::clerk_token())
+    }
+
+    fn profile_changed_with(&self, token: crate::relay::Token) {
+        if self.halted.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok((relay, id)) = self.with("", |r| (r.j.relay.clone(), r.j.room.clone())) else {
+            return;
+        };
+        if let Err(e) = crate::relay::profile_changed(&relay, &token, &id) {
+            eprintln!("yoke: telling the room a profile changed: {e}");
+        }
+    }
+
     /// Run `f` on the joined room, if `id` names it.
     pub fn with<T>(&self, id: &str, f: impl FnOnce(&mut GuestRoom) -> T) -> Result<T, String> {
         let live = self.live.lock().unwrap();
@@ -7264,6 +7283,24 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert_eq!(got, Ok(()));
         assert!(
             req.starts_with(&format!("POST /api/rooms/{ROOM}/leave ")),
+            "{req}"
+        );
+        assert!(req.contains("Authorization: Bearer guest-tok\r\n"), "{req}");
+    }
+
+    #[test]
+    fn a_changed_profile_is_told_to_the_joined_room_as_the_signed_in_guest() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        let (base, t) = http_once(204, "");
+        room.j.relay = base;
+        let g = Guest::new(d.path().join("guest"));
+        *g.live.lock().unwrap() =
+            Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
+        g.profile_changed_with(Arc::new(|| Ok("guest-tok".into())));
+        let req = t.join().unwrap();
+        assert!(
+            req.starts_with(&format!("POST /api/rooms/{ROOM}/profile-changed ")),
             "{req}"
         );
         assert!(req.contains("Authorization: Bearer guest-tok\r\n"), "{req}");
