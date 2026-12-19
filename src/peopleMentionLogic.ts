@@ -86,3 +86,13 @@ export function mentionsAny(text: string, handles: readonly string[]): boolean {
   const mine = new Set(handles.map(mentionKey));
   return authoredMentions(text, (m) => mine.has(m)).some((m) => mine.has(m));
 }
+
+/** How much of `after`, the text right after a mention of `person` by `handle`, finishes their
+ *  name as written with spaces: " Ku" after "@Mark" for Mark Ku. 0 when it doesn't, or when
+ *  `handle` isn't the first word of their name. */
+export function restOfName(after: string, handle: string, person: Person): number {
+  const words = person.name.trim().split(/\s+/);
+  if (words.length < 2 || mentionKey(fullHandle(words[0])) !== mentionKey(handle)) return 0;
+  const rest = words.slice(1).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(String.raw`\s+`);
+  return new RegExp(String.raw`^[ \t]+${rest}(?![\p{L}\p{M}\p{N}_])`, "iu").exec(after)?.[0].length ?? 0;
+}

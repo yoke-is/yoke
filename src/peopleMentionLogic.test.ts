@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mentionsAny, personMentions } from "./peopleMentionLogic";
+import { mentionsAny, personMentions, restOfName } from "./peopleMentionLogic";
 
 const handles = (people: Parameters<typeof personMentions>[1], taken: string[] = []) =>
   personMentions("p", people, taken).map((m) => [m.handle, m.label]);
@@ -88,6 +88,19 @@ describe("personMentions with names outside the Latin alphabet", () => {
     ]);
     expect(handles([{ name: "\u0645\u06cc\u200c\u0646\u0627" }])).toEqual([["\u0645\u06cc\u200c\u0646\u0627", "\u0645\u06cc\u200c\u0646\u0627"]]);
     expect(mentionsAny("@\u0645\u06cc\u200c\u0646\u0627 look", ["\u0645\u06cc\u200c\u0646\u0627"])).toBe(true);
+  });
+});
+
+describe("restOfName", () => {
+  const mark = { name: "Mark Ku" };
+  it("finishes a name written with spaces after its first-name mention", () => {
+    expect(restOfName(" Ku, can you look?", "Mark", mark)).toBe(3);
+    expect(restOfName(" ku", "mark", mark)).toBe(3);
+    expect(restOfName(" Kurt", "Mark", mark)).toBe(0);
+    expect(restOfName(", Ku", "Mark", mark)).toBe(0);
+    expect(restOfName(" Ku", "Mark-Ku", mark)).toBe(0);
+    expect(restOfName(" Ku", "DROdio", { name: "DROdio" })).toBe(0);
+    expect(restOfName(" Anne Lee.", "Mary", { name: "Mary Anne Lee" })).toBe(9);
   });
 });
 
