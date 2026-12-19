@@ -163,6 +163,8 @@ jobs:
           path: ~/.npm
           key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: npm run typecheck
+      - name: Project server on plain workerd
+        run: npm run test:workerd
       - name: Preview access in local Wrangler
         run: npm run test:preview-access
       - name: Hosting dispatcher through local service adapter

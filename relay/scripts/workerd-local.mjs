@@ -1,0 +1,139 @@
+// The project server on plain workerd, the open-source runtime someone hosting their own would use: no
+// Wrangler, Miniflare or Cloudflare account at run time. It bundles the Worker, runs it with its data in a
+// folder, and has two people on different teams use one project through the API, restarting the server
+// halfway: what one of them missed meanwhile must reach them on attach-since-N.
+//
+//   node scripts/workerd-local.mjs
+//
+// fake-clerk.mjs stands in for Clerk. Nothing leaves this machine.
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const dir = await mkdtemp(join(tmpdir(), "yoke-workerd-"));
+const children = new Set();
+let log = "";
+const run = (command, args, env = {}) => {
+  const child = spawn(command, args, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+  child.stdout.on("data", (c) => (log += c));
+  child.stderr.on("data", (c) => (log += c));
+  child.gone = new Promise((r) => child.once("exit", r));
+  children.add(child);
+  return child;
+};
+const freePort = async () => {
+  const probe = createServer();
+  await new Promise((r) => probe.listen(0, "127.0.0.1", r));
+  const { port } = probe.address();
+  await new Promise((r) => probe.close(r));
+  return port;
+};
+async function until(what, check) {
+  for (let i = 0; i < 100; i++) {
+    const got = await check().catch(() => undefined);
+    if (got) return got;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`timed out waiting for ${what}\n${log}`);
+}
+
+try {
+  const bundle = spawnSync(process.execPath, [resolve("node_modules/wrangler/bin/wrangler.js"), "deploy", "--dry-run", "--env=", "--outdir", join(dir, "bundle")], { encoding: "utf8", env: { ...process.env, WRANGLER_SEND_METRICS: "false" } });
+  assert.equal(bundle.status, 0, bundle.stdout + bundle.stderr);
+
+  const [port, clerkPort] = [await freePort(), await freePort()];
+  run(process.execPath, ["scripts/fake-clerk.mjs", dir, String(clerkPort)]);
+  const [host, guest] = await until("the stand-in Clerk", async () => Promise.all(["host.json", "visitor.json"].map(async (f) => JSON.parse(await readFile(join(dir, f), "utf8")))));
+  const settings = Object.fromEntries((await readFile(join(dir, "relay.env"), "utf8")).trim().split("\n").map((line) => {
+    const [, k, v] = /^(\w+)=(.*)$/.exec(line);
+    return [k, v.startsWith('"') ? JSON.parse(v) : v];
+  }));
+
+  const text = JSON.stringify;
+  const files = (await readdir(join(dir, "bundle"))).filter((f) => !/\.map$|^README|^index\.js$/.test(f));
+  const classes = { ROOMS: "Room", CREDITS: "CreditAccount", DIRECTORY: "Directory", MAILBOX: "Mailbox", DEPLOY_METERS: "DeployMeter" };
+  await mkdir(join(dir, "data"));
+  await writeFile(join(dir, "config.capnp"), `using Workerd = import "/workerd/workerd.capnp";
+const config :Workerd.Config = (
+  services = [
+    (name = "main", worker = .server),
+    (name = "data", disk = (path = ${text(join(dir, "data"))}, writable = true)),
+    (name = "internet", network = (allow = ["public", "private"], tlsOptions = (trustBrowserCas = true))),
+  ],
+  sockets = [(name = "http", address = "127.0.0.1:${port}", http = (), service = "main")],
+);
+const server :Workerd.Worker = (
+  compatibilityDate = "2026-12-01",
+  modules = [
+    (name = "index.js", esModule = embed "bundle/index.js"),
+    ${files.map((f) => `(name = ${text(`./${f}`)}, text = embed ${text(`bundle/${f}`)}),`).join("\n    ")}
+  ],
+  bindings = [
+    ${Object.entries(classes).map(([name, c]) => `(name = "${name}", durableObjectNamespace = "${c}"),`).join("\n    ")}
+    ${Object.keys(settings).map((k) => `(name = "${k}", fromEnvironment = "${k}"),`).join("\n    ")}
+  ],
+  durableObjectNamespaces = [${Object.values(classes).map((c) => `(className = "${c}", uniqueKey = "yoke-${c}", enableSql = true)`).join(", ")}],
+  durableObjectStorage = (localDisk = "data"),
+);
+`);
+  const base = `http://127.0.0.1:${port}`;
+  const start = async () => {
+    const child = run(resolve("node_modules/.bin/workerd"), ["serve", join(dir, "config.capnp")], settings);
+    await until("workerd", async () => (await fetch(`${base}/api/health`)).ok);
+    return child;
+  };
+  const call = async (who, method, path, body) => {
+    const res = await fetch(base + path, { method, headers: { authorization: `Bearer ${who.token}`, "content-type": "application/json" }, ...(body && { body: JSON.stringify(body) }) });
+    const answer = await res.text();
+    assert(res.ok, `${method} ${path}: ${res.status} ${answer}\n${log}`);
+    return answer && JSON.parse(answer);
+  };
+  const attach = async (who, room, since) => {
+    const ws = new WebSocket(`${base.replace("http", "ws")}/api/projects/${room}/ws`);
+    const got = [];
+    ws.onmessage = (e) => got.push(JSON.parse(e.data));
+    await new Promise((r, no) => ((ws.onopen = r), (ws.onerror = no)));
+    ws.send(JSON.stringify({ type: "auth", token: who.token, since }));
+    const next = (is) => until("a message", async () => got.find(is));
+    await next((m) => m.type === "live");
+    return { ws, next, texts: () => got.filter((m) => m.kind === "message").map((m) => m.data.text), seq: () => Math.max(...got.map((m) => m.seq ?? 0)) };
+  };
+
+  let server = await start();
+  const { room } = await call(host, "POST", "/api/rooms", { org: host.org, guest_scope: "project" });
+  const write = (who, method, path, body) => call(who, method, `/api/projects/${room}${path}`, { id: randomUUID(), ...body });
+  await write(host, "POST", "/import", { tasks: [{ id: "old-1", title: "Brought over" }] });
+  const { secret } = await call(host, "POST", `/api/rooms/${room}/invites`, { role: "collaborator", reusable: true });
+  const { member } = await call(guest, "POST", `/api/rooms/${room}/redeem`, { invite: secret });
+
+  const before = await attach(guest, room);
+  await write(host, "POST", "/messages", { text: "before" });
+  await before.next((m) => m.data?.text === "before");
+  const seen = before.seq();
+  before.ws.close();
+
+  const { id: request } = await write(host, "POST", "/messages", { text: "while away", to: { member, agent: "moss" } });
+  await write(host, "PATCH", "/tasks/old-1", { status: "closed" });
+  server.kill("SIGTERM");
+  await server.gone;
+  server = await start();
+
+  const after = await attach(guest, room, seen);
+  assert.deepEqual(after.texts(), ["while away"], "only what was missed is replayed");
+  await write(guest, "PATCH", `/requests/${request}`, { state: "taken" });
+  await after.next((m) => m.kind === "request" && m.data.state === "taken");
+  const { tasks } = await call(guest, "GET", `/api/projects/${room}/tasks`);
+  assert.deepEqual(tasks.map((t) => [t.id, t.status]), [["old-1", "closed"]]);
+  const { members } = await call(guest, "GET", `/api/projects/${room}/members`);
+  assert.deepEqual(members.map((m) => [m.name, m.role]), [["Hana Host", "owner"], ["Vera Visitor", "collaborator"]]);
+  after.ws.close();
+  console.log("PASS workerd: two people share one project's tasks, chat and mailbox, and one who was away across a server restart is sent exactly what they missed.");
+} finally {
+  for (const child of children) child.kill("SIGKILL");
+  await Promise.all([...children].map((c) => c.gone));
+  await rm(dir, { recursive: true, force: true });
+}

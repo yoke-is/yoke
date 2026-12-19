@@ -20,9 +20,9 @@ describe("tasks on the server", () => {
     expect(read.comments).toMatchObject([{ by: ada.user, data: { text: "Done." } }]);
     expect((await p.api(ada, "GET", "/tasks")).body.tasks).toEqual([read.task]);
     const { events } = (await p.api(ada, "GET", "/events?since=0")).body;
-    expect(events.map((e: any) => [e.seq, e.kind, e.by, e.agent])).toEqual([[1, "task", ada.user, "moss"], [2, "task", p.host.user, undefined], [3, "comment", ada.user, undefined]]);
+    expect(events.map((e: any) => [e.seq, e.kind, e.by, e.agent])).toEqual([[1, "member", "server", undefined], [2, "task", ada.user, "moss"], [3, "task", p.host.user, undefined], [4, "comment", ada.user, undefined]]);
     // The event says what changed, not the whole task again.
-    expect(Object.keys(events[1].data).sort()).toEqual(["closed_at", "status", "updated_at"]);
+    expect(Object.keys(events[2].data).sort()).toEqual(["closed_at", "status", "updated_at"]);
   });
 
   it("runs an id once, and gives its sender the first answer again", async () => {
@@ -98,18 +98,18 @@ describe("attach since N", () => {
     const ada = await p.member("ada");
     const first = await socket(p.room, ada);
     expect(await first.until((m) => m.type === "hello")).toEqual({ type: "hello", member: ada.user, host: p.host.user, role: "collaborator", admitted: true });
-    expect(await first.until((m) => m.type === "live")).toEqual({ type: "live", seq: 0 });
+    expect(await first.until((m) => m.type === "live")).toEqual({ type: "live", seq: 1 });
     await p.api(p.host, "POST", "/tasks", { title: "Seen" });
-    await first.until((m) => m.type === "event" && m.seq === 1);
+    await first.until((m) => m.type === "event" && m.seq === 2);
     first.ws.close();
     await first.closed;
     for (const title of ["Missed 1", "Missed 2"]) await p.api(p.host, "POST", "/tasks", { title });
-    const back = await socket(p.room, ada, 1);
-    expect(await back.until((m) => m.type === "live")).toEqual({ type: "live", seq: 3 });
+    const back = await socket(p.room, ada, 2);
+    expect(await back.until((m) => m.type === "live")).toEqual({ type: "live", seq: 4 });
     expect(back.events().map((e) => e.data.title)).toEqual(["Missed 1", "Missed 2"]);
     await p.api(ada, "POST", "/tasks", { title: "New" });
-    await back.until((m) => m.seq === 4 && m.type === "event");
-    expect(back.events().map((e) => e.seq)).toEqual([2, 3, 4]);
+    await back.until((m) => m.seq === 5 && m.type === "event");
+    expect(back.events().map((e) => e.seq)).toEqual([3, 4, 5]);
   });
 
   it("pages a long history, with no gap or repeat for what happens meanwhile", async () => {
@@ -140,8 +140,8 @@ describe("attach since N", () => {
     log.send({ type: "event", body: "not here" });
     await log.until((m) => m.type === "error");
     await p.api(p.host, "POST", "/tasks", { title: "T" });
-    await log.until((m) => m.type === "event");
-    expect(log.got.map((m) => m.type)).toEqual(["hello", "live", "error", "event"]);
+    await log.until((m) => m.kind === "task");
+    expect(log.got.map((m) => m.kind ?? m.type)).toEqual(["hello", "live", "member", "error", "task"]);
     expect(old.got.some((m) => m.kind === "task")).toBe(false);
   });
 });
@@ -203,14 +203,14 @@ describe("who may read and write", () => {
     const c = await socket(p.room, vic);
     await c.until((m) => m.type === "live");
     await p.api(p.host, "POST", "/tasks", { title: "One" });
-    await c.until((m) => m.seq === 1);
+    await c.until((m) => m.data?.title === "One");
     await p.join(vic, "collaborator", false);
     await p.api(p.host, "POST", "/tasks", { title: "Two" });
     expect((await p.api(vic, "GET", "/tasks")).status).toBe(403);
-    expect(c.events().map((e) => e.seq)).toEqual([1]);
+    expect(c.events().map((e) => e.data.title)).toEqual(["One"]);
     await p.rooms("POST", `/members/${vic.user}/admit`);
-    await c.until((m) => m.seq === 2 && m.type === "event");
-    expect(c.events().map((e) => e.seq)).toEqual([1, 2]);
+    await c.until((m) => m.data?.title === "Two");
+    expect(c.events().map((e) => e.data.title)).toEqual(["One", "Two"]);
   });
 
   it("refuses someone Clerk no longer knows", async () => {

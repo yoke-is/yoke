@@ -88,5 +88,7 @@ export async function socket(room: string, who: Someone, since?: number, log = t
     return m;
   }, { timeout: 3000, interval: 10 });
   send({ type: "auth", token: who.token, since });
-  return { ws, got, closed, send, until, events: () => got.filter((m) => m.type === "event") };
+  /** The events it got, but for who joined or left: those come with every `member` a test adds. */
+  const events = () => got.filter((m) => m.type === "event" && m.kind !== "member");
+  return { ws, got, closed, send, until, events };
 }
