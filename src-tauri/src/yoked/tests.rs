@@ -58,6 +58,13 @@ fn node(yoke: &Path, kitchen: Arc<StandInKitchen>, timing: Timing) -> Node {
     let shared = Arc::new(Shared {
         server: Mutex::new(Server::open(yoke, kitchen.version()).unwrap()),
         kitchen,
+        // A test's stand-in runtimes go in `yoke/bin`, found first.
+        path: format!(
+            "{}:{}",
+            yoke.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        ),
+        grace: Duration::from_millis(500),
     });
     let dir = yoke.join("yoked");
     let l = call::listen(&dir).unwrap();
@@ -587,4 +594,176 @@ fn the_node_pings_and_drops_a_silent_client() {
         let r = c.ask(&format!("s{i}"), "node.status", json!({}));
         assert_eq!(body(&r)["ok"], true);
     }
+}
+
+/// A stand-in `claude`: it leaves a background child, a child in a session of its own and an
+/// orphan adopted by launchd, each pid in a file in its folder; asks its per-agent connection
+/// who it is, reports, then tries to speak for the agent named in `other.txt` and to use tools
+/// that aren't its own, each answer a line of `answers.txt`; lists any fd from 4 to 9 it
+/// inherited in `leaked.txt`; then waits for ever.
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+sleep 1000 & echo $! > bg.pid
+perl -e 'use POSIX; POSIX::setsid(); sleep 1000' & echo $! > setsid.pid
+( sleep 1000 & echo $! > orphan.pid )
+ask() { printf '%s\n' "$1" >&3; read -r line <&3; printf '%s\n' "$line" >> answers.txt; }
+other=$(cat other.txt 2>/dev/null)
+ask '{"request":"w1","method":"whoami"}'
+ask '{"request":"r1","method":"report","text":"hello"}'
+ask '{"request":"r2","method":"report","agent":"'"$other"'","text":"spoof"}'
+ask '{"request":"s1","method":"agent.stop","agent":"'"$other"'"}'
+ask '{"request":"s2","method":"stop"}'
+for fd in 4 5 6 7 8 9; do (: <&$fd) 2>/dev/null && echo $fd >> leaked.txt; done
+echo $$ > root.pid
+wait
+"#;
+
+/// Ends every agent the node started when a test ends, passed or not.
+struct EndAgents(Arc<Shared>);
+
+impl Drop for EndAgents {
+    fn drop(&mut self) {
+        let running = self.0.lock().agents.running();
+        for pid in running.iter().filter_map(|a| a.pid) {
+            super::tree::end(pid, Duration::ZERO);
+        }
+    }
+}
+
+/// A node whose `claude` is [`FAKE_CLAUDE`].
+fn agent_node(home: &Path) -> Node {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = home.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("claude"), FAKE_CLAUDE).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    node(home, Arc::new(StandInKitchen::default()), Timing::default())
+}
+
+fn file_when_written(f: &Path) -> String {
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        if let Ok(s) = fs::read_to_string(f) {
+            if s.ends_with('\n') {
+                return s;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("{} never came", f.display());
+}
+
+fn pid_in(f: &Path) -> i32 {
+    file_when_written(f).trim().parse().unwrap()
+}
+
+fn start(c: &mut Client, id: &str, folder: &Path) -> Message {
+    c.ask(
+        id,
+        "agent.start",
+        json!({"name": id, "project": "p1", "folder": folder, "prompt": "work"}),
+    )
+}
+
+#[test]
+fn stop_ends_the_agents_whole_process_tree() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    let r = start(&mut c, "a1", &work);
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let pids: Vec<i32> = ["root.pid", "bg.pid", "setsid.pid", "orphan.pid"]
+        .iter()
+        .map(|f| pid_in(&work.join(f)))
+        .collect();
+    assert!(pids.iter().all(|&p| super::tree::running(p)), "{pids:?}");
+
+    let r = c.ask("s1", "agent.stop", json!({"agent": "a1"}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert_eq!(body(&r)["result"], "cancelled");
+    for p in &pids {
+        assert!(!super::tree::running(*p), "{p} of {pids:?} still runs");
+    }
+    // Sent again, the same id gets the same answer and runs nothing.
+    let again = c.ask("s1", "agent.stop", json!({"agent": "a1"}));
+    assert_eq!(body(&again)["result"], "cancelled");
+    let r = c.ask("s2", "agent.stop", json!({"agent": "a1"}));
+    assert_eq!(body(&r)["result"], "already_finished");
+    let r = c.ask("s3", "agent.stop", json!({"agent": "nobody"}));
+    assert_eq!(body(&r)["result"], "not_found");
+    let list = c.ask("l1", "agent.list", json!({}));
+    assert_eq!(body(&list)["agents"][0]["life"], "stopped");
+}
+
+#[test]
+fn global_stop_ends_every_agent_and_refuses_new_ones() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    start(&mut c, "a1", &work);
+    let bg = pid_in(&work.join("bg.pid"));
+    let root = pid_in(&work.join("root.pid"));
+    let r = c.ask("x1", "stop", json!({}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert!(!super::tree::running(bg) && !super::tree::running(root));
+    let r = start(&mut c, "a2", &work);
+    assert_eq!(body(&r)["error"], STOPPED);
+}
+
+#[test]
+fn an_agents_connection_reaches_only_its_own_tools() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let (wa, wb) = (home.path().join("a"), home.path().join("b"));
+    fs::create_dir_all(&wa).unwrap();
+    fs::create_dir_all(&wb).unwrap();
+    // A tries to speak for B, and to stop it.
+    fs::write(wa.join("other.txt"), "b1\n").unwrap();
+    let mut c = Client::connected(&n);
+    c.ask("at", "attach", json!({"since": 0}));
+    start(&mut c, "b1", &wb);
+    pid_in(&wb.join("root.pid"));
+    start(&mut c, "a1", &wa);
+    pid_in(&wa.join("root.pid"));
+
+    let answers: Vec<Value> = fs::read_to_string(wa.join("answers.txt"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        answers[0]["agent"], "a1",
+        "who it is comes from the connection"
+    );
+    assert_eq!(answers[1]["ok"], true, "{answers:?}");
+    assert_eq!(answers[2]["ok"], false, "speaking for b1: {answers:?}");
+    assert_eq!(answers[3]["ok"], false, "agent.stop isn't an agent's tool");
+    assert_eq!(answers[4]["ok"], false, "stop isn't an agent's tool");
+    assert!(
+        !wa.join("leaked.txt").exists(),
+        "a1 inherited another fd: {}",
+        fs::read_to_string(wa.join("leaked.txt")).unwrap_or_default()
+    );
+    assert!(!wb.join("leaked.txt").exists(), "b1 inherited another fd");
+
+    // B runs on, and every report in the log is a1's own.
+    assert!(super::tree::running(pid_in(&wb.join("root.pid"))));
+    let s = n.shared.lock();
+    let reports: Vec<Value> = s
+        .events_after(0)
+        .unwrap()
+        .into_iter()
+        .map(|m| body(&m))
+        .filter(|b| b["kind"] == "agent.report")
+        .collect();
+    drop(s);
+    assert!(reports.iter().all(|r| r["text"] == "hello"), "{reports:?}");
+    assert_eq!(reports.iter().filter(|r| r["agent"] == "a1").count(), 1);
+    c.ask("s", "stop", json!({}));
 }

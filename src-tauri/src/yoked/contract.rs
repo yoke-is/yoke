@@ -99,7 +99,14 @@ pub struct Machine {
     /// The folders of the projects paired with this Mac, absolute paths.
     #[serde(default)]
     pub projects: Vec<String>,
+    /// How long a stopped agent's processes get to exit before they are killed;
+    /// [`STOP_GRACE_SECS`] when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_grace_secs: Option<u64>,
 }
+
+/// The default of [`Machine::stop_grace_secs`].
+pub const STOP_GRACE_SECS: u64 = 5;
 
 impl Machine {
     /// `Ok(None)` when there is no `machine.json`.

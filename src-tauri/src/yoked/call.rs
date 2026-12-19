@@ -232,12 +232,12 @@ impl<'a> Connection<'a> {
                 self.attached = Some(from);
                 self.stream()
             }
-            Ok(Step::Run { id, method }) => {
+            Ok(Step::Run { id, method, params }) => {
                 self.running += 1;
                 let (shared, tx) = (self.shared.clone(), self.done_tx.clone());
                 // one-shot: runs one request, then ends.
                 std::thread::spawn(move || {
-                    let (state, text) = super::server::run(&method, shared.kitchen.as_ref());
+                    let (state, text) = super::run(&shared, &id, &method, &params);
                     let end = shared.lock().finish(&id, state, text);
                     let _ = tx.send(end.unwrap_or_else(|e| {
                         let mut m = Message::error(&id, &e.to_string());

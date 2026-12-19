@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use yoke_lib::yoked::{self, call, contract, key, kitchen, server::Server, Machine, Shared};
 
 const USAGE: &str = "Usage: yoked [run | call | --version]";
@@ -45,23 +46,23 @@ fn main() -> ExitCode {
 }
 
 fn serve(home: &Path, dir: &Path) -> ExitCode {
-    match Machine::read(dir) {
+    let machine = match Machine::read(dir) {
         // Unpaired: exit cleanly, so launchd (KeepAlive unless it exited 0) leaves it down.
         Ok(None) => {
             eprintln!("yoked: this Mac isn't paired");
             return ExitCode::SUCCESS;
         }
-        Ok(Some(_)) => {}
+        Ok(Some(m)) => m,
         Err(e) => {
             eprintln!("yoked: {e}");
             return ExitCode::from(1);
         }
-    }
+    };
     let path = yoke_lib::bridge::local_tools_path().unwrap_or_else(|e| {
         eprintln!("yoked: finding kitchen and bd: {e}");
         std::env::var("PATH").unwrap_or_default()
     });
-    let kitchen: Arc<dyn kitchen::Kitchen> = Arc::new(kitchen::Local { path });
+    let kitchen: Arc<dyn kitchen::Kitchen> = Arc::new(kitchen::Local { path: path.clone() });
     let server = match Server::open(&home.join(".yoke"), kitchen.version()) {
         Ok(s) => s,
         Err(e) => {
@@ -72,6 +73,8 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
     let shared = Arc::new(Shared {
         server: Mutex::new(server),
         kitchen,
+        path,
+        grace: Duration::from_secs(machine.stop_grace_secs.unwrap_or(contract::STOP_GRACE_SECS)),
     });
     static QUIT: AtomicBool = AtomicBool::new(false);
     // Held until the process ends: a second yoked leaves the socket and files to the first.
