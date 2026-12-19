@@ -97,13 +97,14 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// Whether it is starting or may still run. `running` alone may be out of date: a node that
-    /// restarted isn't told when an agent it finds still running exits, so this asks, as
-    /// [`Agents::list`] does, whether anything in its session still runs.
-    pub fn may_run(&self) -> bool {
+    /// Whether it is starting or may still run, in `procs` (a [`tree::snapshot`]). `running`
+    /// alone may be out of date: a node that restarted isn't told when an agent it finds still
+    /// running exits, so this asks, as [`Agents::list`] does, whether anything in its session, or
+    /// started for it wherever it went, still runs.
+    pub fn may_run(&self, procs: &[tree::Proc]) -> bool {
         match self.life {
             Life::Starting => true,
-            Life::Running => self.session_runs(&tree::snapshot()),
+            Life::Running => self.runs(procs),
             _ => false,
         }
     }

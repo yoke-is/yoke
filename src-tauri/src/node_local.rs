@@ -140,7 +140,10 @@ fn find(dir: &Path, bundled: &Path) -> Result<Found, String> {
     let idle = ask(dir, "agent.list", json!({}))
         .ok()
         .and_then(|mut b| serde_json::from_value::<Vec<Agent>>(b.remove("agents")?).ok())
-        .is_some_and(|agents| !agents.iter().any(Agent::may_run));
+        .is_some_and(|agents| {
+            let procs = crate::yoked::tree::snapshot();
+            !agents.iter().any(|a| a.may_run(&procs))
+        });
     Ok(if idle { Found::Older } else { Found::OlderBusy })
 }
 
