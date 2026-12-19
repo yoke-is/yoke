@@ -6,7 +6,7 @@ export interface LostProject { project: string; name: string | null; people: num
 
 type Fields = Record<string, any>;
 export interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: string; ref: string; data: Fields }
-export interface ProjectRead { tasks: Fields[]; channels: { id: string; name: string; people: string[] | null }[]; members: { id: string; name: string; role: string; admitted: boolean }[]; events: LogEvent[] }
+export interface ProjectRead { tasks: Fields[]; channels: { id: string; name: string; people: string[] | null }[]; members: { id: string; name: string; role: string; admitted: boolean }[]; memories: { key: string; seq: number; text: string }[]; events: LogEvent[] }
 
 export const projectName = (p: LostProject) => p.name || "Unnamed project";
 
@@ -41,6 +41,7 @@ export function buildExport(p: LostProject, read: ProjectRead, now: Date): strin
   const when = (at: number) => new Date(at).toISOString();
   const who = (e: LogEvent) => ({ by: name(e.by), ...(e.agent && { agent: e.agent }), at: when(e.at) });
   const of = (kind: string, ref: string) => read.events.filter((e) => e.kind === kind && e.ref === ref);
+  const bySeq = new Map(read.events.map((e) => [e.seq, e]));
   const states = new Map(read.events.filter((e) => e.kind === "request").map((e) => [e.data.id as string, e.data.state as string]));
   const message = (e: LogEvent) => {
     const { id, text, re, to } = e.data;
@@ -59,5 +60,10 @@ export function buildExport(p: LostProject, read: ProjectRead, now: Date): strin
         : { ...who(e), text: e.data.text }),
     })),
     channels: read.channels.map((c) => ({ name: c.name, only_for: c.people && c.people.map(name), messages: of("message", c.id).map(message) })),
+    // A memory's seq is that of the event that last saved it, which names who did.
+    memories: read.memories.map((m) => {
+      const saved = bySeq.get(m.seq);
+      return { key: m.key, text: m.text, ...(saved && who(saved)) };
+    }),
   }, null, 2);
 }
