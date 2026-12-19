@@ -342,7 +342,7 @@ function peopleRow(navigate: Navigate, rail: boolean): HTMLElement | null {
     invite.disabled = true;
     invite.title = offer.unavailable;
     invite.setAttribute("aria-description", offer.unavailable);
-  }
+  } else withShortcut(invite, "invite");
   return h("div", { class: "people-row" }, row, withContext(invite, controlContext(`Invite someone to ${p.name}'s chat`, p)));
 }
 

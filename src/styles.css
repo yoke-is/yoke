@@ -90,7 +90,7 @@ input, select { font: inherit; color: inherit; }
   /* The segment's border and padding take 4px of --sub-h, so its buttons are 44px. */
   .compact-guest { --sub-bar-h: 61px; }
   .compact-guest .sub-bar { --sub-h: 48px; }
-  .compact-guest .app-bar :is(.modes button, .bar-act) { min-width: 44px; min-height: 44px; justify-content: center; }
+  .compact-guest .app-bar :is(.modes button, .bar-act, .page-invite) { min-width: 44px; min-height: 44px; justify-content: center; }
   .compact-guest .sub-seg button { min-width: 44px; justify-content: center; }
   /* 12px of gap plus this margin is the 14px the badge's reach takes, so it never covers the Board tab. */
   .compact-guest .build-bar button.badge.needs-step { position: relative; margin-left: 2px; }
@@ -278,10 +278,10 @@ input, select { font: inherit; color: inherit; }
    as the bar has room for it), then the view tabs' words; each keeps its name in its label and tooltip. */
 .app-bar { container: app-bar / inline-size; }
 /* The action words need about 1053px with the relay up and a two-digit needs-you count. */
-@container app-bar (max-width: 1060px) { .app-bar .bar-act:not(.stop-act) .bar-word { display: none; } }
+@container app-bar (max-width: 1060px) { .app-bar :is(.bar-act:not(.stop-act), .page-invite) .bar-word { display: none; } }
 @container app-bar (max-width: 930px) { .app-bar .view-toggle button { padding-inline: 7px; } }
 /* Under 800px the bar's controls tighten so the tabs and Stop keep their words. */
-@container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar .bar-act { padding-inline: 6px; } }
+@container app-bar (max-width: 800px) { .app-bar .view-toggle button { gap: 3px; padding-inline: 4px; } .app-bar .bar-icon { padding: 6px 4px; } .app-bar :is(.bar-act, .page-invite) { padding-inline: 6px; } }
 @container app-bar (max-width: 730px) { .app-bar .stop-act .bar-word { display: none; } }
 @container app-bar (max-width: 720px) { .view-toggle .view-word { display: none; } }
 .modes { display: inline-flex; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }

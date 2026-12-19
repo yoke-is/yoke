@@ -1396,6 +1396,22 @@ describe("toolbar", () => {
     }
   });
 
+  it("greys Invite people out, saying why, for an admitted Owner while the relay is down", async () => {
+    app.state.role = "guest";
+    app.state.relayUp = false;
+    app.state.joined = { room: p.id, member: "m", name: "Mary", access: "owner", admitted: true, removed: false, connected: true, host_online: true, problem: null, omitted_beads: 0, outbox: [] };
+    const why = "Yoke is waiting for a connection to sharing.";
+    const icon = (await import("./sidebar")).sidebar().querySelector<HTMLButtonElement>("button.people-invite")!;
+    expect([icon.disabled, icon.title, icon.getAttribute("aria-description")]).toEqual([true, why, why]);
+    app.state.mode = { kind: "people" };
+    try {
+      const b = (await import("./toolbar")).toolbar().querySelector<HTMLButtonElement>("button.page-invite")!;
+      expect([b.disabled, b.title, b.getAttribute("aria-description")]).toEqual([true, why, why]);
+    } finally {
+      app.state.mode = { kind: "view" };
+    }
+  });
+
   it("gives a guest neither Invite people nor Add agents (D9)", async () => {
     app.state.role = "guest";
     const bar = (await import("./toolbar")).toolbar();

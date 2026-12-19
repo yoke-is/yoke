@@ -40,6 +40,21 @@ try {
   await pageButton.click();
   await dialog.waitFor();
   await page.screenshot({ path: `${out}/invite${tag}-dialog.png` });
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  // At the window's minimum width the button keeps its icon and name, drops its word, and the bar fits.
+  await page.setViewportSize({ width: 760, height: 820 });
+  await page.waitForTimeout(300);
+  const narrow = await page.evaluate(() => {
+    const bar = document.querySelector('.app-bar');
+    const b = bar.querySelector('button.page-invite');
+    return { scroll: bar.scrollWidth, client: bar.clientWidth, word: b.querySelector('.bar-word').getBoundingClientRect().width, label: b.getAttribute('aria-label'), w: b.getBoundingClientRect().width };
+  });
+  console.log(JSON.stringify({ narrow }));
+  await page.screenshot({ path: `${out}/invite${tag}-people-760.png`, clip: { x: 0, y: 0, width: 760, height: 70 } });
+  assert.ok(narrow.scroll <= narrow.client, `the People bar fits at 760px (${narrow.scroll} in ${narrow.client})`);
+  assert.equal(narrow.word, 0, 'the button drops its word in a narrow bar');
+  assert.ok(narrow.w > 0 && narrow.label === 'Invite people', 'the button keeps its icon and name');
   assert.deepEqual(errors, []);
   console.log('ok', { out });
 } finally {
