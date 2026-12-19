@@ -283,6 +283,8 @@ pub(crate) struct Brief {
     pub tasks: Option<String>,
     pub memories: Option<String>,
     pub hosted_memory: bool,
+    /// The project kept memories in bd and has moved to its server, where they are saved now.
+    pub server_memory: bool,
 }
 
 pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Brief> {
@@ -338,6 +340,9 @@ pub(crate) fn brief(store: &Store, project: &crate::store::Project) -> Result<Br
     };
     Ok(Brief {
         hosted_memory: plan.memories == Memories::MemoryCloud,
+        server_memory: plan.memories == Memories::Beads
+            && project.is_local()
+            && crate::project_tasks::moved(std::path::Path::new(&project.folder)),
         tasks,
         memories,
         registry: registry.instructions(crate::registry::saved_room(store.dir(), id).as_deref()),

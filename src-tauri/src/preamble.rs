@@ -267,6 +267,33 @@ const PLOW_AGENTS: &str =
   recalled. Name the agent you asked in your reply.
 ";
 
+/// How an agent saves and forgets a memory once the project has moved to its server, where bd is a
+/// read-only copy. The host's Yoke reads the request from the outbox and saves it on the server.
+const SERVER_MEMORY: &str =
+    "- If they ask you to remember something for the project, save it on the project's
+  server: bd is a read-only copy here and refuses bd remember. Write a new, single-use
+  .md file in ~/.yoke/outbox/{{project}}/ using a temporary file then rename it to .md.
+  Replace YOUR_ROSTER_NAME with your roster name, short-key with a key of lowercase
+  letters, digits, - . _ and THE MEMORY with the text (keep valid JSON). Run this command:
+```sh
+(
+  set -eu
+  outbox=\"$HOME/.yoke/outbox/{{project}}\"
+  mkdir -p \"$outbox\"
+  request=$(mktemp \"$outbox/memory.tmp.XXXXXXXX\")
+  cat > \"$request\" <<'YOKE_MEMORY_JSON'
+<!-- yoke:memory -->
+{\"from\":\"YOUR_ROSTER_NAME\",\"key\":\"short-key\",\"text\":\"THE MEMORY{{said}}\"}
+YOKE_MEMORY_JSON
+  mv -f \"$request\" \"$request.md\"
+)
+```
+  Keep that ending as written: it names who asked and links back to this message. To forget
+  a memory, send {\"from\":\"YOUR_ROSTER_NAME\",\"key\":\"short-key\",\"forget\":true} the same way.
+  Yoke saves it and says in the chat whether it did, so in your reply say you asked Yoke to
+  save mem-short-key rather than that it is saved.
+";
+
 const AGENT_CHAT: &str =
     "- Reach other agents through Yoke agent chat, never over Plow or iMessage.
   Plow carries only the external agents a \"Plow-chat agents\" list in this
@@ -833,6 +860,9 @@ pub fn render_with_risks(
 ",
             inline(rules)
         ),
+        None if project.storage.server_memory => {
+            fill(SERVER_MEMORY, &[("project", &project.id), ("said", &said)])
+        }
         None => format!(
             "- If they ask you to remember something for the project, save it with
   bd remember --key SHORT-KEY -- \"THE MEMORY{said}\"
@@ -2976,6 +3006,51 @@ bd --actor nova update x-1 --assignee  --status open\n"
             "{g}"
         );
     }
+    #[test]
+    fn a_moved_project_saves_memories_through_yoke_not_bd_remember() {
+        let at = 1_797_124_859_000;
+        let mut moved = scope("P1");
+        moved.storage.server_memory = true;
+        let t = render_with("01JX9", &moved, &host("Pat"), "", "remember this", at);
+        assert!(!t.contains("bd remember --key"), "{t}");
+        assert!(t.contains("refuses bd remember"), "{t}");
+        assert!(t.contains(r#"outbox="$HOME/.yoke/outbox/P1""#), "{t}");
+        assert!(t.contains("<!-- yoke:memory -->"), "{t}");
+        assert!(
+            t.contains(
+                r#""text":"THE MEMORY (said by Pat, 2026-12-13 01:20 UTC, yoke message 01JX9)"}"#
+            ),
+            "{t}"
+        );
+        assert!(t.contains(r#""forget":true"#), "{t}");
+        // The unmoved project keeps bd remember.
+        let t = render_with("01JX9", &scope("P1"), &host("Pat"), "", "remember this", at);
+        assert!(t.contains("bd remember --key SHORT-KEY") && !t.contains("yoke:memory"));
+    }
+
+    #[test]
+    fn a_name_with_a_quote_keeps_the_memory_request_valid_json() {
+        let mut moved = scope("P1");
+        moved.storage.server_memory = true;
+        let t = render_with(
+            "01JX9",
+            &moved,
+            &host("Pat \"PJ\" Lee"),
+            "",
+            "hi",
+            1_797_124_859_000,
+        );
+        let line = t
+            .lines()
+            .find(|l| l.starts_with(r#"{"from":"YOUR_ROSTER_NAME","key""#))
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert!(
+            v["text"].as_str().unwrap().contains("said by Pat PJ Lee"),
+            "{line}"
+        );
+    }
+
     #[test]
     fn merge_policy_uses_the_configured_threshold_and_approval_path() {
         let t = render("01J", "P", &host("Pat"), "Ship it")
