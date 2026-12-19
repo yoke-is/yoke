@@ -178,6 +178,7 @@ pub fn zombie(pid: i32) -> bool {
         // which libc doesn't declare. Its extern_proc starts with a union of two pointers, then
         // p_vmspace, p_sigacts and p_flag, so p_stat, a char, is byte 36 (<sys/proc.h>).
         const P_STAT: usize = 36;
+        const SZOMB: u8 = 5;
         let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
         let mut buf = [0u8; 1024];
         let mut size = buf.len();
@@ -192,7 +193,7 @@ pub fn zombie(pid: i32) -> bool {
                 0,
             )
         };
-        r == 0 && size > P_STAT && u32::from(buf[P_STAT]) == libc::SZOMB
+        r == 0 && size > P_STAT && buf[P_STAT] == SZOMB
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -287,6 +288,8 @@ mod tests {
     #[test]
     fn a_pid_given_to_a_process_that_started_later_isnt_the_leaders_session() {
         let me = std::process::id() as i32;
+        // No process has this pid, so none of it reads as a zombie.
+        let left = i32::MAX;
         let p = |pid, sid, start| Proc {
             pid,
             ppid: 1,
@@ -294,14 +297,14 @@ mod tests {
             start,
         };
         // The leader, started at 100, with a child in its session.
-        let ours = [p(me, me, 100), p(me + 1, me, 120)];
+        let ours = [p(me, me, 100), p(left, me, 120)];
         assert!(session_runs(&ours, me, Some(100)));
         assert!(leads(&ours, me, Some(100)));
         // The leader ended, leaving its child: still its session.
         assert!(session_runs(&ours[1..], me, Some(100)));
         assert!(!leads(&ours[1..], me, Some(100)));
         // Its pid now leads a session of a process that started at 500.
-        let theirs = [p(me, me, 500), p(me + 1, me, 510)];
+        let theirs = [p(me, me, 500), p(left, me, 510)];
         assert!(!session_runs(&theirs, me, Some(100)));
         assert!(!leads(&theirs, me, Some(100)));
         // With no start recorded (saved before it was), the pid is all there is to go by.

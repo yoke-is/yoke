@@ -179,7 +179,7 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
 }
 
 /// Why a start fails whose agent was stopped while it started.
-const CANCELLED: &str = "It was stopped before it had started.";
+const CANCELLED: &str = "It was stopped while it was starting.";
 
 /// `agent.start`: spawn the agent as its request `id`, with its per-agent connection served on a
 /// thread of its own and its exit recorded when it comes.
