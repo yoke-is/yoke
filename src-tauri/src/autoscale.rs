@@ -115,8 +115,11 @@ fn budget(cores: f64, bytes: f64) -> Option<usize> {
 /// Run after `crate::capacity::PROBE`: free GiB on the disk holding the home folder, then the
 /// free disk in GiB that the room check every agent runs before claiming a task
 /// (`crate::preamble::ROOM_OK`) and `scripts/cargo-slot.sh` want, `YOKE_CARGO_MIN_FREE_GIB`
-/// (20; 0 for no limit). A claim reads the disk of its project's folder; on a Mac that keeps a
-/// project on another volume this reads the home disk instead. Without an Available figure
+/// (20; 0 for no limit). It reads that variable where staffing's commands run (the app's own
+/// environment on this Mac, the SSH login's on another), while a claim reads it in the agent's,
+/// so one set only in a shell profile reaches claims and not this. A claim reads the disk of
+/// its project's folder; on a Mac that keeps a project on another volume this reads the home
+/// disk instead. Without an Available figure
 /// from df it prints nothing, so the probe is incomplete. The case pattern opens with `(` as
 /// the claim's does.
 const DISK_PROBE: &str = r#"fl=${YOKE_CARGO_MIN_FREE_GIB:-20}; case $fl in (''|*[!0-9]*) fl=20;; esac
@@ -135,7 +138,7 @@ fn probe(text: &str) -> std::result::Result<[f64; 6], &'static str> {
         .split_whitespace()
         .map(str::parse)
         .collect::<std::result::Result<_, _>>()
-        .map_err(|_| "CPU probe invalid")?;
+        .map_err(|_| "Room probe invalid")?;
     match v[..] {
         [cores, bytes, memory, idle, free, floor]
             if v.iter().all(|n| n.is_finite())
@@ -146,7 +149,7 @@ fn probe(text: &str) -> std::result::Result<[f64; 6], &'static str> {
         {
             Ok([cores, bytes, memory, idle, free, floor])
         }
-        _ => Err("CPU probe incomplete"),
+        _ => Err("Room probe incomplete (CPU, memory or disk)"),
     }
 }
 
@@ -1100,7 +1103,7 @@ impl Live<'_> {
                     )
                     .map_err(|e| e.to_string())?;
                 if !metrics.success() {
-                    return Err("CPU probe failed".into());
+                    return Err("Room probe failed".into());
                 }
                 let v = probe(&metrics.stdout)?;
                 let mut h = Host {
@@ -1514,6 +1517,38 @@ mod tests {
         let out = child.wait_with_output().unwrap();
         let text = String::from_utf8(out.stdout).unwrap();
         (!text.trim().is_empty()).then(|| text.trim().to_string())
+    }
+
+    #[test]
+    fn the_whole_staffing_probe_gives_the_six_numbers_staffing_reads() {
+        use std::process::Command;
+        let script = room_probe()
+            .replace(
+                "sysctl -n hw.logicalcpu hw.memsize kern.memorystatus_level",
+                "printf '8\\n34359738368\\n75\\n'",
+            )
+            .replace(
+                "/usr/sbin/iostat -n 0 -c 2 -w 1",
+                "printf ' us sy id\\n 5 5 90\\n 5 5 40\\n'",
+            );
+        assert!(!script.contains("sysctl -n") && !script.contains("/usr/sbin/iostat"));
+        let df = "df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/disk3s5 1 1 31457280 84%% /\\n'; }\n";
+        let run = |home: Option<&str>| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", &format!("{df}{script}")])
+                .env_remove("YOKE_CARGO_MIN_FREE_GIB");
+            match home {
+                Some(h) => cmd.env("HOME", h),
+                None => cmd.env_remove("HOME"),
+            };
+            String::from_utf8(cmd.output().unwrap().stdout).unwrap()
+        };
+        assert_eq!(
+            probe(&run(Some("/Users/someone"))),
+            Ok([8.0, 34359738368.0, 75.0, 40.0, 30.0, 20.0])
+        );
+        // No home folder to read the disk of: incomplete, so the Mac is unknown, not roomy.
+        assert!(probe(&run(None)).is_err());
     }
 
     #[test]
