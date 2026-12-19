@@ -8,6 +8,7 @@ use std::io::BufReader;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -155,7 +156,7 @@ struct Bench {
     /// Every request the model got.
     asked: Arc<Mutex<Vec<String>>>,
     /// How many agents it has started, so each gets an id of its own as the node gives them.
-    started: std::sync::atomic::AtomicUsize,
+    started: AtomicUsize,
 }
 
 impl Bench {
@@ -193,7 +194,7 @@ impl Bench {
             folder,
             url,
             asked,
-            started: Default::default(),
+            started: AtomicUsize::new(0),
         })
     }
 
@@ -203,9 +204,7 @@ impl Bench {
 
     fn start(&self, resume: Option<&str>) -> Result<Running, String> {
         // Claude Code refuses a session id it has used, and its id is made from the agent's.
-        let n = self
-            .started
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let n = self.started.fetch_add(1, Ordering::Relaxed);
         let id = format!("check-{n}");
         let want = Want {
             id: &id,
