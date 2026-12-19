@@ -59,10 +59,19 @@ jobs:
           # Optional: wrangler finds the account itself when the token may list accounts.
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npm run deploy:staging
-      # The health route doesn't name the commit; this only shows staging still answers.
+      # The health route names the commit it was deployed from: wait for this run's to answer.
       - if: steps.token.outputs.ready == 'true'
-        name: Staging answers after the deploy
-        run: curl -fsS --retry 6 --retry-all-errors --retry-delay 5 https://relay-staging.yoke.is/api/health
+        name: Staging runs this commit after the deploy
+        env:
+          WANT: ${{ github.sha }}
+        run: |
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            got=$(curl -fsS --connect-timeout 5 --max-time 10 https://relay-staging.yoke.is/api/health | jq -r '.commit // "none"') || got=unreachable
+            [ "$got" = "$WANT" ] && { echo "Staging runs $WANT."; exit 0; }
+            sleep 5
+          done
+          echo "::error title=Staging commit check failed::/api/health names $got, expected $WANT."
+          exit 1
       - if: steps.token.outputs.ready == 'true'
         name: Staging Room storage answers after the deploy
         run: |
