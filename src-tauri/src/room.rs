@@ -1176,6 +1176,8 @@ pub const HIRE_HELD: &str =
     "The host approves each request to their agents first, so a new agent can't be added. Ask the host to add it";
 /// What a guest is told when the host denies their message.
 pub const DECLINED: &str = "the host declined it";
+/// Deny on a message that isn't held any more.
+const NO_LONGER_WAITING: &str = "That message is no longer waiting.";
 /// What a guest's window shows of a held message they cancelled, if it missed the answer.
 pub const WITHDRAWN: &str = "you cancelled it";
 
@@ -3775,21 +3777,13 @@ impl HostRoom {
         let Some(m) = self.room.members.iter_mut().find(|m| m.id == member) else {
             return (Vec::new(), Err("not a member of this room".into()));
         };
-        // The relay says again that someone already in is admitted when they reopen a link: what
-        // they asked waits for the host's answer as before.
-        let already = std::mem::replace(&mut m.admitted, true);
+        m.admitted = true;
         m.asked_again = false;
         // A guest admitted after the last snapshot left the relay's backlog still gets one.
         self.forget_snapshots();
         self.persist();
-        let ahead: BTreeMap<String, Approval> = (self.room.held.iter())
-            .filter(|h| h.member == member && !already)
-            .filter_map(|h| Some((h.id.clone(), self.passes(member, h.cook.as_deref(), sous)?)))
-            .collect();
-        let (mut frames, result) = self.release(
-            |h| ahead.get(&h.id).filter(|_| h.member == member).cloned(),
-            sous,
-        );
+        // Whatever no longer needs the host's Approve goes now, as it would at the next tick.
+        let (mut frames, result) = self.release_ready(sous);
         // What is still held waits for the host's Approve. A request that can't be entered now is
         // entered with the host's answer, which isn't carried out without it.
         for mut h in std::mem::take(&mut self.room.held) {
@@ -3984,6 +3978,16 @@ impl HostRoom {
     /// through, after they were held (or before this Mac's Yoke could tell). A Viewer's stay for
     /// the host to answer.
     pub fn release_passing(&mut self, sous: &dyn Sous) -> Vec<Frame> {
+        let (frames, result) = self.release_ready(sous);
+        if let Err(e) = result {
+            eprintln!("yoke: sending held messages that no longer wait: {e}");
+        }
+        frames
+    }
+
+    /// Send every held message of an admitted Owner or Collaborator that no longer waits for the
+    /// host's Approve (`passes`).
+    fn release_ready(&mut self, sous: &dyn Sous) -> (Vec<Frame>, Result<(), String>) {
         let ahead: BTreeMap<(String, String), Approval> = (self.room.held.iter())
             .filter(|h| {
                 self.member(&h.member)
@@ -3995,14 +3999,10 @@ impl HostRoom {
             })
             .collect();
         if ahead.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Ok(()));
         }
         let key = |h: &Held| (h.member.clone(), h.id.clone());
-        let (frames, result) = self.release(|h| ahead.get(&key(h)).cloned(), sous);
-        if let Err(e) = result {
-            eprintln!("yoke: sending held messages that no longer wait: {e}");
-        }
-        frames
+        self.release(|h| ahead.get(&key(h)).cloned(), sous)
     }
 
     /// Send one held message now (the host approved it).
@@ -4032,8 +4032,9 @@ impl HostRoom {
         sous: &dyn Sous,
     ) -> (Vec<Frame>, Result<(), String>) {
         let found = |h: &Held| h.member == member && h.id == id;
+        // Sent meanwhile (its agent went to YOLO), withdrawn or denied already: the host is told.
         let Some(at) = self.room.held.iter().position(found) else {
-            return (Vec::new(), Ok(()));
+            return (Vec::new(), Err(NO_LONGER_WAITING.into()));
         };
         let name = sous.host_name();
         let denied = Approval::DeniedBy { name };
@@ -6101,11 +6102,13 @@ pub(crate) mod tests {
         host_at(Autonomy::Teammate);
         assert_eq!(ask(&mut h, Some("app")), Ack::Held);
 
-        // Held ones still wait, also when someone already in opens the project's link again and
-        // the relay says once more that they are admitted.
+        // Held ones that no longer need the host's Approve go at once when someone already in opens
+        // the project's link again and the relay says once more that they are admitted; one for an
+        // agent at another level still waits.
         host_at(Autonomy::Yolo);
         let waiting = h.room.held.len();
-        h.link(RoomRole::Collaborator, &FakeLinks::default())
+        let (link, _) = h
+            .link(RoomRole::Collaborator, &FakeLinks::default())
             .unwrap();
         let back = Frame {
             v: 1,
@@ -6117,11 +6120,18 @@ pub(crate) mod tests {
             name: Some("Sammy".into()),
             role: Some(RoomRole::Collaborator),
             admitted: Some(true),
+            invite: Some(link.id),
             ..Frame::default()
         };
         h.on_frame(back, &sous, &sam());
         assert_eq!(h.member("m1").unwrap().name, "Sammy");
-        assert_eq!(h.room.held.len(), waiting);
+        let still: Vec<_> = h.room.held.iter().map(|m| m.cook.as_deref()).collect();
+        assert!(still.len() < waiting);
+        assert_eq!(still, [Some("rev")]);
+        // Deny on one that went meanwhile says so rather than that it was denied.
+        let gone = h.discard("m1", "c6", &sous);
+        assert!(gone.0.is_empty());
+        assert_eq!(gone.1.unwrap_err(), NO_LONGER_WAITING);
     }
 
     #[test]
