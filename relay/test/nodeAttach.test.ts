@@ -26,7 +26,9 @@ async function mac(who: Someone) {
 /** Another project made by `host`, its tasks on the server. */
 async function another(host: Someone) {
   const { body: { room } } = await call(host, "POST", "/api/rooms", { org: "org_t", guest_scope: "project" });
-  expect((await call(host, "POST", `/api/projects/${room}/import`, { id: requestId(), tasks: [] })).status).toBe(200);
+  const sent = await call(host, "POST", `/api/projects/${room}/import`, { id: requestId(), tasks: [], first: true });
+  expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+  expect((await call(host, "POST", `/api/projects/${room}/import/finish`, { id: requestId(), ...sent.body })).status).toBe(200);
   return room as string;
 }
 
