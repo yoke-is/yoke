@@ -231,6 +231,35 @@ it("reads again for a node that reconnected while a read for its old connection 
   await vi.waitFor(() => expect(second.events(p.room).map((e) => e.data)).toContainEqual({ id, state: "expired", reason: "stopped" }), { timeout: 3000 });
 });
 
+it("reads again when the node attaches again from another number while a read fails", async () => {
+  const p = await project();
+  const m = await mac(p.host);
+  const conn = await m.open();
+  await conn.attach(p.room);
+  await task(p, p.host, "first");
+  await vi.waitFor(() => expect(titles(conn.events(p.room))).toEqual(["first"]), { timeout: 3000 });
+  // The read waits for `fail`, then fails; a promise made out here can't be awaited in the Durable Object.
+  let reading = false, fail = false;
+  vi.spyOn(Room.prototype, "nodeSince").mockImplementationOnce(async () => {
+    reading = true;
+    while (!fail) await new Promise((r) => setTimeout(r, 5));
+    throw new Error("read failed");
+  });
+  await task(p, p.host, "second");
+  await vi.waitFor(() => expect(reading).toBe(true));
+  const lives = () => conn.got.filter((x) => x.type === "live" && x.project === p.room).length;
+  const before = lives();
+  // Same connection, a different number: the cursor the failed read was for is gone.
+  conn.send({ type: "attach", project: p.room, since: 0 });
+  const hub = env.NODES.get(env.NODES.idFromName(p.host.user));
+  const since = () => runInDurableObject(hub, (_, state) => state.storage.sql.exec("SELECT since FROM cursors WHERE node = ? AND project = ?", m.node, p.room).toArray().map((r) => r.since));
+  await vi.waitFor(async () => expect(await since()).toEqual([0]), { timeout: 3000 });
+  fail = true;
+  await vi.waitFor(() => expect(lives()).toBe(before + 1), { timeout: 3000 });
+  expect(conn.got.filter((x) => x.type === "detached")).toEqual([]);
+  expect(titles(conn.events(p.room))).toEqual(["first", "first", "second"]);
+});
+
 const logTables = (p: { stub: DurableObjectStub<Room> }) => runInDurableObject(p.stub, (_, state) =>
   state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name IN ('events', 'requests')").toArray());
 

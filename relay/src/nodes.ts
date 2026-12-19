@@ -198,15 +198,17 @@ export class NodeHub extends DurableObject<NodeEnv> {
         // What it missed may be a Stop: the node waits, then attaches again from the number it has.
         // Only this project is dropped, so the node's other projects, and their Stops, go on.
         console.error("reading a project for a node failed:", e);
-        // Reconnected meanwhile: the cursor is the new connection's, so read again for it.
-        if (this.sockets(node)[0] !== ws) continue;
+        // Re-attached, detached or reconnected meanwhile: the cursor isn't this read's, so read again for it.
+        if (this.stale(node, project, cursor.since, ws)) {
+          if (this.cursorOf(node, project)) continue;
+          return;
+        }
         this.sql.exec("DELETE FROM cursors WHERE node = ? AND project = ?", node, project);
         return post(ws, { type: "detached", project, reason: "unread" });
       }
       // Re-attached, detached or disconnected meanwhile: this read is stale.
-      const now = this.sql.exec<{ since: number }>("SELECT since FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
-      if (now?.since !== cursor.since || this.sockets(node)[0] !== ws) {
-        if (now) continue;
+      if (this.stale(node, project, cursor.since, ws)) {
+        if (this.cursorOf(node, project)) continue;
         return;
       }
       if ("error" in read) {
@@ -220,6 +222,16 @@ export class NodeHub extends DurableObject<NodeEnv> {
       if (live) post(ws, { type: "live", project, seq });
       if (!more) return;
     }
+  }
+
+  private cursorOf(node: string, project: string): { since: number } | undefined {
+    return this.sql.exec<{ since: number }>("SELECT since FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
+  }
+
+  /** Whether a read from `since` for `ws` no longer answers the node's cursor: it attached again from
+   *  another number, detached, or reconnected while the read was out. */
+  private stale(node: string, project: string, since: number, ws: WebSocket): boolean {
+    return this.cursorOf(node, project)?.since !== since || this.sockets(node)[0] !== ws;
   }
 
   /** The node asks to follow `project` from `since`, the last number it has: it is sent what came
