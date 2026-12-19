@@ -44,7 +44,7 @@ check() { # name expected actual
 # app DIR: a Yoke.app with the binaries verify-bundle.sh expects.
 app() {
   mkdir -p "$1/Yoke.app/Contents/MacOS" &&
-    touch "$1/Yoke.app/Contents/MacOS/"{tmux,yoke,yoke-session}
+    touch "$1/Yoke.app/Contents/MacOS/"{tmux,yoke,yoke-session,yoked}
 }
 staple() { touch "$1/Yoke.app/Contents/CodeResources-ticket"; }
 dmg() { # SRCDIR OUT
@@ -68,7 +68,10 @@ check "a DMG made before the app was stapled fails on the app inside" "fail insi
 
 rm -f "$tmp/good/Yoke.app/Contents/MacOS/yoke-session"
 check "a bundle missing yoke-session fails" fail "$(verify "$tmp/good/Yoke.app" "$tmp/good.dmg")"
-touch "$tmp/good/Yoke.app/Contents/MacOS/"{yoke-session,yoke-roundtrip}
+touch "$tmp/good/Yoke.app/Contents/MacOS/yoke-session"
+rm -f "$tmp/good/Yoke.app/Contents/MacOS/yoked"
+check "a bundle missing the node, yoked, fails" fail "$(verify "$tmp/good/Yoke.app" "$tmp/good.dmg")"
+touch "$tmp/good/Yoke.app/Contents/MacOS/"{yoked,yoke-roundtrip}
 check "an unexpected development binary fails" fail "$(verify "$tmp/good/Yoke.app" "$tmp/good.dmg")"
 
 [ "$failures" = 0 ] && echo "all verify-bundle tests passed" || { echo "$failures failed"; exit 1; }

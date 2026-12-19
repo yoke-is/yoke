@@ -21,8 +21,6 @@ path = "src/bin/yoke-session.rs"
 [[bin]]
 name = "yoked"
 path = "src/bin/yoked.rs"
-# Kept out of release bundles until pairing installs it.
-required-features = ["dev-tools"]
 
 # The Tauri CLI (2.13) bundles Cargo binaries whose required features are on.
 # Keep the development checks behind `dev-tools` so release bundles omit them.

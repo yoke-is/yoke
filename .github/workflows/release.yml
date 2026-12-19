@@ -86,6 +86,7 @@ jobs:
           path: |
             src-tauri/target/release/yoke
             src-tauri/target/release/yoke-session
+            src-tauri/target/release/yoked
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -121,19 +122,20 @@ jobs:
         with:
           name: yoke-binaries
           path: ${{ runner.temp }}/yoke-binaries
-      # Allow exactly the two regular Cargo binaries across from the build job.
+      # Allow exactly the three regular Cargo binaries across from the build job.
       - name: Put the Yoke binaries in place
         run: |
           set -euo pipefail
           from="$RUNNER_TEMP/yoke-binaries"
           shopt -s dotglob nullglob
           files=("$from"/*)
-          [ "${#files[@]}" -eq 2 ] &&
+          [ "${#files[@]}" -eq 3 ] &&
             [ -f "$from/yoke" ] && [ ! -L "$from/yoke" ] &&
-            [ -f "$from/yoke-session" ] && [ ! -L "$from/yoke-session" ] \
-            || { echo "::error::the build artifact should hold only yoke and yoke-session"; exit 1; }
+            [ -f "$from/yoke-session" ] && [ ! -L "$from/yoke-session" ] &&
+            [ -f "$from/yoked" ] && [ ! -L "$from/yoked" ] \
+            || { echo "::error::the build artifact should hold only yoke, yoke-session and yoked"; exit 1; }
           mkdir -p src-tauri/target/release
-          install -m 755 "$from/yoke" "$from/yoke-session" src-tauri/target/release/
+          install -m 755 "$from/yoke" "$from/yoke-session" "$from/yoked" src-tauri/target/release/
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: yoke-tmux
