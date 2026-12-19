@@ -8,6 +8,7 @@ import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agen
 import { mentionedAgent, type MentionWorld } from "../agentMentionLogic";
 import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
+import { openAgentPanel } from "./agentPanel";
 import { messageReferences } from "./messageReference";
 import { call, initBeads, render, setView, state } from "../app";
 import { keepAttachmentButton, keepMessageAction } from "./keepInLibrary";
@@ -216,7 +217,7 @@ function agentMentionPill(p: Project, written: string): HTMLElement | null {
   if (!found) return null;
   const said = `@${found.name}`;
   const project = state.projects.find((x) => x.id === found.project);
-  if (found.agent && project) return agentPill(project, found.agent, said, openLive);
+  if (found.agent && project) return agentPill(project, found.agent, said, openAgentPanel);
   // One whose roster isn't read here (or a Plow chat's) has no live view or state to show.
   return h("span", { class: "chip agent-pill", title: found.name }, ...pillWords(kindOf(found.kind), said));
 }
@@ -1115,7 +1116,7 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
   const status = state.status.get(p.id);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
   return runs.flatMap((run) => (typeof run === "string" ? channelRuns(p, run) : [run]))
-    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openLive) : [run]);
+    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openAgentPanel) : [run]);
 }
 
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and

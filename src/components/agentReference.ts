@@ -45,7 +45,7 @@ export function pillWords(kind: Kind | null, said: string): Node[] {
   return [...(kind ? [kindIcon(kind)] : []), h("span", { class: "agent-name" }, ...(name !== said ? [h("span", { class: "mention-at" }, "@")] : []), name)];
 }
 
-/** `agent`'s pill in `p`, as `said` names it: pressing it opens the agent's live view. */
+/** `agent`'s pill in `p`, as `said` names it: pressing it calls `open`, which shows the agent. */
 export function agentPill(p: Project, agent: AgentState, said: string, open: (project: Project, cook: string) => void): HTMLElement {
   const pill = button(pillWords(kindOf(agent.backend), said), () => open(p, agent.name), "chip agent-pill");
   pill.dataset.agent = agent.name;
@@ -61,7 +61,7 @@ function paint(p: Project, pill: HTMLElement, agent: AgentState) {
   for (const c of [...pill.classList]) if (c.startsWith("mark-")) pill.classList.remove(c);
   pill.classList.add(`mark-${color}`);
   pill.title = why;
-  pill.setAttribute("aria-label", `Live view of ${pill.dataset.said}: ${why}`);
+  pill.setAttribute("aria-label", `Details for ${pill.dataset.said}: ${why}`);
 }
 
 /** Repaint the agent pills in `nodes` (kept from an earlier draw) for the agents' state now: one

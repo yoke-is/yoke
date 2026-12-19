@@ -175,6 +175,22 @@ export function remoteAgentRow(r: Project, a: AgentState, panel: string | null =
   return withContext(row(r, a, true, panel), agentContext(r, a));
 }
 
+/** What `a` in `p` works on: its task's bead and the project that holds it, the ticket's first
+ *  line, and the words for it. `panel` is the project whose view shows it, when that is another
+ *  project's: that one's tasks may be the ticket's. */
+export function agentWork(p: Project, a: AgentState, panel: string | null = null) {
+  const tickets = agents.briefs.get(p.id)?.tickets;
+  const first = a.active ? tickets?.[a.active] : undefined;
+  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
+  const task = rowTask(own, first, p.id, panel, chat.beadIds.get(panel ?? "") ?? new Set());
+  const bead = task?.bead ?? null;
+  const beadProject = task?.project ?? p.id;
+  // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
+  const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
+  const doing = isGuestIn(p.id) ? guestWorkingLine(a, bead ? beadTitle(beadProject, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
+  return { task, bead, beadProject, first, named, doing };
+}
+
 /** `panel` is the project whose panel shows this row; a remote row's ticket may cite its tasks. */
 function row(p: Project, a: AgentState, remote = false, panel: string | null = null): HTMLElement {
   const r = agentRow(a);
@@ -183,15 +199,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const model = modelText(a.model, a.effort);
   const shown = agentName(p, a, agents.aliases[p.id]);
   const sous = a.role === "sous";
-  const tickets = agents.briefs.get(p.id)?.tickets;
-  const first = a.active ? tickets?.[a.active] : undefined;
-  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
-  const task = rowTask(own, first, p.id, remote ? panel : null, chat.beadIds.get(panel ?? "") ?? new Set());
-  const bead = task?.bead ?? null;
-  const beadProject = task?.project ?? p.id;
+  const { task, bead, beadProject, first, named, doing } = agentWork(p, a, remote ? panel : null);
   const borrowed = beadProject !== p.id;
-  // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
-  const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
   // Closed, a row is its mark and name; open, it shows today's detail. A closed row's screen isn't read.
   const opened = isOpen(p.id, a.name);
   const pill = opened && bead ? taskPill(bead, beadProject, named ? first : undefined, remote && !borrowed ? () => select(p.id) : undefined) : null;
@@ -203,7 +212,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const selectMac = () => { if (remote && state.selected !== p.id) select(p.id); };
   const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
-  const doing = guest ? guestWorkingLine(a, bead ? beadTitle(beadProject, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
   const held = heldLine(a);
   const line = held || (previewing ? "" : doing);
   const open = liveCook();
@@ -311,7 +319,7 @@ function caret(project: string, cook: string, shown: string, opened: boolean, ma
 }
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
-function taskPill(bead: string, project: string, ticket: string | undefined, beforeOpen?: () => void): HTMLElement {
+export function taskPill(bead: string, project: string, ticket: string | undefined, beforeOpen?: () => void): HTMLElement {
   const pill = beadChip(bead, project, beforeOpen ? { beforeOpen } : undefined);
   pill.classList.add("task-pill");
   if (ticket) pill.title = `${ticket}${pill.title ? `\n${pill.title}` : ""}`;

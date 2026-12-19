@@ -82,7 +82,7 @@ it("repaints a kept turn's agent pill when the agent's state changes", async () 
   const after = [...pill.classList].filter((c) => c.startsWith("mark-"));
   expect(after).toHaveLength(1);
   expect(after[0]).not.toBe(before);
-  expect(pill.getAttribute("aria-label")).toMatch(/^Live view of cx-g: /);
+  expect(pill.getAttribute("aria-label")).toMatch(/^Details for cx-g: /);
 });
 
 it("rebuilds every turn when something it is drawn from changes: task ids, the roster, the viewer's role, the thread", async () => {

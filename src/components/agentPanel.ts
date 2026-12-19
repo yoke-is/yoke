@@ -1,0 +1,93 @@
+// An agent's side panel, opened from its pill: what it works on now, its live screen for the
+// host, and the lines it sent or was sent on the agents' thread lately.
+import "./agentPanel.css";
+import { Bot } from "lucide";
+import { render, state } from "../app";
+import { agents } from "../agents";
+import { ago } from "../agoLogic";
+import { agentName, heldDetails, heldLine, stateWord } from "../agentLogic";
+import { recentActivity } from "../agentPanelLogic";
+import { firstLine } from "../attention";
+import { chat } from "../chat";
+import { button, h } from "../dom";
+import type { AgentState, Project } from "../logic";
+import { modelText } from "../addAgent";
+import { isGuestIn } from "../role";
+import { agentPreview, previewFailing, previewOf } from "./agentPreview";
+import { agentWork, taskPill } from "./agentsPanel";
+import { openAgentChatLog } from "./agentChatLogPanel";
+import { openLive } from "./liveView";
+import { sidePanel } from "./sidePanel";
+
+/** Past this many, only the newest lines are listed; the whole thread is in the chat log. */
+const ACTIVITY_SHOWN = 8;
+
+/** The agent whose panel is open: `cook` of `project`, opened while `view` was the selected project. */
+let openFor: { view: string; project: string; cook: string } | null = null;
+
+/** Opens `cook`'s panel beside the project on screen; pressing the same agent's pill again closes it. */
+export function openAgentPanel(p: Project, cook: string): void {
+  const view = state.selected ?? p.id;
+  const same = openFor?.view === view && openFor.project === p.id && openFor.cook === cook;
+  openFor = same ? null : { view, project: p.id, cook };
+  render();
+}
+
+/** The agent whose panel is open beside `view`, if any. */
+export function agentPanelFor(view: string): { project: string; cook: string } | null {
+  return openFor?.view === view ? { project: openFor.project, cook: openFor.cook } : null;
+}
+
+export function closeAgentPanel(): void {
+  openFor = null;
+  render();
+}
+
+function rosterIn(id: string): AgentState[] {
+  const st = state.status.get(id);
+  return st && typeof st === "object" && "agents" in st ? st.agents : [];
+}
+
+/** The open agent panel beside `view`, or null while none is open there. */
+export function agentPanel(view: Project): HTMLElement | null {
+  const open = agentPanelFor(view.id);
+  if (!open) return null;
+  const p = state.projects.find((x) => x.id === open.project);
+  if (!p) return null;
+  const a = rosterIn(p.id).find((x) => x.name === open.cook);
+  const shown = agentName(p, a ?? { name: open.cook }, agents.aliases[p.id]);
+  const body = a ? details(p, a, shown, view.id) : [h("p", { class: "muted" }, `${shown} isn't among ${p.name}'s agents now.`)];
+  return sidePanel({ name: "agent", label: `${shown}'s details`, kicker: p.id === view.id ? "Agent" : `Agent in ${p.name}`, icon: Bot, title: shown, onClose: closeAgentPanel }, ...body);
+}
+
+function details(p: Project, a: AgentState, shown: string, view: string): HTMLElement[] {
+  const { bead, beadProject, first, named, doing } = agentWork(p, a, p.id === view ? null : view);
+  const held = heldLine(a);
+  const why = heldDetails(a);
+  const facts = [stateWord(a), a.role, modelText(a.model, a.effort)].filter(Boolean).join(" · ");
+  const work = h("section", { class: "agent-panel-work" },
+    h("h4", {}, "Working on"),
+    bead ? taskPill(bead, beadProject, named ? first : undefined) : null,
+    h("p", { class: doing ? "agent-panel-doing" : "agent-panel-doing muted" }, doing || "Nothing right now."),
+    held ? h("p", { class: "agent-panel-held", ...(why ? { title: why } : {}) }, held) : null);
+  // The host watches the agent's screen; an invited person sees its task and lines only.
+  const screen = isGuestIn(p.id) ? null : h("section", { class: "agent-panel-screen" },
+    h("h4", {}, "Screen"),
+    button([agentPreview(p.id, a.name), previewOf(p.id, a.name).length ? null : h("span", { class: "hint" }, previewFailing(p.id, a.name) ? "Can't read the screen" : "Show the live screen")], () => openLive(p, a.name), "peek agent-panel-peek"),
+    button("Open live view", () => openLive(p, a.name), "link"));
+  return [h("p", { class: "agent-panel-facts muted" }, facts), work, ...(screen ? [screen] : []), activity(p, a, shown)];
+}
+
+function activity(p: Project, a: AgentState, shown: string): HTMLElement {
+  const lines = recentActivity(chat.threads.get(p.id) ?? [], p.id, a.name, ACTIVITY_SHOWN);
+  const now = Date.now();
+  const rows = lines.map(({ event, way, other }) => h("li", { class: "agent-panel-line" },
+    h("span", { class: "muted" }, `${way === "to" ? "To" : "From"} ${other} · ${ago(now - event.at)}`),
+    h("span", {}, firstLine(event.text, 160))));
+  // Invited people never get the agents' thread, so its log isn't theirs to open.
+  const log = isGuestIn(p.id) ? null : button("Agent-to-agent chat log", () => { openFor = null; openAgentChatLog(p.id); }, "link");
+  return h("section", { class: "agent-panel-activity" },
+    h("h4", {}, "Recent activity"),
+    rows.length ? h("ul", {}, ...rows) : h("p", { class: "muted" }, `No lines from or to ${shown} yet.`),
+    log);
+}

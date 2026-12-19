@@ -1,0 +1,65 @@
+// @vitest-environment happy-dom
+import { afterEach, expect, it, vi } from "vitest";
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), select: vi.fn(), showNotice: vi.fn(), state: { role: "host", joined: null, projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map() } };
+vi.mock("../app", () => app);
+const openLive = vi.fn();
+vi.mock("./liveView", () => ({ openLive, liveCook: () => null, liveView: () => null }));
+
+const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const atlas = { name: "Atlas", role: "cook", backend: "claude", state: "busy", active: "t1" };
+
+afterEach(async () => {
+  const { chat } = await import("../chat");
+  const { closeAgentPanel } = await import("./agentPanel");
+  closeAgentPanel();
+  app.state.status.clear(); app.state.projects = []; openLive.mockClear();
+  chat.threads.delete("p"); chat.beadClaims.delete("p"); chat.beadIds.delete("p");
+});
+
+async function setUp() {
+  const { chat } = await import("../chat");
+  app.state.projects = [project];
+  app.state.status.set("p", { kitchen_id: "k", agents: [atlas] });
+  chat.beadIds.set("p", new Set(["yoke-42"]));
+  chat.beadClaims.set("p", new Map([["Atlas", "yoke-42"]]));
+  chat.threads.set("p", [
+    { type: "sent", id: "m", at: 1, text: "Ask Atlas", to: "p", label: "AD" },
+    { type: "agent_chat", id: "t", at: 2, from: { name: "sous", project: "p" }, to: { name: "Atlas", project: "p" }, text: "Build the pill panel", activity: "ticket" },
+  ] as never);
+}
+
+it("pressing an agent's pill opens its panel with its claimed task and recent lines, and again closes it", async () => {
+  await setUp();
+  const { chatView } = await import("./chatView");
+  const { agentPanel } = await import("./agentPanel");
+  const pill = chatView(project as never).querySelector<HTMLButtonElement>('[data-msg="m"] .agent-pill')!;
+  expect(pill.getAttribute("aria-label")).toMatch(/^Details for Atlas: /);
+  expect(agentPanel(project as never)).toBeNull();
+  pill.click();
+  expect(openLive).not.toHaveBeenCalled();
+  const panel = agentPanel(project as never)!;
+  expect(panel.querySelector("h3")?.textContent).toBe("Atlas");
+  expect(panel.querySelector('.agent-panel-work [data-bead-id="yoke-42"]')).not.toBeNull();
+  expect(panel.querySelector(".agent-panel-activity li")?.textContent).toContain("From sous");
+  expect(panel.querySelector(".agent-panel-activity li")?.textContent).toContain("Build the pill panel");
+  pill.click();
+  expect(agentPanel(project as never)).toBeNull();
+});
+
+it("keeps the live view one press away for the host", async () => {
+  await setUp();
+  const { agentPanel, openAgentPanel } = await import("./agentPanel");
+  openAgentPanel(project as never, "Atlas");
+  const live = [...agentPanel(project as never)!.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Open live view")!;
+  live.click();
+  expect(openLive).toHaveBeenCalledWith(project, "Atlas");
+});
+
+it("says so when the agent has left the roster, and shows nothing beside another project", async () => {
+  await setUp();
+  const { agentPanel, openAgentPanel } = await import("./agentPanel");
+  openAgentPanel(project as never, "Atlas");
+  app.state.status.set("p", { kitchen_id: "k", agents: [] });
+  expect(agentPanel(project as never)!.textContent).toContain("Atlas isn't among Yoke's agents now.");
+  expect(agentPanel({ ...project, id: "q" } as never)).toBeNull();
+});
