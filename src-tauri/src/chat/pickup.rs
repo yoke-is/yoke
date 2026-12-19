@@ -129,6 +129,8 @@ enum Why {
     Busy,
     /// Its agent is "blocked" or "paused".
     Held(&'static str),
+    /// Its agent is paused on a usage limit, with the limit's own words when its runtime gave some.
+    Limit(Option<String>),
     /// Its agent is no longer in the swarm.
     Left,
     /// Its session hasn't taken it from the inbox.
@@ -137,6 +139,25 @@ enum Why {
     Disconnected,
     /// The swarm or the inbox can't be read, or the swarm doesn't say whether the agent took it.
     Unclear,
+}
+
+/// Why a paused agent isn't on a message: a usage limit, in its CLI's words after the error type
+/// (`rate_limit: You've hit your weekly limit · resets …`), or else just paused.
+fn paused_why(reason: Option<&serde_json::Value>) -> Why {
+    let text = match reason {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+        None => String::new(),
+    };
+    if !crate::limit_move::is_limit_pause(&text) {
+        return Why::Held("paused");
+    }
+    let says = text
+        .split_once(':')
+        .filter(|(kind, _)| !kind.contains(['{', '"']))
+        .map(|(_, says)| says.trim().trim_end_matches('.').to_string())
+        .filter(|says| !says.is_empty());
+    Why::Limit(says)
 }
 
 /// What the recipients' Mac says of their messages.
@@ -184,7 +205,7 @@ impl Record {
         let hindered = match agent {
             None => Some(Why::Left),
             Some(a) if a.blocked.is_some() => Some(Why::Held("blocked")),
-            Some(a) if a.paused.is_some() => Some(Why::Held("paused")),
+            Some(a) if a.paused.is_some() => Some(paused_why(a.paused.as_ref())),
             _ => None,
         };
         // Being handed this very ticket isn't other work.
@@ -367,8 +388,9 @@ impl Threads {
                     }
                     Pickup::Stuck { why, over } => {
                         let again = std::mem::replace(&mut wait.stuck, true);
-                        let waits_its_turn =
-                            m.unwatched && !over && matches!(why, Why::Held("paused"));
+                        let waits_its_turn = m.unwatched
+                            && !over
+                            && matches!(why, Why::Held("paused") | Why::Limit(_));
                         if again && lasting(wait.since) && !m.noted && !waits_its_turn {
                             self.not_picked_up(thread, &m, now, why, over)?;
                         }
@@ -404,6 +426,8 @@ impl Threads {
                 Why::Idle => format!("{label}{agent} isn't working on {message}. {screen}"),
                 Why::Busy => format!("{label}{agent} is busy and hasn't started on {message}. {screen}"),
                 Why::Held(held) => format!("{label}{agent} is {held}, so it isn't working on {message}. {screen}"),
+                Why::Limit(None) => format!("{label}{agent} is paused on a usage limit, so it isn't working on {message}."),
+                Why::Limit(Some(says)) => format!("{label}{agent} is paused on a usage limit, so it isn't working on {message}. The limit says: {says}."),
                 Why::Left => format!("{label}{agent} has left the swarm, so it isn't working on {message}. Send it to another agent."),
                 Why::InInbox => format!("{label}{message} is still in {agent}'s inbox. {screen}"),
                 Why::Disconnected => format!("{label}{agent} was disconnected with {message} still in its inbox. Send it to another agent."),
@@ -922,6 +946,44 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_paused_on_a_usage_limit_is_called_out_with_the_limit_s_words() {
+        let weekly = "You've hit your weekly limit · resets Dec 22 at 8pm (America/Los_Angeles)";
+        for (agent, status, says) in [
+            (
+                serde_json::json!({"paused": format!("rate_limit: {weekly}")}),
+                "queued",
+                format!("Not picked up: AP is paused on a usage limit, so it isn't working on your message “Fix the login page”. The limit says: {weekly}."),
+            ),
+            (
+                serde_json::json!({"paused": format!("rate_limit: {weekly}")}),
+                "completed",
+                format!("AP is paused on a usage limit, so it isn't working on your message “Fix the login page”. The limit says: {weekly}."),
+            ),
+            // A reason that is only JSON has no words to quote.
+            (
+                serde_json::json!({"paused": {"kind": "rate_limit"}}),
+                "queued",
+                "Not picked up: AP is paused on a usage limit, so it isn't working on your message “Fix the login page”.".to_string(),
+            ),
+        ] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t1");
+            s.says(&[("sous", agent)], &[("t1", "sous", status)]);
+            s.looks(270, 600);
+            let notes = s.notes();
+            assert_eq!(
+                notes,
+                vec![format!("<!-- yoke:needs-answer -->\n{says}")],
+                "{status}"
+            );
+            assert_eq!(
+                crate::preamble::kitchen_words(&notes[0]),
+                Vec::<String>::new()
+            );
+        }
+    }
+
+    #[test]
     fn a_held_agent_is_called_out_whatever_became_of_the_ticket() {
         let on_another =
             serde_json::json!({"busy": true, "active": "t0", "blocked": blocked()["blocked"]});
@@ -1077,13 +1139,16 @@ mod tests {
 
     #[test]
     fn a_setup_message_to_a_paused_agent_asks_nothing_of_the_person_and_waits_for_its_reply() {
-        let s = Swarm::on(LOCAL);
-        s.setup("m1", "t1");
-        s.says(&[("sous", paused())], &[("t1", "sous", "queued")]);
-        s.looks(270, 900);
-        assert_eq!(s.notes(), Vec::<String>::new());
-        let open = s.threads.open_messages(&s.project.id).unwrap();
-        assert_eq!(open, vec![("m1".to_string(), s.project.id.clone())]);
+        let on_limit = serde_json::json!({"paused": "rate_limit: You've hit your weekly limit"});
+        for agent in [paused(), on_limit] {
+            let s = Swarm::on(LOCAL);
+            s.setup("m1", "t1");
+            s.says(&[("sous", agent.clone())], &[("t1", "sous", "queued")]);
+            s.looks(270, 900);
+            assert_eq!(s.notes(), Vec::<String>::new(), "{agent}");
+            let open = s.threads.open_messages(&s.project.id).unwrap();
+            assert_eq!(open, vec![("m1".to_string(), s.project.id.clone())]);
+        }
     }
 
     #[test]
