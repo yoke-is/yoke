@@ -19,7 +19,14 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Requests that change something: each runs once by id.
 const EFFECTS: &[&str] = &["stop", "resume", "agent.start", "agent.stop"];
 /// Everything else this node takes.
-const OTHERS: &[&str] = &["connect", "attach", "ack", "node.status", "agent.list"];
+const OTHERS: &[&str] = &[
+    "connect",
+    "attach",
+    "ack",
+    "node.status",
+    "node.replace",
+    "agent.list",
+];
 /// What a stopped node still takes.
 const WHILE_STOPPED: &[&str] = &[
     "stop",
@@ -28,10 +35,13 @@ const WHILE_STOPPED: &[&str] = &[
     "attach",
     "ack",
     "node.status",
+    "node.replace",
     "agent.stop",
     "agent.list",
 ];
 pub const STOPPED: &str = "Everything is stopped on this Mac. Resume to send again.";
+pub const REPLACING: &str =
+    "Yoke is being updated on this Mac, so the agent wasn't started. Try again in a minute.";
 
 pub struct Server {
     yoke: PathBuf,
@@ -50,6 +60,8 @@ pub struct Server {
     key: Option<String>,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
+    /// While a newer node is being installed in this one's place: until when starts are refused.
+    pub(super) replacing: Option<Instant>,
     /// The agents this node started.
     pub agents: Agents,
 }
@@ -132,6 +144,7 @@ impl Server {
             kitchen_version,
             key: None,
             waiting: HashMap::new(),
+            replacing: None,
             agents,
         };
         let present: HashSet<String> = watch::scan(yoke)?.iter().map(|f| f.key()).collect();
@@ -374,6 +387,13 @@ impl Server {
         if self.stopped && !WHILE_STOPPED.contains(&method) {
             return reply(Message::error(id, STOPPED));
         }
+        if method == "agent.start" && self.replacing.is_some_and(|until| Instant::now() < until) {
+            let mut m = Message::error(id, REPLACING);
+            if let Message::Response { body, .. } = &mut m {
+                body.insert("retry".into(), true.into());
+            }
+            return reply(m);
+        }
         match method {
             "attach" => match serde_json::from_value(Value::Object(params.clone())) {
                 Ok(a) => self.attach(id, a),
@@ -389,6 +409,13 @@ impl Server {
                 b["kitchen"] = json!(self.kitchen_version);
                 b["uptime"] = self.started.elapsed().as_secs().into();
                 reply(Message::ok(id, b))
+            }
+            // Decided with the server held, so no start can come between this and the refusals.
+            "node.replace" => {
+                let idle = !self.done.any_running()
+                    && !self.agents.list().iter().any(super::agents::Agent::may_run);
+                self.replacing = idle.then(|| Instant::now() + contract::REPLACING_FOR);
+                reply(Message::ok(id, json!({"replacing": idle})))
             }
             "agent.list" => reply(Message::ok(id, json!({"agents": self.agents.list()}))),
             "stop" | "resume" | "agent.start" | "agent.stop" => {

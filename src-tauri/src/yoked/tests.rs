@@ -3,7 +3,7 @@
 use super::call::{self, Timing};
 use super::contract::{Message, PROTOCOL_MAX, PROTOCOL_MIN};
 use super::kitchen::Kitchen;
-use super::server::{Server, Step, STOPPED};
+use super::server::{Server, Step, REPLACING, STOPPED};
 use super::Shared;
 use crate::bridge::KitchenInfo;
 use serde_json::{json, Value};
@@ -733,6 +733,74 @@ fn global_stop_ends_every_agent_and_refuses_new_ones() {
     assert!(!super::tree::running(bg) && !super::tree::running(root));
     let r = start(&mut c, "a2", &work);
     assert_eq!(body(&r)["error"], STOPPED);
+}
+
+#[test]
+fn a_start_is_refused_while_the_node_is_replaced_and_taken_after() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    let r = c.ask("u1", "node.replace", json!({}));
+    assert_eq!(body(&r)["replacing"], true, "{r:?}");
+    // From another connection, as another Mac's would be.
+    let refused = body(&start(&mut Client::connected(&n), "a1", &work));
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["error"], REPLACING);
+    assert_eq!(refused["retry"], true);
+    assert!(n.shared.lock().agents.list().is_empty());
+
+    // The same request, sent again to the node that took its place.
+    let new = agent_node(home.path());
+    let _end_new = EndAgents(new.shared.clone());
+    let r = start(&mut Client::connected(&new), "a1", &work);
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+
+    // Never replaced after all: the first node takes starts again once its time is up.
+    n.shared.lock().replacing = Some(Instant::now());
+    let r = start(&mut c, "a2", &work);
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+}
+
+#[test]
+fn a_node_with_an_agent_running_or_being_started_isnt_replaced() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    // Its sign-in check waits for `go`, so the start is taken but no agent is listed yet.
+    let go = home.path().join("go");
+    let slow = FAKE_CLAUDE.replacen(
+        "[ \"$1\" = auth ] && {",
+        &format!(
+            "[ \"$1\" = auth ] && {{ until [ -e '{}' ]; do sleep 0.05; done;",
+            go.display()
+        ),
+        1,
+    );
+    assert_ne!(slow, FAKE_CLAUDE);
+    fs::write(home.path().join("bin/claude"), slow).unwrap();
+    let mut c = Client::connected(&n);
+    let params = json!({"name": "a1", "project": "p1", "folder": &work, "prompt": "work"});
+    c.send(&Message::request("a1", "agent.start", params));
+    let r = c.ask("u1", "node.replace", json!({}));
+    assert!(n.shared.lock().agents.list().is_empty());
+    assert_eq!(body(&r)["replacing"], false, "being started: {r:?}");
+    fs::write(&go, "").unwrap();
+    let r = c.next(&|m| matches!(m, Message::Response { id, .. } if id == "a1"));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let r = c.ask("u2", "node.replace", json!({}));
+    assert_eq!(body(&r)["replacing"], false, "running: {r:?}");
+    let r = start(&mut c, "a2", &work);
+    assert_eq!(body(&r)["ok"], true, "still takes starts: {r:?}");
+
+    // Once everything is stopped, it can be replaced.
+    c.ask("s1", "stop", json!({"agents_only": true}));
+    let r = c.ask("u3", "node.replace", json!({}));
+    assert_eq!(body(&r)["replacing"], true, "{r:?}");
 }
 
 #[test]
