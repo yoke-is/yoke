@@ -32,7 +32,7 @@ type Part = "agents" | "people";
 /** The channel whose agents or people are being changed, the choice and why the last change was refused. */
 let editing: { project: string; channel: string; part: Part; pick: Pick; error?: string } | null = null;
 /** The channel whose settings panel is open, what is chosen there and why the last save was refused. */
-let settings: { project: string; channel: string; agents: Pick; people: Pick; error?: string } | null = null;
+let settings: { project: string; channel: string; agents: Pick; people: Pick; error?: string; saving?: boolean } | null = null;
 /** The agents and people the panel last drew for each project, which the settings panel offers. */
 const offered = new Map<string, { cooks: Cooks; people: People }>();
 /** Each project's last change of a channel's agents or people, which Undo sets back. */
@@ -174,6 +174,7 @@ export function choose(project: string, channel: string) {
   chosen.set(project, channel);
   // The Agents or People form is for the channel that was on screen.
   if (editing?.project === project && editing.channel !== channel) editing = null;
+  if (settings?.project === project && settings.channel !== channel) settings = null;
   render();
 }
 
@@ -215,7 +216,7 @@ async function undo(project: string, channel: string) {
 
 /** Make `channel` hold the agents, or be for the people, in `list` (every one when null). `undoing`
  *  sets back the last change, which then has no Undo of its own. */
-async function setPart(project: string, channel: string, part: Part, list: string[] | null, undoing = false): Promise<string | null> {
+async function setPart(project: string, channel: string, part: Part, list: string[] | null, undoing = false, shown = false): Promise<string | null> {
   problems.delete(project);
   const now = views.get(project)?.channels.find((c) => c.id === channel)?.[part] ?? null;
   const same = (a: readonly string[] | null, b: readonly string[] | null) => (a === null || b === null ? a === b : a.length === b.length && a.every((x) => b.includes(x)));
@@ -234,6 +235,7 @@ async function setPart(project: string, channel: string, part: Part, list: strin
     editing = null;
   } catch (e) {
     const why = (e as UiError | null)?.message ?? (part === "agents" ? "Couldn't change the channel's agents." : "Couldn't change who the channel is for.");
+    if (shown) return why;
     if (editing && !undoing) editing = { ...editing, error: why };
     else problems.set(project, why);
     render();
@@ -410,6 +412,11 @@ export function closeChannelSettings() {
   render();
 }
 
+/** The chat is gone from the screen: its settings panel closes with it, and stays closed after. */
+export function dropChannelSettings() {
+  settings = null;
+}
+
 /** What a public and a private channel are, said beside the switch. */
 export const PUBLIC_NOTE = "Everyone in the project can see this channel and read what's said here.";
 export const PRIVATE_NOTE = "Only the people chosen here, and you, can see this channel. No one else is shown it.";
@@ -418,9 +425,12 @@ export const PRIVATE_NOTE = "Only the people chosen here, and you, can see this 
  *  one is for, and which agents it holds. Changes go when Save is pressed. */
 export function channelSettingsPanel(p: Project): HTMLElement | null {
   const now = settings;
-  if (!now || now.project !== p.id || isGuestIn(p.id)) return null;
-  const channel = channelsOf(p.id).channels.find((c) => c.id === now.channel);
-  if (!channel) return null;
+  if (!now) return null;
+  const channel = now.project === p.id && !isGuestIn(p.id) ? channelsOf(p.id).channels.find((c) => c.id === now.channel) : undefined;
+  if (!channel) {
+    settings = null;
+    return null;
+  }
   const { cooks, people } = offered.get(p.id) ?? { cooks: [], people: [] };
   const isPrivate = !now.people.every;
   const side = (kind: "public" | "private", label: string, glyph: typeof Hash, disabled: boolean) => {
@@ -443,20 +453,27 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
   const agentItems: Item[] = [...cooks.map((c) => ({ id: c.name, label: c.label })), ...goneAgents({ agents: channel.agents }, cooks).map((a) => ({ id: a, label: a, gone: true }))];
   const agents = agentItems.length || channel.agents ? picker("channel-agents-choice", "Agents in it", "Every agent", "channel-every", "channel-agent", agentItems, now.agents) : null;
   const save = async () => {
+    if (now.saving) return;
+    now.saving = true;
+    delete now.error;
+    render();
     const parts: [Part, string[] | null][] = [["people", chosenOf(now.people)], ["agents", chosenOf(now.agents)]];
+    let savedPeople = false;
     for (const [part, list] of parts) {
-      const why = await setPart(p.id, now.channel, part, list);
+      const why = await setPart(p.id, now.channel, part, list, false, true);
       if (why) {
-        if (settings === now) settings = { ...now, error: why };
+        now.saving = false;
+        now.error = savedPeople ? `Saved who can see it, but not its agents: ${why}` : why;
         render();
         return;
       }
+      if (part === "people") savedPeople = true;
     }
     if (settings === now) settings = null;
     render();
   };
   const form = h("form", { class: "channel-settings-form" }, access, whom, agents,
-    h("div", { class: "channel-settings-actions" }, button("Save", () => void save(), "btn primary channel-settings-save"), button("Cancel", closeChannelSettings, "btn channel-settings-cancel")),
+    h("div", { class: "channel-settings-actions" }, saveButton(now.saving === true, () => void save()), button("Cancel", closeChannelSettings, "btn channel-settings-cancel")),
     now.error ? h("p", { class: "channel-error", role: "alert" }, now.error) : null);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -465,4 +482,10 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
   const panel = sidePanel({ name: "channel-settings", label: `${channel.name} settings`, kicker: "Channel settings", icon: channel.people ? Lock : Hash, title: channel.name, onClose: closeChannelSettings }, form);
   panel.classList.add("channel-settings-panel");
   return panel;
+}
+
+function saveButton(saving: boolean, save: () => void): HTMLElement {
+  const b = button(saving ? "Saving…" : "Save", save, "btn primary channel-settings-save");
+  if (saving) b.setAttribute("disabled", "");
+  return b;
 }

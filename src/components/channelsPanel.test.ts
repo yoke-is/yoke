@@ -385,9 +385,11 @@ describe("whether a channel is for chosen people", () => {
 describe("a channel's settings panel", () => {
   const people = [{ id: "m1", label: "Bo" }, { id: "m2", label: "Cy" }];
   const cooks = [{ name: "ana", label: "Ana" }, { name: "eng1", label: "eng1" }];
-  const drawBoth = () => {
+  // As the window draws them: the chat (and its channels) first, then the panel beside it.
+  const drawBoth = (who = people) => {
+    const list = panel.channelsPanel(p, turns, new Set(), cooks, who);
     const side = panel.channelSettingsPanel(p);
-    document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), cooks, people), ...(side ? [side] : []));
+    document.body.replaceChildren(list, ...(side ? [side] : []));
   };
   const pressed = (kind: string) => document.querySelector(`.channel-access-${kind}`)?.getAttribute("aria-pressed");
 
@@ -468,5 +470,68 @@ describe("a channel's settings panel", () => {
     drawBoth();
     expect(document.querySelector(".channel-settings-panel")).toBeNull();
     expect(app.call.mock.calls.length).toBe(calls);
+  });
+});
+
+describe("a channel's settings panel, when things go wrong", () => {
+  const people = [{ id: "m1", label: "Bo" }];
+  const drawBoth = (who: typeof people = people) => {
+    const list = panel.channelsPanel(p, turns, new Set(), [], who);
+    const side = panel.channelSettingsPanel(p);
+    document.body.replaceChildren(list, ...(side ? [side] : []));
+  };
+
+  it("closes when another channel is chosen or the chat leaves the screen", () => {
+    saved = { channels: [general, launch], placed: {} };
+    panel.choose("p", launch.id);
+    drawBoth();
+    document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
+    drawBoth();
+    expect(document.querySelector(".channel-settings-panel")).not.toBeNull();
+    panel.choose("p", "general");
+    drawBoth();
+    expect(document.querySelector(".channel-settings-panel")).toBeNull();
+    panel.choose("p", launch.id);
+    drawBoth();
+    document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
+    panel.dropChannelSettings();
+    drawBoth();
+    expect(document.querySelector(".channel-settings-panel")).toBeNull();
+  });
+
+  it("can't make a channel private before anyone is invited", () => {
+    saved = { channels: [general, launch], placed: {} };
+    panel.choose("p", launch.id);
+    drawBoth([]);
+    document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
+    drawBoth([]);
+    expect(document.querySelector<HTMLButtonElement>(".channel-access-private")!.disabled).toBe(true);
+  });
+
+  it("keeps the panel open with the reason when a save is refused, shown once, and saves once however often pressed", async () => {
+    saved = { channels: [general, launch], placed: {} };
+    panel.choose("p", launch.id);
+    drawBoth();
+    document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
+    drawBoth();
+    document.querySelector<HTMLButtonElement>(".channel-access-private")!.click();
+    drawBoth();
+    const bo = document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-person[value="m1"]')!;
+    bo.checked = true;
+    bo.dispatchEvent(new Event("change"));
+    let refuse: (e: unknown) => void = () => {};
+    app.call.mockImplementationOnce(() => new Promise((_, no) => { refuse = no; }));
+    const before = app.call.mock.calls.length;
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    drawBoth();
+    expect(document.querySelector<HTMLButtonElement>(".channel-settings-save")!.disabled).toBe(true);
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    expect(app.call.mock.calls.length).toBe(before + 1);
+    refuse({ kind: "invalid", message: "That channel is gone." });
+    await flush();
+    drawBoth();
+    expect(document.querySelector(".channel-settings-panel .channel-error")?.textContent).toBe("That channel is gone.");
+    expect(document.querySelectorAll(".channel-error").length).toBe(1);
+    expect(document.querySelector<HTMLButtonElement>(".channel-settings-save")!.disabled).toBe(false);
   });
 });
