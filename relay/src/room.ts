@@ -4,7 +4,8 @@ import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
 import { EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch, readEpochs, readKeyRows, writeKeyRows } from "./roomKeys";
-import { ProjectLog, Refused, authored, type Answer, type Event, type LogEnv } from "./projectLog";
+import { ProjectLog, Refused, authored, type Answer, type Event, type LogEnv, type Page } from "./projectLog";
+import type { NodeHub } from "./nodes";
 import { cleanName } from "./text";
 export { cleanName };
 import {
@@ -159,6 +160,7 @@ interface Attachment {
 
 interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv {
   AUTH_TIMEOUT_MS?: string;
+  NODES?: DurableObjectNamespace<NodeHub>;
   DEPLOY_LOGIN_ORIGIN?: string;
   DIRECTORY: DurableObjectNamespace<Directory>;
 }
@@ -204,6 +206,8 @@ export class Room extends DurableObject<RoomEnv> {
   /** The room's tables are known to exist: only destroy() removes them. */
   private made = false;
   private projectLog?: ProjectLog;
+  /** A poke to the members' nodes is due once the write under way is done. */
+  private poking = false;
 
   constructor(ctx: DurableObjectState, env: RoomEnv) {
     super(ctx, env);
@@ -902,6 +906,45 @@ export class Room extends DurableObject<RoomEnv> {
       const att = ws.deserializeAttachment() as Attachment;
       if (att.log === "live" && att.admitted && this.log.reader(att.member!)(event)) post(ws, text);
     }
+    if (!this.poking) {
+      this.poking = true;
+      queueMicrotask(() => {
+        this.poking = false;
+        this.pokeNodes();
+      });
+    }
+  }
+
+  /** The people whose nodes follow this project's log, each with the number of their latest read. */
+  private nodeFollowers(): { user: string; gen: number }[] {
+    return this.has("SELECT 1 FROM node_subs LIMIT 0") ? this.sql.exec<{ user: string; gen: number }>("SELECT user, gen FROM node_subs").toArray() : [];
+  }
+
+  /** Tells each follower's nodes there is something new; they read it with nodeSince. A person
+   *  whose nodes no longer follow the project stops being told, unless they read again meanwhile. */
+  private pokeNodes(followers = this.nodeFollowers(), room = this.meta("room")) {
+    const nodes = this.env.NODES;
+    if (!nodes || !room) return;
+    for (const { user, gen } of followers) {
+      nodes.get(nodes.idFromName(user)).poke(room).then(
+        (listening) => void (!listening && this.exists() && this.sql.exec("DELETE FROM node_subs WHERE user = ? AND gen = ?", user, gen)),
+        (e) => console.error("node poke failed:", e),
+      );
+    }
+  }
+
+  /** A page of the log for `user`'s node, which then follows the project and is poked as it changes.
+   *  Anyone no longer let in is refused and unfollowed. */
+  async nodeSince(user: string, since: number): Promise<{ page: Page } | { error: string }> {
+    if (this.meta("kind") !== "project") return { error: "no_project" };
+    this.sql.exec("CREATE TABLE IF NOT EXISTS node_subs (user TEXT PRIMARY KEY, gen INTEGER NOT NULL)");
+    if (!this.access(user)) {
+      this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
+      return { error: "not_member" };
+    }
+    this.sql.exec("INSERT INTO node_subs (user, gen) VALUES (?, 1) ON CONFLICT (user) DO UPDATE SET gen = gen + 1", user);
+    this.log.expire(Date.now());
+    return { page: this.log.since(user, since) };
   }
 
   /** Sends a client of the log a page of what it missed. It asks for the next one when there is more,
@@ -1013,7 +1056,9 @@ export class Room extends DurableObject<RoomEnv> {
    * room outlives its slot and a retried delete finishes it, rather than the slot outliving the room. */
   private async destroy(): Promise<Response> {
     const owner = this.meta("owner")!;
-    await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(this.meta("room")!);
+    const room = this.meta("room")!;
+    const followers = this.nodeFollowers();
+    await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(room);
     for (const ws of this.ctx.getWebSockets()) {
       shut(ws, CLOSE_DELETED, "room deleted");
     }
@@ -1022,6 +1067,8 @@ export class Room extends DurableObject<RoomEnv> {
     this.made = false;
     this.projectLog = undefined;
     this.seq = 0;
+    // Their nodes read again and are told the project is gone.
+    this.pokeNodes(followers, room);
     return new Response(null, { status: 204 });
   }
 

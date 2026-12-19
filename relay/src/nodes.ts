@@ -8,8 +8,11 @@
 import { DurableObject } from "cloudflare:workers";
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { jsonWithin } from "./body";
+import type { Room } from "./room";
+import type { Page } from "./projectLog";
 
 export interface NodeEnv {
+  ROOMS?: DurableObjectNamespace<Room>;
   /** Seconds between a node's pings. */
   NODE_PING_SECONDS?: string;
   /** Seconds of silence after which a node is offline and its connection closed. */
@@ -23,6 +26,8 @@ export const OFFLINE_SECONDS = 45;
 export const CHALLENGE_MS = 5 * 60_000;
 const CHALLENGES_MAX = 20;
 const NODES_MAX = 50;
+/** Projects one node may follow at once. */
+const ATTACHED_MAX = 200;
 const AUTH_TIMEOUT_MS = 5000;
 
 /** Close codes a node acts on: a revoked key pairs again; the others reconnect. */
@@ -125,7 +130,90 @@ export class NodeHub extends DurableObject<NodeEnv> {
       CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, machine TEXT NOT NULL, name TEXT NOT NULL, paired INTEGER NOT NULL, seen INTEGER, revoked INTEGER, reason TEXT);
       CREATE TABLE IF NOT EXISTS challenges (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS changes (at INTEGER NOT NULL, kind TEXT NOT NULL, node TEXT NOT NULL, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS cursors (node TEXT NOT NULL, project TEXT NOT NULL, since INTEGER NOT NULL, live INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (node, project));
     `);
+  }
+
+  /** Reads in progress, per project, and the projects with news since theirs began. */
+  private pulling = new Map<string, Promise<void>>();
+  private dirty = new Set<string>();
+
+  /** A project of the person's changed. Answers whether any of their nodes follows it. */
+  async poke(project: string): Promise<boolean> {
+    if (!this.followers(project).length) return false;
+    await this.pull(project);
+    return true;
+  }
+
+  /** The cursors on `project` of nodes connected now, each with its socket. */
+  private followers(project: string): { node: string; since: number; live: number; ws: WebSocket }[] {
+    return this.sql.exec<{ node: string; since: number; live: number }>("SELECT node, since, live FROM cursors WHERE project = ?", project).toArray()
+      .flatMap((c) => this.sockets(c.node).slice(0, 1).map((ws) => ({ ...c, ws })));
+  }
+
+  /** Reads what each node following `project` hasn't been sent. One read per project at a time; news
+   *  that comes during one starts another after it. */
+  private pull(project: string): Promise<void> {
+    const running = this.pulling.get(project);
+    if (running) {
+      this.dirty.add(project);
+      return running;
+    }
+    const run = (async () => {
+      try {
+        do {
+          this.dirty.delete(project);
+          for (const f of this.followers(project)) await this.send(project, f.node);
+        } while (this.dirty.has(project));
+      } finally {
+        this.pulling.delete(project);
+      }
+    })();
+    this.pulling.set(project, run);
+    return run;
+  }
+
+  /** Sends `node` what happened in `project` after its cursor, page by page, then `live` once it has caught up. */
+  private async send(project: string, node: string) {
+    const rooms = this.env.ROOMS;
+    if (!rooms) return;
+    for (;;) {
+      const cursor = this.sql.exec<{ since: number; live: number }>("SELECT since, live FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
+      const ws = this.sockets(node)[0];
+      if (!cursor || !ws) return;
+      const { user } = ws.deserializeAttachment() as Attachment;
+      const read = (await rooms.get(rooms.idFromName(project)).nodeSince(user, cursor.since)) as { page: Page } | { error: string };
+      // Re-attached, detached or disconnected meanwhile: this read is stale.
+      const now = this.sql.exec<{ since: number }>("SELECT since FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
+      if (now?.since !== cursor.since || this.sockets(node)[0] !== ws) {
+        if (now) continue;
+        return;
+      }
+      if ("error" in read) {
+        this.sql.exec("DELETE FROM cursors WHERE node = ? AND project = ?", node, project);
+        return post(ws, { type: "detached", project, reason: read.error });
+      }
+      const { events, seq, more } = read.page;
+      for (const event of events) post(ws, { type: "event", project, ...event });
+      const live = !more && !cursor.live;
+      this.sql.exec("UPDATE cursors SET since = ?, live = ? WHERE node = ? AND project = ?", seq, cursor.live || live ? 1 : 0, node, project);
+      if (live) post(ws, { type: "live", project, seq });
+      if (!more) return;
+    }
+  }
+
+  /** The node asks to follow `project` from `since`, the last number it has: it is sent what came
+   *  after, then `live`, then each event as it happens. */
+  private async attach(ws: WebSocket, node: string, msg: Record<string, unknown>) {
+    const { project, since } = msg;
+    if (typeof project !== "string" || !/^[0-9a-f]{32}$/.test(project)) return post(ws, { type: "refused", error: "bad_project" });
+    if (!Number.isSafeInteger(since) || (since as number) < 0) return post(ws, { type: "refused", project, error: "bad_since" });
+    const known = this.sql.exec("SELECT 1 FROM cursors WHERE node = ? AND project = ?", node, project).toArray().length > 0;
+    if (!known && this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM cursors WHERE node = ?", node).one().n >= ATTACHED_MAX) {
+      return post(ws, { type: "refused", project, error: "too_many_projects" });
+    }
+    this.sql.exec("INSERT INTO cursors (node, project, since) VALUES (?1, ?2, ?3) ON CONFLICT (node, project) DO UPDATE SET since = ?3, live = 0", node, project, since as number);
+    await this.pull(project);
   }
 
   /** A challenge the Mac app has its node sign to pair. Each is answered once, within CHALLENGE_MS. */
@@ -269,6 +357,8 @@ export class NodeHub extends DurableObject<NodeEnv> {
     this.sql.exec("UPDATE nodes SET seen = ? WHERE id = ?", now, att.node);
     if (msg.type === "ping") post(ws, { type: "pong", at: now });
     await this.schedule();
+    if (msg.type === "attach") await this.attach(ws, att.node, msg);
+    else if (msg.type === "detach" && typeof msg.project === "string") this.sql.exec("DELETE FROM cursors WHERE node = ? AND project = ?", att.node, msg.project);
   }
 
   private async authenticate(ws: WebSocket, att: Attachment, msg: Record<string, unknown>) {
@@ -281,6 +371,8 @@ export class NodeHub extends DurableObject<NodeEnv> {
     if ((ws.deserializeAttachment() as Attachment).closed) return;
     if (this.row(id)!.revoked) return shut(ws, CLOSE_REVOKED, "revoked");
     for (const old of this.sockets(id)) shut(old, CLOSE_REPLACED, "replaced");
+    // A new connection attaches afresh, each project from the number the node has.
+    this.sql.exec("DELETE FROM cursors WHERE node = ?", id);
     const now = Date.now();
     ws.serializeAttachment({ ...att, node: id, seen: now } satisfies Attachment);
     this.sql.exec("UPDATE nodes SET seen = ? WHERE id = ?", now, id);

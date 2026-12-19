@@ -1,50 +1,10 @@
 import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { BASE, call, mockClerk, person, type Msg, type Someone } from "./projectFixture";
-import { connecting, pairing, timing } from "../src/nodes";
+import { connect, machine, nodeKey, pair, upgrade } from "./nodeFixture";
+import { pairing, timing } from "../src/nodes";
 
 beforeEach(mockClerk);
-
-const b64url = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-
-/** A node's key pair, as a Mac's Keychain would hold it. */
-async function nodeKey() {
-  const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"])) as CryptoKeyPair;
-  const key = b64url((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
-  const sign = async (message: string) => b64url(await crypto.subtle.sign({ name: "Ed25519" }, pair.privateKey, new TextEncoder().encode(message)));
-  return { key, sign };
-}
-type Key = Awaited<ReturnType<typeof nodeKey>>;
-
-let macs = 0, ips = 0;
-/** A socket from its own address: connecting is limited per address. */
-const upgrade = () => ({ upgrade: "websocket", "cf-connecting-ip": `203.0.113.${++ips % 250}` });
-const machine = () => `mac-${String(++macs).padStart(12, "0")}`;
-
-/** Pairs `k` as `who`, the way the Mac app does: a challenge, then the node's signature over it. */
-async function pair(who: Someone, k: Key, mac = machine(), signAs = who.user) {
-  const { body: { nonce } } = await call(who, "POST", "/api/nodes/challenge");
-  return call(who, "POST", "/api/nodes", { key: k.key, machine: mac, name: "Ana's MacBook", nonce, sig: await k.sign(pairing(signAs, nonce, mac, k.key)) });
-}
-
-/** A node's control connection, signed in with `k` as node `node` of `user`. */
-async function connect(user: string, node: string, k: Key, signAs = user) {
-  const res = await SELF.fetch(`${BASE}/api/nodes/connect?user=${user}`, { headers: upgrade() });
-  expect(res.status).toBe(101);
-  const ws = res.webSocket!;
-  ws.accept();
-  const got: Msg[] = [];
-  const closed = new Promise<number>((r) => ws.addEventListener("close", (e) => r(e.code)));
-  ws.addEventListener("message", (e) => void got.push(JSON.parse(e.data as string)));
-  const until = (type: string) => vi.waitFor(() => {
-    const m = got.find((m) => m.type === type);
-    if (!m) throw new Error(`no ${type} among ${JSON.stringify(got)}`);
-    return m;
-  }, { timeout: 3000, interval: 10 });
-  const { nonce } = await until("challenge");
-  ws.send(JSON.stringify({ type: "auth", node, sig: await k.sign(connecting(signAs, node, nonce)) }));
-  return { ws, got, closed, until, send: (m: Msg) => ws.send(JSON.stringify(m)) };
-}
 
 const hub = (user: string) => env.NODES.get(env.NODES.idFromName(user));
 const listed = async (who: Someone) => (await call(who, "GET", "/api/nodes")).body.nodes as Msg[];
