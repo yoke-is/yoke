@@ -277,6 +277,15 @@ pub enum Ack {
     },
 }
 
+/// One asker's pick on a one-reading card, by member id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadingPick {
+    pub member: String,
+    pub card: crate::readings::Card,
+    pub choice: crate::readings::Choice,
+    pub at: u64,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Done {
     member: String,
@@ -316,6 +325,10 @@ pub struct Room {
     pub member_names: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub held: Vec<Held>,
+    /// Askers' picks on one-reading cards, waiting for the other asker to pick the same. One per
+    /// asker and card: a new pick replaces their last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reading_picks: Vec<ReadingPick>,
     /// The host's own replies from a shared item page that couldn't be posted in the chat yet,
     /// oldest first, at most `HOST_REPLIES_KEPT`: tried again on each tick until one goes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -789,6 +802,17 @@ pub trait Sous {
     ) -> Result<crate::jobs::View, String> {
         Err("The host's Yoke can't change jobs".into())
     }
+    /// Settle one-reading `card` with `choice` as `by`, as the host's own answer does. Whether
+    /// `by` may is the room's check, made before this.
+    fn answer_reading(
+        &self,
+        _card: &crate::readings::Card,
+        _choice: crate::readings::Choice,
+        _proposal: &str,
+        _by: &str,
+    ) -> Result<(), String> {
+        Err("The host's Yoke can't settle readings".into())
+    }
 }
 
 /// Where someone's request to join stands: waiting on the host, dismissed, or answered with an
@@ -966,6 +990,15 @@ pub enum OwnerAsk {
         name: String,
         backend: String,
     },
+    /// Answer a one-reading card: two people's asks that conflict. An Owner's or a
+    /// Collaborator's, never a Viewer's. It settles the reading when the asker is the task's
+    /// Accountable person and asked neither, or when both askers have picked the same; an asker's
+    /// pick alone waits for the other's. Agree takes the Concierge's proposal from the host's own
+    /// thread, so no words of the asker's are recorded as the reading.
+    Reading {
+        card: crate::readings::Card,
+        choice: crate::readings::Choice,
+    },
 }
 
 /// Told how an Owner's new agent's start went.
@@ -1091,6 +1124,13 @@ pub enum Answer {
     Jobs(Box<crate::jobs::View>),
     /// The agent the host's app started for an Owner, by name.
     Hired(String),
+    /// A one-reading answer: `settled`, or kept as one asker's pick until `waits_for` (the other
+    /// asker, by name) picks the same.
+    Reading {
+        settled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waits_for: Option<String>,
+    },
 }
 
 /// The frame kind an answer is sealed as, inside its `answered` ack.
@@ -1141,6 +1181,24 @@ pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right n
 /// Why the host turns down a cancel from anyone but an admitted Owner or Collaborator.
 pub const CANCEL_ROLE: &str =
     "Only an Owner or Collaborator who has been let in can cancel a message";
+/// Why the host turns down a one-reading answer from anyone but an admitted Owner or Collaborator.
+pub const READING_ROLE: &str =
+    "Only an Owner or Collaborator who has been let in can answer which reading to build";
+/// Why the host turns down a one-reading answer from someone who neither asked nor is Accountable.
+pub const READING_WHO: &str =
+    "Only the host, the task's Accountable person, or the two people who asked together can settle this";
+/// Why the host turns down a one-reading answer when it can't tell who sent each ask.
+pub const READING_ASKS_UNKNOWN: &str =
+    "The host's Yoke can't tell who sent both asks, so the host settles this one";
+/// Why an asker can't settle with the other asker: both asks are theirs, or the other one left.
+pub const READING_ALONE: &str =
+    "You asked for one of these, so you can't settle it alone, and the other asker can't answer here. The host settles this one";
+/// Why the host turns down a one-reading answer to a card its own thread doesn't hold.
+pub const READING_NO_CARD: &str =
+    "The host's Yoke doesn't have that question from the Concierge in this chat";
+/// Why the host turns down a one-reading answer when it can't read who is Accountable.
+pub const READING_UNCHECKED: &str =
+    "The host's Yoke couldn't check who is Accountable for this task right now; try again";
 /// What a guest is told when their request couldn't be entered in the project's audit log.
 const NOT_LOGGED: &str =
     "The host's Yoke couldn't record this in the project's audit log, so it didn't go to the agent. Send it again";
@@ -2064,13 +2122,14 @@ impl HostRoom {
         }
         let accountable = matches!(a.ask, OwnerAsk::Accountable { .. });
         let cancel = matches!(a.ask, OwnerAsk::Cancel { .. });
+        let reading = matches!(a.ask, OwnerAsk::Reading { .. });
         // Who is Accountable is a Collaborator's to change too, and so is cancelling their own
-        // message; every other ask is an Owner's.
+        // message and answering which reading to build; every other ask is an Owner's.
         let allowed = |h: &HostRoom| {
             h.member(member).is_some_and(|m| {
                 m.admitted
                     && (m.role == RoomRole::Owner
-                        || ((accountable || cancel) && m.role == RoomRole::Collaborator))
+                        || ((accountable || cancel || reading) && m.role == RoomRole::Collaborator))
             })
         };
         // Someone allowed as far as the host knows is checked with the relay's word as of now,
@@ -2092,6 +2151,8 @@ impl HostRoom {
                 ACCOUNTABLE_ROLE
             } else if cancel {
                 CANCEL_ROLE
+            } else if reading {
+                READING_ROLE
             } else if steer {
                 OWNERS_STEER
             } else if jobs {
@@ -2263,6 +2324,17 @@ impl HostRoom {
                     });
                     (Vec::new(), done)
                 }
+                OwnerAsk::Reading { .. } if self.shared.is_none() || self.beads.is_none() => {
+                    (Vec::new(), Err(NO_TASKS_YET.into()))
+                }
+                OwnerAsk::Reading { card, .. }
+                    if !self.shared.as_ref().is_some_and(|b| b.contains(&card.bead)) =>
+                {
+                    (Vec::new(), Err(NOT_A_TASK.into()))
+                }
+                OwnerAsk::Reading { card, choice } => {
+                    (Vec::new(), self.on_reading(member, card, *choice, sous))
+                }
                 // Made and logged under the asker's name as the host knows it, never one they sent.
                 OwnerAsk::Jobs { job, after, expect } => {
                     let by = self.member(member).map_or("", |m| m.name.as_str());
@@ -2330,6 +2402,124 @@ impl HostRoom {
         self.log_ask(member, &a.ask, &done);
         frames.push(self.answer(member, id, &reply, done));
         frames
+    }
+
+    /// An Owner's or Collaborator's answer to a one-reading card, whose role is checked already.
+    /// Who sent each ask is read from the host's own thread, and who is Accountable from the
+    /// host's own picks, never from the frame: the Accountable person settles when they asked
+    /// neither; an asker's pick waits until the other asker, still in the project, picks the same.
+    fn on_reading(
+        &mut self,
+        member: &str,
+        card: &crate::readings::Card,
+        choice: crate::readings::Choice,
+        sous: &dyn Sous,
+    ) -> Result<Answer, String> {
+        let events = sous.thread().map_err(|e| {
+            eprintln!("yoke: reading the thread for a one-reading answer: {e}");
+            READING_ASKS_UNKNOWN.to_string()
+        })?;
+        let Some(proposal) = crate::readings::proposal_of(&events, card) else {
+            return Err(READING_NO_CARD.into());
+        };
+        let proposal = proposal.as_str();
+        let author = |id: &str| crate::task_changes::message_author(&events, id).cloned();
+        let (Some(a), Some(b)) = (author(&card.a), author(&card.b)) else {
+            return Err(READING_ASKS_UNKNOWN.into());
+        };
+        let mine = |w: &Author| w.role == crate::chat::Role::Guest && w.id == member;
+        let settled = Answer::Reading {
+            settled: true,
+            waits_for: None,
+        };
+        let name = |h: &HostRoom, id: &str| {
+            h.member(id)
+                .map_or(String::new(), |m| crate::chat::display_name(&m.name))
+        };
+        let other = match (mine(&a), mine(&b)) {
+            (true, true) => return Err(READING_ALONE.into()),
+            (true, false) => b,
+            (false, true) => a,
+            (false, false) => {
+                if self.accountable_for(&card.bead, &events, sous)? != Some(member.to_string()) {
+                    return Err(READING_WHO.into());
+                }
+                sous.answer_reading(card, choice, proposal, &name(self, member))?;
+                self.room.reading_picks.retain(|p| p.card != *card);
+                return Ok(settled);
+            }
+        };
+        // Only someone who may still answer counts as the other asker: never a Viewer, nor
+        // anyone removed or no longer in the project.
+        let can_answer = |h: &HostRoom, id: &str| {
+            h.member(id).is_some_and(|m| {
+                m.admitted && m.role != RoomRole::Viewer && !h.room.revoked.iter().any(|r| r == id)
+            })
+        };
+        let host = other.role == crate::chat::Role::Host;
+        if !host && (other.role != crate::chat::Role::Guest || !can_answer(self, &other.id)) {
+            return Err(READING_ALONE.into());
+        }
+        let agrees =
+            |p: &ReadingPick| p.card == *card && p.member == other.id && p.choice == choice;
+        if !host && self.room.reading_picks.iter().any(agrees) {
+            let by = format!("{} and {}", name(self, &other.id), name(self, member));
+            sous.answer_reading(card, choice, proposal, &by)?;
+            self.room.reading_picks.retain(|p| p.card != *card);
+            return Ok(settled);
+        }
+        self.room
+            .reading_picks
+            .retain(|p| !(p.card == *card && p.member == member));
+        self.room.reading_picks.push(ReadingPick {
+            member: member.into(),
+            card: card.clone(),
+            choice,
+            at: crate::chat::now_ms(),
+        });
+        let waits_for = if host {
+            sous.host_name()
+        } else {
+            name(self, &other.id)
+        };
+        Ok(Answer::Reading {
+            settled: false,
+            waits_for: Some(waits_for),
+        })
+    }
+
+    /// The member id of who is Accountable for `bead` as the host's picks and thread say, or
+    /// None when that is the host or no one in the room.
+    fn accountable_for(
+        &self,
+        bead: &str,
+        events: &[Event],
+        sous: &dyn Sous,
+    ) -> Result<Option<String>, String> {
+        let unchecked = |e: String| {
+            eprintln!("yoke: who is Accountable, for a one-reading answer: {e}");
+            READING_UNCHECKED.to_string()
+        };
+        let (host, chosen) = sous
+            .accountable()
+            .ok_or_else(|| unchecked("the picks can't be read".into()))?;
+        let value = sous.beads().map_err(unchecked)?;
+        let beads: Vec<crate::beads::Bead> =
+            Vec::deserialize(&value).map_err(|e| unchecked(e.to_string()))?;
+        let by_id = beads.iter().map(|b| (b.id.as_str(), b)).collect();
+        let Some(found) = beads.iter().find(|b| b.id == bead) else {
+            return Err(NOT_A_TASK.into());
+        };
+        let person = crate::accountable::person_for(
+            found,
+            &by_id,
+            &chosen,
+            &host,
+            &self.room.members,
+            &self.room.member_names,
+            |id| crate::task_changes::message_author(events, id),
+        );
+        Ok(person.map(|m| m.id.clone()))
     }
 
     /// An Owner's ask answered, sealed with its reply key.
@@ -4871,6 +5061,9 @@ pub struct AppSous<'a> {
     /// The bridge again, for work started off the room's thread; without it that work runs in
     /// place.
     pub shared: Option<std::sync::Arc<crate::bridge::KitchenBridge>>,
+    /// Set while this room's connection is halted by the global stop. Without it, nothing that
+    /// tells the Concierge goes from here: an answer to a one-reading card is refused.
+    pub halted: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl AppSous<'_> {
@@ -5006,6 +5199,30 @@ impl Sous for AppSous<'_> {
             expect,
         )
         .map_err(|e| e.to_string())
+    }
+    fn answer_reading(
+        &self,
+        card: &crate::readings::Card,
+        choice: crate::readings::Choice,
+        proposal: &str,
+        by: &str,
+    ) -> Result<(), String> {
+        let halted = self
+            .halted
+            .as_ref()
+            .ok_or("The host's Yoke can't settle readings from here")?;
+        let project = self.project()?;
+        let desk = crate::readings::Desk {
+            bridge: self.bridge,
+            threads: self.threads,
+            stopped: &|| halted.load(std::sync::atomic::Ordering::SeqCst),
+        };
+        desk.answer_by(&project, card.clone(), choice, proposal, by)
+            .map(|_| ())
+            .map_err(|e| match e {
+                crate::bridge::BridgeError::Refused(why) => why,
+                other => other.to_string(),
+            })
     }
     fn send_to(
         &self,
@@ -5328,6 +5545,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         members: Vec::new(),
         member_names: BTreeMap::new(),
         held: Vec::new(),
+        reading_picks: Vec::new(),
         host_replies: Vec::new(),
         revoked: Vec::new(),
         returned: Vec::new(),
@@ -5510,6 +5728,15 @@ pub(crate) mod tests {
 
     #[derive(Default)]
     pub(crate) struct FakeSous {
+        /// Each one-reading card settled: the card, the choice, the reading proposed and by whom.
+        pub readings: RefCell<
+            Vec<(
+                crate::readings::Card,
+                crate::readings::Choice,
+                String,
+                String,
+            )>,
+        >,
         pub sent: RefCell<Vec<(String, Author)>>,
         /// The context each `send` got, in order.
         pub contexts: RefCell<Vec<Option<String>>>,
@@ -5583,6 +5810,18 @@ pub(crate) mod tests {
             let dir = self.accountable.borrow().clone().ok_or("no folder")?;
             crate::accountable::set(&dir, "P", bead, name, id, by, choices, expect)
                 .map_err(|e| e.to_string())
+        }
+        fn answer_reading(
+            &self,
+            card: &crate::readings::Card,
+            choice: crate::readings::Choice,
+            proposal: &str,
+            by: &str,
+        ) -> Result<(), String> {
+            self.readings
+                .borrow_mut()
+                .push((card.clone(), choice, proposal.into(), by.into()));
+            Ok(())
         }
         fn cancel(&self, message: &str, member: &str) -> Result<(), String> {
             self.cancelled
@@ -7729,6 +7968,7 @@ pub(crate) mod tests {
             tickets: Default::default(),
             read: Default::default(),
             shared: None,
+            halted: None,
         };
         let sam = Author::guest("m1", "Sam");
         let e = sous.steer("eng1", "use v2", &sam, None).unwrap();
@@ -7888,6 +8128,7 @@ pub(crate) mod tests {
             tickets: Default::default(),
             read: Default::default(),
             shared: None,
+            halted: None,
         };
         let id = |e: Event| match e {
             Event::Sent { id, .. } => id,
@@ -7940,6 +8181,7 @@ pub(crate) mod tests {
             tickets: Default::default(),
             read: Default::default(),
             shared: None,
+            halted: None,
         };
         let mut h = HostRoom::new(
             rig.bridge.store().dir(),
@@ -8048,6 +8290,7 @@ pub(crate) mod tests {
             tickets: Default::default(),
             read: Default::default(),
             shared: None,
+            halted: None,
         };
         let mut h =
             HostRoom::new(dir, new_room(&p.id, "https://relay.test", "r1", "t", 0)).unwrap();
@@ -8104,6 +8347,7 @@ pub(crate) mod tests {
             tickets: Default::default(),
             read: Default::default(),
             shared: None,
+            halted: None,
         };
         let mut h = HostRoom::new(
             rig.bridge.store().dir(),
@@ -8158,6 +8402,7 @@ pub(crate) mod tests {
             tickets: Default::default(),
             read: Default::default(),
             shared: None,
+            halted: None,
         };
         let error = sous
             .send_to(
@@ -8185,6 +8430,7 @@ pub(crate) mod tests {
             tickets: Default::default(),
             read: Default::default(),
             shared: None,
+            halted: None,
         };
         let error = sous
             .send(
@@ -8211,6 +8457,7 @@ pub(crate) mod tests {
             tickets: Default::default(),
             read: Default::default(),
             shared: None,
+            halted: None,
         };
         let error = sous
             .send_to(
@@ -8677,6 +8924,218 @@ pub(crate) mod tests {
     }
 
     const COLLABORATOR: RoomRole = RoomRole::Collaborator;
+
+    const PROPOSED: &str = "One export: the CSV, with a PDF summary on top.";
+
+    /// A room where Ana (m-ana) and Ben (m-ben), Collaborators, asked A and B for task p-x, the
+    /// Concierge's T9 flags them, Cy (m-cy) is an Owner, Vic (m-vic) a Viewer, and `accountable`
+    /// is Accountable for p-x.
+    fn two_asks(dir: &Path, accountable: &str) -> (HostRoom, FakeSous, FakeMembers) {
+        let person = |id: &str, name: &str, role: RoomRole| Member {
+            id: id.into(),
+            name: name.into(),
+            role,
+            admitted: true,
+            ..Default::default()
+        };
+        let members = FakeMembers(vec![
+            person("m-ana", "Ana", COLLABORATOR),
+            person("m-ben", "Ben", COLLABORATOR),
+            person("m-cy", "Cy", RoomRole::Owner),
+            person("m-vic", "Vic", RoomRole::Viewer),
+        ]);
+        let mut h = host_room(dir);
+        h.room.members = members.0.clone();
+        h.backlog_until = Some(0);
+        h.shared = Some(BTreeSet::from(["p-x".to_string()]));
+        h.beads = Some(["p-x".to_string()].into_iter().collect());
+        let sous = FakeSous::default();
+        *sous.beads.borrow_mut() = serde_json::json!([{"id": "p-x", "status": "open"}]);
+        *sous.accountable.borrow_mut() = Some(dir.to_path_buf());
+        let choices = crate::accountable::choices("Dan", &h.room.members);
+        let set = crate::accountable::set;
+        set(
+            dir,
+            "P",
+            "p-x",
+            accountable,
+            None,
+            "Dan",
+            &choices,
+            Default::default(),
+        )
+        .unwrap();
+        let asked = |id: &str, member: &str, name: &str| Event::Sent {
+            ticket: None,
+            group_id: None,
+            unwatched: false,
+            id: id.into(),
+            at: 1,
+            text: format!("{name}'s ask"),
+            to: "P".into(),
+            label: "AD".into(),
+            cook: None,
+            context: None,
+            author: Author::guest(member, name),
+        };
+        *sous.events.borrow_mut() = vec![
+            asked("A", "m-ana", "Ana"),
+            asked("B", "m-ben", "Ben"),
+            Event::Reply {
+                id: "T9".into(),
+                at: 50,
+                file: "t9".into(),
+                seq: None,
+                is_final: true,
+                text: format!("<!-- yoke:one-reading bead=task-x a=msg-A b=msg-B -->\n{PROPOSED}"),
+                from: None,
+            },
+        ];
+        (h, sous, members)
+    }
+
+    fn the_card() -> crate::readings::Card {
+        crate::readings::Card {
+            message: "T9".into(),
+            card_at: 50,
+            bead: "p-x".into(),
+            a: "A".into(),
+            b: "B".into(),
+        }
+    }
+
+    /// The host's word on `member`'s answer `choice` to `card`, sent as frame `seq`.
+    fn answer_reading(
+        h: &mut HostRoom,
+        sous: &FakeSous,
+        members: &FakeMembers,
+        (seq, member): (u64, &str),
+        card: crate::readings::Card,
+        choice: crate::readings::Choice,
+    ) -> Result<Answer, String> {
+        let reply = RoomKey::random();
+        let ask = GuestAsk {
+            ask: OwnerAsk::Reading { card, choice },
+            reply: reply.encode(),
+        };
+        let id = format!("q{seq}");
+        let body = serde_json::to_value(ask).unwrap();
+        let out = h.on_frame(send(h, seq, member, &id, body), sous, members);
+        match acks(h, &out).as_slice() {
+            [Ack::Answered { reply: sealed }] => {
+                let (_, plain) = reply.open(Sender::Host, ANSWER, "r1", sealed).unwrap();
+                Ok(serde_json::from_slice(&plain).unwrap())
+            }
+            [Ack::Refused { error }] => Err(error.clone()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn waits_for(name: &str) -> Result<Answer, String> {
+        Ok(Answer::Reading {
+            settled: false,
+            waits_for: Some(name.into()),
+        })
+    }
+
+    const SETTLED: Result<Answer, String> = Ok(Answer::Reading {
+        settled: true,
+        waits_for: None,
+    });
+
+    #[test]
+    fn two_askers_settle_a_reading_only_by_picking_the_same() {
+        use crate::readings::Choice::{PickA, PickB};
+        let d = tempfile::tempdir().unwrap();
+        // Ana is Accountable as well as an asker: that doesn't let her settle her own ask alone.
+        let (mut h, sous, members) = two_asks(d.path(), "Ana");
+        let mut answer = |seq, who, choice| {
+            answer_reading(&mut h, &sous, &members, (seq, who), the_card(), choice)
+        };
+        assert_eq!(answer(1, "m-ana", PickA), waits_for("Ben"));
+        assert_eq!(answer(2, "m-ben", PickB), waits_for("Ana"));
+        assert!(sous.readings.borrow().is_empty(), "no one settled it alone");
+        // Ana picks again, the same as Ben: her pick replaces her last, and both agree.
+        assert_eq!(answer(3, "m-ana", PickB), SETTLED);
+        assert_eq!(
+            *sous.readings.borrow(),
+            [(
+                the_card(),
+                PickB,
+                PROPOSED.to_string(),
+                "Ben and Ana".to_string()
+            )]
+        );
+        assert!(h.room.reading_picks.is_empty());
+    }
+
+    #[test]
+    fn an_askers_pick_waits_and_is_kept_with_the_room() {
+        use crate::readings::Choice::PickA;
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous, members) = two_asks(d.path(), "Cy");
+        let answer = answer_reading(&mut h, &sous, &members, (1, "m-ana"), the_card(), PickA);
+        assert_eq!(answer, waits_for("Ben"));
+        assert!(sous.readings.borrow().is_empty());
+        let saved = std::fs::read_to_string(path(d.path(), "P")).unwrap();
+        assert!(saved.contains("reading_picks"), "{saved}");
+        // Once Ben is a Viewer, he can't answer, so Ana's pick can't settle it either.
+        h.room.members[1].role = RoomRole::Viewer;
+        let mut viewer = FakeMembers(h.room.members.clone());
+        viewer.0[1].role = RoomRole::Viewer;
+        let answer = answer_reading(&mut h, &sous, &viewer, (2, "m-ana"), the_card(), PickA);
+        assert_eq!(answer, Err(READING_ALONE.into()));
+        let answer = answer_reading(&mut h, &sous, &viewer, (3, "m-ben"), the_card(), PickA);
+        assert_eq!(answer, Err(READING_ROLE.into()));
+        assert!(sous.readings.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_accountable_person_who_asked_neither_settles_and_a_viewer_never_does() {
+        use crate::readings::Choice::{Agree, KeepBoth};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous, members) = two_asks(d.path(), "Cy");
+        let mut answer = |seq, who, card, choice| {
+            answer_reading(&mut h, &sous, &members, (seq, who), card, choice)
+        };
+        assert_eq!(
+            answer(1, "m-vic", the_card(), Agree),
+            Err(READING_ROLE.into())
+        );
+        // The card must be the Concierge's, as the host's own thread holds it.
+        let mut other = the_card();
+        other.card_at = 51;
+        assert_eq!(answer(2, "m-cy", other, Agree), Err(READING_NO_CARD.into()));
+        let mut other = the_card();
+        other.b = "C".into();
+        assert_eq!(answer(3, "m-cy", other, Agree), Err(READING_NO_CARD.into()));
+        let mut other = the_card();
+        other.bead = "p-y".into();
+        assert_eq!(answer(4, "m-cy", other, Agree), Err(NOT_A_TASK.into()));
+        assert!(sous.readings.borrow().is_empty());
+        // Agree records the Concierge's proposal from the host's thread.
+        assert_eq!(answer(5, "m-cy", the_card(), Agree), SETTLED);
+        assert_eq!(
+            *sous.readings.borrow(),
+            [(the_card(), Agree, PROPOSED.to_string(), "Cy".to_string())]
+        );
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous, members) = two_asks(d.path(), "Ana");
+        let answer = answer_reading(&mut h, &sous, &members, (1, "m-cy"), the_card(), KeepBoth);
+        assert_eq!(answer, Err(READING_WHO.into()), "Cy isn't Accountable here");
+        assert!(sous.readings.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_reading_answer_needs_both_asks_in_the_hosts_thread() {
+        use crate::readings::Choice::Agree;
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous, members) = two_asks(d.path(), "Cy");
+        sous.events.borrow_mut().remove(1);
+        let answer = answer_reading(&mut h, &sous, &members, (1, "m-cy"), the_card(), Agree);
+        assert_eq!(answer, Err(READING_ASKS_UNKNOWN.into()));
+        assert!(sous.readings.borrow().is_empty());
+    }
 
     #[test]
     fn an_admitted_members_earlier_names_are_kept_once_each_for_records_that_name_them() {

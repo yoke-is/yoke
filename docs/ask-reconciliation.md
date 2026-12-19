@@ -2,7 +2,8 @@
 
 Status: agreed (the three questions below are decided). Piece 1 (the Concierge rule and the
 hold label), piece 2 (the read-only card, red on the Board and Inbox), piece 3 (the host's answers,
-on the host's Mac) and piece 4 (the Accountable fact line) are built; the rest is not yet.
+on the host's Mac), piece 4 (the Accountable fact line) and piece 5 (the answer frame for invited
+people) are built; the rest is not yet.
 
 ## The problem
 
@@ -238,7 +239,9 @@ the host ticked.
    for a guest's and the host's message, and not for the same person.
 5. **The answer frame for invited people.** A sealed answer frame that the host's app checks
    (only an asker, or an Accountable person who isn't one, may answer; never a Viewer), logs under
-   that person's name and applies through piece 3. Files: `src-tauri/src/room.rs`,
+   that person's name and applies through piece 3. The frame carries the card's ids and the choice
+   only: Agree takes the proposal from the Concierge's word in the host's own thread, and a card
+   that word doesn't hold is refused. Files: `src-tauri/src/room.rs`,
    `src-tauri/src/guest.rs`, `src-tauri/src/readings.rs`, AGENTS.md if the frame changes. Done when
    a room test shows two askers agreeing, an asker refused when settling alone, and a Viewer
    refused.
