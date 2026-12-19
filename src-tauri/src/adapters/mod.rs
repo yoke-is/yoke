@@ -118,7 +118,7 @@ pub struct Step {
 /// What a runtime's status command did.
 #[derive(Debug, PartialEq, Eq)]
 enum Ran {
-    /// It couldn't be started: the program isn't on the PATH, or isn't one that runs.
+    /// The program isn't on the PATH.
     Missing,
     /// Whether it succeeded, and everything it printed.
     Done(bool, String),
@@ -135,8 +135,10 @@ fn status(mut command: Command, timeout: Duration) -> Result<Ran, String> {
         .stdout(output.try_clone().map_err(text)?)
         .stderr(output.try_clone().map_err(text)?)
         .spawn();
-    let Ok(mut child) = started else {
-        return Ok(Ran::Missing);
+    let mut child = match started {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Ran::Missing),
+        Err(e) => return Err(e.to_string()),
     };
     let done = loop {
         if let Some(status) = child.try_wait().map_err(text)? {

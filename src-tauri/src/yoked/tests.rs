@@ -4,7 +4,8 @@ use super::call::{self, Timing};
 use super::contract::{Message, PROTOCOL_MAX, PROTOCOL_MIN};
 use super::kitchen::Kitchen;
 use super::server::{Server, Step, STOPPED};
-use super::Shared;
+use super::{agents, Shared};
+use crate::adapters::Launch;
 use crate::bridge::KitchenInfo;
 use serde_json::{json, Value};
 use std::fs;
@@ -836,12 +837,40 @@ fn the_node_drives_claude_code_and_codex_through_one_interface() {
     }
 }
 
-/// A stand-in `codex app-server` started from inside a Codex session: it records the session's
-/// variables it sees, asks to run a command that carries a token, and fails its turn with an error
-/// quoting another.
+/// A variable the launch takes out never reaches the agent, though the node has it. HOME stands
+/// in for a caller's session variables: every test process has it, so nothing sets one.
+#[test]
+fn a_variable_the_launch_takes_out_never_reaches_the_agent() {
+    let d = tempfile::tempdir().unwrap();
+    let seen = |env_remove: Vec<String>| {
+        let launch = Launch {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "env > env.txt".into()],
+            env_remove,
+            ..Launch::default()
+        };
+        let _ = fs::remove_file(d.path().join("env.txt"));
+        let mut sp = agents::spawn(
+            &launch,
+            d.path(),
+            &d.path().join("o/log"),
+            "/usr/bin:/bin",
+            "t",
+        )
+        .unwrap();
+        sp.child.wait().unwrap();
+        fs::read_to_string(d.path().join("env.txt")).unwrap()
+    };
+    assert!(seen(vec![]).lines().any(|l| l.starts_with("HOME=")));
+    assert!(!seen(vec!["HOME".into()])
+        .lines()
+        .any(|l| l.starts_with("HOME=")));
+}
+
+/// A stand-in `codex app-server` that asks to run a command carrying a token, and fails its turn
+/// with an error quoting another.
 const LEAKY_CODEX: &str = r#"#!/bin/sh
 [ "$1" = login ] && { echo 'Logged in'; exit 0; }
-env | grep '^CODEX_' > env.txt
 while read -r line; do
   case "$line" in
     *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
@@ -857,17 +886,13 @@ echo ended > ended.txt
 "#;
 
 #[test]
-fn a_codex_agent_keeps_neither_its_starters_session_nor_secrets_in_what_it_reports() {
+fn a_codex_agents_refusals_and_errors_are_recorded_without_their_secrets() {
     use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     let bin = home.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
     fs::write(bin.join("codex"), LEAKY_CODEX).unwrap();
     fs::set_permissions(bin.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
-    // As when the node runs inside a Codex session, which passes these on to what it starts.
-    for var in ["CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID"] {
-        std::env::set_var(var, "outer-session");
-    }
     let n = node(
         home.path(),
         Arc::new(StandInKitchen::default()),
@@ -884,8 +909,6 @@ fn a_codex_agent_keeps_neither_its_starters_session_nor_secrets_in_what_it_repor
     );
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     file_when_written(&work.join("ended.txt"));
-    let seen = fs::read_to_string(work.join("env.txt")).unwrap();
-    assert!(!seen.contains("outer-session"), "{seen}");
     let until = Instant::now() + Duration::from_secs(10);
     let events = loop {
         let events: Vec<Value> = n
