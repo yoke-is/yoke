@@ -1319,7 +1319,7 @@ fn release_in_place(
                 .into(),
         ));
     };
-    let (mut unsent, mut unlinked) = (Vec::new(), Vec::new());
+    let (mut stopped_before, mut failed_sends, mut unlinked) = (0, 0, 0);
     for t in after
         .into_iter()
         .filter(|t| held.iter().any(|h| h.id == t.id))
@@ -1333,26 +1333,37 @@ fn release_in_place(
             "Your usage limit reset. Continue interrupted ticket {}{from}. Check what was already done before repeating it.\n\n{}",
             t.id, t.text
         );
-        match (!stopped())
-            .then(|| call(&["ticket", "--", name, &text]))
-            .and_then(Result::ok)
-        {
-            None => unsent.push(t.id),
-            Some(out) if link(&t.short_id, &out).is_err() => unlinked.push(t.id),
-            Some(_) => {}
+        if stopped() {
+            stopped_before += 1;
+        } else if let Ok(out) = call(&["ticket", "--", name, &text]) {
+            unlinked += usize::from(link(&t.short_id, &out).is_err());
+        } else {
+            failed_sends += 1;
         }
     }
+    let messages = |n: usize| match n {
+        1 => "the message it was on".to_string(),
+        n => format!("{n} messages it was on"),
+    };
     let mut problem = Vec::new();
-    if !unsent.is_empty() {
+    if stopped_before > 0 {
         problem.push(format!(
-            "Yoke couldn't send it ticket {} again: send that message again.",
-            unsent.join(", ")
+            "Stop was on, so Yoke didn't send it {} again: send {} again.",
+            messages(stopped_before),
+            if stopped_before == 1 { "it" } else { "them" }
         ));
     }
-    if !unlinked.is_empty() {
+    if failed_sends > 0 {
         problem.push(format!(
-            "Ticket {} went to it again, but its reply may not show in that Chat thread.",
-            unlinked.join(", ")
+            "Yoke couldn't confirm it sent {} again: check its queue before sending {} again.",
+            messages(failed_sends),
+            if failed_sends == 1 { "it" } else { "them" }
+        ));
+    }
+    if unlinked > 0 {
+        problem.push(format!(
+            "Yoke sent {} again, but the reply may not show in its Chat thread.",
+            messages(unlinked)
         ));
     }
     Ok((!problem.is_empty()).then(|| problem.join(" ")))
@@ -3295,24 +3306,26 @@ mod tests {
         let r = run("release", false);
         assert!(r.out.is_err());
         assert!(sent(&r).is_empty());
-        // The second send fails: the first is still linked, and only the second is named.
+        // The second send fails: the first is still linked, and only the second is counted.
         let r = run("ticket2", false);
         let problem = r.out.unwrap().unwrap();
         assert_eq!(r.linked.len(), 1);
-        assert!(problem.contains("ticket t4-full again"), "{problem}");
-        assert!(!problem.contains("t1-full"), "{problem}");
+        assert_eq!(
+            problem,
+            "Yoke couldn't confirm it sent the message it was on again: check its queue before sending it again."
+        );
         // Stop sends nothing after the release.
         let r = run("", true);
         assert!(sent(&r).is_empty());
         let problem = r.out.unwrap().unwrap();
-        assert!(
-            problem.contains("ticket t1-full, t4-full again"),
-            "{problem}"
+        assert_eq!(
+            problem,
+            "Stop was on, so Yoke didn't send it 2 messages it was on again: send them again."
         );
         // Sent but not linked, or not readable after the release: it stays released and says so.
         let problem = run("link", false).out.unwrap().unwrap();
         assert!(
-            problem.starts_with("Ticket t1-full, t4-full went to it again"),
+            problem.starts_with("Yoke sent 2 messages it was on again,"),
             "{problem}"
         );
         let r = run("status2", false);
