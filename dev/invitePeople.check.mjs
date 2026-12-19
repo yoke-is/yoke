@@ -37,6 +37,8 @@ try {
   await page.waitForTimeout(300);
   await page.screenshot({ path: `${out}/invite${tag}-people.png` });
   assert.equal(await pageButton.textContent(), 'Invite people');
+  const wideWord = await pageButton.locator('.bar-word').evaluate((w) => w.getBoundingClientRect().width);
+  assert.ok(wideWord > 0, `the button shows its word in a 1280px window (${wideWord}px)`);
   await pageButton.click();
   await dialog.waitFor();
   await page.screenshot({ path: `${out}/invite${tag}-dialog.png` });
