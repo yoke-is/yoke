@@ -95,22 +95,25 @@ it("closes when another project is on screen, whichever panel shows there, so co
   expect(agentPanel(project as never)).toBeNull();
 });
 
-it("takes the column from the agents' log and a conversation, and gives it to either opened later", async () => {
+it("takes the column from the agents' log and a conversation, and gives it to either opened later for good", async () => {
   await setUp();
-  const { agentPanel, openAgentPanel } = await import("./agentPanel");
-  const { agentChatLogOpen, openAgentChatLog } = await import("./agentChatLogPanel");
+  const { agentPanel, keepAgentPanelFor, openAgentPanel } = await import("./agentPanel");
+  const { agentChatLogOpen, hideAgentChatLog, openAgentChatLog } = await import("./agentChatLogPanel");
   const { closeDm, dmOpen, openDm } = await import("../dm");
+  // What main.ts's draw does: settle the agent panel, then the log wins over it, and it over a conversation.
+  const drawn = () => { keepAgentPanelFor("p"); return agentChatLogOpen("p") ? "log" : agentPanel(project as never) ? "agent" : dmOpen("p") ? "dm" : null; };
   openAgentChatLog("p");
   openAgentPanel(project as never, "Atlas");
-  expect(agentChatLogOpen("p")).toBe(false);
-  expect(agentPanel(project as never)).not.toBeNull();
+  expect(drawn()).toBe("agent");
   openAgentChatLog("p");
-  expect(agentPanel(project as never)).toBeNull();
+  expect(drawn()).toBe("log");
+  hideAgentChatLog();
+  expect(drawn()).toBeNull();
   openDm("p", "m1");
   openAgentPanel(project as never, "Atlas");
-  expect(dmOpen("p")).toBeNull();
-  expect(agentPanel(project as never)).not.toBeNull();
+  expect(drawn()).toBe("agent");
   openDm("p", "m1");
-  expect(agentPanel(project as never)).toBeNull();
+  expect(drawn()).toBe("dm");
   closeDm();
+  expect(drawn()).toBeNull();
 });

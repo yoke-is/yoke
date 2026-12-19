@@ -34,15 +34,18 @@ export function openAgentPanel(p: Project, cook: string): void {
   openFor = same ? null : { view, project: p.id, cook };
   if (openFor) {
     hideAgentChatLog();
-    if (dmOpen(view)) return closeDm();
+    if (dmOpen(view)) closeDm();
   }
   render();
 }
 
 /** Closes the panel when `selected` isn't the project it opened beside, so coming back to that
- *  project doesn't reopen a panel left behind. Every draw calls this, whichever panel shows. */
+ *  project doesn't reopen a panel left behind, and when the agents' log or a conversation is open
+ *  there: opening the panel closed both, so one open now came later and takes its place. Every draw
+ *  calls this before choosing a panel, whichever one shows. */
 export function keepAgentPanelFor(selected: string | null): void {
-  if (openFor && openFor.view !== selected) openFor = null;
+  if (!openFor) return;
+  if (openFor.view !== selected || agentChatLogOpen(openFor.view) || dmOpen(openFor.view)) openFor = null;
 }
 
 /** The agent whose panel is open beside `view`, if any. */
@@ -62,8 +65,6 @@ function rosterIn(id: string): AgentState[] {
 
 /** The open agent panel beside `view`, or null while none is open there. */
 export function agentPanel(view: Project): HTMLElement | null {
-  // Opening it closed the log and any conversation: one open since is newer, and takes its place.
-  if (agentChatLogOpen(view.id) || dmOpen(view.id)) openFor = null;
   const open = agentPanelFor(view.id);
   if (!open) return null;
   const p = state.projects.find((x) => x.id === open.project);
