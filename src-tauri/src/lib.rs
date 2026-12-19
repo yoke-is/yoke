@@ -1169,36 +1169,46 @@ async fn auth_photo(expected_user: String) -> R<Option<String>> {
 
 /// Change `expected_user`'s own name in their Yoke account; who they are now.
 #[tauri::command]
-async fn auth_set_name(expected_user: String, name: String) -> R<auth::Person> {
+async fn auth_set_name(g: GuestState<'_>, expected_user: String, name: String) -> R<auth::Person> {
+    let g = g.inner().clone();
     on_auth(move || {
-        auth::edit_profile(&expected_user, |token| {
+        let person = auth::edit_profile(&expected_user, |token| {
             yoke_account::set_name(&relay::base(), token, &name)
-        })
+        })?;
+        // The room they joined hears of it now, not when it next asks Clerk.
+        g.profile_changed();
+        Ok(person)
     })
     .await
 }
 
 /// Put `jpeg` (base64) in place of `expected_user`'s own photo.
 #[tauri::command]
-async fn auth_set_photo(expected_user: String, jpeg: String) -> R<auth::Person> {
+async fn auth_set_photo(g: GuestState<'_>, expected_user: String, jpeg: String) -> R<auth::Person> {
     use base64::Engine;
+    let g = g.inner().clone();
     on_auth(move || {
         // Unreadable base64 reads as no picture, which is refused like any other non-JPEG.
         let jpeg = base64::engine::general_purpose::STANDARD.decode(jpeg);
         let jpeg = jpeg.unwrap_or_default();
-        auth::edit_profile(&expected_user, |token| {
+        let person = auth::edit_profile(&expected_user, |token| {
             yoke_account::set_photo(&relay::base(), token, &jpeg)
-        })
+        })?;
+        g.profile_changed();
+        Ok(person)
     })
     .await
 }
 
 #[tauri::command]
-async fn auth_remove_photo(expected_user: String) -> R<auth::Person> {
+async fn auth_remove_photo(g: GuestState<'_>, expected_user: String) -> R<auth::Person> {
+    let g = g.inner().clone();
     on_auth(move || {
-        auth::edit_profile(&expected_user, |token| {
+        let person = auth::edit_profile(&expected_user, |token| {
             yoke_account::remove_photo(&relay::base(), token)
-        })
+        })?;
+        g.profile_changed();
+        Ok(person)
     })
     .await
 }
@@ -1657,12 +1667,15 @@ async fn remove_project(
         // one-shot: finishes closing a removed project's room
         std::thread::spawn(move || {
             end_streams(&live_streams, &stop_streams, live_streams.end_project(&id));
-            if let Err(e) = r.close(&id, true) {
+            if let Err(e) = r.close(&id, true, &shares) {
                 eprintln!("yoke: closing the removed project's room: {e}");
             }
             // Its shared links stop working too; one the relay didn't confirm is retried at launch.
             // Like the room's close, this runs while everything is stopped: the person asked for it.
-            if let Err(e) = shares.forget_project(&id, &relay::base(), &relay::clerk_token()) {
+            let removed = item_shares::PROJECT_REMOVED;
+            if let Err(e) =
+                shares.forget_project(&id, &relay::base(), &relay::clerk_token(), removed)
+            {
                 eprintln!("yoke: revoking the removed project's shared links: {e}");
             }
         });
@@ -6888,8 +6901,10 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
 /// `approve`/`discard` (deny) a held message, or `close` the room.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn room_act(
     r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
     streams: StreamsState<'_>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
@@ -6898,11 +6913,12 @@ async fn room_act(
     msg: Option<String>,
 ) -> R<Option<rooms::RoomView>> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
+    let shares = Arc::clone(shares.inner());
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
         if act == "close" {
             end_streams(&streams, &stop, streams.end_project(&id));
-            r.close(&id, false)?;
+            r.close(&id, false, &shares)?;
             return Ok(None);
         }
         r.with(&id, |h, sous, api| match act.as_str() {
@@ -7127,6 +7143,10 @@ async fn node_agent_start(
             return invalid("Choose the project's folder or a folder inside it.");
         }
         let prompt = instructions::default_text(b.store())?;
+        // What the agent may do without asking follows its level here, never its runtime's
+        // own settings; risk levels that can't be read start nothing.
+        let defs = risk::for_ticket(b.store().dir()).map_err(BridgeError::Failed)?;
+        let level = agent_autonomy::node_level(b.store().dir(), &defs, &id, &name)?;
         let started = node_local::start_agent(
             &store::home(),
             &id,
@@ -7135,6 +7155,7 @@ async fn node_agent_start(
             &prompt,
             model.as_deref(),
             effort.as_deref(),
+            level,
         )
         .map_err(BridgeError::Failed)?;
         let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());

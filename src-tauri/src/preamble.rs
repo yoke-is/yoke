@@ -496,14 +496,19 @@ done; echo 'Nothing in the work order to take.' )"
 
 /// Reads `sysctl -n kern.memorystatus_level` (the share of memory macOS could still hand
 /// out, 0-100), then `top -l 3 -s 2 -n 0`, whose first CPU line counts since boot and whose
-/// next two are 2-second samples. Anything short of all of that is no room. When it refuses,
-/// it prints why: the reading over its limit, or the reading it couldn't get (a sandbox can
-/// refuse sysctl and top), which is not a busy Mac. The program sits in single quotes, so an
-/// apostrophe in its words is awk's `\047`.
+/// next two are 2-second samples, then `df -Pk .`, whose Available column (the field before
+/// the Capacity percentage, so a mount name with spaces doesn't shift it) is free KiB on the
+/// disk the agent works on. Anything short of all of that is no room. `floor` is the free
+/// disk wanted in GiB; 0 skips that limit, but df must still be read. When it refuses, it prints why: the reading over
+/// its limit, or the reading it couldn't get (a sandbox can refuse sysctl and top), which is
+/// not a busy Mac. The program sits in single quotes, so an apostrophe in its words is
+/// awk's `\047`.
 macro_rules! awk {
     () => {
         "NR == 1 && /^[0-9]+$/ { mem = $1; got = 1 } \
 /^CPU usage/ { n++; if (n > 1) { sub(\"%\", \"\", $7); if ($7 ~ /^[0-9]+(\\.[0-9]+)?$/) { k++; idle += $7 } } } \
+/^Filesystem/ { d = NR + 1 } \
+NR == d { for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+%$/) { free = int($(i - 1) / 1048576); disk = 1; break } } \
 END { busy = 100 - idle / 2; \
 if (!got) lost = \"free memory (sysctl kern.memorystatus_level gave no number)\"; \
 else if (mem < 25) why = \"memory \" mem \"% free, needs 25%\"; \
@@ -511,6 +516,8 @@ if (n != 3) cpu = \"the CPU (top gave \" (n + 0) \" of its 3 samples)\"; \
 else if (k != 2) cpu = \"the CPU (top\\047s idle share was not a number)\"; \
 else if (busy >= 85) why = why (why == \"\" ? \"\" : \"; \") sprintf(\"CPU %.1f%% busy over 4 s, needs under 85%%\", busy); \
 if (cpu != \"\") lost = lost (lost == \"\" ? \"\" : \" and \") cpu; \
+if (!disk) lost = lost (lost == \"\" ? \"\" : \" and \") \"free disk (df gave no Available figure)\"; \
+else if (floor > 0 && free < floor) why = why (why == \"\" ? \"\" : \"; \") sprintf(\"disk %d GiB free, needs %d GiB\", free, floor); \
 if (why != \"\") { print \"No room: \" why (lost == \"\" ? \"\" : \"; couldn\\047t read \" lost) \".\"; exit 1 } \
 if (lost != \"\") { print \"Couldn\\047t tell whether this Mac has room: couldn\\047t read \" lost \". \
 A sandbox can refuse sysctl and top; run this with full access.\"; exit 1 } }"
@@ -524,12 +531,17 @@ pub const ROOM_MIN_MEMORY: f64 = 25.0;
 pub const ROOM_MAX_BUSY_CPU: f64 = 85.0;
 #[cfg(test)]
 const ROOM_AWK: &str = awk!();
-/// Succeeds while this Mac has room for one more task: memory isn't under pressure and the
-/// CPU is under 85% busy over about 4 seconds. Not the load average: on a Mac running many
+/// Succeeds while this Mac has room for one more task: memory isn't under pressure, the
+/// CPU is under 85% busy over about 4 seconds, and the disk has `YOKE_CARGO_MIN_FREE_GIB`
+/// (20, as scripts/cargo-slot.sh; 0 drops the limit, though df must still answer) free, so a task that builds Rust isn't
+/// taken on a disk cargo would fill. Not the load average: on a Mac running many
 /// agents it reads about ten times the busy core count, so it refuses work while cores idle.
 /// An agent itself costs little CPU; heavy steps queue for scripts/slot.sh's slots.
+/// The case pattern opens with `(`: the claim runs this inside `$(...)`, where macOS's
+/// /bin/sh (bash 3.2) reads a lone `)` as the end of the substitution.
 pub const ROOM_OK: &str = concat!(
-    "{ sysctl -n kern.memorystatus_level; top -l 3 -s 2 -n 0; } | awk '",
+    "fl=${YOKE_CARGO_MIN_FREE_GIB:-20}; case $fl in (''|*[!0-9]*) fl=20;; esac; ",
+    "{ sysctl -n kern.memorystatus_level; top -l 3 -s 2 -n 0; df -Pk .; } | awk -v floor=\"$fl\" '",
     awk!(),
     "'"
 );
@@ -1225,6 +1237,18 @@ mod tests {
     }
 
     #[test]
+    fn taking_back_one_item_of_a_lettered_ask_settles_it_and_asks_the_rest_again() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        // A withdrawal posted as a new note leaves the original waiting, and the person still
+        // answers the item that was taken back.
+        assert!(t.contains("withdraw or change one item of a lettered ask"));
+        // The items still standing are a new ask, so the project waits on the person again.
+        assert!(t.contains("<!-- yoke:needs-answer --> and, on the next line,"));
+        assert!(t.contains("<!-- yoke:resolved msg-<id> --> for the original"));
+        assert!(t.contains("stand again as a new lettered ask"));
+    }
+
+    #[test]
     fn a_request_to_the_person_is_labelled_and_the_label_goes_when_work_resumes() {
         let t = render("01J", "P", &host("Pat"), "x");
         // The Board reads needs-you as "waiting on the person", whatever the status says.
@@ -1434,7 +1458,7 @@ mod tests {
     fn room_ok(out: &str) -> Option<i32> {
         use std::io::Write;
         let mut child = std::process::Command::new("awk")
-            .arg(ROOM_AWK)
+            .args(["-v", "floor=20", ROOM_AWK])
             .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
@@ -1442,8 +1466,14 @@ mod tests {
         child.wait().unwrap().code()
     }
 
-    /// `sysctl` then `top` output: memory level, then idle percentages (first since boot).
+    /// `sysctl` then `top` output: memory level, then idle percentages (first since boot),
+    /// then `df` with 100 GiB free.
     fn readings(mem: &str, idle: &[&str]) -> String {
+        sensors(mem, idle) + &df(104_857_600)
+    }
+
+    /// `sysctl` then `top` output alone.
+    fn sensors(mem: &str, idle: &[&str]) -> String {
         let mut out = format!("{mem}\nProcesses: 2036 total, 8 running\n");
         for i in idle {
             out += &format!(
@@ -1451,6 +1481,14 @@ mod tests {
             );
         }
         out
+    }
+
+    /// `df -Pk .` output with `kib` KiB available, on a mount whose name has a space.
+    fn df(kib: u64) -> String {
+        format!(
+            "Filesystem   1024-blocks       Used  Available Capacity  Mounted on\n\
+/dev/disk3s5  7811034400 6459051424 {kib}    84%    /Volumes/Macintosh HD\n"
+        )
     }
 
     #[test]
@@ -1486,11 +1524,16 @@ mod tests {
         assert_eq!(room_ok("69\n"), Some(1));
     }
 
-    /// What the room check prints, fed what `sysctl` and `top` print.
+    /// What the room check prints, fed what `sysctl`, `top` and `df` print.
     fn room_says(out: &str) -> String {
+        room_says_at("20", out)
+    }
+
+    /// What the room check prints with a free-disk floor of `floor` GiB.
+    fn room_says_at(floor: &str, out: &str) -> String {
         use std::io::Write;
         let mut child = std::process::Command::new("awk")
-            .arg(ROOM_AWK)
+            .args(["-v", &format!("floor={floor}"), ROOM_AWK])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()
@@ -1524,7 +1567,8 @@ mod tests {
         assert_eq!(
             room_says(""),
             "Couldn't tell whether this Mac has room: couldn't read free memory \
-(sysctl kern.memorystatus_level gave no number) and the CPU (top gave 0 of its 3 samples). \
+(sysctl kern.memorystatus_level gave no number) and the CPU (top gave 0 of its 3 samples) \
+and free disk (df gave no Available figure). \
 A sandbox can refuse sysctl and top; run this with full access.\n"
         );
         assert_eq!(
@@ -1532,6 +1576,47 @@ A sandbox can refuse sysctl and top; run this with full access.\n"
             "Couldn't tell whether this Mac has room: couldn't read the CPU (top gave 2 of its 3 samples). \
 A sandbox can refuse sysctl and top; run this with full access.\n"
         );
+    }
+
+    #[test]
+    fn the_room_check_wants_free_disk_over_the_floor() {
+        let ok = sensors("69", &["80", "60", "60"]);
+        // The yoke-82e78 case: about 2 GiB free.
+        assert_eq!(
+            room_says(&(ok.clone() + &df(2 * 1_048_576))),
+            "No room: disk 2 GiB free, needs 20 GiB.\n"
+        );
+        assert_eq!(room_says(&(ok.clone() + &df(20 * 1_048_576))), "");
+        assert_eq!(
+            room_says(&(ok.clone() + &df(20 * 1_048_576 - 1))),
+            "No room: disk 19 GiB free, needs 20 GiB.\n"
+        );
+        // A floor of 0 turns the limit off, as in scripts/cargo-slot.sh.
+        assert_eq!(room_says_at("0", &(ok.clone() + &df(1_048_576))), "");
+        assert_eq!(
+            room_says(&(sensors("20", &["80", "60", "60"]) + &df(1_048_576))),
+            "No room: memory 20% free, needs 25%; disk 1 GiB free, needs 20 GiB.\n"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_disk_is_not_room() {
+        assert_eq!(
+            room_says(&sensors("69", &["80", "60", "60"])),
+            "Couldn't tell whether this Mac has room: couldn't read free disk (df gave no Available figure). \
+A sandbox can refuse sysctl and top; run this with full access.\n"
+        );
+        // A floor of 0 still wants df read, as the kitchen's claim does.
+        assert!(room_says_at("0", &sensors("69", &["80", "60", "60"]))
+            .contains("couldn't read free disk"));
+    }
+
+    #[test]
+    fn the_room_command_reads_the_floor_and_the_working_disk() {
+        assert!(ROOM_OK.starts_with(
+            "fl=${YOKE_CARGO_MIN_FREE_GIB:-20}; case $fl in (''|*[!0-9]*) fl=20;; esac; "
+        ));
+        assert!(ROOM_OK.contains("df -Pk .; } | awk -v floor=\"$fl\" '"));
     }
 
     #[test]
@@ -1557,18 +1642,53 @@ A sandbox can refuse sysctl and top; run this with full access.\n"
     /// The check as an agent runs it: through `sh -c`, inside its single quotes.
     #[test]
     fn the_room_check_speaks_and_exits_through_the_shell() {
-        let run = |sysctl: &str, idle: &str| {
+        let run_on = |disk: &[(&str, &str)], sysctl: &str, idle: &str| {
             let o = std::process::Command::new("/bin/sh")
                 .arg("-c")
                 .arg(format!(
                     "sysctl() {{ {sysctl}; }}; \
-top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; done; }}; {ROOM_OK}"
+top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; done; }}; \
+df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; {ROOM_OK}"
                 ))
+                .env_remove("YOKE_CARGO_MIN_FREE_GIB")
+                .envs(disk.iter().copied())
                 .output()
                 .unwrap();
             (o.status.code(), String::from_utf8(o.stdout).unwrap())
         };
+        let run = |sysctl: &str, idle: &str| run_on(&[], sysctl, idle);
         assert_eq!(run("echo 80", "90.0%"), (Some(0), String::new()));
+        let two_gib = ("DF_KIB", "2097152");
+        assert_eq!(
+            run_on(&[two_gib], "echo 80", "90.0%"),
+            (Some(1), "No room: disk 2 GiB free, needs 20 GiB.\n".into())
+        );
+        assert_eq!(
+            run_on(
+                &[two_gib, ("YOKE_CARGO_MIN_FREE_GIB", "0")],
+                "echo 80",
+                "90.0%"
+            ),
+            (Some(0), String::new())
+        );
+        assert_eq!(
+            run_on(
+                &[two_gib, ("YOKE_CARGO_MIN_FREE_GIB", "1")],
+                "echo 80",
+                "90.0%"
+            ),
+            (Some(0), String::new())
+        );
+        // A floor that isn't a whole number is the default, not no floor.
+        assert_eq!(
+            run_on(
+                &[two_gib, ("YOKE_CARGO_MIN_FREE_GIB", "lots")],
+                "echo 80",
+                "90.0%"
+            )
+            .0,
+            Some(1)
+        );
         assert_eq!(
             run("echo 80", "5.0%"),
             (
@@ -1953,6 +2073,7 @@ top() {{ for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, {idle} idle'; 
             "sysctl() {{ echo 80; }}; \
 top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt {busy_checks} ] && idle=5.0%; \
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
+df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
 bd() {{ case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
 show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
 echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 37; \
