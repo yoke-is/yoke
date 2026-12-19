@@ -72,6 +72,8 @@ export interface GuestView {
   /** The channels this person can read, where each message is, and the names of the people the
    *  channels are for; none until the host shares them, as an older Yoke never does. */
   channels?: (import("./channelsLogic").ChannelsView & { names: Record<string, string> }) | null;
+  /** This Owner's new agents the host kept for their Approve, and how each went; none from an older Yoke. */
+  hires?: import("./addAgent").HeldHire[];
 }
 
 export const state = {

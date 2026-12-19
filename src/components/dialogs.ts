@@ -2,7 +2,7 @@
 // Codex cook in the project's kitchen, or a bot in one of this Mac's Plow chats). Escape, a click
 // outside or the close button closes them.
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
-import { call, refreshProject, render, selectedProject, showNotice, state } from "../app";
+import { call, refreshProject, render, selectedProject, showNotice, state, type GuestView } from "../app";
 import { agents, keepAgent } from "../agents";
 import { linearForm } from "./linearDialog";
 import { stopBoard } from "../board";
@@ -14,7 +14,7 @@ import { ownerLinks, ownerPeople } from "../guestOwner";
 import { browserGuest } from "../platform";
 import { failedWhileStopped } from "../stopLogic";
 import { prepareInvite, roomFacts } from "../room";
-import { AGENT_TYPES, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
+import { AGENT_TYPES, guestHireText, heldHireText, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, signinText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix, type Signin } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
 import { closeX } from "./closeX";
 import { noteLatest } from "./team";
@@ -244,22 +244,52 @@ function ownerAddAgentForm(p: Project): HTMLElement {
     busy = add.disabled = true;
     out.replaceChildren(h("p", { class: "muted" }, `Asking the host's Yoke to add ${n}…`));
     try {
-      const added = await call<string>("guest_hire", { id: p.id, name: n, backend });
-      taken.add(added);
+      const r = await call<GuestHire>("guest_hire", { id: p.id, name: n, backend });
+      taken.add(r.name);
       name.value = nextCookName(taken);
-      say(`Added ${added} on the host's Mac. It shows under Agents when it's ready.`);
+      say(guestHireText(r));
+      // The request the host keeps is listed below at once, not only at the room's next change.
+      if (r.state === "waiting") {
+        const v = await call<GuestView | null>("guest_view").catch(() => null);
+        if (v && state.joined?.room === v.room) state.joined.hires = v.hires;
+      }
+      drawHeld();
     } catch (err) {
       say(message(err));
     } finally {
       busy = add.disabled = false;
     }
   });
+  // The new agents the host kept for their Approve, kept current while the dialog is open: the
+  // host may answer at any time.
+  const held = h("ul", { class: "held-agents", "aria-label": "Waiting for the host" });
+  const drawHeld = () => {
+    const hires = (state.joined?.room === p.id ? state.joined.hires : null) ?? [];
+    held.replaceChildren(...hires.map((x) => h(
+      "li",
+      {},
+      heldHireText(x),
+      ...(x.state === "waiting" ? [] : [" ", button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: x.id }).then(() => {
+        if (state.joined?.room === p.id) state.joined.hires = (state.joined.hires ?? []).filter((y) => y.id !== x.id);
+        drawHeld();
+      }), "link held-agent-dismiss")]),
+    )));
+  };
+  drawHeld();
+  // Stops once the dialog that was on screen has closed.
+  let shown = false;
+  const redraw = setInterval(() => {
+    if (held.isConnected) shown = true;
+    else if (shown) return clearInterval(redraw);
+    drawHeld();
+  }, 1000);
   return h(
     "div",
     { class: "add-agent" },
-    h("p", { class: "help" }, `For ${p.name}. The host's Yoke starts it on their Mac and their agent login, and notes that you asked.`),
+    h("p", { class: "help" }, `For ${p.name}. The host's Yoke starts it on their Mac and their agent login, and notes that you asked. While the host approves requests to their agents first, it waits for their approval.`),
     h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...tiles.map((t) => h("li", {}, t))),
     form,
+    held,
   );
 }
 

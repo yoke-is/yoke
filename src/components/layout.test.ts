@@ -18,6 +18,8 @@ let modelOffer: unknown = null;
 /** What `account_signin_poll` answers next; `account_signin_start` answers "starting". */
 let signinNext: unknown = { state: "idle" };
 const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
+  // The host approves invited people's requests first, so a guest's new agent waits.
+  if (cmd === "guest_hire") return { state: "waiting", name: a!.name };
   if (cmd === "get_settings") return { bots: { aliases: { ...bots }, plow_home: "/Users/me/.plow" } };
   if (cmd === "set_bot_alias") {
     if (aliasFails) throw { kind: "failed", message: aliasFails };
@@ -1386,6 +1388,12 @@ describe("toolbar", () => {
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     expect(call).toHaveBeenCalledWith("guest_hire", { id: p.id, name: "helper", backend: "codex" });
     expect(call).not.toHaveBeenCalledWith("agent_hire", expect.anything());
+    // It says it waits for the host's approval, and lists how the host answered once they do.
+    await vi.waitFor(() => expect(adding.querySelector(".hire-status")?.textContent).toContain("Nothing starts until they approve it"));
+    app.state.joined.hires = [{ id: "a1", name: "helper", state: "refused", error: "the host declined it." }];
+    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("helper wasn't added: the host declined it."), { timeout: 3000 });
+    adding.querySelector<HTMLButtonElement>(".held-agent-dismiss")!.click();
+    expect(call).toHaveBeenCalledWith("guest_dismiss", { id: p.id, msg: "a1" });
     app.state.joined.access = "collaborator";
     expect((await import("./dialogs")).dialogOverlay()).toBeNull();
   });

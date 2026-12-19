@@ -870,7 +870,7 @@ impl Rooms {
             members: h.room.members.clone(),
             member_names: h.room.member_names.clone(),
             channel_readers: h.channel_readers(),
-            held: h.room.held.clone(),
+            held: h.room.held.iter().map(Held::for_window).collect(),
             requests: shown_requests(&h)
                 .map(|r| RequestView {
                     item: crate::item_shares::shared_item(&self.dir, &r.share),

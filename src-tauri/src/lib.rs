@@ -1351,7 +1351,7 @@ async fn guest_members(
 }
 
 /// A new `backend` agent called `name` in a joined project, started by the host's app on the
-/// host's Mac for an Owner guest. The name it was started as.
+/// host's Mac for an Owner guest: started, or waiting for the host's Approve.
 #[tauri::command]
 async fn guest_hire(
     b: State<'_, Bridge>,
@@ -1359,7 +1359,7 @@ async fn guest_hire(
     id: String,
     name: String,
     backend: String,
-) -> R<String> {
+) -> R<crate::guest::Hired> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.hire(&id, name.trim(), &backend))).await
 }
