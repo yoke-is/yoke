@@ -313,12 +313,15 @@ describe('plain-words sign-in',()=>{
    expect(reopen().disabled).toBe(false);
    app.call.mockResolvedValueOnce(undefined);reopen().click();await flush();
    expect(app.call).toHaveBeenLastCalledWith('open_url',{url:'https://auth.openai.com/codex/device'});
+   // Nothing that acts on the worker starts on top of that check.
+   const sent=app.call.mock.calls.length;click(view,'Check this Mac');await flush();
+   expect(app.call.mock.calls.length).toBe(sent);
    answer(codex);await flush();
    expect(reopen()).toBe(before);
    // The code has a Copy button beside it.
    view.querySelector<HTMLButtonElement>('.worker-code-copy')!.click();await flush();
    expect(writeText).toHaveBeenCalledWith('FAKE-CODE');
-   // The Mac's name has one too.
+   // The Mac's address has one beside its name.
    view.querySelector<HTMLButtonElement>('.worker-mac-copy')!.click();await flush();
    expect(writeText).toHaveBeenLastCalledWith('fake-worker.local');
    // And the step says the sign-in is done here, not on the worker.
