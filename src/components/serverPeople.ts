@@ -10,7 +10,7 @@ import type { ServerPerson } from "../serverProjectLogic";
 import { confirmDialog } from "./confirmDialog";
 
 interface Waiting { id: string; email: string; role: RoomRole }
-interface Panel { who: string; email: string; role: RoomRole; invites: Waiting[] | null; note: string | null; failed: boolean; busy: boolean; box?: HTMLInputElement }
+interface Panel { who: string; email: string; role: RoomRole; invites: Waiting[] | null; note: string | null; failed: boolean; busy: boolean; box?: HTMLInputElement; refocus?: boolean }
 /** By project and by who is signed in, so one account's invites never show to the next. */
 const panels = new Map<string, Panel>();
 const roleName = (r: RoomRole) => ROLES.find((x) => x.role === r)?.label ?? r;
@@ -88,7 +88,15 @@ function form(room: string, s: Panel): HTMLElement {
   // and caret; one being typed in is focused again once the new form is on the page.
   const email = s.box ??= emailBox(s);
   if (email.value !== s.email) email.value = s.email;
-  if (document.activeElement === email) queueMicrotask(() => email.isConnected && document.activeElement !== email && email.focus({ preventScroll: true }));
+  if (document.activeElement === email && !s.refocus) {
+    s.refocus = true;
+    const again = (retry: boolean) => {
+      if (!email.isConnected && retry) return void requestAnimationFrame(() => again(false));
+      s.refocus = false;
+      if (email.isConnected && document.activeElement !== email) email.focus({ preventScroll: true });
+    };
+    queueMicrotask(() => again(true));
+  }
   const role = h("select", { class: "server-invite-role", "aria-label": "Invite as" }, ...ROLES.map((r) => h("option", { value: r.role }, r.label))) as HTMLSelectElement;
   role.value = s.role;
   role.addEventListener("change", () => (s.role = role.value as RoomRole));

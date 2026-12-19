@@ -70,8 +70,15 @@ it("keeps the invite box focused, with what was typed, when the panel is drawn a
   const again = document.querySelector<HTMLInputElement>("input[type=email]")!;
   expect(document.activeElement).toBe(again);
   expect(again.value).toBe("ann@exam");
+  // Drawn twice, and put on the page only after an await.
+  const drawn = [draw(room), draw(room)];
+  await Promise.resolve();
+  document.body.replaceChildren(drawn[1]);
+  await new Promise((r) => requestAnimationFrame(r));
+  expect(document.activeElement).toBe(drawn[1].querySelector("input[type=email]"));
   // A box that wasn't focused isn't focused by a redraw.
-  again.blur();
+  const again2 = document.querySelector<HTMLInputElement>("input[type=email]")!;
+  again2.blur();
   document.body.replaceChildren(draw(room)); await settle();
   expect(document.activeElement).toBe(document.body);
   document.body.replaceChildren();
