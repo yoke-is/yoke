@@ -70,7 +70,8 @@ pub struct Agent {
     pub runtime: String,
     #[serde(default)]
     pub role: Role,
-    /// A Concierge's autonomy, as the person set it when it started; it never changes after.
+    /// A Concierge's autonomy, as the person set it: when it started, or since with
+    /// `agent.autonomy`, which asks the person's Touch ID or password to raise it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
     pub life: Life,
@@ -239,6 +240,15 @@ impl Agents {
         self.save()
     }
 
+    /// Set agent `id`'s autonomy.
+    pub fn set_autonomy(&mut self, id: &str, autonomy: Autonomy) -> io::Result<()> {
+        if let Some(a) = self.by_id.get_mut(id) {
+            a.autonomy = Some(autonomy);
+            a.at = now_secs();
+        }
+        self.save()
+    }
+
     pub fn set(
         &mut self,
         id: &str,
@@ -334,6 +344,8 @@ pub fn spawn(
 pub trait Tools {
     /// Add `event` to the node's log.
     fn report(&self, event: Value);
+    /// Agent `id`'s autonomy now, which the person may have changed since it started.
+    fn autonomy(&self, id: &str) -> Option<Autonomy>;
     /// Start an agent in `by`'s own project and folder as request `id`: the new agent's id.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String>;
 }
@@ -366,8 +378,9 @@ pub fn answer(
             json!({"agent": agent.id, "name": agent.name, "project": agent.project}),
         ),
         "start_agent" => {
-            if !may_start(agent.autonomy) {
-                let level = agent.autonomy.map_or("no level", |a| a.name());
+            let autonomy = tools.autonomy(&agent.id);
+            if !may_start(autonomy) {
+                let level = autonomy.map_or("no level", |a| a.name());
                 return Message::error(
                     id,
                     &format!("At {level}, the Concierge asks its person before starting an agent."),

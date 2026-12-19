@@ -78,7 +78,7 @@ mod imp {
 /// A confirm that answers as told, counting how often it was asked.
 #[cfg(test)]
 pub struct StandIn {
-    pub yes: bool,
+    pub yes: std::sync::atomic::AtomicBool,
     pub asked: std::sync::atomic::AtomicUsize,
 }
 
@@ -86,9 +86,14 @@ pub struct StandIn {
 impl StandIn {
     pub fn new(yes: bool) -> StandIn {
         StandIn {
-            yes,
+            yes: yes.into(),
             asked: Default::default(),
         }
+    }
+
+    /// Answer yes or no from now on.
+    pub fn answer(&self, yes: bool) {
+        self.yes.store(yes, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn asked(&self) -> usize {
@@ -100,7 +105,7 @@ impl StandIn {
 impl Confirm for StandIn {
     fn confirm(&self, _: &str) -> Result<(), String> {
         self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if self.yes {
+        if self.yes.load(std::sync::atomic::Ordering::SeqCst) {
             Ok(())
         } else {
             Err(NOT_CONFIRMED.into())

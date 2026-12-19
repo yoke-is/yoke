@@ -8,6 +8,7 @@ use super::key::NodeKey;
 use super::kitchen::Kitchen;
 use super::log::{now_secs, Log};
 use super::watch;
+use crate::risk::Autonomy;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -23,6 +24,7 @@ const EFFECTS: &[&str] = &[
     "resume",
     "agent.start",
     "agent.stop",
+    "agent.autonomy",
     "node.pair",
     "node.paired",
     "node.unpaired",
@@ -482,8 +484,8 @@ impl Server {
                     Err(e) => reply(Message::error(id, &e)),
                 }
             }
-            "stop" | "resume" | "agent.start" | "agent.stop" | "node.pair" | "node.paired"
-            | "node.unpaired" => {
+            "stop" | "resume" | "agent.start" | "agent.stop" | "agent.autonomy" | "node.pair"
+            | "node.paired" | "node.unpaired" => {
                 if method == "agent.start" {
                     let start = serde_json::from_value::<super::agents::Start>(Value::Object(
                         params.clone(),
@@ -496,6 +498,18 @@ impl Server {
                 }
                 if method == "agent.stop" && !params.get("agent").is_some_and(Value::is_string) {
                     return reply(Message::error(id, "agent.stop names the agent"));
+                }
+                if method == "agent.autonomy"
+                    && (!params.get("agent").is_some_and(Value::is_string)
+                        || params
+                            .get("autonomy")
+                            .and_then(|a| serde_json::from_value::<Autonomy>(a.clone()).ok())
+                            .is_none())
+                {
+                    return reply(Message::error(
+                        id,
+                        "agent.autonomy names the agent and its autonomy level",
+                    ));
                 }
                 if let Some(e) = self.done.begin(id)? {
                     return reply(response(&e));
