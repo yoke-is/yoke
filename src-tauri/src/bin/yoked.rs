@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use yoke_lib::yoked::{self, call, contract, key, kitchen, server::Server, Machine, Shared};
+use yoke_lib::yoked::{self, call, contract, kitchen, server::Server, Machine, Shared};
 
 const USAGE: &str = "Usage: yoked [run | call | --version]";
 
@@ -45,6 +45,24 @@ fn main() -> ExitCode {
     }
 }
 
+/// Agents this Mac can run at once, by automatic staffing's rule; when its cores and memory
+/// can't be read, as many as one project may have.
+fn mac_capacity() -> usize {
+    let read = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "hw.logicalcpu", "hw.memsize"])
+        .output()
+        .ok()
+        .and_then(|o| yoke_lib::capacity::capacity(&String::from_utf8_lossy(&o.stdout)));
+    read.map_or_else(
+        || {
+            let n = yoked::budget::PER_PROJECT;
+            eprintln!("yoked: couldn't read this Mac's cores and memory; Concierges start at most {n} agents in all");
+            n
+        },
+        |n| n as usize,
+    )
+}
+
 fn serve(home: &Path, dir: &Path) -> ExitCode {
     // No machine.json: this Mac's own node, which no other Mac paired.
     let machine = match Machine::read(dir) {
@@ -60,7 +78,7 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
     });
     let kitchen: Arc<dyn kitchen::Kitchen> = Arc::new(kitchen::Local { path: path.clone() });
     let agents_path = yoked::agents_path(
-        &std::env::var("SHELL").unwrap_or_default(),
+        &yoked::agents_shell(std::env::var("SHELL").ok()),
         &std::env::var("PATH").unwrap_or_default(),
         &path,
     );
@@ -76,6 +94,8 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
         kitchen,
         path: agents_path,
         grace: Duration::from_secs(machine.stop_grace_secs.unwrap_or(contract::STOP_GRACE_SECS)),
+        confirm: Arc::new(yoked::confirm::Owner),
+        budget: Mutex::new(yoked::budget::Budget::new(mac_capacity())),
     });
     static QUIT: AtomicBool = AtomicBool::new(false);
     // Held until the process ends: a second yoked leaves the socket and files to the first.
@@ -90,12 +110,12 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    // Under the lock, so two nodes starting at once don't each make a key.
+    // Under the lock, so two nodes starting at once don't each make a key. Never a Keychain
+    // prompt: while the Keychain is locked the node waits for it.
     yoke_lib::keychain::never_ask();
-    match key::own() {
-        Ok(k) => shared.lock().set_key(k),
-        Err(e) => eprintln!("yoked: {e}; SSH's host check alone says which Mac this is"),
-    }
+    let s = shared.clone();
+    // process-lifetime: reads the node's key, waiting while the Keychain is locked.
+    std::thread::spawn(move || yoked::key_loop(&s, yoked::KEY_RETRY, &QUIT));
     let listener = match call::listen(dir) {
         Ok(l) => l,
         Err(e) => {

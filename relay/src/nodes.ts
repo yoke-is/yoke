@@ -175,7 +175,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
       try {
         do {
           this.dirty.delete(project);
-          for (const f of this.followers(project)) await this.send(project, f.node);
+          await Promise.all(this.followers(project).map((f) => this.send(project, f.node)));
         } while (this.dirty.has(project));
       } finally {
         this.pulling.delete(project);
@@ -194,11 +194,24 @@ export class NodeHub extends DurableObject<NodeEnv> {
       const ws = this.sockets(node)[0];
       if (!cursor || !ws) return;
       const { user } = ws.deserializeAttachment() as Attachment;
-      const read = (await rooms.get(rooms.idFromName(project)).nodeSince(user, cursor.since)) as { page: Page } | { error: string };
+      let read: { page: Page } | { error: string };
+      try {
+        read = (await rooms.get(rooms.idFromName(project)).nodeSince(user, cursor.since)) as typeof read;
+      } catch (e) {
+        // What it missed may be a Stop: the node waits, then attaches again from the number it has.
+        // Only this project is dropped, so the node's other projects, and their Stops, go on.
+        console.error("reading a project for a node failed:", e);
+        // Re-attached, detached or reconnected meanwhile: the cursor isn't this read's, so read again for it.
+        if (this.stale(node, project, cursor.since, ws)) {
+          if (this.cursorOf(node, project)) continue;
+          return;
+        }
+        this.sql.exec("DELETE FROM cursors WHERE node = ? AND project = ?", node, project);
+        return post(ws, { type: "detached", project, reason: "unread" });
+      }
       // Re-attached, detached or disconnected meanwhile: this read is stale.
-      const now = this.sql.exec<{ since: number }>("SELECT since FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
-      if (now?.since !== cursor.since || this.sockets(node)[0] !== ws) {
-        if (now) continue;
+      if (this.stale(node, project, cursor.since, ws)) {
+        if (this.cursorOf(node, project)) continue;
         return;
       }
       if ("error" in read) {
@@ -212,6 +225,16 @@ export class NodeHub extends DurableObject<NodeEnv> {
       if (live) post(ws, { type: "live", project, seq });
       if (!more) return;
     }
+  }
+
+  private cursorOf(node: string, project: string): { since: number } | undefined {
+    return this.sql.exec<{ since: number }>("SELECT since FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
+  }
+
+  /** Whether a read from `since` for `ws` no longer answers the node's cursor: it attached again from
+   *  another number, detached, or reconnected while the read was out. */
+  private stale(node: string, project: string, since: number, ws: WebSocket): boolean {
+    return this.cursorOf(node, project)?.since !== since || this.sockets(node)[0] !== ws;
   }
 
   /** The node asks to follow `project` from `since`, the last number it has: it is sent what came
@@ -252,7 +275,9 @@ export class NodeHub extends DurableObject<NodeEnv> {
 
   private async pairKey(user: string, body: unknown): Promise<NodeInfo> {
     const { key, machine, name, nonce, sig } = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
-    if (typeof key !== "string" || bytes(key)?.length !== 32) throw new NodeRefused("bad_key");
+    const raw = typeof key === "string" ? bytes(key) : null;
+    // One spelling per key: base64url's spare bits give 32 bytes four, and a revoked key is known by its text.
+    if (typeof key !== "string" || raw?.length !== 32 || b64url(raw) !== key) throw new NodeRefused("bad_key");
     if (typeof machine !== "string" || !MACHINE.test(machine)) throw new NodeRefused("bad_machine");
     if (typeof name !== "string" || !name.trim() || name.length > 100) throw new NodeRefused("bad_name");
     if (typeof nonce !== "string" || !NONCE.test(nonce)) throw new NodeRefused("bad_nonce");
@@ -493,7 +518,7 @@ export async function nodes(request: Request, env: NodeRoutesEnv, path: string):
     const params = new URL(request.url).searchParams;
     const [user, node] = [params.get("user") ?? "", params.get("node") ?? ""];
     if (!USER.test(user) || !/^n-[0-9a-f]{16}$/.test(node) || !env.NODE_DATA) return json({ error: "bad_node" }, 400);
-    if (await limited(`node-connect:${request.headers.get("cf-connecting-ip") ?? "unknown"}`)) return json({ error: "rate_limited" }, 429);
+    if (await limited(`node-data:${request.headers.get("cf-connecting-ip") ?? "unknown"}`)) return json({ error: "rate_limited" }, 429);
     return env.NODE_DATA.get(env.NODE_DATA.idFromName(dataName(env, user, node))).fetch(request);
   }
   if (path === "/connect") {

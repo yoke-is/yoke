@@ -61,6 +61,7 @@
 //   joined              this Mac has already joined Sam's room
 //   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
 //   knightwatch=unreadable  Knightwatch's settings can't be read
+//   erases              with signedin: Delete account lists three projects on the server that go with the account
 //   kwmode=MODE         a project's Knightwatch mode (default automatic)
 //   kwsetup             Knightwatch isn't installed yet
 //   leads               Marketing and Engineering jobs are on, one with a refusal and one with an exception
@@ -147,7 +148,8 @@
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
-//   stopped[=unreadable]  everything is stopped (by the key, or by an unreadable record)
+//   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
+//                       node: this Mac's node hasn't confirmed Stop)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
 //   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
 //   testserver          a project shared from here is on Yoke's test server, with Move to the live server
@@ -341,6 +343,8 @@ const hiredCooks: { name: string; backend: string; swarm: string; model?: string
   ? [{ name: "Atlas", backend: "claude" }, { name: "Cedar", backend: "codex" }, { name: "Finch", backend: "claude" }]
       .map((cook) => ({ ...cook, swarm: JSON.stringify(["local", "yoke"]) })) : [];
 // Add agents → model choice per project and runtime, as agent-models.json keeps it.
+/** This Mac's node agents, as node_agents lists them: each one Add starts. */
+const mockNodeAgents: { id: string; name: string; project: string; life: string; runtime: string; at: number }[] = [];
 const mockModels = new Map<string, { model?: string; effort?: string }>();
 for (const cook of hiredCooks) registerMockAgent("01SEEDLOCAL", cook.name, cook.backend);
 // Add agents → account sign-in: `?signin=fail` ends in an error, `?signin=noemail` asks for a
@@ -560,6 +564,7 @@ let mockStop: {
   global_key: boolean;
   not_reopened?: string[];
   not_reopened_at?: number;
+  node_unconfirmed?: boolean;
 } = {
   stopped: params.has("stopped"),
   at: params.has("stopped") ? Date.now() - 4 * 60_000 : undefined,
@@ -568,6 +573,7 @@ let mockStop: {
   kitchens: params.has("stopped") && params.get("stopped") !== "unreadable" ? stoppedKitchens(params.get("stopped")) : [],
   settled: true,
   checked: params.get("stopped") !== "unreadable",
+  node_unconfirmed: params.get("stopped") === "node",
   saved: true,
   global_key: !params.has("nokey"),
 };
@@ -1496,6 +1502,18 @@ mockIPC(async (cmd, args) => {
       return (person = null);
     case "auth_cancel_sign_in":
       return null;
+    // `?erases`: deleting the account takes projects on the server with it.
+    case "auth_projects":
+      return params.has("erases") ? [
+        { project: "a".repeat(32), name: "Community garden", people: 12 },
+        { project: "b".repeat(32), name: "Spring newsletter", people: 1 },
+        { project: "c".repeat(32), name: "Recipe notes", people: 0 },
+      ] : [];
+    case "auth_project_read":
+      await new Promise((r) => setTimeout(r, 200));
+      return { events: [], seq: 0, more: false, tasks: [], channels: [], members: [], memories: [] };
+    case "auth_save_export":
+      return `${a.name}.json`;
     case "auth_photo":
       return ownPhoto;
     case "auth_set_name":
@@ -2999,10 +3017,17 @@ mockIPC(async (cmd, args) => {
       };
     case "node_agent_start": {
       await new Promise((r) => setTimeout(r, 400));
+      mockNodeAgents.unshift({ id: `mock-${a.name}`, name: a.name, project: a.id, life: "running", runtime: "claude", at: Date.now() });
       return `mock-${a.name}`;
     }
-    case "node_agent_stop":
+    case "node_agent_stop": {
+      const agent = mockNodeAgents.find((n) => n.id === a.agent);
+      if (agent?.life !== "running") return "already_finished";
+      agent.life = "stopped";
       return "cancelled";
+    }
+    case "node_agents":
+      return mockNodeAgents.filter((n) => n.project === a.id);
     case "agent_hire": {
       await new Promise((r) => setTimeout(r, 800));
       if (hireMode === "error") throw { kind: "failed", message: "command failed: kitchen hire on local: no running kitchen" };

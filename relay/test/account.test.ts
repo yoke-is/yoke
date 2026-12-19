@@ -41,9 +41,15 @@ beforeEach(async () => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-function call(auth = bearer, method = "DELETE") {
+const listed = (auth = bearer) => worker.fetch(new Request("https://relay.test/api/account/projects?user=user_victim", { headers: { authorization: `Bearer ${auth}` } }), settings);
+
+/** Deletes the account as an app does, naming every project it was told goes with it, or `erases`. */
+async function call(auth = bearer, method = "DELETE", erases?: unknown) {
+  const shown = erases ?? (method === "DELETE" ? (await (await listed(auth)).json<{ projects?: { project: string }[] }>()).projects?.map((p) => p.project) : undefined);
   // The query names someone else: the route must ignore it and act on the token's subject.
-  return worker.fetch(new Request("https://relay.test/api/account?user=user_victim", { method, headers: { authorization: `Bearer ${auth}` } }), settings);
+  return worker.fetch(new Request("https://relay.test/api/account?user=user_victim", {
+    method, headers: { authorization: `Bearer ${auth}` }, ...(shown !== undefined && method !== "GET" && { body: JSON.stringify({ erases: shown }) }),
+  }), settings);
 }
 
 describe("DELETE /api/account", () => {
@@ -232,11 +238,87 @@ describe("DELETE /api/account", () => {
     });
 
     it("erase the server log of a room the directory doesn't list, the first time it is asked for", async () => {
+      // Written straight to the room, with no id for it to list itself by.
       const r = await owned({ claim: false });
       const read = await logged(r);
       expect((await call()).status).toBe(204);
       expect(await read()).toBe(404);
       expect(await tables(r)).toEqual([]);
+    });
+
+    it("are named with how many people lose each, and nothing goes until every one is confirmed", async () => {
+      const r = await owned(), quiet = await owned();
+      const read = await logged(r);
+      await runInDurableObject(r.stub, (_, state) => {
+        for (const [id, admitted] of [["user_a", 1], ["user_b", 1], ["user_waiting", 0]] as const)
+          state.storage.sql.exec("INSERT INTO members (id, admitted, created) VALUES (?, ?, 0)", id, admitted);
+      });
+      const { projects } = await (await listed()).json<{ projects: { project: string; people: number }[] }>();
+      expect(projects.find((p) => p.project === r.room)).toEqual({ project: r.room, name: null, people: 2 });
+      expect(projects.some((p) => p.project === quiet.room), "a project with no log loses nothing").toBe(false);
+      seen.length = 0;
+      const others = projects.map((p) => p.project).filter((p) => p !== r.room);
+      for (const erases of [{}, "all", others]) {
+        const res = await call(bearer, "DELETE", erases);
+        expect([res.status, await res.json()]).toEqual([409, { error: "projects_not_confirmed" }]);
+      }
+      expect(seen, "refused before Memory, previews or Clerk").toEqual([]);
+      expect(await read()).toBe(200);
+      expect((await call(bearer, "DELETE", [...others, r.room])).status).toBe(204);
+      expect(await read()).toBe(404);
+    });
+
+    it("are named when the log is from before it kept requests", async () => {
+      const r = await owned();
+      await runInDurableObject(r.stub, (_, state) => {
+        state.storage.sql.exec("CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, agent TEXT, kind TEXT NOT NULL, ref TEXT NOT NULL, data TEXT NOT NULL)");
+        state.storage.sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (0, 'user_me', 'task', 't-1', '{}')");
+      });
+      expect((await (await listed()).json<{ projects: { project: string }[] }>()).projects.map((p) => p.project)).toContain(r.room);
+    });
+
+    it("list a room made before quotas once its log is written", async () => {
+      const r = await owned({ claim: false });
+      const write = (headers: Record<string, string>) => r.stub.fetch("https://relay.test/project/messages", {
+        method: "POST", headers: { authorization: `Bearer ${bearer}`, ...headers }, body: JSON.stringify({ id: crypto.randomUUID(), text: "hi" }),
+      });
+      // A made-up id in the header lists nothing, and doesn't stop the real one.
+      await write({ "x-yoke-room": "f".repeat(32) });
+      expect((await directory().rooms()).some((x) => x.room === r.room || x.room === "f".repeat(32))).toBe(false);
+      const through = await worker.fetch(new Request(`https://relay.test/api/projects/${r.room}/messages`, {
+        method: "POST", headers: { authorization: `Bearer ${bearer}`, "x-yoke-room": "f".repeat(32) }, body: JSON.stringify({ id: crypto.randomUUID(), text: "hi" }),
+      }), settings);
+      expect(through.status).toBe(201);
+      expect((await (await listed()).json<{ projects: { project: string }[] }>()).projects.map((p) => p.project)).toContain(r.room);
+    });
+
+    it("list a room made before quotas when its log is only read", async () => {
+      const r = await owned({ claim: false });
+      // Written with no room header, as before rooms were listed: the log is there, the list doesn't know it.
+      expect((await r.stub.fetch("https://relay.test/project/messages", {
+        method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ id: crypto.randomUUID(), text: "hi" }),
+      })).status).toBe(201);
+      expect((await directory().rooms()).some((x) => x.room === r.room)).toBe(false);
+      const read = await worker.fetch(new Request(`https://relay.test/api/projects/${r.room}/channels`, { headers: { authorization: `Bearer ${bearer}` } }), settings);
+      expect(read.status).toBe(200);
+      expect((await (await listed()).json<{ projects: { project: string }[] }>()).projects.map((p) => p.project)).toContain(r.room);
+      expect((await call(bearer, "DELETE", [])).status).toBe(409);
+    });
+
+    it("never list a room again once its creator deleted their account, even one whose listing was under way", async () => {
+      const room = "c".repeat(32);
+      await directory().markDeleted();
+      await directory().noteRoom(room, "org_me");
+      expect((await directory().rooms()).some((x) => x.room === room)).toBe(false);
+    });
+
+    it("stop the deletion when a room can't say what it holds", async () => {
+      const real = settings.ROOMS;
+      settings = { ...settings, ROOMS: { idFromName: (n: string) => real.idFromName(n), get: () => ({ erasedWith: async () => { throw new Error("down"); } }) } } as unknown as Env;
+      await directory().noteRoom("e".repeat(32), "org_me");
+      expect((await listed()).status).toBe(503);
+      expect((await call(bearer, "DELETE", [])).status).toBe(503);
+      expect(seen).toEqual([]);
     });
 
     it("make every log table in the schema that erasing reads", () => {
