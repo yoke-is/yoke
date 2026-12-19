@@ -117,3 +117,11 @@ it("leaves out links of a project no longer on the list", async () => {
   expect(madeBeforeBar()!.textContent).toContain("This link was made before");
   expect(rows()).toEqual(["Garden: message msg-01MADEBEFORE0000000000HIDERevoke"]);
 });
+
+it("tells two replies of one message apart", async () => {
+  const id = "01MADEBEFORE0000000000HIDE";
+  held = [0, 1].map((n) => ({ project: "p", target: { kind: "message", id: `${id}#${n}` } }));
+  madeBeforeBar();
+  await settle();
+  expect(rows()).toEqual([`Garden: message msg-${id} reply 1Revoke`, `Garden: message msg-${id} reply 2Revoke`]);
+});

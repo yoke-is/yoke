@@ -75,7 +75,9 @@ async function revoke(l: MadeBefore) {
 /** What the row calls the item: its kind and short id, in the project it was shared from. */
 export function madeBeforeLabel(l: MadeBefore, projectName: string): string {
   const { kind, id } = l.target;
-  const item = kind === "message" ? `message msg-${id.split("#")[0]}` : beadLabel(id, kind === "epic");
+  // A reply is shared as `turn#n`: its row says which, so two replies of one message differ.
+  const [turn, reply] = id.split("#");
+  const item = kind === "message" ? `message msg-${turn}${reply === undefined ? "" : ` reply ${Number(reply) + 1}`}` : beadLabel(id, kind === "epic");
   return `${projectName}: ${item}`;
 }
 
