@@ -13,7 +13,8 @@
 #     (the second asks for an app-specific password from account.apple.com);
 #     or, with NOTARY_PROFILE unset, an App Store Connect key in APPLE_API_KEY, APPLE_API_ISSUER
 #     and APPLE_API_KEY_PATH (or the APPLE_ID trio), as scripts/notary.sh takes them. The keychain
-#     profile can't be read while the screen is locked; a key file can;
+#     profile can't be read while the screen is locked; a key file can. So a run with no terminal
+#     (an agent's, or a background job) uses the profile only if NOTARY_PROFILE names it;
 #   - the updater signing key, ~/.yoke-release/updater.key unless TAURI_SIGNING_PRIVATE_KEY_PATH
 #     names another, with its password in TAURI_SIGNING_PRIVATE_KEY_PASSWORD or in the login
 #     keychain as the generic password "yoke-updater-key".
@@ -45,7 +46,7 @@ cd "$(dirname "$0")/.."
 # ends up in a signed release.
 export CARGO_BUILD_BUILD_DIR='{workspace-root}/target'
 
-install=0 test_config="" update_url="" notes="" waivers=()
+install=0 default_profile="" test_config="" update_url="" notes="" waivers=()
 usage() { echo "usage: APPLE_SIGNING_IDENTITY=… scripts/release-local.sh [--install] [--notes FILE] [--waive KEY=REASON]... [--test-config JSON] [--update-url URL_BASE]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -81,6 +82,7 @@ if [ -z "${NOTARY_PROFILE:-}" ] && { [ -n "${APPLE_API_KEY:-}${APPLE_API_ISSUER:
   notary() { env -u NOTARY_PROFILE scripts/notary.sh "$@"; }
   notary_fix="Check the APPLE_* variables named at the top of this script, then run it again."
 else
+  [ -n "${NOTARY_PROFILE:-}" ] || default_profile=1
   PROFILE="${NOTARY_PROFILE:-yoke-notary}"
   notary_desc="keychain profile '$PROFILE'"
   notary() { NOTARY_PROFILE="$PROFILE" scripts/notary.sh "$@"; }
@@ -125,10 +127,18 @@ if [ -z "$updater_pw" ]; then
     || die "no updater key password: set TAURI_SIGNING_PRIVATE_KEY_PASSWORD or add the keychain item \"yoke-updater-key\""
 fi
 
-# Checked again before notarizing; said now so a missing profile isn't news after the build.
-if ! notary history >/dev/null 2>&1; then
-  echo "release-local: WARNING: the $notary_desc is missing or rejected; this run will" >&2
-  echo "release-local: build and sign, then stop before notarizing. See the top of this script." >&2
+# A check now can't show that the profile will still be readable after the build: the screen may
+# lock in between. With no terminal, nobody is there to keep it unlocked.
+if [ -n "$default_profile" ] && [ ! -t 0 ]; then
+  die "no terminal, so the screen may lock during the build, and the $notary_desc can't be read
+while it's locked; nothing was built. Set APPLE_API_KEY, APPLE_API_ISSUER and APPLE_API_KEY_PATH (see the
+top of this script), or NOTARY_PROFILE=$PROFILE if the screen will stay unlocked"
+fi
+# Checked again before notarizing, after the build.
+if ! err="$(notary history 2>&1 >/dev/null)"; then
+  die "the $notary_desc is missing or rejected, so nothing was built:
+  ${err//$'\n'/$'\n'  }
+$notary_fix"
 fi
 
 bundle=src-tauri/target/release/bundle

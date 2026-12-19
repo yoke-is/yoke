@@ -44,6 +44,7 @@ pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
 mod item_share_mentions;
+mod item_share_preview;
 mod item_share_snapshots;
 mod item_shares;
 pub mod jobs;
@@ -2334,7 +2335,10 @@ async fn kitchen_status(
         if let Err(e) = hired_on::stamp(b.store(), &project, &mut st) {
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
-        Ok(serde_json::to_value(st).map_err(std::io::Error::other)?)
+        let mut st = serde_json::to_value(st).map_err(std::io::Error::other)?;
+        let dir = b.store().dir();
+        agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
+        Ok(st)
     })
     .await
 }
@@ -6151,6 +6155,8 @@ async fn item_share_create(
     text: String,
     visibility: item_shares::Visibility,
     who: Option<Vec<item_shares::Mention>>,
+    author: Option<String>,
+    people: Option<Vec<String>>,
 ) -> R<item_shares::LinkView> {
     let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
@@ -6159,6 +6165,12 @@ async fn item_share_create(
         if !may_send() {
             return Err("Resume Yoke on the host Mac to share this item.".into());
         }
+        let preview = match target.kind {
+            item_shares::Kind::Message => {
+                message_preview(&bridge, author, &text, &who, people.unwrap_or_default())
+            }
+            _ => None,
+        };
         let mut snapshot = match target.kind {
             item_shares::Kind::Message => {
                 item_share_snapshots::shared_message(&bridge, &id, &target, title, text)?
@@ -6168,12 +6180,31 @@ async fn item_share_create(
             }
         };
         snapshot.who = item_share_mentions::known(who.unwrap_or_default());
+        snapshot.preview = preview;
         let (room, api) = r
             .item_share_room(&id, true, &may_send)?
             .ok_or("This project’s sharing is unavailable.")?;
         shares.create(&id, &target, &snapshot, visibility, &room, &api, &may_send)
     })
     .await
+}
+
+/// The card preview a message's link is made with: its sender and opening words, redacted and cut
+/// on this Mac, which the relay keeps in plain text. None when the message has no words.
+fn message_preview(
+    bridge: &KitchenBridge,
+    author: Option<String>,
+    text: &str,
+    who: &Option<Vec<item_shares::Mention>>,
+    people: Vec<String>,
+) -> Option<item_share_preview::Preview> {
+    let who = who.as_deref().unwrap_or_default();
+    // The chat calls a host with no name "Owner" (`authorName` in src/thread.ts).
+    let host = Some(bridge.host_author().name)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Owner".into());
+    let people = item_share_preview::people(host, who, people);
+    item_share_preview::build(author.as_deref().unwrap_or_default(), text, people)
 }
 
 #[tauri::command]
@@ -6527,7 +6558,7 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
         if let Err(e) = hired_on::retired(b.store(), &id, &cook) {
             eprintln!("yoke: couldn't forget {cook}'s account: {e}");
         }
-        // Its autonomy goes with it: a later agent of its name starts below YOLO.
+        // Its autonomy goes with it: a later agent of its name follows Settings.
         if let Err(e) = agent_autonomy::forget(b.store().dir(), &id, &cook) {
             eprintln!("yoke: couldn't clear {cook}'s autonomy: {e}");
         }
