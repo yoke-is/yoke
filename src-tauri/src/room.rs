@@ -2158,6 +2158,13 @@ impl HostRoom {
             (Vec::new(), Err(why.to_string()))
         } else {
             match &a.ask {
+                // A Team lead isn't offered yet, here as in the host's own window.
+                OwnerAsk::Invite {
+                    role: RoomRole::Lead,
+                } => (
+                    Vec::new(),
+                    Err("Pick Owner, Collaborator or Viewer.".into()),
+                ),
                 OwnerAsk::Invite { role } => (
                     Vec::new(),
                     members.invite(*role).map(|(invite, secret)| {
@@ -8731,6 +8738,32 @@ pub(crate) mod tests {
         assert_eq!(invite.secret, "abc");
         assert_eq!(invite.name, "café arcanist");
         assert!(invite.key.is_none());
+    }
+
+    #[test]
+    fn a_team_lead_invite_path_opens_in_the_guests_app() {
+        let room_id = "0".repeat(32);
+        let room = new_room("p", crate::relay::STAGING_RELAY, &room_id, "org", 0);
+        let plain = invite_link(&room, "abc", &crate::keywrap::new_token());
+        let lead = format!(
+            "https://yoke.is/join/site-co/lead/{room_id}#{}",
+            plain.split_once('#').unwrap().1
+        );
+        let invite = crate::guest::parse_link(&lead, "").unwrap();
+        assert_eq!(
+            (invite.room.as_str(), invite.name.as_str()),
+            (room_id.as_str(), "site co")
+        );
+    }
+
+    #[test]
+    fn a_team_lead_invite_isnt_made_until_the_role_is_offered() {
+        assert!(RoomRole::parse("lead").is_some());
+        assert!(crate::invite_role(Some("lead")).is_err());
+        assert_eq!(
+            crate::invite_role(Some("collaborator")).ok(),
+            Some(RoomRole::Collaborator)
+        );
     }
 
     #[test]

@@ -6664,12 +6664,15 @@ async fn item_share_revoke(
 }
 
 /// The role the window asked an invite for, Collaborator when it named none.
-fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
+pub(crate) fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
     match role {
         None => Ok(room::RoomRole::default()),
-        Some(r) => room::RoomRole::parse(r).ok_or_else(|| {
-            BridgeError::Invalid("pick Owner, Team lead, Collaborator or Viewer".into()).into()
-        }),
+        // A Team lead isn't offered yet: the relay that grants it comes first.
+        Some(r) => room::RoomRole::parse(r)
+            .filter(|r| *r != room::RoomRole::Lead)
+            .ok_or_else(|| {
+                BridgeError::Invalid("pick Owner, Collaborator or Viewer".into()).into()
+            }),
     }
 }
 
