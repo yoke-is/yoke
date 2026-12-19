@@ -6669,7 +6669,7 @@ pub(crate) fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError>
         None => Ok(room::RoomRole::default()),
         // A Team lead isn't offered yet: the relay that grants it comes first.
         Some(r) => room::RoomRole::parse(r)
-            .filter(|r| *r != room::RoomRole::Lead)
+            .filter(|r| r.offered())
             .ok_or_else(|| {
                 BridgeError::Invalid("pick Owner, Collaborator or Viewer".into()).into()
             }),

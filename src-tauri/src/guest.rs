@@ -8993,6 +8993,31 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
+    fn an_admitted_owner_cant_make_a_team_lead_invite_or_link_yet() {
+        use crate::room::RoomRole::{Collaborator, Lead, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let relay = people(Owner, Collaborator);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let mut seq = 1;
+        for ask in [
+            OwnerAsk::Invite { role: Lead },
+            OwnerAsk::Link { role: Lead },
+        ] {
+            let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
+            assert_eq!(
+                g.answer(&id),
+                Some(Err("Pick Owner, Collaborator or Viewer.".into()))
+            );
+        }
+        assert!(h.room.invites.is_empty());
+        assert!(!d.path().join("host/room-links.jsonl").exists());
+    }
+
+    #[test]
     fn the_host_does_an_ask_only_for_an_admitted_owner_and_only_once() {
         use crate::room::RoomRole::{Collaborator, Owner};
         let d = tempfile::tempdir().unwrap();

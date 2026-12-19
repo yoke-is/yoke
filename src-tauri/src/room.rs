@@ -174,6 +174,12 @@ impl RoomRole {
         }
     }
 
+    /// Whether an invite or link may be made for this role yet: a Team lead isn't offered until
+    /// the relay that grants it is live.
+    pub fn offered(self) -> bool {
+        self != RoomRole::Lead
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             RoomRole::Owner => "Owner",
@@ -2159,9 +2165,7 @@ impl HostRoom {
         } else {
             match &a.ask {
                 // A Team lead isn't offered yet, here as in the host's own window.
-                OwnerAsk::Invite {
-                    role: RoomRole::Lead,
-                } => (
+                OwnerAsk::Invite { role } | OwnerAsk::Link { role } if !role.offered() => (
                     Vec::new(),
                     Err("Pick Owner, Collaborator or Viewer.".into()),
                 ),
