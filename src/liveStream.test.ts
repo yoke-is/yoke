@@ -1,0 +1,77 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { StreamView } from "./liveStreamLogic";
+
+const calls: { cmd: string; args: Record<string, unknown> }[] = [];
+let streams: StreamView[] = [];
+let stopConfirms = true;
+
+vi.mock("./app", () => ({
+  showNotice: vi.fn(),
+  call: vi.fn(async (cmd: string, args: Record<string, unknown>) => {
+    calls.push({ cmd, args });
+    if (cmd === "item_share_members_apart") return false;
+    if (cmd === "stream_state") return streams.map((s) => ({ ...s }));
+    if (cmd === "stream_create") {
+      const s: StreamView = { id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#k=key", visibility: args.visibility as "anyone", hide: true, state: "live" };
+      streams.push(s);
+      return { ...s };
+    }
+    if (cmd === "stream_stop") {
+      const s = streams.find((x) => x.id === args.stream)!;
+      if (stopConfirms) { streams = streams.filter((x) => x !== s); return null; }
+      s.state = "stopping";
+      s.url = null;
+      return { ...s };
+    }
+    throw new Error(`unexpected ${cmd}`);
+  }),
+}));
+
+beforeEach(async () => {
+  calls.length = 0;
+  streams = [];
+  stopConfirms = true;
+  localStorage.clear();
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn(async () => {}) }, configurable: true });
+  const { observeStop } = await import("./stopSignal");
+  observeStop(false);
+});
+
+afterEach(() => {
+  for (const d of document.querySelectorAll("dialog")) if (d.open) d.close();
+  document.body.replaceChildren();
+});
+
+const buttonIn = (root: Element, label: string) =>
+  [...root.querySelectorAll("button")].find((b) => b.textContent?.trim() === label)!;
+
+it("creates a stream from the dialog, and the project's status then says Live with Stop", async () => {
+  const { liveStreamStatus, openLiveStream } = await import("./liveStream");
+  const status = liveStreamStatus("p");
+  document.body.append(status);
+  await vi.waitFor(() => expect(calls.some((c) => c.cmd === "stream_state")).toBe(true));
+  expect(status.hidden).toBe(true);
+  const dialog = (await openLiveStream("p", "Launch plan"))!;
+  buttonIn(dialog, "Create link").click();
+  await vi.waitFor(() => expect(calls.find((c) => c.cmd === "stream_create")?.args).toEqual({ id: "p", visibility: "anyone", hide: true }));
+  await vi.waitFor(() => expect(status.textContent).toContain("Live"));
+  expect(status.hidden).toBe(false);
+  expect(buttonIn(status, "Stop")).toBeDefined();
+});
+
+it("stops from the status, which says Stopping… while the relay hasn't confirmed and clears once it has", async () => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#k=key", visibility: "anyone", hide: true, state: "live" }];
+  stopConfirms = false;
+  const { liveStreamStatus } = await import("./liveStream");
+  const status = liveStreamStatus("p");
+  document.body.append(status);
+  await vi.waitFor(() => expect(buttonIn(status, "Stop")).toBeDefined());
+  buttonIn(status, "Stop").click();
+  await vi.waitFor(() => expect(status.textContent).toBe("Stopping…"));
+  expect(calls.filter((c) => c.cmd === "stream_stop").map((c) => c.args)).toEqual([{ id: "p", stream: "s1" }]);
+  // The Mac confirms later: the next read finds no stream.
+  streams = [];
+  window.dispatchEvent(new CustomEvent("yoke:live-streams", { detail: "p" }));
+  await vi.waitFor(() => expect(status.hidden).toBe(true));
+});
