@@ -1070,8 +1070,9 @@ fn survivor(home: &Path, script: &str) -> i32 {
     }
     let dir = home.join("yoked/agents");
     fs::create_dir_all(&dir).unwrap();
+    let started = super::tree::started(pid).unwrap();
     let saved = json!({"a1": {"id": "a1", "name": "a1", "project": "p1", "folder": "/", "runtime": "claude",
-        "life": "running", "pid": pid, "at": 1}});
+        "life": "running", "pid": pid, "started": started, "at": 1}});
     fs::write(dir.join("agents.json"), saved.to_string()).unwrap();
     pid
 }
@@ -1090,6 +1091,67 @@ fn an_agent_from_before_a_restart_is_running_until_it_ends() {
     // Nothing in its session runs now, so it's listed as ended.
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running().is_empty());
+}
+
+#[test]
+fn a_pid_given_since_to_a_new_session_isnt_the_agent_from_before_a_restart() {
+    use super::agents::{self, Agents, Life, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    // The saved agent's process started earlier than the one that leads its pid's session now.
+    let pid = survivor(home.path(), "sleep 60\n");
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let earlier = saved["a1"]["started"].as_u64().unwrap() - 1;
+    saved["a1"]["started"] = json!(earlier);
+    fs::write(&file, saved.to_string()).unwrap();
+
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    assert_eq!(after.list()[0].life, Life::Exited);
+    assert!(after.running().is_empty());
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    let alive = super::tree::running(pid);
+    super::tree::end(pid, Duration::ZERO);
+    assert_eq!((outcome, ended), (Outcome::AlreadyFinished, true));
+    assert!(alive, "Stop ended a process that wasn't the agent's");
+}
+
+#[test]
+fn an_agent_stopped_while_it_starts_is_ended_once_spawned() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    // Its start writes its settings here before spawning it: a pipe holds it there until read.
+    let held = n.dir.join("agents/a1");
+    fs::create_dir_all(&held).unwrap();
+    let fifo = std::ffi::CString::new(held.join("settings.json").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let mut starter = Client::connected(&n);
+    let w = work.clone();
+    // one-shot: a test's start, joined below.
+    let started = std::thread::spawn(move || start(&mut starter, "a1", &w));
+    let mut c = Client::connected(&n);
+    let until = Instant::now() + Duration::from_secs(10);
+    while body(&c.ask("l", "agent.list", json!({})))["agents"][0]["life"] != "starting" {
+        assert!(Instant::now() < until, "never starting");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let r = c.ask("s1", "agent.stop", json!({"agent": "a1"}));
+    assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
+    drop(fs::read(held.join("settings.json")).unwrap());
+    let r = started.join().unwrap();
+    assert_eq!(body(&r)["error"], super::CANCELLED, "{r:?}");
+    let root = n
+        .shared
+        .lock()
+        .agents
+        .get("a1")
+        .and_then(|a| a.pid)
+        .unwrap();
+    assert!(!super::tree::running(root));
+    let list = c.ask("l2", "agent.list", json!({}));
+    assert_eq!(body(&list)["agents"][0]["life"], "stopped");
 }
 
 #[test]

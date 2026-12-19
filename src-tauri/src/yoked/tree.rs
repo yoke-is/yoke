@@ -6,17 +6,28 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-/// One process: its id, its parent's, and its session's.
+/// One process: its id, its parent's, its session's, and when it started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Proc {
     pub pid: i32,
     pub ppid: i32,
     pub sid: i32,
+    pub start: u64,
 }
 
 /// Every process this account can see.
-#[cfg(target_os = "macos")]
 pub fn snapshot() -> Vec<Proc> {
+    pids().into_iter().filter_map(info).collect()
+}
+
+/// When `pid` started, as the kernel keeps it: two processes that had the same pid started at
+/// different times.
+pub fn started(pid: i32) -> Option<u64> {
+    info(pid).map(|p| p.start)
+}
+
+#[cfg(target_os = "macos")]
+fn pids() -> Vec<i32> {
     let mut pids = vec![0i32; 4096];
     let n = loop {
         let bytes = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
@@ -30,53 +41,58 @@ pub fn snapshot() -> Vec<Proc> {
         }
         pids.resize(pids.len() * 2, 0);
     };
-    pids[..n]
-        .iter()
-        .filter(|&&pid| pid > 0)
-        .filter_map(|&pid| {
-            // SAFETY: a zeroed proc_bsdinfo is valid plain data, and proc_pidinfo writes at most
-            // its size.
-            let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-            let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-            let got = unsafe {
-                libc::proc_pidinfo(
-                    pid,
-                    libc::PROC_PIDTBSDINFO,
-                    0,
-                    (&mut info as *mut libc::proc_bsdinfo).cast(),
-                    size,
-                )
-            };
-            // SAFETY: getsid has no preconditions.
-            let sid = unsafe { libc::getsid(pid) };
-            (got == size).then_some(Proc {
-                pid,
-                ppid: info.pbi_ppid as i32,
-                sid,
-            })
-        })
-        .collect()
+    pids.truncate(n);
+    pids.retain(|&pid| pid > 0);
+    pids
 }
 
-/// Every process, from `/proc/<pid>/stat`: after the name come state, ppid, pgrp and session.
+#[cfg(target_os = "macos")]
+fn info(pid: i32) -> Option<Proc> {
+    // SAFETY: a zeroed proc_bsdinfo is valid plain data, and proc_pidinfo writes at most its size.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    // SAFETY: getsid has no preconditions.
+    let sid = unsafe { libc::getsid(pid) };
+    (got == size).then_some(Proc {
+        pid,
+        ppid: info.pbi_ppid as i32,
+        sid,
+        start: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+    })
+}
+
 #[cfg(not(target_os = "macos"))]
-pub fn snapshot() -> Vec<Proc> {
+fn pids() -> Vec<i32> {
     let Ok(dir) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
     dir.flatten()
         .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
-        .filter_map(|pid| {
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-            let rest = &stat[stat.rfind(')')? + 1..];
-            let f: Vec<&str> = rest.split_whitespace().collect();
-            Some(Proc {
-                pid,
-                ppid: f.get(1)?.parse().ok()?,
-                sid: f.get(3)?.parse().ok()?,
-            })
-        })
         .collect()
+}
+
+/// From `/proc/<pid>/stat`: after the name come state, ppid, pgrp and session, and the start
+/// time is the 20th field after it.
+#[cfg(not(target_os = "macos"))]
+fn info(pid: i32) -> Option<Proc> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    Some(Proc {
+        pid,
+        ppid: f.get(1)?.parse().ok()?,
+        sid: f.get(3)?.parse().ok()?,
+        start: f.get(19)?.parse().ok()?,
+    })
 }
 
 /// `known` and everything descended from it or in session `sid`, from one snapshot.
@@ -158,20 +174,25 @@ pub fn end(root: i32, grace: Duration) -> bool {
 pub fn zombie(pid: i32) -> bool {
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: as in `snapshot`.
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-        let got = unsafe {
-            libc::proc_pidinfo(
-                pid,
-                libc::PROC_PIDTBSDINFO,
+        // proc_pidinfo answers nothing for a zombie, so this asks sysctl for its kinfo_proc,
+        // which libc doesn't declare. Its extern_proc starts with a union of two pointers, then
+        // p_vmspace, p_sigacts and p_flag, so p_stat, a char, is byte 36 (<sys/proc.h>).
+        const P_STAT: usize = 36;
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+        let mut buf = [0u8; 1024];
+        let mut size = buf.len();
+        // SAFETY: the buffer holds `size` bytes; sysctl writes at most that many.
+        let r = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                4,
+                buf.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
                 0,
-                (&mut info as *mut libc::proc_bsdinfo).cast(),
-                size,
             )
         };
-        // SZOMB is 5 in <sys/proc.h>.
-        got == size && info.pbi_status == 5
+        r == 0 && size > P_STAT && u32::from(buf[P_STAT]) == libc::SZOMB
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -194,9 +215,29 @@ pub fn in_any(pid: i32, roots: &[i32]) -> bool {
         .any(|&r| walk(&procs, r, &BTreeSet::from([r])).contains(&pid))
 }
 
-/// Whether any process of session `sid` still runs.
-pub fn session_runs(sid: i32) -> bool {
-    snapshot().iter().any(|p| p.sid == sid && !zombie(p.pid))
+/// Whether any process of session `sid` still runs, in `procs`, as the session of a leader that
+/// started at `leader_start` (when known). A process that now has the leader's pid but started at
+/// another time means the leader's session emptied and its id was given out again: the kernel
+/// doesn't give out a pid that is still a session's id. A new session led by that process isn't
+/// the leader's.
+pub fn session_runs(procs: &[Proc], sid: i32, leader_start: Option<u64>) -> bool {
+    if recycled(procs, sid, leader_start) {
+        return false;
+    }
+    procs.iter().any(|p| p.sid == sid && !zombie(p.pid))
+}
+
+/// Whether `pid`, in `procs`, runs, isn't a zombie and leads its own session, as the process that
+/// started at `start` (when known).
+pub fn leads(procs: &[Proc], pid: i32, start: Option<u64>) -> bool {
+    !recycled(procs, pid, start)
+        && procs
+            .iter()
+            .any(|p| p.pid == pid && p.sid == pid && !zombie(pid))
+}
+
+fn recycled(procs: &[Proc], pid: i32, start: Option<u64>) -> bool {
+    start.is_some_and(|s| procs.iter().any(|p| p.pid == pid && p.start != s))
 }
 
 /// Whether `pid` runs and isn't a zombie.
@@ -210,7 +251,12 @@ mod tests {
 
     #[test]
     fn the_walk_takes_the_session_and_every_descendant_and_nothing_else() {
-        let p = |pid, ppid, sid| Proc { pid, ppid, sid };
+        let p = |pid, ppid, sid| Proc {
+            pid,
+            ppid,
+            sid,
+            start: 0,
+        };
         let procs = [
             p(10, 1, 10),  // the agent, leading session 10
             p(11, 10, 10), // its shell
@@ -222,5 +268,43 @@ mod tests {
         ];
         let tree = walk(&procs, 10, &BTreeSet::from([10]));
         assert_eq!(tree, BTreeSet::from([10, 11, 12, 13, 14]));
+    }
+
+    #[test]
+    fn a_child_that_exited_unreaped_is_a_zombie() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id() as i32;
+        let until = Instant::now() + Duration::from_secs(10);
+        while !zombie(pid) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let was = zombie(pid);
+        child.wait().unwrap();
+        assert!(was, "an exited child never read as a zombie");
+        assert!(!zombie(std::process::id() as i32));
+    }
+
+    #[test]
+    fn a_pid_given_to_a_process_that_started_later_isnt_the_leaders_session() {
+        let me = std::process::id() as i32;
+        let p = |pid, sid, start| Proc {
+            pid,
+            ppid: 1,
+            sid,
+            start,
+        };
+        // The leader, started at 100, with a child in its session.
+        let ours = [p(me, me, 100), p(me + 1, me, 120)];
+        assert!(session_runs(&ours, me, Some(100)));
+        assert!(leads(&ours, me, Some(100)));
+        // The leader ended, leaving its child: still its session.
+        assert!(session_runs(&ours[1..], me, Some(100)));
+        assert!(!leads(&ours[1..], me, Some(100)));
+        // Its pid now leads a session of a process that started at 500.
+        let theirs = [p(me, me, 500), p(me + 1, me, 510)];
+        assert!(!session_runs(&theirs, me, Some(100)));
+        assert!(!leads(&theirs, me, Some(100)));
+        // With no start recorded (saved before it was), the pid is all there is to go by.
+        assert!(session_runs(&theirs, me, None));
     }
 }
