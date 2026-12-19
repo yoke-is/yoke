@@ -105,6 +105,14 @@ it("keeps a private channel's messages from a node whose person isn't in it", as
   expect(conn.events(p.room).filter((e) => e.kind === "message" || e.kind === "channel").map((e) => e.data.text ?? e.kind)).toEqual(["hello all"]);
 });
 
+it("tells a following node about the tasks an import brings", async () => {
+  const p = await project({ moved: false });
+  const conn = await (await mac(p.host)).open();
+  await conn.attach(p.room);
+  await p.move([{ id: "t1", title: "moved over" }]);
+  await vi.waitFor(() => expect(titles(conn.events(p.room))).toEqual(["moved over"]), { timeout: 3000 });
+});
+
 it("tells a following node when the project is deleted", async () => {
   const p = await project();
   const conn = await (await mac(p.host)).open();
