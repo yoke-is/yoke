@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { accountsSection, showsTrust, beginAccountsRead, meterHint, meterSource, showsMeter, span, spendLine, usagePercent, windowLine, type AccountView } from "./accounts";
+import { accountsSection, showsTrust, beginAccountsRead, meterHint, meterSource, showsMeter, span, spendLine, tokenDate, tokenLine, usagePercent, windowLine, type AccountView } from "./accounts";
 
 const base: AccountView = {
   id: "claude-default",
@@ -63,6 +63,66 @@ describe("meter captions", () => {
     const old = 1000 + 2 * 86400 + 21 * 3600;
     expect(meterSource({ windows: [], plan: null, as_of: 1000, source: "status line" }, old)).toBe("Stale: last reported 2d 21h ago");
     expect(meterSource({ windows: [], plan: null, as_of: 1000, source: "kitchen" }, old)).toBe("Reported by your swarm agents");
+  });
+});
+
+describe("one-year tokens", () => {
+  const day = 86400;
+  const now = 1_800_000_000;
+  const token = (ends: number | null): AccountView => ({ ...base, id: "t", label: "Night shift", dir: "/a/t", keychain: true, token_ends: ends });
+
+  it("says when a token ends, warns 14 days before, and says when it has ended", () => {
+    expect(tokenLine({ ...base, dir: "/a/w" }, now)).toBeNull();
+    expect(tokenLine(token(now + 200 * day), now)).toEqual({ text: `Runs on a one-year token until ${tokenDate(now + 200 * day)}. Yoke can't ask Claude whether a token still works, so it counts as signed in until then.`, warn: false });
+    expect(tokenLine(token(now + 14 * day), now)).toEqual({ text: `Its one-year token ends in 14 days, on ${tokenDate(now + 14 * day)}. Renew it before then.`, warn: true });
+    expect(tokenLine(token(now + 3600), now)!.text).toMatch(/^Its one-year token ends in 1 day,/);
+    expect(tokenLine(token(now - day), now)).toEqual({ text: `Its one-year token ended on ${tokenDate(now - day)}. Renew it to start agents on this account again.`, warn: true });
+    expect(tokenLine(token(null), now)!.text).toBe("Runs on a one-year token. Yoke can't read when it ends from the Keychain.");
+  });
+
+  it("offers a token to a Claude folder account and renewal to a token account, not to this Mac's login or Codex", async () => {
+    const folder: AccountView = { ...base, id: "w", label: "AmForge", dir: "/a/w", logged_in: false, sign_in: "out" };
+    const codex: AccountView = { ...base, id: "x", provider: "codex", label: "Codex", dir: "/a/x" };
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? [base, folder, token(now + 200 * day), codex] : undefined));
+    const el = accountsSection(call as never, () => now * 1000);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account")).toHaveLength(4));
+    const label = (id: string) => el.querySelector(`.account[data-id="${id}"] button.use-token`)?.textContent ?? null;
+    expect([label("claude-default"), label("w"), label("t"), label("x")]).toEqual([null, "Use a one-year token", "Renew token", null]);
+    expect(el.querySelector('.account[data-id="t"] .token-line')?.textContent).toMatch(/^Runs on a one-year token until /);
+  });
+
+  it("runs the token sign-in for that account in its card, and keeps it through a refresh", async () => {
+    vi.useFakeTimers();
+    try {
+      const folder: AccountView = { ...base, id: "w", label: "AmForge", dir: "/a/w", email: "am@example.com" };
+      let saved = false;
+      const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "accounts_list") return [saved ? { ...folder, keychain: true, keeps_folder: true, token_ends: now + 365 * day } : folder];
+        if (cmd === "account_signin_start") return { state: "starting", provider: "claude" };
+        if (cmd === "account_signin_poll") return saved ? { state: "saved", account: { id: "w", provider: "claude", label: "AmForge" } } : { state: "open", provider: "claude", url: "https://claude.ai/oauth/authorize?x=1", code: null };
+        return args;
+      });
+      const el = accountsSection(call as never, () => now * 1000);
+      document.body.append(el);
+      await vi.advanceTimersByTimeAsync(10);
+      el.querySelector<HTMLButtonElement>('.account[data-id="w"] button.use-token')!.click();
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(call).toHaveBeenCalledWith("account_signin_start", { provider: "claude", account: "w" });
+      const panel = () => el.querySelector('.account[data-id="w"] .signin');
+      expect(panel()?.textContent).toContain("Sign in as am@example.com.");
+      expect(panel()?.textContent).toContain("can't use Remote Control or claude.ai connectors");
+      // The 30-second refresh redraws the cards; the sign-in stays and isn't cancelled.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(panel()?.textContent).toContain("Sign in as am@example.com.");
+      expect(call).not.toHaveBeenCalledWith("account_signin_cancel");
+      saved = true;
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(panel()?.textContent).toBe("AmForge now runs its agents on a one-year token. Agents already running switch at their next restart.");
+      expect(el.querySelector('.account[data-id="w"] button.use-token')?.textContent).toBe("Renew token");
+      el.remove();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -4,6 +4,8 @@
 import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 import { agentTypeIcon } from "./components/agentTypeIcon";
+import { signinPanel } from "./components/signinPanel";
+import { signinText, type Signin } from "./addAgent";
 
 export interface Window {
   name: string;
@@ -17,8 +19,12 @@ export interface AccountView {
   label: string;
   dir: string;
   expected_email: string | null;
-  /** Signed in from Add agent: its token is in the Keychain, not a login in `dir`. */
+  /** Runs its agents on a one-year token in the Keychain: signed in from Add agent, or a folder
+   * account that took one in Settings (`keeps_folder`, whose agents still run in `dir`). */
   keychain?: boolean;
+  keeps_folder?: boolean;
+  /** When the token stops working (Unix seconds); null when the Keychain's date isn't readable. */
+  token_ends?: number | null;
   logged_in: boolean;
   email: string | null;
   warning: string | null;
@@ -35,6 +41,61 @@ export interface AccountView {
   /** Claude folder logins: what `claude auth status` says now, the check the limit mover makes.
    * `logged_in` already follows it; null or absent when it wasn't asked. */
   sign_in?: "in" | "out" | "unchecked" | null;
+}
+
+/** How many days before a token ends Settings and the banner start to warn. */
+export const TOKEN_WARN_DAYS = 14;
+
+/** A token's end date as people read it. */
+export function tokenDate(sec: number): string {
+  return new Date(sec * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
+/** Whole days until `ends`, counting a part day as one. */
+export function daysLeft(ends: number, nowSec: number): number {
+  return Math.max(0, Math.ceil((ends - nowSec) / 86400));
+}
+
+/** Whether the account's token has ended or ends within `TOKEN_WARN_DAYS`. */
+export function tokenEndsSoon(a: AccountView, nowSec: number): boolean {
+  return !!a.keychain && a.token_ends != null && a.token_ends - nowSec <= TOKEN_WARN_DAYS * 86400;
+}
+
+/** The token line of a Keychain account's card; `warn` once it ends within `TOKEN_WARN_DAYS`. */
+export function tokenLine(a: AccountView, nowSec: number): { text: string; warn: boolean } | null {
+  if (!a.keychain) return null;
+  const end = a.token_ends;
+  if (end == null) return { text: "Runs on a one-year token. Yoke can't read when it ends from the Keychain.", warn: false };
+  if (end <= nowSec) return { text: `Its one-year token ended on ${tokenDate(end)}. Renew it to start agents on this account again.`, warn: true };
+  if (tokenEndsSoon(a, nowSec)) {
+    const d = daysLeft(end, nowSec);
+    return { text: `Its one-year token ends in ${d === 1 ? "1 day" : `${d} days`}, on ${tokenDate(end)}. Renew it before then.`, warn: true };
+  }
+  return { text: `Runs on a one-year token until ${tokenDate(end)}. Yoke can't ask Claude whether a token still works, so it counts as signed in until then.`, warn: false };
+}
+
+/** Whether the card offers a one-year token: a Claude account saved in its own folder, or one
+ * already on a token, to renew it. */
+export function offersToken(a: AccountView): boolean {
+  return a.provider === "claude" && a.dir !== "" && !a.pending;
+}
+
+/** Whether a Claude session the person starts could use this account's folder, so the opt-in
+ * status line there would see it: not an Add agent token, whose folder only held its sign-in. */
+function tapUseful(a: AccountView): boolean {
+  return a.provider === "claude" && a.logged_in && !a.tap && (!a.keychain || !!a.keeps_folder);
+}
+
+/** What the token sign-in in an account's card says, where it differs from Add agent's. */
+export function tokenSigninText(a: AccountView, s: Signin): string {
+  switch (s.state) {
+    case "open":
+      return `Sign in as ${a.email ?? a.expected_email ?? `the account ${a.label} uses`}. Claude then makes a token that lasts a year, which Yoke keeps in your Keychain and nowhere else. Agents on a token can't use Remote Control or claude.ai connectors. To use another browser or profile, copy the link and paste it there.`;
+    case "saved":
+      return `${a.label} now runs its agents on a one-year token. Agents already running switch at their next restart.`;
+    default:
+      return signinText(s);
+  }
 }
 
 /** A status-line reading older than this may no longer match the account. */
@@ -192,7 +253,13 @@ function nameField(a: AccountView, r: Rename): HTMLElement {
   return input;
 }
 
-function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void, nowSec: number, r: Rename): HTMLElement {
+/** An account card's token sign-in, kept across redraws so a refresh doesn't end it. */
+interface TokenPanels {
+  get: (a: AccountView) => HTMLElement | null;
+  start: (a: AccountView) => void;
+}
+
+function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void, nowSec: number, r: Rename, tokens: TokenPanels): HTMLElement {
   const who = a.email ?? (a.provider === "codex" && a.logged_in ? "Signed in with ChatGPT" : null);
   const meters = a.meter && showsMeter(a)
     ? h(
@@ -210,6 +277,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
         h("div", { class: a.sign_in === "out" && !a.pending ? "meter signed-out" : "meter" }, h("div", { class: "bar empty", role: "meter", "aria-valuenow": "0", "aria-valuetext": meterHint(a), "aria-label": `${a.label} usage` }, h("span")), meterHint(a)),
       );
   const spend = spendLine(a);
+  const token = tokenLine(a, nowSec);
   return h(
     "li",
     { class: "account", "data-id": a.id },
@@ -218,15 +286,18 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
     a.duplicate_of ? h("p", { class: "warn" }, `Looks like a duplicate of ${a.duplicate_of}.`) : null,
     meters,
     spend ? h("p", { class: "muted spend" }, spend) : null,
+    token ? h("p", { class: token.warn ? "warn token-line" : "muted token-line" }, token.text) : null,
     trustRow(a, act),
-    a.provider === "claude" && a.logged_in && !a.tap
+    tapUseful(a)
       ? h("p", { class: "muted" }, `Swarm agents report this account's usage on their own. To also count Claude sessions you start yourself, Yoke can add a status line to ${settingsPath(a)}.`)
       : null,
+    tokens.get(a),
     h(
       "div",
       { class: "row" },
       a.sign_in === "out" && !a.pending && !a.keychain ? btn("Sign in again", () => act("account_sign_in_again", { id: a.id }, `Sign in to ${a.label} in the Terminal window that opened, then come back here.`), "sign-in-again") : null,
-      a.provider === "claude" && a.logged_in && !a.tap ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
+      offersToken(a) ? btn(a.keychain ? "Renew token" : "Use a one-year token", () => tokens.start(a), "use-token") : null,
+      tapUseful(a) ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
       a.duplicate_of ? btn("Keep both", () => act("account_keep_duplicate", { id: a.id }, `Kept ${a.label}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
       btn("Rename", () => r.start(a)),
@@ -333,6 +404,24 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
     }
     await load();
   };
+  // The backend runs one sign-in at a time, so at most one card holds a token sign-in.
+  let tokenFor: { id: string; el: HTMLElement; cancel: () => void } | null = null;
+  const tokens: TokenPanels = {
+    get: (a) => (tokenFor?.id === a.id ? tokenFor.el : null),
+    start: (a) => {
+      tokenFor?.cancel();
+      const p = signinPanel({
+        call: call as <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>,
+        backend: "claude",
+        account: a.id,
+        text: (s) => tokenSigninText(a, s),
+        onSaved: () => void load(),
+      });
+      tokenFor = { id: a.id, el: p.el, cancel: p.cancel };
+      draw();
+      p.begin();
+    },
+  };
   const add = h("form", { class: "row" }, provider, name, h("button", { type: "submit" }, "Add account"));
   add.addEventListener("submit", (ev) => {
     ev.preventDefault();
@@ -351,7 +440,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
       h("p", { class: "help" }, "Each account signs in separately."),
       settingsHelp("Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time. Claude accounts trust your projects, so each project's own Claude settings, hooks and MCP servers can run; Stop trusting projects takes that back."),
       status ? h("p", { class: "notice" }, status) : null,
-      h("ul", { class: "account-list" }, ...list.map((a) => card(a, act, nowSec, rename))),
+      h("ul", { class: "account-list" }, ...list.map((a) => card(a, act, nowSec, rename, tokens))),
       add,
     ];
     el.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));

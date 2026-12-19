@@ -1,7 +1,7 @@
 // The top-of-window warning when a Claude or Codex account nears a plan limit: which account,
 // which window, and what happens next in plain words. Readings come from Settings → Accounts'
 // meters, so this says nothing an account's meter doesn't show.
-import { span, spendWindow, usagePercent, type AccountView, type Window } from "./accounts";
+import { daysLeft, span, spendWindow, TOKEN_WARN_DAYS, tokenEndsSoon, usagePercent, type AccountView, type Window } from "./accounts";
 import { toUiError } from "./logic";
 
 export type LimitLevel = "info" | "warn" | "danger";
@@ -56,16 +56,29 @@ function accountName(a: AccountView): string {
   return a.id === `${a.provider}-default` ? a.label : `${PROVIDER[a.provider]} account “${a.label}”`;
 }
 
-/** The banner naming each account whose sign-in check says it is signed out; null when none is. One
- * being signed in again in Terminal isn't named: its card says what it waits for. An
- * account Yoke couldn't check isn't named: Settings says so on its card. */
-export function signedOutBanner(accounts: AccountView[]): LimitBanner | null {
+/** The banner naming each account whose sign-in check says it is signed out (a one-year token
+ * past its end date included), then each whose token ends within `TOKEN_WARN_DAYS`; null when
+ * none does. One being signed in again in Terminal isn't named: its card says what it waits for.
+ * An account Yoke couldn't check isn't named: Settings says so on its card. */
+export function signedOutBanner(accounts: AccountView[], nowSec: number): LimitBanner | null {
   const out = accounts.filter((a) => a.sign_in === "out" && !a.pending);
-  if (!out.length) return null;
-  const names = out.map(accountName);
-  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  const text = out.length === 1 ? `${list} is signed out and needs to sign in again.` : `${list} are signed out and need to sign in again.`;
-  return { level: "danger", text, key: JSON.stringify(out.map((a) => a.id).sort()) };
+  const soon = accounts.filter((a) => !out.includes(a) && a.logged_in && a.token_ends != null && a.token_ends > nowSec && tokenEndsSoon(a, nowSec));
+  if (!out.length && !soon.length) return null;
+  const and = (names: string[]) => (names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
+  const lines: string[] = [];
+  if (out.length) {
+    const list = and(out.map(accountName));
+    lines.push(out.length === 1 ? `${list} is signed out and needs to sign in again.` : `${list} are signed out and need to sign in again.`);
+  }
+  if (soon.length) {
+    const first = Math.min(...soon.map((a) => a.token_ends!));
+    const d = daysLeft(first, nowSec);
+    const when = d <= 1 ? "within a day" : `in ${d} days`;
+    const list = and(soon.map(accountName));
+    lines.push(soon.length === 1 ? `The one-year token of ${list} ends ${when}. Renew it in Settings.` : `The one-year tokens of ${list} end within ${TOKEN_WARN_DAYS} days, the first ${when}. Renew them in Settings.`);
+  }
+  const key = JSON.stringify([...out.map((a) => a.id).sort(), ...soon.map((a) => `token:${a.id}`).sort()]);
+  return { level: out.length ? "danger" : "warn", text: lines.join(" "), key };
 }
 
 /** Start with the closest limit and include the Claude warning when it needs hand-off advice.

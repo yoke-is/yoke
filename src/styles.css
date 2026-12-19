@@ -359,9 +359,9 @@ input, select { font: inherit; color: inherit; }
 .dialog .hire .actions { justify-content: flex-end; }
 .dialog .hire .account-pick { display: grid; gap: 8px; }
 .dialog .hire select { width: 100%; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
-.dialog .hire .signin { display: grid; gap: 8px; }
-.dialog .hire .signin:empty { display: none; }
-.dialog .hire .signin p { margin: 0; }
+.dialog .hire .signin, .accounts .account .signin { display: grid; gap: 8px; }
+.dialog .hire .signin:empty, .accounts .account .signin:empty { display: none; }
+.dialog .hire .signin p, .accounts .account .signin p { margin: 0; }
 .dialog .hire .device-code { font: 600 20px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; }
 .dialog .hire-status .notice { margin: 0; }
 .dialog .hire-status .code-chip code { font-size: 12px; }
