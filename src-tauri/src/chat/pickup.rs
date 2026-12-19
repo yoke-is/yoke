@@ -164,7 +164,8 @@ fn paused_why(reason: Option<&serde_json::Value>) -> Why {
                 Some((cut, _)) => format!("{}…", &line[..cut]),
                 None => line.to_string(),
             }
-        });
+        })
+        .filter(|says| !says.is_empty());
     Why::Limit(says)
 }
 
@@ -992,6 +993,11 @@ mod tests {
                 serde_json::json!({"paused": format!("rate_limit: {}", "x".repeat(300))}),
                 "queued",
                 format!("Not picked up: AP is paused on a usage limit, so it isn't working on your message “Fix the login page”. The limit says: {}….", "x".repeat(200)),
+            ),
+            (
+                serde_json::json!({"paused": "rate_limit: ..."}),
+                "queued",
+                "Not picked up: AP is paused on a usage limit, so it isn't working on your message “Fix the login page”.".to_string(),
             ),
             // Any other pause, as text or JSON, is only a pause.
             (
