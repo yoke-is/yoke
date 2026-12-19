@@ -32,6 +32,9 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # key, email invites go through the host's own mail app.
 # Google Neural2 speech is off unless SPEECH_ENABLED=true, SPEECH_MONTHLY_CHARS and
 # SPEECH_UNITS_PER_CHAR are positive integers, and the GOOGLE_TTS_API_KEY Worker secret is set.
+# A project's log (optional vars): PROJECT_REQUEST_DAYS (default 7) is how long a request to an agent
+# waits before it expires, PROJECT_ID_DAYS (default 14) how long an id is remembered. Ids are kept longer
+# than requests wait: one set no longer than the wait becomes twice the wait.
 # Memory provisioning: SPARKLE_PARTNER_KEY is a Worker secret (owner role with
 # partner_member:manage). Never put it in vars or the desktop app. Optional vars:
 # SPARKLE_API_URL (default https://api.sparkle.ai/public/v1),
@@ -113,6 +116,7 @@ routes = [
   { pattern = "yoke.is/preview-open/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/preview-*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/rooms*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/api/projects*", zone_name = "yoke.is" },
   { pattern = "yoke.is/s/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/health", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/orgs/*", zone_name = "yoke.is" },
