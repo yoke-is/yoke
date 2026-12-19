@@ -53,6 +53,8 @@ interface SettingsData {
   auto_update: boolean;
   /** The percent of an account's limit at which running agents move to another; 0 is off. */
   switch_at: number;
+  /** Whether the watcher moves agents paused on a limit to another of the person's accounts. */
+  move_paused?: boolean;
   backlog_sweep: boolean;
   /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions, the host's own and their agents'. */
   agent_sessions?: boolean;
@@ -116,7 +118,7 @@ export function focusSettingsSection(label: string) {
 }
 
 /** The Settings screen; built once while open so typing survives re-renders. */
-export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => void, onAccountsRead?: (accounts: AccountView[], sequence: number) => void): HTMLElement {
+export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => void, onAccountsRead?: (accounts: AccountView[], sequence: number) => void, onMovePausedSaved?: (on: boolean) => void): HTMLElement {
   if (view) return view;
   const el = h("section", { class: "settings", "aria-label": "Settings" });
   view = el;
@@ -515,6 +517,16 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         () => { switchSaving = false; });
     });
 
+    const movePausedBox = h("input", { type: "checkbox", name: "move_paused" });
+    movePausedBox.checked = d?.move_paused ?? false;
+    movePausedBox.addEventListener("change", () => {
+      const on = movePausedBox.checked;
+      void save(async () => {
+        const saved = await call<boolean>("set_move_paused", { on });
+        onMovePausedSaved?.(saved);
+      }, on ? "Yoke will move agents paused on a limit to another of your accounts." : "Agents paused on a limit stay paused until you move or resume them.");
+    });
+
     const retireBox = h("input", { type: "checkbox", name: "auto_retire" });
     retireBox.checked = autoRetire.on;
     const delay = h("select", { name: "auto_retire_delay", "aria-label": "Retire after" }, ...[1, 2, 4, 8].map((n) => h("option", { value: String(n * 3600_000) }, shortTime(n * 3600_000))));
@@ -708,7 +720,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Usage limits"),
         h("label", {}, "Move running agents to another of your accounts when theirs reaches ", switchAt),
-        settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name. Agents already paused on a limit move at any setting."),
+        h("label", { class: "check" }, movePausedBox, "Also move agents already paused on a limit"),
+        settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name, so a paused agent's queued tickets, however old, start again. To keep one agent paused, open its ⋯ menu and choose Keep paused on its limit."),
       ),
       macs.element,
       h(

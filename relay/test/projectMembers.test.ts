@@ -115,3 +115,15 @@ it("doesn't tell anyone when the host removes someone who was only waiting", asy
   await p.rooms("DELETE", `/members/${wim.user}`);
   expect((await p.api(p.host, "GET", "/events")).body.events).toEqual([]);
 });
+
+it("takes someone removed out of a log made before it had every table", async () => {
+  const p = await project();
+  const ada = await p.member("ada");
+  const { id } = (await p.api(p.host, "POST", "/channels", { name: "Two", people: [ada.user] })).body;
+  await runInDurableObject(p.stub, (room, ctx) => {
+    ctx.storage.sql.exec("DROP TABLE requests");
+    (room as unknown as { projectLog: unknown }).projectLog = undefined;
+  });
+  expect((await p.rooms("DELETE", `/members/${ada.user}`)).status).toBe(204);
+  expect((await p.api(p.host, "GET", "/channels")).body.channels.find((c: { id: string }) => c.id === id).people).toEqual([]);
+});
