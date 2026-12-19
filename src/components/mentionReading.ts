@@ -85,6 +85,8 @@ export function watchMentionsRead(root: Element | null, items: readonly Watched[
   if (!listening && typeof window !== "undefined") {
     listening = true;
     window.addEventListener("focus", wake);
+    // Time away, however short, isn't reading.
+    window.addEventListener("blur", stop);
     document.addEventListener("visibilitychange", wake);
   }
   const byEl = new Map(items.map((w) => [w.el, w.key]));

@@ -82,6 +82,22 @@ describe("a mention counts as read", () => {
     expect(m.open).toHaveBeenCalledTimes(1);
   });
 
+  it("counting none of a short look away", () => {
+    let front = true;
+    const m = item("p|m1");
+    watchMentionsRead(null, [m], () => front);
+    show(m.el, 1);
+    vi.advanceTimersByTime(READ_MS - 100);
+    front = false;
+    window.dispatchEvent(new Event("blur"));
+    front = true;
+    window.dispatchEvent(new Event("focus"));
+    vi.advanceTimersByTime(READ_MS - 1);
+    expect(m.open).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(m.open).toHaveBeenCalledTimes(1);
+  });
+
   it("each once, when opening one draws the chat again before the next is opened", () => {
     const opened: string[] = [];
     const later = item("p|m2", vi.fn(() => opened.push("m2")));
