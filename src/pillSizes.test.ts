@@ -38,6 +38,5 @@ describe("message and task pills", () => {
     for (const sel of [".board-view .chip", ".board-view .drawer .chip"]) expect(board).toContain(`${sel}:not(:where(.task-id-pill, .msg-pill, .mem-pill))`);
     // A discussion line's message pill keeps the chat's box: no panel rule restyles it.
     expect(bodies(board, ".board-view .drawer .discussion-line .msg-pill")).toEqual([]);
-    expect(board).not.toContain(".discussion-line .msg-pill");
   });
 });

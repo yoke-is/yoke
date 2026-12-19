@@ -80,15 +80,14 @@ export function discussionSignature(lines: DiscussionLine[]): string {
 /**
  * The chat message a post in card `id`'s discussion sends: "re: epic-…" (or "re: task-…") ahead of
  * the words, so it is part of the discussion, after a leading @agent so that agent still gets it.
- * Words that name no agent first go to `holder`, the agent that has the card, when there is one.
+ * Words that open with no @-mention go to `holder`, the agent that has the card, when there is one.
  * `recipient` is the words, which choose who it goes to. A bare "@agent" goes as written, for the
  * chat to turn away as it does there.
  */
 export function discussionMessage(id: string, words: string, cooks: readonly { name: string }[], epic = true, holder?: string | null): { message: string; recipient: string } {
   const typed = words.trim();
   const cook = (name: string | undefined | null) => cooks.find((c) => c.name.toLowerCase() === name?.trim().toLowerCase());
-  const named = cook(leadingMention(typed)?.[1]);
-  const held = named ? undefined : cook(holder);
+  const held = leadingMention(typed) ? undefined : cook(holder);
   const text = held ? `@${held.name} ${typed}` : typed;
   const lead = leadingMention(text);
   const split = lead && cook(lead[1]) ? lead[0].length : 0;

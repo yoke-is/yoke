@@ -109,6 +109,10 @@ describe("discussionMessage", () => {
     expect(discussionMessage("yoke-7k2", "@ash done yet?", cooks, false, "otter").message).toBe("@ash re: task-7k2 done yet?");
     expect(discussionMessage("yoke-7k2", "done yet?", cooks, false, "Dana").message).toBe("re: task-7k2 done yet?");
     expect(discussionMessage("yoke-7k2", "done yet?", cooks, false, null).message).toBe("re: task-7k2 done yet?");
+    // Words opening with a person's name are for them: the holder isn't put ahead of it.
+    expect(discussionMessage("yoke-7k2", "@Dana can you check?", cooks, false, "otter").message).toBe("re: task-7k2 @Dana can you check?");
+    // An epic's holder gets it the same way.
+    expect(discussionMessage("yoke-ep1", "what's left?", cooks, true, "ash").message).toBe("@ash re: epic-ep1 what's left?");
   });
 
   const cooks = [{ name: "otter" }];
