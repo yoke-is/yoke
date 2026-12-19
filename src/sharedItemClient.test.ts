@@ -1005,7 +1005,7 @@ const E0 = "\uE000", E1 = "\uE001";
 it.each(["floor", "full"])("draws what the host's Mac hid as blurs when the item says %s, with nothing under them", async (level) => {
   snapshot = {
     ...task, level, title: `Rotate ${E0}s24${E1} today`, project: `Acme ${E0}n8${E1}`, labels: [`ui`, `${E0}e12${E1}`],
-    text: `Mail ${E0}e12${E1} or call \`${E0}p16${E1}\`, and an unended ${E0}a4`,
+    text: `Mail ${E0}e12${E1} or call \`${E0}p16${E1}\`, see [${E0}n8${E1}'s notes](https://example.test/notes), and an unended ${E0}a4`,
   };
   await open();
   await vi.waitFor(() => expect(document.querySelector("article .redacted")).not.toBeNull());
@@ -1016,9 +1016,11 @@ it.each(["floor", "full"])("draws what the host's Mac hid as blurs when the item
     ["e", "Hidden email", 12],
     ["e", "Hidden email", 12],
     ["p", "Hidden phone number", 16],
+    ["n", "Hidden name", 8],
     ["a", "Hidden street address", 4],
   ]);
   expect(document.querySelector("article code .redacted")).not.toBeNull();
+  expect(document.querySelector("article a.md-link .redacted")).not.toBeNull();
   expect(document.body.textContent).not.toMatch(/[\uE000\uE001]/);
   expect(document.querySelector("h1")!.textContent).toBe(`Rotate ${"\u2007".repeat(24)} today`);
 });

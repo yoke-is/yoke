@@ -46,7 +46,7 @@ pub enum Visibility {
     Members,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Snapshot {
     pub kind: Kind,
     pub id: String,
@@ -206,6 +206,23 @@ struct Saved {
 }
 
 impl Saved {
+    /// Takes in the project's people as they are now, and whether that changed anything. A name
+    /// once known stays hidden; the host's own name, never.
+    fn learn(&mut self, host: Option<String>, names: &[String]) -> bool {
+        let before = (self.host.clone(), self.names.clone());
+        if host.is_some() {
+            self.host = host;
+        }
+        for name in names {
+            if !self.names.contains(name) {
+                self.names.push(name.clone());
+            }
+        }
+        let host = self.host.clone();
+        self.names.retain(|name| Some(name) != host.as_ref());
+        before != (self.host.clone(), self.names.clone())
+    }
+
     fn matches(&self, project: &str, target: &Target, room: &Room) -> bool {
         self.project == project
             && &self.target == target
@@ -556,7 +573,7 @@ impl Shares {
         target: &Target,
         visibility: Visibility,
         hide: bool,
-        snapshot: Option<&Snapshot>,
+        snapshot: &dyn Fn() -> Result<Snapshot, String>,
         room: &Room,
         api: &Api,
         may_send: &dyn Fn() -> bool,
@@ -587,10 +604,11 @@ impl Shares {
         )
         .level();
         let reseal = target.kind != Kind::Message && new != old;
-        let snapshot = match snapshot {
-            Some(snapshot) => Some(snapshot),
-            None if reseal => return Err(NO_LINK.into()),
-            None => None,
+        // Hiding more needs the item's words before anything is sent; hiding less reads them only
+        // after the link is narrowed, so a tracker that can't be read never holds a narrowing back.
+        let widened = match reseal && new > old {
+            true => Some(snapshot()?),
+            false => None,
         };
         shares[at].pending_visibility = Some(visibility);
         self.save(&shares)?;
@@ -600,13 +618,17 @@ impl Shares {
             }
             Ok(())
         };
-        let publish = |shares: &mut Vec<Saved>| -> Result<(), String> {
-            let Some(snapshot) = snapshot.filter(|_| reseal) else {
+        let publish = |shares: &mut Vec<Saved>, read: Option<Snapshot>| -> Result<(), String> {
+            if !reseal {
                 return Ok(());
+            }
+            let snapshot = match read {
+                Some(snapshot) => snapshot,
+                None => snapshot()?,
             };
             let share = &shares[at];
             let redaction = redaction(visibility, hide, &share.host, &share.who, &share.names);
-            let (plain, level) = snapshot_bytes(target, snapshot, &share.who, &redaction)?;
+            let (plain, level) = snapshot_bytes(target, &snapshot, &share.who, &redaction)?;
             let key = B64.decode(&share.key).map_err(|_| LOCAL_READ.to_string())?;
             api.replace_item_share(&share.id, &seal(&key, &plain)?, level, may_send)?;
             shares[at].digest = fingerprint(&plain);
@@ -615,11 +637,15 @@ impl Shares {
             Ok(())
         };
         if new > old {
-            publish(&mut shares)?;
+            publish(&mut shares, widened)?;
             patch(&shares)?;
         } else {
             patch(&shares)?;
-            publish(&mut shares)?;
+            // Narrowed, the relay still holds the more hidden text, which is safe to show. The
+            // refresh loop seals the item again for its new readers when this can't yet.
+            if publish(&mut shares, None).is_err() {
+                shares[at].refresh_pending = true;
+            }
         }
         shares[at].visibility = visibility;
         shares[at].hide = hide;
@@ -641,6 +667,28 @@ impl Shares {
             self.log(&shares[at], "item_hide", undo);
         }
         shares[at].view().ok_or_else(|| NO_LINK.into())
+    }
+
+    /// The project's people as the window knows them now. Hide sensitive data goes on hiding everyone
+    /// the link has known (someone who left included) and starts hiding someone who joined since;
+    /// the refresh loop seals the item again when that changes what it shows.
+    pub fn learn_people(
+        &self,
+        project: &str,
+        target: &Target,
+        room: &Room,
+        host: Option<String>,
+        names: &[String],
+    ) -> Result<(), String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shares = self.load()?;
+        let Some(at) = live_at(&shares, project, target, room) else {
+            return Ok(());
+        };
+        if shares[at].learn(host, names) {
+            self.save(&shares)?;
+        }
+        Ok(())
     }
 
     pub fn revoke(
@@ -740,11 +788,13 @@ impl Shares {
         first.map_or(Ok(()), Err)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn refresh(
         &self,
         project: &str,
         target: &Target,
         snapshot: &Snapshot,
+        people: &[String],
         room: &Room,
         api: &Api,
         may_send: &dyn Fn() -> bool,
@@ -758,6 +808,10 @@ impl Shares {
         let Some(at) = live_at(&shares, project, target, room) else {
             return Ok(false);
         };
+        // Someone who joined since is hidden from this pass on, as Hide sensitive data promises.
+        if shares[at].learn(None, people) {
+            self.save(&shares)?;
+        }
         // The refresh loop reads the tracker, not the window: it keeps the table the link was made with.
         let who = if snapshot.who.is_empty() {
             &shares[at].who
@@ -1170,7 +1224,7 @@ mod tests {
         // The refresh loop's snapshot comes from the tracker, with no table: the link's own is used.
         let (_, changed) = item(Kind::Task, "@Kite took it over.");
         assert!(store
-            .refresh(PROJECT, &target, &changed, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &changed, &[], &room, &api, &|| true)
             .unwrap());
         let put = incoming(&requests);
         assert_eq!(
@@ -1233,7 +1287,7 @@ mod tests {
                 &target,
                 Visibility::Anyone,
                 false,
-                Some(&selected),
+                &|| Ok(selected.clone()),
                 &room,
                 &api,
                 active,
@@ -1248,11 +1302,11 @@ mod tests {
         assert!(patch.starts_with("PATCH "));
         assert_eq!(body(&patch), serde_json::json!({ "visibility": "anyone" }));
         assert!(!reopened
-            .refresh(PROJECT, &target, &selected, &room, &api, active)
+            .refresh(PROJECT, &target, &selected, &[], &room, &api, active)
             .unwrap());
         let (_, changed) = item(Kind::Task, "new selected text");
         assert!(reopened
-            .refresh(PROJECT, &target, &changed, &room, &api, active)
+            .refresh(PROJECT, &target, &changed, &[], &room, &api, active)
             .unwrap());
         let put = incoming(&requests);
         assert!(put.starts_with("PUT "));
@@ -1337,7 +1391,7 @@ mod tests {
         assert_eq!(log(dir.path()).lines().count(), 1);
         assert!(restarted.live_items().unwrap().is_empty());
         assert!(!restarted
-            .refresh(PROJECT, &target, &changed, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &changed, &[], &room, &api, &|| true)
             .unwrap());
     }
 
@@ -1439,7 +1493,7 @@ mod tests {
         assert!(pending.pending == Some(LinkPending::Revoke));
         assert!(restarted.live_items().unwrap().is_empty());
         assert!(!restarted
-            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
             .unwrap());
         restarted.revoke(PROJECT, &target, &room, &api).unwrap();
         let second_delete = incoming(&requests);
@@ -1794,7 +1848,7 @@ mod tests {
                 &target,
                 Visibility::Anyone,
                 false,
-                Some(&snapshot),
+                &|| Ok(snapshot.clone()),
                 &room,
                 &api,
                 &|| true
@@ -1808,7 +1862,7 @@ mod tests {
         assert!(restarted.live_items().unwrap().is_empty());
         let (_, changed) = item(Kind::Task, "New snapshot");
         assert!(!restarted
-            .refresh(PROJECT, &target, &changed, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &changed, &[], &room, &api, &|| true)
             .unwrap());
         let restored = restarted
             .set_visibility(
@@ -1816,7 +1870,7 @@ mod tests {
                 &target,
                 Visibility::Members,
                 false,
-                None,
+                &|| Err("no tracker".into()),
                 &room,
                 &api,
                 &|| true,
@@ -1897,12 +1951,12 @@ mod tests {
             .unwrap();
         let _ = incoming(&requests);
         assert!(store
-            .refresh(PROJECT, &target, &changed, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &changed, &[], &room, &api, &|| true)
             .is_err());
         assert!(incoming(&requests).starts_with("PUT "));
         let restarted = Shares::new(dir.path().into());
         assert!(restarted
-            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
             .unwrap());
         let put = incoming(&requests);
         assert!(put.starts_with("PUT "));
@@ -2134,7 +2188,7 @@ mod tests {
                     &target,
                     visibility,
                     hide,
-                    Some(&snapshot),
+                    &|| Ok(snapshot.clone()),
                     &room,
                     &api,
                     &|| true,
@@ -2200,7 +2254,7 @@ mod tests {
         fs::write(dir.path().join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
         let store = Shares::new(dir.path().into());
         assert!(store
-            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
             .unwrap());
         let put = body(&incoming(&requests));
         assert_eq!(put["level"], "floor");
@@ -2374,7 +2428,7 @@ mod tests {
                     &target,
                     Visibility::Anyone,
                     false,
-                    None,
+                    &|| Err("no tracker".into()),
                     &room,
                     &api,
                     &|| true
@@ -2389,7 +2443,7 @@ mod tests {
                 &target,
                 Visibility::Members,
                 true,
-                None,
+                &|| Err("no tracker".into()),
                 &room,
                 &api,
                 &|| true,
@@ -2400,5 +2454,175 @@ mod tests {
         assert!(store
             .needs_new_link(PROJECT, &target, Visibility::Anyone, true, &room)
             .unwrap());
+    }
+
+    #[test]
+    fn a_link_narrows_even_when_the_tracker_cant_be_read_and_is_sealed_again_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(4, |at, _| match at {
+            0 => reply("201 Created", ""),
+            _ => reply("204 No Content", ""),
+        });
+        let (target, snapshot) = sensitive(Kind::Task);
+        let store = Shares::new(dir.path().into());
+        let link = store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                false,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let _ = incoming(&requests);
+        let unreadable = || -> Result<Snapshot, String> { Err("tracker unavailable".into()) };
+        // Hiding more can't go ahead without the words: nothing is sent and nothing is pending.
+        let err = store.set_visibility(
+            PROJECT,
+            &target,
+            Visibility::Anyone,
+            true,
+            &unreadable,
+            &room,
+            &api,
+            &|| true,
+        );
+        assert!(err.is_err());
+        assert!(requests.recv_timeout(Duration::from_millis(200)).is_err());
+        assert!(store
+            .get(PROJECT, &target, &room)
+            .unwrap()
+            .unwrap()
+            .pending
+            .is_none());
+        // Narrowing goes through on the PATCH alone; the relay keeps the hidden text meanwhile.
+        let narrowed = store
+            .set_visibility(
+                PROJECT,
+                &target,
+                Visibility::Members,
+                true,
+                &unreadable,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        assert!(narrowed.visibility == Visibility::Members);
+        assert_eq!(
+            incoming(&requests).split(' ').next(),
+            Some("PATCH"),
+            "only the PATCH was sent"
+        );
+        assert!(requests.recv_timeout(Duration::from_millis(200)).is_err());
+        // The next pass of the refresh loop seals it for members, as it is.
+        assert!(store
+            .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
+            .unwrap());
+        let put = body(&incoming(&requests));
+        assert_eq!(put["level"], "none");
+        assert!(strings(&decrypt(&link, put["sealed"].as_str().unwrap())).contains("Dana Example"));
+    }
+
+    #[test]
+    fn someone_who_joined_after_the_link_was_made_is_hidden_at_the_next_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(3, |at, _| match at {
+            0 => reply("201 Created", ""),
+            _ => reply("204 No Content", ""),
+        });
+        let (target, mut snapshot) =
+            item(Kind::Task, "Pair with Quill Latecomer, ask Hollis Quent");
+        snapshot.host = Some("Hollis Quent".into());
+        let store = Shares::new(dir.path().into());
+        let link = store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let sealed = body(&incoming(&requests));
+        assert!(strings(&decrypt(&link, sealed["sealed"].as_str().unwrap())).contains("Quill"));
+        // The refresh loop passes the room's members as they are now: no one new, nothing sent.
+        assert!(!store
+            .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
+            .unwrap());
+        // Someone new is hidden at the next pass, without the host touching the link.
+        let people = ["Quill Latecomer".to_string()];
+        assert!(store
+            .refresh(PROJECT, &target, &snapshot, &people, &room, &api, &|| true)
+            .unwrap());
+        let page = strings(&decrypt(
+            &link,
+            body(&incoming(&requests))["sealed"].as_str().unwrap(),
+        ));
+        assert!(
+            !page.contains("Quill") && !page.contains("Latecomer"),
+            "{page}"
+        );
+        assert!(
+            page.contains("Hollis Quent"),
+            "the host's own name stays: {page}"
+        );
+        // A name known as one of the people that is now the host's is no longer hidden.
+        store
+            .learn_people(PROJECT, &target, &room, Some("Quill Latecomer".into()), &[])
+            .unwrap();
+        assert!(store
+            .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
+            .unwrap());
+        let page = strings(&decrypt(
+            &link,
+            body(&incoming(&requests))["sealed"].as_str().unwrap(),
+        ));
+        assert!(page.contains("Quill Latecomer"), "{page}");
+    }
+
+    #[test]
+    fn a_refresh_that_learns_no_one_new_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(1, |_, _| reply("201 Created", ""));
+        let (target, mut snapshot) = item(Kind::Task, "Ask Hollis Quent");
+        snapshot.host = Some("Hollis Quent".into());
+        snapshot.names = vec!["Dana Example".into()];
+        let store = Shares::new(dir.path().into());
+        store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let _ = incoming(&requests);
+        let file = dir.path().join(FILE);
+        let written = || fs::metadata(&file).unwrap().modified().unwrap();
+        let before = written();
+        std::thread::sleep(Duration::from_millis(20));
+        // The room's members may list the host, and the people already known.
+        let people = ["Hollis Quent".to_string(), "Dana Example".to_string()];
+        for _ in 0..2 {
+            assert!(!store
+                .refresh(PROJECT, &target, &snapshot, &people, &room, &api, &|| true)
+                .unwrap());
+        }
+        assert_eq!(
+            written(),
+            before,
+            "the table was saved with nothing new in it"
+        );
     }
 }

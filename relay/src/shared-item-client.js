@@ -333,7 +333,7 @@ function inline(text, refs, mentions) {
     if (code !== undefined) parts.push(el('code', null, ...shown(code)));
     else if (bold !== undefined) parts.push(el('strong', null, ...inline(bold, refs, mentions)));
     else if (label !== undefined) {
-      const link = el('a', 'md-link', label);
+      const link = el('a', 'md-link', ...shown(label));
       link.href = href;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
