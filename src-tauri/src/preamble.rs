@@ -442,7 +442,11 @@ pub(crate) const PULL_SKIPS: &str =
 /// its own claim commit (only that one, found by bd's commit message in what this Mac hasn't
 /// pushed, so other agents' writes here stay), pulls, and when the task now names someone else
 /// takes the next one. If the task turns out free it claims it again. Without `dolt`, or a
-/// commit to revert, it queues the task as before and says the claim isn't sent yet. Each
+/// commit to revert, it queues the task as before and says the claim isn't sent yet. Once the
+/// claim is reverted, a task it can't read the owner of, or can't claim again, is left for
+/// whoever has it. Pushing before queuing means a command cut off between the two leaves a task
+/// claimed with no ticket until someone releases it; queuing first left two cooks on one task,
+/// which nothing noticed. Each
 /// sync gets 150 seconds (`YOKE_SYNC_S`): on a large tracker one takes 5 to 90. The preamble
 /// tells agents to give the command 10 minutes, which covers the room checks and both syncs.
 /// The limit comes from a watchdog in the shell itself: stock macOS has no `timeout`, and a
@@ -482,9 +486,9 @@ gave_up() {{ sent=''; command -v dolt >/dev/null 2>&1 || return 1; b=$(bd where 
 db=\"$b/embeddeddolt/$(jq -r '.dolt_database // empty' \"$b/metadata.json\" 2>/dev/null)\"; [ -d \"$db\" ] || return 1; \
 c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $me [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}'); \
 [ -n \"$c\" ] || return 1; (cd \"$db\" && dolt revert \"$c\" >/dev/null 2>&1) || return 1; \
-sync_or_why pull; p=$?; who=$(bd show \"$1\" --json 2>/dev/null | jq -r 'if type == \"array\" then .[0] else . end | .assignee // empty' 2>/dev/null); \
+sync_or_why pull; p=$?; j=$(bd show \"$1\" --json 2>/dev/null) && who=$(printf '%s' \"$j\" | jq -er 'if type == \"array\" then .[0] else . end | .assignee // \"\"' 2>/dev/null) || {{ who='another cook'; return 0; }}; \
 if [ $p -eq 0 ] && [ -n \"$who\" ] && [ \"$who\" != \"$me\" ]; then sync_or_why push >/dev/null 2>&1; return 0; fi; \
-bd --actor \"$me\" update \"$1\" --claim >/dev/null 2>&1 || return 1; [ $p -eq 0 ] && sync_or_why push && sent=1; return 1; }}; \
+bd --actor \"$me\" update \"$1\" --claim >/dev/null 2>&1 || {{ who='another cook'; return 0; }}; [ $p -eq 0 ] && sync_or_why push && sent=1; return 1; }}; \
 sync_or_why pull || printf 'Could not pull the tracker first (%s); claiming from the copy on this Mac.\\n' \"$why\" >&2; \
 order=$({order}) || exit 2; \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
@@ -495,11 +499,11 @@ who=$(printf '%s' \"$j\" | jq -r 'if type == \"array\" then .[0] else . end | .a
 printf '%s\\n' \"$out\" >&2; exit 2; fi; \
 line=$(printf '%s\\n' \"$order\" | awk -v id=\"$id\" '$1 == id {{ sub(/^[^ ]+  P[^ ]*  /, \"\"); print id \": \" $0; exit }}'); \
 if ! sync_or_why push; then \
-if gave_up \"$id\"; then echo \"$id went to $who on another Mac first, so this takes the next task.\" >&2; continue; fi; \
+if gave_up \"$id\"; then echo \"$id went to $who first, so this takes the next task.\" >&2; continue; fi; \
 [ -n \"$sent\" ] || printf 'Could not send the claim on yet (%s); the next tracker sync will. Another Mac may claim it until then: run bd show %s again before you open a pull request.\\n' \"$why\" \"$id\" >&2; fi; \
 if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
 if bd --actor \"$me\" update \"$id\" --assignee '' --status open >&2; \
-then sync_or_why push >/dev/null 2>&1; echo \"Couldn't queue $id, so it is released.\" >&2; \
+then sync_or_why push || printf 'Could not send the release on yet (%s): run bd show %s, and release it again if it still names %s.\\n' \"$why\" \"$id\" \"$me\" >&2; echo \"Couldn't queue $id, so it is released.\" >&2; \
 else echo \"Couldn't queue $id, and couldn't release it: it is still claimed by $me.\" >&2; fi; exit 2; \
 done; echo 'Nothing in the work order to take.' )"
     )
