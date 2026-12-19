@@ -185,18 +185,25 @@ impl Server for Fake {
 fn the_stand_in_answers_an_import_as_the_relay_does() {
     let text = include_str!("../../../relay/test/fixtures/import-contract.json");
     let contract: Value = serde_json::from_str(text).unwrap();
-    fn fill(v: &Value, run: &Value) -> Value {
+    // "$import" is the latest import's id, "$previous" the one before.
+    fn fill(v: &Value, runs: &[Value]) -> Value {
+        let back = |n: usize| {
+            runs.len()
+                .checked_sub(n)
+                .map_or(Value::Null, |i| runs[i].clone())
+        };
         match v {
-            Value::String(s) if s == "$import" => run.clone(),
-            Value::Array(a) => a.iter().map(|v| fill(v, run)).collect(),
-            Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), fill(v, run))).collect(),
+            Value::String(s) if s == "$import" => back(1),
+            Value::String(s) if s == "$previous" => back(2),
+            Value::Array(a) => a.iter().map(|v| fill(v, runs)).collect(),
+            Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), fill(v, runs))).collect(),
             v => v.clone(),
         }
     }
     let server = Fake::default();
-    let mut run = Value::Null;
+    let mut runs = Vec::new();
     for step in contract["steps"].as_array().unwrap() {
-        let body = step.get("body").map(|b| fill(b, &run));
+        let body = step.get("body").map(|b| fill(b, &runs));
         let got = match server.ask(
             step["method"].as_str().unwrap(),
             step["path"].as_str().unwrap(),
@@ -205,12 +212,13 @@ fn the_stand_in_answers_an_import_as_the_relay_does() {
             Ok(answer) => answer,
             Err(refusal) => json!({ "error": refusal.code }),
         };
-        if run.is_null() && got["import"].is_string() {
-            run = got["import"].clone();
+        if step.get("starts").is_some() {
+            runs.push(got["import"].clone());
         }
-        assert_eq!(got, fill(&step["answer"], &run), "{}", step["say"]);
+        assert_eq!(got, fill(&step["answer"], &runs), "{}", step["say"]);
     }
-    assert!(run.is_string());
+    assert_eq!(runs.len(), 2);
+    assert_ne!(runs[0], runs[1]);
 }
 
 fn row(v: Value) -> Row {
