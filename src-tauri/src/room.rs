@@ -1188,9 +1188,10 @@ const CHANNEL_AGENTS: &str =
     "That agent can't be asked in this channel. Write to one that is in it, or send this in General.";
 const CHANNELS_UNREAD: &str =
     "The host's Yoke couldn't read this project's channels, so the message didn't go. Try again.";
-/// A room starts one Owner's new agent at a time.
+/// An Owner's new agent under a name another one waiting for the host's Approve holds.
 pub const HIRE_NAME_WAITING: &str =
     "A new agent with that name already waits for the host's approval. Choose another name";
+/// A room starts one Owner's new agent at a time.
 pub const HIRE_BUSY: &str = "The host's Mac is still starting another agent. Try again in a moment";
 /// An Owner's new agent whose start ended without saying how it went.
 pub const HIRE_LOST: &str = "The host's Mac couldn't start the agent. Try again";

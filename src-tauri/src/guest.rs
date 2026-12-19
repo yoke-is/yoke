@@ -8104,7 +8104,10 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             &mut seq,
         );
         assert_eq!(again.len(), 1);
-        assert_eq!(h.on_frame(again[0].clone(), &sous, &relay).len(), 1);
+        let back = relayed(h.on_frame(again[0].clone(), &sous, &relay), HOST, &mut seq);
+        assert_eq!(back.len(), 1);
+        g.on_frame(back[0].clone(), Instant::now());
+        assert!(g.is_held(&id) && g.answer(&id).is_none());
         assert_eq!(h.room.held.len(), 1);
         // Another under the same name couldn't start too, so it is turned down now.
         let (twin, _) = ask_with(&mut h, &mut g, &relay, hire("ENG5"), &mut seq, &sous);
