@@ -4,7 +4,8 @@
 
 /** A refusal a client is told: its code and HTTP status. */
 export class Refused extends Error {
-  constructor(readonly code: string, readonly status: number) {
+  /** `task`: which of the tasks sent was refused. */
+  constructor(readonly code: string, readonly status: number, readonly task?: string) {
     super(code);
   }
 }
@@ -84,7 +85,8 @@ const list = (max: number, ok: (v: unknown) => boolean) => (v: unknown) => Array
 const REQUEST_ID = matches(/^[A-Za-z0-9_-]{16,64}$/);
 const TASK_ID = matches(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
 const WORD = matches(/^[a-z][a-z_-]{0,31}$/);
-const TIME = (v: unknown) => typeof v === "string" && v.length <= 40 && Number.isFinite(Date.parse(v));
+/** UTC to the second, as bd writes it: bd rounds anything finer, and its copy would then read as changed. */
+const TIME = (v: unknown) => typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(v) && Number.isFinite(Date.parse(v));
 const NAME = text(100, 1);
 const MEMBER = matches(/^user_\w+$/);
 /** The author of what the server does by itself. No one signs in as it. */
@@ -100,18 +102,27 @@ const TASK_FIELDS: Record<string, (v: unknown) => boolean> = {
   assignee: orNull(NAME),
   labels: list(50, NAME),
   parent: orNull(TASK_ID),
-  dependencies: list(200, (d) => !!d && typeof d === "object" && Object.keys(d).length === 2 && TASK_ID((d as Fields).depends_on_id) && WORD((d as Fields).type)),
+  // `parent` alone says which epic a task is in.
+  dependencies: list(200, (d) => !!d && typeof d === "object" && Object.keys(d).length === 2 && TASK_ID((d as Fields).depends_on_id) && WORD((d as Fields).type) && (d as Fields).type !== "parent-child"),
+  design: text(TEXT_MAX),
+  notes: text(TEXT_MAX),
+  acceptance_criteria: text(TEXT_MAX),
+  external_ref: orNull(text(500)),
+  due_at: orNull(TIME),
   close_reason: orNull(text(TEXT_MAX)),
   defer_until: orNull(TIME),
-  rank: orNull((v) => Number.isInteger(v) && (v as number) >= 1),
+  metadata: (v) => !!v && typeof v === "object" && !Array.isArray(v) && JSON.stringify(v).length <= 16 * 1024,
 };
 /** What only an import may set: the server writes these itself otherwise. */
 const HISTORY_FIELDS: typeof TASK_FIELDS = {
   created_at: TIME,
   created_by: orNull(NAME),
   updated_at: TIME,
+  started_at: orNull(TIME),
   closed_at: orNull(TIME),
 };
+/** Trackers hold comments with pictures written into them, so an old one may be longer than a new one. */
+const OLD_COMMENT: typeof TASK_FIELDS = { author: text(100), text: text(1024 * 1024), created_at: TIME };
 const CHANNEL_FIELDS: typeof TASK_FIELDS = {
   name: text(40, 1),
   agents: orNull(list(50, NAME)),
@@ -143,6 +154,7 @@ export class ProjectLog {
       CREATE TABLE IF NOT EXISTS request_ids (id TEXT PRIMARY KEY, by TEXT NOT NULL, at INTEGER NOT NULL, answer TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS request_ids_by_time ON request_ids (at);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, task TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS import_tasks (id TEXT PRIMARY KEY, task TEXT NOT NULL, comments INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT NOT NULL, agents TEXT, people TEXT);
       CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT);
       CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
@@ -390,10 +402,11 @@ export class ProjectLog {
   createTask(author: Author, body: Fields): Answer {
     const fields = checked(body, TASK_FIELDS);
     if (fields.title === undefined) throw new Refused("bad_title", 400);
-    const now = new Date().toISOString();
+    const now = time();
     const id = `t-${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`;
     const task: Fields = { id, ...NEW_TASK, ...fields, created_at: now, created_by: author.agent ?? author.user, updated_at: now };
     if (task.status === "closed") task.closed_at = now;
+    if (task.status === "in_progress") task.started_at = now;
     return { status: 201, body: this.write(author, id, task, task) };
   }
 
@@ -404,11 +417,12 @@ export class ProjectLog {
     if (if_seq !== undefined && if_seq !== seq) throw new Refused("changed", 409);
     const changes = { ...checked(body, TASK_FIELDS) };
     if (!Object.keys(changes).length) throw new Refused("no_change", 400);
-    const now = new Date().toISOString();
+    const now = time();
     changes.updated_at = now;
     if (changes.status !== undefined && (changes.status === "closed") !== (task.status === "closed")) {
       changes.closed_at = changes.status === "closed" ? now : null;
     }
+    if (changes.status === "in_progress" && !task.started_at) changes.started_at = now;
     return { status: 200, body: this.write(author, id, { ...task, ...changes }, changes) };
   }
 
@@ -419,32 +433,66 @@ export class ProjectLog {
     return { status: 201, body: { id: task, seq: this.append(author, "comment", task, data) } };
   }
 
-  /** Takes tasks, with their comments, from where the project kept them before. One already here is
-   *  left as it is and named in `skipped`. */
-  importTasks(author: Author, tasks: unknown): Answer {
-    if (!Array.isArray(tasks) || tasks.length > IMPORT_MAX) throw new Refused("bad_tasks", 400);
-    const skipped: string[] = [];
+  /** Holds a batch of the tasks a project kept in bd, out of sight until `finishImport`. `first`
+   *  starts over, so an import that failed part way can be run again. */
+  stageImport(tasks: unknown, first: unknown): Answer {
+    if (!Array.isArray(tasks) || tasks.length > IMPORT_MAX || (first !== undefined && first !== true)) throw new Refused("bad_tasks", 400);
+    if (first) this.sql.exec("DELETE FROM import_tasks");
     for (const t of tasks) {
       if (!t || typeof t !== "object" || !TASK_ID(t.id)) throw new Refused("bad_tasks", 400);
-      const { id, comments = [], ...rest } = t as Fields & { id: string };
-      const fields = checked(rest, { ...TASK_FIELDS, ...HISTORY_FIELDS });
-      if (fields.title === undefined || !Array.isArray(comments)) throw new Refused("bad_tasks", 400);
-      if (this.sql.exec("SELECT 1 FROM tasks WHERE id = ?", id).toArray().length) {
-        skipped.push(id);
-        continue;
+      const { id, comments = [], ...fields } = t as Fields & { id: string };
+      try {
+        if (checked(fields, { ...TASK_FIELDS, ...HISTORY_FIELDS }).title === undefined) throw new Refused("bad_title", 400);
+        if (!list(Infinity, (c) => !!c && typeof c === "object" && Object.keys(c).length === 3 && !!checked(c as Fields, OLD_COMMENT))(comments)) throw new Refused("bad_comments", 400);
+      } catch (e) {
+        throw e instanceof Refused ? new Refused(e.code, e.status, id) : e;
       }
-      const now = new Date().toISOString();
-      const task = { id, ...NEW_TASK, created_at: now, created_by: null, updated_at: now, ...fields };
-      this.write(author, id, task, task);
-      for (const c of comments) {
-        if (!c || typeof c !== "object") throw new Refused("bad_comments", 400);
-        const comment = checked(c, { author: text(100), text: text(TEXT_MAX), created_at: TIME });
-        this.append(author, "comment", id, { ...comment, imported: true });
-      }
+      if (this.sql.exec("SELECT 1 FROM import_tasks WHERE id = ?", id).toArray().length) throw new Refused("task_twice", 409, id);
+      this.sql.exec("INSERT INTO import_tasks (id, task, comments) VALUES (?, ?, ?)", id, JSON.stringify({ id, ...fields, comments }), (comments as unknown[]).length);
     }
-    return { status: 200, body: { imported: tasks.length - skipped.length, skipped } };
+    return { status: 200, body: this.staged() };
+  }
+
+  private staged(): { tasks: number; comments: number } {
+    return this.sql.exec<{ tasks: number; comments: number }>("SELECT count(*) AS tasks, coalesce(sum(comments), 0) AS comments FROM import_tasks").one();
+  }
+
+  /** What an import holds, exactly as it would be kept, for whoever sent it to compare with bd. */
+  readImport(after: number): { tasks: Fields[]; next: number | null } {
+    const tasks: Fields[] = [];
+    let chars = 0, next = after;
+    for (const row of this.sql.exec<{ n: number; task: string }>("SELECT rowid AS n, task FROM import_tasks WHERE rowid > ? ORDER BY rowid", after)) {
+      if (chars >= PAGE_CHARS) return { tasks, next };
+      chars += row.task.length;
+      next = row.n;
+      tasks.push(JSON.parse(row.task));
+    }
+    return { tasks, next: null };
+  }
+
+  /** Makes a compared import the project's tasks. The counts are what the sender compared: were a batch
+   *  lost or added since, nothing moves. Its events aren't told one by one: clients page through them. */
+  finishImport(author: Author, body: Fields): Answer {
+    const held = this.staged();
+    if (body.tasks !== held.tasks || body.comments !== held.comments) throw new Refused("import_differs", 409);
+    for (let at = 0; ;) {
+      const row = this.sql.exec<{ n: number; task: string }>("SELECT rowid AS n, task FROM import_tasks WHERE rowid > ? ORDER BY rowid LIMIT 1", at).toArray()[0];
+      if (!row) break;
+      at = row.n;
+      const { comments, ...fields } = JSON.parse(row.task) as Fields & { id: string; comments: Fields[] };
+      const now = time();
+      const task = { ...NEW_TASK, created_at: now, created_by: null, updated_at: now, ...fields };
+      this.write(author, fields.id, task, task);
+      for (const c of comments) this.append(author, "comment", fields.id, { ...c, imported: true });
+      this.fresh = [];
+    }
+    this.sql.exec("DELETE FROM import_tasks");
+    return { status: 200, body: { ...held, seq: this.head() } };
   }
 }
+
+/** Now, to the second as bd keeps time, so a task reads the same in both. */
+const time = () => `${new Date().toISOString().slice(0, 19)}Z`;
 
 type Row = { seq: number; at: number; by: string; agent: string | null; kind: string; ref: string; data: string };
 
