@@ -126,3 +126,22 @@ it("keeps Stopping… and its poll when a read of the Mac's file fails", async (
     vi.useRealTimers();
   }
 });
+
+it("reads again when its first read fails, and then learns of a stop the Mac is still trying", async () => {
+  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping" }];
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const app = await import("./app");
+  vi.mocked(app.call).mockRejectedValueOnce(new Error("busy"));
+  const { liveStreamStatus, POLL_MS } = await import("./liveStream");
+  const { element: status, dispose } = liveStreamStatus("p");
+  disposers.push(dispose);
+  document.body.append(status);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(status.hidden).toBe(true);
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(status.textContent).toBe("Stopping…");
+  } finally {
+    vi.useRealTimers();
+  }
+});

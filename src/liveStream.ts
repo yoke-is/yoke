@@ -74,18 +74,21 @@ export function liveStreamStatus(project: string): { element: HTMLElement; dispo
   };
   const listening = new AbortController();
   let polling: ReturnType<typeof setTimeout> | undefined;
+  let failures = 0;
   const read = async () => {
     if (listening.signal.aborted) return;
     // A read that fails keeps what was shown: an unconfirmed stop never looks finished.
     let failed = false;
-    try { streams = await call<StreamView[]>("stream_state", { id: project }); }
-    catch { failed = true; }
+    try { streams = await call<StreamView[]>("stream_state", { id: project }); failures = 0; }
+    catch { failed = true; failures++; }
     if (listening.signal.aborted) return;
     render();
     // The Mac keeps trying a stop the relay hasn't confirmed; its file says when one is confirmed.
     // A read that failed is tried again too, so a first one that fails still learns of a stop.
     clearTimeout(polling);
-    if (failed || streams.some((s) => s.state === "stopping")) polling = setTimeout(() => void read(), POLL_MS);
+    // Failing reads are tried less often each time, up to once a minute.
+    const wait = failed ? Math.min(POLL_MS * 2 ** (failures - 1), 60_000) : POLL_MS;
+    if (failed || streams.some((s) => s.state === "stopping")) polling = setTimeout(() => void read(), wait);
   };
   const stop = async () => {
     stopping = true;
