@@ -128,7 +128,8 @@ pub struct Pending {
 pub const PENDING_FOR: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// An https server, or plain http on this Mac's loopback (a server under test): a host of
-/// letters, digits, dots and dashes, and at most a numeric port, nothing else.
+/// dot-separated labels of letters, digits and inner dashes, and at most a port from 1 to 65535,
+/// nothing else (no path, so not even a trailing slash).
 fn server_ok(server: &str) -> bool {
     host_port(server).is_some()
 }
@@ -144,13 +145,19 @@ fn host_port(server: &str) -> Option<&str> {
         Some((h, p)) => (h, Some(p)),
         None => (rest, None),
     };
-    let host_ok = !host.is_empty()
-        && host.len() <= 253
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
-    let port_ok =
-        port.is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()));
+    let host_ok = host.len() <= 253
+        && host.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    let port_ok = port.is_none_or(|p| {
+        p.len() <= 5
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().is_ok_and(|n| n > 0)
+    });
     (host_ok && port_ok).then_some(rest)
 }
 
@@ -226,7 +233,7 @@ pub fn pair(
     let sig = key.sign(&pairing(user, nonce, &machine, key.public()));
     let signed = json!({"key": key.public(), "machine": machine, "name": mac_name(), "sig": sig});
     let pending = Pending {
-        server: server.trim_end_matches('/').to_string(),
+        server: server.to_string(),
         user: user.to_string(),
         until: std::time::Instant::now() + PENDING_FOR,
     };
@@ -234,23 +241,27 @@ pub fn pair(
 }
 
 /// `node.paired {server, user, node}`: the server took this node's key; saved for the
-/// connection. Only the server and account the person just confirmed with `node.pair`, once,
-/// and only this key's node id: no caller can point the node at another server.
+/// connection. Only the server and account the person just confirmed with `node.pair`, and only
+/// this key's node id: no caller can point the node at another server. The server's name is
+/// compared without regard to case, as hosts are; [`host_port`] lets it hold nothing else.
 pub fn paired(
     key: &NodeKey,
     dir: &Path,
-    pending: Option<Pending>,
+    pending: Option<&Pending>,
     params: &Map<String, Value>,
 ) -> Result<Paired, String> {
-    let p: Paired = serde_json::from_value(Value::Object(params.clone()))
+    let mut p: Paired = serde_json::from_value(Value::Object(params.clone()))
         .map_err(|_| "node.paired sends server, user and node".to_string())?;
     p.check()?;
-    let confirmed = pending.is_some_and(|c| {
-        c.server == p.server && c.user == p.user && std::time::Instant::now() < c.until
-    });
-    if !confirmed {
+    let Some(c) = pending.filter(|c| {
+        c.server.eq_ignore_ascii_case(&p.server)
+            && c.user == p.user
+            && std::time::Instant::now() < c.until
+    }) else {
         return Err("node.paired comes only after node.pair, for the server and account the person confirmed".into());
-    }
+    };
+    // Saved as the person confirmed it.
+    p.server = c.server.clone();
     if p.node != key.id() {
         return Err("that node id isn't this node's key".into());
     }
@@ -334,11 +345,74 @@ mod tests {
             ok("user_abc", NONCE, "http://yoke.is"),
             ok("user_abc", NONCE, "https://yoke.is\\.evil.example"),
             ok("user_abc", NONCE, "https://yoke.is:x"),
+            ok("user_abc", NONCE, "https://yoke.is/"),
+            ok("user_abc", NONCE, "https://yoke.is:"),
+            ok("user_abc", NONCE, "https://yoke.is:0"),
+            ok("user_abc", NONCE, "https://yoke.is:65536"),
+            ok("user_abc", NONCE, "https://yoke.is:99999"),
+            ok("user_abc", NONCE, "https://yoke.is:+443"),
+            ok("user_abc", NONCE, "https://yoke.is:000080"),
+            ok("user_abc", NONCE, "https://.yoke.is"),
+            ok("user_abc", NONCE, "https://yoke.is."),
+            ok("user_abc", NONCE, "https://yoke..is"),
+            ok("user_abc", NONCE, "https://."),
+            ok("user_abc", NONCE, "https://.."),
+            ok("user_abc", NONCE, "https://-"),
+            ok("user_abc", NONCE, "https://-yoke.is"),
+            ok("user_abc", NONCE, "https://yoke-.is"),
+            ok("user_abc", NONCE, &format!("https://{}.is", "a".repeat(64))),
+            ok("user_abc", NONCE, "https://"),
             json!({"user": "user_abc", "nonce": NONCE}),
         ] {
             assert!(pair(&key, &yes, &uuid, &params(p.clone())).is_err(), "{p}");
         }
         assert_eq!(yes.asked(), 0);
+        for good in [
+            "https://yoke.is",
+            "https://Yoke.is",
+            "https://relay-staging.yoke.is:65535",
+            "https://a.b:1",
+            "http://127.0.0.1:8787",
+            "http://localhost:1",
+        ] {
+            assert!(server_ok(good), "{good}");
+        }
+    }
+
+    #[test]
+    fn a_failed_atomic_write_leaves_no_file_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        // The rename fails: a folder with something in it sits where the file goes.
+        std::fs::create_dir(dir.path().join(SERVER_FILE)).unwrap();
+        std::fs::write(dir.path().join(SERVER_FILE).join("x"), "x").unwrap();
+        assert!(write_atomic(dir.path(), SERVER_FILE, b"{}").is_err());
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [SERVER_FILE], "no temp file left");
+        // The create fails: there is no folder.
+        assert!(write_atomic(&dir.path().join("none"), SERVER_FILE, b"{}").is_err());
+    }
+
+    #[test]
+    fn paired_takes_the_confirmed_server_in_any_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = crate::yoked::key::for_test();
+        let confirmed = Pending {
+            server: "https://Yoke.IS".into(),
+            user: "user_abc".into(),
+            until: std::time::Instant::now() + PENDING_FOR,
+        };
+        let p = json!({"server": "https://yoke.is", "user": "user_abc", "node": key.id()});
+        let saved = paired(&key, dir.path(), Some(&confirmed), &params(p)).unwrap();
+        assert_eq!(
+            saved.server, "https://Yoke.IS",
+            "as the person confirmed it"
+        );
+        // The account id is not a host: its case counts.
+        let p = json!({"server": "https://yoke.is", "user": "user_ABC", "node": key.id()});
+        assert!(paired(&key, dir.path(), Some(&confirmed), &params(p)).is_err());
     }
 
     #[test]
@@ -397,12 +471,12 @@ mod tests {
             ),
         ] {
             assert!(
-                paired(&key, dir.path(), pending, &params(bad.clone())).is_err(),
+                paired(&key, dir.path(), pending.as_ref(), &params(bad.clone())).is_err(),
                 "{bad}"
             );
             assert_eq!(Paired::read(dir.path(), &key), None);
         }
-        let p = paired(&key, dir.path(), Some(confirmed), &params(ok)).unwrap();
+        let p = paired(&key, dir.path(), Some(&confirmed), &params(ok)).unwrap();
         assert_eq!(Paired::read(dir.path(), &key), Some(p.clone()));
         // Another key's file isn't this node's: one kept from before an unpairing is no use.
         let other = crate::yoked::key::for_test();

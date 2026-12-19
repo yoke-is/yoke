@@ -1425,23 +1425,53 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
             .contains("after node.pair"),
         "{r:?}"
     );
+    // A refused node.paired, or one whose save fails, leaves the person's confirm for the right one.
     let saved = json!({"server": "https://yoke.is", "user": "user_abc", "node": key.id()});
+    // The save fails: a folder with something in it sits where server.json goes.
+    let blocker = super::pairing::Paired::path(&n.dir);
+    fs::create_dir(&blocker).unwrap();
+    fs::write(blocker.join("x"), "x").unwrap();
     let r = c.ask("p5b", "node.paired", saved.clone());
+    fs::remove_dir_all(&blocker).unwrap();
+    assert!(
+        body(&r)["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("couldn't save the pairing"),
+        "the refused p5a left the confirm in place: {r:?}"
+    );
+    let r = c.ask("p5", "node.paired", saved.clone());
+    assert_eq!(body(&r)["result"], key.id(), "{r:?}");
+    // Saved, it is spent.
+    let r = c.ask("p5c", "node.paired", saved.clone());
     assert!(
         body(&r)["error"]
             .as_str()
             .unwrap()
             .contains("after node.pair"),
-        "spent by the refusal: {r:?}"
+        "{r:?}"
     );
-    let r = c.ask(
-        "p4b",
-        "node.pair",
-        json!({"server": "https://yoke.is", "user": "user_abc", "nonce": "D".repeat(43)}),
-    );
+    // An unpairing forgets a confirm not yet used.
+    let again = json!({"server": "https://yoke.is", "user": "user_abc", "nonce": "D".repeat(43)});
+    let r = c.ask("p4b", "node.pair", again);
     assert_eq!(body(&r)["ok"], true, "{r:?}");
-    let r = c.ask("p5", "node.paired", saved);
-    assert_eq!(body(&r)["result"], key.id());
+    let r = c.ask("u1", "node.unpaired", json!({}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let r = c.ask("p5d", "node.paired", saved.clone());
+    assert!(
+        body(&r)["error"]
+            .as_str()
+            .unwrap()
+            .contains("after node.pair"),
+        "{r:?}"
+    );
+    // A server named in another case is the same server, saved as the person confirmed it.
+    let lower = json!({"server": "https://yoke.is", "user": "user_abc", "nonce": "E".repeat(43)});
+    let r = c.ask("p4c", "node.pair", lower);
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let upper = json!({"server": "https://Yoke.IS", "user": "user_abc", "node": key.id()});
+    let r = c.ask("p5e", "node.paired", upper);
+    assert_eq!(body(&r)["result"], key.id(), "{r:?}");
     let r = c.ask("s1", "node.status", json!({}));
     assert_eq!(body(&r)["paired"]["node"], key.id());
 
@@ -1839,4 +1869,71 @@ fn a_roster_that_doesnt_read_is_kept_aside_not_saved_over() {
         .collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(fs::read_to_string(dir.join(&kept[0])).unwrap(), "{not json");
+}
+
+#[test]
+fn key_loop_logs_each_change_and_takes_the_key_once_it_reads() {
+    use super::key::KeyError;
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let key = super::key::for_test();
+    let public = key.public().to_string();
+    let mut reads = vec![
+        Err(KeyError::Failed("not ready".into())),
+        Err(KeyError::Failed("not ready".into())),
+        Err(KeyError::Locked),
+        Err(KeyError::Failed("not ready".into())),
+        Ok(key),
+    ]
+    .into_iter();
+    let mut said = Vec::new();
+    let quit = AtomicBool::new(false);
+    super::key_loop_with(
+        &n.shared,
+        Duration::from_millis(1),
+        &quit,
+        &mut || reads.next().expect("read again after the key"),
+        &mut |m| said.push(m.to_string()),
+    );
+    assert_eq!(said, ["not ready", super::server::LOCKED, "not ready"]);
+    let s = n.shared.lock();
+    assert!(
+        matches!(&s.node_key, super::server::KeyState::Ready(k) if k.public() == public),
+        "the key is in place"
+    );
+}
+
+#[test]
+fn key_loop_quits_promptly_while_it_waits() {
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let quit = AtomicBool::new(false);
+    let started = std::time::Instant::now();
+    // one-shot: one thread that sets quit once, joined when the scope ends.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            quit.store(true, Ordering::SeqCst);
+        });
+        super::key_loop_with(
+            &n.shared,
+            Duration::from_secs(60),
+            &quit,
+            &mut || Err(super::key::KeyError::Failed("not ready".into())),
+            &mut |_| {},
+        );
+    });
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "quit after {:?}, not after the 4-minute wait",
+        started.elapsed()
+    );
 }
