@@ -226,6 +226,7 @@ describe("relay routes", () => {
   it("refuses an answer that settles nothing", async () => {
     await expect(missingRelayRoutes(["/api/account"], async (p) => p === "/api/account" ? { status: 503, body: "" } : site(p))).rejects.toThrow("/api/account: HTTP 503");
     await expect(missingRelayRoutes(["/api/account"], async () => ({ status: 200, body: "hi" }))).rejects.toThrow(/expected the site's 404, got HTTP 200/);
+    await expect(missingRelayRoutes(["/api/account"], async (p) => ({ status: 404, body: `no ${p}` }))).rejects.toThrow(/differs from path to path/);
   });
 
   it("blocks the release until the relay is deployed or the gap is waived", () => {

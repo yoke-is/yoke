@@ -129,9 +129,11 @@ export async function missingRelayRoutes(routes, get) {
     if (status === 429 || status >= 500) throw new Error(`https://yoke.is${path}: HTTP ${status}`);
     return `${status} ${body}`;
   };
+  // Two such paths must get one answer: if it varied, no route would ever match it and all would pass.
   const control = async (path) => {
-    const answer = await ask(path);
+    const [answer, again] = await Promise.all([ask(path), ask(`${path}-2`)]);
     if (!answer.startsWith("404 ")) throw new Error(`https://yoke.is${path}: expected the site's 404, got HTTP ${answer.slice(0, 3)}`);
+    if (answer !== again) throw new Error(`https://yoke.is${path}: the site's 404 differs from path to path, so a missing route can't be told`);
     return answer;
   };
   const [api, page] = await Promise.all([control("/api/release-gate"), control("/release-gate")]);
