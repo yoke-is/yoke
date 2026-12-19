@@ -991,9 +991,15 @@ export class Room extends DurableObject<RoomEnv> {
     // The header could be anyone's; only this room's own name gives its id.
     if (room && !this.meta("listed") && !this.meta("shares_closed") && this.access(caller.user) && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) {
       // Its creator is told what deleting their account erases from their list of rooms, which a
-      // room older than that list isn't in. Nothing is written if it can't be listed.
-      await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(this.meta("owner")!)).noteRoom(room, this.meta("org")!);
-      this.setMeta("listed", "1");
+      // room older than that list isn't in. Nothing is written if it can't be listed; a read still
+      // goes ahead, unlisted, and the next call tries the list again.
+      try {
+        await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(this.meta("owner")!)).noteRoom(room, this.meta("org")!);
+        this.setMeta("listed", "1");
+      } catch (e) {
+        if (method !== "GET") throw e;
+        console.error("listing a room failed; its read went ahead unlisted:", e);
+      }
     }
     // No await from here on, so a Remove, a new role or the creator's account deletion that landed meanwhile counts.
     if (this.meta("shares_closed")) return error("not_found", 404);

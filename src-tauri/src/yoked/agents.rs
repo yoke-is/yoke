@@ -240,7 +240,7 @@ impl Agents {
         for a in by_id.values_mut() {
             match a.life {
                 Life::Starting => a.life = Life::Unconfirmed,
-                Life::Running if !a.session_runs(&procs) => a.life = Life::Exited,
+                Life::Running if !a.runs(&procs) => a.life = Life::Exited,
                 _ => {}
             }
         }
@@ -261,7 +261,7 @@ impl Agents {
         self.by_id.get(id)
     }
 
-    /// Every agent, one `running` shown as `exited` once nothing in its session runs. One still
+    /// Every agent, one `running` shown as `exited` once nothing of it runs. One still
     /// running from before the node restarted stays `running`, with Stop, until it ends: the node
     /// can't talk to it, but global Stop and the socket's agent check still count it.
     pub fn list(&self) -> Vec<Agent> {
@@ -271,7 +271,7 @@ impl Agents {
             .values()
             .cloned()
             .map(|mut a| {
-                if a.life == Life::Running && !a.session_runs(&procs) {
+                if a.life == Life::Running && !a.runs(&procs) {
                     a.life = Life::Exited;
                 }
                 a
@@ -347,10 +347,10 @@ impl Agents {
 }
 
 impl Agent {
-    /// Whether anything in the session its pid leads still runs, in `procs`.
-    fn session_runs(&self, procs: &[tree::Proc]) -> bool {
+    /// Whether anything in the session its pid leads, or started for it, still runs, in `procs`.
+    fn runs(&self, procs: &[tree::Proc]) -> bool {
         self.pid
-            .is_some_and(|p| tree::session_runs(procs, p, self.started))
+            .is_some_and(|p| tree::runs(procs, p, self.started, &self.id))
     }
 
     /// Whether its own process still runs and leads its session, as one this node started does.
@@ -425,7 +425,7 @@ pub fn spawn(
         .current_dir(folder)
         .env("PATH", path)
         .env("YOKE_NODE_FD", AGENT_FD.to_string())
-        .env("YOKE_AGENT", agent)
+        .env(tree::AGENT_VAR, agent)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -663,10 +663,21 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
     };
     let procs = tree::snapshot();
     if a.life == Life::Running && a.leads(&procs) {
-        return (Outcome::Cancelled, tree::end(pid, grace));
+        return (Outcome::Cancelled, tree::end(pid, &a.id, grace));
     }
     // The kernel never gives out a pid still in use as a session's id, so while anything of
     // the session runs it is still this agent's; a pid given out since is told by its start.
-    let ended = !a.session_runs(&procs) || tree::end(pid, grace);
+    // Once it isn't, what was started for the agent is ended from one of those processes, never
+    // from the old pid, whose process and session are someone else's now.
+    let ended = if tree::session_runs(&procs, pid, a.started) {
+        tree::end(pid, &a.id, grace)
+    } else if let Some(p) = procs
+        .iter()
+        .find(|p| p.agent.as_deref() == Some(a.id.as_str()) && !tree::zombie(p.pid))
+    {
+        tree::end(p.pid, &a.id, grace)
+    } else {
+        true
+    };
     (Outcome::AlreadyFinished, ended)
 }
