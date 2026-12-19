@@ -1,17 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { countMarks, countParts, countsLabel, markOf } from "./agentCountsLogic";
+import { addCounts, countMarks, countParts, countsLabel } from "./agentCountsLogic";
 
 describe("agent counts", () => {
-  it("reads a row's mark colour from its class, and nothing else", () => {
-    expect(markOf("agent busy ok mark-green")).toBe("green");
-    expect(markOf("agent idle idle mark-gray remote-cook")).toBe("gray");
-    expect(markOf("agent mark-red")).toBe("red");
-    expect(markOf("agent agent-child")).toBeNull();
-    expect(markOf("agent mark-greenish")).toBeNull();
-  });
-
   it("counts each colour", () => {
-    expect(countMarks(["green", "gray", "green", null, "red"])).toEqual({ green: 2, gray: 1, amber: 0, red: 1, stopped: 0 });
+    expect(countMarks(["green", "gray", "green", "red"])).toEqual({ green: 2, gray: 1, amber: 0, red: 1, stopped: 0 });
+    expect(addCounts(countMarks(["green", "gray"], 1), countMarks(["red", "gray"]))).toEqual({ green: 1, gray: 2, amber: 0, red: 1, stopped: 1 });
   });
 
   it("always shows working and idle once there is an agent, waiting and need you only when one is", () => {
@@ -21,7 +14,6 @@ describe("agent counts", () => {
     ]);
     expect(countParts(countMarks(["gray", "amber", "red"])).map((p) => p.color)).toEqual(["green", "gray", "amber", "red"]);
     expect(countParts(countMarks([]))).toEqual([]);
-    expect(countParts(countMarks([null]))).toEqual([]);
   });
 
   it("says the counts in words", () => {

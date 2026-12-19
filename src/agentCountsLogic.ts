@@ -15,19 +15,18 @@ const PARTS: readonly { color: LightColor; word: string; always: boolean }[] = [
   { color: "red", word: "need you", always: false },
 ];
 
-const MARK = /(?:^|\s)mark-(red|amber|green|gray)(?:\s|$)/;
 
-/** The mark colour an agent row is drawn in, from its class (`mark-green`), or null. */
-export function markOf(className: string): LightColor | null {
-  return (MARK.exec(className)?.[1] as LightColor | undefined) ?? null;
+/** How many of `colors` are each colour. `stopped` is how many of them are stopped agents, which
+ *  are drawn gray. */
+export function countMarks(colors: readonly LightColor[], stopped = 0): MarkCounts {
+  const c: MarkCounts = { green: 0, gray: 0, amber: 0, red: 0, stopped };
+  for (const color of colors) c[color]++;
+  return c;
 }
 
-/** How many of `colors` are each colour; a row with no colour counts as none. `stopped` is how
- *  many of them are stopped agents, which are drawn gray. */
-export function countMarks(colors: readonly (LightColor | null)[], stopped = 0): MarkCounts {
-  const c: MarkCounts = { green: 0, gray: 0, amber: 0, red: 0, stopped };
-  for (const color of colors) if (color) c[color]++;
-  return c;
+/** Two sets of counts added together, as a person's row adds up their Macs'. */
+export function addCounts(a: MarkCounts, b: MarkCounts): MarkCounts {
+  return { green: a.green + b.green, gray: a.gray + b.gray, amber: a.amber + b.amber, red: a.red + b.red, stopped: a.stopped + b.stopped };
 }
 
 /** What the gray count is: idle agents, stopped ones (as everything is after a Stop), or both. */
