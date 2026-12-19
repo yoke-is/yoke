@@ -57,8 +57,8 @@ pub fn program_arguments(home: &Path) -> Vec<String> {
     vec![binary(home).to_string_lossy().into_owned(), "run".into()]
 }
 
-/// The launchd agent: started at login and restarted whenever it exits, except after a clean
-/// exit (an unpaired `yoked` exits 0 and stays down).
+/// The launchd agent, one per account (in `gui/<uid>`): started at login and restarted whenever
+/// it exits, except after a clean exit (a second `yoked` that finds the lock held exits 0).
 pub fn launchd_plist(home: &Path) -> String {
     let args: String = program_arguments(home)
         .iter()
@@ -90,11 +90,13 @@ fn xml_escape(s: &str) -> String {
 pub const MACHINE_FILE: &str = "machine.json";
 pub const CALL_SOCKET: &str = "call.sock";
 
-/// `machine.json`, written by pairing, read by `yoked` at each start. With none, this Mac isn't
-/// paired and `yoked` exits 0.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `machine.json`, written by pairing over SSH, read by `yoked` at each start. With none, `yoked`
+/// runs this Mac's own agents with the defaults.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
-    /// Who paired this Mac: the public key of their own Mac's node, as `Connected::key` writes it.
+    /// Who paired this Mac: the public key of their own Mac's node, as `Connected::key` writes it;
+    /// empty for a node no other Mac paired.
+    #[serde(default)]
     pub owner: String,
     /// The folders of the projects paired with this Mac, absolute paths.
     #[serde(default)]

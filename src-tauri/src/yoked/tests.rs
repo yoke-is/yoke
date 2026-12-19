@@ -602,10 +602,26 @@ fn the_node_pings_and_drops_a_silent_client() {
 /// that aren't its own, each answer a line of `answers.txt`; lists any fd from 4 to 9 it
 /// inherited in `leaked.txt`; then waits for ever.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
+[ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
+ask() { printf '%s\n' "$1" >&3; read -r line <&3; printf '%s\n' "$line" >> answers.txt; }
+if [ -f sock.txt ]; then
+  perl -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1;
+    print $s qq({"request":"c0","method":"connect","versions":[1,1]}\n{"request":"r1","method":"resume"}\n);
+    shutdown($s, 1); print while <$s>;' "$(cat sock.txt)" > sock-answer.txt
+  echo done >> sock-done.txt
+  wait; exit 0
+fi
+if [ -f start.txt ]; then
+  mv start.txt started.txt
+  printf '%s\n' '{"request":"g1","method":"start_agent","name":"helper","prompt":"help"}' >&3
+  read -r line <&3; printf '%s\n' "$line" > start-answer.txt
+  printf '%s\n' '{"request":"g2","method":"start_agent","name":"x","prompt":"y","folder":"/"}' >&3
+  read -r line <&3; printf '%s\n' "$line" >> start-answer.txt
+  wait; exit 0
+fi
 sleep 1000 & echo $! > bg.pid
 perl -e 'use POSIX; POSIX::setsid(); sleep 1000' & echo $! > setsid.pid
 ( sleep 1000 & echo $! > orphan.pid )
-ask() { printf '%s\n' "$1" >&3; read -r line <&3; printf '%s\n' "$line" >> answers.txt; }
 other=$(cat other.txt 2>/dev/null)
 ask '{"request":"w1","method":"whoami"}'
 ask '{"request":"r1","method":"report","text":"hello"}'
@@ -766,4 +782,95 @@ fn an_agents_connection_reaches_only_its_own_tools() {
     assert!(reports.iter().all(|r| r["text"] == "hello"), "{reports:?}");
     assert_eq!(reports.iter().filter(|r| r["agent"] == "a1").count(), 1);
     c.ask("s", "stop", json!({}));
+}
+
+/// A Concierge at `level` in its own folder asks its connection to start `helper` there, and
+/// then to start one in `/`: the two answers.
+fn concierge_asks(level: &str) -> (Vec<Value>, Value) {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("c");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("start.txt"), "").unwrap();
+    let mut c = Client::connected(&n);
+    let r = c.ask(
+        "con",
+        "agent.start",
+        json!({"name": "concierge", "project": "p1", "folder": work, "prompt": "lead",
+               "role": "concierge", "autonomy": level}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let answers = file_when_written(&work.join("start-answer.txt"));
+    let until = Instant::now() + Duration::from_secs(10);
+    while answers.lines().count() < 2 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let answers = fs::read_to_string(work.join("start-answer.txt")).unwrap();
+    let list = body(&c.ask("l", "agent.list", json!({})));
+    c.ask("s", "stop", json!({}));
+    let answers = answers
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    (answers, list)
+}
+
+#[test]
+fn a_concierge_starts_agents_only_within_its_persons_autonomy() {
+    let (answers, list) = concierge_asks("intern");
+    assert_eq!(answers[0]["ok"], false, "{answers:?}");
+    assert_eq!(
+        answers[0]["error"],
+        "At Intern, the Concierge asks its person before starting an agent."
+    );
+    assert_eq!(list["agents"].as_array().unwrap().len(), 1, "{list}");
+
+    let (answers, list) = concierge_asks("teammate");
+    assert_eq!(answers[0]["ok"], true, "{answers:?}");
+    // It can't name another folder or project, so its agent works where it does.
+    assert_eq!(answers[1]["ok"], false, "{answers:?}");
+    let agents = list["agents"].as_array().unwrap();
+    assert_eq!(agents.len(), 2, "{list}");
+    let (con, helper) = (&agents[0], &agents[1]);
+    assert_eq!(helper["name"], "helper");
+    assert_eq!(helper["role"], "agent");
+    assert_eq!(helper["folder"], con["folder"]);
+    assert_eq!(helper["project"], con["project"]);
+    assert!(helper.get("autonomy").is_none());
+}
+
+#[test]
+fn only_teammate_and_above_let_a_concierge_start_an_agent() {
+    use crate::risk::Autonomy;
+    let allowed: Vec<bool> = Autonomy::ALL
+        .iter()
+        .map(|a| super::agents::may_start(Some(*a)))
+        .collect();
+    assert_eq!(allowed, [false, false, true, true, true]);
+    assert!(!super::agents::may_start(None));
+}
+
+#[test]
+fn an_agent_cant_use_the_apps_socket() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("w");
+    fs::create_dir_all(&work).unwrap();
+    let sock = call::socket_path(&n.dir);
+    fs::write(work.join("sock.txt"), sock.to_string_lossy().as_bytes()).unwrap();
+    let mut c = Client::connected(&n);
+    c.ask("x1", "stop", json!({}));
+    c.ask("x2", "resume", json!({}));
+    start(&mut c, "a1", &work);
+    file_when_written(&work.join("sock-done.txt"));
+    // The node closed the agent's connection unanswered, and Resume never ran for it.
+    assert_eq!(
+        fs::read_to_string(work.join("sock-answer.txt")).unwrap(),
+        ""
+    );
+    c.ask("x3", "stop", json!({}));
+    let r = c.ask("x4", "node.status", json!({}));
+    assert_eq!(body(&r)["stopped"], true);
 }

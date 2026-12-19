@@ -8,9 +8,11 @@
 //! `running`, with its pid, after; one still `starting` when the node starts again may or may not
 //! have been spawned, so it becomes `unconfirmed` and is never started again.
 
+use super::adapters::{self, Launch};
 use super::contract::{self, Message};
 use super::log::now_secs;
 use super::tree;
+use crate::risk::{Autonomy, Level};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -26,8 +28,27 @@ use std::time::Duration;
 pub const AGENT_FD: i32 = 3;
 /// What an agent may ask on its per-agent connection.
 pub const AGENT_TOOLS: &[&str] = &["whoami", "report"];
-/// The runtimes `agent.start` takes.
-pub const RUNTIMES: &[&str] = &["claude"];
+/// What a Concierge may ask besides: starting an agent in its own project, within its autonomy.
+pub const CONCIERGE_TOOLS: &[&str] = &["start_agent"];
+
+/// An agent's place in its project.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    #[default]
+    Agent,
+    Concierge,
+}
+
+/// How risky starting an agent is, against an autonomy level's action threshold: it spends the
+/// person's model usage on work no person asked for.
+pub const START_RISK: Level = Level::Medium;
+
+/// Whether a Concierge at `autonomy` may start an agent without the person: only when its level
+/// asks before acting at a risk above [`START_RISK`]. With no level set it may not.
+pub fn may_start(autonomy: Option<Autonomy>) -> bool {
+    autonomy.is_some_and(|a| a.action_threshold() > START_RISK)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -47,6 +68,11 @@ pub struct Agent {
     pub project: String,
     pub folder: String,
     pub runtime: String,
+    #[serde(default)]
+    pub role: Role,
+    /// A Concierge's autonomy, as the person set it when it started; it never changes after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autonomy: Option<Autonomy>,
     pub life: Life,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<i32>,
@@ -76,33 +102,16 @@ pub struct Start {
     pub prompt: String,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub role: Role,
+    #[serde(default)]
+    pub autonomy: Option<Autonomy>,
 }
 
 fn claude() -> String {
     "claude".into()
-}
-
-/// The program and arguments that run `s` headless. Nothing here widens what the runtime may do:
-/// no permission flags, so it asks for nothing beyond its own defaults.
-pub fn command_line(s: &Start) -> Result<(String, Vec<String>), String> {
-    match s.runtime.as_str() {
-        "claude" => {
-            let mut args = vec![
-                "-p".to_string(),
-                s.prompt.clone(),
-                "--output-format".into(),
-                "stream-json".into(),
-                "--verbose".into(),
-            ];
-            if let Some(m) = &s.model {
-                args.extend(["--model".into(), m.clone()]);
-            }
-            Ok(("claude".into(), args))
-        }
-        other => Err(format!(
-            "This Mac's Yoke node doesn't run {other:?} agents yet."
-        )),
-    }
 }
 
 impl Start {
@@ -119,7 +128,27 @@ impl Start {
         if self.prompt.trim().is_empty() {
             return Err("an agent starts with something to do".into());
         }
-        command_line(self).map(drop)
+        if adapters::adapter(&self.runtime).is_none() {
+            return Err(format!(
+                "This Mac's Yoke node doesn't run {:?} agents yet.",
+                self.runtime
+            ));
+        }
+        if self.role == Role::Concierge && self.autonomy.is_none() {
+            return Err("a Concierge starts with the autonomy its person chose".into());
+        }
+        Ok(())
+    }
+
+    /// What the runtime's adapter is asked to start, as agent `id`.
+    pub fn want<'a>(&'a self, id: &'a str) -> adapters::Want<'a> {
+        adapters::Want {
+            id,
+            name: &self.name,
+            prompt: &self.prompt,
+            model: self.model.as_deref(),
+            effort: self.effort.as_deref(),
+        }
     }
 }
 
@@ -191,6 +220,8 @@ impl Agents {
                 project: s.project.clone(),
                 folder: s.folder.clone(),
                 runtime: s.runtime.clone(),
+                role: s.role,
+                autonomy: s.autonomy,
                 life: Life::Starting,
                 pid: None,
                 code: None,
@@ -234,11 +265,10 @@ pub struct Spawned {
     pub conn: UnixStream,
 }
 
-/// Start `program args` in `folder` as the leader of a new session, its output appended to
+/// Start `launch` in `folder` as the leader of a new session, its output appended to
 /// `output`, its per-agent connection on fd 3, and `path` as its PATH.
 pub fn spawn(
-    program: &str,
-    args: &[String],
+    launch: &Launch,
     folder: &Path,
     output: &Path,
     path: &str,
@@ -256,8 +286,9 @@ pub fn spawn(
         use std::os::fd::AsRawFd;
         agent_end.as_raw_fd()
     };
-    let mut cmd = Command::new(program);
-    cmd.args(args)
+    let mut cmd = Command::new(&launch.program);
+    cmd.args(&launch.args)
+        .envs(&launch.env)
         .current_dir(folder)
         .env("PATH", path)
         .env("YOKE_NODE_FD", AGENT_FD.to_string())
@@ -291,35 +322,61 @@ pub fn spawn(
     })
 }
 
+/// What an agent's tools do in the node.
+pub trait Tools {
+    /// Add `event` to the node's log.
+    fn report(&self, event: Value);
+    /// Start an agent in `by`'s own project and folder as request `id`: the new agent's id.
+    fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String>;
+}
+
 /// One request on an agent's per-agent connection, answered as `agent` in `project` whatever
-/// it names. `report` is handed to `on_report`.
+/// it names.
 pub fn answer(
     agent: &Agent,
     id: &str,
     method: &str,
     params: &Map<String, Value>,
-    on_report: &mut dyn FnMut(Value),
+    tools: &dyn Tools,
 ) -> Message {
-    if !AGENT_TOOLS.contains(&method) {
+    let concierge = agent.role == Role::Concierge && CONCIERGE_TOOLS.contains(&method);
+    if !AGENT_TOOLS.contains(&method) && !concierge {
         return Message::error(id, &format!("{method:?} isn't one of this agent's tools."));
     }
-    // Who it is comes from the connection: a request that names anyone is refused, not trusted.
-    if params.contains_key("agent") || params.contains_key("project") {
+    // Who it is and where it works come from the connection: a request that names anyone or
+    // anywhere is refused, not trusted.
+    if ["agent", "project", "folder", "autonomy", "role"]
+        .iter()
+        .any(|k| params.contains_key(*k))
+    {
         return Message::error(id, "An agent's connection speaks only for itself.");
     }
+    let text = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
     match method {
         "whoami" => Message::ok(
             id,
             json!({"agent": agent.id, "name": agent.name, "project": agent.project}),
         ),
+        "start_agent" => {
+            if !may_start(agent.autonomy) {
+                let level = agent.autonomy.map_or("no level", |a| a.name());
+                return Message::error(
+                    id,
+                    &format!("At {level}, the Concierge asks its person before starting an agent."),
+                );
+            }
+            match tools.start(agent, id, text("name"), text("prompt")) {
+                Ok(started) => Message::ok(id, json!({"agent": started})),
+                Err(e) => Message::error(id, &e),
+            }
+        }
         _ => {
-            let text = params.get("text").and_then(Value::as_str).unwrap_or("");
-            on_report(json!({
+            tools.report(json!({
                 "kind": "agent.report",
                 "agent": agent.id,
                 "name": agent.name,
                 "project": agent.project,
-                "text": text,
+                "text": text("text"),
             }));
             Message::ok(id, json!({}))
         }
@@ -327,7 +384,7 @@ pub fn answer(
 }
 
 /// Serve `agent`'s per-agent connection until the agent closes it.
-pub fn serve_agent(conn: UnixStream, agent: Agent, mut on_report: impl FnMut(Value)) {
+pub fn serve_agent(conn: UnixStream, agent: Agent, tools: &dyn Tools) {
     let Ok(mut out) = conn.try_clone() else {
         return;
     };
@@ -344,7 +401,7 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, mut on_report: impl FnMut(Val
         }
         let reply = match Message::parse(line.trim()) {
             Ok(Message::Request { id, method, params }) => {
-                answer(&agent, &id, &method, &params, &mut on_report)
+                answer(&agent, &id, &method, &params, tools)
             }
             Ok(_) => continue,
             Err(e) => Message::error("-", &e),

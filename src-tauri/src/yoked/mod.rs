@@ -6,6 +6,7 @@
 //! ends every agent it runs. Its kitchen and file-watch handlers are interim: they do what the
 //! app's SSH scripts do today, for agents still run by kitchen.
 
+pub mod adapters;
 pub mod agents;
 pub mod call;
 pub mod contract;
@@ -17,10 +18,12 @@ pub mod server;
 pub mod tree;
 pub mod watch;
 
-use agents::{Life, Outcome, Start};
+use agents::{Agent, Life, Outcome, Start};
+use contract::Message;
 use done::State;
 use serde_json::{json, Map, Value};
 use server::Server;
+use server::Step;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -119,10 +122,15 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
             )
         }
     };
-    let (program, args) = match agents::command_line(&start) {
-        Ok(c) => c,
-        Err(e) => return (State::Failed, e),
+    let Some(adapter) = adapters::adapter(&start.runtime) else {
+        return (
+            State::Failed,
+            format!("no adapter runs {:?}", start.runtime),
+        );
     };
+    if let Err(e) = adapter.check(&shared.path) {
+        return (State::Failed, e);
+    }
     let output = {
         let mut s = shared.lock();
         if let Err(e) = s.agents.begin(id, &start) {
@@ -130,20 +138,23 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         }
         s.agents.output(id)
     };
-    let spawned = agents::spawn(
-        &program,
-        &args,
-        Path::new(&start.folder),
-        &output,
-        &shared.path,
-        id,
-    );
+    let launch = match adapter.launch(output.parent().expect("in a folder"), &start.want(id)) {
+        Ok(l) => l,
+        Err(e) => {
+            let _ = shared.lock().agents.set(id, Life::Exited, None, None);
+            return (State::Failed, e);
+        }
+    };
+    let spawned = agents::spawn(&launch, Path::new(&start.folder), &output, &shared.path, id);
     let mut s = shared.lock();
     let mut sp = match spawned {
         Ok(sp) => sp,
         Err(e) => {
             let _ = s.agents.set(id, Life::Exited, None, None);
-            return (State::Failed, format!("couldn't start {program}: {e}"));
+            return (
+                State::Failed,
+                format!("couldn't start {}: {e}", launch.program),
+            );
         }
     };
     let pid = sp.child.id() as i32;
@@ -165,11 +176,7 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     let conn = sp.conn;
     let who = agent.clone();
     // one-shot: serves one agent's connection until the agent closes it.
-    std::thread::spawn(move || {
-        agents::serve_agent(conn, who, |ev| {
-            let _ = sh.lock().record(ev);
-        })
-    });
+    std::thread::spawn(move || agents::serve_agent(conn, who, &NodeTools(sh)));
     let sh = shared.clone();
     let id2 = id.to_string();
     // one-shot: waits for one agent's exit.
@@ -180,6 +187,52 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         let _ = s.record(json!({"kind": "agent.exited", "agent": id2, "name": agent.name, "project": agent.project, "code": code}));
     });
     (State::Done, id.to_string())
+}
+
+/// An agent's tools, done by the node that started it.
+struct NodeTools(Arc<Shared>);
+
+impl agents::Tools for NodeTools {
+    fn report(&self, event: Value) {
+        let _ = self.0.lock().record(event);
+    }
+
+    /// A Concierge's start runs as `agent.start` does, once by its id, refused while everything
+    /// is stopped, in the Concierge's own project and folder as a plain agent.
+    fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String> {
+        let id = format!("{}-{id}", by.id);
+        let params = json!({
+            "name": name,
+            "project": by.project,
+            "folder": by.folder,
+            "runtime": by.runtime,
+            "prompt": prompt,
+        });
+        let Value::Object(params) = params else {
+            unreachable!()
+        };
+        let step = self.0.lock().handle(&id, "agent.start", &params);
+        let answer = match step.map_err(|e| e.to_string())? {
+            Step::Run { id, method, params } => {
+                let (state, text) = run(&self.0, &id, &method, &params);
+                self.0
+                    .lock()
+                    .finish(&id, state, text)
+                    .map_err(|e| e.to_string())?
+            }
+            Step::Reply(m) => m,
+            _ => return Err("That start is still running.".into()),
+        };
+        match answer {
+            Message::Response { ok: true, .. } => Ok(id),
+            Message::Response { body, .. } => Err(body
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("The agent didn't start.")
+                .to_string()),
+            _ => Err("The agent didn't start.".into()),
+        }
+    }
 }
 
 /// Log new reply and outbox files as they arrive, with a full scan at least every `every`.

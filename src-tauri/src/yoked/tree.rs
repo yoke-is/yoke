@@ -183,6 +183,17 @@ pub fn zombie(pid: i32) -> bool {
     }
 }
 
+/// Whether `pid` is in the session or process tree of any agent whose root is in `roots`.
+pub fn in_any(pid: i32, roots: &[i32]) -> bool {
+    if roots.is_empty() {
+        return false;
+    }
+    let procs = snapshot();
+    roots
+        .iter()
+        .any(|&r| walk(&procs, r, &BTreeSet::from([r])).contains(&pid))
+}
+
 /// Whether any process of session `sid` still runs.
 pub fn session_runs(sid: i32) -> bool {
     snapshot().iter().any(|p| p.sid == sid && !zombie(p.pid))

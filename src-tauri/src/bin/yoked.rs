@@ -46,13 +46,9 @@ fn main() -> ExitCode {
 }
 
 fn serve(home: &Path, dir: &Path) -> ExitCode {
+    // No machine.json: this Mac's own node, which no other Mac paired.
     let machine = match Machine::read(dir) {
-        // Unpaired: exit cleanly, so launchd (KeepAlive unless it exited 0) leaves it down.
-        Ok(None) => {
-            eprintln!("yoked: this Mac isn't paired");
-            return ExitCode::SUCCESS;
-        }
-        Ok(Some(m)) => m,
+        Ok(m) => m.unwrap_or_default(),
         Err(e) => {
             eprintln!("yoked: {e}");
             return ExitCode::from(1);
