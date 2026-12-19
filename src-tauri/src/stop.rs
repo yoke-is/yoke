@@ -1255,7 +1255,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "auth_cancel_sign_in",
     "auth_delete_account",
     "auth_person",
+    // Deleting the account goes on while everything is stopped, so what it warns with does too.
+    "auth_project_read",
+    "auth_projects",
     "auth_remove_mac",
+    "auth_save_export",
     "auth_sign_in",
     "auth_sign_out",
     "presence_configure",

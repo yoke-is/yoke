@@ -21,11 +21,12 @@ impl<W: Write> Live<W> {
     }
 
     pub fn send(&self, text: &str) -> io::Result<()> {
-        self.with(|s| s.send(text))
+        self.with(true, |s| s.send(text))
     }
 
     pub fn interrupt(&self) -> io::Result<()> {
-        self.with(Session::interrupt)
+        // Nothing to end in an agent that can take nothing.
+        self.with(false, Session::interrupt)
     }
 
     /// Read the agent's stdout until it ends, answering it and handing on each event.
@@ -34,7 +35,7 @@ impl<W: Write> Live<W> {
         while stdout.read_until(b'\n', &mut line)? > 0 {
             let mut events = Vec::new();
             let text = String::from_utf8_lossy(&line);
-            let wrote = self.with(|s| {
+            let wrote = self.with(false, |s| {
                 let step = s.read(&text);
                 events = step.events;
                 step.write
@@ -46,11 +47,23 @@ impl<W: Write> Live<W> {
         Ok(())
     }
 
-    fn with(&self, f: impl FnOnce(&mut Session) -> Vec<String>) -> io::Result<()> {
+    /// A line that didn't go leaves the session waiting on a turn the agent never got, so it
+    /// breaks off. `taking` asks for a message to go, which fails while the agent can take none.
+    fn with(&self, taking: bool, f: impl FnOnce(&mut Session) -> Vec<String>) -> io::Result<()> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let (session, stdin) = &mut *inner;
         let lines = f(session);
-        write(stdin, &lines)
+        let wrote = write(stdin, &lines);
+        if wrote.is_err() {
+            session.break_off();
+        }
+        if taking && session.broken() {
+            return wrote.and(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "the agent can take no more messages",
+            )));
+        }
+        wrote
     }
 }
 
