@@ -2,8 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
-import { LOG_TABLES } from "../src/projectLog";
-import logSource from "../src/projectLog.ts?raw";
+import { LOG_SCHEMA, eraseLog, logTables } from "../src/projectLog";
 
 const partner = "spk_test_fake_partner";
 const secret = "sk_test_fake_clerk_secret";
@@ -185,16 +184,22 @@ describe("DELETE /api/account", () => {
       expect(await write("/messages", { text: "between us" })).toBe(201);
       return () => r.stub.fetch("https://relay.test/project/tasks", { headers: { authorization: `Bearer ${bearer}` } }).then((res) => res.status);
     };
-    const tables = (r: { stub: DurableObjectStub }) => runInDurableObject(r.stub, (_, state) =>
-      state.storage.sql.exec<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${LOG_TABLES.map(() => "?").join(", ")})`, ...LOG_TABLES).toArray().map((t) => t.name));
+    /** Every table the room has. */
+    const all = (r: { stub: DurableObjectStub }) => runInDurableObject(r.stub, (_, state) =>
+      state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name != 'sqlite_sequence'").toArray().map((t) => t.name).sort());
+    /** The log's tables the room has. */
+    const tables = async (r: { stub: DurableObjectStub }, schema = LOG_SCHEMA) => (await all(r)).filter((t) => logTables(schema).includes(t));
 
     it("erase the project's server log before the Clerk user is deleted, and it isn't made again", async () => {
       const r = await owned();
       const read = await logged(r);
       expect(await read()).toBe(200);
-      expect((await tables(r)).sort()).toEqual([...LOG_TABLES].sort());
+      expect(await tables(r)).toEqual(logTables().sort());
+      const room = (await all(r)).filter((t) => !logTables().includes(t));
       expect((await call()).status).toBe(204);
       expect(await tables(r)).toEqual([]);
+      // The room's own tables stay, for everyone else in it.
+      expect(await all(r)).toEqual(room);
       // The deleted person's access token can still be within its lifetime.
       expect(await read()).toBe(404);
       expect(await tables(r)).toEqual([]);
@@ -235,8 +240,15 @@ describe("DELETE /api/account", () => {
       expect(await tables({ stub: other })).toEqual(["events"]);
     });
 
-    it("name every table the log makes", () => {
-      expect([...logSource.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map((m) => m[1])).toEqual([...LOG_TABLES]);
+    it("erase every table the log makes, one a later change adds too", async () => {
+      const r = await owned();
+      await logged(r);
+      const later = `${LOG_SCHEMA}\nCREATE TABLE IF NOT EXISTS later_table (id TEXT PRIMARY KEY);`;
+      await runInDurableObject(r.stub, (_, state) => void state.storage.sql.exec(later));
+      const room = (await all(r)).filter((t) => !logTables(later).includes(t));
+      expect(await tables(r, later)).toContain("later_table");
+      await runInDurableObject(r.stub, (_, state) => eraseLog(state.storage.sql, later));
+      expect(await all(r)).toEqual(room);
     });
 
     it("are turned off before the Clerk user is deleted, and no new one can be made", async () => {

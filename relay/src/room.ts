@@ -4,7 +4,7 @@ import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
 import { EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch, readEpochs, readKeyRows, writeKeyRows } from "./roomKeys";
-import { LOG_TABLES, ProjectLog, Refused, authored, type Answer, type Event, type LogEnv } from "./projectLog";
+import { ProjectLog, eraseLog, Refused, authored, type Answer, type Event, type LogEnv } from "./projectLog";
 import { cleanName } from "./text";
 import { invitedAt } from "./projects";
 import { webAppForRelay } from "./join";
@@ -417,7 +417,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.setMeta("shares_closed", "1");
       // The project's log goes too: its tasks, chat and requests are plain text, and with its creator
       // gone no one could delete them. Nothing makes it again: every project route refuses from here.
-      for (const table of LOG_TABLES) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+      eraseLog(this.sql);
     });
     this.projectLog = undefined;
     for (const ws of this.ctx.getWebSockets()) {
