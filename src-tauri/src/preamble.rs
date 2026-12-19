@@ -1230,6 +1230,8 @@ mod tests {
         // A withdrawal posted as a new note leaves the original waiting, and the person still
         // answers the item that was taken back.
         assert!(t.contains("withdraw or change one item of a lettered ask"));
+        // The items still standing are a new ask, so the project waits on the person again.
+        assert!(t.contains("<!-- yoke:needs-answer --> and, on the next line,"));
         assert!(t.contains("<!-- yoke:resolved msg-<id> --> for the original"));
         assert!(t.contains("stand again as a new lettered ask"));
     }
