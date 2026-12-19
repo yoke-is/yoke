@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mentionsAny, personMentions } from "./peopleMentionLogic";
+import { mentionsAny, personMentions, spacedNameRuns } from "./peopleMentionLogic";
 
 const handles = (people: Parameters<typeof personMentions>[1], taken: string[] = []) =>
   personMentions("p", people, taken).map((m) => [m.handle, m.label]);
@@ -88,6 +88,28 @@ describe("personMentions with names outside the Latin alphabet", () => {
     ]);
     expect(handles([{ name: "\u0645\u06cc\u200c\u0646\u0627" }])).toEqual([["\u0645\u06cc\u200c\u0646\u0627", "\u0645\u06cc\u200c\u0646\u0627"]]);
     expect(mentionsAny("@\u0645\u06cc\u200c\u0646\u0627 look", ["\u0645\u06cc\u200c\u0646\u0627"])).toBe(true);
+  });
+});
+
+describe("spacedNameRuns", () => {
+  const mark = { person: { name: "Mark Ku" } }, smith = { person: { name: "Mark Smith" } }, mary = { person: { name: "Mary Anne Lee" } };
+  const runs = (text: string) => spacedNameRuns(text, [mark, smith, mary, { person: { name: "DROdio" } }]).map((r) => (typeof r === "string" ? r : [r.text, r.mention.person.name]));
+  it("finds people's whole names written with spaces, whoever shares a first name", () => {
+    expect(runs("@Mark Ku, and @mark   smith: look")).toEqual([["@Mark Ku", "Mark Ku"], ", and ", ["@mark   smith", "Mark Smith"], ": look"]);
+    expect(runs("(@Mary Anne Lee.)")).toEqual(["(", ["@Mary Anne Lee", "Mary Anne Lee"], ".)"]);
+  });
+  it("leaves first names, other words, addresses and one-word names alone", () => {
+    expect(runs("@Mark Kurt and @Mark")).toEqual(["@Mark Kurt and @Mark"]);
+    expect(runs("mail me@Mark Ku")).toEqual(["mail me@Mark Ku"]);
+    expect(runs("@Mark\nKu")).toEqual(["@Mark\nKu"]);
+    expect(runs("@DROdio hi")).toEqual(["@DROdio hi"]);
+    // Punctuation that can be part of an address or path comes before no mention.
+    expect(runs("done.@Mark Ku")).toEqual(["done.@Mark Ku"]);
+  });
+  it("leaves a whole name two people share to their handles", () => {
+    const twin = { person: { name: "mark ku" } };
+    expect(spacedNameRuns("@Mark Ku hi", [mark, twin]).map((r) => (typeof r === "string" ? r : r.text))).toEqual(["@Mark Ku hi"]);
+    expect(spacedNameRuns("@Mark Ku hi", [mark, mark])).toEqual([{ text: "@Mark Ku", mention: mark }, " hi"]);
   });
 });
 
