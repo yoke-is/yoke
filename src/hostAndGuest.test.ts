@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { GuestView } from "./app";
+import { SOON_BATCH } from "./renderSoon";
 import type { ChatEvent } from "./thread";
 import type { TextBox } from "./voice/textBox";
 
@@ -81,8 +82,10 @@ async function backend(cmd: string, args: Record<string, unknown>): Promise<unkn
     case "chat_poll":
     case "chat_outbox": return { events: [...threads[id]], errors: [], agent_requests: [], cursor: 1, full: true };
     case "chat_send": return { type: "sent", id: `s${asked.length}`, at: Date.now(), text: args.text, to: args.to, label: "Concierge", ...(id === ROOM ? { author: ana } : {}) };
-    case "beads_list": return { version: 1, beads: [] };
+    // As the backend: the list itself unless asked with `known`.
+    case "beads_list": return "known" in args ? { version: 1, beads: [] } : [];
     case "library_list": return [];
+    case "room_memory": return { state: "ready", moments: [], feedback: [], missing: [] };
     case "relay_up": return true;
     case "auth_person": return { user_id: "user_ana", name: "Ana Lee", email: "", org: null, org_name: null };
     case "host_name": return "Ana Lee";
@@ -138,6 +141,14 @@ async function launch() {
 }
 
 const quiet = (["log", "warn", "error"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
+// The app's polls and batched redraws run on Node's timers, which outlive this file's window: a
+// redraw still waiting when the file ends would reach for a requestAnimationFrame that's gone.
+const timeouts = vi.spyOn(globalThis, "setTimeout");
+const intervals = vi.spyOn(globalThis, "setInterval");
+function stopAppTimers() {
+  for (const r of timeouts.mock.results) if (r.type === "return") clearTimeout(r.value);
+  for (const r of intervals.mock.results) if (r.type === "return") clearInterval(r.value);
+}
 beforeAll(async () => {
   // Without an observer, each picture loads as soon as it is drawn.
   vi.stubGlobal("IntersectionObserver", undefined);
@@ -147,7 +158,28 @@ beforeAll(async () => {
   });
   await launch();
 }, 60_000);
-afterAll(() => (quiet.forEach((q) => q.mockRestore()), vi.unstubAllGlobals()));
+afterAll(async () => {
+  // Right after a redraw, a background read's redraw waits out the rest of SOON_BATCH: it is
+  // still waiting when the file ends, and once its time is up nothing may ask for a frame.
+  const frame = vi.fn();
+  let waiting = 0;
+  try {
+    const { render } = await import("./app");
+    const { SOON } = await import("./renderSoon");
+    render();
+    const armed = timeouts.mock.calls.length;
+    render(SOON);
+    waiting = timeouts.mock.calls.length - armed;
+  } finally {
+    stopAppTimers();
+    vi.stubGlobal("requestAnimationFrame", frame);
+    await new Promise((done) => setTimeout(done, SOON_BATCH.ms + 200));
+    [...quiet, timeouts, intervals].forEach((spy) => spy.mockRestore());
+    vi.unstubAllGlobals();
+  }
+  expect(waiting, "render(SOON) right after a redraw should wait on a timer").toBeGreaterThan(0);
+  expect(frame).not.toHaveBeenCalled();
+});
 
 it("keeps the Claude account picker attached and focused through a roster refresh", async () => {
   const { refreshProject } = await import("./app");
@@ -206,9 +238,11 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     expect(texts(".thread .msg.me .bubble").join()).not.toContain("Plan the launch");
     expect(has("", "Leave project…")).toBe(true);
     for (const control of ["Invite people", "Deploy", "Shipped"]) expect(has(".app-bar", control), control).toBe(true);
+    // The host's app answers an admitted Owner's Memory with what its own Memory found.
+    expect(has("", "Memory")).toBe(true);
     // Enabled: the host's app adds an Owner's agent on the host's Mac.
     expect(buttons(".app-bar").find(named("Add agents"))?.disabled).toBe(false);
-    for (const control of ["Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
+    for (const control of ["Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
     expect(root().querySelector(".panel .keep-improving, .panel .remote-switch")).toBeNull();
   });
 
@@ -278,6 +312,8 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     }
     expect(guestSafe.has("chat_send")).toBe(true);
     expect(asked.some((a) => a.cmd === "chat_history" && a.args.id === ROOM)).toBe(true);
+    // Memory, too, comes from the host's app over the room.
+    expect(asked.some((a) => a.cmd === "room_memory" && a.args.id === ROOM)).toBe(true);
     // A pull request's state is asked for wherever one is named; the refusal shows as "state unavailable".
     expect(new Set(asked.filter(refused).map((a) => a.cmd))).toEqual(new Set(["pull_request"]));
     // Nor does it look for the shared project's swarm, which runs on the host's Mac.

@@ -3,7 +3,7 @@ import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
 import { speech, type SpeechEnv } from "./speech";
 import { browserAccess } from "./browser";
-import { deleteAccount } from "./account";
+import { accountProjects, deleteAccount } from "./account";
 import { ownProfile } from "./profile";
 import { joinResponse, webAppForRelay } from "./join";
 import { inviteRoom } from "../../src/invitePath";
@@ -14,18 +14,23 @@ import { previewAccess, previewLogin } from "./deployAccess";
 import { verifyHostingCheck } from "./hostingCheck";
 import { DeployMeter, type MeterEnv } from "./deployMeter";
 import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type ClerkEnv } from "./clerk";
-import { Room, randomHex } from "./room";
+import { Room, randomHex, type SharePreview } from "./room";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
 import { jsonWithin } from "./body";
+import { myProjects } from "./projects";
+import { NodeHub, nodes, type NodeEnv } from "./nodes";
+import { NodeData } from "./nodeData";
 
-export { Room, CreditAccount, Directory, Mailbox, DeployMeter };
+export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub, NodeData };
 
 interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv {
+export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv, NodeEnv {
   ROOMS: DurableObjectNamespace<Room>;
+  NODES: DurableObjectNamespace<NodeHub>;
+  NODE_DATA: DurableObjectNamespace<NodeData>;
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
   WEB_JOIN_RELAY?: string;
@@ -35,6 +40,10 @@ export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv
 /** The room protocol: the HTTP routes, socket frames and close codes in README.md. 2 is Clerk
  * sign-in; 1 took a host token, and apps that speak only 1 must not offer rooms here. */
 const PROTOCOL = 2;
+
+// Where a sign-in or sign-up with nothing to resume ends: from yoke.is, the web app. Any other host
+// keeps signInPage's default.
+const SIGN_IN_HOME = new Map([["https://yoke.is", "https://app.yoke.is/"]]);
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
@@ -126,11 +135,39 @@ async function ownOrgFor(request: Request, env: Env): Promise<Response> {
   }
 }
 
+/** `request` answered by room `id`'s Durable Object. One that fails inside answers
+ * `room_unavailable` (in the body and an `x-yoke-error` header), so a client can name the cause;
+ * the error itself stays in the Worker's log. */
+async function toRoom(env: Env, id: string, request: Request): Promise<Response> {
+  try {
+    return await env.ROOMS.get(env.ROOMS.idFromName(id)).fetch(request);
+  } catch (e) {
+    console.error("room failed:", e);
+    // The code in a header too: a websocket client reads the headers, and may stop before the body.
+    const res = json({ error: "room_unavailable" }, 503);
+    res.headers.set("x-yoke-error", "room_unavailable");
+    return res;
+  }
+}
+
+/** The card preview the host turned on for link `id` in `room`, if any. Without one, or when the
+ *  room can't answer, the page draws the card that says the item is sealed. */
+async function sharePreview(env: Env, room: string, id: string): Promise<SharePreview | null> {
+  try {
+    return await env.ROOMS.get(env.ROOMS.idFromName(room)).itemSharePreview(id);
+  } catch (e) {
+    console.error("share preview failed:", e);
+    return null;
+  }
+}
+
 const handler = {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const { origin, pathname, search } = new URL(request.url);
     const sharedItem = pathname.match(/^\/s\/([0-9a-f]{32})\/([0-9a-f]{32})\/?$/);
-    if (sharedItem && request.method === "GET") return sharedItemPage(sharedItem[1], sharedItem[2], webAppForRelay(env.WEB_JOIN_RELAY));
+    if (sharedItem && request.method === "GET") {
+      return sharedItemPage(sharedItem[1], sharedItem[2], webAppForRelay(env.WEB_JOIN_RELAY), await sharePreview(env, sharedItem[1], sharedItem[2]));
+    }
     const sharedSignIn = pathname.match(/^\/s\/auth\/([0-9a-f]{32})(\/token)?$/);
     if (sharedSignIn && request.method === "GET") return sharedItemSignIn(env, sharedSignIn[1], !!sharedSignIn[2], webAppForRelay(env.WEB_JOIN_RELAY));
     const login = pathname.match(/^\/preview(-open)?\/(ydp-[0-9a-f]{20})$/);
@@ -140,7 +177,7 @@ const handler = {
       if (preview[1] === "access" && new URL(request.url).hostname !== "relay.internal" && !await verifyHostingCheck(request, env.DEPLOY_HOSTING_CHECK_KEY)) return json({ error: "not_found" }, 404);
       return previewAccess(request, env, preview[2], preview[1] === "grants");
     }
-    if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env, { search }) : json({ error: "method_not_allowed" }, 405);
+    if (pathname === "/sign-in" || pathname === "/sign-up") return request.method === "GET" ? signInPage(env, { search, home: SIGN_IN_HOME.get(origin) }) : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/signed-in") return request.method === "GET" ? signedInPage() : json({ error: "method_not_allowed" }, 405);
     if (pathname === "/auth-logo.svg") return request.method === "GET" ? authLogo() : json({ error: "method_not_allowed" }, 405);
 
@@ -160,7 +197,7 @@ const handler = {
       if (request.method !== "DELETE") return json({ error: "method_not_allowed" }, 405);
       const url = new URL(request.url);
       url.pathname = "/";
-      return env.ROOMS.get(env.ROOMS.idFromName(d[1])).fetch(new Request(url, request));
+      return toRoom(env, d[1], new Request(url, request));
     }
 
     if (pathname === "/api/orgs/own") return request.method === "POST" ? ownOrgFor(request, env) : json({ error: "method_not_allowed" }, 405);
@@ -171,7 +208,10 @@ const handler = {
     if (pathname === "/api/credits") return credits(request, env);
 
     if (pathname === "/api/account" && request.method === "DELETE") return deleteAccount(request, env);
+    if (pathname === "/api/account/projects") return accountProjects(request, env);
     if (pathname === "/api/account" || pathname === "/api/account/photo") return ownProfile(request, env);
+
+    if (pathname === "/api/nodes" || pathname.startsWith("/api/nodes/")) return nodes(request, env, pathname.slice("/api/nodes".length));
 
     if (pathname.startsWith("/api/mail/")) return mail(request, env, pathname.slice("/api/mail".length));
 
@@ -180,6 +220,18 @@ const handler = {
     if (pathname === "/api/speech" || pathname.startsWith("/api/speech/")) return speech(request, env, pathname.slice("/api/speech".length));
 
     if (pathname === "/api/deploys" || pathname.startsWith("/api/deploys/")) return deploys(request, env, pathname.slice("/api/deploys".length), ctx);
+
+    if (pathname === "/api/projects") return request.method === "GET" ? myProjects(request, env) : json({ error: "method_not_allowed" }, 405);
+
+    // A project's log is kept by its room, which knows who is let in.
+    const project = pathname.match(/^\/api\/projects\/([0-9a-f]{32})(\/.*)$/);
+    if (project) {
+      const url = new URL(request.url);
+      url.pathname = `/project${project[2]}`;
+      const inner = new Request(url, request);
+      inner.headers.set("x-yoke-room", project[1]);
+      return toRoom(env, project[1], inner);
+    }
 
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
     const m = pathname.match(/^\/api\/rooms\/([0-9a-f]{32})(\/.*)$/);
@@ -191,7 +243,7 @@ const handler = {
       }
       const url = new URL(request.url);
       url.pathname = m[2];
-      return env.ROOMS.get(env.ROOMS.idFromName(m[1])).fetch(new Request(url, request));
+      return toRoom(env, m[1], new Request(url, request));
     }
 
     if (request.method === "GET" && /^[0-9a-f]{32}$/.test(inviteRoom(pathname) ?? "")) {

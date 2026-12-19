@@ -450,6 +450,19 @@ describe("an epic's status", () => {
 
 describe("unblockPlan", () => {
   const c = (text: string, author = "ops") => ({ author, text, created_at: "2026-12-13T05:00:00Z" });
+  it("speaks for a task held for one reading, and says when its card couldn't be read", () => {
+    const t = bead("t", { status: "open", labels: ["one-reading"] });
+    const byId = new Map([["t", t]]);
+    expect(unblockPlan(t, byId, [c("Unblock: approve the staging deploy.")], true, { card: true })).toMatchObject({
+      approve: false, how: "Answer the card in the chat.", proposal: "The Concierge's card in the chat shows both asks and its proposed reading.",
+    });
+    expect(unblockPlan(t, byId, [])).toMatchObject({
+      approve: false, proposal: "The Concierge posts both asks and its proposed reading in the project's chat.", how: "Answer it in the project's chat.",
+    });
+    expect(unblockPlan(t, byId, [], true, { card: false })).toMatchObject({
+      proposal: "The agent's question couldn't be read.", how: "Ask the Concierge to post both asks and its proposed reading again.",
+    });
+  });
   it("has nothing to say about a task that isn't blocked and doesn't need you", () => {
     const t = bead("t", { status: "in_progress", assignee: "eng1" });
     expect(unblockPlan(t, new Map([["t", t]]), [])).toBeNull();
@@ -743,5 +756,34 @@ describe("board columns shared with the Mac app's shared-item snapshot", () => {
       return [id, [statusColumn(b, all, byId), beadMark(b, all, byId).color === NEEDS_YOU_COLOR]];
     }));
     expect(got).toEqual(shared.expected);
+  });
+});
+
+describe("one-reading", () => {
+  const all = (...b: Bead[]) => [b, new Map(b.map((x) => [x.id, x]))] as const;
+  it("needs a person: red on the Board, in Blocked, and counted", () => {
+    const t = bead("t", { status: "in_progress", assignee: "eng1", labels: ["one-reading"] });
+    const [list, byId] = all(t);
+    expect(columnOf(t, byId)).toBe("blocked");
+    expect(beadMark(t, list, byId).color).toBe(NEEDS_YOU_COLOR);
+    expect(blockedWhy(t, byId)).toBe("Two people's asks need one reading");
+    expect(lightCounts(list).needsYou).toBe(1);
+  });
+  it("says what else it waits on, and keeps a needs-you task's own note and Approve", () => {
+    const a = bead("a", { status: "open" });
+    const t = bead("t", { labels: ["one-reading"], dependencies: [{ depends_on_id: "a", type: "blocks" }] });
+    expect(blockedWhy(t, new Map([["a", a], ["t", t]]))).toBe("Two people's asks need one reading; waiting on a");
+    const both = bead("b", { labels: ["one-reading", "needs-you"] });
+    const byId = new Map([["b", both]]);
+    expect(blockedWhy(both, byId)).toBe("Needs you");
+    expect(unblockPlan(both, byId, [{ author: "ops", text: "Unblock: approve the staging deploy.", created_at: null }])).toMatchObject({ approve: true, how: "approve the staging deploy." });
+  });
+  it("turns its epic red too, and stops once closed", () => {
+    const e = bead("e", { issue_type: "epic" });
+    const t = bead("e.1", { parent: "e", labels: ["one-reading"] });
+    const [list, byId] = all(e, t);
+    expect(beadMark(e, list, byId).color).toBe(NEEDS_YOU_COLOR);
+    const done = { ...t, status: "closed" };
+    expect(columnOf(done, new Map([["e.1", done]]))).toBe("done");
   });
 });

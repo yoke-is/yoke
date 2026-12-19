@@ -2,9 +2,11 @@
 //!
 //! Yoke's Autonomy setting (`risk-levels.json`, [`crate::risk::Autonomy`]) is the host's one level
 //! for all their agents. An agent's owner can pick another level for one agent here, from the
-//! same five. An agent with no level of its own follows the host's, except that YOLO is never
-//! followed: an agent is at YOLO only when its owner picked YOLO for it, saying that they stay
-//! responsible for what it runs. A new agent with a name used before starts with nothing here.
+//! same five. An agent with no level of its own follows the host's, read at each request, so a
+//! change there reaches every agent that follows it at once. YOLO is followed only when the host
+//! picked it: an older install whose saved merge threshold merely works out to YOLO doesn't let
+//! others' requests through. The Concierge has no level of its own, so it always follows. A new
+//! agent with a name used before starts with nothing here.
 //!
 //! What it decides ([`decide`]): a request from someone else to an agent at YOLO, or from a person
 //! its owner let through for that agent, goes ahead; every other request waits for the owner's
@@ -26,8 +28,6 @@ use crate::store::{read_json, write_json};
 const FILE: &str = "agent-autonomy.json";
 pub const LOG: &str = "agent-autonomy.jsonl";
 
-/// The highest level an agent follows from the host's own setting.
-const FOLLOWS_AT_MOST: Autonomy = Autonomy::Senior;
 const MAX_PEOPLE: usize = 50;
 const MAX_NAME: usize = 120;
 
@@ -55,7 +55,7 @@ pub struct Person {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setting {
-    /// Its own level; none follows the host's, below YOLO.
+    /// Its own level; none follows the host's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<Autonomy>,
     /// Whose requests go ahead at any level.
@@ -84,8 +84,10 @@ pub struct View {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "why")]
 pub enum Approved {
-    /// The agent is at YOLO.
+    /// Its owner put the agent at YOLO.
     Yolo,
+    /// The agent follows the host's own setting, which is YOLO.
+    HostYolo,
     /// Its owner lets this person's requests through.
     Person { name: String },
 }
@@ -123,13 +125,27 @@ fn read(dir: &Path) -> Result<Saved> {
         .unwrap_or_default())
 }
 
-/// The level an agent with `own` setting is at, under the host's `defs`.
-fn level(own: Option<&Setting>, defs: &Definitions) -> Autonomy {
-    own.and_then(|s| s.level)
-        .unwrap_or_else(|| defs.profile().min(FOLLOWS_AT_MOST))
+/// `cook`'s own setting. The Concierge has none, whatever the file says.
+fn own_setting<'a>(saved: &'a Saved, project: &str, cook: &str) -> Option<&'a Setting> {
+    saved.get(project)?.get(cook).filter(|_| cook != "sous")
 }
 
-/// What happens to a request from `requester` (a person's id) to `cook` in `project`.
+/// The level an agent with `own` setting is at, under the host's `defs`.
+fn level(own: Option<&Setting>, defs: &Definitions) -> Autonomy {
+    own.and_then(|s| s.level).unwrap_or_else(|| followed(defs))
+}
+
+/// The level an agent with none of its own is at: the host's, which is YOLO only when they
+/// picked it.
+fn followed(defs: &Definitions) -> Autonomy {
+    match defs.autonomy {
+        Some(Autonomy::Yolo) => Autonomy::Yolo,
+        _ => defs.profile().min(Autonomy::Senior),
+    }
+}
+
+/// What happens to a request from `requester` (a person's id) to `cook` (`sous` for the
+/// Concierge) in `project`.
 pub fn decide(
     dir: &Path,
     defs: &Definitions,
@@ -144,9 +160,12 @@ pub fn decide(
             return Decision::Ask;
         }
     };
-    let own = saved.get(project).and_then(|p| p.get(cook));
+    let own = own_setting(&saved, project, cook);
     if level(own, defs) == Autonomy::Yolo {
-        return Decision::Go(Approved::Yolo);
+        return Decision::Go(match own.and_then(|s| s.level) {
+            Some(_) => Approved::Yolo,
+            None => Approved::HostYolo,
+        });
     }
     match own.and_then(|s| s.approves.iter().find(|p| p.id == requester)) {
         Some(p) => Decision::Go(Approved::Person {
@@ -169,6 +188,31 @@ fn history(dir: &Path, project: &str, cook: &str) -> Result<Vec<Logged>> {
         .collect())
 }
 
+/// Who made the change that lets `requester`'s requests to `cook` through as `why` says: the one
+/// who last put it at YOLO, or last let that person through. None when the log doesn't say, as
+/// for an agent that follows the host's YOLO.
+pub fn let_through_by(
+    dir: &Path,
+    project: &str,
+    cook: &str,
+    requester: &str,
+    why: &Approved,
+) -> Option<String> {
+    let lets = |s: &Option<Setting>| {
+        s.as_ref().is_some_and(|s| match why {
+            Approved::Yolo => s.level == Some(Autonomy::Yolo),
+            Approved::HostYolo => false,
+            Approved::Person { .. } => s.approves.iter().any(|p| p.id == requester),
+        })
+    };
+    history(dir, project, cook)
+        .map_err(|e| eprintln!("yoke: agent autonomy: {LOG} can't be read: {e}"))
+        .ok()?
+        .into_iter()
+        .rfind(|l| lets(&l.after) && !lets(&l.before))
+        .map(|l| l.by)
+}
+
 /// `cook`'s setting in `project` as its settings show it.
 pub fn view(dir: &Path, defs: &Definitions, project: &str, cook: &str) -> Result<View> {
     let saved = read(dir)?;
@@ -180,6 +224,19 @@ pub fn view(dir: &Path, defs: &Definitions, project: &str, cook: &str) -> Result
         approves: own.map(|s| s.approves.clone()).unwrap_or_default(),
         version: history(dir, project, cook)?.len(),
     })
+}
+
+/// Add each agent's level, and whether it follows the host's, to a project's `status` for its row.
+pub fn stamp(dir: &Path, defs: &Definitions, project: &str, status: &mut serde_json::Value) {
+    let saved = match read(dir) {
+        Ok(s) => s,
+        Err(e) => return eprintln!("yoke: agent autonomy: {e}; not shown in the agents panel"),
+    };
+    for a in status["agents"].as_array_mut().into_iter().flatten() {
+        let own = own_setting(&saved, project, a["name"].as_str().unwrap_or_default());
+        let inherited = own.and_then(|s| s.level).is_none();
+        a["autonomy"] = serde_json::json!({"level": level(own, defs), "inherited": inherited});
+    }
 }
 
 /// Save `after` as `cook`'s setting, as `by`, if it has had `expect` changes. Turning YOLO on
@@ -237,7 +294,7 @@ pub fn undo(
 }
 
 /// A new agent called `cook` starts with no setting of its own, whatever an earlier agent of
-/// that name had: it is below YOLO and lets no one through until its owner says so.
+/// that name had: it follows the host's and lets no one through by name.
 pub fn forget(dir: &Path, project: &str, cook: &str) -> Result<()> {
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     record(dir, project, cook, None, "Yoke (new agent)", false, false)
@@ -414,13 +471,55 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_never_follows_the_hosts_yolo_and_a_new_one_starts_below_it() {
+    fn an_agent_with_no_level_follows_the_hosts_yolo_as_it_changes_and_its_own_level_wins() {
         let d = tempfile::tempdir().unwrap();
-        let host = defs(Autonomy::Yolo);
-        // The host's own setting is YOLO; an agent with nothing of its own is below it.
-        let v = view(d.path(), &host, "P", "dragon").unwrap();
-        assert_eq!((v.level, v.chosen), (Autonomy::Senior, None));
-        assert_eq!(decide(d.path(), &host, "P", "dragon", "m1"), Decision::Ask);
+        let (yolo, below) = (defs(Autonomy::Yolo), defs(Autonomy::Teammate));
+        let says = |host: &Definitions, cook: &str| decide(d.path(), host, "P", cook, "m1");
+        let follows = Decision::Go(Approved::HostYolo);
+        // The Concierge is asked as `sous`.
+        for cook in ["dragon", "app", "sous"] {
+            assert_eq!(says(&yolo, cook), follows, "{cook}");
+            assert_eq!(says(&below, cook), Decision::Ask, "{cook}");
+        }
+        let v = view(d.path(), &yolo, "P", "dragon").unwrap();
+        let at_yolo = (Autonomy::Yolo, None, Autonomy::Yolo);
+        assert_eq!((v.level, v.chosen, v.follows), at_yolo);
+
+        // One set to ask first still asks; the others follow on.
+        let asks = at(Autonomy::Teammate);
+        set(d.path(), &yolo, "P", "dragon", asks, "Dan", false, 0).unwrap();
+        assert_eq!(says(&yolo, "dragon"), Decision::Ask);
+        assert_eq!(says(&yolo, "app"), follows);
+
+        let mut status = serde_json::json!({"agents": [{"name": "dragon"}, {"name": "app"}]});
+        stamp(d.path(), &yolo, "P", &mut status);
+        assert_eq!(
+            status["agents"],
+            serde_json::json!([
+                {"name": "dragon", "autonomy": {"level": "teammate", "inherited": false}},
+                {"name": "app", "autonomy": {"level": "yolo", "inherited": true}},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_merge_threshold_that_works_out_to_yolo_isnt_the_hosts_yolo() {
+        let d = tempfile::tempdir().unwrap();
+        let old = Definitions {
+            autonomy: None,
+            ask_before_merging_at: crate::risk::Level::VeryHigh,
+            ..Default::default()
+        };
+        assert_eq!(old.profile(), Autonomy::Yolo);
+        assert_eq!(decide(d.path(), &old, "P", "dragon", "m1"), Decision::Ask);
+        let v = view(d.path(), &old, "P", "dragon").unwrap();
+        assert_eq!(v.level, Autonomy::Senior);
+    }
+
+    #[test]
+    fn a_new_agent_of_a_used_name_starts_with_no_setting() {
+        let d = tempfile::tempdir().unwrap();
+        let host = defs(Autonomy::Teammate);
         // An agent at YOLO that is retired and hired again under its name starts over.
         set(
             d.path(),
@@ -547,7 +646,7 @@ mod tests {
     #[test]
     fn an_unreadable_file_asks_the_owner_for_everything() {
         let d = tempfile::tempdir().unwrap();
-        let host = defs(Autonomy::Teammate);
+        let host = defs(Autonomy::Yolo);
         set(
             d.path(),
             &host,

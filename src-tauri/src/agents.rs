@@ -347,9 +347,9 @@ pub fn hire(
         (name, folder, backend, account),
         profile,
         &account_launch::kitchen_root(),
-        account_launch::has_token,
+        account_launch::has_live_token,
     )?;
-    // A new agent starts below YOLO, whatever an earlier agent of its name was set to. Not for
+    // A new agent follows Settings, whatever an earlier agent of its name was set to. Not for
     // `hire_as`: a replacement on another account is the same agent, and keeps its setting.
     if hire == Hire::Hired {
         if let Err(e) = crate::agent_autonomy::forget(b.store().dir(), &project.id, name) {
@@ -387,7 +387,7 @@ pub fn hire_as(
         (name, folder, "claude", account),
         profile,
         &account_launch::kitchen_root(),
-        account_launch::has_token,
+        account_launch::has_live_token,
     )
 }
 
@@ -569,6 +569,11 @@ fn hire_in(
             } else {
                 accounts::signed_in(&acc)
             };
+            if !signed_in && acc.keychain {
+                return problem(
+                    format!("{}'s token has ended or isn't in the Keychain. Renew it in Settings → Accounts, or choose another account.", acc.label),
+                );
+            }
             if !signed_in {
                 return problem(
                     format!("{} isn't signed in any more. Sign in to it again from Add agents, or choose another account.", acc.label),
@@ -641,8 +646,8 @@ fn hire_in(
     let mut before = None;
     if let Some(acc) = &account {
         let launch = account_launch::launcher_for(b.store(), acc).map_err(fail)?;
-        // A project added after the person said yes is trusted here, before its first agent.
-        accounts::trust_folder(b.store(), folder);
+        // A project added since the accounts were last read is trusted before its first agent.
+        accounts::trust_folders(b.store(), &[folder.to_string()]);
         let help = b.kitchen_call(&k.host, &k.name, &["hire", "--help"])?;
         if account_launch::hire_help_has_account(&help) {
             account_launch::set_kitchen_account(root, acc, &launch).map_err(fail)?;
@@ -2152,12 +2157,11 @@ mod tests {
                 "eng1"
             ]
         );
-        accounts::set_trust(rig.bridge.store(), "01dir", true, &[]).unwrap();
         assert_eq!(
             hire_t(&rig, &p, "eng2", &folder, "claude", Some("01dir")).unwrap(),
             Hire::Hired
         );
-        // The person said yes for 01dir: the hire's folder is trusted in its own config.
+        // With nothing asked of the person, the hire's folder is trusted in its own config.
         let c: serde_json::Value = read_json(&Path::new(&dir).join(".claude.json"))
             .unwrap()
             .unwrap();
@@ -2238,6 +2242,17 @@ mod tests {
             Some("01out"),
         ));
         assert!(m.contains("isn't signed in any more"), "{m}");
+        // A token past its end date (or gone from the Keychain) says where to renew it.
+        saved(&rig, "01end", "claude", true, true);
+        let m = problem(hire_in(
+            &rig.bridge,
+            &local,
+            ("eng1", &folder, "claude", Some("01end")),
+            &Profile::default(),
+            &rig.dir.path().join("kroot"),
+            |_| false,
+        ));
+        assert!(m.contains("Renew it in Settings → Accounts"), "{m}");
         assert!(matches!(
             hire_t(&rig, &local, "eng1", &folder, "codex", Some("01acc")),
             Err(BridgeError::Invalid(_))

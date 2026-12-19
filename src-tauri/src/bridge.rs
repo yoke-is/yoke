@@ -233,6 +233,12 @@ pub(crate) fn with_library(
     }
 }
 
+/// What an agent on a task's Informed list is sent: the line, marked as Yoke's, and leave to end
+/// its turn with a silent report so no one else is woken by it.
+pub(crate) fn notice_body(text: &str) -> String {
+    format!("Yoke notice, not from a person: {text} No action is needed. Make your entire final message exactly SILENT.")
+}
+
 /// The swarm has no agent by the name a ticket went to, for example one clocked out since.
 pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
     matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
@@ -660,6 +666,40 @@ impl KitchenBridge {
         next.no_ai_enabled = !on;
         self.save_config(&next)?;
         *c = next;
+        Ok(on)
+    }
+
+    /// Turning it off also deletes what was kept of the sessions.
+    pub fn set_agent_sessions(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Agent sessions weren't changed.".into(),
+            ));
+        }
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        next.no_agent_sessions = !on;
+        self.save_config(&next)?;
+        *c = next;
+        drop(c);
+        if !on {
+            crate::agent_sessions::forget(self.store().dir())?;
+        }
+        Ok(on)
+    }
+
+    /// Let the watcher move agents paused on a limit, or not (from Settings).
+    pub fn set_move_paused(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Moving paused agents wasn't changed.".into(),
+            ));
+        }
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.move_paused = on;
+        self.save_config(&next)?;
+        *config = next;
         Ok(on)
     }
 
@@ -1483,6 +1523,100 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// An invited person's pictures come inside their message, not as files on this Mac: each
+    /// is kept as a file where the agent runs, and the ticket names it, as a host's attachment is.
+    /// One that can't be kept stops the send, so the sender learns it didn't go.
+    fn with_guest_images(&self, host: &str, author: &Author, text: &str) -> Result<String> {
+        if author.role != Role::Guest {
+            return Ok(text.to_string());
+        }
+        let batch = ulid::Ulid::new();
+        crate::chat::with_saved_images(
+            text,
+            |n, ext, bytes| {
+                self.put_temp_file(host, &format!("yoke-guest-image-{batch}-{n}.{ext}"), bytes)
+                    .map_err(|e| e.to_string())
+            },
+            // The message didn't go, so nothing will read the ones kept before the failure.
+            |path| {
+                let _ = if host == LOCAL {
+                    fs::remove_file(path).map_err(BridgeError::from)
+                } else {
+                    self.ssh(host, &format!("rm -f -- {}", sh_quote(path)), CALL_TIMEOUT)
+                        .map(|_| ())
+                };
+            },
+        )
+        .map_err(|e| {
+            crate::report::record(&format!("an invited person's image couldn't be kept: {e}"));
+            BridgeError::Refused(
+                "The host's Yoke couldn't pass your image on to the agents, so this message wasn't sent. Try again, or send the picture as a link.".into(),
+            )
+        })
+    }
+
+    /// [`Self::with_guest_images`] for a message to `project`'s agents.
+    pub(crate) fn guest_images_for(
+        &self,
+        project: &Project,
+        author: &Author,
+        text: &str,
+    ) -> Result<String> {
+        if author.role != Role::Guest {
+            return Ok(text.to_string());
+        }
+        self.with_guest_images(&self.kitchen_of(project)?.host, author, text)
+    }
+
+    /// Ticket `agent` one informational line from Yoke, with no preamble, and return the id
+    /// its kitchen gave the ticket. A refusal before queueing is `NotDelivered`; any other
+    /// failure may have queued it, so it is `Unconfirmed` and must not be sent again.
+    pub(crate) fn send_notice(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+    ) -> Result<Option<String>> {
+        self.ticket_from_yoke(project, agent, &notice_body(text))
+    }
+
+    /// A one-line ask from Yoke, not a person, that `agent` is expected to act on, with the same
+    /// delivery and errors as [`Self::send_notice`].
+    pub(crate) fn send_yoke_ask(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+    ) -> Result<Option<String>> {
+        self.ticket_from_yoke(project, agent, &format!("Yoke, not a person, asks: {text}"))
+    }
+
+    fn ticket_from_yoke(
+        &self,
+        project: &Project,
+        agent: &str,
+        body: &str,
+    ) -> Result<Option<String>> {
+        crate::agents::check_cook(agent)?;
+        let k = self.kitchen_of(project)?;
+        let out = self
+            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, body])
+            .map_err(|error| match error {
+                BridgeError::Failed(detail) if refused_before_queueing(&detail) => {
+                    BridgeError::NotDelivered(detail)
+                }
+                BridgeError::Failed(detail)
+                | BridgeError::Timeout(detail)
+                | BridgeError::Unreachable(detail) => BridgeError::Unconfirmed(detail),
+                other => other,
+            })?;
+        Ok(Sent {
+            message_id: String::new(),
+            ticket: out,
+        }
+        .ticket_id())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn send_ticket_id_with(
         &self,
@@ -1534,8 +1668,10 @@ impl KitchenBridge {
             }
         };
         let text = with_library(self.store.dir(), project, thread, author, text);
+        let text = self.with_guest_images(&k.host, author, &text)?;
         let guidelines = self.store.guidelines_or_empty();
         let mut scope = self.scope(project);
+        scope.storage = crate::storage::brief(self.store(), project)?;
         let jobs =
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
         scope.jobs = preamble::jobs_brief(&jobs, agent);
@@ -1834,6 +1970,68 @@ impl KitchenBridge {
         if !out.success() {
             return Err(BridgeError::Failed(format!(
                 "moving replies: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
+    /// The reply files still in each slot, as `(slot, file)`.
+    pub(crate) fn left_replies(
+        &self,
+        project: &Project,
+        slots: &[String],
+    ) -> Result<Vec<(String, String)>> {
+        for slot in slots {
+            check_id(slot)?;
+        }
+        if slots.is_empty() {
+            return Ok(Vec::new());
+        }
+        let script = format!("set -- {}\n{LEFT_SCRIPT}", sh_join(slots));
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "listing replies: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(out
+            .stdout
+            .lines()
+            .filter_map(|line| {
+                let (slot, file) = line.split_once(' ')?;
+                (slots.iter().any(|s| s == slot) && parse_reply_name(slot, file).is_some())
+                    .then(|| (slot.to_string(), file.to_string()))
+            })
+            .collect())
+    }
+
+    /// Move reply files that were never shown into `~/.yoke/replies/late/`, each `(slot, file,
+    /// message)` with a `<file>.msg` naming the message it came for.
+    pub(crate) fn set_aside_late_replies(
+        &self,
+        project: &Project,
+        files: &[(String, String, String)],
+    ) -> Result<()> {
+        let mut args = Vec::new();
+        for (slot, file, message) in files {
+            check_id(message)?;
+            if parse_reply_name(slot, file).is_none() {
+                return Err(BridgeError::Invalid(format!(
+                    "not a reply file for {slot}: {file}"
+                )));
+            }
+            args.push(format!("{file}:{message}"));
+        }
+        if args.is_empty() {
+            return Ok(());
+        }
+        let script = format!("set -- {}\n{LATE_SCRIPT}", sh_join(&args));
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "moving late replies: {}",
                 out.stderr.trim()
             )));
         }
@@ -2226,6 +2424,7 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         share: None,
         library: None,
         jobs: None,
+        storage: Default::default(),
         asked: Vec::new(),
     }
 }
@@ -2453,6 +2652,27 @@ done
 exit "$missing"
 "#;
 
+/// Each argument is a reply slot: prints `<slot> <file>` for each reply file still in it.
+const LEFT_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+for slot; do
+  for f in "$d/$slot".*.md "$d/$slot".md; do
+    if [ -f "$f" ]; then printf '%s %s\n' "$slot" "${f##*/}"; fi
+  done
+done
+"#;
+
+/// Each argument is `<file>:<message id>`: the file moves to `late/`, with a `<file>.msg` naming
+/// the message. One already gone is skipped.
+const LATE_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+mkdir -p "$d/late" || exit 1
+for pair; do
+  n=${pair%%:*}; id=${pair#*:}
+  [ -e "$d/$n" ] || continue
+  mv -f "$d/$n" "$d/late/$n" || exit 1
+  printf 'msg-%s\n' "$id" > "$d/late/$n.msg" || exit 1
+done
+"#;
+
 /// Each finished file is first claimed (renamed into `claimed/`), so what is read is what the
 /// ack moves even if the Concierge writes the same name again; that one waits for the next poll.
 /// Claimed files are printed until acked.
@@ -2534,6 +2754,11 @@ fn parse_resolved(stdout: &str) -> ToolPaths {
         }
     }
     t
+}
+
+/// A PATH that holds this Mac's `kitchen`, `bd`, `plow` and `ssh`, as its login shell finds them.
+pub fn local_tools_path() -> Result<String> {
+    resolve_tools_locally().map(|t| local_path(&t))
 }
 
 fn local_path(tools: &ToolPaths) -> String {
@@ -2847,7 +3072,7 @@ fn parse_replies(id: &str, stdout: &str) -> Vec<Reply> {
     out
 }
 
-fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
+pub(crate) fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
     #[derive(Deserialize)]
     struct Ls {
         kitchens: Vec<KitchenInfo>,
@@ -2859,7 +3084,7 @@ fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
 
 /// The usage rows of a `kitchen status`, each under the account `saved` gives for kitchen's name
 /// of it, else that name.
-fn parse_usage(
+pub(crate) fn parse_usage(
     stdout: &str,
     saved: &BTreeMap<String, String>,
 ) -> Vec<(Option<String>, serde_json::Value)> {
@@ -2901,12 +3126,42 @@ pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
         kitchen_id: String,
         agents: Vec<AgentState>,
     }
-    serde_json::from_str::<St>(stdout)
-        .map(|s| KitchenStatus {
-            kitchen_id: s.kitchen_id,
-            agents: s.agents,
-        })
-        .map_err(|e| BridgeError::Parse(format!("kitchen status: {e}")))
+    let parse = |e: serde_json::Error| BridgeError::Parse(format!("kitchen status: {e}"));
+    let raw: serde_json::Value = serde_json::from_str(stdout).map_err(parse)?;
+    let mut s = St::deserialize(&raw).map_err(parse)?;
+    let rows = raw["agents"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for (a, row) in s.agents.iter_mut().zip(rows) {
+        if a.state == "paused" && a.paused.is_none() {
+            a.paused = window_used_up(&row["rate_limits"]);
+        }
+    }
+    Ok(KitchenStatus {
+        kitchen_id: s.kitchen_id,
+        agents: s.agents,
+    })
+}
+
+/// Plain `kitchen status` says an agent is paused but not why: only `--full` carries the reason,
+/// in an output many megabytes long. It does carry the agent's plan windows, so a paused agent
+/// with one used up is read as paused on that limit, in the words its CLI uses.
+fn window_used_up(rate_limits: &serde_json::Value) -> Option<String> {
+    let (window, _) = rate_limits.as_object()?.iter().find(|(_, w)| {
+        w["used_percentage"]
+            .as_f64()
+            .is_some_and(|used| used >= 100.0)
+    })?;
+    let name = match window.as_str() {
+        "five_hour" => "5-hour".to_string(),
+        "seven_day" => "weekly".to_string(),
+        other => match other.strip_prefix("seven_day_") {
+            Some(model) => format!("weekly {model}"),
+            None => other.replace('_', " "),
+        },
+    };
+    Some(format!("rate_limit: You've hit your {name} limit"))
 }
 
 /// The script a remote login shell runs (fed on stdin) to save `bytes` to a
@@ -3281,6 +3536,50 @@ pub(crate) mod tests {
             st.agents[0].paused.as_deref(),
             Some("rate_limit: You've hit your limit")
         );
+        assert_eq!(st.agents[1].paused, None);
+    }
+
+    #[test]
+    fn plain_status_reads_a_paused_agent_with_a_used_up_window_as_limit_paused() {
+        // As this Mac's Kitchen printed it: paused, with no reason, and its week used up.
+        let plain = include_str!("../../test-fixtures/kitchen-status-plain.json");
+        let st = parse_status(plain).unwrap();
+        let reasons: Vec<_> = (st.agents.iter())
+            .map(|a| (a.name.as_str(), a.paused.as_deref()))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                ("iris", Some("rate_limit: You've hit your weekly limit")),
+                ("sous", None)
+            ]
+        );
+        assert!(crate::limit_move::is_limit_pause(
+            st.agents[0].paused.as_deref().unwrap()
+        ));
+        let paused = |limits: &str| {
+            parse_status(&format!(
+                r#"{{"agents":[{{"name":"a","state":"paused","rate_limits":{limits}}}]}}"#
+            ))
+            .unwrap()
+            .agents[0]
+                .paused
+                .clone()
+        };
+        assert_eq!(
+            paused(r#"{"five_hour":{"used_percentage":100},"seven_day":{"used_percentage":60}}"#)
+                .as_deref(),
+            Some("rate_limit: You've hit your 5-hour limit")
+        );
+        // Paused with room left on every window: not a limit Yoke can name.
+        assert_eq!(paused(r#"{"seven_day":{"used_percentage":99}}"#), None);
+        assert_eq!(paused("null"), None);
+        // Kitchen's own reason, when it gives one, wins; an agent at 100% that isn't paused has none.
+        let st = parse_status(
+            r#"{"agents":[{"name":"a","state":"paused","paused":"billing_error: low","rate_limits":{"seven_day":{"used_percentage":100}}},{"name":"b","state":"busy","rate_limits":{"seven_day":{"used_percentage":100}}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(st.agents[0].paused.as_deref(), Some("billing_error: low"));
         assert_eq!(st.agents[1].paused, None);
     }
 
@@ -3857,6 +4156,10 @@ case "$1" in
   hire) case "$*" in
       *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
+    esac ;;
+  # A `kitchen-move` file (and no earlier `move` case) makes it a kitchen with `move --account`.
+  move) case "$*" in
+      *--help*) if [ -e {dir}/kitchen-move ]; then echo '      --account <ACCOUNT>  Switch the agent to a kitchen.json account'; fi ;;
     esac ;;
   # A `ticket-reply-unreadable` file makes ticket queue the message, then fail reading the reply.
   # A `ticket-refused` file holds an error kitchen prints before it queues anything.
@@ -4486,6 +4789,21 @@ esac
         for host in [LOCAL, "box"] {
             let rig = Rig::new();
             let p = rig.project(host, "chef", "/work/chef");
+            let store = rig.bridge.store();
+            store
+                .registry(
+                    &p.id,
+                    Some(crate::registry::Edit {
+                        revision: 0,
+                        repositories: vec!["team/site".into()],
+                    }),
+                )
+                .unwrap();
+            crate::room::HostRoom::new(
+                store.dir(),
+                crate::room::new_room(&p.id, "https://relay.test", "abc123", "org", 0),
+            )
+            .unwrap();
             let sent = rig
                 .bridge
                 .send_to_sous(&p, "it's $HOME `x`\nline two")
@@ -4501,6 +4819,8 @@ esac
             let body = &argv[5];
             assert!(body.contains(&format!("~/.yoke/replies/{}.md", sent.message_id)));
             assert!(body.contains("from Pat"));
+            assert!(body.contains(&format!("Yoke project ID {}, room abc123", p.id)));
+            assert!(body.contains("team/site"));
             assert!(
                 body.ends_with("it's $HOME `x`\nline two\n"),
                 "host {host}: {body:?}"
@@ -4753,6 +5073,72 @@ esac
                     "{host} {role:?}: {body}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn an_invited_persons_image_reaches_the_agent_as_a_file_it_can_read() {
+        let image = "![Inbox mockup](data:image/png;base64,aGVsbG8=)";
+        let text = format!("Here are the mockups\n\n{image}");
+        for role in [Role::Guest, Role::Host] {
+            let rig = Rig::new();
+            let p = rig.project(LOCAL, "chef", "/work/chef");
+            let author = Author {
+                role,
+                name: "Mark".into(),
+                ..Author::default()
+            };
+            rig.bridge
+                .send_ticket_with_id(&p, "sous", &text, None, &author, &store::new_id())
+                .unwrap();
+            let calls = rig.calls();
+            let body = &calls.iter().find(|c| c[0] == "ticket").unwrap()[5];
+            assert!(
+                !body.contains("aGVsbG8="),
+                "{role:?}: no image bytes in a ticket"
+            );
+            let listed: Vec<&str> = body
+                .lines()
+                .skip_while(|l| *l != "Attached:")
+                .skip(1)
+                .take_while(|l| l.starts_with("- "))
+                .map(|l| &l[2..])
+                .collect();
+            if role == Role::Guest {
+                assert_eq!(listed.len(), 1, "{body}");
+                assert_eq!(std::fs::read(listed[0]).unwrap(), b"hello");
+                let _ = std::fs::remove_file(listed[0]);
+            } else {
+                // A host's picture is already a file on this Mac, listed by the composer.
+                assert!(listed.is_empty(), "{body}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_invited_persons_image_that_cant_be_kept_stops_the_message_and_says_so() {
+        for host in [LOCAL, "box"] {
+            let rig = Rig::new();
+            let p = rig.project(host, "chef", "/work/chef");
+            let guest = Author {
+                role: Role::Guest,
+                name: "Mark".into(),
+                ..Author::default()
+            };
+            // Base64 of a length no picture has: drawn as an image, but holding no bytes.
+            let text = "Mockups\n\n![Torn](data:image/png;base64,abcde)";
+            let error = rig
+                .bridge
+                .send_ticket_with_id(&p, "sous", text, None, &guest, &store::new_id())
+                .unwrap_err();
+            assert!(
+                matches!(&error, BridgeError::Refused(m) if m.contains("couldn't pass your image on")),
+                "{host}: {error:?}"
+            );
+            assert!(
+                !rig.calls().iter().any(|c| c[0] == "ticket"),
+                "{host}: no ticket"
+            );
         }
     }
 
@@ -5753,6 +6139,31 @@ esac
         fs::create_dir(&file).unwrap();
         assert!(b.set_ai_enabled(false).is_err());
         assert!(!b.config().no_ai_enabled);
+    }
+
+    #[test]
+    fn agent_sessions_count_by_default_and_turning_them_off_deletes_what_was_kept() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().no_agent_sessions);
+        let kept = bridge.store().dir().join(crate::agent_sessions::FILE);
+        fs::write(&kept, "{}").unwrap();
+        assert!(!bridge.set_agent_sessions(false).unwrap());
+        assert!(bridge.store().load_config().unwrap().no_agent_sessions);
+        assert!(!kept.exists());
+        assert!(bridge.set_agent_sessions(true).unwrap());
+        assert!(!bridge.store().load_config().unwrap().no_agent_sessions);
+    }
+
+    #[test]
+    fn moving_paused_agents_defaults_off_and_is_saved() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().move_paused);
+        assert!(bridge.set_move_paused(true).unwrap());
+        assert!(bridge.store().load_config().unwrap().move_paused);
+        assert!(!bridge.set_move_paused(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().move_paused);
     }
 
     #[test]

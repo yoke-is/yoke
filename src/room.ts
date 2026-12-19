@@ -2,6 +2,7 @@
 // the project's room.
 
 import { listen } from "@tauri-apps/api/event";
+import { approveTip, denyTip, heldTo } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
@@ -43,7 +44,10 @@ export interface Held {
   text: string;
   context?: string;
   cook?: string;
+  /** An Owner's ask to add an agent, held for the host's Approve in place of a message. */
+  hire?: { name: string; backend: string };
 }
+
 /** Someone signed in who asked, from one of the project's shared items, to join it. */
 export interface JoinRequest {
   member: string;
@@ -66,6 +70,8 @@ export interface RoomView {
   /** It was moved here from Yoke's test server, whose secret links may still let people in. */
   moved?: boolean;
   members: Member[];
+  /** The members whose Yoke has said it can read private channels; null while the relay can't carry it. */
+  channel_readers?: string[] | null;
   held: Held[];
   requests?: JoinRequest[];
 }
@@ -793,18 +799,18 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     inviteHistory(p, r.members),
     r.held.length ? h("div", { class: "room-note" }, "Messages from the people you invited wait for your Approve before any agent starts on them. They're in your Inbox too.") : null,
     ...r.held.map((x) => {
-      const recipient = x.cook ? `@${x.cook}` : null;
+      const recipient = x.cook || x.hire ? heldTo(x) : null;
       return h(
         "div",
         { class: "room-held" },
-        h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}: ` : `${nameOf(x.member)}: `),
-        x.text,
+        h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}${x.hire ? "" : ": "}` : `${nameOf(x.member)}: `),
+        x.hire ? null : x.text,
         // The host approves the destination and the accompanying context.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
-        admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), `Send it to ${recipient ?? "the Concierge"} now`) : "waiting for Admit",
+        admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), approveTip(x)) : "waiting for Admit",
         " · ",
-        tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), `Don't send it; ${nameOf(x.member)} is told you declined it`),
+        tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
       );
     }),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,
@@ -951,6 +957,13 @@ export function admittedMembers(p: Project): Member[] {
   const r = rooms.get(p.id);
   if (r === undefined && state.relayUp) void peek(p.id);
   return r?.members.filter((m) => m.admitted) ?? [];
+}
+
+/** Whether member `id` can't read a private channel: their Yoke hasn't said it can. An older one,
+ *  and one not opened since it was updated, says nothing. */
+export function needsYokeUpdate(p: Project, id: string): boolean {
+  const readers = rooms.get(p.id)?.channel_readers;
+  return !!readers && !readers.includes(id);
 }
 
 /** Whether project `id` has a room this Mac has read: it is shared with someone. */

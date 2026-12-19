@@ -18,11 +18,12 @@ vi.mock("../chat", () => ({
   chat,
   savedThread: (id: string) => chat.threads.get(id),
   writableAgents: () => new Set<string>(),
+  notedBeads: () => [],
   beadTitle: (_p: string, id: string) => (id === "t-1" ? "Approve the release" : undefined),
   beadPriority: (p: string, id: string) => chat.priorities.get(`${p}/${id}`),
 }));
 const hands = vi.hoisted(() => ({ count: 0, tasks: [] as string[], hide: false }));
-vi.mock("./hands", () => ({ handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
+vi.mock("./hands", () => ({ markTaskHandled: () => null, handsCount: () => hands.count, handsTaskIds: (p: string) => new Set(p === "p" ? hands.tasks : []), handsSection: () => {
   if (hands.hide) return null;
   const s = document.createElement("section");
   s.setAttribute("aria-label", "Only you can do");
@@ -564,10 +565,10 @@ it("each row has a priority icon, P0 first down to P4, and the Inbox filters by 
   // The pick stays picked.
   expect(el.querySelector<HTMLSelectElement>(".inbox-filter-project")!.value).toBe("q");
   expect(JSON.parse(localStorage.getItem("yoke.inbox.filter")!)).toEqual({ priorities: [], project: "q" });
-  // A kept filter says so, Mark all read says it reaches hidden items, and Clear shows everything.
+  // A kept filter says so, Mark all read says it reaches hidden items, and Show all projects undoes it.
   expect(el.querySelector(".inbox-filter-note")!.textContent).toBe("Filtered: some items may be hidden.");
   expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Mark all read, hidden ones too")).toBe(true);
-  [...el.querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Clear")!.click();
+  [...el.querySelectorAll<HTMLButtonElement>(".inbox-filter button")].find((b) => b.textContent === "Show all projects")!.click();
   el = inboxView();
   expect(el.querySelector(".inbox-filter-note")).toBeNull();
   expect(rows(el, "Tasks that need you")).toHaveLength(5);
@@ -654,6 +655,20 @@ it("a message from someone you invited waits under Requests to your agents, coun
   press(inboxView().querySelectorAll<HTMLElement>(".inbox-request")[1], "Deny").click();
   expect(room.answerHeld.mock.calls[1]).toEqual([wren, false]);
   await vi.waitFor(() => expect(inboxView().querySelector(".inbox-request [role=alert]")?.textContent).toBe("admit them first"));
+});
+
+it("an Owner's new agent waits under Requests to your agents as the agent to add, for Approve or Deny", async () => {
+  const { inboxView } = await import("./inboxView");
+  const mark = { project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "a1", text: "Add a Codex agent called eng2", hire: { name: "eng2", backend: "codex" } }, who: "Mark", admitted: true };
+  room.held = [mark];
+  const row = inboxView().querySelector<HTMLElement>("section[aria-label='Requests to your agents'] .inbox-request")!;
+  expect(row.querySelector(".inbox-who")!.textContent).toBe("Mark → a new agent");
+  expect(row.querySelector(".inbox-request-text")!.textContent).toBe("Add a Codex agent called eng2. It would run on your Mac and your agent login.");
+  const press = (label: string) => [...row.querySelectorAll("button")].find((b) => b.textContent === label)!;
+  expect(press("Approve").title).toBe("Start eng2 on your Mac and your agent login now, in Yoke");
+  expect(press("Deny").title).toBe("Don't add it; Mark is told you declined it");
+  press("Approve").click();
+  expect(room.answerHeld.mock.calls).toEqual([[mark, true]]);
 });
 
 it("counts and lists a held request beside what only you can do and the tasks that need you", async () => {

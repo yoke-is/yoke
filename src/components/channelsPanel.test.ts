@@ -8,15 +8,37 @@ const app = {
   call: vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
     if (cmd === "channels_list") return saved;
     if (cmd === "channel_add") {
-      const channel = { id: `c-${String(a!.name)}`, name: String(a!.name), at: 3, ...(a!.agents ? { agents: a!.agents as string[] } : {}) };
+      const channel = { id: `c-${String(a!.name)}`, name: String(a!.name), at: 3, ...(a!.agents ? { agents: a!.agents as string[] } : {}), ...(a!.people ? { people: a!.people as string[] } : {}) };
       saved = { ...saved, channels: [...saved.channels, channel] };
       return { channel, view: saved };
+    }
+    if (cmd === "channel_people") {
+      let before: string[] | null = null;
+      saved = { ...saved, channels: saved.channels.map((c) => {
+        if (c.id !== a!.channel) return c;
+        before = (c as { people?: string[] }).people ?? null;
+        const { people: _gone, ...rest } = c as typeof c & { people?: string[] };
+        return a!.people ? { ...rest, people: a!.people as string[] } : rest;
+      }) };
+      return { view: saved, before };
+    }
+    if (cmd === "channel_agents") {
+      let before: string[] | null = null;
+      saved = { ...saved, channels: saved.channels.map((c) => {
+        if (c.id !== a!.channel) return c;
+        before = (c as { agents?: string[] }).agents ?? null;
+        const { agents: _gone, ...rest } = c as typeof c & { agents?: string[] };
+        return a!.agents ? { ...rest, agents: a!.agents as string[] } : rest;
+      }) };
+      return { view: saved, before };
     }
     return null;
   }),
   render: vi.fn(),
+  state: { role: "host", joined: null as unknown, status: new Map<string, unknown>() },
 };
 vi.mock("../app", () => app);
+vi.mock("../chat", () => ({ chat: {} }));
 const flush = async () => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
 };
@@ -76,6 +98,19 @@ describe("the Channels panel", () => {
     expect(panel.currentChannel("r")).toBe("general");
   });
 
+  it("reads them as soon as the swarm is ready when the first read came while it was being prepared", async () => {
+    app.call.mockRejectedValueOnce({ kind: "preparing", message: "This project's swarm is being prepared. Try again shortly." });
+    app.render.mockClear();
+    expect(panel.channelsOf("s").channels.map((c) => c.id)).toEqual(["general"]);
+    await flush();
+    // Not drawn from the refused read: that draw would ask again at once, and be refused again.
+    expect(app.render).not.toHaveBeenCalled();
+    // The app draws once the swarm is ready, well inside the half minute a failed read waits.
+    expect(panel.channelsOf("s").channels.map((c) => c.id)).toEqual(["general"]);
+    await flush();
+    expect(panel.channelsOf("s").channels.map((c) => c.id)).toEqual(["general", launch.id]);
+  });
+
   it("offers Undo on a new channel until a send starts in it", async () => {
     draw();
     document.querySelector<HTMLButtonElement>(".channel-add")!.click();
@@ -127,8 +162,222 @@ describe("the Channels panel", () => {
     drawWith();
     const row = document.querySelector<HTMLElement>('.channel-row[data-channel="c-marks"]')!;
     expect(row.querySelector(".channel-agents")?.textContent).toBe("App");
-    expect(row.title).toBe("Only App can be asked here");
+    expect(row.title).toBe("Only App can be asked here.");
     // A channel for every agent says nothing of them.
     expect(document.querySelector('.channel-row[data-channel="c-launch"] .channel-agents')).toBeNull();
+  });
+
+  it("says who needs to update before a private channel is made, and on one that has them", () => {
+    const drawWith = (old: boolean) => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), [], [{ id: "m1", label: "Bo" }, { id: "m2", label: "Cy", old }]));
+    const marked = () => [...document.querySelectorAll(".channel-pick")].filter((l) => l.querySelector(".channel-old")).map((l) => l.textContent);
+    drawWith(true);
+    document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+    drawWith(true);
+    expect(document.querySelector(".channel-old")).toBeNull();
+    const everyone = document.querySelector<HTMLInputElement>(".channel-everyone")!;
+    everyone.checked = false;
+    everyone.dispatchEvent(new Event("change"));
+    drawWith(true);
+    expect(marked()).toEqual(["Cyneeds newest Yoke"]);
+    expect(document.querySelector("p.channel-old")?.textContent).toContain("until they open this project in the newest Yoke for Mac");
+    drawWith(false);
+    expect(document.querySelector(".channel-old")).toBeNull();
+    // The form is the module's, so it is closed for the next test.
+    document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+    drawWith(false);
+    expect(document.querySelector(".channel-form")).toBeNull();
+  });
+
+  it("makes a channel for chosen people, changes them, and Undo sets the earlier list back", async () => {
+    const people = [{ id: "m1", label: "Bo" }, { id: "m2", label: "Cy" }];
+    const drawWith = () => document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), [], people));
+    drawWith();
+    document.querySelector<HTMLButtonElement>(".channel-add")!.click();
+    drawWith();
+    expect(document.querySelector(".channel-note")?.textContent).toBe("From now on, only you and the people chosen can read what's said here.");
+    const everyone = document.querySelector<HTMLInputElement>(".channel-everyone")!;
+    expect(everyone.checked).toBe(true);
+    everyone.checked = false;
+    everyone.dispatchEvent(new Event("change"));
+    drawWith();
+    for (const id of ["m1", "m2"]) {
+      const box = document.querySelector<HTMLInputElement>(`.channel-person[value="${id}"]`)!;
+      box.checked = true;
+      box.dispatchEvent(new Event("change"));
+    }
+    const input = document.querySelector<HTMLInputElement>(".channel-input")!;
+    input.value = "plans";
+    input.dispatchEvent(new Event("input"));
+    input.form!.requestSubmit();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_add", { id: "p", name: "plans", people: ["m1", "m2"] });
+    drawWith();
+    const row = () => document.querySelector<HTMLElement>('.channel-row[data-channel="c-plans"]')!;
+    expect(row().querySelector(".channel-people")?.textContent).toBe("for you + 2");
+    expect(row().title).toBe("Meant for you, Bo and Cy. From now on, only you and the people chosen can read what's said here.");
+
+    // People: untick Cy and save.
+    document.querySelector<HTMLButtonElement>(".channel-people-edit")!.click();
+    drawWith();
+    const cy = document.querySelector<HTMLInputElement>('.channel-people-form .channel-person[value="m2"]')!;
+    expect(cy.checked).toBe(true);
+    cy.checked = false;
+    cy.dispatchEvent(new Event("change"));
+    document.querySelector<HTMLButtonElement>(".channel-people-save")!.click();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_people", { id: "p", channel: "c-plans", people: ["m1"] });
+    drawWith();
+    expect(row().querySelector(".channel-people")?.textContent).toBe("for you + 1");
+    expect(document.querySelector(".channel-people-form")).toBeNull();
+
+    // Saving the same list again changes nothing, and the Undo stays.
+    const calls = app.call.mock.calls.length;
+    document.querySelector<HTMLButtonElement>(".channel-people-edit")!.click();
+    drawWith();
+    expect(document.querySelector(".channel-people-form legend")?.textContent).toBe("People in plans");
+    document.querySelector<HTMLButtonElement>(".channel-people-save")!.click();
+    await flush();
+    expect(app.call.mock.calls.length).toBe(calls);
+    drawWith();
+    expect(document.querySelector(".channel-people-undo")).not.toBeNull();
+
+    // Undo sets Bo and Cy back, and has no Undo of its own.
+    document.querySelector<HTMLButtonElement>(".channel-people-undo")!.click();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_people", { id: "p", channel: "c-plans", people: ["m1", "m2"] });
+    drawWith();
+    expect(row().querySelector(".channel-people")?.textContent).toBe("for you + 2");
+    expect(document.querySelector(".channel-people-undo")).toBeNull();
+    // General is everyone's: no People there.
+    document.querySelector<HTMLButtonElement>('.channel-row[data-channel="general"]')!.click();
+    drawWith();
+    expect(document.querySelector(".channel-people-edit")).toBeNull();
+  });
+
+  it("changes the agents a channel holds, marks one no longer in the project, and Undo sets the earlier list back", async () => {
+    saved = { ...saved, channels: [...saved.channels, { id: "c-room", name: "room", at: 9, agents: ["app", "dev"] } as never] };
+    app.state.status.set("t", { agents: [] });
+    panel.channelsOf("t");
+    await flush();
+    const s = { id: "t" } as never;
+    const cooks = [{ name: "app", label: "App" }, { name: "rev", label: "Rev" }];
+    const drawWith = () => document.body.replaceChildren(panel.channelsPanel(s, [], new Set(), cooks));
+    panel.choose("t", "c-room");
+    drawWith();
+    const row = () => document.querySelector<HTMLElement>('.channel-row[data-channel="c-room"]')!;
+    const gone = () => row().closest("li")!.querySelector(".channel-gone")?.textContent;
+    expect(gone()).toBe("dev isn't in this project any more.");
+    // Before the project's agents are read, none is said to have left.
+    app.state.status.set("t", "loading");
+    drawWith();
+    expect(gone()).toBeUndefined();
+    app.state.status.set("t", { agents: [] });
+    drawWith();
+
+    document.querySelector<HTMLButtonElement>(".channel-agents-edit")!.click();
+    drawWith();
+    expect(document.querySelector(".channel-agents-form legend")?.textContent).toBe("Agents in room");
+    const box = (a: string) => document.querySelector<HTMLInputElement>(`.channel-agents-form .channel-agent[value="${a}"]`)!;
+    expect(["app", "rev", "dev"].map((a) => box(a).checked)).toEqual([true, false, true]);
+    expect(box("dev").closest("label")!.textContent).toBe("devnot in the project");
+    for (const [a, on] of [["dev", false], ["rev", true]] as const) {
+      box(a).checked = on;
+      box(a).dispatchEvent(new Event("change"));
+    }
+    document.querySelector<HTMLButtonElement>(".channel-agents-save")!.click();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_agents", { id: "t", channel: "c-room", agents: ["app", "rev"] });
+    drawWith();
+    expect(row().querySelector(".channel-agents")?.textContent).toBe("App, Rev");
+    expect(gone()).toBeUndefined();
+    expect(document.querySelector(".channel-agents-form")).toBeNull();
+
+    document.querySelector<HTMLButtonElement>(".channel-agents-undo")!.click();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_agents", { id: "t", channel: "c-room", agents: ["app", "dev"] });
+    drawWith();
+    expect(row().querySelector(".channel-agents")?.textContent).toBe("App, dev");
+    expect(document.querySelector(".channel-agents-undo")).toBeNull();
+    // General holds every agent: nothing to change there.
+    panel.choose("t", "general");
+    drawWith();
+    expect(document.querySelector(".channel-agents-edit")).toBeNull();
+  });
+});
+
+describe("an invited person's Channels panel", () => {
+  const joined = (channels: unknown, outbox: unknown[] = []) => ({ room: "r", member: "sam", host: { name: "Dan" }, outbox, channels });
+  const ours = { id: "c-ours", name: "ours", at: 4, people: ["sam", "bo"] };
+  const shared = { channels: [general, launch, ours], placed: { m2: launch.id }, names: { sam: "Sam", bo: "Bo" } };
+  const r = { id: "r" } as never;
+  const drawGuest = (waiting: string[] = []) => document.body.replaceChildren(panel.channelsPanel(r, turns, new Set(waiting), [{ name: "app", label: "App" }]));
+
+  it("lists the channels the host shared, without asking for them or offering to change them", () => {
+    app.call.mockClear();
+    app.state.joined = joined(shared);
+    app.state.status.set("r", { agents: [] });
+    expect(panel.hasChannels("r")).toBe(true);
+    drawGuest(["m2"]);
+    expect(names()).toEqual([["General", "", true], ["launch", "1", false], ["ours", "", false]]);
+    expect(document.querySelector<HTMLElement>('[data-channel="c-ours"]')!.title).toBe("Only you, Dan and Bo can read what's said here.");
+    document.querySelector<HTMLButtonElement>('[data-channel="c-ours"]')!.click();
+    drawGuest();
+    expect(document.querySelector(".channel-add, .channel-agents-edit, .channel-people-edit, .channel-undo")).toBeNull();
+    expect(app.call).not.toHaveBeenCalled();
+  });
+
+  it("shows each message only in its channel, one still on its way included", () => {
+    app.state.joined = joined(shared, [{ id: "o1", channel: "c-launch" }, { id: "o2" }]);
+    const all = [...turns, { id: "o1" }, { id: "o2" }];
+    document.querySelector<HTMLButtonElement>('[data-channel="c-launch"]')!.click();
+    expect(panel.channelTurns("r", all).map((t) => t.id)).toEqual(["m2", "o1"]);
+    document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
+    expect(panel.channelTurns("r", all).map((t) => t.id)).toEqual(["m1", "o2"]);
+  });
+
+  it("keeps a steer in its channel until the host's app says where it is", () => {
+    app.state.joined = joined(shared);
+    panel.placeSent("r", "s1", launch.id);
+    document.querySelector<HTMLButtonElement>('[data-channel="c-launch"]')!.click();
+    expect(panel.channelTurns("r", [{ id: "s1" }])).toHaveLength(1);
+  });
+
+  it("goes back to General when the channel on screen is taken from them", () => {
+    app.state.joined = joined({ ...shared, channels: [general] });
+    expect(panel.currentChannel("r")).toBe("general");
+  });
+
+  it("isn't there when the host's Yoke doesn't share channels, and the thread is whole", () => {
+    for (const none of [undefined, null]) {
+      app.state.joined = joined(none);
+      expect(panel.hasChannels("r")).toBe(false);
+      expect(panel.channelTurns("r", turns)).toEqual(turns);
+    }
+    app.state.joined = null;
+  });
+});
+
+describe("whether a channel is for chosen people", () => {
+  const read = async (project: string, channels: unknown[]) => {
+    app.call.mockImplementationOnce(async () => ({ channels, placed: {} }));
+    panel.channelsOf(project);
+    await flush();
+  };
+
+  it("says so only for a channel with people chosen, not for one of chosen agents, one for everyone, or General", async () => {
+    await read("fc1", [
+      general,
+      { id: "c-people", name: "people", at: 1, people: ["m-1"] },
+      { id: "c-agents", name: "agents", at: 2, agents: ["dragon"] },
+      { id: "c-both", name: "both", at: 3, agents: ["dragon"], people: ["m-1"] },
+      { id: "c-open", name: "open", at: 4 },
+    ]);
+    expect(["general", "c-people", "c-agents", "c-both", "c-open"].map((id) => panel.forChosenPeople("fc1", id))).toEqual([false, true, false, true, false]);
+  });
+
+  it("says no for a channel it doesn't know, and for a project whose channels weren't read", async () => {
+    await read("fc2", [general, { id: "c-people", name: "people", at: 1, people: ["m-1"] }]);
+    expect(panel.forChosenPeople("fc2", "c-gone")).toBe(false);
+    expect(panel.forChosenPeople("fc-unread", "c-people")).toBe(false);
   });
 });

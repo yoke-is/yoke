@@ -827,7 +827,7 @@ pub(crate) fn follow_up(
     }
     if let Some(need) = verdict.human_only.filter(|_| owner) {
         let title = need.title.clone();
-        if crate::hands::collect(bridge, hash, project, source, need.clone()).is_ok() {
+        if crate::hands::collect_reply(bridge, hash, project, source, need.clone(), text).is_ok() {
             if verdict.urgent {
                 markers.push_str("<!-- yoke:needs-answer -->\n");
             }
@@ -2714,6 +2714,19 @@ fn queued_hashes(bridge: &KitchenBridge) -> Result<std::collections::HashSet<Str
 
 pub(crate) const URGENT_MARKER: &str = "<!-- yoke:urgent -->\n";
 
+/// The corrected text of a review that rejected `text`, when it gave one Yoke would show.
+pub(crate) fn rejected_replacement(
+    bridge: &KitchenBridge,
+    hash: &str,
+    text: &str,
+) -> Result<Option<String>> {
+    let path = (bridge.store().dir().join("reply-reviews")).join(format!("{hash}.json"));
+    let review: Option<Review> = store::read_json(&path)?;
+    Ok((review.and_then(|r| r.verdict))
+        .filter(|v| !v.allow)
+        .and_then(|v| v.replacement(text)))
+}
+
 /// Review metadata determines interruption, never arbitrary candidate prose.
 pub(crate) fn reviewed_text(
     bridge: &KitchenBridge,
@@ -2750,7 +2763,7 @@ pub(crate) fn reviewed_text(
     }
     let has_action = verdict.human_only.is_some();
     if let Some(need) = verdict.human_only {
-        if crate::hands::collect(bridge, &hash, &project.id, source, need).is_err() {
+        if crate::hands::collect_reply(bridge, &hash, &project.id, source, need, text).is_err() {
             return Ok(Some(format!(
                 "{urgency}<!-- yoke:needs-answer -->\n{candidate}\n\n{CHECKLIST_NOT_UPDATED}"
             )));

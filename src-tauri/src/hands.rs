@@ -26,6 +26,10 @@ pub struct Item {
     pub need: Need,
     pub done: bool,
     pub active: bool,
+    /// For a reply's item: the one task the reply names (`task-<id>`, without the prefix), so
+    /// marking either one's item handled marks both: they ask for the same thing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
@@ -80,6 +84,71 @@ pub(crate) fn collect(
     source: &str,
     need: Need,
 ) -> Result<()> {
+    collect_naming(bridge, id, project, source, need, None)
+}
+
+/// [`collect`] for a reply, `text` being what it said: one that names exactly one task is
+/// linked to that task's item.
+pub(crate) fn collect_reply(
+    bridge: &KitchenBridge,
+    id: &str,
+    project: &str,
+    source: &str,
+    need: Need,
+    text: &str,
+) -> Result<()> {
+    let task = if source.starts_with("task/") {
+        None
+    } else {
+        named_task(text)
+    };
+    collect_naming(bridge, id, project, source, need, task)
+}
+
+/// The one task `text` names as `task-<id>`, without the prefix; none when it names several. A
+/// reply that names one task in passing is linked too: both items stay in the change log.
+fn named_task(text: &str) -> Option<String> {
+    let mut named = BTreeSet::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("task-") {
+        let before = rest[..at].chars().next_back();
+        let after = &rest[at + "task-".len()..];
+        let id: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '.')
+            .collect();
+        let id = id.trim_end_matches('.').to_string();
+        if !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-') && !id.is_empty() {
+            named.insert(id);
+        }
+        rest = after;
+    }
+    (named.len() == 1)
+        .then(|| named.into_iter().next())
+        .flatten()
+}
+
+/// The task a task's item stands for, without its prefix: `task/p/yoke-7gx9l` → `7gx9l`.
+fn task_of(item: &Item) -> Option<&str> {
+    let id = item.source.strip_prefix("task/")?.rsplit('/').next()?;
+    Some(id.rsplit_once('-').map_or(id, |(_, rest)| rest))
+}
+
+/// Whether `a` and `b` ask for the same thing: a reply's item and the item of the one task it names.
+fn same_ask(a: &Item, b: &Item) -> bool {
+    let linked =
+        |reply: &Item, task: &Item| reply.task.is_some() && reply.task.as_deref() == task_of(task);
+    a.id != b.id && a.project == b.project && (linked(a, b) || linked(b, a))
+}
+
+fn collect_naming(
+    bridge: &KitchenBridge,
+    id: &str,
+    project: &str,
+    source: &str,
+    need: Need,
+    task: Option<String>,
+) -> Result<()> {
     if need.title.trim().is_empty()
         || need.steps.is_empty()
         || need.steps.iter().any(|s| s.trim().is_empty())
@@ -114,6 +183,7 @@ pub(crate) fn collect(
     {
         item.active = false;
     }
+    // A card that comes later isn't handled through its linked card: it may ask something new.
     saved.items.insert(
         id.into(),
         Item {
@@ -123,6 +193,7 @@ pub(crate) fn collect(
             need,
             done: handled,
             active: true,
+            task,
         },
     );
     store::write_json(&path(bridge), &saved)?;
@@ -153,20 +224,45 @@ pub(crate) fn archive_source(bridge: &KitchenBridge, project: &str, source: &str
     Ok(())
 }
 
+/// Mark an item handled, or not, with the active items that ask for the same thing. A save
+/// that fails is logged, since the window only says it wasn't saved.
 pub fn set_done(bridge: &KitchenBridge, id: &str, done: bool) -> Result<Snapshot> {
+    let saved = save_done(bridge, id, done);
+    if let Err(error) = &saved {
+        crate::report::record(&format!(
+            "yoke: Mark {} wasn't saved for checklist item {id}: {error}",
+            if done { "handled" } else { "Undo" }
+        ));
+    }
+    saved
+}
+
+fn save_done(bridge: &KitchenBridge, id: &str, done: bool) -> Result<Snapshot> {
     let _lock = bridge.store().lock();
     let mut saved = load(bridge)?;
-    let item = saved.items.get_mut(id).ok_or_else(|| {
+    let item = saved.items.get(id).cloned().ok_or_else(|| {
         BridgeError::Invalid("That checklist item is no longer available.".into())
     })?;
-    if item.done != done {
-        item.done = done;
-        saved.changes.push(Change {
-            id: id.into(),
-            done,
-            at: crate::chat::now_ms(),
-            who: bridge.host_author().name,
-        });
+    let ids: Vec<String> = saved
+        .items
+        .values()
+        .filter(|other| other.id == id || other.active && same_ask(&item, other))
+        .filter(|other| other.done != done)
+        .map(|other| other.id.clone())
+        .collect();
+    if !ids.is_empty() {
+        let (at, who) = (crate::chat::now_ms(), bridge.host_author().name);
+        for changed in ids {
+            if let Some(other) = saved.items.get_mut(&changed) {
+                other.done = done;
+            }
+            saved.changes.push(Change {
+                id: changed,
+                done,
+                at,
+                who: who.clone(),
+            });
+        }
         store::write_json(&path(bridge), &saved)?;
     }
     Ok(snapshot(saved))
@@ -201,6 +297,142 @@ mod tests {
         let saved: Saved = store::read_json(&path(&rig.bridge)).unwrap().unwrap();
         assert_eq!(saved.changes.len(), 2);
     }
+    #[test]
+    fn a_reply_and_the_task_it_names_are_handled_together() {
+        let rig = crate::bridge::tests::Rig::new();
+        let ask = |title: &str| Need {
+            title: title.into(),
+            steps: vec!["Approve it.".into()],
+        };
+        collect(
+            &rig.bridge,
+            "t",
+            "p",
+            "task/p/yoke-7gx9l",
+            ask("Approve the docs deploy for v0.1.25"),
+        )
+        .unwrap();
+        collect_reply(
+            &rig.bridge,
+            "r",
+            "p",
+            "~/.yoke/outbox/p/sent/v0126-live.md",
+            ask("Approve the docs deploy"),
+            "Docs are ready: task-7gx9l.",
+        )
+        .unwrap();
+        collect_reply(
+            &rig.bridge,
+            "other",
+            "p",
+            "~/.yoke/outbox/p/sent/both.md",
+            ask("Two asks"),
+            "See task-7gx9l and task-abc.",
+        )
+        .unwrap();
+        collect(
+            &rig.bridge,
+            "elsewhere",
+            "q",
+            "task/q/yoke-7gx9l",
+            ask("Another project's"),
+        )
+        .unwrap();
+        let done = |s: &Snapshot| {
+            let mut ids: Vec<String> = s
+                .items
+                .iter()
+                .filter(|i| i.done)
+                .map(|i| i.id.clone())
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(done(&set_done(&rig.bridge, "r", true).unwrap()), ["r", "t"]);
+        assert_eq!(
+            done(&set_done(&rig.bridge, "t", false).unwrap()),
+            Vec::<String>::new(),
+            "Undo puts both back"
+        );
+        assert_eq!(done(&set_done(&rig.bridge, "t", true).unwrap()), ["r", "t"]);
+        let saved: Saved = store::read_json(&path(&rig.bridge)).unwrap().unwrap();
+        assert_eq!(saved.changes.len(), 6, "each item's change is logged");
+    }
+
+    #[test]
+    fn a_card_that_comes_after_its_linked_card_was_handled_still_asks() {
+        let rig = crate::bridge::tests::Rig::new();
+        let ask = |title: &str| Need {
+            title: title.into(),
+            steps: vec!["Do it.".into()],
+        };
+        collect(
+            &rig.bridge,
+            "t",
+            "p",
+            "task/p/yoke-7gx9l",
+            ask("Approve the deploy"),
+        )
+        .unwrap();
+        set_done(&rig.bridge, "t", true).unwrap();
+        collect_reply(
+            &rig.bridge,
+            "r",
+            "p",
+            "outbox/r.md",
+            ask("Sign in to Cloudflare"),
+            "For task-7gx9l.",
+        )
+        .unwrap();
+        let reply = read(&rig.bridge)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.id == "r")
+            .unwrap();
+        assert!(!reply.done, "a later card may ask something new");
+        // Undo on it reopens the linked task item too, which was handled before it came.
+        set_done(&rig.bridge, "r", true).unwrap();
+        let undone = set_done(&rig.bridge, "r", false).unwrap();
+        assert!(undone.items.iter().all(|i| !i.done));
+    }
+
+    #[test]
+    fn a_reply_names_one_task_by_its_alias() {
+        assert_eq!(named_task("Done: task-7gx9l."), Some("7gx9l".into()));
+        assert_eq!(
+            named_task("task-760w.1 and again task-760w.1"),
+            Some("760w.1".into())
+        );
+        assert_eq!(named_task("task-a and task-b"), None);
+        assert_eq!(named_task("a subtask-1 and epic-task-x"), None);
+        assert_eq!(named_task("nothing"), None);
+        let item = |source: &str| Item {
+            id: "i".into(),
+            project: "p".into(),
+            source: source.into(),
+            need: Need {
+                title: "t".into(),
+                steps: vec!["s".into()],
+            },
+            done: false,
+            active: true,
+            task: None,
+        };
+        assert_eq!(task_of(&item("task/p/yoke-760w.1")), Some("760w.1"));
+        assert_eq!(task_of(&item("task/p/my-proj-7gx9l")), Some("7gx9l"));
+        assert_eq!(task_of(&item("outbox/r.md")), None);
+    }
+
+    #[test]
+    fn a_mark_handled_that_isnt_saved_is_logged() {
+        let rig = crate::bridge::tests::Rig::new();
+        assert!(set_done(&rig.bridge, "gone-7f3c1", true).is_err());
+        assert!(crate::report::recent_lines()
+            .iter()
+            .any(|l| l.contains("Mark handled wasn't saved for checklist item gone-7f3c1")));
+    }
+
     fn need(step: &str) -> Need {
         Need {
             title: "Sign in".into(),
@@ -582,8 +814,35 @@ fn sync_tasks_at(
                         },
                     ));
                 }
+                // The task keeps its Unblock until someone posts the reviewer's correction, so
+                // whoever wrote it is asked to, once per review.
+                let replacement =
+                    (crate::reply_review::rejected_replacement(bridge, &hash, &candidate))
+                        .unwrap_or_else(|e| {
+                            crate::applog::write(&format!("Reading the review of {source}: {e}"));
+                            None
+                        });
+                // A correction that didn't go yet keeps the task unsettled, so a later sweep
+                // reads it again and tries once more.
+                let mut again = false;
+                if let Some(replacement) = replacement {
+                    let passed = crate::unblock_replacement::pass_on(
+                        bridge,
+                        &threads,
+                        &project,
+                        &task.id,
+                        &hash,
+                        &detail.comments,
+                        &replacement,
+                        &stopped,
+                    );
+                    if let Err(e) = &passed {
+                        crate::applog::write(&format!("Unblock replacement for {source}: {e}"));
+                    }
+                    again = !matches!(passed, Ok(true));
+                }
                 // Only a verdict is final: a review that ran out of time can still get a late one.
-                if let (Some(seen), true) = (seen, decided) {
+                if let (Some(seen), true, false) = (seen, decided, again) {
                     let hash = hash.clone();
                     let mut settled = settled_tasks.lock().unwrap_or_else(|e| e.into_inner());
                     settled.insert(remembered, Settled { seen, hash, urgent });
@@ -797,7 +1056,12 @@ mod task_intake_tests {
     }
 
     fn sign_in_task() -> (crate::bridge::tests::Rig, crate::store::Project) {
-        let rig = crate::bridge::tests::Rig::new();
+        sign_in_task_in(crate::bridge::tests::Rig::new())
+    }
+
+    fn sign_in_task_in(
+        rig: crate::bridge::tests::Rig,
+    ) -> (crate::bridge::tests::Rig, crate::store::Project) {
         rig.review_replies();
         let project = rig.project("box", "chef", "/");
         let task = serde_json::json!({"id":"yoke-human","title":"Finish sign-in","description":"A browser sign-in is required.","status":"blocked","issue_type":"task","labels":["needs-you"],"updated_at":"2026-12-16T00:00:00Z"});
@@ -859,6 +1123,118 @@ mod task_intake_tests {
         fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
         assert!(!read(&rig.bridge).unwrap().items[0].active);
+    }
+
+    /// The asks Yoke ticketed to agents: who to, and what.
+    fn asks(rig: &crate::bridge::tests::Rig) -> Vec<(String, String)> {
+        (rig.calls().into_iter())
+            .filter(|c| c.first().is_some_and(|a| a == "ticket"))
+            .filter_map(|c| {
+                let at = c.iter().position(|a| a == "--")?;
+                let (to, body) = (c.get(at + 1)?, c.get(at + 2)?);
+                body.starts_with("Yoke, not a person, asks:")
+                    .then(|| (to.clone(), body.clone()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_rejected_unblock_s_correction_goes_to_its_author_once() {
+        let _sweep = lock_task_sweeps();
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","active":null},{"name":"cook","role":"eng","state":"idle","active":null}]}"#,
+        );
+        let (rig, _) = sign_in_task_in(rig);
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":false,"reason":"no recommendation","replacement":"Unblock:\nThe blocker: sign-in.\nProposed fix: sign in from Accounts.\nWhat you can do: press Sign in."}),
+        );
+        for minute in 1..4 {
+            sync_tasks_at(
+                &rig.bridge,
+                &|| true,
+                now + Duration::from_secs(61 * minute),
+            )
+            .unwrap();
+        }
+        let asks = asks(&rig);
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        assert_eq!(asks[0].0, "cook", "the author of the latest Unblock");
+        assert!(asks[0].1.contains("task-human"), "{}", asks[0].1);
+        assert!(
+            asks[0].1.contains("Proposed fix: sign in from Accounts."),
+            "{}",
+            asks[0].1
+        );
+    }
+
+    #[test]
+    fn a_correction_the_swarm_refused_goes_at_a_later_sweep_once() {
+        let _sweep = lock_task_sweeps();
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","active":null},{"name":"cook","role":"eng","state":"idle","active":null}]}"#,
+        );
+        let (rig, _) = sign_in_task_in(rig);
+        // Unchanged since it was read, so a sweep that has settled it doesn't read it again.
+        let task = serde_json::json!({"id":"yoke-human","title":"Finish sign-in","status":"blocked","issue_type":"task","labels":["needs-you"],"updated_at":"2026-12-16T00:00:00Z","comment_count":1});
+        fs::write(
+            rig.dir.path().join("list.json"),
+            serde_json::json!([task]).to_string(),
+        )
+        .unwrap();
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":false,"reason":"no recommendation","replacement":"Unblock:\nThe blocker: sign-in.\nProposed fix: sign in from Accounts.\nWhat you can do: press Sign in."}),
+        );
+        let refused = rig.dir.path().join("ticket-refused");
+        fs::write(&refused, "ERR_USAGE bad\n").unwrap();
+        // The verdict is read at the first sweep and final from the second.
+        for minute in 1..3 {
+            sync_tasks_at(
+                &rig.bridge,
+                &|| true,
+                now + Duration::from_secs(61 * minute),
+            )
+            .unwrap();
+        }
+        let tried = asks(&rig).len();
+        assert!(tried > 0, "the sweeps tried to send it");
+        fs::remove_file(&refused).unwrap();
+        for minute in 3..6 {
+            sync_tasks_at(
+                &rig.bridge,
+                &|| true,
+                now + Duration::from_secs(61 * minute),
+            )
+            .unwrap();
+        }
+        let asks = asks(&rig);
+        assert_eq!(
+            asks.len(),
+            tried + 1,
+            "sent once after the refusal: {asks:?}"
+        );
+        assert_eq!(asks[tried].0, "cook");
+    }
+
+    #[test]
+    fn an_allowed_review_or_one_without_a_correction_asks_no_one() {
+        let _sweep = lock_task_sweeps();
+        for verdict in [
+            serde_json::json!({"allow":true,"reason":"fine","human_only":{"title":"Finish sign-in","steps":["Open Accounts."]}}),
+            serde_json::json!({"allow":false,"reason":"can't be corrected faithfully"}),
+        ] {
+            let (rig, _) = sign_in_task();
+            let now = Instant::now();
+            sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+            answer_task_review(&rig, verdict);
+            sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
+            assert!(asks(&rig).is_empty(), "{:?}", asks(&rig));
+        }
     }
 
     #[test]

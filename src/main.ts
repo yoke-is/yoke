@@ -2,13 +2,13 @@ import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
 import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
-import { limitBar, setLimitAccountsFromSettings, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
+import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
 import { registerSecretItemPublisher } from "./components/secretLinkButton";
 import { itemSharePublisher } from "./itemSharePublisher";
-import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome } from "./guest";
+import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner, openBrowserRoom, resumeBrowserJoin, tellShutOut, watchGuest, watchJoinLinks, welcome, invitations, loadInvitations } from "./guest";
 import { admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
@@ -38,6 +38,7 @@ import { directoryView, leaveDirectory } from "./components/directoryView";
 import { closeSettings, settingsView } from "./settings";
 import { cachedForm, dropForms } from "./components/forms";
 import { sidebar } from "./components/sidebar";
+import { madeBeforeBar } from "./components/madeBeforeHide";
 import { closesOnEscape } from "./components/sidePanel";
 import { liveOverlay } from "./components/liveView";
 import { loadAliases, loadFrontDesks, startAutoRetire } from "./agents";
@@ -129,7 +130,8 @@ function renderWindow() {
   const bar = stopBar();
   root.classList.toggle("is-stopped", bar !== null);
   const limits = limitBar();
-  const top = [browserGuest ? browserMacBanner() : null, bar, limits].filter((x): x is HTMLElement => x !== null);
+  // A guest in the browser holds no links of its own to list.
+  const top = [browserGuest ? browserMacBanner() : null, browserGuest ? invitations(start) : null, bar, limits, browserGuest ? null : madeBeforeBar()].filter((x): x is HTMLElement => x !== null);
   root.classList.toggle("has-bar", top.length > 0);
   if (state.mode.kind !== "settings" && inSettings) {
     // However Settings was left (the breadcrumb, a project, Add project), pick up its bots;
@@ -166,7 +168,7 @@ function draw(top: HTMLElement[]) {
   if (!taskRequest) clearChatTask();
   let main: HTMLElement;
   if (state.mode.kind === "settings") {
-    main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings));
+    main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings, setLimitMovePaused));
   } else if (state.mode.kind === "add") main = state.role === "guest"
     ? h("main", { class: "form-view" }, guestAddProject(() => startHosting(loadProjects())))
     : h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));
@@ -191,7 +193,7 @@ function draw(top: HTMLElement[]) {
   }
   else if (state.view === "board") main = boardView(p);
   else if (state.view === "library") main = libraryView(p);
-  else if (state.view === "memory" && !guest) main = memoryView(p);
+  else if (state.view === "memory" && featuresIn(p.id).memory) main = memoryView(p);
   else main = chatView(p);
   withBuildBar(main, p);
   // Chat has the guest's notice above its thread. Once the guest is shut out, every other view shows it too, for its Leave.
@@ -357,6 +359,8 @@ async function boot() {
       state.projects = await call("list_projects");
       render();
     } else start();
+    void loadInvitations();
+    window.addEventListener("focus", () => void loadInvitations());
     await Promise.all([watchJoinLinks(), loadPerson()]);
     const target = await call<BrowserSharedItem | null>("web_shared_item", { signedIn: !!signedInPerson() });
     if (target) {

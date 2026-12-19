@@ -17,6 +17,7 @@ const tasks = [
   bead("retro", { labels: ["retro"] }),
   bead("access", { labels: ["needs-access"] }),
   bead("needs-you", { labels: ["needs-you"] }),
+  bead("question", { labels: ["discussion"] }),
   bead("blocked", { status: "blocked" }),
   bead("waits", { dependencies: [{ issue_id: "waits", depends_on_id: "free", type: "blocks" }] as never }),
   bead("epic", { issue_type: "epic" }),
@@ -60,6 +61,22 @@ it("never counts a task held until people agree one reading as claimable", () =>
   expect(claimableNow(held, new Map([[held.id, held]]))).toBe(false);
 });
 
+it("never counts a task under an epic held for one reading as claimable", () => {
+  const epic = bead("held-epic", { issue_type: "epic", labels: ["one-reading"] });
+  const sub = bead("sub", { issue_type: "epic", parent: "held-epic" });
+  const child = bead("child", { parent: "held-epic" });
+  const grandchild = bead("grandchild", { parent: "sub" });
+  const all = new Map([epic, sub, child, grandchild].map((b) => [b.id, b]));
+  expect(claimableNow(child, all)).toBe(false);
+  expect(claimableNow(grandchild, all)).toBe(false);
+  const free = { ...epic, labels: [] };
+  expect(claimableNow(child, new Map([[free.id, free], [child.id, child]]))).toBe(true);
+  // The label may sit on a task with child tasks, not only on an epic.
+  const parent = bead("held-task", { status: "in_progress", labels: ["one-reading"] });
+  const under = bead("under-task", { parent: "held-task" });
+  expect(claimableNow(under, new Map([parent, under].map((b) => [b.id, b])))).toBe(false);
+});
+
 it("never counts a task the Board shows in Blocked for its label as claimable", () => {
   const marked = [bead("marked", { labels: ["blocked"] }), bead("stalled", { labels: ["risk:low", "stalled"] })];
   const all = new Map(marked.map((b) => [b.id, b]));
@@ -85,8 +102,8 @@ it("shows how many Backlog tasks an agent may claim now beside the Backlog count
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector('[data-column="backlog"] .card')).not.toBeNull());
   const lane = el.querySelector('[data-column="backlog"]')!;
-  // Seven tasks, and the epic with no tasks yet, which the claimable count leaves out.
-  expect(lane.querySelector("h3 span")?.textContent).toBe("7 tasks · 1 epic");
+  // Eight tasks, and the epic with no tasks yet, which the claimable count leaves out.
+  expect(lane.querySelector("h3 span")?.textContent).toBe("8 tasks · 1 epic");
   const claimable = lane.querySelector(".lane-claimable")!;
   expect(claimable.textContent).toBe("2 claimable now");
   expect(claimable.getAttribute("title")).toContain("not held, waiting on no open task");

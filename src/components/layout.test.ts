@@ -18,6 +18,8 @@ let modelOffer: unknown = null;
 /** What `account_signin_poll` answers next; `account_signin_start` answers "starting". */
 let signinNext: unknown = { state: "idle" };
 const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
+  // The host approves invited people's requests first, so a guest's new agent waits.
+  if (cmd === "guest_hire") return { state: "waiting", name: a!.name };
   if (cmd === "get_settings") return { bots: { aliases: { ...bots }, plow_home: "/Users/me/.plow" } };
   if (cmd === "set_bot_alias") {
     if (aliasFails) throw { kind: "failed", message: aliasFails };
@@ -52,6 +54,8 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
     return null;
   }
   if (cmd === "agent_models") return modelOffer;
+  if (cmd === "node_agent_start") return "a-1";
+  if (cmd === "node_agent_stop") return "cancelled";
   if (cmd === "agent_hire") {
     if (hired instanceof Error) throw { kind: "failed", message: hired.message };
     return hired;
@@ -609,7 +613,7 @@ describe("toolbar", () => {
     expect([top.querySelectorAll(".badge").length, top.querySelectorAll(".needs-you-review, .review-needs-you").length]).toEqual([0, 0]);
   });
 
-  it("opens the Inbox, which lists the tasks that need you, from the Board tab's red count", async () => {
+  it("opens the Inbox on this project's items from the Board tab's red count", async () => {
     const { noteBeads } = await import("../chat");
     const task = (id: string, over = {}) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: ["needs-you"], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
     noteBeads("p", [task("t-2"), task("t-10"), task("e", { issue_type: "epic" })]);
@@ -618,6 +622,8 @@ describe("toolbar", () => {
     expect([count.textContent, count.getAttribute("aria-label")]).toEqual(["2", "Open your Inbox: 2 tasks need you"]);
     count.click();
     expect(app.setMode.mock.lastCall?.[0]).toEqual({ kind: "inbox" });
+    const { inboxView } = await import("./inboxView");
+    expect(inboxView().querySelector<HTMLSelectElement>(".inbox-filter-project")!.value).toBe("p");
   });
 
   it("leaves an amber count to the tab: clicking it opens the board and no task", async () => {
@@ -890,6 +896,28 @@ describe("toolbar", () => {
     const notice = d.querySelector(".code-block")!.parentElement!.querySelector(".notice")!;
     expect(notice.textContent).toContain("run this in Terminal");
     expect(notice.querySelector("code")).toBeNull();
+  });
+
+  it("starts a Claude agent on this Mac's node instead of kitchen when asked", async () => {
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    try {
+      withText(d, "Claude")!.click();
+      const node = d.querySelector<HTMLInputElement>(".hire-node input")!;
+      expect(node.checked).toBe(false);
+      node.checked = true;
+      node.dispatchEvent(new Event("change"));
+      expect((byLabel(d, "Account")?.closest("[hidden]") ?? null) !== null).toBe(true);
+      withText(d, "Add")!.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_start", { id: "p", name: "Atlas", folder: "/y" }));
+      expect(call.mock.calls.some(([c]) => c === "agent_hire")).toBe(false);
+      await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Started Atlas on this Mac's node"));
+      d.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_stop", { id: "p", agent: "a-1" }));
+      await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Stopped Atlas and everything it started."));
+    } finally {
+      d.remove();
+    }
   });
 
   it("hires on the saved account with the most headroom unless the person picks another", async () => {
@@ -1384,6 +1412,12 @@ describe("toolbar", () => {
     form.dispatchEvent(new Event("submit", { cancelable: true }));
     expect(call).toHaveBeenCalledWith("guest_hire", { id: p.id, name: "helper", backend: "codex" });
     expect(call).not.toHaveBeenCalledWith("agent_hire", expect.anything());
+    // It says it waits for the host's approval, and lists how the host answered once they do.
+    await vi.waitFor(() => expect(adding.querySelector(".hire-status")?.textContent).toContain("Nothing starts until they approve it"));
+    app.state.joined.hires = [{ id: "a1", name: "helper", state: "refused", error: "the host declined it." }];
+    await vi.waitFor(() => expect(adding.querySelector(".held-agents")?.textContent).toContain("helper wasn't added: the host declined it."), { timeout: 3000 });
+    adding.querySelector<HTMLButtonElement>(".held-agent-dismiss")!.click();
+    expect(call).toHaveBeenCalledWith("guest_dismiss", { id: p.id, msg: "a1" });
     app.state.joined.access = "collaborator";
     expect((await import("./dialogs")).dialogOverlay()).toBeNull();
   });

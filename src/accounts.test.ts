@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { accountsSection, asksTrust, beginAccountsRead, meterHint, meterSource, span, spendLine, usagePercent, windowLine, type AccountView } from "./accounts";
+import { accountsSection, showsTrust, beginAccountsRead, meterHint, meterSource, showsMeter, span, spendLine, TOKEN_NOT_CANCELLED, tokenDate, tokenLine, usagePercent, windowLine, type AccountView } from "./accounts";
 
 const base: AccountView = {
   id: "claude-default",
@@ -45,13 +45,115 @@ describe("meter captions", () => {
     expect(meterHint({ ...base, provider: "codex" })).toBe("No data yet");
   });
 
+  it("says signed out, or that the sign-in couldn't be checked, instead of a meter", () => {
+    const meter = { windows: [{ name: "7d", used_percent: 3, resets_at: 2000 }], plan: null, as_of: 1000, source: "kitchen" as const };
+    const signedIn = { ...base, meter, sign_in: "in" as const };
+    const out = { ...signedIn, logged_in: false, sign_in: "out" as const };
+    const unchecked = { ...signedIn, logged_in: false, sign_in: "unchecked" as const };
+    expect(showsMeter(signedIn)).toBe(true);
+    expect([out, unchecked].map(showsMeter)).toEqual([false, false]);
+    expect(meterHint(out)).toBe("Signed out");
+    expect(meterHint(unchecked)).toBe("Couldn't check sign-in");
+    expect(meterHint({ ...out, pending: true })).toMatch(/Terminal/);
+  });
+
   it("says a kitchen reading comes from the agents, and how old a status-line reading is", () => {
     expect(meterSource({ windows: [], plan: null, as_of: 1000, source: "kitchen" }, 1000)).toBe("Reported by your swarm agents");
     expect(meterSource({ windows: [], plan: "pro", as_of: 880, source: "status line" }, 1000)).toBe("As of 2m ago · plan pro");
+    const old = 1000 + 2 * 86400 + 21 * 3600;
+    expect(meterSource({ windows: [], plan: null, as_of: 1000, source: "status line" }, old)).toBe("Stale: last reported 2d 21h ago");
+    expect(meterSource({ windows: [], plan: null, as_of: 1000, source: "kitchen" }, old)).toBe("Reported by your swarm agents");
+  });
+});
+
+describe("one-year tokens", () => {
+  const day = 86400;
+  const now = 1_800_000_000;
+  const token = (ends: number | null): AccountView => ({ ...base, id: "t", label: "Night shift", dir: "/a/t", keychain: true, token_ends: ends });
+
+  it("says when a token ends, warns 14 days before, and says when it has ended", () => {
+    expect(tokenLine({ ...base, dir: "/a/w" }, now)).toBeNull();
+    expect(tokenLine(token(now + 200 * day), now)).toEqual({ text: `Runs on a one-year token until ${tokenDate(now + 200 * day)}. Yoke can't ask Claude whether a token still works, so it counts as signed in until then.`, warn: false });
+    expect(tokenLine(token(now + 14 * day), now)).toEqual({ text: `Its one-year token ends in 14 days, on ${tokenDate(now + 14 * day)}. Renew it before then.`, warn: true });
+    expect(tokenLine(token(now + 3600), now)!.text).toMatch(/^Its one-year token ends in 1 day,/);
+    expect(tokenLine(token(now - day), now)).toEqual({ text: `Its one-year token ended on ${tokenDate(now - day)}. Renew it to start agents on this account again.`, warn: true });
+    expect(tokenLine(token(null), now)!.text).toBe("Runs on a one-year token. Yoke can't read when it ends from the Keychain.");
+  });
+
+  it("offers a token to a Claude folder account and renewal to a token account, not to this Mac's login or Codex", async () => {
+    const folder: AccountView = { ...base, id: "w", label: "AmForge", dir: "/a/w", logged_in: false, sign_in: "out" };
+    const codex: AccountView = { ...base, id: "x", provider: "codex", label: "Codex", dir: "/a/x" };
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? [base, folder, token(now + 200 * day), codex] : undefined));
+    const el = accountsSection(call as never, () => now * 1000);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account")).toHaveLength(4));
+    const label = (id: string) => el.querySelector(`.account[data-id="${id}"] button.use-token`)?.textContent ?? null;
+    expect([label("claude-default"), label("w"), label("t"), label("x")]).toEqual([null, "Use a one-year token", "Renew token", null]);
+    // A token from Add agent has no folder login to go back to: Remove is its way out.
+    expect(el.querySelector('.account[data-id="t"] button.stop-token')).toBeNull();
+    expect(el.querySelector('.account[data-id="t"] .token-line')?.textContent).toMatch(/^Runs on a one-year token until /);
+  });
+
+  it("runs the token sign-in for that account in its card, and keeps it through a refresh", async () => {
+    vi.useFakeTimers();
+    try {
+      const folder: AccountView = { ...base, id: "w", label: "AmForge", dir: "/a/w", email: "am@example.com" };
+      let saved = false;
+      const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "accounts_list") return [saved ? { ...folder, keychain: true, keeps_folder: true, token_ends: now + 365 * day } : folder];
+        if (cmd === "account_signin_start") return { state: "starting", provider: "claude" };
+        if (cmd === "account_signin_poll") return saved ? { state: "saved", account: { id: "w", provider: "claude", label: "AmForge" }, signed_in_as: "am@example.com" } : { state: "open", provider: "claude", url: "https://claude.ai/oauth/authorize?x=1", code: null };
+        return args;
+      });
+      const el = accountsSection(call as never, () => now * 1000);
+      document.body.append(el);
+      await vi.advanceTimersByTimeAsync(10);
+      el.querySelector<HTMLButtonElement>('.account[data-id="w"] button.use-token')!.click();
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(call).toHaveBeenCalledWith("account_signin_start", { provider: "claude", account: "w" });
+      const panel = () => el.querySelector('.account[data-id="w"] .signin');
+      expect(panel()?.textContent).toContain("Sign in as am@example.com.");
+      expect(panel()?.textContent).toContain("can't use Remote Control or claude.ai connectors");
+      // The 30-second refresh redraws the cards; the sign-in stays and isn't cancelled.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(panel()?.textContent).toContain("Sign in as am@example.com.");
+      expect(call).not.toHaveBeenCalledWith("account_signin_cancel");
+      saved = true;
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(panel()?.textContent).toBe("AmForge now runs its agents on a one-year token. The token is for am@example.com. Agents already running switch at their next restart.");
+      expect(el.querySelector('.account[data-id="w"] button.use-token')?.textContent).toBe("Renew token");
+      expect(el.querySelector('.account[data-id="w"] .token-cancel')?.textContent).toBe(TOKEN_NOT_CANCELLED);
+      // Stop using token is the way back, and says what deleting the token doesn't do.
+      saved = false;
+      el.querySelector<HTMLButtonElement>('.account[data-id="w"] button.stop-token')!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(call).toHaveBeenCalledWith("account_stop_token", { id: "w" });
+      expect(el.querySelector(".notice")?.textContent).toBe(`AmForge is back on its folder login. Agents already running switch at their next restart. ${TOKEN_NOT_CANCELLED}`);
+      expect(el.querySelector('.account[data-id="w"] button.use-token')?.textContent).toBe("Use a one-year token");
+      expect(el.querySelector('.account[data-id="w"] button.stop-token')).toBeNull();
+      el.remove();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
 describe("accountsSection", () => {
+  it("shows a signed-out account as signed out, with Sign in again, and no meter", async () => {
+    const meter = { windows: [{ name: "7d", used_percent: 3, resets_at: 2_000_000 }], plan: null, as_of: 750_000, source: "status line" as const };
+    const out: AccountView = { ...base, id: "w", label: "AmForge", dir: "/a/w", logged_in: false, sign_in: "out", meter };
+    const odd: AccountView = { ...base, id: "u", label: "Lab", dir: "/a/u", logged_in: false, sign_in: "unchecked", meter };
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? [out, odd] : undefined));
+    const el = accountsSection(call as never, () => 1_000_000_000);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account")).toHaveLength(2));
+    const card = (id: string) => el.querySelector<HTMLElement>(`.account[data-id="${id}"]`)!;
+    expect(card("w").querySelector(".meter.signed-out")?.textContent).toBe("Signed out");
+    expect(card("w").textContent).not.toMatch(/3% used/);
+    expect(card("u").textContent).toContain("Couldn't check sign-in");
+    expect(card("u").textContent).not.toContain("Sign in again");
+    [...card("w").querySelectorAll("button")].find((b) => b.textContent === "Sign in again")!.click();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("account_sign_in_again", { id: "w" }));
+  });
+
   it("publishes the initial accounts and the list read after a successful change", async () => {
     const work = { ...base, id: "w", label: "Work", dir: "/a/w" };
     let list = [base, work];
@@ -120,39 +222,64 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Added a status line to /a/w/settings.json."));
   });
 
-  it("asks once whether a folder account's agents may work in your projects, then offers the other answer", async () => {
-    let list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w" }, { ...base, id: "k", label: "Token", dir: "/a/k", keychain: true }];
+  it("trusts projects with nothing to allow, and offers Stop trusting projects and its way back", async () => {
+    let list: AccountView[] = [base, { ...base, id: "w", label: "Work", dir: "/a/w", trust_projects: true }, { ...base, id: "n", label: "New", dir: "/a/n" }, { ...base, id: "k", label: "Token", dir: "/a/k", keychain: true }];
     const call = vi.fn(async (cmd: string, args?: { allow?: boolean }) => {
       if (cmd === "account_trust") list = list.map((a) => (a.id === "w" ? { ...a, trust_projects: args!.allow } : a));
       return cmd === "accounts_list" ? list : undefined;
     }) as never;
-    const calls = () => (call as unknown as { mock: { calls: unknown[][] } }).mock.calls;
     const el = accountsSection(call, () => 1_000_000);
-    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(3));
-    const [mine, work, token] = [...el.querySelectorAll(".account")];
-    expect(mine.querySelector(".trust-ask")).toBeNull();
-    expect(token.querySelector(".trust-ask")).toBeNull();
-    expect(work.querySelector(".trust-ask")?.textContent).toContain("Let agents on this account work in your projects?");
-    [...work.querySelectorAll("button")].find((b) => b.textContent === "Allow")!.click();
-    await vi.waitFor(() => expect(calls()).toContainEqual(["account_trust", { id: "w", allow: true }]));
-    await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Agents on Work can now work in your projects."));
-    const after = el.querySelector('.account[data-id="w"]')!;
-    expect(after.querySelector(".trust-ask")).toBeNull();
-    expect(after.textContent).toContain("Agents on this account can work in your projects.");
-    [...after.querySelectorAll("button")].find((b) => b.textContent === "Stop trusting projects")!.click();
-    await vi.waitFor(() => expect(calls()).toContainEqual(["account_trust", { id: "w", allow: false }]));
-    await vi.waitFor(() => expect([...el.querySelectorAll('.account[data-id="w"] button')].map((b) => b.textContent)).toContain("Let agents work in your projects"));
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(4));
+    const buttons = (id: string) => [...el.querySelectorAll<HTMLButtonElement>(`.account[data-id="${id}"] button`)];
+    const labels = (id: string) => buttons(id).map((b) => b.textContent);
+    for (const a of list) expect(labels(a.id)).not.toContain("Allow");
+    for (const a of list) expect(labels(a.id)).not.toContain("Not now");
+    expect(labels(base.id)).not.toContain("Stop trusting projects");
+    expect(labels("k")).not.toContain("Stop trusting projects");
+    // Trust Yoke couldn't save yet isn't claimed.
+    expect(el.querySelector('.account[data-id="n"]')?.textContent).toContain("Yoke hasn't marked your projects as trusted on this account yet.");
+    expect(el.querySelector('.account[data-id="w"]')?.textContent).toContain("Agents on this account can work in your projects.");
+    buttons("w").find((b) => b.textContent === "Stop trusting projects")!.click();
+    await vi.waitFor(() => expect(labels("w")).toContain("Let agents work in your projects"));
+    expect(call).toHaveBeenCalledWith("account_trust", { id: "w", allow: false });
+    buttons("w").find((b) => b.textContent === "Let agents work in your projects")!.click();
+    await vi.waitFor(() => expect(labels("w")).toContain("Stop trusting projects"));
+    expect(call).toHaveBeenCalledWith("account_trust", { id: "w", allow: true });
   });
 
-  it("asks about project trust only for a Claude login in its own folder", () => {
-    expect(asksTrust({ ...base, dir: "/a/w" })).toBe(true);
-    expect(asksTrust(base)).toBe(false);
-    expect(asksTrust({ ...base, dir: "/a/k", keychain: true })).toBe(false);
-    expect(asksTrust({ ...base, dir: "/a/c", provider: "codex" })).toBe(false);
-    // Not signed in yet: asked once Claude's own sign-in is there.
-    expect(asksTrust({ ...base, dir: "/a/w", logged_in: false })).toBe(false);
-    // Signed out after a yes: the yes can still be taken back.
-    expect(asksTrust({ ...base, dir: "/a/w", logged_in: false, trust_projects: true })).toBe(true);
+  it("clears a pending sign-in within a second or so of it finishing, and then stops asking", async () => {
+    vi.useFakeTimers();
+    try {
+      let done = false;
+      const call = vi.fn(async (cmd: string) =>
+        cmd === "account_pending_done" ? done : [{ ...base, id: "w", label: "Work", dir: "/a/w", logged_in: done, pending: !done, meter: null }],
+      );
+      const el = accountsSection(call as never, () => 1_000_000);
+      document.body.append(el);
+      const asked = () => call.mock.calls.filter(([c]) => c === "account_pending_done").length;
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(el.textContent).toContain("Waiting for the sign-in in Terminal…");
+      expect(asked()).toBe(2);
+      done = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(el.textContent).not.toContain("Waiting for the sign-in in Terminal…");
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(asked()).toBe(3);
+      el.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows project trust only for a Claude login in its own folder", () => {
+    expect(showsTrust({ ...base, dir: "/a/w" })).toBe(true);
+    expect(showsTrust(base)).toBe(false);
+    expect(showsTrust({ ...base, dir: "/a/k", keychain: true })).toBe(false);
+    expect(showsTrust({ ...base, dir: "/a/c", provider: "codex" })).toBe(false);
+    // Not signed in yet: nothing to trust until Claude's own sign-in is there.
+    expect(showsTrust({ ...base, dir: "/a/w", logged_in: false })).toBe(false);
+    // Signed out: trust already given can still be taken back.
+    expect(showsTrust({ ...base, dir: "/a/w", logged_in: false, trust_projects: true })).toBe(true);
   });
 
   it("warns about a likely duplicate and keeps it on request", async () => {

@@ -2,8 +2,10 @@ pub mod account_launch;
 pub mod account_signin;
 pub mod accountable;
 pub mod accounts;
+pub mod adapters;
 pub mod agent_autonomy;
 pub mod agent_models;
+pub mod agent_sessions;
 pub mod agent_transport;
 pub mod agents;
 pub mod ai;
@@ -42,6 +44,7 @@ pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
 mod item_share_mentions;
+mod item_share_preview;
 mod item_share_snapshots;
 mod item_shares;
 pub mod jobs;
@@ -56,10 +59,13 @@ pub mod library;
 pub mod library_room;
 pub mod limit_move;
 pub mod links;
+mod local_web;
+pub mod machines;
 mod memory_credits;
 pub mod memory_store;
 pub mod moment_noise;
 pub mod nearby;
+pub mod node_local;
 pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
@@ -72,8 +78,12 @@ mod presence_media;
 mod preview_cleanup;
 pub mod product_links;
 pub mod products;
+pub mod project_tasks;
 pub mod pull_requests;
 pub mod quote;
+mod readings;
+pub mod redact;
+pub mod registry;
 pub mod relay;
 mod remote_recovery;
 #[cfg(test)]
@@ -95,6 +105,7 @@ mod session_inbox;
 pub mod session_members;
 pub mod setup;
 mod share_image;
+pub mod share_privacy;
 mod shared_item_link;
 pub mod shortcuts;
 pub mod site_deploy;
@@ -108,10 +119,14 @@ mod speech_meter;
 pub mod spend;
 pub mod starter_ci;
 pub mod stop;
+mod storage;
 pub mod store;
+mod streams;
 pub mod task_changes;
+mod task_informed;
 pub mod team;
 pub mod terminal;
+pub mod unblock_replacement;
 pub mod unblocker;
 pub mod updater;
 #[cfg(feature = "voice")]
@@ -120,6 +135,7 @@ pub mod voices;
 pub mod whatsnew;
 pub mod worker;
 pub mod yoke_account;
+pub mod yoked;
 
 use bridge::{BridgeError, KitchenBridge, KitchenInfo};
 use chat::{Event, Polled, Threads};
@@ -139,6 +155,7 @@ type GuestState<'a> = State<'a, Arc<guest::Guest>>;
 /// since a guest may run exactly what GUEST_SAFE lists.
 #[cfg(test)]
 const HOST_ONLY: &[&str] = &[
+    "agent_sessions",
     "autoscale_kept",
     "autoscale_set",
     "autoscale_state",
@@ -146,6 +163,8 @@ const HOST_ONLY: &[&str] = &[
     "bead_field_changes",
     "capacity_estimate",
     "channel_add",
+    "channel_agents",
+    "channel_people",
     "channel_remove",
     "channels_list",
     "deploy_inspect",
@@ -161,6 +180,9 @@ const HOST_ONLY: &[&str] = &[
     "knightwatch_settings",
     "knightwatch_setup",
     "nearby_macs",
+    "node_agent_start",
+    "node_agent_stop",
+    "node_agents",
     "orphan_previews",
     "orphan_take_down",
     "page_preview_share",
@@ -178,6 +200,7 @@ const HOST_ONLY: &[&str] = &[
     "project_accountable_set",
     "pull_request",
     "pull_request_stage",
+    "set_agent_sessions",
     "set_allocation",
     "set_autonomy_instructions",
     "set_backlog_sweep",
@@ -192,6 +215,11 @@ const HOST_ONLY: &[&str] = &[
     "starter_ci_close",
     "starter_ci_open",
     "starter_ci_state",
+    // A project's live streams: the host's own.
+    "stream_create",
+    "stream_set_visibility",
+    "stream_state",
+    "stream_stop",
     "worker_folders",
     "worker_setup",
     // The host's own project kitchens.
@@ -205,7 +233,6 @@ const HOST_ONLY: &[&str] = &[
     "room_canvas_take",
     // Attaching reads the host's files and screen.
     "chat_attach",
-    "chat_cancel",
     "chat_record",
     "drawing_save",
     "pdf_pages",
@@ -227,8 +254,11 @@ const HOST_ONLY: &[&str] = &[
     "account_add",
     "account_keep_duplicate",
     "account_meter_on",
+    "account_pending_done",
     "account_remove",
     "account_rename",
+    "account_sign_in_again",
+    "account_stop_token",
     "account_trust",
     "accountable_history",
     "accountable_list",
@@ -244,6 +274,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_instructions",
     "agent_instructions_reset",
     "agent_instructions_set",
+    "agent_keep_paused",
     "agent_last_move",
     "agent_models",
     "agent_move_back",
@@ -272,6 +303,8 @@ const HOST_ONLY: &[&str] = &[
     "canvas_save",
     "canvas_send",
     "canvas_stamp",
+    "change_memory_provider",
+    "change_task_tracker",
     "chat_interrupt",
     "claude_pointer_offer",
     "dismiss_project_action",
@@ -289,17 +322,28 @@ const HOST_ONLY: &[&str] = &[
     "item_share_members_apart",
     "item_share_revoke",
     "item_share_visibility",
+    "item_shares_made_before",
     "jobs_accept",
     "jobs_start_over",
-    "jobs_status",
     "kitchens_overview",
     "last_project_action",
+    "linear_destinations",
     "list_kitchens",
     "list_plow_chats",
+    "machine_pair",
+    "machine_state",
+    "machine_unpair",
+    "machine_update",
+    "open_local_web",
     "phone_devices",
     "phone_pair",
     "phone_unpair",
     "point_claude_md",
+    "project_registry",
+    "reading_answer",
+    "reading_retry",
+    "reading_undo",
+    "readings_list",
     "remove_bot_alias",
     "remove_project",
     "rename_bot_alias",
@@ -326,6 +370,7 @@ const HOST_ONLY: &[&str] = &[
     "set_bot_alias",
     "set_chief",
     "set_default_instructions",
+    "set_environment",
     "set_front_desk",
     "set_improving",
     "set_plow_home",
@@ -335,6 +380,7 @@ const HOST_ONLY: &[&str] = &[
     "setup_open",
     "setup_status",
     "start_plow_chat",
+    "sync_project_tasks",
     "team_offer",
     "team_shared_choice",
     "terminal_close",
@@ -416,7 +462,9 @@ const GUEST_SAFE: &[&str] = &[
     "accountable_set",
     "jobs_list",
     "jobs_set",
+    "jobs_status",
     "room_accountable",
+    "room_memory",
     "room_task_changes",
     // The global stop: a guest's Mac stops its own connection too.
     "resume_all",
@@ -428,8 +476,11 @@ const GUEST_SAFE: &[&str] = &[
     "auth_delete_account",
     "auth_person",
     "auth_photo",
+    "auth_project_read",
+    "auth_projects",
     "auth_remove_mac",
     "auth_remove_photo",
+    "auth_save_export",
     "auth_set_name",
     "auth_set_photo",
     "auth_sign_in",
@@ -472,6 +523,8 @@ const GUEST_SAFE: &[&str] = &[
     // These answer a guest from the joined room, not from the host's tools.
     "agent_aliases",
     "beads_list",
+    // An Owner's or Collaborator's own message: the host's app checks both.
+    "chat_cancel",
     "chat_history",
     "chat_outbox",
     "chat_poll",
@@ -492,6 +545,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_auto_update",
     "set_badge",
     "set_guidelines",
+    "set_move_paused",
     "set_replacements",
     "set_switch_at",
     "update_check",
@@ -610,14 +664,117 @@ async fn blocking<T: Send + 'static>(
         })?
 }
 
+#[derive(Serialize)]
+struct ListedProject {
+    #[serde(flatten)]
+    project: Project,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_tracker: Option<storage::Tasks>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    storage: Option<storage::Plan>,
+}
+
 #[tauri::command]
-async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<Project>> {
-    if g.mode() != guest::Mode::Host {
-        return Ok(g.projects());
-    }
-    let mut all = blocking(&b, |b| Ok(b.ensure_seeded()?)).await?;
-    all.extend(g.projects());
+async fn list_projects(b: State<'_, Bridge>, g: GuestState<'_>) -> R<Vec<ListedProject>> {
+    let mut all = if g.mode() == guest::Mode::Host {
+        blocking(&b, |b| {
+            let projects = b.ensure_seeded()?;
+            let plans = b.store().storage_plans()?;
+            Ok(projects
+                .into_iter()
+                .map(|project| ListedProject {
+                    task_tracker: Some(plans.get(&project.id).copied().unwrap_or_default().tasks),
+                    storage: Some(plans.get(&project.id).copied().unwrap_or_default()),
+                    project,
+                })
+                .collect::<Vec<_>>())
+        })
+        .await?
+    } else {
+        vec![]
+    };
+    all.extend(g.projects().into_iter().map(|project| ListedProject {
+        project,
+        task_tracker: None,
+        storage: None,
+    }));
     Ok(all)
+}
+
+#[tauri::command]
+async fn change_memory_provider(
+    b: State<'_, Bridge>,
+    id: String,
+    provider: storage::Memories,
+    choice: storage::MemoryChoice,
+) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(b.store().with_memory(&id, provider, || {
+            storage::change_memory(b.store(), &id, choice)
+        })?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_environment(
+    b: State<'_, Bridge>,
+    id: String,
+    environment: storage::Environment,
+) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(b.store().change_storage(
+            &id,
+            |plan| {
+                Ok(storage::Plan {
+                    environment,
+                    ..plan
+                })
+            },
+            |_, save| Ok(save()?),
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn open_local_web(b: State<'_, Bridge>, id: String, plow: bool) -> R<()> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        Ok(local_web::open(plow)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn sync_project_tasks(b: State<'_, Bridge>, id: String, tracker: storage::Tasks) -> R<usize> {
+    blocking(&b, move |b| Ok(beads::sync_project(b, &id, tracker)?)).await
+}
+
+#[tauri::command]
+async fn linear_destinations(
+    b: State<'_, Bridge>,
+    id: String,
+    key: String,
+) -> R<Vec<storage::Destination>> {
+    blocking(&b, move |b| {
+        Ok(storage::linear_destinations(b.store(), &id, &key)?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn change_task_tracker(
+    b: State<'_, Bridge>,
+    id: String,
+    selection: Option<storage::Selection>,
+) -> R<storage::Tasks> {
+    blocking(&b, move |b| {
+        let checked = storage::verify_selection(b.store(), &id, selection)?;
+        let _guard = b.swarm_lock();
+        Ok(storage::switch(b.store(), &id, checked)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -894,9 +1051,16 @@ async fn auth_available() -> bool {
 async fn auth_sign_in(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
     prepare_organization: Option<bool>,
 ) -> R<auth::Person> {
-    let person = on_auth(move || auth::sign_in(prepare_organization.unwrap_or(false))).await?;
+    let g = Arc::clone(g.inner());
+    let person = on_auth(move || {
+        let person = auth::sign_in(prepare_organization.unwrap_or(false))?;
+        g.signed_in();
+        Ok(person)
+    })
+    .await?;
     preview_cleanup::start(Arc::clone(b.inner()), Arc::clone(s.inner()));
     Ok(person)
 }
@@ -924,14 +1088,59 @@ async fn auth_remove_mac(b: State<'_, Bridge>, expected_user: String) -> R<()> {
 /// Delete `expected_user`'s Yoke account for good, through the relay, then clear their Memory
 /// cache here and sign out. A failed deletion leaves everything as it was, to retry.
 #[tauri::command]
-async fn auth_delete_account(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+async fn auth_delete_account(
+    b: State<'_, Bridge>,
+    expected_user: String,
+    erases: Vec<String>,
+) -> R<()> {
     let store = b.store().dir().to_path_buf();
     on_auth(move || {
         auth::delete_account(
             &expected_user,
-            |token| yoke_account::delete(&relay::base(), token),
+            |token| yoke_account::delete(&relay::base(), token, &erases),
             |user| memory_store::clear_deleted(&store, user),
         )
+    })
+    .await
+}
+
+/// The projects on the server that deleting `expected_user`'s account erases for everyone in them.
+#[tauri::command]
+async fn auth_projects(expected_user: String) -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::token_of(&expected_user)?;
+        yoke_account::projects(&relay::base(), &token).map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// One part of a project on the server, read as `expected_user` for the copy they keep of it.
+#[tauri::command]
+async fn auth_project_read(
+    expected_user: String,
+    project: String,
+    part: String,
+    since: u64,
+) -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::token_of(&expected_user)?;
+        yoke_account::project_part(&relay::base(), &token, &project, &part, since)
+            .map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// Save a project's copy in ~/Downloads and show it in Finder. Returns the file's name.
+#[tauri::command]
+async fn auth_save_export(b: State<'_, Bridge>, name: String, text: String) -> R<String> {
+    blocking(&b, move |_| {
+        let to = library::save_json(&store::home().join("Downloads"), &name, &text)?;
+        // The copy is made either way; Finder not coming forward isn't worth an error.
+        let _ = links::reveal(&to);
+        Ok(to
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default())
     })
     .await
 }
@@ -1204,7 +1413,7 @@ async fn guest_members(
 }
 
 /// A new `backend` agent called `name` in a joined project, started by the host's app on the
-/// host's Mac for an Owner guest. The name it was started as.
+/// host's Mac for an Owner guest: started, or waiting for the host's Approve.
 #[tauri::command]
 async fn guest_hire(
     b: State<'_, Bridge>,
@@ -1212,7 +1421,7 @@ async fn guest_hire(
     id: String,
     name: String,
     backend: String,
-) -> R<String> {
+) -> R<crate::guest::Hired> {
     let g = Arc::clone(g.inner());
     blocking(&b, move |_| from_room(g.hire(&id, name.trim(), &backend))).await
 }
@@ -1275,6 +1484,7 @@ async fn add_project(
     folder: String,
     host: String,
     kitchen: String,
+    storage: Option<storage::Setup>,
 ) -> R<Project> {
     blocking(&b, move |b| {
         let host = if host.trim().is_empty() {
@@ -1289,7 +1499,35 @@ async fn add_project(
         } else {
             b.reachable_host(&host)?
         };
-        Ok(setup::open_named_on(b, &host, folder.trim(), &name)?)
+        Ok(setup::open_with_storage(
+            b,
+            &host,
+            folder.trim(),
+            &name,
+            storage.unwrap_or_default(),
+        )?)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn project_registry(
+    b: State<'_, Bridge>,
+    r: RoomsState<'_>,
+    id: String,
+    edit: Option<registry::Edit>,
+) -> R<registry::View> {
+    let rooms = Arc::clone(r.inner());
+    blocking(&b, move |b| {
+        let (registry, previous) = b.store().registry(&id, edit)?;
+        let (room, online, supported) = rooms.registry_status(&id);
+        Ok(registry::View {
+            registry,
+            previous,
+            room,
+            online,
+            supported,
+        })
     })
     .await
 }
@@ -1344,7 +1582,11 @@ async fn set_remote_agent(b: State<'_, Bridge>, id: String, agent: bool) -> R<Pr
 
 #[tauri::command]
 async fn set_improving(b: State<'_, Bridge>, id: String, on: bool) -> R<Project> {
-    blocking(&b, move |b| Ok(b.store().set_improving(&id, on)?)).await
+    blocking(&b, move |b| {
+        let _guard = b.swarm_lock();
+        Ok(b.store().set_improving(&id, on)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1352,11 +1594,16 @@ async fn remove_project(
     b: State<'_, Bridge>,
     r: State<'_, Arc<rooms::Rooms>>,
     s: State<'_, Arc<stop::Stop>>,
+    shares: ItemSharesState<'_>,
+    streams: StreamsState<'_>,
     id: String,
 ) -> R<Option<String>> {
     let r = Arc::clone(r.inner());
+    let shares = Arc::clone(shares.inner());
+    let live_streams = Arc::clone(streams.inner());
     let bridge = Arc::clone(b.inner());
     let stop = Arc::clone(s.inner());
+    let stop_streams = Arc::clone(&stop);
     blocking(&b, move |b| {
         b.store()
             .remove_project_with_preview_cleanup(&id, &relay::base())?;
@@ -1405,8 +1652,14 @@ async fn remove_project(
         // unfinished close is finished at the next launch.
         // one-shot: finishes closing a removed project's room
         std::thread::spawn(move || {
+            end_streams(&live_streams, &stop_streams, live_streams.end_project(&id));
             if let Err(e) = r.close(&id, true) {
                 eprintln!("yoke: closing the removed project's room: {e}");
+            }
+            // Its shared links stop working too; one the relay didn't confirm is retried at launch.
+            // Like the room's close, this runs while everything is stopped: the person asked for it.
+            if let Err(e) = shares.forget_project(&id, &relay::base(), &relay::clerk_token()) {
+                eprintln!("yoke: revoking the removed project's shared links: {e}");
             }
         });
         Ok(library)
@@ -2146,7 +2399,10 @@ async fn kitchen_status(
         if let Err(e) = hired_on::stamp(b.store(), &project, &mut st) {
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
-        Ok(serde_json::to_value(st).map_err(std::io::Error::other)?)
+        let mut st = serde_json::to_value(st).map_err(std::io::Error::other)?;
+        let dir = b.store().dir();
+        agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
+        Ok(st)
     })
     .await
 }
@@ -2156,7 +2412,11 @@ async fn has_beads(b: State<'_, Bridge>, g: GuestState<'_>, id: String) -> R<boo
     if g.mode_in(&id) != guest::Mode::Host {
         return from_room(g.with(&id, |r| r.has_beads()));
     }
-    blocking(&b, move |b| Ok(b.has_beads(&b.store().get_project(&id)?)?)).await
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(b.store().storage(&id)?.tasks != storage::Tasks::Beads || b.has_beads(&project)?)
+    })
+    .await
 }
 
 /// Host setup's steps and whether each is done.
@@ -2222,6 +2482,98 @@ async fn worker_setup(
     })?
 }
 
+/// Each other Mac's pairing with Yoke's node, and whether this build can pair one.
+#[derive(serde::Serialize)]
+struct MachineRows {
+    available: bool,
+    machines: Vec<machines::Machine>,
+}
+
+#[tauri::command]
+async fn machine_state(b: State<'_, Bridge>) -> R<MachineRows> {
+    let bridge = Arc::clone(b.inner());
+    blocking(&b, move |b| {
+        let dir = b.store().dir();
+        let ends = machines::app_ends(bridge);
+        if let Ok(ends) = &ends {
+            machines::settle_interrupted(ends, dir);
+        }
+        Ok(MachineRows {
+            available: ends.is_ok(),
+            machines: machines::Machines::new(dir).all().into_values().collect(),
+        })
+    })
+    .await
+}
+
+/// Start pairing `host` with Yoke's node; `machine_state` follows it.
+#[tauri::command]
+async fn machine_pair(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>, host: String) -> R<()> {
+    machine_in_background(&b, &s, host, "machine-pair", |ends, dir, host, stopped| {
+        machines::pair(ends, dir, host, stopped);
+    })
+}
+
+/// Install this app's `yoked` on a paired `host` again; `machine_state` follows it.
+#[tauri::command]
+async fn machine_update(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+) -> R<()> {
+    machine_in_background(
+        &b,
+        &s,
+        host,
+        "machine-update",
+        |ends, dir, host, stopped| {
+            machines::update(ends, dir, host, stopped);
+        },
+    )
+}
+
+fn machine_in_background(
+    b: &State<'_, Bridge>,
+    s: &State<'_, Arc<stop::Stop>>,
+    host: String,
+    name: &str,
+    work: fn(&machines::Ends, &std::path::Path, &str, &dyn Fn() -> bool),
+) -> R<()> {
+    let bridge = Arc::clone(b.inner());
+    let known = bridge
+        .store()
+        .load_projects()?
+        .unwrap_or_default()
+        .iter()
+        .any(|p| p.kitchen.host == host && host != store::LOCAL);
+    if !known {
+        return Err(failed(format!("No project of yours runs on {host}.")));
+    }
+    let ends = machines::app_ends(Arc::clone(&bridge)).map_err(failed)?;
+    let busy = machines::Busy::take(&host)
+        .ok_or_else(|| failed(format!("{host} is already being paired or updated.")))?;
+    let s = Arc::clone(s.inner());
+    let dir = bridge.store().dir().to_path_buf();
+    stop::spawn(name, move || {
+        let _busy = busy;
+        work(&ends, &dir, &host, &|| s.is_stopped());
+    });
+    Ok(())
+}
+
+/// Unpair `host`: forget its node's key here, then remove its node over SSH.
+#[tauri::command]
+async fn machine_unpair(b: State<'_, Bridge>, host: String) -> R<machines::Machine> {
+    let bridge = Arc::clone(b.inner());
+    blocking(&b, move |b| {
+        let ends = machines::app_ends(bridge).map_err(failed)?;
+        let _busy = machines::Busy::take(&host)
+            .ok_or_else(|| failed(format!("{host} is being paired or updated.")))?;
+        machines::unpair(&ends, b.store().dir(), &host).map_err(failed)
+    })
+    .await
+}
+
 /// One card per kitchen, for the Kitchens view.
 #[tauri::command]
 async fn kitchens_overview(b: State<'_, Bridge>) -> R<Vec<kitchens::KitchenCard>> {
@@ -2277,8 +2629,21 @@ async fn dismiss_project_action(b: State<'_, Bridge>, action: String) -> R<()> {
 
 /// Start the sous in `folder` and add it as a project.
 #[tauri::command]
-async fn setup_open(b: State<'_, Bridge>, folder: String) -> R<Project> {
-    blocking(&b, move |b| Ok(setup::open(b, &folder)?)).await
+async fn setup_open(
+    b: State<'_, Bridge>,
+    folder: String,
+    storage: Option<storage::Setup>,
+) -> R<Project> {
+    blocking(&b, move |b| {
+        Ok(setup::open_with_storage(
+            b,
+            store::LOCAL,
+            &folder,
+            "",
+            storage.unwrap_or_default(),
+        )?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2372,12 +2737,15 @@ async fn chat_send(
     if mode != guest::Mode::Host {
         let g = Arc::clone(g.inner());
         return blocking(&b, move |_| match (steer, cook.as_deref()) {
-            (true, Some(cook)) => from_room(g.steer(&id, cook, &text)).map(Some),
+            (true, Some(cook)) => {
+                from_room(g.steer(&id, cook, &text, channel.as_deref())).map(Some)
+            }
             // steer_refusal already turned this away; never quietly a queued message instead.
             (true, None) => from_room(Err(STEER_ONE_AGENT.into())),
             (false, cook) => {
                 let cook = cook.filter(|c| *c != "sous");
-                from_room(g.send(&id, &text, context.as_deref(), cook)).map(|()| None)
+                from_room(g.send(&id, &text, context.as_deref(), cook, channel.as_deref()))
+                    .map(|()| None)
             }
         })
         .await;
@@ -2402,13 +2770,17 @@ async fn chat_send(
                 return Err(BridgeError::Invalid(why).into());
             }
         }
-        let sent = (|| -> bridge::Result<Event> {
+        // Recorded in its channel before it goes out (`channels::send_placed`).
+        let sent = channels::send_placed(b.store().dir(), &id, channel.as_deref(), |message| {
             if let (true, Some(cook)) = (steer, cook.as_deref()) {
-                return t.steer_cook(b, &id, &to, cook, &text);
+                return match message {
+                    Some(m) => t.steer_cook_with_id(b, &id, &to, cook, &text, m),
+                    None => t.steer_cook(b, &id, &to, cook, &text),
+                };
             }
             // Yoke's own setup message for a switch the host turned, to the lead.
             if unwatched {
-                return t.send_setup_from_host(b, &id, &to, &text);
+                return t.send_setup_from_host(b, &id, &to, &text, message);
             }
             // Naming the Concierge ("sous") skips the front desk and goes to the lead.
             let intake = cook.as_deref() != Some("sous");
@@ -2423,25 +2795,16 @@ async fn chat_send(
                 group_id,
                 &sketches.unwrap_or_default(),
                 intake,
+                message,
             )
-        })()?;
-        let sent_id = match &sent {
-            Event::Sent { id, .. } | Event::Steered { id, .. } => Some(id.as_str()),
-            _ => None,
-        };
-        if let (Some(c), Some(message)) = (channel.as_deref(), sent_id) {
-            // Sent already: a failed record leaves the message in General, never unsent.
-            if let Err(err) = channels::place(b.store().dir(), &id, message, c) {
-                eprintln!("yoke: a message was sent but not placed in its channel: {err}");
-            }
-        }
+        })?;
         Ok(Some(sent))
     })
     .await
 }
 
 /// The project's channels, General first, and the channel each message was sent in. The host's:
-/// an invited person's window shows the whole thread, as before channels.
+/// an invited person's window reads the ones shared with them in `guest_view`.
 #[tauri::command]
 async fn channels_list(b: State<'_, Bridge>, id: String) -> R<channels::View> {
     blocking(&b, move |b| {
@@ -2459,12 +2822,49 @@ async fn channel_add(
     id: String,
     name: String,
     agents: Option<Vec<String>>,
+    people: Option<Vec<String>>,
 ) -> R<serde_json::Value> {
     blocking(&b, move |b| {
         b.store().get_project(&id)?;
         let author = b.host_author().name;
-        let (channel, view) = channels::add(b.store().dir(), &id, &name, agents, &author)?;
+        let (channel, view) = channels::add(b.store().dir(), &id, &name, agents, people, &author)?;
         Ok(serde_json::json!({ "channel": channel, "view": view }))
+    })
+    .await
+}
+
+/// Make channel `channel` of project `id` for `people`, room member ids (everyone in the project
+/// when absent). Logged; its Undo is this again with the `before` it answers.
+#[tauri::command]
+async fn channel_people(
+    b: State<'_, Bridge>,
+    id: String,
+    channel: String,
+    people: Option<Vec<String>>,
+) -> R<serde_json::Value> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let author = b.host_author().name;
+        let (view, before) = channels::set_people(b.store().dir(), &id, &channel, people, &author)?;
+        Ok(serde_json::json!({ "view": view, "before": before }))
+    })
+    .await
+}
+
+/// Make channel `channel` of project `id` hold `agents` by name (every agent when absent). Logged;
+/// its Undo is this again with the `before` it answers.
+#[tauri::command]
+async fn channel_agents(
+    b: State<'_, Bridge>,
+    id: String,
+    channel: String,
+    agents: Option<Vec<String>>,
+) -> R<serde_json::Value> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let author = b.host_author().name;
+        let (view, before) = channels::set_agents(b.store().dir(), &id, &channel, agents, &author)?;
+        Ok(serde_json::json!({ "view": view, "before": before }))
     })
     .await
 }
@@ -2593,15 +2993,31 @@ async fn chat_record(
 }
 
 /// Cancel unanswered message `message` in project `id`'s thread, or with `delete` delete it while
-/// no agent has replied, so it is gone for everyone; returns the whole thread.
+/// no agent has replied, so it is gone for everyone; returns the whole thread. In a joined project
+/// the host's app cancels it, if this person sent it; deleting is the host's alone.
 #[tauri::command]
 async fn chat_cancel(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
     id: String,
     message: String,
     delete: Option<bool>,
 ) -> R<Vec<Event>> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        if delete == Some(true) {
+            return Err(UiError {
+                kind: "invalid".into(),
+                message: "Only the project owner can delete a message.".into(),
+            });
+        }
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| {
+            from_room(g.cancel(&id, &message))?;
+            from_room(g.with(&id, |r| r.thread()))
+        })
+        .await;
+    }
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         Ok(if delete == Some(true) {
@@ -3314,10 +3730,16 @@ async fn jobs_set(
 #[tauri::command]
 async fn jobs_status(
     b: State<'_, Bridge>,
+    g: GuestState<'_>,
     id: String,
-) -> R<std::collections::BTreeMap<String, rule_check::JobStatus>> {
+) -> R<Option<serde_json::Value>> {
+    // A member reads what the host worked out with the agents it sent.
+    if g.mode_in(&id) != guest::Mode::Host {
+        return from_room(g.with(&id, |r| r.job_status()));
+    }
     blocking(&b, move |b| {
-        Ok(rule_check::read(b, &b.store().get_project(&id)?)?)
+        let status = rule_check::read(b, &b.store().get_project(&id)?)?;
+        Ok(Some(serde_json::json!(status)))
     })
     .await
 }
@@ -3341,6 +3763,77 @@ async fn jobs_accept(
             rule_check::accept
         };
         Ok(change(b, &p, &job, &rule, &bead, &host)?)
+    })
+    .await
+}
+
+/// Run `f` at the desk that settles project `id`'s two-ask cards.
+async fn at_readings<T: Send + 'static>(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    f: impl FnOnce(&readings::Desk, &Project) -> bridge::Result<T> + Send + 'static,
+) -> R<T> {
+    let (t, s) = (Arc::clone(t.inner()), Arc::clone(s.inner()));
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        let desk = readings::Desk {
+            bridge: b,
+            threads: &t,
+            stopped: &|| s.is_stopped(),
+        };
+        Ok(f(&desk, &project)?)
+    })
+    .await
+}
+
+/// Project `id`'s answers to cards that ask for one reading of two asks, oldest first.
+#[tauri::command]
+async fn readings_list(b: State<'_, Bridge>, id: String) -> R<Vec<readings::View>> {
+    blocking(&b, move |b| Ok(readings::list(b.store().dir(), &id)?)).await
+}
+
+/// Answer `card` as the host. `proposal`: the Concierge's reading as the card shows it.
+#[tauri::command]
+async fn reading_answer(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    card: readings::Card,
+    choice: readings::Choice,
+    proposal: String,
+) -> R<Vec<readings::View>> {
+    at_readings(b, t, s, id, move |desk, p| {
+        desk.answer(p, card, choice, &proposal)
+    })
+    .await
+}
+
+/// Take back an answer given with `reading_answer`.
+#[tauri::command]
+async fn reading_undo(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    answer: String,
+) -> R<Vec<readings::View>> {
+    at_readings(b, t, s, id, move |desk, p| desk.undo(p, &answer)).await
+}
+
+/// Go on with the project's answers a step of which failed.
+#[tauri::command]
+async fn reading_retry(
+    b: State<'_, Bridge>,
+    t: State<'_, Arc<Threads>>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<Vec<readings::View>> {
+    at_readings(b, t, s, id, |desk, p| {
+        desk.settle(Some(&p.id))?;
+        readings::list(desk.bridge.store().dir(), &p.id)
     })
     .await
 }
@@ -3521,7 +4014,11 @@ struct SettingsView {
     auto_update: bool,
     /// The percent of an account's limit at which running agents move; 0 when off.
     switch_at: u8,
+    /// Whether the watcher moves agents paused on a limit.
+    move_paused: bool,
     backlog_sweep: bool,
+    /// Whether the Shipped chart counts this Mac's Claude Code and Codex sessions.
+    agent_sessions: bool,
     guidelines: String,
     risk_levels: risk::Definitions,
     risk_levels_error: Option<String>,
@@ -3635,7 +4132,9 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             tools: c.tools,
             auto_update: !c.no_auto_update,
             switch_at,
+            move_paused: c.move_paused,
             backlog_sweep: c.backlog_sweep,
+            agent_sessions: !c.no_agent_sessions,
             guidelines: b.store().guidelines_or_empty(),
             risk_levels,
             risk_levels_error,
@@ -3807,6 +4306,77 @@ async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn set_switch_at(b: State<'_, Bridge>, percent: u8) -> R<u8> {
     blocking(&b, move |b| Ok(b.set_switch_at(percent)?)).await
+}
+
+#[tauri::command]
+async fn set_move_paused(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| Ok(b.set_move_paused(on)?)).await
+}
+
+/// The host's own Claude Code and Codex sessions in a project's folder on this Mac, for the
+/// Shipped chart: each one's start time and message count. None while Settings has it off.
+#[tauri::command]
+async fn agent_sessions(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<Option<Vec<(String, u32)>>> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let on = || !b.config().no_agent_sessions;
+        if !on() {
+            return Ok(None);
+        }
+        let project = b.store().get_project(&id)?;
+        if !project.is_local() {
+            return Ok(Some(Vec::new()));
+        }
+        let homes = agent_sessions_homes(b.store());
+        let found =
+            agent_sessions::sessions(b.store().dir(), &homes, &project.folder, &on, &|| {
+                stop.is_stopped()
+            })?;
+        Ok(found)
+    })
+    .await
+}
+
+/// Where this Mac's Claude Code and Codex keep their sessions: their own folders, and each
+/// account folder Yoke knows.
+fn agent_sessions_homes(store: &store::Store) -> Vec<(agent_sessions::Kind, std::path::PathBuf)> {
+    use agent_sessions::Kind;
+    let own = store::home();
+    let mut homes = vec![
+        (Kind::Claude, own.join(".claude")),
+        (Kind::Codex, own.join(".codex")),
+    ];
+    for acc in accounts::saved(store).unwrap_or_default() {
+        let kind = match acc.provider.as_str() {
+            "claude" => Kind::Claude,
+            "codex" => Kind::Codex,
+            _ => continue,
+        };
+        if !acc.dir.is_empty() {
+            homes.push((kind, std::path::PathBuf::from(&acc.dir)));
+        }
+    }
+    homes.sort_by(|a, b| a.1.cmp(&b.1));
+    homes.dedup_by(|a, b| a.1 == b.1);
+    homes
+}
+
+#[tauri::command]
+async fn set_agent_sessions(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| {
+        let on = b.set_agent_sessions(on)?;
+        applog::write(if on {
+            "Counting agent sessions on the Shipped chart turned on in Settings"
+        } else {
+            "Counting agent sessions on the Shipped chart turned off in Settings"
+        });
+        Ok(on)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4538,51 +5108,58 @@ async fn memories_list(b: State<'_, Bridge>, id: String) -> R<Vec<beads::SavedMe
 async fn memory_save(
     b: State<'_, Bridge>,
     id: String,
+    provider: storage::Memories,
     key: String,
     text: String,
     priority: Option<u8>,
 ) -> R<()> {
     blocking(&b, move |b| {
         let actor = b.host_author().name;
-        Ok(beads::remember(
-            b,
-            &b.store().get_project(&id)?,
-            &key,
-            &text,
-            priority,
-            &actor,
-            chat::now_ms(),
-        )?)
+        Ok(b.store().with_memory(&id, provider, || {
+            beads::remember(
+                b,
+                &b.store().get_project(&id)?,
+                &key,
+                &text,
+                priority,
+                &actor,
+                chat::now_ms(),
+            )
+        })?)
     })
     .await
 }
 
 /// Delete a saved memory under the host's name, returning it as it was for Undo.
 #[tauri::command]
-async fn memory_forget(b: State<'_, Bridge>, id: String, key: String) -> R<beads::SavedMemory> {
+async fn memory_forget(
+    b: State<'_, Bridge>,
+    id: String,
+    provider: storage::Memories,
+    key: String,
+) -> R<beads::SavedMemory> {
     blocking(&b, move |b| {
         let actor = b.host_author().name;
-        Ok(beads::forget(
-            b,
-            &b.store().get_project(&id)?,
-            &key,
-            &actor,
-        )?)
+        Ok(b.store().with_memory(&id, provider, || {
+            beads::forget(b, &b.store().get_project(&id)?, &key, &actor)
+        })?)
     })
     .await
 }
 
 /// Undo a delete: put the memory back as it was, unless its key was saved again since.
 #[tauri::command]
-async fn memory_restore(b: State<'_, Bridge>, id: String, memory: beads::SavedMemory) -> R<()> {
+async fn memory_restore(
+    b: State<'_, Bridge>,
+    id: String,
+    provider: storage::Memories,
+    memory: beads::SavedMemory,
+) -> R<()> {
     blocking(&b, move |b| {
         let actor = b.host_author().name;
-        Ok(beads::restore(
-            b,
-            &b.store().get_project(&id)?,
-            &memory,
-            &actor,
-        )?)
+        Ok(b.store().with_memory(&id, provider, || {
+            beads::restore(b, &b.store().get_project(&id)?, &memory, &actor)
+        })?)
     })
     .await
 }
@@ -4678,6 +5255,39 @@ async fn memory_feedback(
             &hold,
         )
         .map_err(BridgeError::Invalid)?)
+    })
+    .await
+}
+
+/// For an admitted Owner in a project on someone else's Mac: what the host's Memory has found,
+/// read from the host's app over the room. Nothing goes to Sparkle for it.
+#[tauri::command]
+async fn room_memory(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    id: String,
+) -> R<sparkle::MemoryState> {
+    if g.mode_in(&id) == guest::Mode::Host {
+        return Err(UiError {
+            kind: "invalid".into(),
+            message: "This project's Memory is on this Mac.".into(),
+        });
+    }
+    let g = Arc::clone(g.inner());
+    blocking(&b, move |_| {
+        from_room(match g.library(&id, &library_room::Ask::Memory {}, &[]) {
+            Ok((library_room::Reply::Memory { moments }, _)) => Ok(sparkle::MemoryState::Ready {
+                moments,
+                feedback: Vec::new(),
+                missing: Vec::new(),
+                reading: false,
+                notice: None,
+                key: None,
+                ask_agents: false,
+            }),
+            Ok(_) => Err(library_room::OTHER_REPLY.into()),
+            Err(e) => Err(library_room::memory_refusal(e)),
+        })
     })
     .await
 }
@@ -4861,7 +5471,13 @@ async fn accounts_list(
 ) -> R<Vec<spend::Listed>> {
     let stopped = s.is_stopped();
     blocking(&b, move |b| {
-        let views = accounts::list(b.store(), &b.cook_usage())?;
+        let usage = b.cook_usage();
+        // Before the list, so a new sign-in's card already says its projects are trusted.
+        if !stopped {
+            accounts::trust_folders(b.store(), &local_folders(b).unwrap_or_default());
+        }
+        let views = accounts::list(b.store(), &usage)?;
+        let views = accounts::check_sign_ins(b.store(), views, !stopped)?;
         Ok(spend::annotate(views, stopped))
     })
     .await
@@ -4885,9 +5501,32 @@ async fn account_add(
     .await
 }
 
+/// Start an account's CLI login again, in its own folder, in Terminal.
+#[tauri::command]
+async fn account_sign_in_again(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| {
+        Ok(accounts::sign_in_again_with(
+            b.store(),
+            &id,
+            accounts::open_terminal,
+        )?)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn account_remove(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::remove(b.store(), &id)?)).await
+}
+
+/// Settings → Accounts' Stop using token: back to the account's folder login.
+#[tauri::command]
+async fn account_stop_token(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| {
+        accounts::stop_token(b.store(), &id)?;
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -4897,10 +5536,19 @@ async fn account_meter_on(b: State<'_, Bridge>, id: String) -> R<()> {
 
 /// Add agent: sign in to a new Claude or Codex subscription, with the CLI's own sign-in.
 #[tauri::command]
-async fn account_signin_start(b: State<'_, Bridge>, provider: String) -> R<account_signin::Signin> {
+async fn account_signin_start(
+    b: State<'_, Bridge>,
+    provider: String,
+    account: Option<String>,
+) -> R<account_signin::Signin> {
     blocking(&b, move |b| {
         let path = b.local_search_path()?;
-        Ok(account_signin::start(b.store(), &provider, &path)?)
+        Ok(account_signin::start(
+            b.store(),
+            &provider,
+            &path,
+            account.as_deref(),
+        )?)
     })
     .await
 }
@@ -4943,19 +5591,31 @@ async fn account_accept(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::accept(b.store(), &id)?)).await
 }
 
-/// Answer "Let agents on this account work in your projects?" for its Claude login: yes trusts
-/// every project folder on this Mac in that login's config, no takes Yoke's trust back.
+/// Every project folder on this Mac.
+fn local_folders(b: &KitchenBridge) -> std::io::Result<Vec<String>> {
+    let projects = b.store().load_projects()?.unwrap_or_default();
+    Ok(projects
+        .into_iter()
+        .filter(|p| p.is_local())
+        .map(|p| p.folder)
+        .collect())
+}
+
+/// Whether the sign-in running in Terminal has finished; asked each second while Settings waits.
+#[tauri::command]
+async fn account_pending_done(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>) -> R<bool> {
+    // While everything is stopped no `claude` is started to ask.
+    if s.is_stopped() {
+        return Ok(false);
+    }
+    blocking(&b, |b| Ok(accounts::pending_done(b.store())?)).await
+}
+
+/// Trust every project folder on this Mac in a Claude login's config, or take Yoke's trust back.
 #[tauri::command]
 async fn account_trust(b: State<'_, Bridge>, id: String, allow: bool) -> R<()> {
     blocking(&b, move |b| {
-        let folders: Vec<String> = b
-            .store()
-            .load_projects()?
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|p| p.is_local())
-            .map(|p| p.folder)
-            .collect();
+        let folders = local_folders(b)?;
         Ok(accounts::set_trust(b.store(), &id, allow, &folders)?)
     })
     .await
@@ -5482,8 +6142,20 @@ async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
 
 /// Delete one of the signed-in person's rooms on the relay for good, and forget it here.
 #[tauri::command]
-async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
-    on_rooms(r, move |r| r.delete(&room)).await
+async fn room_delete(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    room: String,
+) -> R<()> {
+    let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
+    on_rooms(r, move |r| {
+        r.delete(&room)?;
+        // The relay deleted the room's streams with it; ending them here forgets their keys.
+        end_streams(&streams, &stop, streams.end_in_room(&room));
+        Ok(())
+    })
+    .await
 }
 
 /// A single-use invite link for someone who joins as `role`, Collaborator when not given
@@ -5566,10 +6238,264 @@ async fn item_share_get(
     .await
 }
 
+/// The links for anyone made before Hide sensitive data that still show their item's original
+/// text, across every project, for the host to revoke. Reads only this Mac's saved links.
+#[tauri::command]
+async fn item_shares_made_before(
+    r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
+) -> R<Vec<item_shares::MadeBefore>> {
+    let shares = Arc::clone(shares.inner());
+    on_rooms(r, move |_| shares.made_before()).await
+}
+
 /// Whether the project's links go to a room apart from its own, one only its owner is in.
 #[tauri::command]
 async fn item_share_members_apart(r: RoomsState<'_>, id: String) -> R<bool> {
     on_rooms(r, move |r| r.item_links_apart(&id)).await
+}
+
+type StreamsState<'a> = State<'a, Arc<streams::Streams>>;
+
+/// The relay routes of the room stream `id` of `project` was made in.
+fn stream_api(streams: &streams::Streams, project: &str, id: &str) -> Result<relay::Api, String> {
+    let (relay, room) = streams
+        .place(project, id)?
+        .ok_or("That live stream has ended.")?;
+    Ok(relay::Api::at(&relay, &room, relay::clerk_token()))
+}
+
+/// Ends the live streams `marked` picks (a project's, or a room's): they are marked in one save,
+/// so each is only ever ended from then on, then tried once at once, off the window's wait,
+/// through the relay and room each was made in. Like revoking a forgotten project's links, that
+/// try runs while everything is stopped: the person asked for it, and it only ends exposure. One
+/// the relay doesn't confirm is left to the background retry (its own thread), which waits for
+/// Resume. An error is only logged, so sharing still stops.
+fn end_streams(
+    streams: &Arc<streams::Streams>,
+    stop: &Arc<stop::Stop>,
+    marked: Result<Vec<(String, String)>, String>,
+) {
+    let marked = match marked {
+        Ok(m) if m.is_empty() => return,
+        Ok(m) => m,
+        // Only an unreadable streams.json: nothing here says which streams there are.
+        Err(e) => return eprintln!("yoke: ending live streams: {e}"),
+    };
+    let (streams, stop) = (Arc::clone(streams), Arc::clone(stop));
+    // one-shot: one try at each marked stream's end
+    std::thread::spawn(move || {
+        if streams.try_ends(&marked, |project, id| stream_api(&streams, project, id)) {
+            retry_stream_stops(streams, stop);
+        }
+    });
+}
+
+/// Start a live stream of project `id` in the room its secret links go to, and give the window
+/// its link to copy. Anyone with the link always gets Hide sensitive data.
+#[tauri::command]
+async fn stream_create(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    id: String,
+    visibility: item_shares::Visibility,
+    hide: Option<bool>,
+) -> R<streams::StreamView> {
+    let streams = Arc::clone(streams.inner());
+    let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |r| {
+        let may_send = || !stop.is_stopped() && guest.hosts(&id);
+        if !may_send() {
+            return Err(streams::STREAM_STOPPED.into());
+        }
+        let (room, api) = r
+            .item_share_room(&id, true, &may_send)?
+            .ok_or("This project’s sharing is unavailable.")?;
+        let place = streams::Place {
+            relay: &room.relay,
+            room: &room.room,
+        };
+        let made = streams.create(
+            &id,
+            place,
+            visibility,
+            hide.unwrap_or(true),
+            &api,
+            &may_send,
+        );
+        // A create with no answer may have landed on the relay: it is ended in the background.
+        if made.is_err() && streams.unfinished().is_ok_and(|left| !left.is_empty()) {
+            retry_stream_stops(Arc::clone(&streams), Arc::clone(&stop));
+        }
+        made
+    })
+    .await
+}
+
+/// Stop stream `stream` of project `id`. It ends exposure, so it goes once even while everything is
+/// stopped; when the relay doesn't confirm, it reads as stopping and is tried again after Resume.
+#[tauri::command]
+async fn stream_stop(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    stream: String,
+) -> R<Option<streams::StreamView>> {
+    let streams = Arc::clone(streams.inner());
+    let stop = Arc::clone(s.inner());
+    on_rooms(r, move |_| {
+        let api = stream_api(&streams, &id, &stream)?;
+        let left = streams.stop(&id, &stream, &api)?;
+        if left.is_some() {
+            retry_stream_stops(streams, stop);
+        }
+        Ok(left)
+    })
+    .await
+}
+
+static STREAM_RETRIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set when new work for the retry appears, so it tries soon again instead of at its longest wait.
+static STREAM_RETRY_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How long the stop retry waits next: 30 s after new work, then twice as long, up to 10 minutes.
+fn next_stream_retry(wait: u64, new_work: bool) -> u64 {
+    if new_work {
+        30
+    } else {
+        (wait * 2).min(600)
+    }
+}
+
+/// Ends every stream whose stop the relay hasn't confirmed, and any a create left unsure, until
+/// each is confirmed. New work is tried within a second, then after 30 s, then less often. It
+/// waits while everything is stopped.
+fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
+    use std::sync::atomic::Ordering;
+    STREAM_RETRY_NOW.store(true, Ordering::SeqCst);
+    if STREAM_RETRIES.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    stop::spawn("stream-stops", move || {
+        let mut wait = 30;
+        loop {
+            // Slept in short steps, so new work is tried within seconds.
+            for _ in 0..wait {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if STREAM_RETRY_NOW.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+            wait = next_stream_retry(wait, STREAM_RETRY_NOW.swap(false, Ordering::SeqCst));
+            if stop.is_stopped() {
+                continue;
+            }
+            let Ok(left) = streams.unfinished() else {
+                continue;
+            };
+            if left.is_empty() {
+                STREAM_RETRIES.store(false, Ordering::SeqCst);
+                // Work that came while it was finishing starts it again.
+                if STREAM_RETRY_NOW.load(Ordering::SeqCst)
+                    && !STREAM_RETRIES.swap(true, Ordering::SeqCst)
+                {
+                    continue;
+                }
+                break;
+            }
+            for (project, id) in left {
+                if let Ok(api) = stream_api(&streams, &project, &id) {
+                    let _ = streams.stop(&project, &id, &api);
+                }
+            }
+        }
+    });
+}
+
+/// Change who can open stream `stream`. Narrowing ends exposure and may go while everything is
+/// stopped; widening may not.
+#[tauri::command]
+async fn stream_set_visibility(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    id: String,
+    stream: String,
+    visibility: item_shares::Visibility,
+) -> R<streams::StreamView> {
+    let streams = Arc::clone(streams.inner());
+    let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |_| {
+        if !guest.hosts(&id) {
+            return Err("Only the project's host can manage its live streams.".into());
+        }
+        let api = stream_api(&streams, &id, &stream)?;
+        streams.set_visibility(&id, &stream, visibility, &api, stop.is_stopped())
+    })
+    .await
+}
+
+/// Project `id`'s live streams, from this Mac's file alone: nothing goes to the network.
+#[tauri::command]
+async fn stream_state(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    id: String,
+) -> R<Vec<streams::StreamView>> {
+    let streams = Arc::clone(streams.inner());
+    on_rooms(r, move |_| streams.list(&id)).await
+}
+
+/// What the window sends to seal an item for a link: a message's own words and sender, and the
+/// names the project answers to and its people's full names, for its mentions and Hide sensitive data.
+#[derive(Clone)]
+struct ItemShareWords {
+    title: String,
+    text: String,
+    who: Option<Vec<item_shares::Mention>>,
+    author: Option<String>,
+    people: Option<Vec<String>>,
+}
+
+/// The snapshot a link to `target` is sealed from: a message from the words the window shows, a
+/// task or an epic read again from the tracker.
+fn item_share_snapshot(
+    bridge: &KitchenBridge,
+    id: &str,
+    target: &item_shares::Target,
+    words: ItemShareWords,
+) -> Result<item_shares::Snapshot, String> {
+    let names = words.people.unwrap_or_default();
+    let preview = match target.kind {
+        item_shares::Kind::Message => {
+            message_preview(bridge, words.author, &words.text, &words.who, names.clone())
+        }
+        _ => None,
+    };
+    let mut snapshot = match target.kind {
+        item_shares::Kind::Message => {
+            item_share_snapshots::shared_message(bridge, id, target, words.title, words.text)?
+        }
+        item_shares::Kind::Task | item_shares::Kind::Epic => {
+            item_share_snapshots::task_snapshot(bridge, id, target)?
+        }
+    };
+    snapshot.who = item_share_mentions::known(words.who.unwrap_or_default());
+    snapshot.preview = preview;
+    snapshot.host = Some(share_host_name(bridge));
+    snapshot.names = names;
+    Ok(snapshot)
+}
+
+/// The host's name as the chat shows it, "Owner" for a host with none (`authorName` in src/thread.ts).
+fn share_host_name(bridge: &KitchenBridge) -> String {
+    Some(bridge.host_author().name)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Owner".into())
 }
 
 #[tauri::command]
@@ -5582,49 +6508,85 @@ async fn item_share_create(
     g: GuestState<'_>,
     id: String,
     target: item_shares::Target,
-    title: String,
-    text: String,
     visibility: item_shares::Visibility,
+    hide: Option<bool>,
+    title: Option<String>,
+    text: Option<String>,
     who: Option<Vec<item_shares::Mention>>,
+    author: Option<String>,
+    people: Option<Vec<String>>,
 ) -> R<item_shares::LinkView> {
     let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    let words = ItemShareWords {
+        title: title.unwrap_or_default(),
+        text: text.unwrap_or_default(),
+        who,
+        author,
+        people,
+    };
     on_rooms(r, move |r| {
         let may_send = || !stop.is_stopped() && guest.hosts(&id);
         if !may_send() {
             return Err("Resume Yoke on the host Mac to share this item.".into());
         }
-        let mut snapshot = match target.kind {
-            item_shares::Kind::Message => {
-                let mut snapshot = item_share_snapshots::message_snapshot(&target, title, text)?;
-                snapshot.more.project = item_share_snapshots::project_name(&bridge, &id);
-                snapshot
-            }
-            item_shares::Kind::Task | item_shares::Kind::Epic => {
-                item_share_snapshots::task_snapshot(&bridge, &id, &target)?
-            }
-        };
-        snapshot.who = item_share_mentions::known(who.unwrap_or_default());
+        let snapshot = item_share_snapshot(&bridge, &id, &target, words)?;
         let (room, api) = r
             .item_share_room(&id, true, &may_send)?
             .ok_or("This project’s sharing is unavailable.")?;
-        shares.create(&id, &target, &snapshot, visibility, &room, &api, &may_send)
+        // Hidden unless the host says otherwise: a missing choice never shows more.
+        let hide = hide.unwrap_or(true);
+        shares.create(
+            &id, &target, &snapshot, visibility, hide, &room, &api, &may_send,
+        )
     })
     .await
 }
 
+/// The card preview a message's link is made with: its sender and opening words, redacted and cut
+/// on this Mac, which the relay keeps in plain text. None when the message has no words.
+fn message_preview(
+    bridge: &KitchenBridge,
+    author: Option<String>,
+    text: &str,
+    who: &Option<Vec<item_shares::Mention>>,
+    people: Vec<String>,
+) -> Option<item_share_preview::Preview> {
+    let who = who.as_deref().unwrap_or_default();
+    let people = item_share_preview::people(share_host_name(bridge), who, people);
+    item_share_preview::build(author.as_deref().unwrap_or_default(), text, people)
+}
+
+/// Change who can open an item's link and whether it hides sensitive data. A message's link that
+/// would be sealed at another level for anyone with it is made again, from the words the window
+/// sends, and the old one revoked: the Mac keeps no copy of a message's text.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn item_share_visibility(
     r: RoomsState<'_>,
     shares: ItemSharesState<'_>,
+    b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
     g: GuestState<'_>,
     id: String,
     target: item_shares::Target,
     visibility: item_shares::Visibility,
+    hide: Option<bool>,
+    title: Option<String>,
+    text: Option<String>,
+    who: Option<Vec<item_shares::Mention>>,
+    author: Option<String>,
+    people: Option<Vec<String>>,
 ) -> R<item_shares::LinkView> {
-    let shares = Arc::clone(shares.inner());
+    let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    let words = ItemShareWords {
+        title: title.unwrap_or_default(),
+        text: text.unwrap_or_default(),
+        who,
+        author,
+        people,
+    };
     on_rooms(r, move |r| {
         let may_send = || !stop.is_stopped() && guest.hosts(&id);
         if !may_send() {
@@ -5633,10 +6595,36 @@ async fn item_share_visibility(
         let (room, api) = r
             .item_share_room(&id, false, &may_send)?
             .ok_or("This project’s sharing is unavailable.")?;
-        shares.set_visibility(&id, &target, visibility, &room, &api, &may_send)
+        let hide = hide.unwrap_or(true);
+        if shares.needs_new_link(&id, &target, visibility, hide, &room)? {
+            if words.text.is_empty() {
+                return Err(MESSAGE_GONE.into());
+            }
+            let snapshot = item_share_snapshot(&bridge, &id, &target, words)?;
+            shares.revoke(&id, &target, &room, &api)?;
+            return shares.create(
+                &id, &target, &snapshot, visibility, hide, &room, &api, &may_send,
+            );
+        }
+        if let Some(people) = &words.people {
+            let host = Some(share_host_name(&bridge));
+            shares.learn_people(&id, &target, &room, host, people)?;
+        }
+        // Read from the tracker only when the link is sealed again for its new readers.
+        let snapshot = || match target.kind {
+            item_shares::Kind::Message => Err(MESSAGE_GONE.to_string()),
+            _ => item_share_snapshot(&bridge, &id, &target, words.clone()),
+        };
+        shares.set_visibility(
+            &id, &target, visibility, hide, &snapshot, &room, &api, &may_send,
+        )
     })
     .await
 }
+
+/// A message link that has to be made again when the message isn't on screen to make it from.
+const MESSAGE_GONE: &str =
+    "This message is no longer here, so its link can't be made again. You can revoke it.";
 
 #[tauri::command]
 async fn item_share_revoke(
@@ -5898,14 +6886,18 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 #[tauri::command]
 async fn room_act(
     r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     act: String,
     member: Option<String>,
     msg: Option<String>,
 ) -> R<Option<rooms::RoomView>> {
+    let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
         if act == "close" {
+            end_streams(&streams, &stop, streams.end_project(&id));
             r.close(&id, false)?;
             return Ok(None);
         }
@@ -5920,7 +6912,10 @@ async fn room_act(
                 let (frames, done) = h.approve(&m, &msg, sous);
                 (done, frames)
             }
-            "discard" => (Ok(()), h.discard(&m, &msg)),
+            "discard" => {
+                let (frames, done) = h.discard(&m, &msg, sous);
+                (done, frames)
+            }
             other => (Err(format!("unknown room action {other:?}")), Vec::new()),
         })?;
         Ok(r.view(&id))
@@ -5961,7 +6956,7 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
         if let Err(e) = hired_on::retired(b.store(), &id, &cook) {
             eprintln!("yoke: couldn't forget {cook}'s account: {e}");
         }
-        // Its autonomy goes with it: a later agent of its name starts below YOLO.
+        // Its autonomy goes with it: a later agent of its name follows Settings.
         if let Err(e) = agent_autonomy::forget(b.store().dir(), &id, &cook) {
             eprintln!("yoke: couldn't clear {cook}'s autonomy: {e}");
         }
@@ -5980,7 +6975,25 @@ async fn agent_move_paused(
     let s = Arc::clone(&s);
     blocking(&b, move |b| {
         let live = limit_move::Live { b, stop: &s };
-        Ok(limit_move::move_all(&live, limit_move::now_secs(), 50)?)
+        let mut moved = limit_move::move_all(&live, limit_move::now_secs(), 50)?;
+        // Then each other Mac's kitchens, among their own accounts.
+        let me = owners::current(b);
+        let hosts = limit_move::remote_hosts(b).unwrap_or_else(|e| {
+            applog::write(&format!(
+                "Listing the other Macs for moving agents failed: {e}"
+            ));
+            Default::default()
+        });
+        for host in hosts {
+            let remote = limit_move::Remote::new(b, &s, &host, me.clone());
+            match limit_move::move_all(&remote, limit_move::now_secs(), 50) {
+                Ok(more) => moved.extend(more),
+                Err(e) => {
+                    applog::write(&format!("Moving limit-paused agents on {host} failed: {e}"))
+                }
+            }
+        }
+        Ok(moved)
     })
     .await
 }
@@ -5989,9 +7002,12 @@ async fn agent_move_paused(
 #[tauri::command]
 async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
     blocking(&b, |b| {
+        let c = b.config();
         Ok(limit_move::move_state(
             b.store(),
-            b.config().switch_at().unwrap_or(0),
+            c.switch_at().unwrap_or(0),
+            c.move_paused,
+            limit_move::now_secs(),
         )?)
     })
     .await
@@ -6001,6 +7017,20 @@ async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
 #[tauri::command]
 async fn agent_move_plan(b: State<'_, Bridge>) -> R<Vec<limit_move::Planned>> {
     blocking(&b, |b| Ok(limit_move::move_plan(b)?)).await
+}
+
+/// Keep an agent paused on its limit, so no move takes it, or let it move again (its ⋯ menu).
+#[tauri::command]
+async fn agent_keep_paused(
+    b: State<'_, Bridge>,
+    project: String,
+    cook: String,
+    keep: bool,
+) -> R<bool> {
+    blocking(&b, move |b| {
+        Ok(limit_move::set_kept(b.store(), &project, &cook, keep)?)
+    })
+    .await
 }
 
 /// Move back: undo the latest move, if it is still the one the window showed.
@@ -6064,6 +7094,100 @@ async fn agent_hire(
             }
         }
         Ok(hire)
+    })
+    .await
+}
+
+/// Add agent on this Mac's node: start a Claude Code agent in a local project's folder through
+/// the node, without kitchen, with the default instructions. The agent's id.
+#[tauri::command]
+async fn node_agent_start(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+    folder: String,
+    model: Option<String>,
+    effort: Option<String>,
+) -> R<String> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        let invalid = |m: &str| -> R<String> { Err(BridgeError::Invalid(m.into()).into()) };
+        if !project.is_local() {
+            return invalid("Only a project on this Mac runs agents on this Mac's node.");
+        }
+        let folder = folder.trim();
+        if !node_local::inside(
+            std::path::Path::new(folder),
+            std::path::Path::new(&project.folder),
+        ) {
+            return invalid("Choose the project's folder or a folder inside it.");
+        }
+        let prompt = instructions::default_text(b.store())?;
+        let started = node_local::start_agent(
+            &store::home(),
+            &id,
+            &name,
+            folder,
+            &prompt,
+            model.as_deref(),
+            effort.as_deref(),
+        )
+        .map_err(BridgeError::Failed)?;
+        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
+        let mut fact = audit::Fact::new(
+            yoked::log::now_secs(),
+            "start",
+            format!("Started {name} on this Mac's node; Stop it ends it"),
+            audit::Actor {
+                name: host,
+                kind: "person".into(),
+                id: None,
+            },
+        );
+        fact.agent = Some(name.clone());
+        fact.workspace = Some(folder.to_string());
+        fact.link = Some(format!("node-agent:{started}"));
+        if let Err(e) = audit::record(b.store().dir(), &id, &[fact]) {
+            applog::write(&format!("audit log for {id} not written: {e}"));
+        }
+        Ok(started)
+    })
+    .await
+}
+
+/// The project's agents on this Mac's node, for the Agents panel: each that may still run, then
+/// the latest that ended.
+#[tauri::command]
+async fn node_agents(b: State<'_, Bridge>, id: String) -> R<Vec<serde_json::Value>> {
+    blocking(&b, move |_| {
+        node_local::list_agents(&store::home(), &id).map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
+}
+
+/// Undo of [`node_agent_start`]: end that agent's whole process tree on this Mac's node. The
+/// node's outcome: cancelled, already_finished, not_found or unconfirmed.
+#[tauri::command]
+async fn node_agent_stop(b: State<'_, Bridge>, id: String, agent: String) -> R<String> {
+    blocking(&b, move |b| {
+        let outcome =
+            node_local::stop_agent(&store::home(), &agent).map_err(BridgeError::Failed)?;
+        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
+        let mut fact = audit::Fact::new(
+            yoked::log::now_secs(),
+            "stop",
+            format!("Stopped an agent on this Mac's node ({outcome})"),
+            audit::Actor {
+                name: host,
+                kind: "person".into(),
+                id: None,
+            },
+        );
+        fact.link = Some(format!("node-agent:{agent}"));
+        if let Err(e) = audit::record(b.store().dir(), &id, &[fact]) {
+            applog::write(&format!("audit log for {id} not written: {e}"));
+        }
+        Ok(outcome)
     })
     .await
 }
@@ -6652,7 +7776,15 @@ pub fn run() {
     ));
     let started = Arc::clone(&rooms);
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
+    storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
+    let live_streams = Arc::new(streams::Streams::new(store_dir.clone()));
+    // A stop the relay never confirmed before Yoke quit, or a start a crash left half made, ends now.
+    if live_streams.unfinished().is_ok_and(|left| !left.is_empty()) {
+        retry_stream_stops(Arc::clone(&live_streams), Arc::clone(&stop));
+    }
+    let (forgetting, forgetting_store) = (Arc::clone(&item_shares), Arc::clone(&bridge));
+    let forgetting_stop = Arc::clone(&stop);
     let item_share_refresh = {
         let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
         item_share_snapshots::Refresh::new(
@@ -6663,6 +7795,18 @@ pub fn run() {
         )
     };
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
+    // This Mac's node runs agents of its own: one key stops them too, from launch on.
+    // A Stop the node didn't take shows on Stop's own bar until it does.
+    let told = Arc::downgrade(&stop);
+    let follower = node_local::Follower::new(yoked::contract::dir(&store::home()), move |missed| {
+        if let Some(stop) = told.upgrade() {
+            stop.set_node_unconfirmed(missed);
+        }
+    });
+    if stop.is_stopped() {
+        follower.set(true);
+    }
+    stop.subscribe(move |stopped| follower.set(stopped));
     let cleanup_bridge = Arc::clone(&bridge);
     let cleanup_stop = Arc::downgrade(&stop);
     stop.subscribe(move |stopped| {
@@ -6707,6 +7851,16 @@ pub fn run() {
             if let Err(e) = limit_move::move_next(&live, limit_move::now_secs(), "auto") {
                 applog::write(&format!("Moving a limit-paused agent failed: {e}"));
             }
+            // Each other Mac's kitchens move among that Mac's own accounts.
+            let me = owners::current(&b);
+            for host in limit_move::remote_hosts(&b).unwrap_or_default() {
+                let remote = limit_move::Remote::new(&b, &s, &host, me.clone());
+                if let Err(e) = limit_move::move_next(&remote, limit_move::now_secs(), "auto") {
+                    applog::write(&format!(
+                        "Moving a limit-paused agent on {host} failed: {e}"
+                    ));
+                }
+            }
         })
     };
     // Reviews new PR heads of Automatic projects with the local Knightwatch CLI.
@@ -6723,6 +7877,25 @@ pub fn run() {
                 bridge: &b,
                 paused: &paused,
             });
+        })
+    };
+    // Tells the agents on a task's Informed list when it becomes blocked or done.
+    let informed_loop = {
+        let (b, t, r) = (
+            Arc::clone(&bridge),
+            Arc::clone(&threads),
+            Arc::clone(&rooms),
+        );
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(task_informed::EVERY, move || {
+            // Whether this Mac hosts a project is asked of each project, in the tick.
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = task_informed::tick(&b, &t, &r, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Informed agents: {e}"));
+            }
         })
     };
     let presence_loop = {
@@ -6835,6 +8008,7 @@ pub fn run() {
         .manage(presence)
         .manage(rooms)
         .manage(item_shares)
+        .manage(live_streams)
         .manage(controls)
         .manage(guest)
         .manage(updater::Staged::default())
@@ -6852,6 +8026,15 @@ pub fn run() {
             app.deep_link()
                 .on_open_url(move |e| keep_opened_links(&opened, &e.urls()));
             let b = Arc::clone(app.state::<Arc<KitchenBridge>>().inner());
+            // A first launch can become a host without restarting. The listener
+            // checks host mode, Stop and the opt-in file before binding.
+            local_web::start(
+                app.handle().clone(),
+                Arc::clone(&b),
+                Arc::clone(app.state::<Arc<guest::Guest>>().inner()),
+                Arc::clone(app.state::<Arc<Threads>>().inner()),
+                Arc::clone(&stop),
+            );
             let held = Arc::clone(&stop);
             updater::spawn_checks(
                 app.handle().clone(),
@@ -6881,6 +8064,8 @@ pub fn run() {
             presence_loop.start();
             stop.govern(Arc::clone(&presence_for_agents) as Arc<dyn stop::Halt>);
             presence_for_agents.start();
+            stop.govern(Arc::clone(&informed_loop) as Arc<dyn stop::Halt>);
+            informed_loop.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(
@@ -6890,6 +8075,14 @@ pub fn run() {
             if !stop.is_stopped() {
                 // one-shot: tells each Concierge a split it hasn't heard yet
                 std::thread::spawn(move || split.announce_split());
+            }
+            let accounts_bridge = Arc::clone(app.state::<Bridge>().inner());
+            if !stop.is_stopped() {
+                // one-shot: saved accounts trust the projects added since Yoke last looked
+                std::thread::spawn(move || {
+                    let folders = local_folders(&accounts_bridge).unwrap_or_default();
+                    accounts::trust_folders(accounts_bridge.store(), &folders);
+                });
             }
             stop.govern(Arc::clone(&item_share_refresh) as Arc<dyn stop::Halt>);
             item_share_refresh.start();
@@ -6918,6 +8111,13 @@ pub fn run() {
             let app = app.handle().clone();
             let told = app.clone();
             stop.watch(move || drop(told.emit("stop-changed", "")));
+            let told = app.clone();
+            readings::start(
+                Arc::clone(app.state::<Bridge>().inner()),
+                Arc::clone(app.state::<Arc<Threads>>().inner()),
+                &stop,
+                Arc::new(move || drop(told.emit("readings-changed", ""))),
+            );
             let a = app.clone();
             let c = app.clone();
             joined.start(
@@ -6933,7 +8133,19 @@ pub fn run() {
                 started.start_saved(
                     Arc::new(move |project: &str| drop(app.emit("room-changed", project))),
                     Arc::new(move |project: &str| drop(c.emit("room-canvas", project))),
-                )
+                );
+                // Finish revoking the shared links of projects removed before. While everything is
+                // stopped this waits for the next launch.
+                let projects = || {
+                    let list = forgetting_store.store().load_projects().ok().flatten()?;
+                    (!forgetting_stop.is_stopped())
+                        .then(|| list.into_iter().map(|p| p.id).collect())
+                };
+                if let Err(e) =
+                    forgetting.forget_removed(projects, &relay::base(), &relay::clerk_token())
+                {
+                    eprintln!("yoke: revoking removed projects' shared links: {e}");
+                }
             });
             Ok(())
         });
@@ -6988,6 +8200,9 @@ pub fn run() {
             auth_sign_out,
             auth_remove_mac,
             auth_delete_account,
+            auth_projects,
+            auth_project_read,
+            auth_save_export,
             auth_photo,
             auth_set_name,
             auth_set_photo,
@@ -6998,7 +8213,14 @@ pub fn run() {
             attention::notify,
             list_projects,
             add_project,
+            change_memory_provider,
+            set_environment,
+            open_local_web,
+            sync_project_tasks,
+            change_task_tracker,
+            linear_destinations,
             ensure_project_swarms,
+            project_registry,
             rename_project,
             set_chief,
             front_desks,
@@ -7011,6 +8233,10 @@ pub fn run() {
             has_beads,
             bd_init,
             kitchens_overview,
+            machine_pair,
+            machine_state,
+            machine_unpair,
+            machine_update,
             worker_setup,
             nearby_macs,
             worker_folders,
@@ -7054,8 +8280,14 @@ pub fn run() {
             project_accountable_set,
             jobs_list,
             jobs_set,
+            readings_list,
+            reading_answer,
+            reading_undo,
+            reading_retry,
             channels_list,
             channel_add,
+            channel_agents,
+            channel_people,
             channel_remove,
             jobs_start_over,
             jobs_status,
@@ -7126,6 +8358,7 @@ pub fn run() {
             library_memory_available,
             library_make_memories,
             memory_read,
+            room_memory,
             memories_list,
             memory_save,
             memory_forget,
@@ -7142,9 +8375,12 @@ pub fn run() {
             set_tool_path,
             accounts_list,
             account_add,
+            account_sign_in_again,
             account_remove,
+            account_stop_token,
             account_meter_on,
             account_trust,
+            account_pending_done,
             account_accept,
             account_rename,
             account_keep_duplicate,
@@ -7155,7 +8391,10 @@ pub fn run() {
             account_signin_cancel,
             set_auto_update,
             set_switch_at,
+            set_move_paused,
             set_backlog_sweep,
+            agent_sessions,
+            set_agent_sessions,
             updater::app_version,
             report::report_preview,
             report::report_send,
@@ -7181,11 +8420,15 @@ pub fn run() {
             agent_answer,
             agent_retire,
             agent_hire,
+            node_agent_start,
+            node_agent_stop,
+            node_agents,
             agent_models,
             agent_move_paused,
             agent_last_move,
             agent_move_plan,
             agent_move_back,
+            agent_keep_paused,
             agent_instructions,
             agent_instructions_set,
             agent_autonomy,
@@ -7211,8 +8454,13 @@ pub fn run() {
             item_share_get,
             item_share_members_apart,
             item_share_create,
+            stream_create,
+            stream_set_visibility,
+            stream_state,
+            stream_stop,
             item_share_visibility,
             item_share_revoke,
+            item_shares_made_before,
             room_owned,
             room_delete,
             room_invite,
@@ -7308,6 +8556,16 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_stream_stop_retry_backs_off_and_starts_over_for_new_work() {
+        let waits: Vec<u64> =
+            std::iter::successors(Some(30), |w| Some(super::next_stream_retry(*w, false)))
+                .take(7)
+                .collect();
+        assert_eq!(waits, vec![30, 60, 120, 240, 480, 600, 600]);
+        assert_eq!(super::next_stream_retry(600, true), 30);
+    }
+
     use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};
 
     #[test]
@@ -8285,7 +9543,7 @@ mod tests {
     /// Every place outside guest.rs that asks what this whole Mac is, with its question.
     const SITES: &[&str] = &[
         "lib.rs host_only_refusal reads",
-        "lib.rs list_projects != Host",
+        "lib.rs list_projects == Host",
         "lib.rs capture_anywhere_key == Guest",
         "lib.rs host_work_paused != Host",
         "lib.rs app_mode reads",
@@ -8311,6 +9569,7 @@ mod tests {
         "lib.rs run/presence_for_agents host_work_paused",
         "lib.rs run/presence_for_agents !host_work_paused",
         "lib.rs hands_refresh == Host",
+        "local_web.rs active !host_work_paused",
         "unblocker.rs active == Host",
         "unblocker.rs new == Host",
     ];
@@ -8482,7 +9741,7 @@ mod tests {
         // Rooms the host made: a guest reads its room's snapshot or asks the host's app instead.
         for cmd in GUEST_SAFE.iter().filter(|c| c.starts_with("room_")) {
             assert!(
-                ["room_accountable", "room_task_changes"].contains(cmd),
+                ["room_accountable", "room_memory", "room_task_changes"].contains(cmd),
                 "{cmd}"
             );
         }

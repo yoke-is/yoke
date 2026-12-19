@@ -12,8 +12,8 @@ describe("risk pills", () => {
     const task = { ...beads[0], id: "risk-e.1", parent: epic.id, labels: ["risk:medium"] };
     const closed = { ...task, id: "risk-e.2", status: "closed", labels: ["risk:very-high"] };
     const el = boardView(room, vi.fn(async () => [epic, task, closed]) as never, true);
-    await vi.waitFor(() => expect(el.querySelector('[data-bead="risk-e.1"] .risk-pill')?.textContent).toBe("Medium risk"));
-    expect(el.querySelector('[data-epic="risk-e"] .risk-pill')?.textContent).toBe("Medium risk");
+    await vi.waitFor(() => expect(el.querySelector('[data-bead="risk-e.1"] .risk-pill')?.textContent).toBe("Medium"));
+    expect(el.querySelector('[data-epic="risk-e"] .risk-pill')?.textContent).toBe("Medium");
     await openBead(task.id);
     expect(el.querySelector(".drawer .risk-pill")?.textContent).toBe("Medium");
     await openBead(epic.id);
@@ -31,7 +31,7 @@ describe("risk pills", () => {
     });
     const el = boardView({ ...room, folder: "/work" }, call as never, false);
     await vi.waitFor(() => expect(el.querySelector(".card .risk-pill")?.getAttribute("title")).toBe("High risk: Auth, billing, user data."));
-    expect(el.querySelector(".card .risk-pill")?.textContent).toBe("High risk");
+    expect(el.querySelector(".card .risk-pill")?.textContent).toBe("High");
     await openBead(task.id);
     const details = el.querySelector('.drawer [data-task-section="details"]')!;
     const risk = details.querySelector(".risk-pill")!;
@@ -96,8 +96,9 @@ describe("risk pills", () => {
     const task = { ...beads[0], labels: ["risk:low"] };
     const call = vi.fn(async (_cmd: string) => [task]);
     const el = boardView(room, call as never, true);
-    await vi.waitFor(() => expect(el.querySelector(".card .risk-pill")?.textContent).toBe("Low risk"));
+    await vi.waitFor(() => expect(el.querySelector(".card .risk-pill")?.textContent).toBe("Low"));
     expect(el.querySelector(".card .risk-pill")?.getAttribute("title")).toBe("Low risk");
+    expect(el.querySelector(".card .risk-pill")?.getAttribute("aria-label")).toBe("Low risk");
     expect(call.mock.calls.some(([cmd]) => cmd === "get_settings")).toBe(false);
   });
   it("leaves unrated tasks without a risk pill", async () => {

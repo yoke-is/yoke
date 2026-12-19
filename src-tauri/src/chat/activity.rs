@@ -172,6 +172,41 @@ impl Threads {
         stopped: &dyn Fn() -> bool,
     ) {
         self.capture_activity(bridge, thread, stopped, true);
+        // Independent of delivery and of the lock that serializes local appends.
+        let key = format!("archive:{thread}");
+        if stopped()
+            || !self
+                .audit
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key.clone())
+        {
+            return;
+        }
+        let _guard = Capturing {
+            set: &self.audit,
+            thread: key.clone(),
+        };
+        let result = crate::storage::archive(bridge.store(), thread, stopped);
+        let mut errors = self
+            .activity_errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match result {
+            Ok(()) => {
+                errors.remove(&key);
+            }
+            Err(error) => {
+                let why = match error {
+                    BridgeError::Refused(text) => text,
+                    _ => "Check this Mac’s storage.".into(),
+                };
+                errors.insert(
+                    key,
+                    format!("Chat archive behind. The log is on this Mac. {why} Yoke will retry."),
+                );
+            }
+        }
     }
 
     /// The project's latest activity failure, keyed for a poll's errors.
@@ -180,9 +215,14 @@ impl Threads {
             .activity_errors
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        errors
-            .get(thread)
-            .map(|why| (activity_key(thread), why.clone()))
+        let messages = [errors.get(thread), errors.get(&format!("archive:{thread}"))];
+        let why = messages
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ");
+        (!why.is_empty()).then(|| (activity_key(thread), why))
     }
 
     /// Reads the project's activity into its thread, keeping a failure for the polls to show.
@@ -436,7 +476,25 @@ impl Threads {
             .filter(|p| p.kitchen == snapshot.kitchen_id)
             .map(|p| p.external_tickets.clone())
             .unwrap_or_default();
+        // Yoke's own notices to agents are in the thread already, as Yoke's, with the ticket
+        // each became: neither it nor the agent's report on it is the Concierge's work.
+        let notices: HashSet<&str> = (history.iter())
+            .filter_map(|e| match e {
+                Event::Sent {
+                    author,
+                    ticket: Some(ticket),
+                    ..
+                } if author.role == crate::chat::Role::Notice => Some(ticket.as_str()),
+                _ => None,
+            })
+            .collect();
+        let notice = |id: &str, full: Option<&str>| {
+            notices.contains(id) || full.is_some_and(|full| notices.contains(full))
+        };
         for ticket in &snapshot.tickets {
+            if notice(&ticket.id, ticket.full_id.as_deref()) {
+                continue;
+            }
             if ticket.origin.is_some() {
                 external_tickets.insert(ticket.id.clone());
                 if let Some(full) = &ticket.full_id {
@@ -462,7 +520,7 @@ impl Threads {
                 || report
                     .ticket
                     .as_ref()
-                    .is_some_and(|id| external_tickets.contains(id))
+                    .is_some_and(|id| external_tickets.contains(id) || notice(id, None))
             {
                 continue;
             }
@@ -603,6 +661,63 @@ mod tests {
         let path = t.dir.join("agent-audit").join(format!("{}.json", p.id));
         let old = read_json(&path)?;
         t.ingest_activity(p, serde_json::from_value(value).unwrap(), old, &path)
+    }
+
+    #[test]
+    fn yokes_notice_to_an_agent_is_kept_as_yokes_and_its_ticket_and_report_are_not_read_back() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let line = "task-1 (Ship it) is done. You're on its Informed list.";
+        let ticket = rig.bridge.send_notice(&p, "eng", line).unwrap();
+        assert_eq!(ticket.as_deref(), Some("t1"));
+        t.record_notice(&p, Some("eng"), ticket, line).unwrap();
+        let sent: Vec<_> = (rig.calls().into_iter())
+            .filter_map(|args| Some(args[args.iter().position(|a| a == "ticket")?..].to_vec()))
+            .collect();
+        assert_eq!(
+            sent,
+            [vec![
+                "ticket".to_string(),
+                "--kitchen".into(),
+                "chef".into(),
+                "--".into(),
+                "eng".into(),
+                crate::bridge::notice_body(line),
+            ]]
+        );
+        assert!(crate::bridge::notice_body(line).ends_with("exactly SILENT."));
+        let mut swarm = snapshot();
+        swarm["tickets"] = serde_json::json!([
+            {"id":"t1","full_id":"t1-full","cook":"eng","text":crate::bridge::notice_body(line),"queued_at":100},
+            {"id":"ticket2","cook":"eng","from":"sous","text":"Build the map","queued_at":101}
+        ]);
+        swarm["reports"] = serde_json::json!([
+            {"ticket":"t1","id":"report1","cook":"eng","text":"SILENT","received_at":102}
+        ]);
+        ingest(&t, &p, swarm).unwrap();
+        let kept = t.load(&p.id).unwrap();
+        assert_eq!(kept.len(), 2, "the notice and the other ticket: {kept:?}");
+        assert!(matches!(
+            &kept[0],
+            Event::Sent { author, cook: Some(cook), text, ticket: Some(ticket), unwatched: true, .. }
+                if author.role == crate::chat::Role::Notice && author.name == "Yoke"
+                    && cook == "eng" && ticket == "t1" && text == &format!("@eng {line}")
+        ));
+        assert!(
+            matches!(&kept[1], Event::AgentChat { text, .. } if text == "Build the map"),
+            "{:?}",
+            kept[1]
+        );
+        assert!(open_messages(&kept, 103_000).is_empty());
+        let (turns, _) = crate::sparkle::turns(&kept, "DROdio");
+        assert!(
+            turns
+                .iter()
+                .all(|turn| !turn.text.contains("Informed list")),
+            "a notice is never sent to Memory"
+        );
     }
 
     #[test]

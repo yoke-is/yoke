@@ -49,6 +49,35 @@ pub fn log_link(
     }
 }
 
+/// One live stream's start, change of who can open it, or stop, in `room-links.jsonl` with its undo:
+/// who it was for and whether it hid sensitive data, never its link, key or publish secret.
+pub fn log_stream(
+    dir: &Path,
+    project: &str,
+    action: &str,
+    id: &str,
+    visibility: crate::item_shares::Visibility,
+    hide: bool,
+    undo: &str,
+) {
+    use std::io::Write;
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let line = serde_json::json!({
+        "at": at, "project": project, "action": action, "stream": id,
+        "visibility": visibility, "hide": hide, "undo": undo,
+    });
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(LINK_LOG))
+        .and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(e) = written {
+        eprintln!("yoke: logging a live stream for {project}: {e}");
+    }
+}
+
 /// Every answer the host gave a request to join, and each Admit that went through by itself when
 /// the person who asked used the invite, one JSON line each, with its undo. Never an address
 /// or a link.
@@ -196,6 +225,9 @@ pub struct RoomView {
     pub members: Vec<Member>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub member_names: std::collections::BTreeMap<String, Vec<String>>,
+    /// The members whose Yoke has said it can read private channels. Anyone else's is older, or
+    /// hasn't opened the project since it was updated. None while the relay can't carry it.
+    pub channel_readers: Option<Vec<String>>,
     pub held: Vec<Held>,
     /// Requests to join from shared items that wait on the host or were answered with an invite.
     pub requests: Vec<RequestView>,
@@ -350,6 +382,7 @@ impl Rooms {
                 threads: &threads,
                 project: project.clone(),
                 tickets: Default::default(),
+                read: Default::default(),
                 shared: Some(Arc::clone(&bridge)),
             };
             let changed = || {
@@ -358,7 +391,16 @@ impl Rooms {
                 }
             };
             relay::run(
-                &room, &sous, &api, &token, &url, &rx, &stop, &online, &changed,
+                &room,
+                &sous,
+                Some(&sous),
+                &api,
+                &token,
+                &url,
+                &rx,
+                &stop,
+                &online,
+                &changed,
             );
         };
         if !halted {
@@ -825,6 +867,24 @@ impl Rooms {
             .map(|p| p.id)
     }
 
+    pub(crate) fn registry_status(&self, project: &str) -> (Option<String>, bool, bool) {
+        if let Some((room, _, online)) = self.live(project) {
+            let h = room.lock().unwrap_or_else(|e| e.into_inner());
+            if !h.is_closed() {
+                return (
+                    Some(h.room.room.clone()),
+                    online.load(Ordering::Relaxed),
+                    h.registry_supported,
+                );
+            }
+        }
+        (
+            crate::registry::saved_room(&self.dir, project),
+            false,
+            false,
+        )
+    }
+
     pub fn view(&self, project: &str) -> Option<RoomView> {
         let (room, _, online) = self.live(project)?;
         let h = room.lock().unwrap_or_else(|e| e.into_inner());
@@ -838,7 +898,8 @@ impl Rooms {
             cut_off: h.is_cut_off(),
             members: h.room.members.clone(),
             member_names: h.room.member_names.clone(),
-            held: h.room.held.clone(),
+            channel_readers: h.channel_readers(),
+            held: h.room.held.iter().map(Held::for_window).collect(),
             requests: shown_requests(&h)
                 .map(|r| RequestView {
                     item: crate::item_shares::shared_item(&self.dir, &r.share),
@@ -889,6 +950,7 @@ impl Rooms {
             threads: &self.threads,
             project: project.into(),
             tickets: Default::default(),
+            read: Default::default(),
             shared: Some(Arc::clone(&self.bridge)),
         };
         let api = Api::with_token(&h.room, self.token.clone());
@@ -1364,7 +1426,7 @@ impl room::Members for JoinRooms {
     fn admit(&self, member: &str) -> Result<(), String> {
         room::Members::admit(&self.own, member)
     }
-    fn revoke(&self, member: &str) -> Result<(), String> {
+    fn revoke(&self, member: &str) -> Result<bool, String> {
         room::Members::revoke(&self.own, member)
     }
     fn drop_invite(&self, invite: &str) -> Result<bool, String> {
@@ -1997,6 +2059,9 @@ mod tests {
             title: "A message".into(),
             text: "Only this message".into(),
             who: Vec::new(),
+            preview: None,
+            host: None,
+            names: Vec::new(),
             more: Default::default(),
         };
         let link = Shares::new(d.path().into())
@@ -2005,6 +2070,7 @@ mod tests {
                 &target,
                 &snapshot,
                 Visibility::Anyone,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2333,6 +2399,9 @@ mod tests {
             title: "One task".into(),
             text: "First task sample.".into(),
             who: Vec::new(),
+            preview: None,
+            host: None,
+            names: Vec::new(),
             more: Default::default(),
         };
         let mut message = Snapshot {
@@ -2341,6 +2410,9 @@ mod tests {
             title: "One reply".into(),
             text: "Members-only reply sample.".into(),
             who: Vec::new(),
+            preview: None,
+            host: None,
+            names: Vec::new(),
             more: Default::default(),
         };
         let public = shares
@@ -2349,6 +2421,7 @@ mod tests {
                 &task,
                 &snapshot,
                 Visibility::Anyone,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2360,6 +2433,7 @@ mod tests {
                 &reply,
                 &message,
                 Visibility::Members,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2386,11 +2460,11 @@ mod tests {
         browser(Some(&snapshot.text));
         snapshot.text = "Updated task sample.".into();
         assert!(shares
-            .refresh("p", &task, &snapshot, &room, &api, &|| true)
+            .refresh("p", &task, &snapshot, &[], &room, &api, &|| true)
             .unwrap());
         message.text = "A later edit".into();
         assert!(!shares
-            .refresh("p", &reply, &message, &room, &api, &|| true)
+            .refresh("p", &reply, &message, &[], &room, &api, &|| true)
             .unwrap());
         browser(Some(&snapshot.text));
         shares.revoke("p", &task, &room, &api).unwrap();
@@ -2460,6 +2534,7 @@ mod tests {
                 &target,
                 &snapshot,
                 Visibility::Anyone,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2558,6 +2633,9 @@ mod tests {
             title: "One shared task".into(),
             text: "Anyone with this link can read this staging task.".into(),
             who: Vec::new(),
+            preview: None,
+            host: None,
+            names: Vec::new(),
             more: Default::default(),
         };
         let reply_snapshot = Snapshot {
@@ -2566,6 +2644,9 @@ mod tests {
             title: "One members-only reply".into(),
             text: "Only admitted project members can read this staging reply.".into(),
             who: Vec::new(),
+            preview: None,
+            host: None,
+            names: Vec::new(),
             more: Default::default(),
         };
         let public = shares
@@ -2574,6 +2655,7 @@ mod tests {
                 &task,
                 &task_snapshot,
                 Visibility::Anyone,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2585,6 +2667,7 @@ mod tests {
                 &reply,
                 &reply_snapshot,
                 Visibility::Members,
+                false,
                 &room,
                 &api,
                 &|| true,

@@ -6,7 +6,7 @@ import { SOON } from "../renderSoon";
 import { beginAccountsRead, type AccountView } from "../accounts";
 import { agents } from "../agents";
 import { button, focusKeyed, h } from "../dom";
-import { type AgentNames, announcement, handoffLines, type HandoffFailure, type HeldCook, type LastMove, LEAD_PENDING_FOR_SEC, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, pausedStillClosed, type PlannedAgent, planLines, type UsageLimitBanner } from "../limitBannerLogic";
+import { type AgentNames, announcement, handoffLines, type HandoffFailure, type HeldCook, type KeptCook, type LastMove, LEAD_PENDING_FOR_SEC, type LimitLevel, leadPendingLine, limitBanner, movedLine, moveProblem, pauseBanner, type PausedCook, pausedStillClosed, type PlannedAgent, planLines, signedOutBanner, type UsageLimitBanner } from "../limitBannerLogic";
 import { focusSettingsSection } from "../settings";
 import { stop } from "../stop";
 import { closeControl, closedAs, forgetBanner, isClosed } from "./bannerClose";
@@ -19,11 +19,15 @@ const DISMISSED_MOVE_KEY = "yoke.dismissed-limit-move";
 const USAGE = "limit-usage";
 const PAUSED = "limit-paused";
 const PROBLEMS = "limit-problems";
+const SIGNED_OUT = "signed-out";
 let accounts: AccountView[] = [];
 let latestAccountsRead = 0;
 let lastMove: LastMove | null = null;
 let dismissedMove: string | null = null;
 let held: HeldCook[] = [];
+let kept: KeptCook[] = [];
+/** Whether the watcher moves agents paused on a limit; off until the core says otherwise. */
+let movePaused = false;
 let failures: HandoffFailure[] = [];
 let switchAt: number | null = null;
 let switchRevision = 0;
@@ -35,6 +39,25 @@ let movePlan: PlannedAgent[] = [];
 export function setLimitSwitchAt(percent: number): void {
   switchRevision++;
   switchAt = percent;
+  render(SOON);
+}
+
+/** Use a saved Settings change to moving paused agents immediately. */
+export function setLimitMovePaused(on: boolean): void {
+  switchRevision++;
+  movePaused = on;
+  render(SOON);
+}
+
+/** Whether the person keeps `cook` of `project` paused on its limit. */
+export function keptPaused(project: string, cook: string): boolean {
+  return kept.some((k) => k.project === project && k.cook === cook);
+}
+
+/** Keep an agent paused on its limit, or let moves take it again (its ⋯ menu). */
+export async function setKeptPaused(project: string, cook: string, keep: boolean): Promise<void> {
+  await call<boolean>("agent_keep_paused", { project, cook, keep });
+  kept = keep ? [...kept.filter((k) => k.project !== project || k.cook !== cook), { project, cook }] : kept.filter((k) => k.project !== project || k.cook !== cook);
   render(SOON);
 }
 
@@ -60,17 +83,18 @@ export async function refreshLimits(): Promise<void> {
     return;
   }
   // A failed read of the move log keeps the last one: the accounts still drew.
-  const log = await call<{ last: LastMove | null; held: HeldCook[]; failures?: HandoffFailure[]; switch_at: number }>("agent_last_move").catch(() => null);
+  const log = await call<{ last: LastMove | null; held: HeldCook[]; kept?: KeptCook[]; failures?: HandoffFailure[]; switch_at: number; move_paused?: boolean }>("agent_last_move").catch(() => null);
   if (log) {
-    ({ last: lastMove, held, failures = [] } = log);
+    ({ last: lastMove, held, kept = [], failures = [] } = log);
     if (revision === switchRevision && typeof log.switch_at === "number") switchAt = log.switch_at;
+    if (revision === switchRevision && typeof log.move_paused === "boolean") movePaused = log.move_paused;
   }
   // A failed press's reason goes once nothing it was about is left: no agent paused on a limit, no move to undo.
   const nowSec = Math.floor(Date.now() / 1000);
   // A failed read keeps the last plan, as the move log does.
-  if (limitBanner(accounts, nowSec, switchAt)?.moveFrom) movePlan = await call<PlannedAgent[]>("agent_move_plan").catch(() => movePlan);
+  if (limitBanner(accounts, nowSec, usageSwitchAt())?.moveFrom) movePlan = await call<PlannedAgent[]>("agent_move_plan").catch(() => movePlan);
   else movePlan = [];
-  if (!pauseBanner(accounts, pausedCooks(), nowSec, held, switchAt) && !movedLine(lastMove, nowSec)) problem = null;
+  if (!pauseBanner(accounts, pausedCooks(), nowSec, held, switchAt, false, kept, movePaused) && !movedLine(lastMove, nowSec)) problem = null;
   render(SOON);
 }
 
@@ -81,6 +105,12 @@ export function watchLimits(): void {
   }, POLL_MS);
 }
 
+/** The threshold the usage banner plans by: with running agents' moves off and paused agents'
+ * off too, Yoke moves none on its own, so the banner promises no move. */
+function usageSwitchAt(): number | null {
+  return switchAt === 0 && !movePaused ? null : switchAt;
+}
+
 export function limitBar(now = Date.now()): HTMLElement | null {
   if (state.role !== "host") {
     expanded = false;
@@ -89,14 +119,17 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   }
   const nowSec = Math.floor(now / 1000);
   const stopped = Boolean(stop.state?.stopped);
-  const pausedNow = pauseBanner(accounts, pausedCooks(), nowSec, held, switchAt, stopped);
+  const pausedNow = pauseBanner(accounts, pausedCooks(), nowSec, held, switchAt, stopped, kept, movePaused);
   // Seen clear only once every project's agents are read: a reload starts with none paused.
   if (!pausedNow && state.loaded && state.projects.every((p) => { const st = state.status.get(p.id); return !!st && typeof st === "object" && "agents" in st; })) forgetBanner(PAUSED);
   // A closed paused banner keeps its Move button, which is offered nowhere else.
   const pausedClosed = pausedNow?.key !== undefined && pausedStillClosed(closedAs(PAUSED), pausedNow.key);
   const paused = pausedClosed ? null : pausedNow;
-  const usageNow = limitBanner(accounts, nowSec, switchAt, stopped);
+  const usageNow = limitBanner(accounts, nowSec, usageSwitchAt(), stopped);
   const usage = usageNow?.key !== undefined && isClosed(USAGE, usageNow.key) ? null : usageNow;
+  const outNow = signedOutBanner(accounts, nowSec);
+  if (!outNow) forgetBanner(SIGNED_OUT);
+  const signedOut = outNow?.key !== undefined && isClosed(SIGNED_OUT, outNow.key) ? null : outNow;
   const key = lastMove ? moveKey(lastMove) : null;
   const moved = key && !moveDismissed(key) ? movedLine(lastMove, nowSec, { given: givenName, project: projectName }) : null;
   const back = moved && lastMove && key
@@ -116,10 +149,10 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   const lead = (x: { project: string; cook: string }) => x.cook === "sous" && (!note?.project || x.project === note.project);
   if (note && (nowSec - note.at > LEAD_PENDING_FOR_SEC || (lastMove && lead(lastMove) && key !== note.offered) || failures.some((f) => lead(f) && f.at >= note.sent))) leadNote = null;
   const asked = leadNote?.text ?? null;
-  announce(paused?.text ?? announcement(usage), [moved, asked].filter(Boolean).join(" ") || null, problems);
+  announce([signedOut?.text, paused?.text ?? announcement(usage)].filter(Boolean).join(" "), [moved, asked].filter(Boolean).join(" ") || null, problems);
   if (!usage) expanded = false;
-  if (!paused && !compact && !usage && !back && !asked && !problems.length) return null;
-  const level = handoffs.length && problems.length ? "danger" : paused?.level ?? compact?.level ?? (usage ? "usage" : "info");
+  if (!signedOut && !paused && !compact && !usage && !back && !asked && !problems.length) return null;
+  const level = handoffs.length && problems.length ? "danger" : paused?.level ?? compact?.level ?? (usage ? "usage" : signedOut?.level ?? "info");
   // Limit pauses need an immediately visible action. Restore the disclosure state once they clear.
   const warning = paused
     ? [h("div", { class: "limit-main" }, h("span", {}, paused.text), paused.moveTo ? moveButton() : null, closeControl(PAUSED, paused.key ?? "", "Close paused-agents warning"))]
@@ -130,11 +163,21 @@ export function limitBar(now = Date.now()): HTMLElement | null {
   return h(
     "div",
     { class: `limit-bar limit-${level}` },
+    signedOut ? signedOutRow(signedOut.text, signedOut.key ?? "", signedOut.level) : null,
     ...warning,
     back,
     asked ? h("p", { class: "limit-asked" }, asked) : null,
     ...problems.map((text, i) => h("p", { class: "limit-problem" }, h("span", {}, text), i === last ? closeControl(PROBLEMS, problemsKey, "Close these problems") : null)),
   );
+}
+
+/** Each signed-out account, and each token about to end, with the way to Settings → Accounts, where Sign in again and Renew token are. */
+function signedOutRow(text: string, key: string, level: LimitLevel): HTMLElement {
+  const open = focusKeyed(button("Open Accounts", () => {
+    setMode({ kind: "settings" });
+    focusSettingsSection("Accounts");
+  }, "btn signed-out-open"), "signed-out-open");
+  return h("div", { class: `limit-main limit-signed-out limit-${level}` }, h("span", {}, text), open, closeControl(SIGNED_OUT, key, "Close sign-in warning"));
 }
 
 function usageDetails(b: UsageLimitBanner): HTMLElement[] {
@@ -268,9 +311,11 @@ function pausedCooks(): PausedCook[] {
 }
 
 /** Tests only: set the latest move the bar offers to undo, and the agents the watcher holds. */
-export function setLastMove(last: LastMove | null, hold: HeldCook[] = []): void {
+export function setLastMove(last: LastMove | null, hold: HeldCook[] = [], keep: KeptCook[] = [], moves = true): void {
   lastMove = last;
   held = hold;
+  kept = keep;
+  movePaused = moves;
 }
 
 /** Tests only: set the readings the bar draws from. */

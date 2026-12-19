@@ -1,4 +1,5 @@
 // Pure UI logic (no DOM, no Tauri) so it can be unit-tested.
+import type { Level } from "./agentAutonomyLogic";
 import type { AgentOwner } from "./ownerLogic";
 
 export interface KitchenRef {
@@ -7,6 +8,8 @@ export interface KitchenRef {
 }
 
 export interface Project {
+  storage?: import("./registryLogic").Registry["storage"];
+  task_tracker?: "beads" | "linear" | "postgres";
   id: string;
   name: string;
   folder: string;
@@ -45,6 +48,8 @@ export interface AgentState {
   owner?: AgentOwner | null;
   /** The saved account Add agent hired it on; absent on its kitchen's usual login. */
   account?: string | null;
+  /** Its autonomy level, and whether that is the host's from Settings; absent for a guest. */
+  autonomy?: { level: Level; inherited: boolean };
 }
 
 export interface KitchenStatus {

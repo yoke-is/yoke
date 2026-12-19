@@ -198,6 +198,19 @@ pub struct Moment {
     pub library_item: Option<String>,
 }
 
+impl Moment {
+    /// Whether any of its lines belongs to chat message `message`: a turn's id names its message
+    /// (`turns`), also once the line has scrolled out of the thread.
+    pub fn is_from(&self, message: &str) -> bool {
+        self.message.as_deref() == Some(message)
+            || (self.turn_ids.iter()).any(|t| {
+                t.split_once('-')
+                    .and_then(|(_, rest)| rest.strip_prefix(message))
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViewSpeaker {
     pub key: String,
@@ -330,7 +343,8 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 group_id,
                 ..
             } => {
-                if deleted.contains(id.as_str()) {
+                // Yoke's notices to agents are a log line, not anything someone said.
+                if deleted.contains(id.as_str()) || author.role == crate::chat::Role::Notice {
                     continue;
                 }
                 if let Some(c) = cook {

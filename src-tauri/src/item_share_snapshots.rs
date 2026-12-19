@@ -42,6 +42,9 @@ pub fn message_snapshot(target: &Target, title: String, text: String) -> Result<
         title: shared_text(&title),
         text: shared_text(&text),
         who: Vec::new(),
+        preview: None,
+        host: None,
+        names: Vec::new(),
         more: More::default(),
     })
 }
@@ -77,7 +80,6 @@ pub fn task_snapshot(
     Ok(snapshot)
 }
 
-const NEEDS_YOU: &str = "needs-you";
 /// As the Board reads them (`BLOCK_LABELS` in src/boardLogic.ts).
 const BLOCK_LABELS: [&str; 2] = ["blocked", "stalled"];
 /// The most task and epic pills one item carries; the rest show as plain words.
@@ -88,7 +90,7 @@ fn is_epic(bead: &Bead) -> bool {
 }
 
 fn needs_you(bead: &Bead) -> bool {
-    bead.status != "closed" && bead.labels.iter().any(|l| l == NEEDS_YOU)
+    bead.status != "closed" && crate::asks::waits_on_person(&bead.labels)
 }
 
 /// A task's Board column, as `columnOf` in src/boardLogic.ts works it out.
@@ -203,6 +205,69 @@ fn spellings(bead: &Bead) -> [String; 2] {
     [bead.id.clone(), format!("{kind}-{suffix}")]
 }
 
+/// Adds the pill of each task or epic `text` names, other than `own` and those already in
+/// `refs`, until `refs` holds `MAX_REFS`.
+fn add_named(
+    refs: &mut Vec<Ref>,
+    text: &str,
+    own: Option<&str>,
+    beads: &[Bead],
+    kids: &Kids,
+    by_id: &BTreeMap<&str, &Bead>,
+) {
+    if text.is_empty() {
+        return;
+    }
+    for other in beads {
+        if refs.len() >= MAX_REFS {
+            break;
+        }
+        if Some(other.id.as_str()) != own
+            && !refs.iter().any(|r| r.id == other.id)
+            && spellings(other).iter().any(|s| names(text, s))
+        {
+            refs.push(pill(other, kids, by_id));
+        }
+    }
+}
+
+/// A frozen message with the pills of the tasks and epics its words name, at their status now.
+fn message_from_beads(mut snapshot: Snapshot, beads: &[Bead]) -> Snapshot {
+    let by_id: BTreeMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), b)).collect();
+    let kids = kids_of(beads);
+    add_named(
+        &mut snapshot.more.refs,
+        &snapshot.text,
+        None,
+        beads,
+        &kids,
+        &by_id,
+    );
+    snapshot
+}
+
+/// The displayed message, frozen with its project's name and the pills of the tasks and epics it
+/// names. A project whose tracker can't be read still shares the message, with plain words.
+pub fn shared_message(
+    bridge: &KitchenBridge,
+    project: &str,
+    target: &Target,
+    title: String,
+    text: String,
+) -> Result<Snapshot, String> {
+    let mut snapshot = message_snapshot(target, title, text)?;
+    match project_beads(bridge, project) {
+        Ok((name, beads)) => {
+            snapshot.more.project = shown_name(&name);
+            Ok(message_from_beads(snapshot, &beads))
+        }
+        Err(_) => {
+            snapshot.more.project = project_name(bridge, project);
+            Ok(snapshot)
+        }
+    }
+}
+
 fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
     let bead = beads.iter().find(|bead| {
         bead.id == target.id
@@ -247,25 +312,16 @@ fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
     shown.sort_unstable();
     let children: Vec<String> = shown.iter().map(|&i| tasks[i].id.clone()).collect();
     refs.extend(shown.into_iter().map(|i| tasks[i].clone()));
-    if !text.is_empty() {
-        for other in beads {
-            if refs.len() >= MAX_REFS {
-                break;
-            }
-            if other.id != bead.id
-                && !refs.iter().any(|r| r.id == other.id)
-                && spellings(other).iter().any(|s| names(&text, s))
-            {
-                refs.push(pill(other, &kids, &by_id));
-            }
-        }
-    }
+    add_named(&mut refs, &text, Some(&bead.id), beads, &kids, &by_id);
     Some(Snapshot {
         kind: target.kind,
         id: target.id.clone(),
         title: shared_text(&bead.title),
         text,
         who: Vec::new(),
+        preview: None,
+        host: None,
+        names: Vec::new(),
         more: More {
             project: None,
             status: Some(col),
@@ -345,6 +401,12 @@ impl Publisher {
                 .into_iter()
                 .chain(self.rooms.earlier_item_share_room(&project))
                 .collect();
+            let people: Vec<String> = self
+                .rooms
+                .members(&project)
+                .into_iter()
+                .map(|member| member.name)
+                .collect();
             for (target, snapshot) in snapshots {
                 for (room, api) in &rooms {
                     if !may_send() {
@@ -354,7 +416,7 @@ impl Publisher {
                     // request. Failure keeps that value so a later pass can retry the snapshot.
                     let _ = self
                         .shares
-                        .refresh(&project, &target, &snapshot, room, api, may_send);
+                        .refresh(&project, &target, &snapshot, &people, room, api, may_send);
                 }
             }
         }
@@ -634,6 +696,48 @@ mod tests {
         assert!(names("end of yoke-1.", "yoke-1"));
         assert!(!names("a/yoke-1", "yoke-1"));
         assert!(!names("", "yoke-1"));
+    }
+
+    #[test]
+    fn a_shared_message_carries_the_pills_of_the_tasks_and_epics_it_names() {
+        let beads: Vec<Bead> = serde_json::from_value(serde_json::json!([
+            {"id":"yoke-7k2", "title":"Voice", "issue_type":"epic", "status":"open", "priority":1},
+            {"id":"yoke-7k2.4", "title":"Detect", "issue_type":"task", "status":"in_progress", "parent":"yoke-7k2", "assignee":"eng1", "priority":2, "labels":["size:S"], "description":"private words"},
+            {"id":"yoke-7k2.5", "title":"Ask", "issue_type":"task", "status":"closed", "parent":"yoke-7k2"},
+            {"id":"yoke-9", "title":"Unnamed", "issue_type":"task", "status":"open"},
+        ]))
+        .unwrap();
+        let target = Target {
+            kind: Kind::Message,
+            id: "turn#3".into(),
+        };
+        let snapshot = message_snapshot(
+            &target,
+            "Reply".into(),
+            "Done with task-7k2.5; yoke-7k2.4 is next under epic-7k2. Not yoke-9.1.".into(),
+        )
+        .unwrap();
+        let snapshot = message_from_beads(snapshot, &beads);
+        let ids: Vec<&str> = snapshot.more.refs.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["yoke-7k2", "yoke-7k2.4", "yoke-7k2.5"]);
+        assert_eq!(
+            snapshot.more.refs[1],
+            Ref {
+                id: "yoke-7k2.4".into(),
+                epic: false,
+                status: "in_progress",
+                needs_you: false,
+                priority: Some(2),
+                size: Some("S".into())
+            }
+        );
+        assert_eq!(snapshot.more.refs[2].status, "done");
+        // A message stays a message: no panel of its own, and no named task's words or people.
+        let wire = serde_json::to_value(&snapshot).unwrap();
+        assert!(wire.get("status").is_none());
+        for private in ["Detect", "private words", "eng1", "Unnamed"] {
+            assert!(!wire.to_string().contains(private), "{private}");
+        }
     }
 
     #[test]

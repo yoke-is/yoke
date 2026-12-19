@@ -16,7 +16,8 @@ export interface Author {
   /** The room member id the relay authenticated; absent for the host outside a room. */
   id?: string;
   name: string;
-  role: "host" | "guest";
+  /** "notice": Yoke's own line to an agent on a task's Informed list, which wants no reply. */
+  role: "host" | "guest" | "notice";
 }
 
 export const HOST: Author = { name: "", role: "host" };
@@ -111,9 +112,9 @@ export function authorName(a: Author): string {
   return a.name.trim() || (a.role === "host" ? "Owner" : "Invited person");
 }
 
-/** How a message's header names its author's place: the project's owner, or someone invited to it. */
+/** How a message's header names its author's place: the project's owner, someone invited to it, or Yoke itself. */
 export function authorPlace(a: Author): string {
-  return a.role === "host" ? "owner" : "invited";
+  return a.role === "notice" ? "automatic" : a.role === "host" ? "owner" : "invited";
 }
 
 /**
@@ -145,7 +146,7 @@ export function turns(events: ChatEvent[]): Turn[] {
   const byId = new Map<string, Turn>();
   for (const e of events) {
     if (e.type === "sent") {
-      const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: false, author: e.author ?? HOST };
+      const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: e.author?.role === "notice", author: e.author ?? HOST };
       if (e.context) t.context = e.context;
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;
@@ -604,7 +605,7 @@ export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
 export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER);
 // Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
 /** The text's lines outside code, trimmed: a marker counts only on a line of its own there. */
-const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
+export const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
   .split(/\r?\n/).map(line => line.trim());
 const hasMarker = (text: string, marker: string) => markerLines(text).includes(marker);
 
@@ -682,6 +683,13 @@ export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
   const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
   const said = last?.type === "reply" ? !last.text.startsWith(RECEIPT) : last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
   return said && !movedPast(turns(events), id);
+}
+
+/** Whether the latest word on message `id` is Yoke's that it cut the ticket short: its agent may
+ *  have started on it before the ticket ended, so it is neither known to be on it nor still to pick it up. */
+export function pickupUnsure(events: ChatEvent[], id: string): boolean {
+  const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
+  return last?.type === "agent_chat" && !last.file && last.id.startsWith("cut-short-") && !movedPast(turns(events), id);
 }
 
 /** Whether the agent has since answered a later message to it, so what it said on message `id` is stale. */
