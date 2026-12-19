@@ -1,7 +1,8 @@
-// Links for anyone made before Hide sensitive data still show their item's original text: a
-// message's link is never sealed again, nor one whose task or epic the tracker no longer has. One notice above the window
-// lists them, each with Revoke; nothing is revoked until the host presses it. The core lists them
-// (`Shares::made_before` in item_shares.rs).
+// Links for anyone made before Hide sensitive data still show their item's original text. A
+// message's link is never sealed again; a task's or epic's is sealed at the floor once a refresh
+// can read it. One notice above the window lists them, each with Revoke, and reads the list
+// again each minute, so a link sealed since leaves it. Nothing is revoked until the host presses
+// Revoke. The core lists them (`Shares::made_before` in item_shares.rs).
 
 import { call, render, state } from "../app";
 import { controlContext, withContext } from "../context";
@@ -22,7 +23,7 @@ let reading = false;
 /** A read asked for while one was under way, run when it ends. */
 let again = false;
 let readAt = 0;
-/** How old the list may get before a render reads it again: the refresh marks gone items. */
+/** How old the list may get before a render reads it again: a refresh may have sealed one since. */
 export const MADE_BEFORE_REREAD_MS = 60_000;
 const revoking = new Set<string>();
 let note: string | null = null;
@@ -37,7 +38,6 @@ export async function rereadMadeBefore() {
     return;
   }
   reading = true;
-  readAt = Date.now();
   try {
     list = (await call<MadeBefore[]>("item_shares_made_before")) ?? [];
     if (!list.length) forgetBanner(SLOT);
@@ -46,6 +46,7 @@ export async function rereadMadeBefore() {
     if (list === undefined) list = null;
   } finally {
     reading = false;
+    readAt = Date.now();
   }
   render();
   if (again) {
@@ -72,10 +73,10 @@ async function revoke(l: MadeBefore) {
 }
 
 /** What the row calls the item: its kind and short id, in the project it was shared from. */
-export function madeBeforeLabel(l: MadeBefore, projectName: string | undefined): string {
+export function madeBeforeLabel(l: MadeBefore, projectName: string): string {
   const { kind, id } = l.target;
   const item = kind === "message" ? `message msg-${id.split("#")[0].slice(-7)}` : beadLabel(id, kind === "epic");
-  return projectName ? `${projectName}: ${item}` : item;
+  return `${projectName}: ${item}`;
 }
 
 /** The notice, while any such link is left and the host hasn't closed it for this list. */
@@ -95,7 +96,7 @@ export function madeBeforeBar(): HTMLElement | null {
     { class: "made-before-bar", role: "region", "aria-label": "Links made before Hide sensitive data" },
     h("div", { class: "made-before-head" }, h("p", {}, lead, " Revoke any you no longer want open."), closeControl(SLOT, message, "Close this notice")),
     ...shown.map((l) => {
-      const name = state.projects.find((p) => p.id === l.project)?.name;
+      const name = state.projects.find((p) => p.id === l.project)?.name ?? "";
       const label = madeBeforeLabel(l, name);
       const busy = revoking.has(keyOf(l));
       const go = withContext(button(busy ? "Revoking…" : "Revoke", () => void revoke(l), "link"), controlContext(`Revoke the link to ${label}`));

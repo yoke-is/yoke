@@ -380,22 +380,10 @@ impl Publisher {
                 continue;
             };
             let name = shown_name(&name);
-            let (found, missing): (Vec<_>, Vec<_>) = targets
+            let mut snapshots = targets
                 .into_iter()
-                .map(|target| {
-                    let snapshot = snapshot_from_beads(&beads, &target);
-                    (target, snapshot)
-                })
-                .partition(|(_, snapshot)| snapshot.is_some());
-            if !missing.is_empty() {
-                // Listed to the host while the relay still holds such a link's unredacted text.
-                let missing: Vec<Target> = missing.into_iter().map(|(target, _)| target).collect();
-                let _ = self.shares.mark_gone(&project, &missing);
-            }
-            let mut snapshots = found
-                .into_iter()
-                .filter_map(|(target, snapshot)| {
-                    snapshot.map(|mut snapshot| {
+                .filter_map(|target| {
+                    snapshot_from_beads(&beads, &target).map(|mut snapshot| {
                         snapshot.more.project.clone_from(&name);
                         (target, snapshot)
                     })
