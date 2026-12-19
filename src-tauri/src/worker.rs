@@ -675,6 +675,27 @@ fn open_with_receipt(target: &Target, attempt: &str, resume: bool) -> String {
         resume = if resume { "--resume" } else { "" }
     )
 }
+/// Opens the folder's supervisor, and once more if the first open fails: Claude Code updating
+/// itself on its first launch on a Mac can outlast the swarm's start window, and the second
+/// launch finds it current. Both opens write the same attempt's receipt.
+fn open_engine(
+    remote: &impl Remote,
+    target: &Target,
+    attempt: &str,
+    resume: bool,
+    cancelled: impl Fn() -> bool,
+) -> Result<bool> {
+    let body = script(target, &open_with_receipt(target, attempt, resume));
+    for _ in 0..2 {
+        if remote.run(&body, Duration::from_secs(90))?.success() {
+            return Ok(true);
+        }
+        if cancelled() {
+            break;
+        }
+    }
+    Ok(false)
+}
 enum Receipt {
     /// The open never started on the worker, so it made nothing.
     None,
@@ -1236,11 +1257,8 @@ pub fn act(
                 )?;
                 new_engine.attempt = Some(attempt.clone());
                 new_engine.armed = created_engine;
-                let body = open_with_receipt(&target, &attempt, matching.is_some());
-                if !remote
-                    .run(&script(&target, &body), Duration::from_secs(90))?
-                    .success()
-                {
+                let cancelled = || stop.is_stopped() || cancel.load(Ordering::SeqCst);
+                if !open_engine(&remote, &target, &attempt, matching.is_some(), cancelled)? {
                     return Err(failed(
                         "The swarm supervisor couldn't start. Existing swarms were kept.",
                     ));
@@ -1688,6 +1706,37 @@ mod tests {
             name: "Worker".into(),
             signin_code: None,
         }
+    }
+    fn failed_open() -> Output {
+        Output {
+            code: Some(1),
+            stdout: String::new(),
+            stderr: String::new(),
+        }
+    }
+    #[test]
+    fn a_supervisor_that_misses_its_start_window_once_is_opened_again() {
+        // Claude Code updating itself on its first launch can outlast the swarm's start window;
+        // the second open finds it current.
+        let f = fake(vec![failed_open(), out(String::new())]);
+        assert!(open_engine(&f, &target(), "attempt-1", false, || false).unwrap());
+        let scripts = f.scripts.lock().unwrap();
+        assert_eq!(scripts.len(), 2);
+        assert!(scripts.iter().all(|s| s.contains("kitchen open --detach")));
+        assert_eq!(scripts[0], scripts[1]);
+    }
+    #[test]
+    fn a_supervisor_that_fails_twice_is_not_opened_a_third_time() {
+        let f = fake(vec![failed_open(), failed_open()]);
+        assert!(!open_engine(&f, &target(), "attempt-1", true, || false).unwrap());
+        assert_eq!(f.scripts.lock().unwrap().len(), 2);
+        assert!(f.scripts.lock().unwrap()[0].contains("kitchen open --detach --resume"));
+    }
+    #[test]
+    fn a_stopped_setup_does_not_open_the_supervisor_again() {
+        let f = fake(vec![failed_open()]);
+        assert!(!open_engine(&f, &target(), "attempt-1", false, || true).unwrap());
+        assert_eq!(f.scripts.lock().unwrap().len(), 1);
     }
     #[test]
     fn installs_missing_tools_then_requires_signin_on_the_fake_remote() {
