@@ -7316,7 +7316,10 @@ pub fn run() {
     };
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
     // This Mac's node runs agents of its own: one key stops them too, from launch on.
-    let follower = node_local::Follower::new(yoked::contract::dir(&store::home()));
+    // A dev build leaves the installed app's node as it is until it starts an agent itself.
+    let follower = node_local::Follower::new(yoked::contract::dir(&store::home()), || {
+        tauri::is_dev() || node_local::update(&store::home())
+    });
     if stop.is_stopped() {
         follower.set(true);
     }
