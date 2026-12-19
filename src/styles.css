@@ -1259,6 +1259,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .share-person-role { color: var(--muted); font-size: 12px; }
 .share-person-email { color: var(--muted); font-size: 12px; margin-left: 6px; }
 .share-history summary { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.share-revoke-all { margin-top: 8px; }
 .share-invites { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; max-height: 260px; overflow: auto; }
 .share-invite + .share-invite { padding-top: 10px; border-top: 1px solid var(--line); }
 .share-invite-head { display: flex; align-items: baseline; gap: 10px; }

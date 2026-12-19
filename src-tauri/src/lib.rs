@@ -357,6 +357,7 @@ const HOST_ONLY: &[&str] = &[
     "room_join_request",
     "room_link",
     "room_link_revoke",
+    "room_links_revoke_all",
     "room_move",
     "room_old_link_revoke",
     "room_old_links",
@@ -6207,6 +6208,13 @@ async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<bool
     on_rooms(r, move |r| r.revoke_link(&id, &link)).await
 }
 
+/// Revoke every secret link of the project room and withdraw every invite to it still open:
+/// nobody else joins through any of them. How many closed. People already in stay.
+#[tauri::command]
+async fn room_links_revoke_all(r: RoomsState<'_>, id: String) -> R<usize> {
+    on_rooms(r, move |r| r.revoke_all_links(&id)).await
+}
+
 /// The secret links of the room project `id` moved from that still let people in there.
 #[tauri::command]
 async fn room_old_links(r: RoomsState<'_>, id: String) -> R<Vec<rooms::OldLink>> {
@@ -8469,6 +8477,7 @@ pub fn run() {
             room_link,
             room_invites,
             room_link_revoke,
+            room_links_revoke_all,
             room_old_link_revoke,
             room_old_links,
             room_act,
@@ -9323,7 +9332,12 @@ mod tests {
 
     #[test]
     fn while_stopped_the_host_can_still_cut_people_off_but_not_invite_them() {
-        for cmd in ["room_link_revoke", "room_delete", "room_invites"] {
+        for cmd in [
+            "room_link_revoke",
+            "room_links_revoke_all",
+            "room_delete",
+            "room_invites",
+        ] {
             assert!(super::stopped_refusal(true, cmd).is_none(), "{cmd}");
         }
         for cmd in ["room_link", "room_invite", "room_invite_email"] {

@@ -1472,6 +1472,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_shares_made_before",
     "room_delete",
     "room_link_revoke",
+    "room_links_revoke_all",
     "room_old_link_revoke",
     "room_old_links",
     "room_owned",

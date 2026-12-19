@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ASKED_AGAIN_CHECK, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, ROLE_CARDS, waitingTitle, type InviteView } from "./shareLogic";
+import { ASKED_AGAIN_CHECK, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, revokedAllNote, ROLE_CARDS, waitingTitle, type InviteView } from "./shareLogic";
 
 describe("share logic", () => {
   it("offers the three roles, most access first", () => {
@@ -15,6 +15,11 @@ describe("share logic", () => {
     expect(linkOn("https://yoke.is/join/r#k=K&i=S")).toBe("https://yoke.is/join/r#k=K&i=S");
     expect(linkOn("https://yoke.is/join/r#k=K&i=S", "yoke-1.2")).toBe("https://yoke.is/join/r#k=K&i=S&b=yoke-1.2");
     expect(linkOn("https://yoke.is/join/r#k=K&i=S", "yoke-1.2", "c2")).toBe("https://yoke.is/join/r#k=K&i=S&b=yoke-1.2&c=c2");
+  });
+  it("says how many links Revoke all links closed, and that the people in stay", () => {
+    expect(revokedAllNote(0)).toBe("No link was open, so none was revoked.");
+    expect(revokedAllNote(1)).toBe("1 link revoked. No one else can join with it. People already in the project stay until you remove them.");
+    expect(revokedAllNote(3)).toBe("3 links revoked. No one else can join with them. People already in the project stay until you remove them.");
   });
   it("says who joined, and nothing when the relay couldn't count", () => {
     expect([joinedText(0), joinedText(1), joinedText(4), joinedText(null)]).toEqual(["No one yet", "1 joined", "4 joined", ""]);

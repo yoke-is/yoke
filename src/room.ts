@@ -13,7 +13,7 @@ import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
-import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, waitingTitle, type InviteView, type LinkView } from "./shareLogic";
+import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { beadLabel } from "./boardLogic";
 import { oldLinks } from "./components/oldLinks";
@@ -293,10 +293,12 @@ function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | nu
         : null,
     );
   };
+  const open = all.some((v) => v.status === "active");
   const fold = h(
     "details",
     { class: "share-card share-history" },
     h("summary", {}, icon(History), `Invite history (${all.length})`),
+    open ? withContext(button("Revoke all links", () => revokeAll(p), "link share-revoke-all"), controlContext("Revoke every open link to this project", p)) : null,
     h("ul", { class: "share-invites" }, ...all.map(row)),
   ) as HTMLDetailsElement;
   fold.open = historyOpen.has(p.id);
@@ -423,6 +425,19 @@ function revokeLink(p: Project, l: LinkView) {
       links.set(p.id, (links.get(p.id) ?? []).filter((x) => x.id !== l.id));
       void loadInvites(p);
       notes.set(p.id, `${roleLabel(l.role)} link revoked. No one else can join with it.`);
+    }),
+  );
+}
+
+/** Revoke every open secret link and invite at once. People already in stay. */
+function revokeAll(p: Project) {
+  signedIn(sharing(p), () =>
+    void runSignedIn(p, async () => {
+      const n = await call<number>("room_links_revoke_all", { id: p.id });
+      edited(p.id);
+      links.set(p.id, []);
+      void loadInvites(p);
+      notes.set(p.id, revokedAllNote(n));
     }),
   );
 }

@@ -1082,6 +1082,25 @@ impl Rooms {
         Ok(withdrew == Some(true))
     }
 
+    /// Revoke every secret link of the project room and withdraw every single-use invite still
+    /// open, each logged as `revoke_link` logs it. How many closed; an error once any failed,
+    /// after trying the rest.
+    pub fn revoke_all_links(&self, project: &str) -> Result<usize, String> {
+        let now = crate::chat::now_ms();
+        let (closed, failed) = self.with(project, |h, _, api| {
+            (h.revoke_all_links(api, api, now), Vec::new())
+        })?;
+        for v in &closed {
+            if v.reusable {
+                let undo = "create a new link for this role";
+                self.log_link(project, "revoke", &v.id, Some(v.role), undo);
+            } else {
+                self.log_link(project, "withdraw", &v.id, None, "invite them again");
+            }
+        }
+        failed.map_or(Ok(closed.len()), Err)
+    }
+
     /// Admit on `member`'s request to join: a single-use Viewer invite, emailed to them by the
     /// relay when it says it can and nothing was `stopped` by then. Their ask for the room key
     /// under it admits them. The invite, and the address to send it to when the relay didn't.

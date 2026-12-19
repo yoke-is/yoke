@@ -30,6 +30,13 @@ export function joinedText(joined: number | null): string {
   return joined === 0 ? "No one yet" : `${joined} joined`;
 }
 
+/** What Revoke all links says once `n` links closed. */
+export function revokedAllNote(n: number): string {
+  if (n === 0) return "No link was open, so none was revoked.";
+  const them = n === 1 ? "1 link revoked. No one else can join with it." : `${n} links revoked. No one else can join with them.`;
+  return `${them} People already in the project stay until you remove them.`;
+}
+
 /** One invite in the Share dialog's history, as `room_invites` lists it. Never the link. */
 export interface InviteView {
   id: string;
