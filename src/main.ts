@@ -208,7 +208,8 @@ function draw(top: HTMLElement[]) {
   // Replies queued for reading aloud belong to the chat on screen; any other view drops them.
   if (!main.classList.contains("chat")) chatHidden();
   // The log and the task take turns when both are requested. The task is laid over the normal view.
-  keepAgentPanelFor(p && state.mode.kind === "view" ? p.id : null);
+  // Settings and other modes leave it as it was: it shows again on the way back.
+  if (p) keepAgentPanelFor(p.id);
   const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? agentPanel(p) ?? dmPanel(p) : null;
   const panel = side ?? (p && main.classList.contains("chat") ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;

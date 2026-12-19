@@ -43,7 +43,7 @@ export function openAgentPanel(p: Project, cook: string): void {
  *  project doesn't reopen a panel left behind, and when the agents' log or a conversation is open
  *  there: opening the panel closed both, so one open now came later and takes its place. Every draw
  *  calls this before choosing a panel, whichever one shows. */
-export function keepAgentPanelFor(selected: string | null): void {
+export function keepAgentPanelFor(selected: string): void {
   if (!openFor) return;
   if (openFor.view !== selected || agentChatLogOpen(openFor.view) || dmOpen(openFor.view)) openFor = null;
 }

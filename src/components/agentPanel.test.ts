@@ -90,9 +90,6 @@ it("closes when another project is on screen, whichever panel shows there, so co
   keepAgentPanelFor("q");
   keepAgentPanelFor("p");
   expect(agentPanel(project as never)).toBeNull();
-  openAgentPanel(project as never, "Atlas");
-  keepAgentPanelFor(null);
-  expect(agentPanel(project as never)).toBeNull();
 });
 
 it("takes the column from the agents' log and a conversation, and gives it to either opened later for good", async () => {
