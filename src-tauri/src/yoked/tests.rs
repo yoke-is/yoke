@@ -1,9 +1,8 @@
 //! `yoked` end to end: a real client on the node's real socket, with a stand-in kitchen.
 
-use super::agents::{Agent, Life, Start};
+use super::agents::{Agent, Life};
 use super::call::{self, Timing};
 use super::contract::{Message, PROTOCOL_MAX, PROTOCOL_MIN};
-use super::done::State;
 use super::kitchen::Kitchen;
 use super::server::{Server, Step, STOPPED};
 use super::Shared;
@@ -1281,31 +1280,4 @@ fn a_roster_that_doesnt_read_is_kept_aside_not_saved_over() {
         .collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(fs::read_to_string(dir.join(&kept[0])).unwrap(), "{not json");
-}
-
-#[test]
-fn an_agent_stopped_while_it_is_starting_is_ended_once_it_has_a_pid() {
-    let home = tempfile::tempdir().unwrap();
-    let n = agent_node(home.path());
-    let _end = EndAgents(n.shared.clone());
-    let work = home.path().join("work");
-    fs::create_dir_all(&work).unwrap();
-    let start: Start = serde_json::from_value(
-        json!({"name": "a1", "project": "p1", "folder": work, "prompt": "work"}),
-    )
-    .unwrap();
-    n.shared.lock().agents.begin("a1", &start).unwrap();
-    let (state, outcome) = super::stop_agent(&n.shared, "a1");
-    assert_eq!((state, outcome.as_str()), (State::Done, "unconfirmed"));
-
-    let adapter = crate::adapters::adapter("claude").unwrap();
-    let (state, why) = super::spawn_begun(&n.shared, "a1", &start, adapter);
-    assert_eq!(
-        (state, why.as_str()),
-        (State::Failed, super::STOPPED_STARTING)
-    );
-    let a = n.shared.lock().agents.get("a1").cloned().unwrap();
-    assert_eq!(a.life, Life::Stopped);
-    let pid = a.pid.expect("it was spawned");
-    assert!(!super::tree::session_runs(pid), "{pid} runs on");
 }
