@@ -1338,13 +1338,15 @@ fn stop_ends_what_escaped_an_agent_saved_before_tags_had_a_token() {
         })
     };
     let mut escaped = cmd.spawn().unwrap();
-    let _escaped = Kill(escaped.id() as i32);
+    let guard = Kill(escaped.id() as i32);
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.get("a1").unwrap().tag, None);
     let (_, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
     let survived = escaped.try_wait().unwrap().is_none();
     let _ = escaped.kill();
     let _ = escaped.wait();
+    // Reaped: its pid may belong to someone else now.
+    std::mem::forget(guard);
     super::tree::end(pid, None, Duration::ZERO);
     assert!(ended);
     assert!(!survived, "what escaped an untagged agent outlived Stop");

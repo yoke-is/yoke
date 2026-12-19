@@ -255,7 +255,7 @@ fn freeze(root: i32, tag: Option<&str>, known: &BTreeSet<i32>) -> BTreeSet<i32> 
 }
 
 /// End the agent spawn tagged `tag`, whose root process `root` leads its own session (with no
-/// tag, as the tests' cleanup does, its session and descendants alone): SIGTERM to the whole tree
+/// tag, by its session and descendants alone, reading no environment): SIGTERM to the whole tree
 /// and up to `grace` to exit, then freeze and SIGKILL whatever is left, including anything it
 /// started meanwhile. Whether every process in the tree is gone.
 pub fn end(root: i32, tag: Option<&str>, grace: Duration) -> bool {
