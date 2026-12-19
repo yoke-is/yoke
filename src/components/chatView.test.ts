@@ -107,7 +107,7 @@ describe("a message sent to several agents", () => {
     const text = "touch`readme`@yoke and then @yoke";
     chat.threads.set("p", [{ ...build, text }, { ...ops, text }]);
     const view = chatView(p as never);
-    expect([...view.querySelectorAll(".msg.me .bubble .mention")].map((n) => n.textContent)).toEqual(["@yoke"]);
+    expect([...view.querySelectorAll(".msg.me .bubble :is(.mention, .agent-pill)")].map((n) => n.textContent)).toEqual(["@yoke"]);
   });
 
   it("keeps literal mentions in links and image captions intact", async () => {
@@ -440,14 +440,14 @@ describe("the user's own message bubble", () => {
     expect(bubble.querySelector("strong")?.textContent).toBe("ship it");
     expect(bubble.querySelector("code")?.textContent).toBe("npm test");
     expect([...bubble.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["one", "two"]);
-    expect(bubble.querySelector(".mention")?.textContent).toBe("@yoke");
+    expect(bubble.querySelector(":is(.mention, .agent-pill)")?.textContent).toBe("@yoke");
     expect(bubble.querySelector("a")?.getAttribute("data-href")).toBe("https://yoke.is");
     expect(bubble.textContent).not.toContain("**");
     // Underscores in a name are not emphasis.
     chat.bots = { ...chat.bots, aliases: { my_agent_name: "c1" } };
     chat.threads.set("p", [{ type: "sent", id: "m2", at: 1, text: "ask @my_agent_name about snake_case_id", to: "p", label: "Concierge" }]);
     const named = chatView(p as never).querySelector(".msg.me .bubble")!;
-    expect([named.querySelector(".mention")?.textContent, named.querySelector("em")]).toEqual(["@my_agent_name", null]);
+    expect([named.querySelector(":is(.mention, .agent-pill)")?.textContent, named.querySelector("em")]).toEqual(["@my_agent_name", null]);
     // The copy button still copies the text as typed.
     expect(bubble.querySelector(":scope > .copy")).not.toBeNull();
   });
