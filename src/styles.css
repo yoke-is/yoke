@@ -576,6 +576,7 @@ input, select { font: inherit; color: inherit; }
 .msg .chat-agent-pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; border: 1px solid var(--rule); border-radius: 5px; background: var(--side); color: inherit; font: 500 11px/1.6 var(--text); }
 .agent-chat-direction > :is(.chat-agent-pill, .agent-pill) { max-width: 20ch; }
 .agent-chat-mac { max-width: 24%; overflow: hidden; text-overflow: ellipsis; color: var(--faint); font-size: 10px; }
+.agent-chat-settled { flex: none; color: var(--muted); font-size: 11px; display: inline-flex; align-items: center; gap: 4px; }
 /* A pill here is whole or not there: what doesn't fit wraps to a second line, which is cut off.
    The text gives way to the pills, down to a word of each stretch, and the first stretch last. */
 .agent-chat > summary > .agent-chat-preview { flex: 1; min-width: 0; height: 18px; display: flex; flex-wrap: wrap; column-gap: 5px; overflow: hidden; line-height: 18px; }
