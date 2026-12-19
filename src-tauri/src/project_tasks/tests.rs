@@ -162,6 +162,12 @@ impl Server for Fake {
     }
 }
 
+impl Bd {
+    fn tasks(&self) -> Result<BTreeMap<String, Task>, String> {
+        Ok(self.export()?.0)
+    }
+}
+
 fn row(v: Value) -> Row {
     v.as_object().unwrap().clone()
 }

@@ -138,6 +138,9 @@ impl Server for Project {
     }
 }
 
+/// Every task bd holds by id, and every memory (`bd remember`) by key.
+type Held = (BTreeMap<String, Task>, BTreeMap<String, String>);
+
 /// bd for the project in `folder`, run with `path` as its PATH.
 pub struct Bd {
     pub folder: PathBuf,
@@ -172,13 +175,7 @@ impl Bd {
         self.run(&all, stdin)
     }
 
-    /// Every task bd holds, by id.
-    fn tasks(&self) -> Result<BTreeMap<String, Task>, String> {
-        Ok(self.export()?.0)
-    }
-
-    /// Every task bd holds by id, and every memory (`bd remember`) by key.
-    fn export(&self) -> Result<(BTreeMap<String, Task>, BTreeMap<String, String>), String> {
+    fn export(&self) -> Result<Held, String> {
         let (mut tasks, mut memories) = (BTreeMap::new(), BTreeMap::new());
         for line in self.run(&["export", "--include-memories"], None)?.lines() {
             if !line.trim_start().starts_with('{') {
