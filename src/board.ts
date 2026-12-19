@@ -6,7 +6,7 @@
 import type { RiskSettings } from "./autonomyLogic";
 import { focusAgain } from "./dom";
 import { browserGuest } from "./platform";
-import { holderPicker, newTask, statusPicker } from "./components/serverTask";
+import { holderPicker, newTask, statusPicker, type NewTask } from "./components/serverTask";
 import { personPill, restorePeopleSuggestions, taskPeoplePicker, type PersonFace } from "./components/taskPeoplePicker";
 import "./board.css";
 import "./boardEpicPills.css";
@@ -956,6 +956,8 @@ class Board {
     return bead ? { bead, comments: [] } : { kind: "failed", message: "This task isn't in what the project owner has shared." };
   }
 
+  private readonly newTask: NewTask = { draft: "", adding: false };
+
   private get server() {
     return this.links.server?.();
   }
@@ -1364,7 +1366,7 @@ class Board {
     if (this.stale && !this.presentation) nodes.push(h("p", { class: "board-updating", role: "status" }, "Updating…"));
     if (this.error && !this.presentation) nodes.push(this.refreshNote(this.error));
     if (this.labelFilter !== null && !this.presentation) nodes.push(this.labelFilterBar(this.labelFilter));
-    if (!this.presentation && this.server?.write) nodes.push(newTask((title) => this.create(title)));
+    if (!this.presentation && this.server?.write) nodes.push(newTask(this.newTask, (title) => this.create(title), () => this.render()));
     if (!this.presentation) nodes.push(this.kindsBar(), this.facetsBar());
     if (!this.presentation && (!this.room || this.roomTimes())) nodes.push(this.staleFilterBar());
     const byId = new Map(known.map((b) => [b.id, b]));

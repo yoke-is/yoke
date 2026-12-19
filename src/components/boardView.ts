@@ -65,7 +65,7 @@ function content(p: Project, presentation?: DetailPresentation) {
   return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || tellConcierge(p, text), (beads, read) => onBeads(p.id, beads, read), {
     server: () => {
       const s = onServer(p.id);
-      return s && { write: accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
+      return s && { write: !!state.joined?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
     },
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),

@@ -267,7 +267,8 @@ export class ServerProject {
   }
   async create(title: string): Promise<string> {
     const { id, seq } = await this.write<{ id: string; seq: number }>('POST', '/tasks', { title });
-    this.apply({ kind: 'task', ref: id, seq, data: { title, status: 'open', issue_type: 'task', priority: 2, labels: [] } } as unknown as LogEvent);
+    // Its own event, with every field, may have come first.
+    if (!this.tasks.has(id)) await this.apply({ kind: 'task', ref: id, seq, data: { title, status: 'open', issue_type: 'task', priority: 2, labels: [] } } as unknown as LogEvent);
     return id;
   }
   /** Changes fields, and shows them at once rather than when their event comes back. */

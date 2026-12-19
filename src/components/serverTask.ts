@@ -3,27 +3,28 @@
 import { COLUMNS, type Column } from "../boardLogic";
 import { h } from "../dom";
 
-/** What is typed in the New task box, kept while the Board redraws around it. */
-let draft = "";
-let adding = false;
+/** What is typed in the New task box and whether it is being added, kept while the Board redraws around it. */
+export interface NewTask { draft: string; adding: boolean }
 
-export function newTask(create: (title: string) => Promise<boolean>): HTMLElement {
+/** The box is drawn again from `state` before and after. */
+export function newTask(state: NewTask, create: (title: string) => Promise<boolean>, redraw: () => void): HTMLElement {
   const title = h("input", { type: "text", name: "new-task", class: "new-task-title", placeholder: "New task…", "aria-label": "New task", maxlength: "500" }) as HTMLInputElement;
-  title.value = draft;
-  title.addEventListener("input", () => (draft = title.value));
-  const add = h("button", { type: "submit", class: "btn new-task-add" }, "Add task") as HTMLButtonElement;
-  add.disabled = adding;
+  title.value = state.draft;
+  title.addEventListener("input", () => (state.draft = title.value));
+  const add = h("button", { type: "submit", class: "btn new-task-add" }, state.adding ? "Adding…" : "Add task") as HTMLButtonElement;
+  add.disabled = state.adding;
   const form = h("form", { class: "new-task" }, title, add);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const words = draft.trim();
-    if (!words || adding) return;
-    adding = add.disabled = true;
-    const typed = draft;
-    const done = await create(words);
-    adding = add.disabled = false;
+    const typed = state.draft;
+    if (!typed.trim() || state.adding) return;
+    state.adding = true;
+    redraw();
+    const done = await create(typed.trim());
+    state.adding = false;
     // Words typed meanwhile stay.
-    if (done && draft === typed) title.value = draft = "";
+    if (done && state.draft === typed) state.draft = "";
+    redraw();
   });
   return form;
 }

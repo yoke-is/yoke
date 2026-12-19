@@ -172,3 +172,12 @@ it('adds a task once, whole when its event comes', async () => {
   f.say({ type: 'event', seq: 9, at: 9, by: ME, kind: 'task', ref: 't2', data: { title: 'Water', status: 'open', created_at: '2026-12-18T00:00:00Z' } });
   await vi.waitFor(() => expect(f.p.beads().filter(b => b.id === 't2')).toMatchObject([{ created_at: '2026-12-18T00:00:00Z' }]));
 });
+
+it("keeps the server's own fields when a new task's event beats the answer", async () => {
+  const f = fixture(); await f.start();
+  f.say({ type: 'event', seq: 9, at: 9, by: ME, kind: 'task', ref: 't2', data: { title: 'Water', status: 'open', priority: 1, labels: ['garden'] } });
+  await vi.waitFor(() => expect(f.p.beads()).toHaveLength(2));
+  f.net.reply = { id: 't2', seq: 9 };
+  await f.p.create('Water');
+  expect(f.p.beads().find(b => b.id === 't2')).toMatchObject({ priority: 1, labels: ['garden'] });
+});

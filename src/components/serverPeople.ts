@@ -1,6 +1,6 @@
 // Who is in a project on the server, and for the person who made it: inviting by email address,
 // letting in, and removing. The server checks each of these; this only draws and asks.
-import { call, render } from "../app";
+import { call, render, state } from "../app";
 import { button, h } from "../dom";
 import { initials } from "../memberAvatarsLogic";
 import { photoAt, memberAvatar } from "../photos";
@@ -11,12 +11,14 @@ import { confirmDialog } from "./confirmDialog";
 
 interface Waiting { id: string; email: string; role: RoomRole }
 interface Panel { who: string; email: string; role: RoomRole; invites: Waiting[] | null; note: string | null; failed: boolean; busy: boolean }
+/** By project and by who is signed in, so one account's invites never show to the next. */
 const panels = new Map<string, Panel>();
 const roleName = (r: RoomRole) => ROLES.find((x) => x.role === r)?.label ?? r;
 
 function panel(room: string): Panel {
-  let s = panels.get(room);
-  if (!s) panels.set(room, (s = { who: "", email: "", role: "collaborator", invites: null, note: null, failed: false, busy: false }));
+  const key = `${room}/${state.joined?.member}`;
+  let s = panels.get(key);
+  if (!s) panels.set(key, (s = { who: "", email: "", role: "collaborator", invites: null, note: null, failed: false, busy: false }));
   return s;
 }
 
