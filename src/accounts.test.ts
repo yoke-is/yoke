@@ -310,6 +310,17 @@ describe("accountsSection", () => {
     expect(el.querySelector('.account[data-id="w"] .mac-login')).toBeNull();
   });
 
+  it("keeps this Mac's working login on its own card beside a saved account that reads signed out", async () => {
+    const list: AccountView[] = [
+      { ...base, same_login_as: "Personal", sign_in: "in" },
+      { ...base, id: "p", label: "Personal", dir: "/a/p", mac_login: true, sign_in: "out", logged_in: false },
+    ];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(2));
+    expect(el.querySelector(".mac-login")).toBeNull();
+  });
+
   it("names a renamed Mac login on the card it is folded into", async () => {
     const list: AccountView[] = [
       { ...base, label: "Studio", same_login_as: "Personal" },

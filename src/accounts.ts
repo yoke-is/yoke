@@ -337,9 +337,11 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
 }
 
 /** This Mac's own Claude login, signed in to a saved account: that account's card stands for it.
- * Not while its sign-in reads signed out, so the card that says so stays on screen. */
-export function shownAsSaved(a: AccountView): boolean {
-  return !!a.same_login_as && a.sign_in !== "out";
+ * Only while both read signed in, so a card that must say signed out, and a login that still
+ * works beside one that doesn't, stay on screen. */
+export function shownAsSaved(a: AccountView, list: AccountView[]): boolean {
+  const signedIn = (x: AccountView) => x.logged_in && x.sign_in !== "out";
+  return !!a.same_login_as && signedIn(a) && list.some((x) => x.mac_login && signedIn(x));
 }
 
 /** The Accounts section; refreshes every 30 s while on screen. */
@@ -477,7 +479,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
       settingsHelp("Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time. Claude accounts trust your projects, so each project's own Claude settings, hooks and MCP servers can run; Stop trusting projects takes that back."),
       status ? h("p", { class: "notice" }, status) : null,
       // This Mac's own login on a saved account is that account's card, not a second one.
-      h("ul", { class: "account-list" }, ...list.filter((a) => !shownAsSaved(a)).map((a) => card(a, act, nowSec, rename, tokens, (a.mac_login && list.find(shownAsSaved)) || null))),
+      h("ul", { class: "account-list" }, ...list.filter((a) => !shownAsSaved(a, list)).map((a) => card(a, act, nowSec, rename, tokens, (a.mac_login && list.find((x) => shownAsSaved(x, list))) || null))),
       add,
     ];
     el.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));

@@ -209,19 +209,13 @@ pub fn annotate(views: Vec<AccountView>, stopped: bool) -> Vec<Listed> {
 }
 
 /// This Mac's own Claude login and the saved account it is signed in to are one login, so one
-/// cap: both get the saved account's reading, whose token always belongs to that login (the Mac's
-/// cached one can be from the login it had before), or the Mac's when the saved one has none.
+/// cap: both get the saved account's reading, whose token always belongs to that login. The Mac's
+/// own cached one can be from the login it had before, and none can't tell "no cap" from "not read".
 fn share_twins(mut listed: Vec<Listed>) -> Vec<Listed> {
     let mac = listed.iter().position(|l| l.view.same_login_as.is_some());
     let saved = listed.iter().position(|l| l.view.mac_login);
     if let (Some(m), Some(s)) = (mac, saved) {
-        let known = |l: &Listed| l.spend.filter(|x| x.used_percent.is_some());
-        let spend = known(&listed[s])
-            .or_else(|| known(&listed[m]))
-            .or(listed[s].spend)
-            .or(listed[m].spend);
-        listed[m].spend = spend;
-        listed[s].spend = spend;
+        listed[m].spend = listed[s].spend;
     }
     listed
 }
@@ -279,13 +273,13 @@ mod tests {
                 },
             ])
         };
-        // The saved account's own reading wins, even a lower one: the Mac's cached reading can
-        // be from the login it had before. The Mac's counts only when the saved one has none.
+        // The saved account's own reading, even a lower one or none: the Mac's cached reading
+        // can be from the login it had before.
         for (mac, saved, want) in [
             (at(None), at(Some(95.0)), Some(95.0)),
             (at(Some(95.0)), at(Some(10.0)), Some(10.0)),
-            (at(Some(95.0)), None, Some(95.0)),
-            (at(Some(95.0)), at(None), Some(95.0)),
+            (at(Some(95.0)), None, None),
+            (at(Some(95.0)), at(None), None),
         ] {
             let l = listed(mac, saved);
             assert_eq!(l[0].spend.and_then(|s| s.used_percent), want);

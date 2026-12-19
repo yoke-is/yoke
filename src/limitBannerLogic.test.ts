@@ -39,6 +39,14 @@ describe("limitBanner", () => {
     expect(banner?.count).toBe("1 of 2 accounts near limit");
   });
 
+  it("still warns about this Mac's working login while the saved account it is on reads signed out", () => {
+    const banner = limitBanner([
+      acct("claude-default", "This Mac's Claude login", [["5h", 85]], { same_login_as: "Personal", sign_in: "in" }),
+      acct("p", "Personal", [["5h", 85]], { mac_login: true, sign_in: "out", logged_in: false }),
+    ], NOW);
+    expect(banner?.count).toBe("1 account near limit");
+  });
+
   it("turns blue at 80, yellow at 90 and red at 95, on the most-used window", () => {
     expect(limitBanner([acct("a", "Main", [["5h", 10], ["7d", 80]])], NOW)?.level).toBe("info");
     expect(limitBanner([acct("a", "Main", [["5h", 90]])], NOW)?.level).toBe("warn");
@@ -281,7 +289,9 @@ describe("pauseBanner", () => {
     ];
     const b = pauseBanner(accounts, [{ paused: spend }, { paused: spend, account: "p" }], NOW)!;
     expect(b.text).toContain("Agents paused: “Personal” hit its limit. 2 agents on it are paused until someone resumes them.");
-    expect(b.text).not.toContain("more paused on other accounts");
+    expect(b.text).not.toContain("more paused on other accounts");    // Closing it while only agents on one name were paused keeps it closed for the other name.
+    expect(b.key).toBe(JSON.stringify(["paused", ["p"]]));
+    expect(pauseBanner(accounts, [{ paused: spend }], NOW)!.key).toBe(b.key);
   });
 
   it("never offers the saved account as room for agents paused on this Mac's login, its own login", () => {

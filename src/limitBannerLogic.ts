@@ -86,7 +86,7 @@ export function signedOutBanner(accounts: AccountView[], nowSec: number): LimitB
  * Already-paused agents have their own banner with a visible move action. */
 export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: number | null = 90, stopped = false): UsageLimitBanner | null {
   // This Mac's own login on a saved account is counted once, as that account (Settings shows it so).
-  const signedIn = accounts.filter((a) => a.logged_in && !shownAsSaved(a));
+  const signedIn = accounts.filter((a) => a.logged_in && !shownAsSaved(a, accounts));
   const near = signedIn.flatMap((a) => {
     const w = worstWindow(a, nowSec);
     const level = w && levelOf(w.used_percent);
@@ -247,7 +247,7 @@ function roomFor(accounts: AccountView[], a: AccountView, nowSec: number, full: 
   // One with no reading yet is unknown, not empty.
   // This Mac's own login and the saved account it is signed in to are one login: neither is room for the other.
   const twin = (o: AccountView) => (!!a.same_login_as && !!o.mac_login) || (!!a.mac_login && !!o.same_login_as);
-  const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id) && !shownAsSaved(o) && !twin(o));
+  const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id) && !shownAsSaved(o, accounts) && !twin(o));
   return {
     others,
     roomy: others.find((o) => o.meter && (worstWindow(o, nowSec)?.used_percent ?? 0) < 80),
@@ -343,7 +343,7 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   const saved = accounts.find((x) => x.mac_login);
   const loginOf = (x: PausedCook) => (mac && saved && keyOf(x) === mac.id ? saved.id : keyOf(x));
   const id = loginOf(c);
-  const key = JSON.stringify(["paused", [...new Set(hit.map(keyOf))].sort()]);
+  const key = JSON.stringify(["paused", [...new Set(hit.map(loginOf))].sort()]);
   // Accounts lists this Mac's logins; a remote kitchen's usual login is none of them.
   const a = c.account || !remoteOf(c) ? accounts.find((x) => x.id === id) : undefined;
   const label = a?.label ?? (c.account ? "an account" : loginName(c));
