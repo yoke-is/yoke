@@ -15,6 +15,8 @@ export interface NodeEnv {
   /** Seconds of silence after which a node is offline and its connection closed. */
   NODE_OFFLINE_SECONDS?: string;
   AUTH_TIMEOUT_MS?: string;
+  /** This server's origin as nodes dial it, where the request's own can't be trusted to say. */
+  NODE_SERVER_ORIGIN?: string;
 }
 
 export const PING_SECONDS = 15;
@@ -30,9 +32,14 @@ export const CLOSE_REVOKED = 4003;
 export const CLOSE_SILENT = 4008;
 export const CLOSE_REPLACED = 4009;
 
-/** What a node signs. Each names the person and what it is for, so one signature can't be used for another. */
+/** What a node signs. Each names the person and what it is for, so one signature can't be used for another.
+ *  `connecting` names the server the node dialed too, so a server can't sign in to another with it. */
 export const pairing = (user: string, nonce: string, machine: string, key: string) => `yoke-node-pair/1\n${user}\n${nonce}\n${machine}\n${key}`;
-export const connecting = (user: string, node: string, nonce: string) => `yoke-node-connect/1\n${user}\n${node}\n${nonce}`;
+export const connecting = (server: string, user: string, node: string, nonce: string) => `yoke-node-connect/1\n${server}\n${user}\n${node}\n${nonce}`;
+
+/** This server's origin. Cloudflare's routes fix the host of a request; a plain workerd server takes
+ *  any Host a caller sends, and one behind a TLS proxy sees http, so there NODE_SERVER_ORIGIN says it. */
+export const serverOrigin = (request: Request, env: NodeEnv) => new URL(env.NODE_SERVER_ORIGIN || request.url).origin;
 
 /** The ping interval and the silence after which a node is offline, in ms. Offline always allows two pings to go missing. */
 export function timing(env: NodeEnv): { ping: number; offline: number } {
@@ -113,7 +120,7 @@ export interface NodeInfo {
 type NodeRow = { id: string; key: string; machine: string; name: string; paired: number; seen: number | null; revoked: number | null; reason: string | null };
 
 /** Kept on each socket so it survives hibernation. Until `node` is set, the socket has only a challenge. */
-interface Attachment { user: string; nonce: string; deadline: number; node?: string; seen?: number; closed?: true }
+interface Attachment { server: string; user: string; nonce: string; deadline: number; node?: string; seen?: number; closed?: true }
 
 export class NodeHub extends DurableObject<NodeEnv> {
   private sql: SqlStorage;
@@ -245,7 +252,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
     this.ctx.acceptWebSocket(server);
     const nonce = b64url(crypto.getRandomValues(new Uint8Array(32)));
     const deadline = Date.now() + (Number(this.env.AUTH_TIMEOUT_MS) || AUTH_TIMEOUT_MS);
-    server.serializeAttachment({ user, nonce, deadline } satisfies Attachment);
+    server.serializeAttachment({ server: serverOrigin(request, this.env), user, nonce, deadline } satisfies Attachment);
     post(server, { type: "challenge", nonce });
     await this.schedule();
     return new Response(null, { status: 101, webSocket: client });
@@ -274,7 +281,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
   private async authenticate(ws: WebSocket, att: Attachment, msg: Record<string, unknown>) {
     const id = typeof msg.node === "string" ? msg.node : "";
     const r = msg.type === "auth" ? this.row(id) : undefined;
-    if (!r || r.revoked || !(await signedBy(r.key, connecting(att.user, r.id, att.nonce), msg.sig))) {
+    if (!r || r.revoked || !(await signedBy(r.key, connecting(att.server, att.user, r.id, att.nonce), msg.sig))) {
       return shut(ws, r?.revoked ? CLOSE_REVOKED : 4001, r?.revoked ? "revoked" : "unauthorized");
     }
     // Read again after the await: a revoke or another connection may have landed meanwhile.
