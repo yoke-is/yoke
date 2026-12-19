@@ -1,0 +1,342 @@
+//! This Mac's node and the project server, as the app does it with the person's sign-in: pairing
+//! the node's key to them (`/api/nodes`), and listing their Macs. The node signs; the app carries
+//! the signature to the server, so the person's Clerk token never reaches the node and the
+//! node's private key never leaves it. Every failure is told in fixed words.
+
+use serde_json::{json, Value};
+use std::time::Duration;
+
+/// One of the person's Macs, as the server lists it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Mac {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub online: bool,
+    /// When it last pinged or connected, in ms, if ever.
+    pub seen: Option<u64>,
+    /// Set once its key stopped being accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked: Option<Value>,
+    /// Whether it is this Mac's node.
+    #[serde(default)]
+    pub this_mac: bool,
+}
+
+/// What pairing needs, apart so a test can stand in for the server and the node.
+pub trait Ends {
+    /// `POST /api/nodes/challenge`: a one-use nonce.
+    fn challenge(&self) -> Result<String, String>;
+    /// The node's `node.pair`: its key, Mac id, name and signature, after the person confirms.
+    fn sign(&self, user: &str, nonce: &str) -> Result<Value, String>;
+    /// `POST /api/nodes`: the server's id for the node.
+    fn register(&self, signed: &Value, nonce: &str) -> Result<String, String>;
+    /// The node's `node.paired`.
+    fn saved(&self, user: &str, node: &str) -> Result<(), String>;
+}
+
+/// Pair this Mac's node to `user`: the server's id for it.
+pub fn pair(ends: &dyn Ends, user: &str) -> Result<String, String> {
+    let nonce = ends.challenge()?;
+    let signed = ends.sign(user, &nonce)?;
+    let node = ends.register(&signed, &nonce)?;
+    ends.saved(user, &node)?;
+    Ok(node)
+}
+
+/// The real ends: the relay at `base` with `token`, and the node under `home`.
+pub struct Live<'a> {
+    pub base: &'a str,
+    pub token: &'a str,
+    pub home: &'a std::path::Path,
+}
+
+impl Ends for Live<'_> {
+    fn challenge(&self) -> Result<String, String> {
+        let v = answer(
+            request("POST", self.base, "/api/nodes/challenge", self.token)?.call(),
+            FAILED,
+        )?;
+        v["nonce"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| FAILED.into())
+    }
+
+    fn sign(&self, user: &str, nonce: &str) -> Result<Value, String> {
+        crate::node_local::ensure(self.home)?;
+        let dir = crate::yoked::contract::dir(self.home);
+        let body = crate::node_local::ask(
+            &dir,
+            "node.pair",
+            json!({"server": self.base.trim_end_matches('/'), "user": user, "nonce": nonce}),
+        )?;
+        let text = body.get("result").and_then(Value::as_str).unwrap_or("");
+        serde_json::from_str::<Value>(text)
+            .ok()
+            .filter(Value::is_object)
+            .ok_or_else(|| FAILED.into())
+    }
+
+    fn register(&self, signed: &Value, nonce: &str) -> Result<String, String> {
+        let mut body = signed.clone();
+        body["nonce"] = nonce.into();
+        let v = answer(
+            request("POST", self.base, "/api/nodes", self.token)?.send_json(body),
+            FAILED,
+        )?;
+        v["node"]["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| FAILED.into())
+    }
+
+    fn saved(&self, user: &str, node: &str) -> Result<(), String> {
+        let dir = crate::yoked::contract::dir(self.home);
+        let server = self.base.trim_end_matches('/');
+        crate::node_local::ask(
+            &dir,
+            "node.paired",
+            json!({"server": server, "user": user, "node": node}),
+        )
+        .map(|_| ())
+    }
+}
+
+/// Undo of [`pair`]: the server revokes this Mac's node key and the node forgets the server,
+/// making a new key, since the server never takes a revoked one again. Pairing again works.
+pub fn unpair(base: &str, token: &str, home: &std::path::Path, node: &str) -> Result<(), String> {
+    if !node.starts_with("n-")
+        || node.len() != 18
+        || !node[2..].bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(NOT_UNPAIRED.into());
+    }
+    answer(
+        request("DELETE", base, &format!("/api/nodes/{node}"), token)?.call(),
+        NOT_UNPAIRED,
+    )?;
+    let dir = crate::yoked::contract::dir(home);
+    crate::node_local::ask(&dir, "node.unpaired", json!({})).map(|_| ())
+}
+
+/// Note a pairing or unpairing in `node-pairing.jsonl` in the app's folder: when, which node,
+/// and which person, never a key or signature.
+pub fn record(dir: &std::path::Path, action: &str, user: &str, node: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let line =
+        json!({"at": crate::yoked::log::now_secs(), "action": action, "user": user, "node": node});
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("node-pairing.jsonl"))?;
+    writeln!(f, "{line}")
+}
+
+/// The person's Macs, as the server lists them, revoked ones left out; `this_node` marks this Mac's.
+pub fn macs(base: &str, token: &str, this_node: Option<&str>) -> Result<Vec<Mac>, String> {
+    let v = answer(
+        request("GET", base, "/api/nodes", token)?.call(),
+        UNREADABLE,
+    )?;
+    listed(&v, this_node)
+}
+
+/// The Macs in the server's answer to `GET /api/nodes`.
+fn listed(v: &Value, this_node: Option<&str>) -> Result<Vec<Mac>, String> {
+    let mut all: Vec<Mac> =
+        serde_json::from_value(v["nodes"].clone()).map_err(|_| UNREADABLE.to_string())?;
+    all.retain(|m| m.revoked.is_none());
+    for m in &mut all {
+        m.this_mac = Some(m.id.as_str()) == this_node;
+    }
+    Ok(all)
+}
+
+fn request(method: &str, base: &str, path: &str, token: &str) -> Result<ureq::Request, String> {
+    if !base.starts_with("https://") && !base.starts_with("http://127.0.0.1:") {
+        return Err(FAILED.into());
+    }
+    let url = format!("{}{path}", base.trim_end_matches('/'));
+    Ok(ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(25))
+        .redirects(0)
+        .build()
+        .request(method, &url)
+        .set("Authorization", &format!("Bearer {token}")))
+}
+
+/// The server's answer, or fixed words for why there is none: `failed` for anything unnamed.
+fn answer(r: Result<ureq::Response, ureq::Error>, failed: &str) -> Result<Value, String> {
+    match r {
+        Ok(r) => serde_json::from_reader(std::io::Read::take(r.into_reader(), 256 * 1024))
+            .map_err(|_| failed.into()),
+        Err(ureq::Error::Status(status, r)) => {
+            let body = std::io::Read::take(r.into_reader(), 4096);
+            let code = serde_json::from_reader::<_, Value>(body).ok();
+            Err(refusal(
+                status,
+                code.as_ref().and_then(|v| v["error"].as_str()),
+                failed,
+            )
+            .into())
+        }
+        Err(ureq::Error::Transport(_)) => Err(UNREACHABLE.into()),
+    }
+}
+
+/// The words for a refusal with HTTP `status` and the server's error `code`.
+fn refusal<'a>(status: u16, code: Option<&str>, failed: &'a str) -> &'a str {
+    match (status, code) {
+        (401, _) => SIGN_IN_AGAIN,
+        (429, _) => TOO_MANY,
+        (409, Some("key_revoked")) => KEY_REVOKED,
+        (409, Some("too_many_nodes")) => TOO_MANY_MACS,
+        (404 | 405, Some("not_found") | None) => NOT_YET,
+        _ => failed,
+    }
+}
+
+const FAILED: &str = "Yoke couldn't pair this Mac. Try again.";
+const UNREADABLE: &str = "Yoke couldn't read your list of Macs. Try again.";
+const NOT_UNPAIRED: &str = "Yoke couldn't unpair this Mac. Try again.";
+/// What the app says when the person's sign-in can't be had.
+pub const SIGN_IN_FIRST: &str = "Sign in to Yoke first, then try again.";
+const UNREACHABLE: &str = "Yoke couldn't reach its server. Check your connection and try again.";
+const SIGN_IN_AGAIN: &str =
+    "Yoke's server didn't accept your sign-in. Sign out, sign in again, then try again.";
+const TOO_MANY: &str = "Too many tries. Wait a minute, then try again.";
+const KEY_REVOKED: &str = "This Mac's node key was revoked. Unpair this Mac, then pair it again.";
+const TOO_MANY_MACS: &str = "Your account has as many Macs paired as it can hold.";
+const NOT_YET: &str = "Yoke's server doesn't keep a list of Macs yet.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct StandIn {
+        calls: Mutex<Vec<String>>,
+        refuse_sign: bool,
+    }
+
+    impl Ends for StandIn {
+        fn challenge(&self) -> Result<String, String> {
+            self.calls.lock().unwrap().push("challenge".into());
+            Ok("nonce-1".into())
+        }
+        fn sign(&self, user: &str, nonce: &str) -> Result<Value, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("sign {user} {nonce}"));
+            if self.refuse_sign {
+                return Err(crate::yoked::confirm::NOT_CONFIRMED.into());
+            }
+            Ok(json!({"key": "k", "sig": "s"}))
+        }
+        fn register(&self, signed: &Value, nonce: &str) -> Result<String, String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("register {} {nonce}", signed["sig"]));
+            Ok("n-0123456789abcdef".into())
+        }
+        fn saved(&self, user: &str, node: &str) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("saved {user} {node}"));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn pairing_registers_only_what_the_node_signed_for_that_challenge() {
+        let s = StandIn::default();
+        assert_eq!(pair(&s, "user_a").unwrap(), "n-0123456789abcdef");
+        assert_eq!(
+            *s.calls.lock().unwrap(),
+            [
+                "challenge",
+                "sign user_a nonce-1",
+                "register \"s\" nonce-1",
+                "saved user_a n-0123456789abcdef"
+            ]
+        );
+        let refused = StandIn {
+            refuse_sign: true,
+            ..Default::default()
+        };
+        assert!(pair(&refused, "user_a").is_err());
+        assert_eq!(
+            refused.calls.lock().unwrap().len(),
+            2,
+            "nothing goes to the server unconfirmed"
+        );
+    }
+
+    #[test]
+    fn refusals_are_told_in_fixed_words_that_fit_what_was_asked() {
+        assert_eq!(refusal(401, Some("unauthorized"), FAILED), SIGN_IN_AGAIN);
+        assert_eq!(refusal(429, None, UNREADABLE), TOO_MANY);
+        assert_eq!(refusal(409, Some("key_revoked"), FAILED), KEY_REVOKED);
+        assert_eq!(refusal(409, Some("too_many_nodes"), FAILED), TOO_MANY_MACS);
+        assert_eq!(refusal(404, Some("not_found"), UNREADABLE), NOT_YET);
+        assert_eq!(refusal(404, Some("no_node"), NOT_UNPAIRED), NOT_UNPAIRED);
+        assert_eq!(
+            refusal(500, Some("<script>"), UNREADABLE),
+            UNREADABLE,
+            "a list never says pair"
+        );
+        assert_eq!(refusal(403, Some("bad_signature"), FAILED), FAILED);
+    }
+
+    #[test]
+    fn the_pairing_log_holds_no_key_or_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        record(dir.path(), "paired", "user_a", "n-0123456789abcdef").unwrap();
+        record(dir.path(), "unpaired", "user_a", "n-0123456789abcdef").unwrap();
+        let text = std::fs::read_to_string(dir.path().join("node-pairing.jsonl")).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        for l in &lines {
+            let keys: Vec<&String> = l.as_object().unwrap().keys().collect();
+            assert_eq!(keys, ["action", "at", "node", "user"]);
+        }
+        assert_eq!(lines[1]["action"], "unpaired");
+    }
+
+    #[test]
+    fn unpairing_names_only_a_node_id_and_never_a_plain_server() {
+        let home = tempfile::tempdir().unwrap();
+        for bad in ["../x", "n-xyz", "n-0123456789abcdef/x"] {
+            assert_eq!(
+                unpair("https://yoke.is", "t", home.path(), bad).unwrap_err(),
+                NOT_UNPAIRED
+            );
+        }
+        assert!(request("GET", "http://yoke.is", "/api/nodes", "t").is_err());
+        assert!(request("GET", "http://127.0.0.1:9", "/api/nodes", "t").is_ok());
+    }
+
+    #[test]
+    fn the_list_leaves_out_revoked_macs_and_marks_this_one() {
+        let v = json!({"nodes": [
+            {"id": "n-1", "key": "k", "machine": "m", "name": "Studio", "paired": 2, "online": true, "seen": 5},
+            {"id": "n-3", "key": "k", "machine": "m2", "name": "Air", "paired": 2, "online": false, "seen": null},
+            {"id": "n-2", "key": "k", "machine": "m", "name": "Old", "paired": 1, "online": false, "seen": null, "revoked": {"at": 3, "reason": "replaced"}},
+        ], "ping_ms": 15000});
+        let macs = listed(&v, Some("n-3")).unwrap();
+        let seen: Vec<(&str, bool, bool)> = macs
+            .iter()
+            .map(|m| (m.name.as_str(), m.online, m.this_mac))
+            .collect();
+        assert_eq!(seen, [("Studio", true, false), ("Air", false, true)]);
+        assert!(listed(&json!({"error": "x"}), None).is_err());
+    }
+}

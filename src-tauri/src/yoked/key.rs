@@ -60,6 +60,19 @@ impl NodeKey {
         NodeKey::from_pkcs8(&doc).map_err(KeyError::Failed)
     }
 
+    /// A new key in place of this Mac's, for a node unpaired from its server: the server never
+    /// takes a revoked key again, so pairing again needs a new one.
+    pub fn replace() -> Result<NodeKey, KeyError> {
+        static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _held = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+        let doc = make().map_err(KeyError::Failed)?;
+        keychain::set(SERVICE, ACCOUNT, &doc).map_err(|code| match code {
+            LOCKED => KeyError::Locked,
+            code => KeyError::Failed(format!("the Keychain refused a new node key ({code})")),
+        })?;
+        NodeKey::from_pkcs8(&doc).map_err(KeyError::Failed)
+    }
+
     fn from_pkcs8(doc: &[u8]) -> Result<NodeKey, String> {
         let pair = Ed25519KeyPair::from_pkcs8(doc)
             .map_err(|_| "this Mac's node key isn't a valid Ed25519 key".to_string())?;

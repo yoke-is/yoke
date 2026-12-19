@@ -69,6 +69,8 @@ fn node(yoke: &Path, kitchen: Arc<StandInKitchen>, timing: Timing) -> Node {
         ),
         grace: Duration::from_millis(500),
         confirm: confirm.clone(),
+        // Never the Keychain in a test.
+        new_key: || Ok(super::key::for_test()),
     });
     let dir = yoke.join("yoked");
     let l = call::listen(&dir).unwrap();
@@ -1049,4 +1051,24 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     let r = c.ask("s2", "node.status", json!({}));
     assert_eq!(body(&r)["paired"], Value::Null);
+    // The server revoked the old key for good: the node pairs again with a new one.
+    let r = c.ask(
+        "p7",
+        "node.pair",
+        json!({"server": "https://yoke.is", "user": "user_abc", "nonce": "C".repeat(43)}),
+    );
+    let signed: Value = serde_json::from_str(body(&r)["result"].as_str().unwrap()).unwrap();
+    assert_ne!(signed["key"], key.public(), "a new key after unpairing");
+    let new = n.shared.lock().signer().unwrap();
+    assert_eq!(
+        signed["key"],
+        new.public(),
+        "signed with the new key it now holds"
+    );
+    let r = c.ask(
+        "p8",
+        "node.paired",
+        json!({"server": "https://yoke.is", "user": "user_abc", "node": new.id()}),
+    );
+    assert_eq!(body(&r)["result"], new.id());
 }
