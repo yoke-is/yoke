@@ -1523,6 +1523,51 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// An invited person's pictures come inside their message, not as files on this Mac: each
+    /// is kept as a file where the agent runs, and the ticket names it, as a host's attachment is.
+    /// One that can't be kept stops the send, so the sender learns it didn't go.
+    fn with_guest_images(&self, host: &str, author: &Author, text: &str) -> Result<String> {
+        if author.role != Role::Guest {
+            return Ok(text.to_string());
+        }
+        let batch = ulid::Ulid::new();
+        crate::chat::with_saved_images(
+            text,
+            |n, ext, bytes| {
+                self.put_temp_file(host, &format!("yoke-guest-image-{batch}-{n}.{ext}"), bytes)
+                    .map_err(|e| e.to_string())
+            },
+            // The message didn't go, so nothing will read the ones kept before the failure.
+            |path| {
+                let _ = if host == LOCAL {
+                    fs::remove_file(path).map_err(BridgeError::from)
+                } else {
+                    self.ssh(host, &format!("rm -f -- {}", sh_quote(path)), CALL_TIMEOUT)
+                        .map(|_| ())
+                };
+            },
+        )
+        .map_err(|e| {
+            crate::report::record(&format!("an invited person's image couldn't be kept: {e}"));
+            BridgeError::Refused(
+                "The host's Yoke couldn't pass your image on to the agents, so this message wasn't sent. Try again, or send the picture as a link.".into(),
+            )
+        })
+    }
+
+    /// [`Self::with_guest_images`] for a message to `project`'s agents.
+    pub(crate) fn guest_images_for(
+        &self,
+        project: &Project,
+        author: &Author,
+        text: &str,
+    ) -> Result<String> {
+        if author.role != Role::Guest {
+            return Ok(text.to_string());
+        }
+        self.with_guest_images(&self.kitchen_of(project)?.host, author, text)
+    }
+
     /// Ticket `agent` one informational line from Yoke, with no preamble, and return the id
     /// its kitchen gave the ticket. A refusal before queueing is `NotDelivered`; any other
     /// failure may have queued it, so it is `Unconfirmed` and must not be sent again.
@@ -1532,11 +1577,30 @@ impl KitchenBridge {
         agent: &str,
         text: &str,
     ) -> Result<Option<String>> {
+        self.ticket_from_yoke(project, agent, &notice_body(text))
+    }
+
+    /// A one-line ask from Yoke, not a person, that `agent` is expected to act on, with the same
+    /// delivery and errors as [`Self::send_notice`].
+    pub(crate) fn send_yoke_ask(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+    ) -> Result<Option<String>> {
+        self.ticket_from_yoke(project, agent, &format!("Yoke, not a person, asks: {text}"))
+    }
+
+    fn ticket_from_yoke(
+        &self,
+        project: &Project,
+        agent: &str,
+        body: &str,
+    ) -> Result<Option<String>> {
         crate::agents::check_cook(agent)?;
         let k = self.kitchen_of(project)?;
-        let body = notice_body(text);
         let out = self
-            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])
+            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, body])
             .map_err(|error| match error {
                 BridgeError::Failed(detail) if refused_before_queueing(&detail) => {
                     BridgeError::NotDelivered(detail)
@@ -1604,6 +1668,7 @@ impl KitchenBridge {
             }
         };
         let text = with_library(self.store.dir(), project, thread, author, text);
+        let text = self.with_guest_images(&k.host, author, &text)?;
         let guidelines = self.store.guidelines_or_empty();
         let mut scope = self.scope(project);
         scope.storage = crate::storage::brief(self.store(), project)?;
@@ -3019,7 +3084,7 @@ pub(crate) fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
 
 /// The usage rows of a `kitchen status`, each under the account `saved` gives for kitchen's name
 /// of it, else that name.
-fn parse_usage(
+pub(crate) fn parse_usage(
     stdout: &str,
     saved: &BTreeMap<String, String>,
 ) -> Vec<(Option<String>, serde_json::Value)> {
@@ -4092,6 +4157,10 @@ case "$1" in
       *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
     esac ;;
+  # A `kitchen-move` file (and no earlier `move` case) makes it a kitchen with `move --account`.
+  move) case "$*" in
+      *--help*) if [ -e {dir}/kitchen-move ]; then echo '      --account <ACCOUNT>  Switch the agent to a kitchen.json account'; fi ;;
+    esac ;;
   # A `ticket-reply-unreadable` file makes ticket queue the message, then fail reading the reply.
   # A `ticket-refused` file holds an error kitchen prints before it queues anything.
   ticket) echo '{{"status":"queued","ticket":"t1"}}'; if [ -e {dir}/ticket-refused ]; then cat {dir}/ticket-refused >&2; exit 1; fi; if [ -e {dir}/ticket-reply-unreadable ]; then echo 'ERR_KITCHEN UNSUPPORTED: supervisor response uses kitchen format version 8, but this kitchen reads up to version 7' >&2; exit 1; fi ;;
@@ -5004,6 +5073,72 @@ esac
                     "{host} {role:?}: {body}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn an_invited_persons_image_reaches_the_agent_as_a_file_it_can_read() {
+        let image = "![Inbox mockup](data:image/png;base64,aGVsbG8=)";
+        let text = format!("Here are the mockups\n\n{image}");
+        for role in [Role::Guest, Role::Host] {
+            let rig = Rig::new();
+            let p = rig.project(LOCAL, "chef", "/work/chef");
+            let author = Author {
+                role,
+                name: "Mark".into(),
+                ..Author::default()
+            };
+            rig.bridge
+                .send_ticket_with_id(&p, "sous", &text, None, &author, &store::new_id())
+                .unwrap();
+            let calls = rig.calls();
+            let body = &calls.iter().find(|c| c[0] == "ticket").unwrap()[5];
+            assert!(
+                !body.contains("aGVsbG8="),
+                "{role:?}: no image bytes in a ticket"
+            );
+            let listed: Vec<&str> = body
+                .lines()
+                .skip_while(|l| *l != "Attached:")
+                .skip(1)
+                .take_while(|l| l.starts_with("- "))
+                .map(|l| &l[2..])
+                .collect();
+            if role == Role::Guest {
+                assert_eq!(listed.len(), 1, "{body}");
+                assert_eq!(std::fs::read(listed[0]).unwrap(), b"hello");
+                let _ = std::fs::remove_file(listed[0]);
+            } else {
+                // A host's picture is already a file on this Mac, listed by the composer.
+                assert!(listed.is_empty(), "{body}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_invited_persons_image_that_cant_be_kept_stops_the_message_and_says_so() {
+        for host in [LOCAL, "box"] {
+            let rig = Rig::new();
+            let p = rig.project(host, "chef", "/work/chef");
+            let guest = Author {
+                role: Role::Guest,
+                name: "Mark".into(),
+                ..Author::default()
+            };
+            // Base64 of a length no picture has: drawn as an image, but holding no bytes.
+            let text = "Mockups\n\n![Torn](data:image/png;base64,abcde)";
+            let error = rig
+                .bridge
+                .send_ticket_with_id(&p, "sous", text, None, &guest, &store::new_id())
+                .unwrap_err();
+            assert!(
+                matches!(&error, BridgeError::Refused(m) if m.contains("couldn't pass your image on")),
+                "{host}: {error:?}"
+            );
+            assert!(
+                !rig.calls().iter().any(|c| c[0] == "ticket"),
+                "{host}: no ticket"
+            );
         }
     }
 

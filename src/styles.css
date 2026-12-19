@@ -191,6 +191,11 @@ input, select { font: inherit; color: inherit; }
 .signin .actions { gap: 8px; }
 .btn.danger { color: var(--danger); box-shadow: inset 0 0 0 1px #e3b9b3; }
 .btn.danger:disabled { opacity: 0.55; }
+/* Every project stays in view of the choice: the list scrolls, the buttons under it don't. */
+.lost-projects ul { max-height: 38vh; overflow-y: auto; margin: 0 0 12px; padding: 0; list-style: none; border-top: 1px solid var(--rule); }
+.lost-projects li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.lost-projects .lost-name { flex: 1 1 10rem; min-width: 0; display: grid; overflow-wrap: anywhere; font-size: 12.5px; }
+.lost-projects li p { flex-basis: 100%; margin: 0; font-size: 12px; overflow-wrap: anywhere; }
 .account-confirm .confirm { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; font-size: 12.5px; line-height: 1.45; }
 .account-confirm .confirm input { flex: none; margin: 2px 0 0; accent-color: var(--amber); }
 .profile-photo { display: flex; align-items: center; gap: 12px; margin: 4px 0 14px; }
@@ -354,14 +359,17 @@ input, select { font: inherit; color: inherit; }
 .dialog .start-chat .notice { margin: 0; }
 .dialog .hire label { display: grid; gap: 4px; }
 .dialog .hire label > span:first-child { font-size: 12px; font-weight: 600; color: var(--muted); }
+.dialog .hire label.hire-node { display: flex; align-items: center; gap: 8px; }
+.dialog .hire .hire-node input { flex: none; margin: 0; padding: 0; }
+.dialog form.hire [hidden] { display: none; }
 .dialog .hire .row { display: flex; gap: 6px; }
 .dialog .hire input { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .dialog .hire .actions { justify-content: flex-end; }
 .dialog .hire .account-pick { display: grid; gap: 8px; }
 .dialog .hire select { width: 100%; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
-.dialog .hire .signin { display: grid; gap: 8px; }
-.dialog .hire .signin:empty { display: none; }
-.dialog .hire .signin p { margin: 0; }
+.dialog .hire .signin, .accounts .account .signin { display: grid; gap: 8px; }
+.dialog .hire .signin:empty, .accounts .account .signin:empty { display: none; }
+.dialog .hire .signin p, .accounts .account .signin p { margin: 0; }
 .dialog .hire .device-code { font: 600 20px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; }
 .dialog .hire-status .notice { margin: 0; }
 .dialog .hire-status .code-chip code { font-size: 12px; }
@@ -966,6 +974,13 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .stop-bar .stop-error { font-weight: 600; }
 /* Plan-limit banner: blue from 80%, yellow from 90%, red from 95% (src/limitBannerLogic.ts). */
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Links for anyone made before Hide sensitive data (src/components/madeBeforeHide.ts). */
+.made-before-bar { padding: 8px 16px; font-size: 13px; line-height: 1.4; display: flex; flex-direction: column; gap: 4px; border-bottom: 1px solid var(--rule); background: #fff4d6; color: #5c4300; }
+.made-before-bar p { margin: 0; overflow-wrap: anywhere; }
+.made-before-head { display: flex; align-items: center; gap: 12px; font-weight: 600; }
+.made-before-row { display: flex; align-items: center; gap: 12px; }
+.made-before-row > span { min-width: 0; overflow-wrap: anywhere; }
+.made-before-bar button.link { color: inherit; font-weight: 600; }
 .limit-bar { padding: 8px 16px; font-size: 13px; line-height: 1.4; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--rule); }
 .limit-main, .limit-moved { display: flex; align-items: center; gap: 12px; }
 .limit-bar .limit-move { margin-left: auto; flex: none; }

@@ -158,6 +158,7 @@ export const LOG_SCHEMA = `
     CREATE TABLE IF NOT EXISTS import_tasks (id TEXT PRIMARY KEY, task TEXT NOT NULL, comments INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS memories (key TEXT PRIMARY KEY, seq INTEGER NOT NULL, text TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS import_memories (key TEXT PRIMARY KEY, text TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS import_run (id TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT NOT NULL, agents TEXT, people TEXT);
     CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT, taken INTEGER);
     CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
@@ -209,7 +210,8 @@ export class ProjectLog {
     const now = Date.now();
     const forgotten = now - limits(this.env).ids;
     this.sql.exec("DELETE FROM request_ids WHERE at <= ?", forgotten);
-    this.sql.exec("DELETE FROM requests WHERE at <= ? AND state NOT IN ('waiting', 'taken')", forgotten);
+    // A settled request stays listed as long after its take as one never taken does after its send.
+    this.sql.exec("DELETE FROM requests WHERE coalesce(taken, at) <= ? AND state NOT IN ('waiting', 'taken')", forgotten);
     const prior = this.sql.exec<{ by: string; answer: string }>("SELECT by, answer FROM request_ids WHERE id = ?", id as string).toArray()[0];
     if (prior) {
       if (prior.by !== author.user) throw new Refused("id_used", 409);
@@ -495,11 +497,13 @@ export class ProjectLog {
   }
 
   /** Holds a batch of the tasks and memories a project kept in bd, out of sight until `finishImport`.
-   *  `first` starts over, so an import that failed part way can be run again. */
+   *  `first` starts over, so an import that failed part way can be run again. Each import gets a random id
+   *  at its first batch, which its finish must name: a finish from no import, or an older one, moves nothing. */
   stageImport({ tasks = [], memories = [], first }: Fields): Answer {
     if (!Array.isArray(tasks) || tasks.length > IMPORT_MAX || (first !== undefined && first !== true)) throw new Refused("bad_tasks", 400);
     if (!Array.isArray(memories) || memories.length > IMPORT_MAX) throw new Refused("bad_memories", 400);
     if (first) this.dropStaged();
+    if (!this.importRun()) this.sql.exec("INSERT INTO import_run (id) VALUES (?)", crypto.randomUUID());
     for (const m of memories) {
       if (!m || typeof m !== "object" || !MEMORY_FIELDS.key(m.key)) throw new Refused("bad_memories", 400);
       if (Object.keys(m).length !== 2 || !MEMORY_FIELDS.text(m.text)) throw new Refused("bad_text", 400, m.key);
@@ -518,7 +522,11 @@ export class ProjectLog {
       if (this.sql.exec("SELECT 1 FROM import_tasks WHERE id = ?", id).toArray().length) throw new Refused("task_twice", 409, id);
       this.sql.exec("INSERT INTO import_tasks (id, task, comments) VALUES (?, ?, ?)", id, JSON.stringify({ id, ...fields, comments }), (comments as unknown[]).length);
     }
-    return { status: 200, body: this.staged() };
+    return { status: 200, body: { ...this.staged(), import: this.importRun() } };
+  }
+
+  private importRun(): string | null {
+    return this.sql.exec<{ id: string }>("SELECT id FROM import_run").toArray()[0]?.id ?? null;
   }
 
   private staged(): { tasks: number; comments: number; memories: number } {
@@ -526,8 +534,7 @@ export class ProjectLog {
   }
 
   private dropStaged() {
-    this.sql.exec("DELETE FROM import_tasks");
-    this.sql.exec("DELETE FROM import_memories");
+    this.sql.exec("DELETE FROM import_tasks; DELETE FROM import_memories; DELETE FROM import_run");
   }
 
   /** What an import holds, exactly as it would be kept, for whoever sent it to compare with bd. The
@@ -544,9 +551,12 @@ export class ProjectLog {
     return { tasks, memories: this.sql.exec<{ key: string; text: string }>("SELECT key, text FROM import_memories ORDER BY key").toArray(), next: null };
   }
 
-  /** Makes a compared import the project's tasks and memories. The counts are what the sender compared: were a batch
-   *  lost or added since, nothing moves. Its events aren't told one by one: clients page through them. */
+  /** Makes a compared import the project's tasks and memories. It names the import its batches started,
+   *  and the counts are what the sender compared: were a batch lost or added since, nothing moves. Its
+   *  events aren't told one by one: clients page through them. */
   finishImport(author: Author, body: Fields): Answer {
+    const run = this.importRun();
+    if (!run || body.import !== run) throw new Refused("import_unknown", 409);
     const held = this.staged();
     if (body.tasks !== held.tasks || body.comments !== held.comments || body.memories !== held.memories) throw new Refused("import_differs", 409);
     for (let at = 0; ;) {

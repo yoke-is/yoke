@@ -60,13 +60,32 @@ end-to-end encryption for them: whoever runs the server, Yoke or someone hosting
 channel, private ones included. It is how a project works with no Mac on, on the web and the phone
 without a key being handed over, and with one writer (D3).
 
+What the server stores for a moved project in plain text, and which members can read it:
+
+| Stored | Who can read it | For how long |
+|---|---|---|
+| Tasks: every field the server takes (not the email bd records as a task's owner), every comment and every earlier version of each | Everyone let in | Until the project is deleted |
+| Channels and messages: the words, who sent them and when | Everyone let in; for a private channel, its people and the project's creator | Until the project is deleted |
+| Requests to agents: the message, whose agent it is for and how it ended | Whoever can read its channel | The message and each change stay until the project is deleted; once it has ended, its entry in the mailbox, with who sent it and the ids its answer named, stays at least 14 days (`PROJECT_ID_DAYS`) and goes at a later write |
+| Members: name, email, photo and role | Everyone let in, except emails and who still waits for Admit: those are for Owners, invited ones included | Until the creator removes them, they leave, or they give up waiting; the log keeps their id, name and each change of role |
+| Members' verified email addresses, as Clerk lists them | No one: the server only matches them against invites | Until they leave or are removed |
+| Invites to an email address: the address, role and when | The creator | Until the person joins, the creator withdraws it, or 30 days |
+| People who asked to join, kept by the project's room: name, email and photo | The creator | Until they join, or 30 days (`INVITE_KEEP_MS` in `relay/src/room.ts`) |
+| An unfinished import: its tasks and their comments | The creator | Until the import finishes or is tried again from the start, or the project is deleted |
+
+Nothing in the log is edited or removed on its own: changing a task adds a version and keeps the old one.
+Only deleting the project erases it, for everyone at once. Deleting the creator's account is to do the
+same (#1683).
+
 What keeps a private channel private is the server's access check, not a key. One rule, `channels()` in
 `relay/src/projectLog.ts`, decides which channels a person reads, and every read, replay and live event goes
 by it: a channel is open to everyone in the project unless it is for chosen people, and then
-only they and the project's creator see its messages or that it exists. A private channel is never opened to
+only they and the project's creator see its messages or that it exists. Others can see that event
+numbers are missing, so that something happened, but not what or where. A private channel is never opened to
 everyone afterwards, since that would show them what was said in it.
 
-The server never holds code, and never an agent login or a private key. It takes a message's words
+A project's code and files, agent logins and private keys are never part of this. Code that someone
+writes into a message or a task is stored like any other words. The server takes a message's words
 as they come and does nothing that depends on reading them, so a channel's messages could be sealed
 later without changing the log. Nothing seals them now.
 
@@ -93,7 +112,8 @@ Now:
 - Changed: an admitted Owner can steer an agent with one line, make and revoke the project's links,
   and change its jobs. Each goes sealed to the host's app, which checks the person's role, does it
   with the host's own sign-in, and logs it under that person's name in `room-owner-actions.jsonl`
-  (`src-tauri/src/room.rs`). Nothing an invited person does runs on their own Mac's tools.
+  (`src-tauri/src/room.rs`). In a project not moved, nothing an invited person does runs on their
+  own Mac's tools; in a moved one, D2 says what does.
 
 ## D10. Voice sends on a pause for an invited person only once they turn it on
 
@@ -105,18 +125,21 @@ is turned on there (`src/voicePrefs.ts`).
 
 A person who redeems an invite waits until the host presses Admit. Only the host's own Admit sets
 it, whatever the relay says (`src-tauri/src/room.rs`). Someone the host removed waits for Admit
-again when they come back.
+again when they come back. On the server, someone invited by email address is let in without Admit when
+they take the invite, since Clerk has verified that address is theirs, unless the creator removed them before.
 
 ## D14. Identity comes from the server, never from what is sent
 
-A member's id is their Clerk user id. In a moved project the server writes each event's `by` from the
+A member's id is their Clerk user id. Names and emails come from Clerk through the server, never from
+the person's own app.
+
+In a moved project the server writes each event's `by` from the
 sign-in it checked, never from the request. `agent` beside it is only what that person says: which of their
 own agents did it. It gives no rights and is never shown as someone else (`authored` in
 `relay/src/projectLog.ts`). What the server does by itself is `by` `server`.
 
 In a project not moved, the relay stamps `from` with the id of the signed-in socket
-and ignores any sender a frame claims (`relay/src/room.ts`). Names and emails come from Clerk
-through the relay, never from the person's own app.
+and ignores any sender a frame claims (`relay/src/room.ts`).
 
 ## D15. Each message is delivered once
 
@@ -130,7 +153,9 @@ People are who Clerk says, in both kinds of project, and the server checks their
 are still in the project on every call, trusting Clerk's answer for at most 5 minutes (`caller()` in
 `relay/src/room.ts`). A node is a machine, not a person: it has its own key, made on that Mac and
 kept in its Keychain (`src-tauri/src/yoked/key.rs`), and no node or server route acts as its user.
-The server takes no node key yet: only a signed-in person's token works there.
+Pairing ties a node's key to its person's Clerk identity: the signed-in person's token pairs the key
+the node signs with (`relay/src/nodes.ts`). Confirming a pairing on that Mac with Touch ID or the
+account password is not built yet.
 
 Yoke signs in to Clerk with OAuth and PKCE in the system browser, through a one-shot loopback
 listener on `127.0.0.1` (`src-tauri/src/auth.rs`).
