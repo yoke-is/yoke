@@ -474,8 +474,10 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: Arc<dyn Tools + Send +
                         (agent.clone(), tools.clone(), out.clone(), starting.clone());
                     // one-shot: answers one start, then ends.
                     std::thread::spawn(move || {
-                        let reply = answer(&agent, &id, &method, &params, tools.as_ref());
-                        starting.fetch_sub(1, Ordering::SeqCst);
+                        let reply = {
+                            let _under_way = UnderWay(starting);
+                            answer(&agent, &id, &method, &params, tools.as_ref())
+                        };
                         let _ = send(&out, &reply);
                     });
                     continue;
@@ -490,6 +492,15 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: Arc<dyn Tools + Send +
         if send(&out, &reply).is_err() {
             return;
         }
+    }
+}
+
+/// One start under way on a connection, counted until it ends, however it ends.
+struct UnderWay(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 

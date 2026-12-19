@@ -295,7 +295,7 @@ impl agents::Tools for NodeTools {
     /// start budget.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String> {
         let id = format!("{}-{id}", by.id);
-        let _taken = {
+        let taken = {
             let s = self.0.lock();
             if s.agents.get(&id).is_some() {
                 // Sent again: answered as before, below, without spending the budget again.
@@ -306,6 +306,7 @@ impl agents::Tools for NodeTools {
                 Some(budget::Taken::take(
                     &self.0.budget,
                     &by.project,
+                    &id,
                     here,
                     live.len(),
                 )?)
@@ -334,7 +335,12 @@ impl agents::Tools for NodeTools {
             _ => return Err("That start is still running.".into()),
         };
         match answer {
-            Message::Response { ok: true, .. } => Ok(id),
+            Message::Response { ok: true, .. } => {
+                if let Some(t) = taken {
+                    t.started();
+                }
+                Ok(id)
+            }
             Message::Response { body, .. } => Err(body
                 .get("error")
                 .and_then(Value::as_str)

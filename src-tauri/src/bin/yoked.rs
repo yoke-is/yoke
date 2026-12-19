@@ -45,14 +45,22 @@ fn main() -> ExitCode {
     }
 }
 
-/// Agents this Mac can run at once, by automatic staffing's rule; 1 when it can't be read.
+/// Agents this Mac can run at once, by automatic staffing's rule; when its cores and memory
+/// can't be read, as many as one project may have.
 fn mac_capacity() -> usize {
-    std::process::Command::new("/usr/sbin/sysctl")
+    let read = std::process::Command::new("/usr/sbin/sysctl")
         .args(["-n", "hw.logicalcpu", "hw.memsize"])
         .output()
         .ok()
-        .and_then(|o| yoke_lib::capacity::capacity(&String::from_utf8_lossy(&o.stdout)))
-        .map_or(1, |n| n as usize)
+        .and_then(|o| yoke_lib::capacity::capacity(&String::from_utf8_lossy(&o.stdout)));
+    read.map_or_else(
+        || {
+            let n = yoked::budget::PER_PROJECT;
+            eprintln!("yoked: couldn't read this Mac's cores and memory; Concierges start at most {n} agents in all");
+            n
+        },
+        |n| n as usize,
+    )
 }
 
 fn serve(home: &Path, dir: &Path) -> ExitCode {
