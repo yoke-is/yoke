@@ -152,12 +152,11 @@ export class ProjectLog {
     `);
     // When it was taken. A project log made before the column gets it, and what it holds taken has
     // the whole wait from now, since when it was taken wasn't kept.
-    try {
-      this.sql.exec("SELECT taken FROM requests LIMIT 0");
-    } catch (e) {
-      if (!String(e).includes("no such column")) throw e;
-      this.sql.exec("ALTER TABLE requests ADD COLUMN taken INTEGER");
-      this.sql.exec("UPDATE requests SET taken = ? WHERE state = 'taken'", Date.now());
+    if (!this.sql.exec("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'taken'").toArray().length) {
+      storage.transactionSync(() => {
+        this.sql.exec("ALTER TABLE requests ADD COLUMN taken INTEGER");
+        this.sql.exec("UPDATE requests SET taken = ? WHERE state = 'taken'", Date.now());
+      });
     }
   }
 
