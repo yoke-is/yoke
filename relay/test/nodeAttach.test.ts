@@ -195,6 +195,32 @@ it("drops only a project it can't read, so the node's other projects get their S
   expect(conn.ws.readyState).toBe(WebSocket.OPEN);
 });
 
+it("reads again for a node that reconnected while a read for its old connection failed", async () => {
+  const p = await project();
+  const m = await mac(p.host);
+  const first = await m.open();
+  await first.attach(p.room);
+  // The read waits for `fail`, then fails; a promise made out here can't be awaited in the Durable Object.
+  let reading = false, fail = false;
+  vi.spyOn(Room.prototype, "nodeSince").mockImplementationOnce(async () => {
+    reading = true;
+    while (!fail) await new Promise((r) => setTimeout(r, 5));
+    throw new Error("read failed");
+  });
+  const { body: { id } } = await p.api(p.host, "POST", "/messages", { text: "build it", to: { member: p.host.user, agent: "app" } });
+  await vi.waitFor(() => expect(reading).toBe(true));
+  const second = await m.open();
+  second.send({ type: "attach", project: p.room, since: 0 });
+  // The new connection's cursor is in place before the old connection's read fails.
+  const hub = env.NODES.get(env.NODES.idFromName(p.host.user));
+  const since = () => runInDurableObject(hub, (_, state) => state.storage.sql.exec("SELECT since FROM cursors WHERE node = ? AND project = ?", m.node, p.room).toArray().map((r) => r.since));
+  await vi.waitFor(async () => expect(await since()).toEqual([0]), { timeout: 3000 });
+  fail = true;
+  await second.until("live", (x) => x.project === p.room);
+  await p.api(p.host, "POST", "/requests/stop", {});
+  await vi.waitFor(() => expect(second.events(p.room).map((e) => e.data)).toContainEqual({ id, state: "expired", reason: "stopped" }), { timeout: 3000 });
+});
+
 const logTables = (p: { stub: DurableObjectStub<Room> }) => runInDurableObject(p.stub, (_, state) =>
   state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name IN ('events', 'requests')").toArray());
 

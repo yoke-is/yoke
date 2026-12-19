@@ -191,6 +191,8 @@ export class NodeHub extends DurableObject<NodeEnv> {
         // What it missed may be a Stop: the node waits, then attaches again from the number it has.
         // Only this project is dropped, so the node's other projects, and their Stops, go on.
         console.error("reading a project for a node failed:", e);
+        // Reconnected meanwhile: the cursor is the new connection's, so read again for it.
+        if (this.sockets(node)[0] !== ws) continue;
         this.sql.exec("DELETE FROM cursors WHERE node = ? AND project = ?", node, project);
         return post(ws, { type: "detached", project, reason: "unread" });
       }
