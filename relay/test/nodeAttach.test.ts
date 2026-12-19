@@ -259,3 +259,16 @@ it("makes no log when the creator's account is deleted while Clerk is asked", as
   expect(await conn.until("detached")).toEqual({ type: "detached", project: p.room, reason: "no_project" });
   expect(await logTables(p)).toEqual([]);
 });
+
+it("refuses a moved project whose room has already erased its log", async () => {
+  const p = await project();
+  const ada = await p.member("ada");
+  await task(p, p.host, "the secret plan");
+  await env.DIRECTORY.get(env.DIRECTORY.idFromName(p.host.user)).markDeleted();
+  await p.stub.closeItemShares(p.host.user);
+  const conn = await (await mac(ada)).open();
+  conn.send({ type: "attach", project: p.room, since: 0 });
+  expect(await conn.until("detached")).toEqual({ type: "detached", project: p.room, reason: "no_project" });
+  expect(titles(conn.events(p.room))).toEqual([]);
+  expect(await logTables(p)).toEqual([]);
+});
