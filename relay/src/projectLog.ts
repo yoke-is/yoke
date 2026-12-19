@@ -1,4 +1,4 @@
-// A project's log on the server: the one copy of its tasks and chat, written only here. Every change is a
+// A project's log on the server: the one copy of its tasks, chat and requests, written only here. Every change is a
 // numbered event, stored in the same transaction as what it changed, so a client that says the last
 // number it saw is sent exactly what it missed.
 
@@ -35,10 +35,13 @@ export interface Answer { status: number; body: unknown }
 export interface LogEnv {
   /** Days a request's id is remembered, so sending it again doesn't run it twice. */
   PROJECT_ID_DAYS?: string;
+  /** Days a request to an agent waits to be taken before it expires. */
+  PROJECT_REQUEST_DAYS?: string;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const ID_DAYS = 14;
+export const REQUEST_DAYS = 7;
 /** A page ends at whichever comes first. */
 export const PAGE_EVENTS = 500;
 export const PAGE_CHARS = 1024 * 1024;
@@ -59,6 +62,19 @@ export function days(setting: string | undefined, fallback: number): number {
   return (setting && Number.isFinite(n) && n > 0 ? n : fallback) * DAY_MS;
 }
 
+/** How long a request waits and how long ids are kept, in ms. Ids are always kept longer: were one
+ *  forgotten first, a late resend would run a request that had already expired. */
+export function limits(env: LogEnv): { wait: number; ids: number } {
+  const wait = days(env.PROJECT_REQUEST_DAYS, REQUEST_DAYS);
+  const ids = days(env.PROJECT_ID_DAYS, ID_DAYS);
+  return { wait, ids: ids > wait ? ids : 2 * wait };
+}
+
+/** Where a request to an agent is. It waits until the agent's owner's Mac takes it, or it expires or is
+ *  cancelled. `unconfirmed`: taken by someone since removed, so nobody can say whether it ran. */
+export type RequestState = "waiting" | "taken" | "done" | "cancelled" | "expired" | "unconfirmed";
+type RequestRow = { id: string; seq: number; channel: string; by: string; member: string; agent: string; at: number; state: RequestState; reason: string | null };
+
 type Fields = Record<string, unknown>;
 const text = (max: number, min = 0) => (v: unknown) => typeof v === "string" && v.length <= max && v.trim().length >= min;
 const matches = (re: RegExp) => (v: unknown) => typeof v === "string" && re.test(v);
@@ -70,6 +86,9 @@ const TASK_ID = matches(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
 const WORD = matches(/^[a-z][a-z_-]{0,31}$/);
 const TIME = (v: unknown) => typeof v === "string" && v.length <= 40 && Number.isFinite(Date.parse(v));
 const NAME = text(100, 1);
+const MEMBER = matches(/^user_\w+$/);
+/** The author of what the server does by itself. No one signs in as it. */
+const SERVER: Author = { user: "server" };
 
 /** What a person or agent may set on a task. The names are the task tracker's, so boards read both alike. */
 const TASK_FIELDS: Record<string, (v: unknown) => boolean> = {
@@ -96,10 +115,10 @@ const HISTORY_FIELDS: typeof TASK_FIELDS = {
 const CHANNEL_FIELDS: typeof TASK_FIELDS = {
   name: text(40, 1),
   agents: orNull(list(50, NAME)),
-  people: orNull(list(200, matches(/^user_\w+$/))),
+  people: orNull(list(200, MEMBER)),
 };
 /** Events that belong to a channel, named in `ref`: only its readers see them. */
-const IN_CHANNEL = new Set(["channel", "message"]);
+const IN_CHANNEL = new Set(["channel", "message", "request"]);
 const NEW_TASK = { description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], closed_at: null };
 
 /** `body` with only known, well-formed fields, or a refusal naming the first that isn't. */
@@ -125,6 +144,8 @@ export class ProjectLog {
       CREATE INDEX IF NOT EXISTS request_ids_by_time ON request_ids (at);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, task TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT NOT NULL, agents TEXT, people TEXT);
+      CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT);
+      CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
     `);
   }
 
@@ -138,20 +159,27 @@ export class ProjectLog {
   once(author: Author, id: unknown, run: () => Answer): Answer {
     if (!REQUEST_ID(id)) throw new Refused("bad_id", 400);
     const now = Date.now();
-    this.sql.exec("DELETE FROM request_ids WHERE at <= ?", now - days(this.env.PROJECT_ID_DAYS, ID_DAYS));
+    const forgotten = now - limits(this.env).ids;
+    this.sql.exec("DELETE FROM request_ids WHERE at <= ?", forgotten);
+    this.sql.exec("DELETE FROM requests WHERE at <= ? AND state NOT IN ('waiting', 'taken')", forgotten);
     const prior = this.sql.exec<{ by: string; answer: string }>("SELECT by, answer FROM request_ids WHERE id = ?", id as string).toArray()[0];
     if (prior) {
       if (prior.by !== author.user) throw new Refused("id_used", 409);
       return JSON.parse(prior.answer);
     }
-    this.fresh = [];
-    const answer = this.storage.transactionSync(() => {
+    return this.commit(() => {
       const a = run();
       this.sql.exec("INSERT INTO request_ids (id, by, at, answer) VALUES (?, ?, ?, ?)", id as string, author.user, now, JSON.stringify(a));
       return a;
     });
+  }
+
+  /** Stores all of a write or none of it, then tells clients its events. */
+  private commit<T>(run: () => T): T {
+    this.fresh = [];
+    const result = this.storage.transactionSync(run);
     for (const event of this.fresh) this.publish(event);
-    return answer;
+    return result;
   }
 
   private append(author: Author, kind: string, ref: string, data: Fields): number {
@@ -209,13 +237,79 @@ export class ProjectLog {
     return { messages: rows.slice(0, MESSAGES_PAGE).reverse().map(eventOf), more: rows.length > MESSAGES_PAGE };
   }
 
-  /** Posts a message, whose id is its request's. */
-  post(author: Author, id: string, body: Fields): Answer {
+  /** Posts a message, whose id is its request's. One sent `to` an agent also waits for that agent's
+   *  owner, who `canRun` says may run things here. */
+  post(author: Author, id: string, body: Fields, canRun: (member: string) => boolean): Answer {
     const { channel = GENERAL, ...data } = body;
-    const { id: ref } = this.channel(author.user, channel);
-    checked(data, { text: text(TEXT_MAX, 1), re: REQUEST_ID });
+    const { id: ref, agents, people } = this.channel(author.user, channel);
+    const to = data.to as { member: string; agent: string } | undefined;
+    checked(data, {
+      text: text(TEXT_MAX, 1),
+      re: REQUEST_ID,
+      to: (v) => !!v && typeof v === "object" && Object.keys(v).length === 2 && MEMBER((v as Fields).member) && NAME((v as Fields).agent),
+    });
     if (data.text === undefined) throw new Refused("bad_text", 400);
-    return { status: 201, body: { id, seq: this.append(author, "message", ref, { id, ...data }) } };
+    if (to) {
+      if (!canRun(to.member) || (people && to.member !== this.host && !people.includes(to.member))) throw new Refused("no_agent", 409);
+      if (agents && !agents.includes(to.agent)) throw new Refused("agent_not_in_channel", 409);
+      // Taken long ago and still running: its id outlives the ids kept.
+      if (this.sql.exec("SELECT 1 FROM requests WHERE id = ?", id).toArray().length) throw new Refused("id_used", 409);
+    }
+    const seq = this.append(author, "message", ref, { id, ...data });
+    if (to) this.sql.exec("INSERT INTO requests (id, seq, channel, by, member, agent, at) VALUES (?, ?, ?, ?, ?, ?, ?)", id, seq, ref, author.user, to.member, to.agent, Date.now());
+    return { status: 201, body: { id, seq } };
+  }
+
+  /** The requests `user` sent or whose agent is theirs, in channels they can read, each with its message. */
+  requests(user: string): unknown[] {
+    const sees = this.reader(user);
+    const { wait } = limits(this.env);
+    return this.sql
+      .exec<RequestRow & { message: string }>("SELECT r.*, e.data AS message FROM requests r JOIN events e USING (seq) WHERE r.by = ?1 OR r.member = ?1 ORDER BY r.seq", user)
+      .toArray()
+      .filter((r) => sees({ kind: "request", ref: r.channel } as Event))
+      .map(({ message, reason, member, agent, ...r }) => ({ ...r, to: { member, agent }, text: JSON.parse(message).text, ...(reason && { reason }), ...(r.state === "waiting" && { expires: r.at + wait }) }));
+  }
+
+  private settle(author: Author, r: RequestRow, state: RequestState, reason?: string): number {
+    this.sql.exec("UPDATE requests SET state = ?, reason = ? WHERE id = ?", state, reason ?? null, r.id);
+    return this.append(author, "request", r.channel, { id: r.id, state, ...(reason && { reason }) });
+  }
+
+  /** Takes, finishes or cancels a request. Only the agent's owner takes and finishes one; they or
+   *  whoever sent it may cancel it while it waits. */
+  setRequest(author: Author, id: string, body: Fields): Answer {
+    const { state } = checked(body, { state: (v) => v === "taken" || v === "done" || v === "cancelled" }) as { state?: RequestState };
+    if (!state) throw new Refused("bad_state", 400);
+    const r = this.sql.exec<RequestRow>("SELECT * FROM requests WHERE id = ?", id).toArray()[0];
+    if (!r || !this.reader(author.user)({ kind: "request", ref: r.channel } as Event)) throw new Refused("no_request", 404);
+    if (author.user !== r.member && !(state === "cancelled" && author.user === r.by)) throw new Refused("not_yours", 403);
+    if (r.state !== (state === "done" ? "taken" : "waiting")) throw new Refused(`request_${r.state}`, 409);
+    return { status: 200, body: { id, seq: this.settle(author, r, state) } };
+  }
+
+  private each(where: string, ...args: (string | number)[]): RequestRow[] {
+    return this.sql.exec<RequestRow>(`SELECT * FROM requests WHERE ${where} ORDER BY seq`, ...args).toArray();
+  }
+
+  /** Stop: what waits for the author's agents, or for `agent` alone, will not run. */
+  stopRequests(author: Author, body: Fields): Answer {
+    const { name } = checked(body, { name: NAME }) as { name?: string };
+    const waiting = this.each("state = 'waiting' AND member = ?", author.user).filter((r) => name === undefined || r.agent === name);
+    for (const r of waiting) this.settle(author, r, "expired", "stopped");
+    return { status: 200, body: { expired: waiting.map((r) => r.id) } };
+  }
+
+  /** Expires what has waited too long. */
+  expire(now: number) {
+    const late = this.each("state = 'waiting' AND at <= ?", now - limits(this.env).wait);
+    if (late.length) this.commit(() => late.forEach((r) => this.settle(SERVER, r, "expired", "time")));
+  }
+
+  /** When the oldest waiting request expires, or Infinity. */
+  due(): number {
+    const { at } = this.sql.exec<{ at: number | null }>("SELECT min(at) AS at FROM requests WHERE state = 'waiting'").one();
+    return at === null ? Infinity : at + limits(this.env).wait;
   }
 
   /** Adds a channel, or changes one its author can read. `members` is everyone in the project, those
@@ -246,11 +340,17 @@ export class ProjectLog {
     return { status: was ? 200 : 201, body: { id: ref, seq } };
   }
 
-  /** Takes someone who is out of the project out of its channels, so coming back doesn't put them in again. */
-  leaveChannels(member: string) {
-    for (const c of this.channels(this.host)) {
-      if (c.people?.includes(member)) this.sql.exec("UPDATE channels SET people = ? WHERE id = ?", JSON.stringify(c.people.filter((p) => p !== member)), c.id);
-    }
+  /** Takes someone who is out of the project out of its channels, so coming back doesn't put them in
+   *  again, and settles their requests: nothing they asked for starts, and nothing waits for them. */
+  forget(member: string) {
+    this.commit(() => {
+      for (const c of this.channels(this.host)) {
+        if (c.people?.includes(member)) this.sql.exec("UPDATE channels SET people = ? WHERE id = ?", JSON.stringify(c.people.filter((p) => p !== member)), c.id);
+      }
+      for (const r of this.each("(state = 'waiting' AND by = ?1) OR (state IN ('waiting', 'taken') AND member = ?1)", member)) {
+        this.settle(SERVER, r, r.state === "taken" ? "unconfirmed" : r.by === member ? "cancelled" : "expired", "removed");
+      }
+    });
   }
 
   tasks(): Fields[] {

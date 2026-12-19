@@ -752,7 +752,6 @@ export class Room extends DurableObject<RoomEnv> {
       if (!n) return json({ error: "no_member", removed: true }, 404);
       this.sql.exec("DELETE FROM people WHERE id = ?", m[1]);
       forgetMemberKeys(this.sql, m[1]);
-      this.log.leaveChannels(m[1]);
       this.sql.exec(
         "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1",
         m[1],
@@ -762,6 +761,7 @@ export class Room extends DurableObject<RoomEnv> {
         if ((ws.deserializeAttachment() as Attachment).member !== m[1]) continue;
         shut(ws, 4003, "revoked");
       }
+      this.openLog()?.forget(m[1]);
       return new Response(null, { status: 204 });
     }
     return error("not_found", 404);
@@ -770,6 +770,11 @@ export class Room extends DurableObject<RoomEnv> {
   /** The project's log, made when the project first uses it. */
   private get log(): ProjectLog {
     return (this.projectLog ??= new ProjectLog(this.ctx.storage, this.env, this.meta("owner")!, (event) => this.tell(event)));
+  }
+
+  /** The log of a project that has used it, or undefined: asking must not make one in every room. */
+  private openLog(): ProjectLog | undefined {
+    return this.projectLog ?? (this.exists() && this.has("SELECT 1 FROM requests LIMIT 0") ? this.log : undefined);
   }
 
   /** What `user` may do in the project now: the creator and invited Owners everything, undefined for
@@ -797,9 +802,11 @@ export class Room extends DurableObject<RoomEnv> {
     const role = this.access(caller.user);
     if (!role) return error("not_member", 403);
     try {
+      this.log.expire(Date.now());
       const { status, body } = method === "GET"
         ? this.readProject(path, caller.user, new URL(request.url).searchParams)
         : this.writeProject(method, path, caller.user, role, read?.body);
+      if (method !== "GET") await this.schedule();
       return json(body, status);
     } catch (e) {
       if (e instanceof Refused) return error(e.code, e.status);
@@ -815,6 +822,7 @@ export class Room extends DurableObject<RoomEnv> {
     };
     if (path === "/events") return { status: 200, body: this.log.since(user, seq("since", 0)) };
     if (path === "/channels") return { status: 200, body: { channels: this.log.channels(user), seq: this.log.head() } };
+    if (path === "/requests") return { status: 200, body: { requests: this.log.requests(user), seq: this.log.head() } };
     const channel = /^\/channels\/([\w-]+)\/messages$/.exec(path);
     if (channel) return { status: 200, body: this.log.messages(user, channel[1], seq("before", Number.MAX_SAFE_INTEGER)) };
     if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), seq: this.log.head() } };
@@ -838,7 +846,10 @@ export class Room extends DurableObject<RoomEnv> {
         return answer;
       });
     }
-    if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields));
+    if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields, (member) => (this.access(member) ?? "viewer") !== "viewer"));
+    if (route === "POST /requests/stop") return this.log.once(author, id, () => this.log.stopRequests(author, fields));
+    const request = /^PATCH \/requests\/([\w-]+)$/.exec(route);
+    if (request) return this.log.once(author, id, () => this.log.setRequest(author, request[1], fields));
     const channel = /^POST \/channels$|^PATCH \/channels\/([\w-]+)$/.exec(route);
     if (channel) {
       if (role !== "owner") throw new Refused("owner_only", 403);
@@ -1091,7 +1102,7 @@ export class Room extends DurableObject<RoomEnv> {
     const member = token.user;
     if (!this.sql.exec("DELETE FROM members WHERE id = ? AND admitted = 0", member).rowsWritten) return new Response(null, { status: 204 });
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
-    if (this.meta("kind") === "project") this.log.leaveChannels(member);
+    this.openLog()?.forget(member);
     this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1", member);
     for (const ws of this.ctx.getWebSockets()) {
       if ((ws.deserializeAttachment() as Attachment).member === member) shut(ws, 4001, "unauthorized");
@@ -1202,7 +1213,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** Wakes for the earliest of: an auth deadline, a token's expiry, a membership due to be asked again, stored data to prune. */
   private async schedule() {
     const now = Date.now();
-    let next = this.exists() ? this.cleanupDue() : Infinity;
+    let next = this.exists() ? Math.min(this.cleanupDue(), this.openLog()?.due() ?? Infinity) : Infinity;
     for (const ws of this.ctx.getWebSockets()) {
       // A socket already closing needs no wake-up, and its passed deadline would loop the alarm.
       if (ws.readyState !== WebSocket.OPEN) continue;
@@ -1220,6 +1231,7 @@ export class Room extends DurableObject<RoomEnv> {
   async alarm(): Promise<void> {
     const now = Date.now();
     if (this.exists()) this.prune(now);
+    this.openLog()?.expire(now);
     const recheck = new Map<string, string | undefined>();
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment;

@@ -686,6 +686,10 @@ pub trait Sous {
     ) -> Result<Event, String> {
         self.send(text, None, author, message)
     }
+    /// The agent `send` goes to in place of the Concierge, when the host chose one as Front desk.
+    fn front_desk(&self) -> Option<String> {
+        None
+    }
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
     fn beads(&self) -> Result<serde_json::Value, String>;
@@ -1986,7 +1990,7 @@ impl HostRoom {
         if let Some(error) = self.channel_refusal(&m.id, &held) {
             return vec![self.finish(&m.id, &id, Ack::Refused { error })];
         }
-        let passes = self.passes(&m.id, held.cook.as_deref(), &sous.host_name());
+        let passes = self.passes(&m.id, held.cook.as_deref(), sous);
         let entry = passes.as_ref().unwrap_or(&Approval::Pending);
         if self.enter(&held, entry).is_err() {
             let error = NOT_LOGGED.into();
@@ -2176,7 +2180,7 @@ impl HostRoom {
                         logged: false,
                     };
                     let refused = self.channel_refusal(member, &asked);
-                    let passes = self.passes(member, Some(cook), &sous.host_name());
+                    let passes = self.passes(member, Some(cook), sous);
                     let done = match (refused, passes) {
                         (Some(why), _) => Err(why),
                         (None, None) => Err(STEER_HELD.to_string()),
@@ -3743,15 +3747,16 @@ impl HostRoom {
         let Some(m) = self.room.members.iter_mut().find(|m| m.id == member) else {
             return (Vec::new(), Err("not a member of this room".into()));
         };
-        m.admitted = true;
+        // The relay says again that someone already in is admitted when they reopen a link: what
+        // they asked waits for the host's answer as before.
+        let already = std::mem::replace(&mut m.admitted, true);
         m.asked_again = false;
         // A guest admitted after the last snapshot left the relay's backlog still gets one.
         self.forget_snapshots();
         self.persist();
-        let host = sous.host_name();
         let ahead: BTreeMap<String, Approval> = (self.room.held.iter())
-            .filter(|h| h.member == member)
-            .filter_map(|h| Some((h.id.clone(), self.passes(member, h.cook.as_deref(), &host)?)))
+            .filter(|h| h.member == member && !already)
+            .filter_map(|h| Some((h.id.clone(), self.passes(member, h.cook.as_deref(), sous)?)))
             .collect();
         let (mut frames, result) = self.release(
             |h| ahead.get(&h.id).filter(|_| h.member == member).cloned(),
@@ -3770,19 +3775,24 @@ impl HostRoom {
         (frames, result)
     }
 
-    /// Why an admitted member's message to `cook` (the Concierge when None) goes to it without
+    /// Why an admitted member's message to `cook` (when None, whoever `send` goes to: the Front
+    /// desk agent, or the Concierge when there is none) goes to it without
     /// the host's Approve, or None when it waits: every message goes while the room lets them all
-    /// through, and otherwise one to an agent its owner put at YOLO or let this member's requests
-    /// through. The Concierge (`sous`, or no agent named) has no level of its own, so a message to
-    /// it waits. `host` is the host's name.
-    fn passes(&self, member: &str, cook: Option<&str>, host: &str) -> Option<Approval> {
+    /// through, and otherwise one to an agent at YOLO, its own or the host's, or whose owner let
+    /// this member's requests through. The Concierge (`sous`) has no level of its own, so it
+    /// goes by the host's.
+    fn passes(&self, member: &str, cook: Option<&str>, sous: &dyn Sous) -> Option<Approval> {
+        let host = sous.host_name();
         if self.room.auto_approve {
             return Some(Approval::Rule {
-                by: host.into(),
+                by: host,
                 rule: "everyone's requests in this project".into(),
             });
         }
-        let cook = cook.filter(|c| *c != "sous")?;
+        let cook = (cook.map(str::to_string))
+            .or_else(|| sous.front_desk())
+            .unwrap_or_else(|| "sous".into());
+        let cook = cook.as_str();
         let defs = match crate::risk::load(&self.store_dir) {
             Ok(d) => d,
             Err(e) => {
@@ -3800,6 +3810,7 @@ impl HostRoom {
             .unwrap_or_else(|| "the agent's owner".into());
         Some(match why {
             Approved::Yolo => Approval::Yolo { by },
+            Approved::HostYolo => Approval::Yolo { by: host },
             Approved::Person { .. } => Approval::Rule {
                 by,
                 rule: format!("{}'s requests to {cook}", self.name_of(member)),
@@ -4852,6 +4863,9 @@ impl Sous for AppSous<'_> {
         message: Option<String>,
     ) -> Result<Event, String> {
         self.send_in_room(Some("sous"), text, None, author, message)
+    }
+    fn front_desk(&self) -> Option<String> {
+        self.bridge.front_desk(&self.project().ok()?)
     }
     fn thread(&self) -> Result<Vec<Event>, String> {
         self.threads
@@ -5943,6 +5957,70 @@ pub(crate) mod tests {
         let shown: Vec<serde_json::Value> =
             serde_json::from_str(include_str!("../../test-fixtures/audit-gate.json")).unwrap();
         assert_eq!(wrote, shown);
+    }
+
+    #[test]
+    fn the_hosts_yolo_lets_a_request_through_to_every_agent_that_follows_it() {
+        use crate::risk::{save, Autonomy, Definitions};
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let mut seq = 0;
+        let mut ask = |h: &mut HostRoom, cook: Option<&str>| {
+            seq += 1;
+            let mut body = serde_json::json!({"text": "are you ready?"});
+            if let Some(cook) = cook {
+                body["cook"] = cook.into();
+            }
+            let out = h.on_frame(send(h, seq, "m1", &format!("c{seq}"), body), &sous, &sam());
+            acks(h, &out).remove(0)
+        };
+        let host_at = |level| {
+            let defs = Definitions {
+                autonomy: Some(level),
+                ..Default::default()
+            };
+            save(d.path(), &defs).unwrap();
+        };
+        host_at(Autonomy::Teammate);
+        assert_eq!(ask(&mut h, Some("app")), Ack::Held);
+        assert_eq!(ask(&mut h, None), Ack::Held);
+
+        host_at(Autonomy::Yolo);
+        assert!(matches!(ask(&mut h, Some("app")), Ack::Sent { .. }));
+        // The Concierge, which has no level of its own.
+        assert!(matches!(ask(&mut h, None), Ack::Sent { .. }));
+        let by_host = Approval::Yolo { by: "Dan".into() };
+        let entered = gate_entries(d.path());
+        assert!(entered[2..].iter().all(|(_, a, _)| *a == by_host));
+        autonomy(d.path(), "rev", Autonomy::Teammate);
+        assert_eq!(ask(&mut h, Some("rev")), Ack::Held);
+
+        host_at(Autonomy::Teammate);
+        assert_eq!(ask(&mut h, Some("app")), Ack::Held);
+
+        // Held ones still wait, also when someone already in opens the project's link again and
+        // the relay says once more that they are admitted.
+        host_at(Autonomy::Yolo);
+        let waiting = h.room.held.len();
+        h.link(RoomRole::Collaborator, &FakeLinks::default())
+            .unwrap();
+        let back = Frame {
+            v: 1,
+            seq: Some(90),
+            from: Some(RELAY.into()),
+            kind: "member".into(),
+            body: Some(String::new()),
+            member: Some("m1".into()),
+            name: Some("Sammy".into()),
+            role: Some(RoomRole::Collaborator),
+            admitted: Some(true),
+            ..Frame::default()
+        };
+        h.on_frame(back, &sous, &sam());
+        assert_eq!(h.member("m1").unwrap().name, "Sammy");
+        assert_eq!(h.room.held.len(), waiting);
     }
 
     #[test]
@@ -7833,6 +7911,64 @@ pub(crate) mod tests {
         o.insert("hold".into(), false.into());
         let room: Room = serde_json::from_value(saved).unwrap();
         assert!(!room.auto_approve);
+    }
+
+    #[test]
+    fn a_message_naming_no_agent_goes_by_the_level_of_the_front_desk_that_gets_it() {
+        use crate::risk::{save, Autonomy, Definitions};
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"desk","role":"eng","state":"idle"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let dir = rig.bridge.store().dir();
+        let threads = crate::chat::Threads::new(dir);
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        let mut h =
+            HostRoom::new(dir, new_room(&p.id, "https://relay.test", "r1", "t", 0)).unwrap();
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        let defs = Definitions {
+            autonomy: Some(Autonomy::Yolo),
+            ..Default::default()
+        };
+        save(dir, &defs).unwrap();
+        rig.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        let desk_at = |level, changes| {
+            let setting = crate::agent_autonomy::Setting {
+                level,
+                approves: Vec::new(),
+            };
+            crate::agent_autonomy::set(dir, &defs, &p.id, "desk", setting, "host", true, changes)
+                .unwrap();
+        };
+        let mut seq = 0;
+        let mut ask = |h: &mut HostRoom| {
+            seq += 1;
+            let body = serde_json::json!({"text": "are you ready?"});
+            let out = h.on_frame(send(h, seq, "m1", &format!("c{seq}"), body), &sous, &sam());
+            acks(h, &out).remove(0)
+        };
+        let tickets = || {
+            let calls = rig.calls().into_iter().filter(|c| c[0] == "ticket");
+            calls.map(|c| c[4].clone()).collect::<Vec<_>>()
+        };
+        desk_at(Some(Autonomy::Teammate), 0);
+        assert_eq!(ask(&mut h), Ack::Held);
+        assert!(tickets().is_empty(), "{:?}", tickets());
+        // With no level of its own it follows the host's, like any agent.
+        desk_at(None, 1);
+        assert!(matches!(ask(&mut h), Ack::Sent { .. }));
+        assert_eq!(tickets(), ["desk"]);
+        // No Front desk: the Concierge gets it.
+        rig.bridge.set_front_desk(&p, None).unwrap();
+        assert!(matches!(ask(&mut h), Ack::Sent { .. }));
+        assert_eq!(tickets(), ["desk", "sous"]);
     }
 
     #[test]
