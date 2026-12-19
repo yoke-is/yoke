@@ -5310,7 +5310,8 @@ pub struct SharedHost {
     /// Where their photo is, when they have one.
     #[serde(default)]
     pub photo: Option<String>,
-    /// Their account id, which stays on the host's Mac.
+    /// Their account id, which stays on the host's Mac: never sent, so a guest's copy has none
+    /// and only the host's can match an agent's owner to them.
     #[serde(skip)]
     pub user: Option<String>,
 }
@@ -6649,6 +6650,8 @@ pub(crate) mod tests {
             "dan@example.com",
             "Dan dan@example.com",
             "Dan <dan@example.com>",
+            // Any word with text on both sides of an @ counts, a dotless one too.
+            "dan@home",
         ] {
             let sent = shared_host(Some(signed_in(typed)), "Dan Rodio");
             assert_eq!(sent, by_mac(host.photo.clone(), Some("user_1")), "{typed}");
