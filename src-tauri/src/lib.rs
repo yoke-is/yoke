@@ -6732,20 +6732,20 @@ async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
         let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
         let token = auth::access_token().map_err(|_| signed_in())?;
         let home = store::home();
-        let paired = yoked::pairing::Paired::unverified(&yoked::contract::dir(&home))
+        // The node's own pairing, which it read with its signature check: server.json alone
+        // could name another of the person's Macs, and Unpair would revoke that one.
+        let (server, node) = node_local::paired(&yoked::contract::dir(&home))
+            .map_err(BridgeError::Failed)?
             .ok_or_else(|| BridgeError::Invalid("This Mac isn't paired.".into()))?;
         // The person's sign-in goes only to a relay the app trusts, never to one a file names.
-        if !relay::trusted(&paired.server, &relay::base()) {
+        if !relay::trusted(&server, &relay::base()) {
             return Err(BridgeError::Invalid(
                 "This Mac is paired with a server Yoke doesn't use.".into(),
             )
             .into());
         }
-        node_server::unpair(&paired.server, &token, &home, &paired.node)
-            .map_err(BridgeError::Failed)?;
-        if let Err(e) =
-            node_server::record(b.store().dir(), "unpaired", &person.user_id, &paired.node)
-        {
+        node_server::unpair(&server, &token, &home, &node).map_err(BridgeError::Failed)?;
+        if let Err(e) = node_server::record(b.store().dir(), "unpaired", &person.user_id, &node) {
             applog::write(&format!("unpairing not noted in node-pairing.jsonl: {e}"));
         }
         Ok(())
