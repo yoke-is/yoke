@@ -112,6 +112,8 @@ pub struct Remote<'a> {
     pub host: String,
     /// Whose agents move: the person signed in on this Mac.
     pub me: Option<Who>,
+    /// As [`Live::threads`].
+    pub threads: Option<&'a crate::chat::Threads>,
     launchers: RefCell<BTreeMap<String, Vec<String>>>,
 }
 
@@ -127,7 +129,16 @@ impl<'a> Remote<'a> {
             stop,
             host: host.to_string(),
             me,
+            threads: None,
             launchers: RefCell::default(),
+        }
+    }
+
+    /// Say in the project's thread what a release couldn't give back ([`Live::threads`]).
+    pub fn with_threads(self, threads: &'a crate::chat::Threads) -> Self {
+        Remote {
+            threads: Some(threads),
+            ..self
         }
     }
 
@@ -135,6 +146,7 @@ impl<'a> Remote<'a> {
         Live {
             b: self.b,
             stop: self.stop,
+            threads: self.threads,
         }
     }
 
