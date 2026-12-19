@@ -254,12 +254,13 @@ pub struct Follower {
 }
 
 impl Follower {
-    /// Start the follower's thread for the node in `dir`.
-    pub fn new(dir: std::path::PathBuf) -> Follower {
+    /// Start the follower's thread for the node in `dir`. After each try it calls `missed` with
+    /// whether the node failed to take a Stop, so Stop's status can say its agents may still run.
+    pub fn new(dir: std::path::PathBuf, missed: impl Fn(bool) + Send + 'static) -> Follower {
         let want: Want = Default::default();
         let w = want.clone();
         // process-lifetime: the one thread that tells the node about Stop and Resume.
-        std::thread::spawn(move || follow(&dir, &w));
+        std::thread::spawn(move || follow(&dir, &w, &missed));
         Follower { want }
     }
 
@@ -271,7 +272,7 @@ impl Follower {
     }
 }
 
-fn follow(dir: &Path, want: &Want) {
+fn follow(dir: &Path, want: &Want, missed: &dyn Fn(bool)) {
     let (m, wake) = &**want;
     loop {
         let stopped = {
@@ -291,9 +292,11 @@ fn follow(dir: &Path, want: &Want) {
             json!({})
         };
         match ask(dir, method, params) {
-            Ok(_) => {}
-            Err(e) if e == NOT_RUNNING => {}
+            // A node that isn't running runs no agents. A missed Resume leaves them stopped.
+            Ok(_) => missed(false),
+            Err(e) if e == NOT_RUNNING => missed(false),
             Err(e) => {
+                missed(stopped);
                 crate::applog::write(&format!("this Mac's node didn't take {method}: {e}"));
                 let mut w = m.lock().unwrap_or_else(|e| e.into_inner());
                 // Unless a newer state came meanwhile, this one goes again.
@@ -443,7 +446,7 @@ mod tests {
     fn the_follower_sends_the_latest_state_again_until_the_node_takes_it() {
         let d = tempfile::tempdir().unwrap();
         let seen = recording(d.path());
-        let f = Follower::new(d.path().to_path_buf());
+        let f = Follower::new(d.path().to_path_buf(), |_| {});
         f.set(true);
         let until = Instant::now() + Duration::from_secs(10);
         while seen.lock().unwrap().len() < 2 && Instant::now() < until {
@@ -458,6 +461,47 @@ mod tests {
             *seen.lock().unwrap(),
             ["stop agents", "stop agents", "resume"]
         );
+    }
+
+    #[test]
+    fn stops_status_names_the_node_until_it_takes_the_stop() {
+        use std::sync::Arc;
+        let d = tempfile::tempdir().unwrap();
+        let seen = recording(d.path());
+        let home = tempfile::tempdir().unwrap();
+        let stop = Arc::new(crate::stop::Stop::load(home.path()));
+        // Wired as the app wires it.
+        let told = Arc::downgrade(&stop);
+        let f = Follower::new(d.path().to_path_buf(), move |missed| {
+            if let Some(stop) = told.upgrade() {
+                stop.set_node_unconfirmed(missed);
+            }
+        });
+        stop.subscribe(move |stopped| f.set(stopped));
+        let shown: Arc<std::sync::Mutex<Vec<bool>>> = Default::default();
+        let (w, s) = (shown.clone(), Arc::downgrade(&stop));
+        stop.watch(move || {
+            if let Some(s) = s.upgrade() {
+                w.lock().unwrap().push(s.state().node_unconfirmed);
+            }
+        });
+        stop.stop("key");
+        let until = Instant::now() + Duration::from_secs(10);
+        // The stand-in refuses the first stop: the bar is told the node's agents may still run.
+        while !stop.state().node_unconfirmed && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(stop.state().node_unconfirmed);
+        assert_eq!(*seen.lock().unwrap(), ["stop agents"]);
+        // It takes the next one, sent again by the follower, and the bar clears.
+        while stop.state().node_unconfirmed && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!stop.state().node_unconfirmed);
+        assert_eq!(*seen.lock().unwrap(), ["stop agents", "stop agents"]);
+        assert!(stop.state().stopped);
+        assert!(shown.lock().unwrap().contains(&true));
+        assert_eq!(shown.lock().unwrap().last(), Some(&false));
     }
 
     #[test]

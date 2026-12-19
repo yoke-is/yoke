@@ -7328,7 +7328,13 @@ pub fn run() {
     };
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
     // This Mac's node runs agents of its own: one key stops them too, from launch on.
-    let follower = node_local::Follower::new(yoked::contract::dir(&store::home()));
+    // A Stop the node didn't take shows on Stop's own bar until it does.
+    let told = Arc::downgrade(&stop);
+    let follower = node_local::Follower::new(yoked::contract::dir(&store::home()), move |missed| {
+        if let Some(stop) = told.upgrade() {
+            stop.set_node_unconfirmed(missed);
+        }
+    });
     if stop.is_stopped() {
         follower.set(true);
     }

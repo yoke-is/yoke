@@ -144,7 +144,8 @@
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
-//   stopped[=unreadable]  everything is stopped (by the key, or by an unreadable record)
+//   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
+//                       node: this Mac's node hasn't confirmed Stop)
 //   testserver          a project shared from here is on Yoke's test server, with Move to the live server
 //   unreachable         remote hosts are unreachable
 //   update=ready|error  an update is ready (its prompt opens a second after load), or the
@@ -535,6 +536,7 @@ let mockStop: {
   global_key: boolean;
   not_reopened?: string[];
   not_reopened_at?: number;
+  node_unconfirmed?: boolean;
 } = {
   stopped: params.has("stopped"),
   at: params.has("stopped") ? Date.now() - 4 * 60_000 : undefined,
@@ -543,6 +545,7 @@ let mockStop: {
   kitchens: params.has("stopped") && params.get("stopped") !== "unreadable" ? stoppedKitchens(params.get("stopped")) : [],
   settled: true,
   checked: params.get("stopped") !== "unreadable",
+  node_unconfirmed: params.get("stopped") === "node",
   saved: true,
   global_key: !params.has("nokey"),
 };
