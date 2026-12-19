@@ -81,12 +81,12 @@ impl Budget {
 }
 
 /// A start let through: it counts against the caps until dropped, and against the rate limit
-/// after that only once [`Taken::started`] says it went through.
+/// after that unless [`Taken::failed`] says it started nothing.
 pub struct Taken<'a> {
     budget: &'a Mutex<Budget>,
     id: String,
     ticket: u64,
-    started: bool,
+    failed: bool,
 }
 
 impl<'a> Taken<'a> {
@@ -109,13 +109,15 @@ impl<'a> Taken<'a> {
             budget,
             id: id.to_string(),
             ticket,
-            started: false,
+            failed: false,
         })
     }
 
-    /// The agent started: its start stays in the rate limit's window.
-    pub fn started(mut self) {
-        self.started = true;
+    /// The start is known to have started nothing (refused, or its sign-in check or folder
+    /// failed): it gives its place in the rate limit's window back. One that ended any other
+    /// way, or whose end isn't known, may have started an agent, so it keeps its place.
+    pub fn failed(mut self) {
+        self.failed = true;
     }
 }
 
@@ -123,7 +125,7 @@ impl Drop for Taken<'_> {
     fn drop(&mut self) {
         let mut b = self.budget.lock().unwrap_or_else(|e| e.into_inner());
         b.pending.retain(|(_, i)| *i != self.id);
-        if !self.started {
+        if self.failed {
             b.starts.retain(|(.., t)| *t != self.ticket);
         }
     }
@@ -173,12 +175,12 @@ mod tests {
             Some("That start is still running.")
         );
         assert_eq!(b.lock().unwrap().starts.len(), 1);
-        t.started();
+        drop(t);
         assert!(b.lock().unwrap().pending.is_empty());
         assert_eq!(
             b.lock().unwrap().starts.len(),
             1,
-            "a start that went through"
+            "a start not known to have failed"
         );
     }
 
@@ -186,8 +188,8 @@ mod tests {
     fn a_start_that_fails_spends_none_of_the_rate_limit() {
         let b = Mutex::new(Budget::new(10));
         for i in 0..STARTS_PER_WINDOW + 2 {
-            // Dropped without started: the sign-in check failed, say.
-            Taken::take(&b, "p", &i.to_string(), 0, 0).unwrap();
+            // Its sign-in check failed, say.
+            Taken::take(&b, "p", &i.to_string(), 0, 0).unwrap().failed();
         }
         assert!(b.lock().unwrap().starts.is_empty());
         assert!(Taken::take(&b, "p", "next", 0, 0).is_ok());

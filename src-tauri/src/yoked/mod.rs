@@ -322,8 +322,16 @@ impl agents::Tools for NodeTools {
         let Value::Object(params) = params else {
             unreachable!()
         };
-        let step = self.0.lock().handle(&id, "agent.start", &params);
-        let answer = match step.map_err(|e| e.to_string())? {
+        let step = match self.0.lock().handle(&id, "agent.start", &params) {
+            Ok(step) => step,
+            Err(e) => {
+                if let Some(t) = taken {
+                    t.failed();
+                }
+                return Err(e.to_string());
+            }
+        };
+        let answer = match step {
             Step::Run { id, method, params } => {
                 let (state, text) = run(&self.0, &id, &method, &params);
                 self.0
@@ -335,17 +343,17 @@ impl agents::Tools for NodeTools {
             _ => return Err("That start is still running.".into()),
         };
         match answer {
-            Message::Response { ok: true, .. } => {
+            Message::Response { ok: true, .. } => Ok(id),
+            Message::Response { body, .. } => {
                 if let Some(t) = taken {
-                    t.started();
+                    t.failed();
                 }
-                Ok(id)
+                Err(body
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("The agent didn't start.")
+                    .to_string())
             }
-            Message::Response { body, .. } => Err(body
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("The agent didn't start.")
-                .to_string()),
             _ => Err("The agent didn't start.".into()),
         }
     }
