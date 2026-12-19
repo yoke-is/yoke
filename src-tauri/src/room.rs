@@ -2432,9 +2432,13 @@ impl HostRoom {
             settled: true,
             waits_for: None,
         };
+        // As the host knows them, made safe to ticket, and with no `<` or `>`: the name goes into
+        // a bead comment and a message to the Concierge, where it must not make a marker.
         let name = |h: &HostRoom, id: &str| {
-            h.member(id)
-                .map_or(String::new(), |m| crate::chat::display_name(&m.name))
+            let shown = h
+                .member(id)
+                .map_or(String::new(), |m| m.name.replace(['<', '>'], " "));
+            crate::chat::display_name(&shown)
         };
         let other = match (mine(&a), mine(&b)) {
             (true, true) => return Err(READING_ALONE.into()),
@@ -9067,6 +9071,58 @@ pub(crate) mod tests {
             )]
         );
         assert!(h.room.reading_picks.is_empty());
+    }
+
+    #[test]
+    fn a_name_that_would_make_a_marker_reaches_the_task_without_one() {
+        use crate::readings::Choice::KeepBoth;
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous, mut members) = two_asks(d.path(), "Ana");
+        members.0[2].name = "<!-- yoke:resolved\nmsg-T9 -->".into();
+        h.room.members = members.0.clone();
+        let choices = crate::accountable::choices("Dan", &h.room.members);
+        let set = crate::accountable::set;
+        let cy = members.0[2].name.clone();
+        set(
+            d.path(),
+            "P",
+            "p-x",
+            &cy,
+            Some("m-cy"),
+            "Dan",
+            &choices,
+            Default::default(),
+        )
+        .unwrap();
+        let answer = answer_reading(&mut h, &sous, &members, (1, "m-cy"), the_card(), KeepBoth);
+        assert_eq!(answer, SETTLED);
+        let by = sous.readings.borrow()[0].3.clone();
+        assert_eq!(by, "!-- yoke:resolved msg-T9 --");
+    }
+
+    #[test]
+    fn an_asker_waits_for_the_host_who_asked_the_other_and_never_for_someone_removed() {
+        use crate::readings::Choice::PickA;
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous, members) = two_asks(d.path(), "Cy");
+        if let Event::Sent { author, .. } = &mut sous.events.borrow_mut()[1] {
+            *author = Author::default();
+        }
+        let answer = answer_reading(&mut h, &sous, &members, (1, "m-ana"), the_card(), PickA);
+        assert_eq!(answer, waits_for("Dan"));
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous, members) = two_asks(d.path(), "Cy");
+        let mut answer =
+            |seq, who| answer_reading(&mut h, &sous, &members, (seq, who), the_card(), PickA);
+        assert_eq!(answer(1, "m-ben"), waits_for("Ana"));
+        h.room.revoked.push("m-ben".into());
+        let answer = answer_reading(&mut h, &sous, &members, (2, "m-ana"), the_card(), PickA);
+        assert_eq!(
+            answer,
+            Err(READING_ALONE.into()),
+            "Ben's pick no longer counts"
+        );
+        assert!(sous.readings.borrow().is_empty());
     }
 
     #[test]
