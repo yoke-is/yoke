@@ -934,11 +934,19 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** A page of the log for `user`'s node, which then follows the project and is poked as it changes.
-   *  Anyone no longer let in is refused and unfollowed. */
+   *  Anyone no longer let in, or gone from Clerk, is refused and unfollowed. */
   async nodeSince(user: string, since: number): Promise<{ page: Page } | { error: string }> {
-    if (this.meta("kind") !== "project") return { error: "no_project" };
+    if (this.meta("kind") !== "project" || await this.ownerDeleted()) return { error: "no_project" };
+    const last = this.sql.exec<{ role: string; issuer: string }>("SELECT role, issuer FROM people WHERE id = ?", user).toArray()[0];
+    const known = await this.person(user, last?.issuer || undefined).catch((e) => {
+      // Clerk is unreachable: its last answer stands, so an outage can't keep a Stop from a node.
+      if (e instanceof ClerkUnavailable) return last?.role;
+      throw e;
+    });
+    // No await from here on, so a Remove or a deletion that landed meanwhile counts.
+    if (this.meta("kind") !== "project" || this.meta("shares_closed")) return { error: "no_project" };
     this.sql.exec("CREATE TABLE IF NOT EXISTS node_subs (user TEXT PRIMARY KEY, gen INTEGER NOT NULL)");
-    if (!this.access(user)) {
+    if (!known || !this.access(user)) {
       this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
       return { error: "not_member" };
     }

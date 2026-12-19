@@ -36,6 +36,7 @@ const AUTH_TIMEOUT_MS = 5000;
 export const CLOSE_REVOKED = 4003;
 export const CLOSE_SILENT = 4008;
 export const CLOSE_REPLACED = 4009;
+export const CLOSE_UNREAD = 4010;
 
 /** What a node signs. Each names the person and what it is for, so one signature can't be used for another. */
 export const pairing = (user: string, nonce: string, machine: string, key: string) => `yoke-node-pair/1\n${user}\n${nonce}\n${machine}\n${key}`;
@@ -184,7 +185,14 @@ export class NodeHub extends DurableObject<NodeEnv> {
       const ws = this.sockets(node)[0];
       if (!cursor || !ws) return;
       const { user } = ws.deserializeAttachment() as Attachment;
-      const read = (await rooms.get(rooms.idFromName(project)).nodeSince(user, cursor.since)) as { page: Page } | { error: string };
+      let read: { page: Page } | { error: string };
+      try {
+        read = (await rooms.get(rooms.idFromName(project)).nodeSince(user, cursor.since)) as typeof read;
+      } catch (e) {
+        // What it missed may be a Stop: the node reconnects and attaches again from the number it has.
+        console.error("reading a project for a node failed:", e);
+        return shut(ws, CLOSE_UNREAD, "read failed");
+      }
       // Re-attached, detached or disconnected meanwhile: this read is stale.
       const now = this.sql.exec<{ since: number }>("SELECT since FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
       if (now?.since !== cursor.since || this.sockets(node)[0] !== ws) {
@@ -242,7 +250,9 @@ export class NodeHub extends DurableObject<NodeEnv> {
 
   private async pairKey(user: string, body: unknown): Promise<NodeInfo> {
     const { key, machine, name, nonce, sig } = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
-    if (typeof key !== "string" || bytes(key)?.length !== 32) throw new NodeRefused("bad_key");
+    const raw = typeof key === "string" ? bytes(key) : null;
+    // One spelling per key: base64url's spare bits give 32 bytes four, and a revoked key is known by its text.
+    if (typeof key !== "string" || raw?.length !== 32 || b64url(raw) !== key) throw new NodeRefused("bad_key");
     if (typeof machine !== "string" || !MACHINE.test(machine)) throw new NodeRefused("bad_machine");
     if (typeof name !== "string" || !name.trim() || name.length > 100) throw new NodeRefused("bad_name");
     if (typeof nonce !== "string" || !NONCE.test(nonce)) throw new NodeRefused("bad_nonce");
@@ -463,7 +473,7 @@ export async function nodes(request: Request, env: NodeRoutesEnv, path: string):
     const params = new URL(request.url).searchParams;
     const [user, node] = [params.get("user") ?? "", params.get("node") ?? ""];
     if (!/^user_\w+$/.test(user) || !/^n-[0-9a-f]{16}$/.test(node) || !env.NODE_DATA) return json({ error: "bad_node" }, 400);
-    if (await limited(`node-connect:${request.headers.get("cf-connecting-ip") ?? "unknown"}`)) return json({ error: "rate_limited" }, 429);
+    if (await limited(`node-data:${request.headers.get("cf-connecting-ip") ?? "unknown"}`)) return json({ error: "rate_limited" }, 429);
     return env.NODE_DATA.get(env.NODE_DATA.idFromName(dataName(env, user, node))).fetch(request);
   }
   if (path === "/connect") {

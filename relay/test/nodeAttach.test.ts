@@ -1,9 +1,11 @@
-import { runInDurableObject } from "cloudflare:test";
-import { beforeEach, expect, it, vi } from "vitest";
-import { call, mockClerk, project, requestId, type Msg, type Someone } from "./projectFixture";
+import { env, runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Room } from "../src/room";
+import { call, clerk, gone, mockClerk, project, requestId, type Msg, type Someone } from "./projectFixture";
 import { connect, nodeKey, pair } from "./nodeFixture";
 
 beforeEach(mockClerk);
+afterEach(() => void vi.restoreAllMocks());
 
 /** `who`'s Mac, paired and connected. */
 async function mac(who: Someone) {
@@ -131,4 +133,81 @@ it("refuses an attach it can't read", async () => {
   // A room that isn't a project, or doesn't exist.
   conn.send({ type: "attach", project: "0".repeat(32), since: 0 });
   expect(await conn.until("detached")).toEqual({ type: "detached", project: "0".repeat(32), reason: "no_project" });
+});
+
+/** Makes the room ask Clerk about `user` again, as it does every 5 minutes. */
+const askAgain = (p: { stub: DurableObjectStub<Room> }, user: string) =>
+  runInDurableObject(p.stub, (_, state) => void state.storage.sql.exec("UPDATE people SET checked = 0 WHERE id = ?", user));
+
+it.each(["host", "member"])("stops following for a %s whose Clerk user is gone", async (who) => {
+  const p = await project();
+  const them = who === "host" ? p.host : await p.member("ada");
+  const writer = await p.member("wim");
+  const conn = await (await mac(them)).open();
+  await conn.attach(p.room);
+  gone.add(them.user);
+  await askAgain(p, them.user);
+  await task(p, writer, "not for them");
+  expect(await conn.until("detached")).toEqual({ type: "detached", project: p.room, reason: "not_member" });
+  expect(titles(conn.events(p.room))).toEqual([]);
+});
+
+it("still reads for a node while Clerk can't be reached, but not for someone it last said was gone", async () => {
+  const p = await project();
+  const ada = await p.member("ada");
+  await task(p, p.host, "written");
+  gone.add(ada.user);
+  await askAgain(p, ada.user);
+  expect(await p.stub.nodeSince(ada.user, 0)).toEqual({ error: "not_member" });
+
+  await askAgain(p, p.host.user);
+  const down = vi.spyOn(globalThis, "fetch").mockClear().mockRejectedValue(new Error("down"));
+  const read = (await p.stub.nodeSince(p.host.user, 0)) as unknown as { page: { events: Msg[] } };
+  expect(titles(read.page.events)).toEqual(["written"]);
+  expect(await p.stub.nodeSince(ada.user, 0)).toEqual({ error: "not_member" });
+  expect(down).toHaveBeenCalledTimes(2);
+});
+
+it("closes the connection when a read fails, so the Stop it missed comes on reconnecting", async () => {
+  const p = await project();
+  const m = await mac(p.host);
+  const conn = await m.open();
+  await conn.attach(p.room);
+  const { body: { id } } = await p.api(p.host, "POST", "/messages", { text: "build it", to: { member: p.host.user, agent: "app" } });
+  const { seq } = await conn.until("event", (e) => e.kind === "message");
+  vi.spyOn(Room.prototype, "nodeSince").mockRejectedValueOnce(new Error("read failed"));
+  expect((await p.api(p.host, "POST", "/requests/stop", {})).body.expired).toEqual([id]);
+  expect(await conn.closed).toBe(4010);
+  const again = await m.open();
+  await again.attach(p.room, seq);
+  expect(again.events(p.room).map((e) => e.data)).toContainEqual({ id, state: "expired", reason: "stopped" });
+});
+
+const logTables = (p: { stub: DurableObjectStub<Room> }) => runInDurableObject(p.stub, (_, state) =>
+  state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name IN ('events', 'requests')").toArray());
+
+it("refuses a project whose creator deleted their account, and makes no log there", async () => {
+  const p = await project({ moved: false });
+  const ada = await p.member("ada");
+  const conn = await (await mac(ada)).open();
+  await env.DIRECTORY.get(env.DIRECTORY.idFromName(p.host.user)).markDeleted();
+  conn.send({ type: "attach", project: p.room, since: 0 });
+  expect(await conn.until("detached")).toEqual({ type: "detached", project: p.room, reason: "no_project" });
+  expect(await logTables(p)).toEqual([]);
+});
+
+it("makes no log when the creator's account is deleted while Clerk is asked", async () => {
+  const p = await project({ moved: false });
+  const ada = await p.member("ada");
+  const conn = await (await mac(ada)).open();
+  await askAgain(p, ada.user);
+  let answer!: () => void;
+  clerk.gate = new Promise((r) => (answer = r));
+  const asked = clerk.asked;
+  conn.send({ type: "attach", project: p.room, since: 0 });
+  await vi.waitFor(() => expect(clerk.asked).toBeGreaterThan(asked));
+  await p.stub.closeItemShares(p.host.user);
+  answer();
+  expect(await conn.until("detached")).toEqual({ type: "detached", project: p.room, reason: "no_project" });
+  expect(await logTables(p)).toEqual([]);
 });
