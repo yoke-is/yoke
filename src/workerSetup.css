@@ -28,3 +28,13 @@
 .worker-setup .worker-folder:hover { background: var(--rule); }
 .worker-up { color: var(--muted); }
 .worker-browser-actions { margin-top: 8px; }
+.worker-fix { display: grid; gap: 8px; max-width: 420px; }
+.worker-fix:empty { display: none; }
+.worker-browser .worker-pic, .worker-browser .code-block { margin: 8px 0; }
+/* Where Remote Login is, drawn as System Settings lists it. */
+.worker-pic { display: grid; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); font-size: 13px; }
+.worker-pic-path { padding-bottom: 6px; color: var(--muted); font-size: 12px; }
+.worker-pic-row { display: flex; align-items: center; justify-content: space-between; min-height: 28px; padding: 0 4px; border-top: 1px solid var(--rule); color: var(--muted); }
+.worker-pic-row.on { color: var(--ink); font-weight: 600; box-shadow: 0 0 0 2px var(--ink) inset; border-radius: 4px; }
+.worker-pic-switch { position: relative; width: 26px; height: 15px; border-radius: 5px; background: var(--ok-text); }
+.worker-pic-switch::after { content: ""; position: absolute; top: 2px; right: 2px; width: 11px; height: 11px; border-radius: 4px; background: var(--white); }

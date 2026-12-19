@@ -2170,7 +2170,7 @@ impl KitchenBridge {
         })
         .map(|(out, _)| out)
         .map_err(|e| match e {
-            BridgeError::Unreachable(_) => BridgeError::Unreachable(host.into()),
+            BridgeError::Unreachable(why) => worker_unreachable(host, &why),
             other => other,
         })
     }
@@ -2945,6 +2945,53 @@ fn ssh_name_not_found(host: &str, stderr: &str) -> bool {
 
 /// What `host_key_unconfirmed` says, for telling that failure apart from the rest.
 const HOST_KEY_UNCONFIRMED: &str = "Yoke couldn't confirm that the Mac answering is the one";
+
+/// Worker setup's words for each way ssh can fail to reach the worker Mac. The window matches
+/// the openings of the Remote Login and sign-in ones to show their fix (`workerFix`).
+pub(crate) const WORKER_REMOTE_LOGIN_OFF: &str = "Remote Login is off on that Mac. Turn it on \
+    in System Settings → General → Sharing → Remote Login. Remote Management and Screen Sharing \
+    don't let Yoke in.";
+pub(crate) const WORKER_ASLEEP: &str = "That Mac didn't answer. It may be asleep, turned off \
+    or on another network. Wake it, then try again.";
+pub(crate) const WORKER_NOT_FOUND: &str = "No Mac answered to that address. Check its name, \
+    or pick the Mac from the list.";
+pub(crate) const WORKER_SIGNIN_SAME_NAME: &str = "That Mac turned down the sign-in. Yoke signs \
+    in with your account name on this Mac: if yours is different there, type the address as \
+    name@address. If it's the same, that Mac doesn't accept this Mac's key yet.";
+pub(crate) const WORKER_SIGNIN_TYPED_NAME: &str = "That Mac turned down the sign-in. Check the \
+    account name before the @. If it's right, that Mac doesn't accept this Mac's key yet.";
+
+/// Why worker setup couldn't reach `host`, from what ssh said (`why`), in words for the person.
+/// Only fixed sentences, and Yoke's own host-key message, go on screen: ssh's text stays here.
+/// sshd answers a wrong account name and a key it doesn't accept the same way, so the sign-in
+/// sentence names both.
+fn worker_unreachable(host: &str, why: &str) -> BridgeError {
+    let said = why.split_once(": ").map_or(why, |(_, said)| said);
+    let has = |words: &[&str]| words.iter().any(|w| said.contains(w));
+    let sentence = if said.starts_with(HOST_KEY_UNCONFIRMED) {
+        return BridgeError::Refused(said.into());
+    } else if has(&["Connection refused"]) {
+        WORKER_REMOTE_LOGIN_OFF
+    } else if has(&["Permission denied", "Too many authentication failures"]) {
+        if host.contains('@') {
+            WORKER_SIGNIN_TYPED_NAME
+        } else {
+            WORKER_SIGNIN_SAME_NAME
+        }
+    } else if has(&["Could not resolve hostname"]) {
+        WORKER_NOT_FOUND
+    } else if has(&[
+        "timed out",
+        "No route to host",
+        "Host is down",
+        "Network is unreachable",
+    ]) {
+        WORKER_ASLEEP
+    } else {
+        return BridgeError::Unreachable(host.into());
+    };
+    BridgeError::Refused(sentence.into())
+}
 
 /// `e` is ssh refusing a Mac whose host key nobody has confirmed: only a person can fix it.
 pub(crate) fn host_key_unconfirmed_error(e: &BridgeError) -> bool {
@@ -3859,7 +3906,7 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
             .bridge
             .worker_script("nowhere", ":", Duration::from_secs(5), &|| false)
             .unwrap_err();
-        assert!(matches!(err, BridgeError::Unreachable(_)), "{err}");
+        assert_eq!(err, BridgeError::Refused(WORKER_NOT_FOUND.into()));
         assert_eq!(
             ssh_calls(&rig).len(),
             2,
@@ -4214,6 +4261,13 @@ while [ "$1" != "--" ]; do shift; done
 shift
 host="$1"
 if [ "$host" = down ]; then echo "ssh: connect to host down: timed out" >&2; exit 255; fi
+# How a Mac turns ssh away, one host each.
+case "$host" in
+  refused) echo "ssh: connect to host refused port 22: Connection refused" >&2; exit 255 ;;
+  denied|*@denied) echo "$host: Permission denied (publickey,password,keyboard-interactive)." >&2; exit 255 ;;
+  nowhere|nowhere.local) echo "ssh: Could not resolve hostname $host: nodename nor servname provided, or not known" >&2; exit 255 ;;
+  reset) echo "kex_exchange_identification: read: Connection reset by peer" >&2; exit 255 ;;
+esac
 # Hosts named slow… never answer, like a Mac that's asleep or on a bad link.
 case "$host" in slow*) exec sleep 60 ;; esac
 # Answers once, with no tools, and never again.
@@ -6055,6 +6109,15 @@ esac
         assert_eq!(
             (ps[0].name.as_str(), ps[0].folder.as_str()),
             ("Chef", "/work/chef")
+        );
+    }
+
+    #[test]
+    fn worker_setup_shows_yokes_own_host_key_words_and_none_of_sshs() {
+        let confirm = host_key_unconfirmed("mini", "mini.local", Some("mini"));
+        assert_eq!(
+            worker_unreachable("mini", &format!("mini: {confirm}")),
+            BridgeError::Refused(confirm)
         );
     }
 

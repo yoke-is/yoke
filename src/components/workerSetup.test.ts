@@ -378,3 +378,25 @@ describe('plain-words sign-in',()=>{
   expect(input.value).toBe('');
  });
 });
+const REMOTE_LOGIN_OFF="Remote Login is off on that Mac. Turn it on in System Settings → General → Sharing → Remote Login. Remote Management and Screen Sharing don't let Yoke in.";
+it('shows where Remote Login is, and its one line, when a folder listing finds it off',async()=>{
+ const view=await opened([]);address(view).value='fake-worker.local';
+ app.call.mockRejectedValueOnce({kind:'refused',message:REMOTE_LOGIN_OFF});click(view,'Choose a folder');await flush();
+ const browser=view.querySelector<HTMLElement>('.worker-browser')!;
+ expect(browser.textContent).toContain(REMOTE_LOGIN_OFF);expect(browser.textContent).not.toContain("couldn't open folders");
+ expect(browser.querySelector('.worker-pic')!.getAttribute('aria-label')).toBe('System Settings, General, Sharing, with Remote Login turned on');
+ expect(browser.querySelector('.worker-pic-row.on')!.textContent).toBe('Remote Login');
+ expect(browser.querySelector('.code-block code')!.textContent).toBe('sudo systemsetup -setremotelogin on');
+});
+it('offers the key line for a turned-down sign-in, and no fix for a Mac that is asleep',async()=>{
+ const view=await form();const fix=()=>view.querySelector<HTMLElement>('.worker-fix')!;
+ app.call.mockRejectedValueOnce({kind:'refused',message:"That Mac turned down the sign-in. Check the account name before the @. If it's right, that Mac doesn't accept this Mac's key yet."});
+ click(view,'Check this Mac');await flush();
+ expect(view.querySelector('.worker-error')!.textContent).toContain('That Mac turned down the sign-in.');
+ expect(fix().querySelector('code')!.textContent).toContain('ssh-copy-id -i ~/.ssh/id_ed25519.pub fake-worker.local');
+ expect(fix().querySelector('.worker-pic')).toBeNull();
+ app.call.mockRejectedValueOnce({kind:'refused',message:"That Mac didn't answer. It may be asleep, turned off or on another network. Wake it, then try again."});
+ click(view,'Check this Mac');await flush();
+ expect(view.querySelector('.worker-error')!.textContent).toContain("That Mac didn't answer.");
+ expect(fix().children.length).toBe(0);
+});

@@ -49,3 +49,18 @@ export function signinStep(c: WorkerCheck, mac: string, at: { exchanging: boolea
     say: (c.code ? "On the page that opened, sign in and type this code." : "Sign in on the page that opened.") + " Yoke checks on its own and goes on when you're done.",
   };
 }
+/** The fix a worker refusal comes with: turning on Remote Login, or putting this Mac's key on that
+ *  Mac. Matched by the openings of `WORKER_REMOTE_LOGIN_OFF` and the two sign-in sentences in
+ *  src-tauri/src/bridge.rs. */
+export function workerFix(message: string | null | undefined): "remote_login" | "key" | null {
+  if (message?.startsWith("Remote Login is off on that Mac.")) return "remote_login";
+  if (message?.startsWith("That Mac turned down the sign-in.")) return "key";
+  return null;
+}
+/** The one line, run on this Mac, that makes this Mac a key if it has none and puts it on `host`. */
+export function keyCopyCommand(host: string): string {
+  const at = /^[A-Za-z0-9_.@-]+$/.test(host) ? host : `'${host.replace(/'/g, "'\\''")}'`;
+  return `test -f ~/.ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519; ssh-copy-id -i ~/.ssh/id_ed25519.pub ${at}`;
+}
+/** What turns Remote Login on from Terminal on the worker Mac. */
+export const REMOTE_LOGIN_COMMAND = "sudo systemsetup -setremotelogin on";
