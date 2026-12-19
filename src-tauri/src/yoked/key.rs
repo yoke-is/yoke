@@ -77,6 +77,17 @@ impl NodeKey {
         URL_SAFE_NO_PAD.encode(self.pair.sign(message.as_bytes()).as_ref())
     }
 
+    /// Whether `sig` is this key's signature of `message`, as [`NodeKey::sign`] gives it.
+    pub fn signed(&self, message: &str, sig: &str) -> bool {
+        let public = ring::signature::UnparsedPublicKey::new(
+            &ring::signature::ED25519,
+            self.pair.public_key().as_ref(),
+        );
+        URL_SAFE_NO_PAD
+            .decode(sig)
+            .is_ok_and(|sig| public.verify(message.as_bytes(), &sig).is_ok())
+    }
+
     /// The server's id for this key: `n-` and the first 8 bytes of the SHA-256 of its public
     /// half as text, in hex.
     pub fn id(&self) -> String {
