@@ -14,7 +14,7 @@ const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
 const BATCH_TASKS: usize = 200;
 const BATCH_BYTES: usize = 1_500_000;
 /// The most UTF-16 units the server keeps of one comment.
-const COMMENT_MAX: usize = 64 * 1024;
+const COMMENT_MAX: usize = 1024 * 1024;
 /// The line that makes bd refuse writes, marked so only Yoke's own is ever taken out again.
 const LOCK: &str =
     "readonly: true # Yoke: the project server holds these tasks, and bd is a copy of it";
