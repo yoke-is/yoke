@@ -159,13 +159,21 @@ beforeAll(async () => {
   await launch();
 }, 60_000);
 afterAll(async () => {
+  // Right after a redraw, a background read's redraw waits out the rest of SOON_BATCH: it is
+  // still waiting when the file ends, and once its time is up nothing may ask for a frame.
+  const { render } = await import("./app");
+  const { SOON } = await import("./renderSoon");
+  render();
+  const armed = timeouts.mock.calls.length;
+  render(SOON);
+  const waiting = timeouts.mock.calls.length - armed;
   stopAppTimers();
-  // The last test leaves a batched redraw waiting: once its time is up, nothing asks for a frame.
   const frame = vi.fn();
   vi.stubGlobal("requestAnimationFrame", frame);
   await new Promise((done) => setTimeout(done, SOON_BATCH.ms + 200));
   [...quiet, timeouts, intervals].forEach((spy) => spy.mockRestore());
   vi.unstubAllGlobals();
+  expect(waiting).toBe(1);
   expect(frame).not.toHaveBeenCalled();
 });
 
@@ -461,10 +469,3 @@ describe("a Mac that hosts a project, removed from someone else's", () => {
   });
 });
 
-it("leaves a redraw waiting as the file ends, for afterAll to cancel", async () => {
-  const { render } = await import("./app");
-  const { SOON } = await import("./renderSoon");
-  render();
-  // Right after a redraw, a background read's redraw waits out the rest of SOON_BATCH.
-  render(SOON);
-});
