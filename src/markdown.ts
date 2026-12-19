@@ -241,6 +241,8 @@ export function codeRanges(text: string, depth = 0): CodeRange[] {
         inner += quoted.slice(marker);
         start += quoted.length + 1;
       }
+      // `start` is already past the quote: step back one line for the loop's own `i++`, and skip the
+      // loop's tail, which would advance `start` again.
       i--;
       for (const r of codeRanges(inner, depth + 1)) {
         for (const [n, part] of parts.entries()) {

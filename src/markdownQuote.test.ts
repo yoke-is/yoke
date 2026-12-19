@@ -83,10 +83,12 @@ describe("where a draft's quotes are", () => {
     expect(code("> ```\n> use `x`\n> ```")).toEqual(["use `x`\n"]);
   });
   it("agree with the sent message on which quoted words are code", () => {
-    const codeShown = (s: string) => codeRanges(s).some((r) => r.kind === "code");
-    const sentCode = (blocks: ReturnType<typeof parseMarkdown>): boolean =>
-      blocks.some((b) => b.kind === "code" || (b.kind === "quote" && sentCode(b.blocks)) || (b.kind === "p" && b.inline.some((x) => x.kind === "code")));
-    for (const s of ["> `a\n> b`", "`foo\n> bar`", "> ```\n> x\n> ```", "> > `deep`", "> plain\n`ls`", "> a ` b"]) expect(codeShown(s), s).toBe(sentCode(parseMarkdown(s)));
+    const squeeze = (t: string) => t.replace(/\s/g, "");
+    const drawn = (s: string) => squeeze(codeRanges(s).filter((r) => r.kind === "code").map((r) => s.slice(r.start, r.end)).join(""));
+    const sent = (blocks: ReturnType<typeof parseMarkdown>): string =>
+      blocks.map((b) => (b.kind === "code" ? b.text : b.kind === "quote" ? sent(b.blocks) : b.kind === "p" ? b.inline.map((x) => (x.kind === "code" ? x.text : "")).join("") : "")).join("");
+    const cases = ["> `a\n> b`", "`foo\n> bar`", "> ```\n> x\n> ```", "> > `deep`", "> a\n> > `b` c", "   > `x` y", "> one `a`\n>\n> two `b`", "> plain\n`ls`", "> a ` b", `${"> ".repeat(10)}\`x\``];
+    for (const s of cases) expect(drawn(s), s).toBe(squeeze(sent(parseMarkdown(s))));
   });
   it("skip > lines in fenced code", () => {
     expect(show("```\n> code\n```\n> real")).toEqual([["quote", "> real"], ["marker", "> "]]);
