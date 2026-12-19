@@ -151,11 +151,13 @@ function failReads(user: string, n: number) {
     h.env = { ...h.env, ROOMS: {
       idFromName: (name: string) => real.idFromName(name),
       get: (id: DurableObjectId) => {
-        const room = real.get(id) as unknown as { nodeSince: (...a: unknown[]) => Promise<unknown> };
-        return { nodeSince: async (...a: unknown[]) => {
+        const room = real.get(id);
+        const nodeSince = async (...a: unknown[]) => {
           if (n-- > 0) throw new Error("room unreachable (test)");
-          return room.nodeSince(...a);
-        } };
+          return (room as unknown as { nodeSince: (...a: unknown[]) => Promise<unknown> }).nodeSince(...a);
+        };
+        // Every other RPC goes to the real room, so only the read under test fails.
+        return new Proxy(room, { get: (t, k) => (k === "nodeSince" ? nodeSince : Reflect.get(t, k)) });
       },
     } };
   });
