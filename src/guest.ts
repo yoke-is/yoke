@@ -17,7 +17,7 @@ import { channelTurns } from "./components/channelsPanel";
 import { dropScrollers, showInChat } from "./components/chatView";
 import { dropComposers } from "./components/composer";
 import { openJobs } from "./components/dialogs";
-import { admittedOwner, isGuestIn, shutOut, viewerOf } from "./role";
+import { admittedOwner, isGuestIn, onServer, shutOut, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
@@ -26,6 +26,7 @@ import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { projectAccountableGuest } from "./components/projectAccountable";
 import { browserGuest } from "./platform";
+import { invitationWords, type Invitation } from "./serverProjectLogic";
 import { parseInvitePath } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
@@ -167,6 +168,55 @@ export function browserMacBanner() {
 
 const downloadMac = () => h("a", { href: "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg", target: "_blank", rel: "noopener noreferrer" }, "Download Yoke for Mac");
 
+/** The projects this person is invited to and hasn't joined, and whether the server couldn't be asked. */
+let waitingInvites: Invitation[] = [];
+let listFailed = false;
+let accepting: string | null = null;
+let acceptError: { project: string; message: string } | null = null;
+
+export async function loadInvitations() {
+  const got = await call<{ invites: Invitation[]; failed: boolean }>("web_invites").catch(() => null);
+  waitingInvites = got?.invites ?? [];
+  listFailed = !got || got.failed;
+  render();
+}
+
+/** Each invite waiting for this person, above whatever the window shows. */
+export function invitations(start: () => void): HTMLElement | null {
+  if (!waitingInvites.length) return null;
+  return h("aside", { class: "web-invites", "aria-label": "Invitations" }, ...waitingInvites.map((i) => {
+    const join = button(accepting === i.project ? "Joining…" : "Join", () => void accept(i, start), "btn primary");
+    join.disabled = accepting !== null;
+    join.setAttribute("aria-label", `Join ${i.name ?? "the project"}`);
+    return h("div", {}, h("span", {}, invitationWords(i)), join,
+      acceptError?.project === i.project ? h("span", { class: "error", role: "alert" }, acceptError.message) : null);
+  }));
+}
+
+async function accept(i: Invitation, start: () => void) {
+  if (accepting || busy) return;
+  accepting = i.project;
+  acceptError = null;
+  render();
+  try {
+    const room = await call<GuestView>("web_accept_invite", { project: i.project });
+    // An earlier project open can finish late. This one owns the selection.
+    ++browserOpen;
+    openingRoom = null;
+    leaving = false;
+    becomeGuest(room);
+    state.selected = room.room;
+    state.mode = { kind: "view" };
+    if (watching) void loadProjects();
+    else start();
+  } catch (error) {
+    acceptError = { project: i.project, message: (error as UiError).message };
+  } finally {
+    accepting = null;
+    await loadInvitations();
+  }
+}
+
 let browserOpen = 0;
 let openingRoom: string | null = null;
 export async function openBrowserRoom(id: string, start?: () => void) {
@@ -284,9 +334,11 @@ export function welcome(start: () => void): HTMLElement {
         h("h2", {}, "Your projects"),
         h("ul", { class: "web-room-list" }, ...state.projects.map(p => h("li", {}, button(p.name, () => void openBrowserRoom(p.id, enter), "btn"))))) : null,
       person && !state.projects.length ? h("section", { class: "add-form web-no-projects" },
-        h("h2", {}, "No projects in this browser yet"),
-        h("p", { class: "note" }, `You're signed in as ${shownName(person)}. This page shows projects other people invited you to, once you join them here.`),
-        h("p", { class: "note" }, "Projects on your own Mac don't show here. Open Yoke on that Mac to see them.")) : null,
+        h("h2", {}, listFailed ? "Couldn't load your projects" : "No projects yet"),
+        h("p", { class: "note" }, listFailed
+          ? "Yoke couldn't load them from the server just now. Reload in a minute to try again."
+          : `You're signed in as ${shownName(person)}. Projects you make or join show here. Someone can invite you by the email address you signed in with.`),
+        listFailed ? null : h("p", { class: "note" }, "A project kept on your own Mac shows only in Yoke on that Mac.")) : null,
       joinForm(enter),
       person
         ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))
@@ -453,7 +505,9 @@ async function refreshGuest() {
 export function guestBanner(p?: Project): HTMLElement | null {
   const v = state.joined;
   if (!v || !isGuestIn(p?.id)) return null;
-  const why = v.deleted
+  const why = v.server && v.deleted
+    ? "This project was deleted. Leave it to close it here."
+    : v.deleted
     ? "The host stopped sharing this project. Leave it to join another."
     : v.left_org
     ? "This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another."
@@ -531,7 +585,7 @@ export function guestFacts(p?: Project): HTMLElement {
         button("Leave project…", () => ((leaving = true), render()), "link"),
         controlContext("Leave this project"),
       );
-  const owner = browserGuest
+  const owner = onServer(v.room) ? false : browserGuest
     ? v.access === "owner" && v.admitted && !v.removed && v.connected
     : !!admittedOwner(p?.id ?? v.room);
   // The name they joined under, until they change it in their profile.
@@ -545,9 +599,9 @@ export function guestFacts(p?: Project): HTMLElement {
     h("dd", {}, `${me?.user_id === v.member ? shownName(me) : v.name}${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ", invited to this project"}`),
     ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member, browserGuest))] : []),
     ...(owner && !browserGuest ? [h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
-    ...(p ? projectAccountableGuest(p) : []),
-    h("dt", {}, "Jobs"),
-    h("dd", {}, button(owner && !browserGuest ? "Edit jobs" : "See jobs", () => p && openJobs(p.id), "link")),
+    ...(p && !v.server ? projectAccountableGuest(p) : []),
+    ...(v.server ? [] : [h("dt", {}, "Jobs"),
+    h("dd", {}, button(owner && !browserGuest ? "Edit jobs" : "See jobs", () => p && openJobs(p.id), "link"))]),
     h("dt", {}, "Project"),
     h("dd", {}, leave),
   );
@@ -569,6 +623,7 @@ let autoLeaving: string | null = null;
 /** The words of that note. */
 export function shutOutNote(v: GuestView, project: string): string {
   const host = v.host?.name?.trim() || "The host";
+  if (v.server) return v.deleted ? `${project} was deleted.` : `You're no longer in ${project}.`;
   return v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`;
 }
 

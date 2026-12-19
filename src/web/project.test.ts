@@ -1,0 +1,115 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { ProjectApi, ServerProject, type Listed } from './project';
+
+const RELAY = 'https://yoke.is', ME = 'user_me';
+const listed: Listed = { project: 'p'.repeat(32), name: 'Garden', role: 'collaborator', admitted: true, host: 'Hana' };
+const message = (seq: number, channel: string, text: string, more: object = {}, agent?: string, by = 'user_hana') =>
+  ({ seq, at: seq, by, kind: 'message', ref: channel, ...(agent && { agent }), data: { id: `m${seq}`, text, ...more } });
+
+/** A project over a stand-in server: what each GET answers, every write sent, and its sockets. */
+function fixture(over: Partial<Listed> = {}) {
+  const channels = [{ id: 'general', name: 'General', agents: null, people: null }, { id: 'c1', name: 'Secret', agents: null, people: [ME] }];
+  const answers: Record<string, any> = {
+    '/channels': { channels, seq: 5 }, '/tasks': { tasks: [{ id: 't1', title: 'Plant', seq: 2 }], seq: 5 }, '/requests': { requests: [], seq: 5 },
+    '/members': { host: 'user_hana', members: [{ id: 'user_hana', name: 'Hana', role: 'owner', admitted: true }, { id: ME, name: 'Me', role: 'collaborator', admitted: true }], seq: 5 },
+    '/channels/general/messages': { messages: [message(1, 'general', 'hi')] }, '/channels/c1/messages': { messages: [message(3, 'c1', 'hush')] },
+  };
+  const writes: { path: string; body: any }[] = [];
+  const sockets: any[] = [];
+  const net = { refuse: null as null | { status: number; error: string }, down: false };
+  const env = {
+    token: async () => 'token', now: () => 1000, changed: vi.fn(), persist: async () => {}, stale: () => {},
+    socket: () => { const s = { send: vi.fn(), close: vi.fn() }; sockets.push(s); return s as unknown as WebSocket; },
+    fetch: (async (url: string, init: RequestInit) => {
+      const path = url.slice(`${RELAY}/api/projects/${listed.project}`.length);
+      if (init.method === 'GET') return Response.json(answers[path]);
+      writes.push({ path, body: JSON.parse(String(init.body)) });
+      if (net.down) throw new Error('offline');
+      return net.refuse ? Response.json({ error: net.refuse.error }, { status: net.refuse.status }) : Response.json({}, { status: 201 });
+    }) as typeof fetch,
+  };
+  const p = new ServerProject(new ProjectApi(env as any, RELAY), ME, { ...listed, ...over }, env as any);
+  open.push(p);
+  const say = (m: object, s = sockets.at(-1)) => s.onmessage({ data: JSON.stringify(m) });
+  const start = async () => { await p.open(); await vi.waitFor(() => expect(sockets).toHaveLength(1)); say({ type: 'hello', role: p.listed.role, admitted: p.listed.admitted }); await vi.waitFor(() => expect(p.view().connected).toBe(true)); };
+  return { p, answers, writes, sockets, net, say, start, texts: () => p.thread().map(e => (e as any).text) };
+}
+const open: ServerProject[] = [];
+afterEach(() => open.splice(0).forEach(p => p.stop()));
+
+it('reads the project, then keeps it current from its events', async () => {
+  const f = fixture(); await f.start();
+  f.sockets[0].onopen();
+  expect(JSON.parse(f.sockets[0].send.mock.calls[0][0])).toEqual({ type: 'auth', token: 'token', since: 5 });
+  expect(f.texts()).toEqual(['hi', 'hush']);
+  f.say({ type: 'event', ...message(6, 'general', 'more') });
+  f.say({ type: 'event', seq: 7, at: 7, by: 'user_hana', kind: 'task', ref: 't1', data: { status: 'closed' } });
+  // One already applied, sent again, changes nothing.
+  f.say({ type: 'event', seq: 1, at: 1, by: 'user_hana', kind: 'task', ref: 't1', data: { title: 'Old' } });
+  f.say({ type: 'more', seq: 7 });
+  await vi.waitFor(() => expect(f.sockets[0].send).toHaveBeenLastCalledWith('{"type":"attach"}'));
+  expect(f.texts()).toEqual(['hi', 'hush', 'more']);
+  expect(f.p.beads()).toEqual([{ id: 't1', title: 'Plant', status: 'closed' }]);
+  expect(f.p.view()).toMatchObject({ channels: { placed: { m3: 'c1' } }, host_online: true });
+});
+
+it('sends a message again under the same id after a lost answer, and shows it once', async () => {
+  const f = fixture(); await f.start();
+  f.net.down = true;
+  await f.p.send('hello');
+  expect(f.p.view().outbox).toMatchObject([{ text: 'hello', ack: null }]);
+  f.net.down = false;
+  f.say({ type: 'hello', role: 'collaborator', admitted: true });
+  await vi.waitFor(() => expect(f.p.view().outbox).toMatchObject([{ ack: { status: 'sent' } }]));
+  expect(new Set(f.writes.map(w => w.body.id)).size).toBe(1);
+  expect(f.writes).toHaveLength(2);
+  const { id, text } = f.writes[0].body;
+  f.say({ type: 'event', seq: 8, at: 8, by: ME, kind: 'message', ref: 'general', data: { id, text } });
+  await vi.waitFor(() => expect(f.p.view().outbox).toEqual([]));
+  expect(f.texts().filter(t => t === 'hello')).toHaveLength(1);
+});
+
+it('keeps a refused message with the reason until it is dismissed', async () => {
+  const f = fixture(); await f.start();
+  f.net.refuse = { status: 404, error: 'no_channel' };
+  await f.p.send('hello', undefined, undefined, 'c9');
+  const [m] = f.p.view().outbox;
+  expect(m.ack).toEqual({ status: 'refused', error: 'That channel is gone. Choose another one.' });
+  f.p.dismiss(m.id);
+  expect(f.p.view().outbox).toEqual([]);
+  await expect(fixture({ role: 'viewer' }).p.send('hi')).rejects.toThrow('Viewers can read');
+});
+
+it('drops what was said in a channel the person is taken out of', async () => {
+  const f = fixture(); await f.start();
+  f.answers['/channels'] = { channels: [f.answers['/channels'].channels[0]], seq: 9 };
+  f.say({ type: 'event', seq: 9, at: 9, by: 'user_hana', kind: 'channel_left', ref: 'c1', data: {} });
+  await vi.waitFor(() => expect(f.texts()).toEqual(['hi']));
+});
+
+it('forgets the project, and stops trying, once the person is removed', async () => {
+  const f = fixture(); await f.start();
+  f.sockets[0].onclose({ code: 4003 });
+  expect(f.p.view()).toMatchObject({ removed: true, revoked: true, connected: false, outbox: [], channels: null });
+  expect([f.p.thread(), f.p.beads(), f.p.members()]).toEqual([[], [], []]);
+  await expect(f.p.send('hi')).rejects.toThrow('no longer lets');
+  expect(f.sockets).toHaveLength(1);
+});
+
+it('reads nothing while waiting for Admit, and everything once let in', async () => {
+  const f = fixture({ admitted: false }); await f.start();
+  expect(f.texts()).toEqual([]);
+  f.say({ type: 'hello', role: 'collaborator', admitted: true });
+  await vi.waitFor(() => expect(f.texts()).toEqual(['hi', 'hush']));
+});
+
+it("puts an agent's answer under the message that asked it, and asks the agent's owner", async () => {
+  const f = fixture(); await f.start();
+  f.say({ type: 'event', ...message(6, 'general', 'on it', {}, 'ash') });
+  await vi.waitFor(() => expect(f.p.status().agents).toMatchObject([{ name: 'ash', owner: { name: 'Hana' } }]));
+  await f.p.send('@ash plant', undefined, 'ash');
+  expect(f.writes.at(-1)!.body.to).toEqual({ member: 'user_hana', agent: 'ash' });
+  f.say({ type: 'event', ...message(7, 'general', 'plant', { to: { member: 'user_hana', agent: 'ash' } }, undefined, ME) });
+  f.say({ type: 'event', ...message(8, 'general', 'planted', { re: 'm7' }, 'ash') });
+  await vi.waitFor(() => expect(f.p.thread().at(-1)).toMatchObject({ type: 'reply', id: 'm7', is_final: true, text: 'planted' }));
+});
