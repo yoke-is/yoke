@@ -62,8 +62,8 @@ const api = async (who, method, path, body) => {
 async function project(host, role) {
   const { room } = await api(host, 'POST', 'rooms', { org: host.org, guest_scope: 'project' });
   const at = `projects/${room}`;
-  const { tasks, comments } = await api(host, 'POST', `${at}/import`, { tasks: [], first: true });
-  await api(host, 'POST', `${at}/import/finish`, { tasks, comments });
+  const { tasks, comments, import: run } = await api(host, 'POST', `${at}/import`, { tasks: [], first: true });
+  await api(host, 'POST', `${at}/import/finish`, { import: run, tasks, comments });
   await api(host, 'PATCH', `${at}/name`, { name: 'Garden' });
   for (const t of [{ title: 'Order the seeds', priority: 1 }, { title: 'Plan the beds', priority: 2 }]) await api(host, 'POST', `${at}/tasks`, t);
   const { id: design } = await api(host, 'POST', `${at}/channels`, { name: 'Design' });
@@ -108,7 +108,7 @@ async function browserFor(type, viewport, who) {
       return route.fulfill({ contentType: 'text/html', body: `<script>location.replace(${JSON.stringify(back.href)})</script>` });
     }
     if (url.origin === issuer && url.pathname === '/oauth/token') return route.fulfill({ headers: cors, json: { access_token: who.token, refresh_token: 'refresh', expires_in: 3600 } });
-    if (url.origin === issuer && url.pathname === '/oauth/userinfo') return route.fulfill({ headers: cors, json: { sub: JSON.parse(Buffer.from(who.token.split('.')[1], 'base64url')).sub, name: 'Vera Visitor' } });
+    if (url.origin === issuer && url.pathname === '/oauth/userinfo') return route.fulfill({ headers: cors, json: { sub: JSON.parse(Buffer.from(who.token.split('.')[1], 'base64url')).sub, name: who.name } });
     if (url.origin === issuer) return route.fulfill({ headers: cors, json: {} });
     problems.push(`unexpected request: ${url.origin}${url.pathname}`);
     return route.abort();
@@ -157,6 +157,25 @@ async function check(name, type, viewport, host, visitor) {
     await page.getByText('Water the lawn').first().waitFor();
     await fits(); await shot('4-board');
 
+    // They work on it: a new task, then who has it, where it stands and a comment.
+    await page.getByRole('textbox', { name: 'New task' }).fill('Paint the fence');
+    await page.getByRole('button', { name: 'Add task' }).click();
+    await page.locator('.card').getByText('Paint the fence').click();
+    await page.getByRole('combobox', { name: 'Responsible' }).selectOption('Vera Visitor');
+    const made = async () => (await api(host, 'GET', `${p.at}/tasks`)).tasks.find(t => t.title === 'Paint the fence');
+    await until('who has the task', async () => (await made()).assignee === 'Vera Visitor');
+    await page.getByRole('combobox', { name: 'Status' }).selectOption('in_progress');
+    await until('where the task stands', async () => (await made()).status === 'in_progress');
+    await page.getByRole('textbox', { name: 'Comment' }).fill('White, two coats.');
+    await page.getByRole('button', { name: 'Post', exact: true }).click();
+    const said = await until('the comment', async () => (await api(host, 'GET', `${p.at}/tasks/${(await made()).id}`)).comments.find(c => c.data.text === 'White, two coats.'));
+    assert.equal(said.by, 'user_visitor');
+    // One made elsewhere shows in the open task.
+    await api(host, 'POST', `${p.at}/tasks/${(await made()).id}/comments`, { text: 'Thank you.' });
+    await page.locator('.drawer').getByText('Thank you.').waitFor({ timeout: 15_000 });
+    assert.equal(await page.getByText(/Concierge|project owner/).count(), 0, 'nothing speaks of a Mac this project is not on');
+    await fits(); await shot('5-task');
+
     // A new window has it under the person's own projects, on this account alone.
     await page.reload();
     await page.getByText('Garden').first().waitFor({ timeout: 20_000 });
@@ -164,10 +183,54 @@ async function check(name, type, viewport, host, visitor) {
     await api(host, 'DELETE', `${p.at}/members/user_visitor`);
     await page.getByText("You're no longer in Garden.").waitFor({ timeout: 20_000 });
     assert.equal(await page.getByText('Welcome. The beds go in on Monday.').count(), 0);
-    await shot('5-removed');
+    await shot('6-removed');
     assert.deepEqual(problems, []);
-    console.log(`${name} ${size}: invited, joined, chat, channel, board, reload and removal passed.`);
+    console.log(`${name} ${size}: invited, joined, chat, channel, board, its tasks, reload and removal passed.`);
   } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size}: ${e.message}\n${problems.join('\n')}` }); } finally { await browser.close(); }
+}
+
+/** The person who made the project runs it from a browser too. */
+async function creator(name, type, viewport, host, visitor) {
+  const size = `${viewport.width}x${viewport.height}`;
+  const p = await project(host, 'viewer');
+  await api(host, 'PATCH', `${p.at}/name`, { name: `Orchard ${size} ${name}` });
+  const { browser, page, problems } = await browserFor(type, viewport, host);
+  const shot = what => page.screenshot({ path: `${out}/${name}-${size}-${what}.png` });
+  try {
+    await page.goto(app);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('button', { name: 'Log in', exact: true }).click();
+    await page.locator('.vc-box [contenteditable]').first().waitFor({ timeout: 20_000 });
+    if (viewport.width < 600) await page.getByRole('button', { name: 'Projects', exact: true }).click();
+    await page.locator('nav.side .project-switch').click();
+    await page.locator('.project-menu').getByText(`Orchard ${size} ${name}`).click();
+    const people = page.locator('.server-people');
+    await people.getByText('vera@example.com').first().waitFor({ timeout: 20_000 });
+    // A message arriving while an address is typed redraws the panel; the box keeps focus and text.
+    const box = people.getByRole('textbox', { name: 'Email address to invite' });
+    await box.click(); await box.pressSequentially('gus@exa');
+    await api(host, 'POST', `${p.at}/messages`, { text: 'A note while you type.', channel: 'general' });
+    await page.getByText('A note while you type.').waitFor({ state: 'attached' });
+    assert.equal(await box.evaluate(el => document.activeElement === el && el.value), 'gus@exa', 'the invite box keeps focus and what was typed');
+    await box.fill('gus@example.com');
+    await people.getByRole('combobox', { name: 'Invite as' }).selectOption('viewer');
+    await people.getByRole('button', { name: 'Invite', exact: true }).click();
+    await people.getByText('Invited gus@example.com. No email was sent').waitFor();
+    await people.getByRole('button', { name: 'Withdraw the invite to gus@example.com' }).click();
+    await until('the withdrawal', async () => !(await api(host, 'GET', `${p.at}/invites`)).invites.some(i => i.email === 'gus@example.com'));
+    await api(visitor, 'POST', `${p.at}/join`, {});
+    await people.getByText('Vera Visitor · Viewer').waitFor();
+    // Joining used the invite up, and the person who made a project can't leave it.
+    await people.getByRole('button', { name: 'Withdraw the invite to vera@example.com' }).waitFor({ state: 'detached' });
+    assert.equal(await page.getByText('Leave project').count(), 0);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing is wider than the window');
+    await shot('7-people');
+    await people.getByRole('button', { name: 'Remove Vera Visitor' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
+    await until('the removal', async () => !(await api(host, 'GET', `${p.at}/members`)).members.some(m => m.id === 'user_visitor'));
+    assert.deepEqual(problems, []);
+    console.log(`${name} ${size}: the creator's own project, invite, withdraw and remove passed.`);
+  } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size} creator: ${e.message}\n${problems.join('\n')}` }); } finally { await browser.close(); }
 }
 
 await mkdir(out, { recursive: true });
@@ -184,7 +247,8 @@ try {
         // One person asks for their projects in every round, and the relay takes 10 asks a minute.
         if (!first) await new Promise(r => setTimeout(r, 61_000));
         first = false;
-        await check(name, type, viewport, host, visitor);
+        await check(name, type, viewport, { ...host, name: 'Hana Host' }, { ...visitor, name: 'Vera Visitor' });
+        await creator(name, type, viewport, { ...host, name: 'Hana Host' }, visitor);
       }
 } catch (e) { console.error(e.stack); console.error(log.slice(-1500)); process.exitCode = 1; } finally {
   for (const c of children) { try { process.kill(-c.pid, 'SIGTERM'); } catch { /* already gone */ } }
