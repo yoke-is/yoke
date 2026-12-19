@@ -846,7 +846,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (read instanceof Response) return read;
     const room = request.headers.get("x-yoke-room");
     // The header could be anyone's; only this room's own name gives its id.
-    if (method !== "GET" && room && !this.meta("listed") && this.access(caller.user) && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) {
+    if (room && !this.meta("listed") && this.access(caller.user) && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) {
       // Its creator is told what deleting their account erases from their list of rooms, which a
       // room older than that list isn't in. Nothing is written if it can't be listed.
       await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(this.meta("owner")!)).noteRoom(room, this.meta("org")!);

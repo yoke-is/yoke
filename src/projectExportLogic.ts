@@ -6,7 +6,7 @@ export interface LostProject { project: string; name: string | null; people: num
 
 type Fields = Record<string, any>;
 export interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: string; ref: string; data: Fields }
-export interface ProjectRead { tasks: Fields[]; channels: { id: string; name: string; people: string[] | null }[]; members: { id: string; name: string; role: string }[]; events: LogEvent[] }
+export interface ProjectRead { tasks: Fields[]; channels: { id: string; name: string; people: string[] | null }[]; members: { id: string; name: string; role: string; admitted: boolean }[]; events: LogEvent[] }
 
 export const projectName = (p: LostProject) => p.name || "Unnamed project";
 
@@ -22,12 +22,15 @@ export function agreement(lost: readonly LostProject[]): string {
 
 export const exportFile = (p: LostProject, now: Date) => `${projectName(p)} ${now.toISOString().slice(0, 10)}`;
 
+/** The server names someone with no name by their email address; the copy is passed on, so it never does. */
+const shown = (name: string) => (/^[^\s@]+@[^\s@]+$/.test(name.trim()) ? "Someone with no name" : name);
+
 export function buildExport(p: LostProject, read: ProjectRead, now: Date): string {
   const names = new Map<string, string>();
   // Someone who left is named by the line that says they joined.
   for (const e of read.events) if (e.kind === "member" && e.data.name) names.set(e.ref, e.data.name);
   for (const m of read.members) names.set(m.id, m.name || m.id);
-  const name = (id: string) => names.get(id) ?? id;
+  const name = (id: string) => shown(names.get(id) ?? id);
   const when = (at: number) => new Date(at).toISOString();
   const who = (e: LogEvent) => ({ by: name(e.by), ...(e.agent && { agent: e.agent }), at: when(e.at) });
   const of = (kind: string, ref: string) => read.events.filter((e) => e.kind === kind && e.ref === ref);
@@ -39,11 +42,12 @@ export function buildExport(p: LostProject, read: ProjectRead, now: Date): strin
   return JSON.stringify({
     project: projectName(p),
     saved_at: now.toISOString(),
-    people: read.members.map((m) => ({ name: m.name || m.id, role: m.role })),
+    people: read.members.filter((m) => m.admitted).map((m) => ({ name: name(m.id), role: m.role })),
     tasks: read.tasks.map(({ seq: _, ...t }) => ({
       ...t,
+      ...(t.created_by && { created_by: name(t.created_by) }),
       comments: of("comment", t.id).map((e) => e.data.imported
-        ? { by: e.data.author ?? null, at: e.data.created_at ?? null, text: e.data.text }
+        ? { by: e.data.author == null ? null : shown(e.data.author), at: e.data.created_at ?? null, text: e.data.text }
         : { ...who(e), text: e.data.text }),
     })),
     channels: read.channels.map((c) => ({ name: c.name, only_for: c.people && c.people.map(name), messages: of("message", c.id).map(message) })),
