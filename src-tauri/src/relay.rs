@@ -2439,11 +2439,12 @@ mod tests {
         let sous = FakeSous::default();
         let relay = FakeLinks::default();
         let mut h = host_room(d.path());
-        h.link(crate::room::RoomRole::Collaborator, &relay).unwrap();
+        let (link, _) = h.link(crate::room::RoomRole::Collaborator, &relay).unwrap();
         let member = |seq: u64, admitted: bool| {
             serde_json::from_value::<Frame>(serde_json::json!({
                 "v": 1, "seq": seq, "from": crate::room::RELAY, "type": "member", "body": "",
                 "member": "m1", "name": "Ada", "role": "collaborator", "admitted": admitted,
+                "invite": link.id,
             }))
             .unwrap()
         };
