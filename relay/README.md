@@ -819,8 +819,8 @@ Production routes `yoke.is/api/account` to the relay (since 2026-12-14). Neither
 `SPARKLE_PARTNER_KEY` nor `CLERK_SECRET_KEY` is set on the production Worker yet
 (`wrangler secret list --env production` returned none on 2026-12-14), so a signed-in
 request gets 503 `account_deletion_unavailable` and nothing is deleted; without a
-token it gets 401. The desktop app's default relay is `relay-staging.yoke.is`, whose
-secrets decide what 0.1.x users see.
+token it gets 401. The desktop app's default relay is `https://yoke.is`, so
+production's secrets decide what people on the current release see.
 
 `DELETE /api/account` deletes the caller's Yoke account and cannot be undone. It
 requires a valid Clerk OAuth bearer token; the verified subject is the account,
