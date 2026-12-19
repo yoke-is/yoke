@@ -114,6 +114,31 @@ pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>
     }
 }
 
+/// The server and node id this Mac's node is paired as, as `node.status` reports them: the node
+/// reads `server.json` with its own key and ignores a file it didn't sign, so unlike the file
+/// itself, which any process of the person's can edit, this is the pairing the node saved.
+/// `None` when the node holds no pairing it signed.
+pub fn paired(dir: &Path) -> Result<Option<(String, String)>, String> {
+    let body = ask(dir, "node.status", json!({}))?;
+    Ok(body.get("paired").and_then(|p| {
+        let server = p.get("server")?.as_str()?.to_string();
+        let node = p.get("node")?.as_str()?.to_string();
+        Some((server, node))
+    }))
+}
+
+/// Make sure this Mac's node runs, and is the app's own version unless agents run on an older
+/// one. It needs no pairing.
+pub fn ensure(home: &Path) -> Result<(), String> {
+    let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
+    ensure_from(
+        home,
+        &bundled()?,
+        Path::new("/bin/launchctl"),
+        START_TIMEOUT,
+    )
+}
+
 /// The node this Mac runs, against the one the app carries.
 #[derive(Debug, PartialEq)]
 enum Found {
@@ -155,7 +180,12 @@ fn bundled() -> Result<PathBuf, String> {
 
 /// Make sure this Mac's node runs, and is the app's own version unless agents run on an older
 /// one. It needs no pairing. The caller holds [`NODE`].
-fn ensure(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Result<(), String> {
+fn ensure_from(
+    home: &Path,
+    bundled: &Path,
+    launchctl: &Path,
+    wait: Duration,
+) -> Result<(), String> {
     match find(&contract::dir(home), bundled)? {
         Found::Current | Found::OlderBusy => Ok(()),
         Found::Missing | Found::Older => install(home, bundled, launchctl, wait),
@@ -259,6 +289,7 @@ fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Res
 }
 
 /// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id.
+#[allow(clippy::too_many_arguments)]
 pub fn start_agent(
     home: &Path,
     project: &str,
@@ -267,9 +298,10 @@ pub fn start_agent(
     prompt: &str,
     model: Option<&str>,
     effort: Option<&str>,
+    autonomy: crate::risk::Autonomy,
 ) -> Result<String, String> {
     let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
-    ensure(
+    ensure_from(
         home,
         &bundled()?,
         Path::new("/bin/launchctl"),
@@ -281,6 +313,7 @@ pub fn start_agent(
         "folder": folder,
         "runtime": "claude",
         "prompt": prompt,
+        "autonomy": autonomy,
     });
     if let Some(m) = model {
         params["model"] = m.into();
@@ -636,6 +669,48 @@ mod tests {
     }
 
     #[test]
+    fn the_pairing_is_the_one_the_node_vouches_for_not_what_server_json_says() {
+        // An agent rewrote server.json to name another of the person's Macs; the node, which
+        // checks its signature, still reports its own.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            crate::yoked::pairing::Paired::path(d.path()),
+            json!({"server": "https://yoke.is", "user": "user_a", "node": "n-bbbbbbbbbbbbbbbb"})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::yoked::pairing::Paired::unverified(d.path()).map(|p| p.node),
+            Some("n-bbbbbbbbbbbbbbbb".into()),
+            "the file names the other Mac"
+        );
+        stand_in(d.path(), |id| {
+            Message::ok(
+                id,
+                json!({"paired": {"server": "https://yoke.is", "node": "n-aaaaaaaaaaaaaaaa"}}),
+            )
+        });
+        assert_eq!(
+            paired(d.path()).unwrap(),
+            Some(("https://yoke.is".into(), "n-aaaaaaaaaaaaaaaa".into()))
+        );
+
+        // A node that signed no pairing has none, whatever the file says.
+        let d2 = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            crate::yoked::pairing::Paired::path(d.path()),
+            crate::yoked::pairing::Paired::path(d2.path()),
+        )
+        .unwrap();
+        stand_in(d2.path(), |id| Message::ok(id, json!({"paired": null})));
+        assert_eq!(paired(d2.path()).unwrap(), None);
+
+        // No node, no pairing to act on: nothing is revoked on the file's word.
+        let d3 = tempfile::tempdir().unwrap();
+        assert_eq!(paired(d3.path()).unwrap_err(), NOT_RUNNING);
+    }
+
+    #[test]
     fn install_copies_the_node_and_loads_its_launchd_agent_with_no_pairing() {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
@@ -743,7 +818,7 @@ mod tests {
 
         fn ensure(&self) -> Result<(), String> {
             let wait = Duration::from_secs(5);
-            ensure(self.home.path(), &self.bundled, &self.launchctl, wait)
+            ensure_from(self.home.path(), &self.bundled, &self.launchctl, wait)
         }
 
         /// What was asked of launchd, and whether the app's node is the one installed.
