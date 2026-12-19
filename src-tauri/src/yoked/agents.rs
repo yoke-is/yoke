@@ -1,6 +1,6 @@
 //! The agents this node runs itself, each through its runtime's adapter ([`crate::adapters`]).
 //! Each starts as the leader of a session of its own, its stdin and stdout held by the node, which
-//! keeps a copy of its output in `agents/<id>/output.log`, and one end of a socket pair on fd 3: its per-agent
+//! keeps its stderr in `agents/<id>/output.log`, and one end of a socket pair on fd 3: its per-agent
 //! connection. That socket has no path, so no other process can open it; the node's end is
 //! close-on-exec, so no agent started later inherits it. What arrives on it is that agent's
 //! alone: the connection says who it is, and nothing an agent sends can name another.
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -277,7 +277,7 @@ pub struct Spawned {
     pub child: std::process::Child,
     pub conn: UnixStream,
     pub stdin: Stdin,
-    pub stdout: BufReader<Logged>,
+    pub stdout: BufReader<ChildStdout>,
 }
 
 /// An agent's stdin, which the node closes once it has nothing more to say, so the runtime ends.
@@ -306,23 +306,8 @@ impl Write for Stdin {
     }
 }
 
-/// An agent's stdout, with a copy of what is read from it kept in its output file.
-pub struct Logged {
-    from: ChildStdout,
-    to: fs::File,
-}
-
-impl Read for Logged {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let n = self.from.read(buf)?;
-        // The agent goes on without the copy, as on a full disk.
-        let _ = self.to.write_all(&buf[..n]);
-        Ok(n)
-    }
-}
-
 /// Start `launch` in `folder` as the leader of a new session, with its stdin and stdout piped to
-/// the node, a copy of its output and its stderr appended to `output`, its per-agent connection
+/// the node, its stderr appended to `output`, its per-agent connection
 /// on fd 3, and `path` as its PATH.
 pub fn spawn(
     launch: &Launch,
@@ -336,7 +321,6 @@ pub fn spawn(
         .create(true)
         .append(true)
         .open(output)?;
-    let err = out.try_clone()?;
     // Both ends are close-on-exec; only the child's copy on fd 3 survives its exec.
     let (node_end, agent_end) = UnixStream::pair()?;
     let raw = {
@@ -352,7 +336,7 @@ pub fn spawn(
         .env("YOKE_AGENT", agent)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(err);
+        .stderr(out);
     // SAFETY: only async-signal-safe calls (setsid, dup2, close) run between fork and exec.
     unsafe {
         cmd.pre_exec(move || {
@@ -379,7 +363,7 @@ pub fn spawn(
         child,
         conn: node_end,
         stdin: Stdin(Arc::new(Mutex::new(Some(stdin)))),
-        stdout: BufReader::new(Logged { from, to: out }),
+        stdout: BufReader::new(from),
     })
 }
 
