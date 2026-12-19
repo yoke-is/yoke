@@ -287,7 +287,7 @@ fn tracker_with(made: &[&[&str]]) -> Option<(tempfile::TempDir, Bd)> {
     }) else {
         assert!(
             std::env::var_os("CI").is_none(),
-            "CI must have bd on PATH: these tests would otherwise pass without checking anything"
+            "CI must have bd on PATH (ci.yml's Install bd step): these tests would otherwise pass without checking anything"
         );
         eprintln!("skipped: this machine has no bd");
         return None;
