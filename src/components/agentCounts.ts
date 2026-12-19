@@ -6,8 +6,9 @@ import { countMarks, countParts, countsLabel, markOf, type MarkCounts } from "..
 
 /** How many of `rows` (agent rows) are drawn in each mark colour, and how many are stopped. */
 export function rowCounts(rows: Iterable<Element>): MarkCounts {
-  const all = [...rows];
-  return countMarks(all.map((r) => markOf(r.className)), all.filter((r) => r.hasAttribute("data-stopped")).length);
+  const marks = [...rows].map((r) => ({ color: markOf(r.className), stopped: r.hasAttribute("data-stopped") }));
+  // A stopped agent is drawn gray; only a gray one is counted as stopped, so the word always fits the gray count.
+  return countMarks(marks.map((m) => m.color), marks.filter((m) => m.stopped && m.color === "gray").length);
 }
 
 /** The counts as a run of coloured squares, each with its number; null for no agents. */
