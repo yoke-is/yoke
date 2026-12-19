@@ -2520,6 +2520,11 @@ mockIPC(async (cmd, args) => {
     case "room_link_revoke":
       mockLinks.set(a.id, (mockLinks.get(a.id) ?? []).filter((l) => l.id !== a.link));
       return false;
+    case "room_links_revoke_all": {
+      const n = (mockLinks.get(a.id) ?? []).length;
+      mockLinks.delete(a.id);
+      return { links: n, invites: 0 };
+    }
     // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.
     case "room_canvas_send":
     case "room_canvas_cursor":
