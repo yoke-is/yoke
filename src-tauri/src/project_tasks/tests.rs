@@ -6,6 +6,9 @@ use std::cell::{Cell, RefCell};
 struct Fake {
     staged: RefCell<Vec<Value>>,
     staged_memories: RefCell<Vec<Value>>,
+    /// The id of the import the batches started, which its finish must name.
+    run: RefCell<Option<String>>,
+    runs: Cell<u32>,
     tasks: RefCell<Vec<Value>>,
     memories: RefCell<Vec<Value>>,
     events: RefCell<Vec<Value>>,
@@ -49,6 +52,11 @@ impl Fake {
             .push(json!({ "seq": seq, "kind": "memory", "ref": key, "data": { "text": text } }));
     }
 
+    fn about(&self, kind: &str, id: Option<&str>) -> Vec<Value> {
+        let is = |e: &&Value| e["kind"] == kind && id.is_none_or(|id| e["ref"] == id);
+        self.events.borrow().iter().filter(is).cloned().collect()
+    }
+
     fn comment(&self, id: &str, by: Value, data: Value) {
         let seq = self.events.borrow().len() + 1;
         let mut event = json!({ "seq": seq, "at": 1_796_342_400_500_u64, "kind": "comment", "ref": id, "data": data });
@@ -89,13 +97,20 @@ impl Server for Fake {
                 if body["first"] == true {
                     self.staged.borrow_mut().clear();
                     self.staged_memories.borrow_mut().clear();
+                    self.run.take();
+                }
+                if self.run.borrow().is_none() {
+                    self.runs.set(self.runs.get() + 1);
+                    *self.run.borrow_mut() = Some(format!("run-{}", self.runs.get()));
                 }
                 for (held, name) in [(&self.staged, "tasks"), (&self.staged_memories, "memories")] {
                     let sent = body[name].as_array().cloned().unwrap_or_default();
                     assert!(sent.len() <= BATCH_TASKS);
                     held.borrow_mut().extend(sent);
                 }
-                Ok(count())
+                let mut held = count();
+                held["import"] = json!(*self.run.borrow());
+                Ok(held)
             }
             ("GET", "/import") if self.staged.borrow().is_empty() => {
                 Ok(json!({ "tasks": [], "memories": *self.staged_memories.borrow(), "next": null }))
@@ -125,7 +140,14 @@ impl Server for Fake {
                 Ok(answer)
             }
             ("POST", "/import/finish") => {
-                assert_eq!(body.unwrap(), count());
+                let body = body.unwrap();
+                let run = self.run.take();
+                if run.is_none() || body["import"] != json!(run) {
+                    return refuse("import_unknown");
+                }
+                assert_eq!(body["tasks"], count()["tasks"]);
+                assert_eq!(body["comments"], count()["comments"]);
+                assert_eq!(body["memories"], count()["memories"]);
                 for mut t in self.staged.take() {
                     let id = t["id"].as_str().unwrap().to_string();
                     let comments = t.as_object_mut().unwrap().remove("comments").unwrap();
@@ -148,8 +170,22 @@ impl Server for Fake {
                 Ok(json!({ "seq": self.events.borrow().len() }))
             }
             ("GET", "/members") => Ok(json!({ "members": [{ "id": "user_ada", "name": "Ada" }] })),
-            ("GET", "/tasks") => Ok(json!({ "tasks": *self.tasks.borrow() })),
+            ("GET", "/tasks") => {
+                let mut comments = BTreeMap::<String, usize>::new();
+                for e in self.about("comment", None) {
+                    *comments
+                        .entry(e["ref"].as_str().unwrap().into())
+                        .or_default() += 1;
+                }
+                Ok(json!({ "tasks": *self.tasks.borrow(), "comments": comments }))
+            }
             ("GET", "/memories") => Ok(json!({ "memories": *self.memories.borrow() })),
+            ("GET", one) if one.starts_with("/tasks/") => {
+                let id = one.strip_prefix("/tasks/");
+                Ok(
+                    json!({ "changes": self.about("task", id), "comments": self.about("comment", id) }),
+                )
+            }
             ("GET", "/events") => {
                 let since = after("since=").unwrap();
                 let events = self.events.borrow();
@@ -443,10 +479,147 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
         Mirrored {
             seq: 10,
             put_back: vec!["tt-3".into()],
-            only_in_bd: vec!["tt-9".into()]
+            only_in_bd: vec!["tt-9".into()],
+            ..Default::default()
         }
     );
     assert_eq!(bd.tasks().unwrap()["tt-3"], now["tt-3"]);
+}
+
+/// Gets a task into a locked bd the way `bd import` and `bd dolt pull` do, with no override.
+fn slip_in(bd: &Bd, task: &Task, comments: &[Value]) {
+    let row = task.to_bd(comments).to_string();
+    bd.run(&["import", "--allow-stale", "-"], Some(&row))
+        .unwrap();
+}
+
+#[test]
+fn nothing_that_is_only_in_bd_goes_unnamed() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    let before = bd.tasks().unwrap();
+    let extra =
+        json!({ "author": "fern", "text": "Only here", "created_at": "2026-12-05T00:00:00Z" });
+
+    // Changed in bd, and then on the server too, which is the later of the two.
+    bd.write(&["update", "tt-3", "--title", "Forced"], None)
+        .unwrap();
+    server.change(
+        "tt-3",
+        json!({ "title": "Server's", "updated_at": "2099-01-01T00:00:00Z" }),
+    );
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    assert_eq!(
+        done,
+        Mirrored {
+            seq: 5,
+            put_back: vec!["tt-3".into()],
+            ..Default::default()
+        }
+    );
+    // A change only the server made isn't anyone's in bd.
+    server.change(
+        "tt-3",
+        json!({ "title": "Again", "updated_at": "2099-01-02T00:00:00Z" }),
+    );
+    let done = mirror(&bd, &server, 5).unwrap();
+    assert_eq!(
+        done,
+        Mirrored {
+            seq: 6,
+            ..Default::default()
+        }
+    );
+
+    // A comment that got in is named for as long as it is only here.
+    slip_in(&bd, &before["tt-2"], &[extra]);
+    for _ in 0..2 {
+        let done = mirror(&bd, &server, 6).unwrap();
+        assert_eq!(
+            done,
+            Mirrored {
+                seq: 6,
+                comments_only_in_bd: vec!["tt-2".into()],
+                ..Default::default()
+            }
+        );
+    }
+
+    // A renamed task comes back with its comments.
+    bd.run(&["rename", "tt-2", "tt-22"], None).unwrap();
+    let done = mirror(&bd, &server, 6).unwrap();
+    assert_eq!(
+        (done.put_back, done.only_in_bd),
+        (vec!["tt-2".to_string()], vec!["tt-22".to_string()])
+    );
+    assert_eq!(
+        bd.tasks().unwrap()["tt-2"].comments,
+        before["tt-2"].comments
+    );
+}
+
+#[test]
+fn another_macs_unsynced_work_is_named_when_it_first_follows() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let Some((_other, second)) = tracker_with(&[]) else {
+        return;
+    };
+    let tasks = bd.tasks().unwrap();
+    let rows: String = tasks
+        .values()
+        .map(|t| format!("{}\n", t.to_bd(&t.comments)))
+        .collect();
+    second.run(&["import", "-"], Some(&rows)).unwrap();
+    second
+        .run(&["update", "tt-1", "--title", "Unsynced"], None)
+        .unwrap();
+    second.run(&["comment", "tt-3", "Unsynced"], None).unwrap();
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    let done = mirror(&second, &server, 0).unwrap();
+    assert_eq!(done.seq, moved.seq);
+    assert_eq!(done.put_back, ["tt-1"]);
+    assert_eq!(done.comments_only_in_bd, ["tt-3"]);
+    assert_eq!(done.only_in_bd, Vec::<String>::new());
+}
+
+/// Runs itself again with bd pointed at another tracker, so no other test sees those variables.
+#[test]
+fn bd_stays_in_the_projects_folder_whatever_the_environment_says() {
+    if let Ok(folder) = std::env::var("YOKE_TEST_TRACKER") {
+        let bd = Bd {
+            folder: folder.into(),
+            path: var_path(),
+        };
+        assert_eq!(
+            bd.tasks().unwrap().into_keys().collect::<Vec<_>>(),
+            ["tt-1", "tt-2", "tt-3"]
+        );
+        return;
+    }
+    let Some((dir, bd)) = tracker() else { return };
+    let Some((other, _)) = tracker_with(&[]) else {
+        return;
+    };
+    for (name, at) in [("BEADS_DIR", ".beads"), ("BEADS_DB", ".beads/embeddeddolt")] {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "project_tasks::tests::bd_stays_in_the_projects_folder_whatever_the_environment_says"])
+            .env("YOKE_TEST_TRACKER", dir.path())
+            .env("PATH", &bd.path)
+            .env(name, other.path().join(at))
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{name}: {said}"
+        );
+    }
+}
+
+fn var_path() -> String {
+    std::env::var("PATH").unwrap()
 }
 
 #[test]
@@ -593,7 +766,11 @@ fn a_whole_tracker_moves_to_a_live_server() {
     let start = std::time::Instant::now();
     let done = mirror(&bd, &server, moved.seq).unwrap();
     eprintln!("{done:?} in {:?}", start.elapsed());
-    assert_eq!(done.put_back, Vec::<String>::new());
+    let nothing = Mirrored {
+        seq: moved.seq,
+        ..Default::default()
+    };
+    assert_eq!(done, nothing);
     let again = import(&bd, &server).unwrap_err();
     assert!(again.contains("tasks_on_server"), "{again}");
     let refused = bd.run(&["create", "x"], None).unwrap_err();

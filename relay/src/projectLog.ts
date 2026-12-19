@@ -36,7 +36,8 @@ export interface Answer { status: number; body: unknown }
 export interface LogEnv {
   /** Days a request's id is remembered, so sending it again doesn't run it twice. */
   PROJECT_ID_DAYS?: string;
-  /** Days a request to an agent waits to be taken before it expires. */
+  /** Days a request to an agent waits to be taken before it expires, and has once taken to be done
+   *  before it ends unconfirmed. */
   PROJECT_REQUEST_DAYS?: string;
 }
 
@@ -63,18 +64,20 @@ export function days(setting: string | undefined, fallback: number): number {
   return (setting && Number.isFinite(n) && n > 0 ? n : fallback) * DAY_MS;
 }
 
-/** How long a request waits and how long ids are kept, in ms. Ids are always kept longer: were one
- *  forgotten first, a late resend would run a request that had already expired. */
+/** How long a request waits and how long ids are kept, in ms. A request lives at most twice the wait
+ *  (waiting, then taken), and its id is kept at least that long: were one forgotten first, a late
+ *  resend would run a request that had already expired or may have run. */
 export function limits(env: LogEnv): { wait: number; ids: number } {
   const wait = days(env.PROJECT_REQUEST_DAYS, REQUEST_DAYS);
   const ids = days(env.PROJECT_ID_DAYS, ID_DAYS);
-  return { wait, ids: ids > wait ? ids : 2 * wait };
+  return { wait, ids: ids > 2 * wait ? ids : 2 * wait };
 }
 
 /** Where a request to an agent is. It waits until the agent's owner's Mac takes it, or it expires or is
- *  cancelled. `unconfirmed`: taken by someone since removed, so nobody can say whether it ran. */
+ *  cancelled. `unconfirmed`: taken by someone since removed, or taken and not done within the wait,
+ *  so nobody can say whether it ran. */
 export type RequestState = "waiting" | "taken" | "done" | "cancelled" | "expired" | "unconfirmed";
-type RequestRow = { id: string; seq: number; channel: string; by: string; member: string; agent: string; at: number; state: RequestState; reason: string | null };
+type RequestRow = { id: string; seq: number; channel: string; by: string; member: string; agent: string; at: number; taken: number | null; state: RequestState; reason: string | null };
 
 type Fields = Record<string, unknown>;
 const text = (max: number, min = 0) => (v: unknown) => typeof v === "string" && v.length <= max && v.trim().length >= min;
@@ -130,7 +133,7 @@ const CHANNEL_FIELDS: typeof TASK_FIELDS = {
 };
 /** What agents are to remember about the project. The limits are within bd's own, whose copy must take every one. */
 const MEMORY_FIELDS: typeof TASK_FIELDS = {
-  key: text(200, 1),
+  key: (v) => text(200, 1)(v) && !/\p{Cc}/u.test(v as string),
   text: (v) => text(TEXT_MAX, 1)(v) && new TextEncoder().encode(v as string).length < TEXT_MAX,
 };
 /** Events that belong to a channel, named in `ref`: only its readers see them. */
@@ -145,8 +148,28 @@ function checked(body: Fields, allowed: typeof TASK_FIELDS): Fields {
   return body;
 }
 
-/** Every table the log keeps: dropping them erases the project's log. */
-export const LOG_TABLES = ["events", "request_ids", "tasks", "import_tasks", "memories", "import_memories", "channels", "requests"] as const;
+/** Everything the log keeps. Each table it makes is made here, so erasing the log drops every one. */
+export const LOG_SCHEMA = `
+    CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, agent TEXT, kind TEXT NOT NULL, ref TEXT NOT NULL, data TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS events_by_ref ON events (kind, ref, seq);
+    CREATE TABLE IF NOT EXISTS request_ids (id TEXT PRIMARY KEY, by TEXT NOT NULL, at INTEGER NOT NULL, answer TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS request_ids_by_time ON request_ids (at);
+    CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, task TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS import_tasks (id TEXT PRIMARY KEY, task TEXT NOT NULL, comments INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS memories (key TEXT PRIMARY KEY, seq INTEGER NOT NULL, text TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS import_memories (key TEXT PRIMARY KEY, text TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT NOT NULL, agents TEXT, people TEXT);
+    CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT, taken INTEGER);
+    CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
+`;
+
+/** The tables `LOG_SCHEMA` makes. */
+export const logTables = () => [...LOG_SCHEMA.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/gi)].map((m) => m[1]);
+
+/** Erases a project's log: every table its schema makes goes, and the room's own tables stay. */
+export function eraseLog(sql: SqlStorage) {
+  for (const table of logTables()) sql.exec(`DROP TABLE IF EXISTS "${table}"`);
+}
 
 export class ProjectLog {
   private sql: SqlStorage;
@@ -156,19 +179,22 @@ export class ProjectLog {
   /** `host` is the project's creator, who reads every channel. */
   constructor(private storage: DurableObjectStorage, private env: LogEnv, private host: string, private publish: (event: Event) => void) {
     this.sql = storage.sql;
-    this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, agent TEXT, kind TEXT NOT NULL, ref TEXT NOT NULL, data TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS events_by_ref ON events (kind, ref, seq);
-      CREATE TABLE IF NOT EXISTS request_ids (id TEXT PRIMARY KEY, by TEXT NOT NULL, at INTEGER NOT NULL, answer TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS request_ids_by_time ON request_ids (at);
-      CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, task TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS import_tasks (id TEXT PRIMARY KEY, task TEXT NOT NULL, comments INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS memories (key TEXT PRIMARY KEY, seq INTEGER NOT NULL, text TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS import_memories (key TEXT PRIMARY KEY, text TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT NOT NULL, agents TEXT, people TEXT);
-      CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT);
-      CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
-    `);
+    this.sql.exec(LOG_SCHEMA);
+    // When it was taken. A project log made before the column gets it, and what it holds taken has
+    // the whole wait from now, since when it was taken wasn't kept.
+    // Asked of the column itself, as room.ts does, since this runs on every wake.
+    let has = true;
+    try {
+      this.sql.exec("SELECT taken FROM requests LIMIT 0");
+    } catch {
+      has = false;
+    }
+    if (!has) {
+      storage.transactionSync(() => {
+        this.sql.exec("ALTER TABLE requests ADD COLUMN taken INTEGER");
+        this.sql.exec("UPDATE requests SET taken = ? WHERE state = 'taken'", Date.now());
+      });
+    }
   }
 
   /** The number of the newest event. */
@@ -290,10 +316,11 @@ export class ProjectLog {
       .exec<RequestRow & { message: string }>("SELECT r.*, e.data AS message FROM requests r JOIN events e USING (seq) WHERE r.by = ?1 OR r.member = ?1 ORDER BY r.seq", user)
       .toArray()
       .filter((r) => sees({ kind: "request", ref: r.channel } as Event))
-      .map(({ message, reason, member, agent, ...r }) => ({ ...r, to: { member, agent }, text: JSON.parse(message).text, ...(reason && { reason }), ...(r.state === "waiting" && { expires: r.at + wait }) }));
+      .map(({ message, reason, member, agent, taken: _taken, ...r }) => ({ ...r, to: { member, agent }, text: JSON.parse(message).text, ...(reason && { reason }), ...(r.state === "waiting" && { expires: r.at + wait }) }));
   }
 
   private settle(author: Author, r: RequestRow, state: RequestState, reason?: string): number {
+    if (state === "taken") this.sql.exec("UPDATE requests SET taken = ? WHERE id = ?", Date.now(), r.id);
     this.sql.exec("UPDATE requests SET state = ?, reason = ? WHERE id = ?", state, reason ?? null, r.id);
     return this.append(author, "request", r.channel, { id: r.id, state, ...(reason && { reason }) });
   }
@@ -322,15 +349,19 @@ export class ProjectLog {
     return { status: 200, body: { expired: waiting.map((r) => r.id) } };
   }
 
-  /** Expires what has waited too long. */
+  /** Expires what has waited too long, and ends as unconfirmed what was taken as long ago and
+   *  never done: its Mac may have stopped before saying so. Neither is ever sent again. */
   expire(now: number) {
-    const late = this.each("state = 'waiting' AND at <= ?", now - limits(this.env).wait);
-    if (late.length) this.commit(() => late.forEach((r) => this.settle(SERVER, r, "expired", "time")));
+    const since = now - limits(this.env).wait;
+    const late = this.each("(state = 'waiting' AND at <= ?1) OR (state = 'taken' AND coalesce(taken, at) <= ?1)", since);
+    if (late.length) this.commit(() => late.forEach((r) => this.settle(SERVER, r, r.state === "taken" ? "unconfirmed" : "expired", "time")));
   }
 
-  /** When the oldest waiting request expires, or Infinity. */
+  /** When the oldest waiting or taken request runs out of time, or Infinity. */
   due(): number {
-    const { at } = this.sql.exec<{ at: number | null }>("SELECT min(at) AS at FROM requests WHERE state = 'waiting'").one();
+    const { at } = this.sql
+      .exec<{ at: number | null }>("SELECT min(CASE state WHEN 'taken' THEN coalesce(taken, at) ELSE at END) AS at FROM requests WHERE state IN ('waiting', 'taken')")
+      .one();
     return at === null ? Infinity : at + limits(this.env).wait;
   }
 
@@ -342,6 +373,8 @@ export class ProjectLog {
     if (id === GENERAL) throw new Refused("general", 409);
     const was = id === null ? null : this.channel(author.user, id);
     if (!was && changes.name === undefined) throw new Refused("bad_name", 400);
+    // Opening it would show everyone what was said in private.
+    if (was?.people && changes.people === null) throw new Refused("private", 409);
     if (changes.people) {
       // Whoever makes or changes a private channel stays in it, so it never closes behind them.
       changes.people = [...new Set([...changes.people, author.user])].filter((p) => p !== this.host);
@@ -358,6 +391,11 @@ export class ProjectLog {
       for (const member of was.people ?? members) if (member !== this.host && !now.people.includes(member)) this.append(author, "channel_left", ref, { member });
     }
     return { status: was ? 200 : 201, body: { id: ref, seq } };
+  }
+
+  /** The project is now called `name`, which the room keeps. */
+  rename(author: Author, name: string): Answer {
+    return { status: 200, body: { seq: this.append(author, "project", "name", { name }) } };
   }
 
   /** Records that someone's role in the project is now `role`, or that they are no longer let in. */
@@ -384,10 +422,15 @@ export class ProjectLog {
     return this.sql.exec<{ seq: number; task: string }>("SELECT seq, task FROM tasks ORDER BY rowid").toArray().map(taskOf);
   }
 
-  /** A task with its comments, which live only in the log. */
-  task(id: string): { task: Fields; comments: Event[] } {
-    const comments = this.sql.exec<Row>("SELECT * FROM events WHERE kind = 'comment' AND ref = ? ORDER BY seq", id).toArray().map(eventOf);
-    return { task: this.read(id), comments };
+  /** How many comments each task that has any has. */
+  commentCounts(): Record<string, number> {
+    return Object.fromEntries(this.sql.exec<{ ref: string; n: number }>("SELECT ref, count(*) AS n FROM events WHERE kind = 'comment' GROUP BY ref").toArray().map((r) => [r.ref, r.n]));
+  }
+
+  /** A task with its changes and comments, which live only in the log. */
+  task(id: string): { task: Fields; changes: Event[]; comments: Event[] } {
+    const about = (kind: string) => this.sql.exec<Row>("SELECT * FROM events WHERE kind = ? AND ref = ? ORDER BY seq", kind, id).toArray().map(eventOf);
+    return { task: this.read(id), changes: about("task"), comments: about("comment") };
   }
 
   private read(id: string): Fields & { seq: number } {
