@@ -11,23 +11,23 @@
 use super::contract::{self, Message};
 use super::log::now_secs;
 use super::tree;
+use crate::adapters::{adapter, Access, Launch, Live, Session, Spec, Vendor};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The fd an agent finds its per-agent connection on, also named in `YOKE_NODE_FD`.
 pub const AGENT_FD: i32 = 3;
 /// What an agent may ask on its per-agent connection.
 pub const AGENT_TOOLS: &[&str] = &["whoami", "report"];
-/// The runtimes `agent.start` takes.
-pub const RUNTIMES: &[&str] = &["claude"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -52,6 +52,9 @@ pub struct Agent {
     pub pid: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
+    /// Its runtime's id for the conversation, which outlives the process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     pub at: u64,
 }
 
@@ -82,27 +85,18 @@ fn claude() -> String {
     "claude".into()
 }
 
-/// The program and arguments that run `s` headless. Nothing here widens what the runtime may do:
-/// no permission flags, so it asks for nothing beyond its own defaults.
-pub fn command_line(s: &Start) -> Result<(String, Vec<String>), String> {
-    match s.runtime.as_str() {
-        "claude" => {
-            let mut args = vec![
-                "-p".to_string(),
-                s.prompt.clone(),
-                "--output-format".into(),
-                "stream-json".into(),
-                "--verbose".into(),
-            ];
-            if let Some(m) = &s.model {
-                args.extend(["--model".into(), m.clone()]);
-            }
-            Ok(("claude".into(), args))
-        }
-        other => Err(format!(
-            "This Mac's Yoke node doesn't run {other:?} agents yet."
-        )),
-    }
+/// A session with the runtime `s` names. Every agent gets its own folder and no more: raising what
+/// an agent may do needs the person, so a request can't ask for it.
+pub fn session(s: &Start) -> Result<Session, String> {
+    let vendor = Vendor::named(&s.runtime)
+        .ok_or_else(|| format!("This Mac's Yoke node doesn't run {:?} agents.", s.runtime))?;
+    let spec = Spec {
+        folder: PathBuf::from(&s.folder),
+        access: Access::Folder,
+        model: s.model.clone(),
+        resume: None,
+    };
+    Ok(Session::new(adapter(vendor, spec)))
 }
 
 impl Start {
@@ -119,13 +113,15 @@ impl Start {
         if self.prompt.trim().is_empty() {
             return Err("an agent starts with something to do".into());
         }
-        command_line(self).map(drop)
+        session(self).map(drop)
     }
 }
 
 pub struct Agents {
     dir: PathBuf,
     by_id: BTreeMap<String, Agent>,
+    /// The running agents this node can talk to: the ones it started since it started itself.
+    live: BTreeMap<String, Arc<Live<ChildStdin>>>,
 }
 
 impl Agents {
@@ -147,7 +143,11 @@ impl Agents {
                 _ => {}
             }
         }
-        let a = Agents { dir, by_id };
+        let a = Agents {
+            dir,
+            by_id,
+            live: BTreeMap::new(),
+        };
         a.save()?;
         Ok(a)
     }
@@ -165,7 +165,29 @@ impl Agents {
     }
 
     pub fn list(&self) -> Vec<Agent> {
-        self.by_id.values().cloned().collect()
+        let mut all: Vec<Agent> = self.by_id.values().cloned().collect();
+        // Nothing waits for the exit of an agent left from before the node restarted.
+        for a in all.iter_mut().filter(|a| a.life == Life::Running) {
+            if !self.live.contains_key(&a.id) && !a.pid.is_some_and(still_ours) {
+                a.life = Life::Exited;
+            }
+        }
+        all
+    }
+
+    pub fn live(&self, id: &str) -> Option<Arc<Live<ChildStdin>>> {
+        self.live.get(id).cloned()
+    }
+
+    pub fn set_live(&mut self, id: &str, live: Arc<Live<ChildStdin>>) {
+        self.live.insert(id.into(), live);
+    }
+
+    pub fn set_session(&mut self, id: &str, session: String) -> io::Result<()> {
+        if let Some(a) = self.by_id.get_mut(id) {
+            a.session = Some(session);
+        }
+        self.save()
     }
 
     /// Every agent still running.
@@ -194,6 +216,7 @@ impl Agents {
                 life: Life::Starting,
                 pid: None,
                 code: None,
+                session: None,
                 at: now_secs(),
             },
         );
@@ -207,6 +230,9 @@ impl Agents {
         pid: Option<i32>,
         code: Option<i32>,
     ) -> io::Result<()> {
+        if life != Life::Running {
+            self.live.remove(id);
+        }
         if let Some(a) = self.by_id.get_mut(id) {
             // A stopped agent stays stopped, whatever its exit says after.
             if a.life == Life::Stopped && life == Life::Exited {
@@ -232,13 +258,29 @@ fn still_ours(pid: i32) -> bool {
 pub struct Spawned {
     pub child: std::process::Child,
     pub conn: UnixStream,
+    pub stdin: ChildStdin,
+    pub stdout: BufReader<Logged>,
 }
 
-/// Start `program args` in `folder` as the leader of a new session, its output appended to
+/// An agent's stdout, with a copy of what is read from it kept in its output file.
+pub struct Logged {
+    from: ChildStdout,
+    to: fs::File,
+}
+
+impl Read for Logged {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.from.read(buf)?;
+        // The agent goes on without the copy, as on a full disk.
+        let _ = self.to.write_all(&buf[..n]);
+        Ok(n)
+    }
+}
+
+/// Start `launch` in `folder` as the leader of a new session, its output appended to
 /// `output`, its per-agent connection on fd 3, and `path` as its PATH.
 pub fn spawn(
-    program: &str,
-    args: &[String],
+    launch: &Launch,
     folder: &Path,
     output: &Path,
     path: &str,
@@ -256,14 +298,17 @@ pub fn spawn(
         use std::os::fd::AsRawFd;
         agent_end.as_raw_fd()
     };
-    let mut cmd = Command::new(program);
-    cmd.args(args)
+    let mut cmd = Command::new(launch.program);
+    for name in launch.unset {
+        cmd.env_remove(name);
+    }
+    cmd.args(&launch.args)
         .current_dir(folder)
         .env("PATH", path)
         .env("YOKE_NODE_FD", AGENT_FD.to_string())
         .env("YOKE_AGENT", agent)
-        .stdin(Stdio::null())
-        .stdout(out)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .stderr(err);
     // SAFETY: only async-signal-safe calls (setsid, dup2, close) run between fork and exec.
     unsafe {
@@ -283,11 +328,15 @@ pub fn spawn(
             Ok(())
         });
     }
-    let child = cmd.spawn()?;
+    let mut child = cmd.spawn()?;
     drop(agent_end);
+    let stdin = child.stdin.take().expect("stdin piped");
+    let from = child.stdout.take().expect("stdout piped");
     Ok(Spawned {
         child,
         conn: node_end,
+        stdin,
+        stdout: BufReader::new(Logged { from, to: out }),
     })
 }
 

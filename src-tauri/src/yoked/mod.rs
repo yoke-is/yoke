@@ -17,7 +17,8 @@ pub mod server;
 pub mod tree;
 pub mod watch;
 
-use agents::{Life, Outcome, Start};
+use crate::adapters::{Event, Live};
+use agents::{Agent, Life, Outcome, Start};
 use done::State;
 use serde_json::{json, Map, Value};
 use server::Server;
@@ -58,6 +59,10 @@ pub fn run(
 ) -> (State, String) {
     match method {
         "agent.start" => start_agent(shared, id, params),
+        "agent.send" => {
+            let field = |name| params.get(name).and_then(Value::as_str).unwrap_or("");
+            send_to_agent(shared, field("agent"), field("text"))
+        }
         "agent.stop" => {
             let agent = params.get("agent").and_then(Value::as_str).unwrap_or("");
             stop_agent(shared, agent)
@@ -107,6 +112,45 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     }
 }
 
+/// `agent.send`: give a running agent another message. Done means the agent's runtime has it or
+/// that it waits behind the turn running now; `agent.turn` says how its turn ended.
+fn send_to_agent(shared: &Shared, id: &str, text: &str) -> (State, String) {
+    let live = shared.lock().agents.live(id);
+    match live.map(|l| l.send(text)) {
+        Some(Ok(())) => (State::Done, "queued".into()),
+        Some(Err(e)) => (State::Failed, format!("couldn't reach the agent: {e}")),
+        None => (State::Failed, "That agent isn't running here.".into()),
+    }
+}
+
+/// Record what an agent's runtime said, for every attached client.
+fn heard(shared: &Shared, a: &Agent, pid: i32, event: Event) {
+    let (kind, mut body) = match event {
+        Event::Session(session) => {
+            if let Err(e) = shared.lock().agents.set_session(&a.id, session) {
+                eprintln!("yoked: couldn't save agent {}: {e}", a.id);
+            }
+            return;
+        }
+        Event::TurnEnded { outcome, text } => {
+            let outcome = format!("{outcome:?}").to_lowercase();
+            ("agent.turn", json!({"outcome": outcome, "text": text}))
+        }
+        Event::Refused(what) => ("agent.refused", json!({"text": what})),
+        Event::Broken(why) => ("agent.broken", json!({"text": why})),
+        Event::Ready | Event::TurnStarted | Event::Text(_) => return,
+    };
+    body["kind"] = kind.into();
+    body["agent"] = a.id.clone().into();
+    body["name"] = a.name.clone().into();
+    body["project"] = a.project.clone().into();
+    let _ = shared.lock().record(body);
+    // It can never take a message, so it doesn't stay up looking like it might.
+    if kind == "agent.broken" {
+        tree::end(pid, shared.grace);
+    }
+}
+
 /// `agent.start`: spawn the agent as its request `id`, with its per-agent connection served on a
 /// thread of its own and its exit recorded when it comes.
 fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (State, String) {
@@ -119,10 +163,11 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
             )
         }
     };
-    let (program, args) = match agents::command_line(&start) {
-        Ok(c) => c,
+    let session = match agents::session(&start) {
+        Ok(s) => s,
         Err(e) => return (State::Failed, e),
     };
+    let launch = session.launch();
     let output = {
         let mut s = shared.lock();
         if let Err(e) = s.agents.begin(id, &start) {
@@ -130,20 +175,16 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         }
         s.agents.output(id)
     };
-    let spawned = agents::spawn(
-        &program,
-        &args,
-        Path::new(&start.folder),
-        &output,
-        &shared.path,
-        id,
-    );
+    let spawned = agents::spawn(&launch, Path::new(&start.folder), &output, &shared.path, id);
     let mut s = shared.lock();
     let mut sp = match spawned {
         Ok(sp) => sp,
         Err(e) => {
             let _ = s.agents.set(id, Life::Exited, None, None);
-            return (State::Failed, format!("couldn't start {program}: {e}"));
+            return (
+                State::Failed,
+                format!("couldn't start {}: {e}", launch.program),
+            );
         }
     };
     let pid = sp.child.id() as i32;
@@ -160,6 +201,17 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     if late {
         stop_agent(shared, id);
         return (State::Failed, server::STOPPED.into());
+    }
+    // An agent that is already gone fails these writes, and its exit is recorded below.
+    if let Ok(live) = Live::open(session, sp.stdin) {
+        let live = Arc::new(live);
+        let _ = live.send(&start.prompt);
+        shared.lock().agents.set_live(id, live.clone());
+        let (sh, who, stdout) = (shared.clone(), agent.clone(), sp.stdout);
+        // one-shot: reads one agent's output until it exits.
+        std::thread::spawn(move || {
+            let _ = live.pump(stdout, |event| heard(&sh, &who, pid, event));
+        });
     }
     let sh = shared.clone();
     let conn = sp.conn;

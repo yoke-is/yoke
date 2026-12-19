@@ -767,3 +767,122 @@ fn an_agents_connection_reaches_only_its_own_tools() {
     assert_eq!(reports.iter().filter(|r| r["agent"] == "a1").count(), 1);
     c.ask("s", "stop", json!({}));
 }
+
+/// A stand-in `claude` that answers every message with `echo` and its access flag.
+const ECHO_CLAUDE: &str = r#"#!/bin/sh
+case "$*" in *--restricted*) access=folder ;; *) access=more ;; esac
+while read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"open"}}' ;;
+    *) echo '{"type":"system","subtype":"init","session_id":"c-1"}'
+       echo '{"type":"result","subtype":"success","is_error":false,"result":"echo '$access'"}' ;;
+  esac
+done
+"#;
+
+/// A stand-in `codex app-server` that does the same; its thread won't start in a folder named
+/// `refused`.
+const ECHO_CODEX: &str = r#"#!/bin/sh
+turn() { echo '{"method":"turn/'$1'","params":{"threadId":"x-1","turn":{"id":"u1","status":"completed"}}}'; }
+while read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"id":1,"result":{}}' ;;
+    *thread/start*)
+      case "$line" in *yoke-folder*) access=folder ;; *) access=more ;; esac
+      case "$PWD" in
+        */refused) echo '{"id":2,"error":{"code":5,"message":"no"}}' ;;
+        *) echo '{"id":2,"result":{"thread":{"id":"x-1"}}}' ;;
+      esac ;;
+    *turn/start*)
+      turn started
+      echo '{"method":"item/completed","params":{"threadId":"x-1","item":{"type":"agentMessage","text":"echo '$access'"}}}'
+      turn completed ;;
+  esac
+done
+"#;
+
+fn echo_node(home: &Path) -> Node {
+    use std::os::unix::fs::PermissionsExt;
+    let n = agent_node(home);
+    for (name, script) in [("claude", ECHO_CLAUDE), ("codex", ECHO_CODEX)] {
+        let f = home.join("bin").join(name);
+        fs::write(&f, script).unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    n
+}
+
+/// The events of `kind` about `agent`, once there are `n`.
+fn agent_events(node: &Node, agent: &str, kind: &str, n: usize) -> Vec<Value> {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let all = node.shared.lock().events_after(0).unwrap();
+        let mine = all.iter().map(body);
+        let got: Vec<Value> = mine
+            .filter(|b| b["kind"] == kind && b["agent"] == agent)
+            .collect();
+        if got.len() >= n {
+            return got;
+        }
+        assert!(Instant::now() < until, "{kind} of {agent}: {all:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_node_runs_both_runtimes_the_same_way() {
+    let home = tempfile::tempdir().unwrap();
+    let n = echo_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    for (runtime, session) in [("claude", "c-1"), ("codex", "x-1")] {
+        let r = c.ask(
+            runtime,
+            "agent.start",
+            json!({"name": runtime, "project": "p1", "folder": home.path(),
+                "runtime": runtime, "prompt": "work"}),
+        );
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+        let turn = &agent_events(&n, runtime, "agent.turn", 1)[0];
+        assert_eq!(turn["outcome"], "completed", "{turn}");
+        // It works in its own folder only, whatever the runtime.
+        assert_eq!(turn["text"], "echo folder", "{turn}");
+        let send = json!({"agent": runtime, "text": "more"});
+        let r = c.ask(&format!("{runtime}-2"), "agent.send", send.clone());
+        assert_eq!(body(&r)["result"], "queued", "{r:?}");
+        agent_events(&n, runtime, "agent.turn", 2);
+        let a = n.shared.lock().agents.get(runtime).cloned().unwrap();
+        assert_eq!(a.session.as_deref(), Some(session));
+        let output = fs::read_to_string(n.shared.lock().agents.output(runtime)).unwrap();
+        assert!(output.contains("echo folder"), "{output}");
+
+        let r = c.ask(
+            &format!("{runtime}-3"),
+            "agent.stop",
+            json!({"agent": runtime}),
+        );
+        assert_eq!(body(&r)["result"], "cancelled");
+        let r = c.ask(&format!("{runtime}-4"), "agent.send", send);
+        assert_eq!(body(&r)["ok"], false, "{r:?}");
+    }
+}
+
+#[test]
+fn an_agent_whose_runtime_refuses_to_open_says_so_and_ends() {
+    let home = tempfile::tempdir().unwrap();
+    let n = echo_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let folder = home.path().join("refused");
+    fs::create_dir_all(&folder).unwrap();
+    let mut c = Client::connected(&n);
+    c.ask(
+        "a1",
+        "agent.start",
+        json!({"name": "a1", "project": "p1", "folder": folder, "runtime": "codex",
+            "prompt": "work"}),
+    );
+    agent_events(&n, "a1", "agent.broken", 1);
+    agent_events(&n, "a1", "agent.exited", 1);
+    let list = c.ask("l", "agent.list", json!({}));
+    assert_eq!(body(&list)["agents"][0]["life"], "exited");
+}

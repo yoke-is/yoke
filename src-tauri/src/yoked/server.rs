@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Requests that change something: each runs once by id.
-const EFFECTS: &[&str] = &["stop", "resume", "agent.start", "agent.stop"];
+const EFFECTS: &[&str] = &["stop", "resume", "agent.start", "agent.send", "agent.stop"];
 /// Everything else this node takes.
 const OTHERS: &[&str] = &["connect", "attach", "ack", "node.status", "agent.list"];
 /// What a stopped node still takes.
@@ -391,7 +391,7 @@ impl Server {
                 reply(Message::ok(id, b))
             }
             "agent.list" => reply(Message::ok(id, json!({"agents": self.agents.list()}))),
-            "stop" | "resume" | "agent.start" | "agent.stop" => {
+            "stop" | "resume" | "agent.start" | "agent.send" | "agent.stop" => {
                 if method == "agent.start" {
                     let start = serde_json::from_value::<super::agents::Start>(Value::Object(
                         params.clone(),
@@ -402,8 +402,12 @@ impl Server {
                         return reply(Message::error(id, &e));
                     }
                 }
-                if method == "agent.stop" && !params.get("agent").is_some_and(Value::is_string) {
+                let names = |field: &str| params.get(field).is_some_and(Value::is_string);
+                if method == "agent.stop" && !names("agent") {
                     return reply(Message::error(id, "agent.stop names the agent"));
+                }
+                if method == "agent.send" && !(names("agent") && names("text")) {
+                    return reply(Message::error(id, "agent.send sends agent and text"));
                 }
                 if let Some(e) = self.done.begin(id)? {
                     return reply(response(&e));
