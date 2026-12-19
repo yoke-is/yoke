@@ -385,6 +385,13 @@ impl Follower {
     }
 }
 
+/// Which socket file the node in `dir` serves on, if any.
+fn socket_of(dir: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(dir.join(contract::CALL_SOCKET)).ok()?;
+    Some((m.dev(), m.ino()))
+}
+
 fn follow(
     dir: &Path,
     want: &Want,
@@ -409,8 +416,14 @@ fn follow(
                     continue;
                 }
                 drop(w);
+                let before = socket_of(dir);
                 updated = update();
                 w = m.lock().unwrap_or_else(|e| e.into_inner());
+                // A node an update installed starts unstopped, so a Stop the old one took goes
+                // again. Each node binds a socket of its own, so a new one means a new node.
+                if last && w.is_none() && socket_of(dir).is_some_and(|s| Some(s) != before) {
+                    *w = Some(true);
+                }
                 if w.is_none() && !updated {
                     let waited = wake.wait_timeout(w, UPDATE_EVERY);
                     w = waited.unwrap_or_else(|e| e.into_inner()).0;
@@ -732,6 +745,40 @@ mod tests {
         }
         assert_eq!(*seen.lock().unwrap(), ["resume", "resume"]);
         assert!(calls.try_recv().is_err(), "done is done");
+    }
+
+    #[test]
+    fn a_stop_the_old_node_took_goes_again_to_the_node_an_update_installs() {
+        let d = tempfile::tempdir().unwrap();
+        let old = node(d.path(), |_, _| false, None);
+        let (tx, calls) = std::sync::mpsc::channel();
+        let dir = d.path().to_path_buf();
+        let mut n = 0;
+        // The first update finds the old node busy; the second replaces it.
+        let f = Follower::new(
+            d.path().to_path_buf(),
+            move || {
+                n += 1;
+                let new = (n == 2).then(|| node(&dir, |_, _| false, None));
+                tx.send(new).unwrap();
+                n == 2
+            },
+            |_| {},
+        );
+        let soon = Duration::from_secs(10);
+        assert!(calls.recv_timeout(soon).unwrap().is_none());
+        f.set(true);
+        let new = calls.recv_timeout(soon).unwrap().unwrap();
+        let until = Instant::now() + soon;
+        while new.lock().unwrap().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(*old.lock().unwrap(), ["stop agents"]);
+        assert_eq!(
+            *new.lock().unwrap(),
+            ["stop agents"],
+            "the new node never took the Stop"
+        );
     }
 
     #[test]
