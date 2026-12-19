@@ -1119,7 +1119,8 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
 }
 
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and
- *  `mem:<key>` as memory pills that open it in the Memory view. */
+ *  `mem:<key>` as memory pills that open it in the Memory view. An agent wrote it, so a bare
+ *  `#1234` that GitHub confirms is a pull request becomes its pill. */
 function paragraphs(p: Project, text: string, scope: string, images?: ImageTools): HTMLElement[] {
   return markdown(
     text,
@@ -1133,6 +1134,8 @@ function paragraphs(p: Project, text: string, scope: string, images?: ImageTools
     scope,
     images,
     p.id,
+    undefined,
+    true,
   );
 }
 
