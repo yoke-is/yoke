@@ -227,7 +227,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** Brings a room made by an older relay up to this schema: the invite expiry index, the
    *  invites' and members' `role` columns, the invites' `reusable` and `created` columns, the
-   *  members' `invite` column and its index, the people's `photo` and `issuer` columns, the
+   *  members' `invite` column and its index, the people's `photo`, `issuer` and `addresses` columns, the
    *  `removed` table, the frame backlog, and the key rows and epoch announcements. */
   private upgrade() {
     // Runs on every wake from hibernation, so each check reads at most one row: a column or table is
@@ -242,6 +242,7 @@ export class Room extends DurableObject<RoomEnv> {
       ["members", "invite", "TEXT"],
       ["people", "photo", "TEXT"],
       ["people", "issuer", "TEXT NOT NULL DEFAULT ''"],
+      ["people", "addresses", "TEXT NOT NULL DEFAULT '[]'"],
     ];
     for (const [t, col, type] of added) {
       if (!this.has(`SELECT ${col} FROM ${t} LIMIT 0`)) this.sql.exec(`ALTER TABLE ${t} ADD COLUMN ${col} ${type}`);
@@ -332,7 +333,7 @@ export class Room extends DurableObject<RoomEnv> {
       CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, admitted INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '${DEFAULT_ROLE}', invite TEXT);
       CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite);
       CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY);
-      CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL, photo TEXT, issuer TEXT NOT NULL DEFAULT '');
+      CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, checked INTEGER NOT NULL, photo TEXT, issuer TEXT NOT NULL DEFAULT '', addresses TEXT NOT NULL DEFAULT '[]');
       CREATE TABLE IF NOT EXISTS frames (seq INTEGER PRIMARY KEY, ts INTEGER NOT NULL, frame TEXT NOT NULL, yjs INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS frames_by_class ON frames (yjs, seq);
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE, name TEXT NOT NULL, env TEXT NOT NULL, created INTEGER NOT NULL, seen INTEGER NOT NULL);
@@ -356,10 +357,11 @@ export class Room extends DurableObject<RoomEnv> {
   private remember(user: string, p: Person | null): boolean {
     const had = this.sql.exec<{ name: string; photo: string | null }>("SELECT name, photo FROM people WHERE id = ?", user).toArray()[0];
     this.sql.exec(
-      `INSERT INTO people (id, role, name, email, checked, photo, issuer) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+      `INSERT INTO people (id, role, name, email, checked, photo, issuer, addresses) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, coalesce(?8, '[]'))
        ON CONFLICT (id) DO UPDATE SET role = ?2, name = coalesce(nullif(?3, ''), name), email = coalesce(nullif(?4, ''), email), checked = ?5,
-         photo = CASE WHEN ?2 = '' THEN photo ELSE ?6 END, issuer = ?7`,
+         photo = CASE WHEN ?2 = '' THEN photo ELSE ?6 END, issuer = ?7, addresses = coalesce(?8, addresses)`,
       user, p?.role ?? "", p?.name ?? "", p?.email ?? "", Date.now(), p?.photo ?? null, p?.issuer ?? "",
+      p?.verified ? JSON.stringify(p.verified) : null,
     );
     return !!p && !!had && (had.name !== (p.name || had.name) || had.photo !== (p.photo ?? null));
   }
@@ -777,6 +779,11 @@ export class Room extends DurableObject<RoomEnv> {
   private takeOut(member: string, code: number, reason: string): boolean {
     const had = this.access(member);
     if (!this.sql.exec("DELETE FROM members WHERE id = ?", member).rowsWritten) return false;
+    // An invite still waiting for an address of theirs would let them straight back in from another account.
+    this.sql.exec(
+      "DELETE FROM address_invites WHERE address IN (SELECT lower(email) FROM people WHERE id = ?1 UNION SELECT value FROM people, json_each(people.addresses) WHERE people.id = ?1)",
+      member,
+    );
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     forgetMemberKeys(this.sql, member);
     this.sql.exec(
@@ -962,10 +969,23 @@ export class Room extends DurableObject<RoomEnv> {
     const address = inviteAddress(email);
     if (!address) return error("bad_email", 400);
     if (!ROOM_ROLES.includes(role as RoomRole)) return error("bad_role", 400);
-    const waiting = this.addressInvites();
-    if (waiting.length >= ADDRESS_INVITES_MAX && !waiting.some((i) => i.address === address)) return error("too_many_invites", 409);
-    const invite = { address, id: randomHex(8), role: role as RoomRole, created: Date.now() };
-    this.sql.exec("INSERT OR REPLACE INTO address_invites (address, id, role, created) VALUES (?, ?, ?, ?)", invite.address, invite.id, invite.role, invite.created);
+    const invite = { id: randomHex(8), role: role as RoomRole, created: Date.now() };
+    let answer: Answer;
+    try {
+      const { author, id } = authored(caller.user, body);
+      // The kept answer leaves the address out, so the project holds it only while the invite waits.
+      answer = this.log.once(author, id, () => {
+        const waiting = this.addressInvites();
+        if (waiting.length >= ADDRESS_INVITES_MAX && !waiting.some((i) => i.address === address)) throw new Refused("too_many_invites", 409);
+        this.sql.exec("INSERT OR REPLACE INTO address_invites (address, id, role, created) VALUES (?, ?, ?, ?)", address, invite.id, invite.role, invite.created);
+        return { status: 201, body: invite };
+      });
+    } catch (e) {
+      if (e instanceof Refused) return error(e.code, e.status);
+      throw e;
+    }
+    // Sent again: it was made, and emailed or not, the first time.
+    if ((answer.body as typeof invite).id !== invite.id) return json({ ...(answer.body as typeof invite), email: address }, 201);
     await this.schedule();
     await invitedAt(this.env, address).noteProject(this.meta("room")!);
     const app = webAppForRelay(origin);
@@ -974,7 +994,7 @@ export class Room extends DurableObject<RoomEnv> {
       const mail = addressInviteMail({ inviter: caller.person.name, project: this.meta("name") ?? "", role: invite.role, to: address, app });
       emailed = (await sendInviteEmail(this.env, { to: address, replyTo: caller.person.email, ...mail })).ok;
     }
-    return json({ id: invite.id, email: address, role, created: invite.created, emailed }, 201);
+    return json({ ...invite, email: address, emailed }, 201);
   }
 
   /** Someone takes the invite to an address of theirs. Clerk's word that the address is verified is
@@ -989,6 +1009,7 @@ export class Room extends DurableObject<RoomEnv> {
       person = await profile(this.env, token.user, token.issuer);
       addresses = person?.verified ?? [];
       if (person && this.meta("guest_scope") !== "project") person = await membership(this.env, this.meta("org")!, token.user, token.issuer);
+      if (person) person = { ...person, verified: addresses };
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
@@ -998,16 +1019,24 @@ export class Room extends DurableObject<RoomEnv> {
     // No await from here until they are let in, so a withdrawn invite or a Remove that landed meanwhile counts.
     const invite = this.addressInvites().find((i) => addresses.includes(i.address));
     if (!invite) return error("not_invited", 403);
-    this.sql.exec("DELETE FROM address_invites WHERE address = ?", invite.address);
+    // Every invite to them ends here: an older one left waiting could raise their role later.
+    for (const address of addresses) this.sql.exec("DELETE FROM address_invites WHERE address = ?", address);
     return this.letIn(token.user, person, invite, "address");
   }
 
-  /** This project in `user`'s list. Why not, when it isn't: they aren't in it, or it isn't on the server. */
-  async projectFor(user: string, issuer: string): Promise<ListedProject | "not_member" | "not_here"> {
+  /** This project in `user`'s list. Why not, when it isn't: they aren't in it, it isn't on the server,
+   *  or Clerk couldn't be asked (said in words, as an error's class doesn't outlive the call here). */
+  async projectFor(user: string, issuer: string): Promise<ListedProject | "not_member" | "not_here" | "unknown"> {
     const place = () => user === this.meta("owner") ? { role: "owner" as RoomRole, admitted: 1 }
       : this.exists() ? this.sql.exec<{ role: RoomRole; admitted: number }>("SELECT role, admitted FROM members WHERE id = ?", user).toArray()[0] : undefined;
     if (!place() || (await this.ownerDeleted())) return "not_member";
-    if (this.meta("kind") !== "project" || !this.meta("tasks_on_server") || !(await this.person(user, issuer))) return "not_here";
+    if (this.meta("kind") !== "project" || !this.meta("tasks_on_server")) return "not_here";
+    try {
+      if (!(await this.person(user, issuer))) return "not_here";
+    } catch (e) {
+      if (e instanceof ClerkUnavailable) return "unknown";
+      throw e;
+    }
     const now = place();
     if (!now) return "not_member";
     return { project: this.meta("room")!, name: this.meta("name") ?? null, role: now.role, admitted: now.admitted === 1, host: this.hostName() };

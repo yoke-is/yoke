@@ -1,11 +1,11 @@
 import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BASE, addresses, call, clerk, mockClerk, person, project, socket, type Msg, type Someone } from "./projectFixture";
+import { BASE, addresses, call, clerk, gone, mockClerk, person, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
 import { inviteAddress } from "../src/clerk";
 import { INVITE_KEEP_MS } from "../src/room";
 
 beforeEach(mockClerk);
-afterEach(() => { vi.restoreAllMocks(); addresses.clear(); });
+afterEach(() => { vi.restoreAllMocks(); addresses.clear(); gone.clear(); });
 
 const mail = (who: Someone) => `${who.user}@example.com`;
 const list = async (who: Someone) => (await call(who, "GET", "/api/projects")).body;
@@ -94,9 +94,8 @@ it("makes someone the host removed wait for Admit, whatever invite they hold", a
   const ada = await person("ada");
   await p.invite(mail(ada));
   await p.api(ada, "POST", "/join");
-  // A second invite is waiting when they are removed.
-  await p.invite(mail(ada), "owner");
   expect((await p.api(p.host, "DELETE", `/members/${ada.user}`)).status).toBe(204);
+  await p.invite(mail(ada), "owner");
   expect((await list(ada)).projects).toEqual([]);
   expect((await p.api(ada, "POST", "/join")).body).toMatchObject({ admitted: false });
   expect((await p.api(ada, "GET", "/tasks")).body).toEqual({ error: "not_member" });
@@ -172,7 +171,7 @@ it("emails the address, with nothing in it that lets anyone else in", async () =
     return Response.json({ id: "x" });
   });
   const invite = (email: string) => SELF.fetch(`${BASE.replace("relay.test", "yoke.is")}/api/projects/${p.room}/invites`, {
-    method: "POST", headers: { authorization: `Bearer ${p.host.token}` }, body: JSON.stringify({ email }),
+    method: "POST", headers: { authorization: `Bearer ${p.host.token}` }, body: JSON.stringify({ id: requestId(), email }),
   });
   expect(await (await invite("ada@example.com")).json()).toMatchObject({ emailed: true });
   expect(sent).toMatchObject([{ to: ["ada@example.com"], reply_to: mail(p.host), subject: `${p.host.user.slice(5)} invited you to Garden on Yoke` }]);
@@ -181,4 +180,60 @@ it("emails the address, with nothing in it that lets anyone else in", async () =
   for (let i = 0; i < 9; i++) await invite(`a${i}@example.com`);
   expect(await (await invite("late@example.com")).json()).toMatchObject({ email: "late@example.com", emailed: false });
   expect(sent).toHaveLength(10);
+});
+
+it("ends every invite to someone when they join, so none can raise them later", async () => {
+  const p = await project();
+  const ada = await person("ada");
+  also(ada, "ada@home.example", "verified");
+  await p.invite("ada@home.example", "owner");
+  await p.invite(mail(ada), "viewer");
+  expect((await p.api(ada, "POST", "/join")).body).toMatchObject({ role: "viewer", admitted: true });
+  expect((await p.api(ada, "POST", "/join")).body).toEqual({ error: "not_invited" });
+  expect((await p.api(p.host, "GET", "/invites")).body).toEqual({ invites: [] });
+});
+
+it("ends the invites to someone the host removes, so another account of theirs can't use one", async () => {
+  for (const through of ["address", "link"]) {
+    const p = await project();
+    const [ada, again] = [await person("ada"), await person("ada")];
+    const home = `${through}@home.example`;
+    also(ada, home, "verified");
+    if (through === "address") {
+      await p.invite(mail(ada), "viewer");
+      await p.api(ada, "POST", "/join");
+    } else await p.join(ada, "viewer");
+    await p.invite(home, "owner");
+    await p.invite(mail(ada), "owner");
+    await p.invite("other@example.com");
+    // Clerk no longer knows them, as after they delete their account.
+    gone.add(ada.user);
+    expect((await p.api(p.host, "DELETE", `/members/${ada.user}`)).status).toBe(204);
+    addresses.set(again.user, [home, mail(ada)].map((email_address) => ({ id: email_address, email_address, verification: { status: "verified" } })));
+    expect((await p.api(again, "POST", "/join")).body, through).toEqual({ error: "not_invited" });
+    expect((await p.api(p.host, "GET", "/invites")).body.invites, through).toMatchObject([{ email: "other@example.com" }]);
+  }
+});
+
+it("makes an invite once, however often it is sent", async () => {
+  const p = await project();
+  const ada = await person("ada");
+  const body = { id: requestId(), email: mail(ada), role: "owner" };
+  const first = await p.api(p.host, "POST", "/invites", body);
+  await p.api(ada, "POST", "/join");
+  const { emailed: _, ...made } = first.body;
+  expect(await p.api(p.host, "POST", "/invites", body)).toEqual({ status: 201, body: made });
+  expect((await p.api(p.host, "GET", "/invites")).body).toEqual({ invites: [] });
+  await runInDurableObject(p.stub, (_, state) => expect(JSON.stringify(state.storage.sql.exec("SELECT answer FROM request_ids").toArray())).not.toContain(mail(ada)));
+});
+
+it("lists the other projects when one can't answer, and says one is missing", async () => {
+  const [p, broken] = [await project(), await project()];
+  const ada = await p.member("ada");
+  await broken.join(ada, "viewer");
+  await runInDurableObject(broken.stub, (_, state) => void state.storage.sql.exec("UPDATE people SET checked = 0"));
+  // The list's own check of who asks goes through; the room's after it doesn't.
+  clerk.answers = 1;
+  expect(await list(ada)).toMatchObject({ projects: [{ project: p.room }], invites: [], incomplete: true });
+  expect(await env.DIRECTORY.get(env.DIRECTORY.idFromName(ada.user)).notedProjects()).toHaveLength(2);
 });

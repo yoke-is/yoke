@@ -478,15 +478,15 @@ or null when they are no longer let in. What the server does by itself has `by` 
 `GET /api/projects` (no room id) is the caller's own list, `{projects, invites}`. `projects`: each server project they made or
 are in, `{project, name, role, admitted, host}`, `name` null until an Owner names it and `host` the creator's name.
 `invites`: each project an address of theirs is invited to and they haven't joined, the same without `admitted`.
-A project that hasn't moved here isn't in it.
+A project that hasn't moved here isn't in it. `incomplete: true` means a room couldn't answer just now, so one may be missing.
 
 An invite is to an address, not to whoever holds a link: only someone Clerk says has **verified** that address can see
-or take it, primary or not, and it is spent when they do. They are let in at once, with no Admit, unless the creator removed them
+or take it, primary or not. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
 before: then they wait for Admit, as with a single-use link. It stands for 30 days or until withdrawn.
 Addresses are compared in lower case and must be plain ASCII (400 `bad_email`), so no lookalike letter passes for another.
 The room keeps the address until then. The email names the project, who invited them and the web app's address, and
 carries no secret. It counts toward the limits on emailed invite links; past them, or with no Resend key, the
-invite stands and `emailed` is false.
+invite stands and `emailed` is false. Sent again with the same `id`, it makes and emails nothing, and the answer has no `emailed`.
 
 Each person's `Directory` notes which rooms they joined, and one named for each invited address notes which rooms invited it. These only say
 which rooms to ask. Each room then answers from its own members and invites, and a line whose room says no is dropped. Someone who
