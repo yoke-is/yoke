@@ -84,8 +84,8 @@ pub struct Agent {
     pub runtime: String,
     #[serde(default)]
     pub role: Role,
-    /// Its autonomy as the node holds it. The level it started at chose its [`access`] for that
-    /// run; a Concierge's also says whether it may start agents, and at what level.
+    /// The autonomy it was started at, which chose its [`access`]; a Concierge's also says
+    /// whether it may start agents. It never changes after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
     pub life: Life,
@@ -228,15 +228,6 @@ impl Agents {
         f.write_all(&serde_json::to_vec_pretty(&self.by_id).expect("serializable"))?;
         f.sync_all()?;
         fs::rename(tmp, self.dir.join("agents.json"))
-    }
-
-    /// Set agent `id`'s autonomy.
-    #[cfg(test)]
-    pub fn set_autonomy(&mut self, id: &str, autonomy: Autonomy) -> io::Result<()> {
-        if let Some(a) = self.by_id.get_mut(id) {
-            a.autonomy = Some(autonomy);
-        }
-        self.save()
     }
 
     pub fn get(&self, id: &str) -> Option<&Agent> {
