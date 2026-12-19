@@ -41,17 +41,20 @@ it("keeps the project's memories, each under who saved it last", () => {
   const copy = JSON.parse(buildExport(garden, {
     tasks: [],
     channels: [],
-    members: [{ id: "u1", name: "Hana", role: "owner", admitted: true }, { id: "u2", name: "vera@example.com", role: "viewer", admitted: true }],
-    memories: [{ key: "deploy", seq: 4, text: "Deploy the relay first" }, { key: "names", seq: 2, text: "Short names" }],
+    members: [{ id: "u1", name: "Hana", role: "owner", admitted: true }, { id: "u2", name: "vera@example.com", role: "viewer", admitted: true }, { id: "u3", name: "ana@example.com", role: "viewer", admitted: false }],
+    memories: [{ key: "deploy", seq: 4, text: "Deploy the relay first" }, { key: "names", seq: 2, text: "Short names" }, { key: "tone", seq: 5, text: "Be brief" }],
     events: [
       event(2, "memory", "names", { text: "Short names" }, "u2"),
+      event(5, "memory", "tone", { text: "Be brief" }, "u3"),
       event(3, "memory", "deploy", { text: "Deploy later" }, "u2"),
       event(4, "memory", "deploy", { text: "Deploy the relay first" }, "u1", "ash"),
     ],
   }, new Date(at)));
   expect(copy.memories).toEqual([
     { key: "deploy", text: "Deploy the relay first", by: "Hana", agent: "ash", at: iso },
-    { key: "names", text: "Short names", by: "Someone with no name", at: iso },
+    { key: "names", text: "Short names", by: "Someone with no name (1)", at: iso },
+    // Two people with no name who saved memories stay apart.
+    { key: "tone", text: "Be brief", by: "Someone with no name (2)", at: iso },
   ]);
   // One whose saving event the copy didn't read is kept, without who saved it.
   const unread = JSON.parse(buildExport(garden, { tasks: [], channels: [], members: [], events: [], memories: [{ key: "k", seq: 9, text: "T" }] }, new Date(at)));
