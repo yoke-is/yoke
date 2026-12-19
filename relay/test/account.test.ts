@@ -261,6 +261,19 @@ describe("DELETE /api/account", () => {
       expect((await (await listed()).json<{ projects: { project: string }[] }>()).projects.map((p) => p.project)).toContain(r.room);
     });
 
+    it("list a room made before quotas when its log is only read", async () => {
+      const r = await owned({ claim: false });
+      // Written with no room header, as before rooms were listed: the log is there, the list doesn't know it.
+      expect((await r.stub.fetch("https://relay.test/project/messages", {
+        method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ id: crypto.randomUUID(), text: "hi" }),
+      })).status).toBe(201);
+      expect((await directory().rooms()).some((x) => x.room === r.room)).toBe(false);
+      const read = await worker.fetch(new Request(`https://relay.test/api/projects/${r.room}/channels`, { headers: { authorization: `Bearer ${bearer}` } }), settings);
+      expect(read.status).toBe(200);
+      expect((await (await listed()).json<{ projects: { project: string }[] }>()).projects.map((p) => p.project)).toContain(r.room);
+      expect((await call(bearer, "DELETE", [])).status).toBe(409);
+    });
+
     it("stop the deletion when a room can't say what it holds", async () => {
       const real = settings.ROOMS;
       settings = { ...settings, ROOMS: { idFromName: (n: string) => real.idFromName(n), get: () => ({ erasedWith: async () => { throw new Error("down"); } }) } } as unknown as Env;

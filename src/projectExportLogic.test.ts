@@ -43,7 +43,7 @@ it("counts the people who lose a project, and puts the projects in what is agree
 
 it("never writes an email address as someone's name, lists only who was let in, and names who made a task", () => {
   const copy = buildExport(garden, {
-    tasks: [{ id: "t1", title: "Plant", created_by: "u2", seq: 3 }],
+    tasks: [{ id: "t1", title: "Plant", created_by: "u2", assignee: "ana@example.com", seq: 3 }],
     channels: [{ id: "general", name: "General", people: null }],
     members: [{ id: "u1", name: "Hana", role: "owner", admitted: true }, { id: "u2", name: "vera@example.com", role: "viewer", admitted: true }, { id: "u4", name: "Wes", role: "viewer", admitted: false }],
     events: [
@@ -55,7 +55,7 @@ it("never writes an email address as someone's name, lists only who was let in, 
   expect(copy).not.toMatch(/@example\.com"/);
   const parsed = JSON.parse(copy);
   expect(parsed.people).toEqual([{ name: "Hana", role: "owner" }, { name: "Someone with no name", role: "viewer" }]);
-  expect(parsed.tasks[0]).toMatchObject({ created_by: "Someone with no name", comments: [{ by: "Someone with no name" }] });
+  expect(parsed.tasks[0]).toMatchObject({ created_by: "Someone with no name", assignee: "Someone with no name", comments: [{ by: "Someone with no name" }] });
   // Words people wrote stay as they wrote them.
   expect(parsed.channels[0].messages[0]).toMatchObject({ by: "Someone with no name", text: "mail gus@example.com today" });
 });

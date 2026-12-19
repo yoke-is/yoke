@@ -46,6 +46,7 @@ export function buildExport(p: LostProject, read: ProjectRead, now: Date): strin
     tasks: read.tasks.map(({ seq: _, ...t }) => ({
       ...t,
       ...(t.created_by && { created_by: name(t.created_by) }),
+      ...(t.assignee && { assignee: shown(t.assignee) }),
       comments: of("comment", t.id).map((e) => e.data.imported
         ? { by: e.data.author == null ? null : shown(e.data.author), at: e.data.created_at ?? null, text: e.data.text }
         : { ...who(e), text: e.data.text }),
