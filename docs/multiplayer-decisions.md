@@ -63,13 +63,13 @@ What the server stores for a moved project in plain text, and which members can 
 
 | Stored | Who can read it | For how long |
 |---|---|---|
-| Tasks: every field, every comment and every earlier version of each | Everyone let in | Until the project is deleted |
+| Tasks: every field the server takes (not the email bd records as a task's owner), every comment and every earlier version of each | Everyone let in | Until the project is deleted |
 | Channels and messages: the words, who sent them and when | Everyone let in; for a private channel, its people and the project's creator | Until the project is deleted |
-| Requests to agents: the message, whose agent it is for and how it ended | Whoever can read its channel | The message and each change stay until the project is deleted; its entry in the mailbox goes about 14 days after it was sent, once it has ended |
+| Requests to agents: the message, whose agent it is for and how it ended | Whoever can read its channel | The message and each change stay until the project is deleted; once it has ended, its entry in the mailbox, with who sent it and the ids its answer named, stays at least 14 days (`PROJECT_ID_DAYS`) and goes at a later write |
 | Members: name, email, photo and role | Everyone let in, except emails and who still waits for Admit: those are for Owners, invited ones included | Until the creator removes them, they leave, or they give up waiting; the log keeps their id, name and each change of role |
 | Members' verified email addresses, as Clerk lists them | No one: the server only matches them against invites | Until they leave or are removed |
 | Invites to an email address: the address, role and when | The creator | Until the person joins, the creator withdraws it, or 30 days |
-| People who asked to join: name, email and photo | The creator | Until they join, or 30 days |
+| People who asked to join, kept by the project's room: name, email and photo | The creator | Until they join, or 30 days (`INVITE_KEEP_MS` in `relay/src/room.ts`) |
 | An unfinished import: its tasks and their comments | The creator | Until the import finishes or is tried again from the start, or the project is deleted |
 
 Nothing in the log is edited or removed on its own: changing a task adds a version and keeps the old one.
@@ -152,8 +152,9 @@ People are who Clerk says, in both kinds of project, and the server checks their
 are still in the project on every call, trusting Clerk's answer for at most 5 minutes (`caller()` in
 `relay/src/room.ts`). A node is a machine, not a person: it has its own key, made on that Mac and
 kept in its Keychain (`src-tauri/src/yoked/key.rs`), and no node or server route acts as its user.
-The server takes no node key yet: only a signed-in person's token works there. Pairing is to tie a
-node's key to its person's Clerk identity, confirmed on that Mac with Touch ID or the account password.
+Pairing ties a node's key to its person's Clerk identity: the signed-in person's token pairs the key
+the node signs with (`relay/src/nodes.ts`). Confirming a pairing on that Mac with Touch ID or the
+account password is not built yet.
 
 Yoke signs in to Clerk with OAuth and PKCE in the system browser, through a one-shot loopback
 listener on `127.0.0.1` (`src-tauri/src/auth.rs`).

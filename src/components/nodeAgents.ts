@@ -1,0 +1,78 @@
+// The Agents panel's list of the agents this Mac's node runs for the project: each one's state,
+// read from the node, and Stop for one that runs. They aren't in kitchen's roster.
+
+import { call, render, showNotice } from "../app";
+import { button, h } from "../dom";
+import { isGuestIn } from "../role";
+import type { Project, UiError } from "../logic";
+import { nodeLife, stoppable, type NodeAgent } from "../nodeAgentsLogic";
+
+const READ_EVERY_MS = 5_000;
+const read = new Map<string, { at: number; agents: NodeAgent[]; unanswered?: boolean }>();
+const reading = new Set<string>();
+const next = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Whether the section for `project` is on screen now. */
+const showing = (project: string) =>
+  [...document.querySelectorAll<HTMLElement>(".node-agents")].some((e) => e.dataset.project === project);
+
+async function load(project: string) {
+  reading.add(project);
+  const before = JSON.stringify(read.get(project) ? { ...read.get(project), at: 0 } : null);
+  try {
+    const agents = await call<NodeAgent[] | null>("node_agents", { id: project });
+    read.set(project, { at: Date.now(), agents: Array.isArray(agents) ? agents : [] });
+  } catch {
+    // The node can't be asked now: keep what was read, with Stop, but not its states, and ask
+    // again later.
+    read.set(project, { at: Date.now(), agents: read.get(project)?.agents ?? [], unanswered: true });
+  } finally {
+    reading.delete(project);
+    if (JSON.stringify({ ...read.get(project), at: 0 }) !== before) render();
+    clearTimeout(next.get(project));
+    next.set(project, setTimeout(() => {
+      next.delete(project);
+      if (showing(project) && !reading.has(project)) void load(project);
+    }, READ_EVERY_MS));
+  }
+}
+
+/** This Mac's node agents in `p`, hidden when it has none. Read again every few seconds while it
+ *  shows. */
+export function nodeAgents(p: Project): HTMLElement | null {
+  if (isGuestIn(p.id) || p.kitchen.host !== "local") return null;
+  const got = read.get(p.id);
+  if (!reading.has(p.id) && !next.has(p.id) && (!got || Date.now() - got.at >= READ_EVERY_MS)) void load(p.id);
+  const agents = got?.agents ?? [];
+  const el = h(
+    "div",
+    { class: "node-agents", "data-project": p.id },
+    h("h3", {}, "On this Mac's node"),
+    h("ul", {}, ...agents.map((a) => row(p, a, !!got?.unanswered))),
+  );
+  el.hidden = !agents.length;
+  return el;
+}
+
+function row(p: Project, a: NodeAgent, unanswered: boolean): HTMLElement {
+  const life = nodeLife(unanswered ? "unanswered" : a.life);
+  const stop = stoppable(a)
+    ? button("Stop", async () => {
+        stop!.disabled = true;
+        try {
+          await call<string>("node_agent_stop", { id: p.id, agent: a.id });
+        } catch (e) {
+          showNotice(`${a.name} didn't stop: ${(e as UiError).message}`);
+        }
+        await load(p.id);
+      }, "btn node-agent-row-stop")
+    : null;
+  return h(
+    "li",
+    { class: "node-agent", "data-agent": a.id },
+    h("span", { class: `node-life ${life.color}`, "aria-hidden": "true" }),
+    h("span", { class: "node-agent-name" }, a.name),
+    h("span", { class: "node-agent-state" }, life.word),
+    stop,
+  );
+}
