@@ -327,7 +327,10 @@ fi
 /// when it can tell, why. Only fixed words reach the screen, never the tool's own output.
 fn at_step(step: &'static str, error: BridgeError) -> BridgeError {
     let cause = match &error {
-        BridgeError::Refused(_) => return error,
+        // Kinds a caller may act on keep their kind.
+        BridgeError::Refused(_) | BridgeError::Unconfirmed(_) | BridgeError::NotDelivered(_) => {
+            return error
+        }
         BridgeError::Timeout(_) => " That Mac didn't answer in time.",
         BridgeError::Unreachable(_) => " Yoke couldn't reach that Mac.",
         BridgeError::MissingTool(_) => " A tool Yoke uses there is missing or has moved.",
@@ -336,20 +339,36 @@ fn at_step(step: &'static str, error: BridgeError) -> BridgeError {
         }
         _ => "",
     };
-    BridgeError::Refused(format!(
-        "Start stopped while {step}.{cause} Your files were kept."
-    ))
+    // From the hire on, the connection is saved, as the arm's own refusals there say.
+    let after = if matches!(
+        step,
+        "starting the Codex worker" | "confirming the worker is running" | "finishing setup"
+    ) {
+        " Its connection is recorded; retry or disconnect it."
+    } else {
+        ""
+    };
+    BridgeError::Refused(format!("Start stopped while {step}.{cause}{after}"))
 }
+
 /// A kitchen too old for the commands Yoke runs answers them with its usage error.
+/// The detail is the bridge's `kitchen SUB on HOST: MESSAGE` (`kitchen_call_within`).
 fn outdated_kitchen(detail: &str) -> bool {
-    detail.starts_with("kitchen ")
+    let Some((head, message)) = detail.split_once(": ") else {
+        return false;
+    };
+    let mut words = head.split(' ');
+    let shaped = words.next() == Some("kitchen")
+        && words.next().is_some_and(|sub| !sub.is_empty())
+        && words.next() == Some("on");
+    shaped
         && [
-            "invalid choice",
-            "unrecognized subcommand",
-            "unexpected argument",
+            "invalid choice: '",
+            "unrecognized subcommand '",
+            "unexpected argument '",
         ]
         .iter()
-        .any(|s| detail.contains(s))
+        .any(|s| message.contains(s))
 }
 
 /// Worker setup's own refusals are written for the person, so the UI shows them.
@@ -1212,6 +1231,7 @@ pub fn act(
                 step.set("listing the swarms on that Mac");
                 // Distinguish an absent engine from a failed remote read; never open on an error.
                 let kitchens = b.list_kitchens(&target.host)?;
+                step.set("reading Yoke's worker records");
                 let matching = matching_engine(&b, &kitchens, &target, &check.folder)?;
                 let previous = load(&b)?;
                 let engines_owned = owned_engines(&b)?;
@@ -1245,6 +1265,7 @@ pub fn act(
                     if !check.supervisor_signed_in {
                         return Err(failed("The swarm supervisor for this folder stopped. Check again to sign in to Claude for a new one."));
                     }
+                    step.set("preparing the supervisor's profile");
                     if !remote
                         .run(
                             &script(&target, include_str!("worker/supervisor-ready.sh")),
@@ -3238,7 +3259,7 @@ esac
         assert!(matches!(error, BridgeError::Refused(_)), "{error:?}");
         assert_eq!(
             error.to_string(),
-            "Start stopped while listing the swarms on that Mac. That Mac's kitchen command is an old version Yoke can't use. Your files were kept."
+            "Start stopped while listing the swarms on that Mac. That Mac's kitchen command is an old version Yoke can't use."
         );
         let actions = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(
@@ -3259,7 +3280,7 @@ esac
         );
         assert_eq!(
             timed_out.to_string(),
-            "Start stopped while opening the swarm supervisor. That Mac didn't answer in time. Your files were kept."
+            "Start stopped while opening the swarm supervisor. That Mac didn't answer in time."
         );
         let other = at_step(
             "adding the project to Yoke",
@@ -3267,9 +3288,50 @@ esac
         );
         assert_eq!(
             other.to_string(),
-            "Start stopped while adding the project to Yoke. Your files were kept."
+            "Start stopped while adding the project to Yoke."
         );
         assert!(!outdated_kitchen("kitchen status on box: agent not found"));
+        assert!(!outdated_kitchen("worker said: invalid choice: 'ls'"));
+        let recorded = at_step(
+            "starting the Codex worker",
+            BridgeError::Timeout("raw".into()),
+        );
+        assert_eq!(
+            recorded.to_string(),
+            "Start stopped while starting the Codex worker. That Mac didn't answer in time. Its connection is recorded; retry or disconnect it."
+        );
+        let unconfirmed = at_step(
+            "starting the Codex worker",
+            BridgeError::Unconfirmed("x".into()),
+        );
+        assert!(matches!(unconfirmed, BridgeError::Unconfirmed(_)));
+    }
+    #[test]
+    fn a_supervisor_profile_that_cant_be_prepared_is_named_as_that_step() {
+        let (dir, bridge, stop, target, log) = reuse_rig(&[]);
+        let ssh = dir.path().join("ssh");
+        let rig = std::fs::read_to_string(&ssh)
+            .unwrap()
+            .replace("supervisor_signed_in=0", "supervisor_signed_in=1")
+            .replacen(
+                "case \"$body\" in ",
+                "case \"$body\" in *'Trust only the selected project'*) exit 255 ;; ",
+                1,
+            );
+        std::fs::write(&ssh, rig).unwrap();
+        let error = act(bridge, stop, target, Action::Start).unwrap_err();
+        assert!(matches!(error, BridgeError::Refused(_)), "{error:?}");
+        assert!(
+            error
+                .to_string()
+                .starts_with("Start stopped while preparing the supervisor's profile."),
+            "{error}"
+        );
+        let actions = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            !actions.lines().any(|l| l == "open" || l == "hire"),
+            "{actions}"
+        );
     }
     #[test]
     fn a_saved_project_engine_from_another_folder_is_reused() {
