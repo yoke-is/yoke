@@ -13,6 +13,6 @@
   {"name": "a blank line starts a new paragraph", "text": "one\n\ntwo", "shape": ["p", "p"]},
   {"name": "a quote line is a paragraph in both", "text": "> **Name:** text", "shape": ["p strong"]},
   {"name": "a heading", "text": "## Next\nwords", "shape": ["p strong", "p"], "sharedPage": {"shape": ["heading", "p"], "why": "the page draws headings as headings, below its own title and sections; the chat draws them as bold lines"}},
-  {"name": "a table", "text": "| a | b |\n|---|---|\n| 1 | 2 |", "shape": ["table"], "sharedPage": {"shape": ["p"], "why": "the page draws no tables yet"}},
-  {"name": "a bare address", "text": "See https://yoke.is/docs for more", "shape": ["p link"], "sharedPage": {"shape": ["p"], "why": "the page links only [label](https://...) links yet"}}
+  {"name": "a table", "text": "| a | b |\n|---|---|\n| 1 | 2 |", "shape": ["table"]},
+  {"name": "a bare address", "text": "See https://yoke.is/docs for more", "shape": ["p link"]}
 ]
