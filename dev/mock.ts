@@ -110,6 +110,8 @@
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
 //   people              the People page as a host sees it, with two guests in the first room
+//   personpanel         with people and dms: AP asks Priya a question that waits on her answer, and
+//                       the first project's Library holds two things she added and a picture the host added
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
 //   phonestaging        Settings → Your phone: the phones are paired through the test server
 //   photos              every other room member has a photo
@@ -192,7 +194,7 @@ import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from 
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { Moment, SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
-import type { ChatEvent } from "../src/thread";
+import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
@@ -904,6 +906,11 @@ if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) 
 }
 if (params.has("dms") && !thread("01SEEDLOCAL").some((e) => e.id === "01MSGDMPRIYA"))
   record("01SEEDLOCAL", { type: "sent", id: "01MSGDMPRIYA", at: Date.now() - 30 * 60_000, text: "I'll take the onboarding copy pass this afternoon.", to: "AP", label: "AP", author: { id: "m0", name: "Priya Nair", role: "guest" } } as ChatEvent);
+if (params.has("personpanel") && !thread("01SEEDLOCAL").some((e) => e.id === "01MSGPANEL1")) {
+  const priya = { id: "m0", name: "Priya Nair", role: "guest" as const };
+  record("01SEEDLOCAL", { type: "sent", id: "01MSGPANEL1", at: Date.now() - 20 * 60_000, text: "Draft the welcome email for new teams.", to: "AP", label: "AP", author: priya } as ChatEvent);
+  record("01SEEDLOCAL", { type: "reply", id: "01MSGPANEL1", at: Date.now() - 15 * 60_000, file: "01MSGPANEL1.md", seq: null, is_final: true, text: `Should it go out from your address or the team's?\n${NEEDS_ANSWER_MARKER}` } as ChatEvent);
+}
 /** `value` as it arrives over Tauri's IPC, as JSON, so its size costs what it would; each
  *  answer's size is kept in `window.__chatBytes` for benchmarks. */
 function wire<T>(cmd: string, value: T): T {
@@ -1448,7 +1455,7 @@ mockIPC(async (cmd, args) => {
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
     const guest = guestIn(a.id) ? { name: "Sam", access: guestView().access } : null;
-    const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest };
+    const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest, priya: params.has("personpanel") };
     const available = () => !guest && sparkle().projects.includes(a.id) && localStorage.getItem("yoke-mock-ai") !== "off";
     if (cmd === "library_memory_available") return available();
     if (cmd === "library_make_memories") {

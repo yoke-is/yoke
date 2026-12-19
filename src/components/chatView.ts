@@ -824,7 +824,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     const sent = h(
       "div",
       { class: mine ? "msg me" : "msg them", "data-msg": t.id },
-      mine ? null : h("div", { class: "who" }, host ? memberAvatar(initials(host.name), host.name, photoAt(host.photo), null) : null, personPill(p, t.author, `${p.id}:${t.id}`), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
+      mine ? null : h("div", { class: "who" }, host ? memberAvatar(initials(host.name), host.name, photoAt(host.photo), null) : null, personPill(p, t.author), h("span", {}, `${onServer(p.id) ? "" : `${authorPlace(t.author)}, `}${time(t.at)}`), listenButton(`${p.id}:${t.id}`, (): Element | null => sent.querySelector(":scope > .bubble")), reactionAdd(p, t.id), ...sentTools),
       t.context ? quotedContext(t.context, replies) : null,
       h(
         "div",

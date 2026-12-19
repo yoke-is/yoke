@@ -7,48 +7,48 @@ const room = vi.hoisted(() => ({ members: null as unknown, shared: false }));
 vi.mock("../room", () => ({ roomMembers: () => room.members, isShared: () => room.shared }));
 const dm = vi.hoisted(() => ({ lists: new Map<string, unknown>(), openDm: vi.fn() }));
 vi.mock("../dm", () => ({ dmLists: dm.lists, openDm: dm.openDm }));
-vi.mock("../role", () => ({ isGuestIn: () => app.state.role === "guest" }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const sam = { id: "g1", name: "Sam", role: "guest" as const };
 
+vi.mock("../role", () => ({ isGuestIn: () => app.state.role === "guest", featuresIn: () => ({ library: false }) }));
+// The panel's sections read the chat, the Inbox's lists and the Library, which these tests don't.
+vi.mock("../chat", () => ({ chat: { threads: new Map() }, threadTurns: () => [], writableAgents: () => new Set(), beadPriority: () => null }));
+vi.mock("./chatView", () => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() }));
+vi.mock("./hands", () => ({ handsIn: () => [], handsTaskIds: () => new Set() }));
+vi.mock("./libraryView", () => ({ libraryItemsIn: () => [], libraryTile: vi.fn() }));
+vi.mock("./beadChip", () => ({ beadChip: vi.fn() }));
+vi.mock("./needsYouTasks", () => ({ needsYouTasks: () => [] }));
+
 describe("person pill", () => {
-  it("opens a card with the person's photo, name and role, and closes on Escape", async () => {
+  it("opens the person's side panel, and closes it when pressed again", async () => {
     const { personPill } = await import("./personPill");
+    const { personPanelOpen } = await import("./personPanel");
     room.members = [{ id: "g1", name: "Sam Lee", photo: "https://img.clerk.com/sam", admitted: true, role: "collaborator" }];
-    const closed = personPill(p as never, sam, "p:m1");
-    expect(closed.querySelector(".person-card")).toBeNull();
-    const pill = closed.querySelector<HTMLButtonElement>(".person-pill")!;
+    const pill = personPill(p as never, sam);
     expect(pill.textContent).toBe("Sam Lee");
-    expect(pill.getAttribute("aria-expanded")).toBe("false");
+    expect(pill.getAttribute("aria-pressed")).toBe("false");
     pill.click();
     expect(app.render).toHaveBeenCalled();
-    const open = personPill(p as never, sam, "p:m1");
-    document.body.replaceChildren(open);
-    const card = open.querySelector(".person-card")!;
-    expect(card.getAttribute("role")).toBe("dialog");
-    expect(card.textContent).toBe("SLSam LeeCollaborator, invited");
-    // The photo loads from its address through the app; until then the avatar shows initials.
-    expect(card.querySelector(".member-avatar")?.textContent).toBe("SL");
-    expect(personPill(p as never, sam, "p:m2").querySelector(".person-card")).toBeNull();
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    expect(personPill(p as never, sam, "p:m1").querySelector(".person-card")).toBeNull();
+    expect(personPanelOpen("p", sam)).toBe(true);
+    expect(personPill(p as never, sam).getAttribute("aria-pressed")).toBe("true");
+    // Another person's pill names someone else; their panel isn't open.
+    expect(personPanelOpen("p", { id: "g2", name: "Ana", role: "guest" })).toBe(false);
+    personPill(p as never, sam).click();
+    expect(personPanelOpen("p", sam)).toBe(false);
   });
 
-  it("in an invited person's window, shows the host from what the room gave it", async () => {
+  it("in an invited person's window, names the host from what the room gave it", async () => {
     const { personPill } = await import("./personPill");
     app.state.role = "guest";
     app.state.joined = { host: { name: "DROdio", photo: null } };
     room.members = [{ id: "g1", name: "Should not be read", admitted: true }];
-    const pill = personPill(p as never, { name: "", role: "host" }, "p:h1");
-    pill.querySelector<HTMLButtonElement>(".person-pill")!.click();
-    const card = personPill(p as never, { name: "", role: "host" }, "p:h1").querySelector(".person-card")!;
-    expect(card.textContent).toContain("DROdioOwner, runs this project");
+    expect(personPill(p as never, { name: "", role: "host" }).textContent).toBe("DROdio");
     app.state.role = "host";
   });
 
-  it("offers Message to someone let in to a shared project, and opens that conversation", async () => {
-    const { messageTarget, personPill } = await import("./personPill");
+  it("offers Message to someone let in to a shared project", async () => {
+    const { messageTarget } = await import("./personPill");
     app.state.role = "host";
     app.state.joined = null;
     room.members = [{ id: "g1", name: "Sam Lee", admitted: true, role: "collaborator" }];
@@ -60,10 +60,6 @@ describe("person pill", () => {
     // Not let in, gone, or the host themselves.
     expect(messageTarget(p as never, sam, "Waiting to be let in.")).toBeNull();
     expect(messageTarget(p as never, { name: "", role: "host" }, null)).toBeNull();
-    personPill(p as never, sam, "p:dm").querySelector<HTMLButtonElement>(".person-pill")!.click();
-    const card = personPill(p as never, sam, "p:dm");
-    card.querySelector<HTMLButtonElement>(".person-message")!.click();
-    expect(dm.openDm).toHaveBeenCalledWith("p", "g1");
   });
 
   it("in an invited person's window, writes to the host by the id the relay named, never to themselves", async () => {

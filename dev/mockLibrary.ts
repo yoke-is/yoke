@@ -66,7 +66,19 @@ async function imagePreview(mime: string, data: string): Promise<string | null> 
   return canvas.toDataURL("image/png");
 }
 
-type Opts = { demo: boolean; picture: () => string; pdfPage: () => string; guest: { name: string; access: string } | null };
+type Opts = { demo: boolean; picture: () => string; pdfPage: () => string; guest: { name: string; access: string } | null; priya?: boolean };
+
+/** `?personpanel`: two things Priya added from her Mac over the room, so this Mac doesn't decode them
+ *  unasked, and a picture the host added on this Mac, under the name host_name gives. */
+function personPanelItems(picture: string): Stored[] {
+  const at = Date.UTC(2026, 11, 16, 17);
+  const brief = "Onboarding copy, second pass: shorter welcome line, one sentence per step.";
+  return [
+    { item: { id: demoId(20), kind: "file", title: "Welcome screen draft.png", mime: "image/png", size: 18_400, excerpt: "", file: `${demoId(20)}.png`, added_by: "Priya Nair", added_at: at }, data: picture.split(",")[1] },
+    { item: { id: demoId(21), kind: "text", title: "Copy notes", mime: "text/plain", size: brief.length, excerpt: brief, file: `${demoId(21)}.txt`, added_by: "Priya Nair", added_at: at - 3_600_000 }, data: b64(brief) },
+    { item: { id: demoId(22), kind: "file", title: "Pricing page.png", mime: "image/png", size: 18_400, excerpt: "", file: `${demoId(22)}.png`, added_by: "Me", added_at: at, host_added: true }, data: picture.split(",")[1] },
+  ];
+}
 
 /** The saved-file extensions the core opens (`OPENS` in src-tauri/src/library.rs). */
 const OPENS = new Set(["pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp", "txt", "md", "csv", "tsv", "json", "rtf", "log", "mp3", "m4a", "wav", "ogg", "webm", "aac", "flac", "mp4", "mov", "m4v", "docx", "xlsx", "pptx", "key", "numbers", "pages"]);
@@ -84,7 +96,7 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: Opts)
 
 function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
   const id = String(a.id);
-  if (!shelves.has(id)) shelves.set(id, opts.demo ? demo(opts.picture()) : []);
+  if (!shelves.has(id)) shelves.set(id, [...(opts.demo ? demo(opts.picture()) : []), ...(opts.priya ? personPanelItems(opts.picture()) : [])]);
   const shelf = shelves.get(id)!;
   const g = opts.guest;
   if (g && g.access !== "owner" && (cmd === "library_remove" || cmd === "library_restore" || cmd === "library_edit")) throw { kind: "invalid", message: "Only Owners can change or remove Library items." };
