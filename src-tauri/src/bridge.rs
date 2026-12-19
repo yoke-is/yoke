@@ -595,6 +595,16 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Forget `host`'s looked-up tool paths, so the next use looks them up again: for a path
+    /// someone else found gone (worker setup's probe).
+    pub(crate) fn forget_tools(&self, host: &str) -> Result<()> {
+        let mut c = self.config.lock().unwrap();
+        if c.remote_tools.remove(host).is_some() {
+            self.save_config(&c)?;
+        }
+        Ok(())
+    }
+
     /// Absolute tool paths on `host`, resolving and caching remote ones on first use.
     pub fn tools(&self, host: &str) -> Result<ToolPaths> {
         self.tools_within(host, RESOLVE_TIMEOUT)
@@ -2612,33 +2622,17 @@ rm -f "$pending"
 "##
 );
 
-/// The shell function `yoke_find TOOL`: the absolute path of TOOL as the Mac's login shell finds
-/// it, else in the usual folders, else nothing. The bridge finds its tools with it, and worker setup
-/// finds the kitchen with it, so both run the same `kitchen`.
-macro_rules! find_tool_sh {
-    () => {
-        r#"yoke_find() {
-  yoke_found=$(/bin/zsh -lc "command -v $1" 2>/dev/null </dev/null | tail -n 1)
-  case "$yoke_found" in /*) ;; *) yoke_found="" ;; esac
-  if [ -z "$yoke_found" ]; then
-    for yoke_dir in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin "$HOME/.cargo/bin" "$HOME/bin" /usr/bin; do
-      if [ -x "$yoke_dir/$1" ]; then yoke_found="$yoke_dir/$1"; break; fi
+const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
+  p=$(/bin/zsh -lc "command -v $t" 2>/dev/null </dev/null | tail -n 1)
+  case "$p" in /*) ;; *) p="" ;; esac
+  if [ -z "$p" ]; then
+    for d in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin "$HOME/.cargo/bin" "$HOME/bin" /usr/bin; do
+      if [ -x "$d/$t" ]; then p="$d/$t"; break; fi
     done
   fi
-  printf '%s' "$yoke_found"
-}
-"#
-    };
-}
-pub(crate) use find_tool_sh;
-
-const RESOLVE_SCRIPT: &str = concat!(
-    find_tool_sh!(),
-    r#"for t in kitchen bd plow ssh; do
-  printf '%s=%s\n' "$t" "$(yoke_find "$t")"
+  printf '%s=%s\n' "$t" "$p"
 done
-"#
-);
+"#;
 
 const POLL_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
 for f in "$d/$1".*.md "$d/$1".md; do

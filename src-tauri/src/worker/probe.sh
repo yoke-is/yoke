@@ -1,11 +1,13 @@
 # Only machine facts and a device code leave this script; no login-status output or tokens.
 printf 'os=%s\narch=%s\n' "$(uname -s)" "$(uname -m)"
 printf 'free_kb=%s\n' "$(df -Pk "$HOME" | awk 'END {print $4}')"
-# The kitchen counts only if it is the one the app will run there and it can list its swarms,
-# which is the app's first call; an older kitchen can't, and is reported apart.
+# The kitchen counts only if it is the one the app runs there and it can list its swarms, which is
+# the app's first call. A path that went missing is looked up again; one that can't list is reported.
 kitchen_ls=0
-if [ -n "$yoke_kitchen" ]; then
-  if "$yoke_kitchen" ls >/dev/null 2>&1 </dev/null; then kitchen_ls=1; else printf 'kitchen_old=1\n'; fi
+if [ -n "${yoke_kitchen-}" ]; then
+  if [ ! -x "$yoke_kitchen" ]; then printf 'kitchen_stale=1\n'
+  elif "$yoke_kitchen" ls >/dev/null 2>&1 </dev/null; then kitchen_ls=1
+  else printf 'kitchen_failed=1\n'; fi
 fi
 for t in codex rustc node kitchen tmux claude; do
   case "$t" in node) node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' >/dev/null 2>&1 ;; codex|rustc|claude) "$t" --version >/dev/null 2>&1 ;; kitchen) [ "$kitchen_ls" = 1 ] ;; *) command -v "$t" >/dev/null 2>&1 ;; esac
