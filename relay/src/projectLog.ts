@@ -146,7 +146,7 @@ function checked(body: Fields, allowed: typeof TASK_FIELDS): Fields {
 }
 
 /** Every table the log keeps: dropping them erases the project's log. */
-export const LOG_TABLES = ["events", "request_ids", "tasks", "channels", "requests"] as const;
+export const LOG_TABLES = ["events", "request_ids", "tasks", "import_tasks", "memories", "import_memories", "channels", "requests"] as const;
 
 export class ProjectLog {
   private sql: SqlStorage;
