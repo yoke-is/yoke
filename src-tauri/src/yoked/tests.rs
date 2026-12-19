@@ -624,16 +624,7 @@ if [ -f sock.txt ]; then
   wait; exit 0
 fi
 if [ -f escape.txt ]; then
-  perl -MPOSIX -MIO::Socket::UNIX -e '
-      $p = $$; exit 0 if fork; select(undef, undef, undef, 0.05) while getppid() == $p;
-      POSIX::setsid();
-      open F, ">asker.pid"; print F "$$\n"; close F;
-      select(undef, undef, undef, 0.05) until -e "go";
-      $s = IO::Socket::UNIX->new(Peer => $ARGV[0]);
-      if ($s) { print $s qq({"request":"c0","method":"connect","versions":[1,1]}\n{"request":"r1","method":"stop"}\n);
-        shutdown($s, 1); open A, ">sock-answer.txt"; print A $_ while <$s>; close A; }
-      open D, ">sock-done.txt"; print D "done\n"; close D;
-      sleep 1000' "$(cat escape.txt)" >/dev/null 2>&1 </dev/null &
+  "$(cat asker.txt)" "$(cat escape.txt)" stop fork >/dev/null 2>&1 </dev/null &
   perl -MPOSIX -e '
       $p = $$; exit 0 if fork; select(undef, undef, undef, 0.05) while getppid() == $p;
       POSIX::setsid();
@@ -672,7 +663,7 @@ impl Drop for EndAgents {
         let running = self.0.lock().agents.running();
         for a in &running {
             if let Some(pid) = a.pid {
-                super::tree::end(pid, &a.id, Duration::ZERO);
+                super::tree::end(pid, Some(a.tag()), Duration::ZERO);
             }
         }
     }
@@ -1249,53 +1240,158 @@ fn own_sleep(dir: &Path) -> PathBuf {
     copy
 }
 
+/// A program that asks the node socket its first argument names for the method its second names,
+/// in the folder it runs in: it writes its pid to `asker.pid`, waits for a file `go`, writes
+/// whether it connected to `sock-connect.txt` and the answer to `sock-answer.txt`, then
+/// `sock-done.txt`. With a third argument it first leaves its parent and its session, as a
+/// double fork with `setsid` does, and waits afterwards. Built here, it isn't one of Apple's own
+/// programs, whose environment can't be read.
+fn own_asker(dir: &Path) -> PathBuf {
+    let (src, exe) = (dir.join("asker.c"), dir.join("asker"));
+    fs::write(
+        &src,
+        r#"
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+static FILE *open_or_die(const char *f) { FILE *o = fopen(f, "w"); if (!o) { perror(f); _exit(2); } return o; }
+static void put(const char *f, const char *s) { FILE *o = open_or_die(f); fputs(s, o); fclose(o); }
+int main(int argc, char **argv) {
+    if (argc > 3) {
+        pid_t p = getpid();
+        if (fork()) return 0;
+        while (getppid() == p) usleep(50000);
+        setsid();
+    }
+    char pid[32];
+    snprintf(pid, sizeof pid, "%d\n", getpid());
+    put("asker.pid", pid);
+    while (access("go", F_OK)) usleep(50000);
+    struct sockaddr_un a = {0};
+    a.sun_family = AF_UNIX;
+    strncpy(a.sun_path, argv[1], sizeof a.sun_path - 1);
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    int ok = connect(s, (struct sockaddr *)&a, sizeof a) == 0;
+    put("sock-connect.txt", ok ? "connected\n" : "failed\n");
+    FILE *ans = open_or_die("sock-answer.txt");
+    if (ok) {
+        char req[256];
+        snprintf(req, sizeof req, "{\"request\":\"c0\",\"method\":\"connect\",\"versions\":[1,1]}\n"
+                 "{\"request\":\"r1\",\"method\":\"%s\"}\n", argv[2]);
+        if (write(s, req, strlen(req)) < 0) perror("write");
+        shutdown(s, SHUT_WR);
+        char b[4096];
+        ssize_t n;
+        while ((n = read(s, b, sizeof b)) > 0) fwrite(b, 1, n, ans);
+    }
+    fclose(ans);
+    put("sock-done.txt", "done\n");
+    if (argc > 3) sleep(1000);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let built = std::process::Command::new("cc")
+        .arg("-o")
+        .arg(&exe)
+        .arg(&src)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    exe
+}
+
+/// SIGKILLs its pid when dropped.
+struct Kill(i32);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        // SAFETY: kill only sends a signal, to a process the test started.
+        unsafe { libc::kill(self.0, libc::SIGKILL) };
+    }
+}
+
+/// Lay out `work` for FAKE_CLAUDE's escape branch, against `n`'s socket.
+fn escape_folder(n: &Node, home: &Path, work: &Path) {
+    fs::create_dir_all(work).unwrap();
+    let sock = call::socket_path(&n.dir);
+    fs::write(work.join("escape.txt"), sock.to_string_lossy().as_bytes()).unwrap();
+    let sleep = own_sleep(home);
+    fs::write(work.join("sleep.txt"), sleep.to_string_lossy().as_bytes()).unwrap();
+    let asker = own_asker(home);
+    fs::write(work.join("asker.txt"), asker.to_string_lossy().as_bytes()).unwrap();
+}
+
 #[test]
 fn a_double_forked_setsid_process_ends_with_stop_and_cant_use_the_apps_socket() {
     let home = tempfile::tempdir().unwrap();
     let n = agent_node(home.path());
     let _end = EndAgents(n.shared.clone());
     let work = home.path().join("w");
-    fs::create_dir_all(&work).unwrap();
-    let sock = call::socket_path(&n.dir);
-    fs::write(work.join("escape.txt"), sock.to_string_lossy().as_bytes()).unwrap();
-    let sleep = own_sleep(home.path());
-    fs::write(work.join("sleep.txt"), sleep.to_string_lossy().as_bytes()).unwrap();
+    escape_folder(&n, home.path(), &work);
     let mut c = Client::connected(&n);
     start(&mut c, "a1", &work);
     let root = pid_in(&work.join("root.pid"));
     let asker = pid_in(&work.join("asker.pid"));
     let escaped = pid_in(&work.join("escaped.pid"));
-    struct Kill(i32);
-    impl Drop for Kill {
-        fn drop(&mut self) {
-            unsafe { libc::kill(self.0, libc::SIGKILL) };
-        }
-    }
     let (_asker, _escaped) = (Kill(asker), Kill(escaped));
+    let tag = n.shared.lock().agents.get("a1").unwrap().tag.clone();
+    assert!(
+        tag.as_deref()
+            .is_some_and(|t| t.starts_with("a1.") && t.len() > 30),
+        "{tag:?}"
+    );
     // Each left the agent's session and its tree: neither the session nor the parent links
     // find it.
     let procs = super::tree::snapshot();
-    let tree = super::tree::walk(&procs, root, "", &std::collections::BTreeSet::from([root]));
+    let tree = super::tree::walk(
+        &procs,
+        root,
+        None,
+        &std::collections::BTreeSet::from([root]),
+    );
     for p in [asker, escaped] {
         assert_eq!(unsafe { libc::getsid(p) }, p);
         assert!(!tree.contains(&p), "{p} is still in the agent's tree");
     }
     let until = Instant::now() + Duration::from_secs(10);
-    while super::tree::agent_of(escaped).is_none() {
+    while super::tree::tag_of(escaped).is_none() {
         assert!(
             Instant::now() < until,
             "the escaped sleep never showed its YOKE_AGENT"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(super::tree::agent_of(escaped).as_deref(), Some("a1"));
+    assert_eq!(super::tree::tag_of(escaped), tag);
 
     fs::write(work.join("go"), "").unwrap();
     file_when_written(&work.join("sock-done.txt"));
+    // It reached the socket, and the node closed it unanswered.
     assert_eq!(
-        fs::read_to_string(work.join("sock-answer.txt")).unwrap_or_default(),
+        fs::read_to_string(work.join("sock-connect.txt")).unwrap(),
+        "connected\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("sock-answer.txt")).unwrap(),
         ""
     );
+    // The same program, started by no agent, gets its answer.
+    let control = home.path().join("control");
+    fs::create_dir_all(&control).unwrap();
+    fs::write(control.join("go"), "").unwrap();
+    let ran = std::process::Command::new(home.path().join("asker"))
+        .arg(call::socket_path(&n.dir))
+        .arg("node.status")
+        .current_dir(&control)
+        .env_remove(super::tree::AGENT_VAR)
+        .status()
+        .unwrap();
+    assert!(ran.success());
+    let answer = fs::read_to_string(control.join("sock-answer.txt")).unwrap();
+    assert!(answer.contains(r#""response":"r1""#), "{answer:?}");
     let r = c.ask("x1", "node.status", json!({}));
     assert_eq!(
         body(&r)["stopped"],
@@ -1308,6 +1404,39 @@ fn a_double_forked_setsid_process_ends_with_stop_and_cant_use_the_apps_socket() 
     assert!(
         !super::tree::running(escaped),
         "the escaped sleep outlived Stop"
+    );
+}
+
+#[test]
+fn stop_leaves_another_nodes_agent_with_the_same_id() {
+    let (home_a, home_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = (agent_node(home_a.path()), agent_node(home_b.path()));
+    let (_end_a, _end_b) = (EndAgents(a.shared.clone()), EndAgents(b.shared.clone()));
+    let work_a = home_a.path().join("w");
+    fs::create_dir_all(&work_a).unwrap();
+    let work_b = home_b.path().join("w");
+    escape_folder(&b, home_b.path(), &work_b);
+    let (mut ca, mut cb) = (Client::connected(&a), Client::connected(&b));
+    start(&mut ca, "a1", &work_a);
+    start(&mut cb, "a1", &work_b);
+    pid_in(&work_a.join("root.pid"));
+    let _asker = Kill(pid_in(&work_b.join("asker.pid")));
+    let escaped = pid_in(&work_b.join("escaped.pid"));
+    let _escaped = Kill(escaped);
+    let until = Instant::now() + Duration::from_secs(10);
+    while super::tree::tag_of(escaped).is_none() {
+        assert!(
+            Instant::now() < until,
+            "the escaped sleep never showed its tag"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let r = ca.ask("s1", "agent.stop", json!({"agent": "a1"}));
+    assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
+    assert!(
+        super::tree::running(escaped),
+        "Stop on one node ended another node's agent"
     );
 }
 
@@ -1568,6 +1697,46 @@ fn an_agent_from_before_a_restart_is_running_until_it_ends() {
 }
 
 #[test]
+fn stop_ends_what_escaped_an_agent_saved_before_tags_had_a_token() {
+    use super::agents::{self, Agents};
+    use std::os::unix::process::CommandExt;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    // An id of its own: an untagged agent's processes are matched by its bare id, so a
+    // parallel test's `a1` would take this one's process for its own.
+    let id = "t-untagged-escape";
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let mut a = saved["a1"].take();
+    a["id"] = json!(id);
+    saved = json!({ id: a });
+    fs::write(&file, saved.to_string()).unwrap();
+    // Started with the bare id, as every spawn was, in a session of its own outside the tree.
+    let mut cmd = std::process::Command::new(own_sleep(home.path()));
+    cmd.arg("60").env(super::tree::AGENT_VAR, id);
+    // SAFETY: setsid is async-signal-safe, the only call between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        })
+    };
+    let mut escaped = cmd.spawn().unwrap();
+    let guard = Kill(escaped.id() as i32);
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    assert_eq!(after.get(id).unwrap().tag, None);
+    let (_, ended) = agents::stop(after.get(id), Duration::from_millis(500));
+    let survived = escaped.try_wait().unwrap().is_none();
+    let _ = escaped.kill();
+    let _ = escaped.wait();
+    // Reaped: its pid may belong to someone else now.
+    std::mem::forget(guard);
+    super::tree::end(pid, None, Duration::ZERO);
+    assert!(ended);
+    assert!(!survived, "what escaped an untagged agent outlived Stop");
+}
+
+#[test]
 fn a_pid_given_since_to_a_new_session_isnt_the_agent_from_before_a_restart() {
     use super::agents::{self, Agents, Life, Outcome};
     let home = tempfile::tempdir().unwrap();
@@ -1584,7 +1753,7 @@ fn a_pid_given_since_to_a_new_session_isnt_the_agent_from_before_a_restart() {
     assert!(after.running().is_empty());
     let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
     let alive = super::tree::running(pid);
-    super::tree::end(pid, "", Duration::ZERO);
+    super::tree::end(pid, None, Duration::ZERO);
     assert_eq!((outcome, ended), (Outcome::AlreadyFinished, true));
     assert!(alive, "Stop ended a process that wasn't the agent's");
 }
@@ -1617,7 +1786,7 @@ fn stop_ends_what_was_started_for_an_agent_but_not_the_process_given_its_pid_sin
     let mut tagged = cmd.spawn().unwrap();
     let theirs = tagged.id() as i32;
     let until = Instant::now() + Duration::from_secs(10);
-    while super::tree::agent_of(theirs).is_none() {
+    while super::tree::tag_of(theirs).is_none() {
         assert!(
             Instant::now() < until,
             "the tagged sleep never showed its YOKE_AGENT"
@@ -1629,7 +1798,7 @@ fn stop_ends_what_was_started_for_an_agent_but_not_the_process_given_its_pid_sin
     assert_eq!(after.list()[0].life, Life::Running);
     let (_, ended) = agents::stop(after.get("t-pid-given-since"), Duration::from_millis(500));
     let (other, started_for_it) = (super::tree::running(pid), super::tree::running(theirs));
-    super::tree::end(pid, "", Duration::ZERO);
+    super::tree::end(pid, None, Duration::ZERO);
     let _ = tagged.kill();
     let _ = tagged.wait();
     assert!(ended);
@@ -1668,7 +1837,7 @@ fn an_agent_from_an_earlier_boot_is_still_told_and_stopped_by_its_tag() {
     let mut tagged = cmd.spawn().unwrap();
     let theirs = tagged.id() as i32;
     let until = Instant::now() + Duration::from_secs(10);
-    while super::tree::agent_of(theirs).is_none() {
+    while super::tree::tag_of(theirs).is_none() {
         assert!(
             Instant::now() < until,
             "the tagged sleep never showed its YOKE_AGENT"
@@ -1683,7 +1852,7 @@ fn an_agent_from_an_earlier_boot_is_still_told_and_stopped_by_its_tag() {
         Duration::from_millis(500),
     );
     let (other, started_for_it) = (super::tree::running(pid), super::tree::running(theirs));
-    super::tree::end(pid, "", Duration::ZERO);
+    super::tree::end(pid, None, Duration::ZERO);
     let _ = tagged.kill();
     let _ = tagged.wait();
     assert_eq!(life, Life::Running, "a tagged process still counts");
@@ -1741,7 +1910,7 @@ fn global_stop_ends_an_agent_from_before_a_restart() {
     assert_eq!(body(&listed)["agents"][0]["life"], "running");
     let r = c.ask("x1", "stop", json!({"agents_only": true}));
     let alive = super::tree::running(pid);
-    super::tree::end(pid, "a1", Duration::ZERO);
+    super::tree::end(pid, None, Duration::ZERO);
     assert!(!alive, "survived global Stop, which answered {r:?}");
 }
 
@@ -1774,7 +1943,7 @@ sleep 60
         std::thread::sleep(Duration::from_millis(50));
     }
     let answer = fs::read_to_string(home.path().join("answer.txt")).unwrap_or_default();
-    super::tree::end(pid, "a1", Duration::ZERO);
+    super::tree::end(pid, None, Duration::ZERO);
     assert!(
         home.path().join("done.txt").exists(),
         "the survivor never asked"
@@ -1806,6 +1975,7 @@ fn an_agent(id: &str) -> Agent {
         autonomy: None,
         life: Life::Running,
         pid: None,
+        tag: None,
         started: None,
         boot: None,
         code: None,
