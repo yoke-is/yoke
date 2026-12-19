@@ -16,7 +16,8 @@ const atlas = { name: "Atlas", role: "cook", backend: "claude", state: "busy", a
 afterEach(async () => {
   const { chat } = await import("../chat");
   const { closeAgentPanel } = await import("./agentPanel");
-  closeAgentPanel(); guest.on = false;
+  guest.on = false;
+  closeAgentPanel();
   app.state.status.clear(); app.state.projects = []; openLive.mockClear();
   chat.threads.delete("p"); chat.beadClaims.delete("p"); chat.beadIds.delete("p");
 });
@@ -79,11 +80,18 @@ it("shows an invited person the task and lines, but not the screen or the agents
   expect([...panel.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Agent-to-agent chat log");
 });
 
-it("closes when another project is on screen, so coming back doesn't reopen it", async () => {
+it("closes when another project is on screen, whichever panel shows there, so coming back doesn't reopen it", async () => {
   await setUp();
-  const { agentPanel, openAgentPanel } = await import("./agentPanel");
+  const { agentPanel, keepAgentPanelFor, openAgentPanel } = await import("./agentPanel");
   openAgentPanel(project as never, "Atlas");
-  expect(agentPanel({ ...project, id: "q" } as never)).toBeNull();
+  keepAgentPanelFor("p");
+  expect(agentPanel(project as never)).not.toBeNull();
+  // Another project's draw (its log may hold the column, so agentPanel isn't asked), then back.
+  keepAgentPanelFor("q");
+  keepAgentPanelFor("p");
+  expect(agentPanel(project as never)).toBeNull();
+  openAgentPanel(project as never, "Atlas");
+  keepAgentPanelFor(null);
   expect(agentPanel(project as never)).toBeNull();
 });
 

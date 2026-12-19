@@ -41,7 +41,7 @@ try {
   await panel.waitFor({ state: 'detached' });
   await pill.click();
   await panel.waitFor();
-  await page.locator('.chat-thread, .chat').first().click({ position: { x: 5, y: 5 } }).catch(() => {});
+  await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press('Escape');
   await panel.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
