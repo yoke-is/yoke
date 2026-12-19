@@ -15,6 +15,8 @@ export interface PersonFace {
 }
 
 interface PersonPill {
+  /** What a redraw hands focus to once the pill's x has removed it: the box that then appears. */
+  focusAfter?: string;
   /** The full label, such as a namesake's role or where a default came from: the pill's tooltip. */
   label: string;
   /** The person drawn; without one the label is shown as plain text, with no face. */
@@ -30,7 +32,7 @@ interface PersonPill {
 /** One person in a people field, drawn like a person's @mention in chat: their face and name.
  *  The x that removes them shows while the pointer is over the pill or it has focus, and always
  *  where there is no pointer to hover with. */
-export function personPill({ label, face, field, remove, busy, muted, title }: PersonPill): HTMLElement {
+export function personPill({ label, face, field, remove, busy, muted, title, focusAfter }: PersonPill): HTMLElement {
   const shown = face?.name.trim() ? face.shown?.trim() || face.name : label;
   const pill = h("span", { class: `arci-chip person-pill-chip${muted ? " arci-default" : ""}`, title: title ?? label, "data-label": label },
     face?.name.trim() ? memberAvatar(initials(face.name), face.name, face.src ?? photoAt(face.photo), null) : null,
@@ -38,8 +40,12 @@ export function personPill({ label, face, field, remove, busy, muted, title }: P
   if (remove) {
     const said = `Remove ${label} from ${field}`;
     const x = h("button", { type: "button", class: "arci-remove", "aria-label": said, title: said }, "×");
+    if (focusAfter) focusKeyed(x, `${focusAfter}:remove:${label}`, focusAfter);
     x.disabled = !!busy;
-    x.addEventListener("click", () => remove());
+    x.addEventListener("click", () => {
+      x.focus({ preventScroll: true });
+      remove();
+    });
     pill.append(x);
   }
   return pill;
@@ -47,6 +53,8 @@ export function personPill({ label, face, field, remove, busy, muted, title }: P
 
 interface Choice {
   name: string;
+  /** Who the choice is, drawn beside the name. */
+  face?: PersonFace;
   group?: string;
   pick(input: HTMLInputElement): void;
 }
@@ -65,6 +73,14 @@ interface PeoplePicker {
   readOnly?: boolean;
   title?: string;
   chipTitle?: string;
+  /** Draw the names as a default rather than a choice, even though they can be removed. */
+  muted?: boolean;
+  /** Show the name box beside the names: after one was removed, or `add` was pressed. */
+  open?: boolean;
+  /** A field of several people offers + beside its names, which opens the box. */
+  add?: () => void;
+  /** The box closed with nothing picked: focus left it empty, or Escape. */
+  close?: () => void;
 }
 
 const restore = new WeakMap<HTMLElement, (activeId: string | null) => void>();
@@ -74,7 +90,9 @@ export function restorePeopleSuggestions(input: HTMLElement, activeId: string | 
   restore.get(input)?.(activeId);
 }
 
-export function taskPeoplePicker({ key, label, inputClass, names, faces, choices, remove, busy, readOnly, title, chipTitle }: PeoplePicker): HTMLElement {
+/** A people field: each chosen person a pill whose x removes them. The box to type a name in shows
+ *  only while nobody is chosen, or while the field is `open`. */
+export function taskPeoplePicker({ key, label, inputClass, names, faces, choices, remove, busy, readOnly, title, chipTitle, muted, open, add, close }: PeoplePicker): HTMLElement {
   const root = h("div", { class: "task-people-picker", ...(title ? { title } : {}) });
   const input = focusKeyed(h("input", {
     type: "text", id: key, class: `task-person-input ${inputClass}`, name: encodeURIComponent(key), role: "combobox",
@@ -84,14 +102,21 @@ export function taskPeoplePicker({ key, label, inputClass, names, faces, choices
   input.readOnly = !!busy;
   for (const [index, name] of names.entries()) {
     root.append(personPill({
-      label: name, face: faces?.[index], field: label, busy, muted: !remove, title: chipTitle ?? name,
-      remove: remove && !readOnly ? () => {
-        input.focus({ preventScroll: true });
-        remove(name, index);
-      } : undefined,
+      label: name, face: faces?.[index], field: label, busy, muted: muted ?? !remove, title: chipTitle ?? name, focusAfter: key,
+      remove: remove && !readOnly ? () => remove(name, index) : undefined,
     }));
   }
   if (readOnly) return root;
+  if (names.length && !open) {
+    if (add) {
+      const said = `Add to ${label}`;
+      const more = focusKeyed(h("button", { type: "button", class: "task-people-add", "aria-label": said, title: said }, "+"), `${key}:add`, key);
+      more.disabled = !!busy;
+      more.addEventListener("click", () => add());
+      root.append(more);
+    }
+    return root;
+  }
 
   const listId = `${input.name}-options`;
   const list = h("div", {
@@ -137,7 +162,7 @@ export function taskPeoplePicker({ key, label, inputClass, names, faces, choices
       }
       const option = h("div", {
         id: `${list.id}-${index}-${encodeURIComponent(choice.name)}`, class: "task-people-option", role: "option", "aria-selected": "false",
-      }, choice.name);
+      }, choice.face?.name.trim() ? memberAvatar(initials(choice.face.name), choice.face.name, choice.face.src ?? photoAt(choice.face.photo), null) : null, h("span", { class: "task-people-name" }, choice.name));
       option.addEventListener("click", () => {
         input.value = "";
         hide();
@@ -158,7 +183,10 @@ export function taskPeoplePicker({ key, label, inputClass, names, faces, choices
   input.addEventListener("click", () => { if (list.hidden) show(); });
   input.addEventListener("blur", () => queueMicrotask(() => {
     // The window redraw can reparent the drawer and immediately restore focus.
-    if (document.activeElement !== input) hide();
+    if (document.activeElement === input) return;
+    hide();
+    // A redraw's own copy of the box took focus: it is still open.
+    if (close && !input.value.trim() && (document.activeElement as HTMLElement | null)?.dataset.focusKey !== key) close();
   }));
   input.addEventListener("keydown", event => {
     if (busy || event.isComposing) return;
@@ -176,6 +204,10 @@ export function taskPeoplePicker({ key, label, inputClass, names, faces, choices
       event.preventDefault();
       event.stopPropagation();
       hide();
+    } else if (event.key === "Escape" && close) {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
     }
   });
   return root;

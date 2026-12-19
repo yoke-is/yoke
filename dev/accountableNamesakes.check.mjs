@@ -17,11 +17,13 @@ try {
   await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
   await page.locator('.board-view .card', { hasText: 'Ask for microphone access' }).locator('button.t').click();
   const drawer = page.locator('.drawer');
+  // Accountable always names someone: the x on who it is opens the box.
+  await drawer.locator('.accountable-label .arci-remove').click();
   const accountable = drawer.getByLabel('Accountable', { exact: true });
   await accountable.click();
   const options = drawer.getByRole('listbox', { name: 'Accountable suggestions' }).getByRole('option');
   await options.first().waitFor();
-  const names = await options.allTextContents();
+  const names = await options.locator('.task-people-name').allTextContents();
   console.log(names);
   const sams = names.filter((n) => n.startsWith('Sam Ortiz'));
   assert.equal(sams.length, 2, 'both people called Sam Ortiz are offered');
@@ -31,7 +33,7 @@ try {
   await page.getByText('Sam Ortiz is Accountable now.').waitFor();
   const chip = (await drawer.locator('.accountable-label .arci-chip').first().getAttribute('data-label'))?.trim();
   assert.equal(chip, sams[1], 'the second one stays picked');
-  await drawer.locator('.accountable-label').screenshot({ path: `${out}/accountable-namesakes-picked.png` });
+  await drawer.locator('.arci-rows').screenshot({ path: `${out}/accountable-namesakes-picked.png` });
   assert.deepEqual(errors, []);
   console.log('ok', { picked: chip, out });
 } finally {

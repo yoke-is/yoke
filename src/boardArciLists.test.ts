@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
-import { optionTexts, selectPerson, selectedPeople, shownPeople } from "./boardPeopleTestHelpers";
+import { addChoices, addPerson, selectedPeople, shownPeople } from "./boardPeopleTestHelpers";
 import type { ArciEntry } from "./arciPeople";
 
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
@@ -41,9 +41,9 @@ async function setup(guest = false, fail = false, informed: ArciEntry[] = [], is
   await vi.waitFor(() => expect(el.querySelector(".drawer .task-assignee")).not.toBeNull());
   if (!guest) await vi.waitFor(() => expect(el.querySelector(".drawer .arci-consulted .arci-chip")).not.toBeNull());
   const list = (which: string) => el.querySelector<HTMLElement>(`.drawer .arci-${which}`);
-  const consulted = () => list("consulted")!.querySelector<HTMLInputElement>('input[aria-label="Consulted"]');
+  const consulted = () => list("consulted");
   const consultedNames = () => selectedPeople(list("consulted"));
-  const informedAdd = () => list("informed")!.querySelector<HTMLSelectElement>("select.arci-add")!;
+  const informedRow = () => list("informed");
   const informedNames = () => [...list("informed")!.querySelectorAll(".arci-chip")].map((chip) => (chip as HTMLElement).dataset.label);
   const rename = async (id: string, name: string) => {
     const old = roomMembers.find((m) => m.id === id)?.name;
@@ -51,16 +51,14 @@ async function setup(guest = false, fail = false, informed: ArciEntry[] = [], is
     roomMembers = roomMembers.map((m) => m.id === id ? { ...m, name } : m);
     await openBead("demo-1");
   };
-  return { el, call, list, consulted, consultedNames, informedAdd, informedNames, rename };
+  return { el, call, list, consulted, consultedNames, informedRow, informedNames, rename };
 }
 
 it("keeps the selected member on both lists after they rename", async () => {
-  const { call, consulted, consultedNames, informedAdd, informedNames, rename } = await setup();
-  selectPerson(consulted(), "Ana");
+  const { call, consulted, consultedNames, informedRow, informedNames, rename } = await setup();
+  addPerson(consulted, "Ana");
   await vi.waitFor(() => expect(consultedNames()).toEqual(["fern", "Ana"]));
-  const add = informedAdd();
-  add.value = [...add.options].find((o) => o.textContent === "Ana")!.value;
-  add.dispatchEvent(new Event("change"));
+  addPerson(informedRow, "Ana");
   await vi.waitFor(() => expect(informedNames()).toEqual(["Ana"]));
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "consulted", names: ["fern", { id: "a", name: "Ana" }] }));
   expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: [{ id: "a", name: "Ana" }] });
@@ -78,11 +76,11 @@ it("follows a legacy name through a recorded rename when it identifies one perso
 });
 
 it("shows Consulted and Informed, offering people and agents not already listed", async () => {
-  const { consulted, consultedNames, informedAdd, informedNames, list } = await setup();
+  const { consulted, consultedNames, informedRow, informedNames, list } = await setup();
   expect(consultedNames()).toEqual(["fern"]);
   expect(informedNames()).toEqual([]);
-  expect(optionTexts(consulted())).toEqual(["DROdio", "Ana", "Cy", "cl-106"]);
-  expect([...informedAdd().options].map((o) => o.textContent)).toEqual(["Add…", "DROdio", "Ana", "Cy", "fern", "cl-106"]);
+  expect(addChoices(consulted)).toEqual(["DROdio", "Ana", "Cy", "cl-106"]);
+  expect(addChoices(informedRow)).toEqual(["DROdio", "Ana", "Cy", "fern", "cl-106"]);
   // Ana, a guest who is Accountable, is told in their own Yoke.
   expect(list("informed")!.querySelector(".arci-note")).toBeNull();
 });
@@ -98,9 +96,8 @@ it("doesn't say anyone is told of an epic, as no one is", async () => {
 });
 
 it("adding and removing save the whole list through Yoke, never bd, with an Undo", async () => {
-  const { call, informedAdd, informedNames, el, list } = await setup();
-  informedAdd().value = [...informedAdd().options].find((o) => o.textContent === "cl-106")!.value;
-  informedAdd().dispatchEvent(new Event("change"));
+  const { call, informedRow, informedNames, el, list } = await setup();
+  addPerson(informedRow, "cl-106");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: ["cl-106"] }));
   await vi.waitFor(() => expect(el.textContent).toContain("cl-106 is Informed now."));
   expect(informedNames()).toEqual(["cl-106"]);
@@ -115,31 +112,29 @@ it("adding and removing save the whole list through Yoke, never bd, with an Undo
 
 it("a refused change puts the list back and says why", async () => {
   const { consulted, consultedNames, el } = await setup(false, true);
-  selectPerson(consulted(), "Ana");
+  addPerson(consulted, "Ana");
   await vi.waitFor(() => expect(el.textContent).toContain("Couldn't change who is Consulted on task-1: nope"));
   expect(consultedNames()).toEqual(["fern"]);
 });
 
 it("a guest's board, which doesn't hold the lists, shows neither row", async () => {
   const { el, call } = await setup(true);
-  expect(el.querySelector(".drawer .arci-list")).toBeNull();
+  expect(el.querySelector(".drawer :is(.arci-consulted, .arci-informed)")).toBeNull();
   expect(call.mock.calls.some(([cmd]) => cmd === "arci_lists")).toBe(false);
 });
 
 it("tells two people with one name apart in Consulted and Informed, and saves the one picked", async () => {
   const namesakes = [{ id: "user_2x1111", name: "Sam", admitted: true, role: "owner" }, { id: "user_2x2222", name: "Sam", admitted: true, role: "collaborator" }, { id: "user_2x3333", name: "sam", admitted: true, role: "collaborator" }];
-  const { call, consulted, consultedNames, informedAdd, informedNames, list } = await setup(false, false, [], "task", namesakes);
+  const { call, consulted, consultedNames, informedRow, informedNames, list } = await setup(false, false, [], "task", namesakes);
   const offered = ["Sam (Owner)", "Sam (Collaborator, …2222)", "sam (Collaborator, …3333)"];
-  expect(optionTexts(consulted()).filter((t) => t.toLowerCase().startsWith("sam"))).toEqual(offered);
-  expect([...informedAdd().options].map((o) => o.textContent).filter((t) => t!.toLowerCase().startsWith("sam"))).toEqual(offered);
+  expect(addChoices(consulted).filter((t) => t.toLowerCase().startsWith("sam"))).toEqual(offered);
+  expect(addChoices(informedRow).filter((t) => t.toLowerCase().startsWith("sam"))).toEqual(offered);
 
-  selectPerson(consulted(), "Sam (Collaborator, …2222)");
+  addPerson(consulted, "Sam (Collaborator, …2222)");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "consulted", names: ["fern", { id: "user_2x2222", name: "Sam" }] }));
   await vi.waitFor(() => expect(consultedNames()).toEqual(["fern", "Sam (Collaborator, …2222)"]));
 
-  const add = informedAdd();
-  add.value = [...add.options].find((o) => o.textContent === "Sam (Owner)")!.value;
-  add.dispatchEvent(new Event("change"));
+  addPerson(informedRow, "Sam (Owner)", "Sam");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: [{ id: "user_2x1111", name: "Sam" }] }));
   await vi.waitFor(() => expect(informedNames()).toEqual(["Sam (Owner)"]));
   // Their pills say which Sam each is, beside the face, not only in the tooltip.
@@ -157,7 +152,7 @@ it("tells a saved person who left apart from a member who has their name", async
 it("shows each person as a pill with their face and name, and its x removes only that person", async () => {
   const withPhoto = [{ ...members[0], photo: "https://img.example/ana" }, members[1], members[2]];
   const { call, consulted, consultedNames, list, el } = await setup(false, false, [], "task", withPhoto as typeof members);
-  selectPerson(consulted(), "Ana");
+  addPerson(consulted, "Ana");
   await vi.waitFor(() => expect(consultedNames()).toEqual(["fern", "Ana"]));
   // Ana's photo is read once, then drawn at the next redraw.
   await openBead("demo-1");
