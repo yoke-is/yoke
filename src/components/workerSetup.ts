@@ -238,8 +238,9 @@ export function workerSetup(): HTMLElement {
     let succeeded = false;
     try {
       // A Mac Yoke has never reached needs its key trusted first.
-      // Once it answered with no step to show, it needs none until something changes.
-      if (command === "worker_check" && !current && (!reach || contactStep(reach, mac))) {
+      // Once it answered ready or login, it needs no step until something changes; an
+      // unreachable Mac is asked again, since it may have woken up with a key still to trust.
+      if (command === "worker_check" && !current && !(reach && (reach.step === "ready" || reach.step === "login"))) {
         const got = await call<WorkerContact>("worker_contact", { host: target.host });
         if (mine !== generation) return;
         reach = got;

@@ -249,7 +249,9 @@ pub fn trust(link: &dyn Link, host: &str, fingerprint: &str) -> Result<Contact> 
     append_line(&link.known_hosts(), &line)?;
     // A trust that can't be logged can't be undone, so it doesn't stand.
     if let Err(e) = record(link, host, "trust", &line, Some(fingerprint)) {
-        remove_line(&link.known_hosts(), &line)?;
+        if remove_line(&link.known_hosts(), &line).is_err() {
+            return Err(refused(&format!("Yoke saved that Mac's key but couldn't record it, or take it back. Remove the line starting \"{}\" from ~/.ssh/known_hosts.", line.split_whitespace().next().unwrap_or_default())));
+        }
         return Err(e);
     }
     look(link, host)

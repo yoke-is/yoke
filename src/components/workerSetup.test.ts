@@ -400,6 +400,18 @@ describe('a Mac Yoke has never reached', () => {
   expect(view.textContent).toContain('42.0 GB');
   expect(view.querySelector('.worker-contact h4')).toBeNull();
   expect(buttons(view)).toContain("Forget this Mac's key");
+  app.call.mockResolvedValueOnce({phase:'missing',free_gb:42,tools:[],detail:'Missing tools'});
+  click(view,'Check again');await flush();
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'a Mac at login is not asked again').toBe(1);
+ });
+ it('asks an unreachable Mac again on the next check', async () => {
+  const view=await form();
+  app.contact.mockResolvedValueOnce({...ready,step:'unreachable'});
+  app.call.mockRejectedValueOnce({kind:'unreachable',message:'no route'});
+  click(view,'Check this Mac');await flush();
+  app.contact.mockResolvedValueOnce({...ready,step:'trust',fingerprint:fp,key_type:'ssh-ed25519'});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Is this your fake-worker.local?');
  });
  it('refuses to go on with a Mac whose key changed, and offers no way to trust it', async () => {
   const view=await form();
