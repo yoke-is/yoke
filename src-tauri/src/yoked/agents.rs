@@ -1,7 +1,7 @@
 //! The agents this node runs itself, each through its runtime's adapter ([`crate::adapters`]).
-//! Each starts as the leader of a session of its own, its stdin and stdout held by the node, which
-//! keeps its stderr in `agents/<id>/output.log`, and one end of a socket pair on fd 3: its per-agent
-//! connection. That socket has no path, so no other process can open it; the node's end is
+//! Each starts as the leader of a session of its own, its stdin, stdout and stderr held by the
+//! node, which keeps the start of its stderr in `agents/<id>/output.log`, and one end of a socket
+//! pair on fd 3: its per-agent connection. That socket has no path, so no other process can open it; the node's end is
 //! close-on-exec, so no agent started later inherits it. What arrives on it is that agent's
 //! alone: the connection says who it is, and nothing an agent sends can name another.
 //!
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -32,6 +32,15 @@ pub const AGENT_FD: i32 = 3;
 pub const AGENT_TOOLS: &[&str] = &["whoami", "report"];
 /// What a Concierge may ask besides: starting an agent in its own project, within its autonomy.
 pub const CONCIERGE_TOOLS: &[&str] = &["start_agent"];
+/// The most of an agent's stderr kept in its `output.log`; the rest is read and dropped.
+pub const OUTPUT_MAX: u64 = 8 * 1024 * 1024;
+/// The most text one report carries into the node's log.
+pub const REPORT_MAX: usize = 16 * 1024;
+/// The most one agent's reports add to the node's log, all together: each one's text and
+/// [`REPORT_OVERHEAD`].
+pub const REPORTS_MAX: usize = 1024 * 1024;
+/// What a report adds to the node's log besides its text, as [`REPORTS_MAX`] counts it.
+pub const REPORT_OVERHEAD: usize = 256;
 
 /// An agent's place in its project.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,8 +197,26 @@ impl Agents {
     pub fn open(dir: &Path) -> io::Result<Agents> {
         let dir = dir.join("agents");
         fs::create_dir_all(&dir)?;
-        let mut by_id: BTreeMap<String, Agent> = match fs::read(dir.join("agents.json")) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+        let file = dir.join("agents.json");
+        let mut by_id: BTreeMap<String, Agent> = match fs::read(&file) {
+            Ok(b) => match serde_json::from_slice(&b) {
+                Ok(by_id) => by_id,
+                // Kept aside, so the agents it names can still be found and ended by hand.
+                Err(e) => {
+                    let at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_nanos());
+                    let aside = dir.join(format!("agents.json.bad-{at}"));
+                    // A roster that can't be kept aside isn't saved over: the node doesn't start.
+                    fs::rename(&file, &aside)?;
+                    eprintln!(
+                        "yoked: {} didn't read ({e}); kept as {}",
+                        file.display(),
+                        aside.display()
+                    );
+                    BTreeMap::new()
+                }
+            },
             Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e),
         };
@@ -367,7 +394,7 @@ impl Write for Stdin {
 }
 
 /// Start `launch` in `folder` as the leader of a new session, with its stdin and stdout piped to
-/// the node, its stderr appended to `output`, its per-agent connection
+/// the node, the first [`OUTPUT_MAX`] of its stderr appended to `output`, its per-agent connection
 /// on fd 3, `path` as its PATH, and `tag` as its `YOKE_AGENT`.
 pub fn spawn(
     launch: &Launch,
@@ -399,17 +426,14 @@ pub fn spawn(
         .env(tree::AGENT_VAR, tag)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(out);
+        .stderr(Stdio::piped());
     // SAFETY: only async-signal-safe calls (setsid, dup2, close) run between fork and exec.
     unsafe {
         cmd.pre_exec(move || {
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
-            // dup2 clears close-on-exec on the copy.
-            if libc::dup2(raw, AGENT_FD) < 0 {
-                return Err(io::Error::last_os_error());
-            }
+            onto(raw, AGENT_FD)?;
             // Nothing else the node holds reaches the agent, whether or not it was opened
             // close-on-exec (the folder watch's are not).
             for fd in AGENT_FD + 1..libc::getdtablesize().min(65_536) {
@@ -422,12 +446,42 @@ pub fn spawn(
     drop(agent_end);
     let stdin = child.stdin.take().expect("stdin is piped");
     let from = child.stdout.take().expect("stdout is piped");
+    let mut err = child.stderr.take().expect("stderr is piped");
+    // one-shot: copies one agent's stderr until its last process closes it.
+    std::thread::spawn(move || keep_output(&mut err, out, OUTPUT_MAX));
+
     Ok(Spawned {
         child,
         conn: node_end,
         stdin: Stdin(Arc::new(Mutex::new(Some(stdin)))),
         stdout: BufReader::new(from),
     })
+}
+
+/// `fd` as a copy of `raw` that survives exec. Async-signal-safe, for `pre_exec`.
+pub(super) fn onto(raw: i32, fd: i32) -> io::Result<()> {
+    // dup2 clears close-on-exec on a new copy, but onto itself it makes none and clears nothing.
+    let r = if raw == fd {
+        // SAFETY: fcntl on a descriptor the caller holds.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }
+    } else {
+        // SAFETY: dup2 on a descriptor the caller holds.
+        unsafe { libc::dup2(raw, fd) }
+    };
+    if r < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Copy `from` into `to` up to `max` bytes, then read the rest and drop it, so the agent never
+/// blocks on a full pipe.
+pub(super) fn keep_output(from: &mut impl io::Read, mut to: impl Write, max: u64) {
+    let kept = io::copy(&mut from.take(max), &mut to).unwrap_or(0);
+    if kept == max && from.read(&mut [0]).is_ok_and(|n| n > 0) {
+        let _ = writeln!(to, "\n[yoked: output past {max} bytes isn't kept]");
+    }
+    let _ = io::copy(from, &mut io::sink());
 }
 
 /// What an agent's tools do in the node.
@@ -461,6 +515,12 @@ pub fn answer(
         return Message::error(id, "An agent's connection speaks only for itself.");
     }
     let text = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
+    if method == "report" && text("text").len() > REPORT_MAX {
+        return Message::error(
+            id,
+            &format!("A report is at most {} KiB.", REPORT_MAX / 1024),
+        );
+    }
     match method {
         "whoami" => Message::ok(
             id,
@@ -509,11 +569,17 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: Arc<dyn Tools + Send +
     let agent = Arc::new(agent);
     let mut reader = BufReader::new(conn);
     let mut line = String::new();
+    let mut reported = 0;
     loop {
         line.clear();
-        match reader.read_line(&mut line) {
+        // A line over the limit is never read whole: the connection ends at its first byte past.
+        match (&mut reader)
+            .take(contract::MAX_LINE as u64 + 2)
+            .read_line(&mut line)
+        {
             Ok(0) | Err(_) => return,
-            Ok(_) if line.len() > contract::MAX_LINE => return,
+            // The newline doesn't count, as on the app's socket.
+            Ok(_) if line.trim_end_matches('\n').len() > contract::MAX_LINE => return,
             Ok(_) => {}
         }
         let reply = match Message::parse(line.trim()) {
@@ -540,7 +606,20 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: Arc<dyn Tools + Send +
                 }
             }
             Ok(Message::Request { id, method, params }) => {
-                answer(&agent, &id, &method, &params, tools.as_ref())
+                let text = params
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map_or(0, str::len)
+                    + REPORT_OVERHEAD;
+                if method == "report" && reported + text > REPORTS_MAX {
+                    Message::error(&id, "This agent has reported all the node keeps of it.")
+                } else {
+                    let reply = answer(&agent, &id, &method, &params, tools.as_ref());
+                    if method == "report" && matches!(reply, Message::Response { ok: true, .. }) {
+                        reported += text;
+                    }
+                    reply
+                }
             }
             Ok(_) => continue,
             Err(e) => Message::error("-", &e),

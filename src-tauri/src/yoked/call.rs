@@ -215,7 +215,9 @@ impl<'a> Connection<'a> {
         let mut open = true;
         loop {
             if open {
-                let read = self.input.read_until(b'\n', &mut line);
+                // Never more than one byte past the limit, newline aside, whatever the peer sends.
+                let room = (contract::MAX_LINE + 2).saturating_sub(line.len()) as u64;
+                let read = (&mut self.input).take(room).read_until(b'\n', &mut line);
                 // Checked before a line is handled, whole or not: the newline doesn't count.
                 if line.strip_suffix(b"\n").unwrap_or(&line).len() > contract::MAX_LINE {
                     let why = "A line was over the 1 MiB the node reads; closing.";
