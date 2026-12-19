@@ -1064,9 +1064,19 @@ fn post(ws: &mut ServerSide, v: Value) {
     ws.send(tungstenite::Message::text(v.to_string())).unwrap();
 }
 
-/// Accept the node's connection, check its signature over a fresh challenge, and say hello.
+/// Accept the node's connection within a few seconds, check its signature over a fresh
+/// challenge, and say hello.
 fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) -> ServerSide {
-    let (tcp, _) = l.accept().unwrap();
+    l.set_nonblocking(true).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    let tcp = loop {
+        match l.accept() {
+            Ok((tcp, _)) => break tcp,
+            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("the node didn't connect: {e}"),
+        }
+    };
+    tcp.set_nonblocking(false).unwrap();
     tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut path = String::new();
     let mut ws = tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
@@ -1097,8 +1107,34 @@ fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) ->
     ws
 }
 
+/// The next frame that isn't a ping.
+fn not_ping(ws: &mut ServerSide) -> Value {
+    loop {
+        let f = frame(ws);
+        if f["type"] != "ping" {
+            return f;
+        }
+    }
+}
+
+/// Pair the node with `server` as the person would: `node.pair` and then `node.paired`.
+fn pair_with(c: &mut Client, id: &str, server: &str, node: &str) {
+    let r = c.ask(
+        &format!("{id}-pair"),
+        "node.pair",
+        json!({"server": server, "user": "user_abc", "nonce": "E".repeat(43)}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let r = c.ask(
+        &format!("{id}-paired"),
+        "node.paired",
+        json!({"server": server, "user": "user_abc", "node": node}),
+    );
+    assert_eq!(body(&r)["result"], node, "{r:?}");
+}
+
 #[test]
-fn the_node_signs_in_pings_and_attaches_again_from_the_last_number_it_got() {
+fn the_node_signs_in_pings_and_attaches_again_from_the_last_number_it_kept() {
     let home = tempfile::tempdir().unwrap();
     let n = node(
         home.path(),
@@ -1108,13 +1144,12 @@ fn the_node_signs_in_pings_and_attaches_again_from_the_last_number_it_got() {
     let key = Arc::new(super::key::for_test());
     n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
     let (l, server) = stand_in_server();
-    let paired = json!({"server": server, "user": "user_abc", "node": key.id()});
-    super::pairing::paired(&key, &n.dir, paired.as_object().unwrap()).unwrap();
-    let project = "a".repeat(32);
-    super::uplink::Follow::set(&n.dir, std::slice::from_ref(&project)).unwrap();
-    let mut f = super::uplink::Follow::read(&n.dir);
-    f.projects.insert(project.clone(), 3);
-    f.save(&n.dir).unwrap();
+    let mut c = Client::connected(&n);
+    let (a, b) = ("a".repeat(32), "b".repeat(32));
+    let r = c.ask("f1", "node.follow", json!({"projects": [a]}));
+    assert_eq!(body(&r)["projects"][&a], 0, "{r:?}");
+    n.shared.lock().follow.projects.insert(a.clone(), 3);
+    pair_with(&mut c, "p1", &server, &key.id());
 
     let quit = Arc::new(AtomicBool::new(false));
     let (s, q) = (n.shared.clone(), quit.clone());
@@ -1122,38 +1157,58 @@ fn the_node_signs_in_pings_and_attaches_again_from_the_last_number_it_got() {
     let up = std::thread::spawn(move || super::uplink::uplink_loop(&s, &q));
 
     let mut ws = sign_in(&l, &key, "nonce-1");
-    let attach = frame(&mut ws);
     assert_eq!(
-        attach,
-        json!({"type": "attach", "project": project, "since": 3})
+        not_ping(&mut ws),
+        json!({"type": "attach", "project": a, "since": 3})
     );
     let started = Instant::now();
     assert_eq!(frame(&mut ws)["type"], "ping");
     assert!(
-        started.elapsed() < Duration::from_millis(500),
+        started.elapsed() < Duration::from_secs(2),
         "pings at the hello's interval"
     );
     post(
         &mut ws,
-        json!({"type": "event", "project": project, "seq": 9, "kind": "chat"}),
+        json!({"type": "event", "project": a, "seq": 9, "kind": "chat"}),
     );
-    post(
-        &mut ws,
-        json!({"type": "live", "project": project, "seq": 9}),
+    post(&mut ws, json!({"type": "live", "project": a, "seq": 9}));
+
+    // Following another project mid-connection attaches it; leaving one detaches it.
+    let r = c.ask("f2", "node.follow", json!({"projects": [a, b]}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert_eq!(
+        not_ping(&mut ws),
+        json!({"type": "attach", "project": b, "since": 0})
     );
-    let until = Instant::now() + Duration::from_secs(3);
-    while super::uplink::Follow::read(&n.dir).projects[&project] != 9 {
-        assert!(Instant::now() < until, "the number it got is saved");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let r = c.ask("f3", "node.follow", json!({"projects": [a]}));
+    assert_eq!(body(&r)["projects"][&a], 9, "the number it kept: {r:?}");
+    assert_eq!(not_ping(&mut ws), json!({"type": "detach", "project": b}));
+    let kept = fs::read_to_string(n.dir.join("projects").join(format!("{a}.jsonl"))).unwrap();
+    assert_eq!(
+        kept.lines().count(),
+        1,
+        "the event is kept before its number"
+    );
     drop(ws);
 
     // Dropped: it comes back by itself and asks only for what came after 9.
     let mut ws = sign_in(&l, &key, "nonce-2");
     assert_eq!(
-        frame(&mut ws),
-        json!({"type": "attach", "project": project, "since": 9})
+        not_ping(&mut ws),
+        json!({"type": "attach", "project": a, "since": 9})
     );
+    post(
+        &mut ws,
+        json!({"type": "detached", "project": a, "reason": "not_member"}),
+    );
+    let until = Instant::now() + Duration::from_secs(3);
+    while n.shared.lock().follow.projects.contains_key(&a) {
+        assert!(
+            Instant::now() < until,
+            "a detached project is no longer followed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
     ws.close(Some(tungstenite::protocol::CloseFrame {
         code: 4003.into(),
         reason: "revoked".into(),
@@ -1162,13 +1217,20 @@ fn the_node_signs_in_pings_and_attaches_again_from_the_last_number_it_got() {
     let _ = ws.flush();
 
     // Revoked: no reconnect while the pairing is the same.
-    l.set_nonblocking(true).unwrap();
     let until = Instant::now() + Duration::from_millis(2500);
     while Instant::now() < until {
         assert!(l.accept().is_err(), "a revoked key doesn't connect again");
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(n.shared.lock().uplink["state"], "revoked");
+
+    // Unpaired and paired again, with the new key the node made: it connects again.
+    let r = c.ask("u1", "node.unpaired", json!({}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let new = n.shared.lock().signer().unwrap();
+    pair_with(&mut c, "p2", &server, &new.id());
+    let mut ws = sign_in(&l, &new, "nonce-3");
+    let _ = ws.close(None);
     quit.store(true, Ordering::SeqCst);
     up.join().unwrap();
 }

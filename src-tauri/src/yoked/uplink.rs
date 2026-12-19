@@ -43,27 +43,26 @@ impl Follow {
             .unwrap_or_default()
     }
 
+    /// Called only with the node's server lock held, so one write is in flight at a time.
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        let tmp = dir.join(format!("{FOLLOW_FILE}.new-{}", std::process::id()));
-        std::fs::write(&tmp, serde_json::to_vec(self)?)?;
-        std::fs::rename(tmp, Follow::path(dir))
+        super::pairing::write_atomic(dir, FOLLOW_FILE, &serde_json::to_vec(self)?)
     }
 
     /// `node.follow {projects}`: follow exactly these, keeping the number each already had.
-    pub fn set(dir: &Path, projects: &[String]) -> Result<Follow, String> {
+    pub fn set(&mut self, dir: &Path, projects: &[String]) -> Result<(), String> {
         if let Some(bad) = projects.iter().find(|p| !valid_project(p)) {
             return Err(format!("{bad:?} isn't a project's room id"));
         }
-        let had = Follow::read(dir);
-        let f = Follow {
+        let next = Follow {
             projects: projects
                 .iter()
-                .map(|p| (p.clone(), had.projects.get(p).copied().unwrap_or(0)))
+                .map(|p| (p.clone(), self.projects.get(p).copied().unwrap_or(0)))
                 .collect(),
         };
-        f.save(dir)
+        next.save(dir)
             .map_err(|e| format!("couldn't save what the node follows: {e}"))?;
-        Ok(f)
+        *self = next;
+        Ok(())
     }
 }
 
@@ -172,22 +171,32 @@ fn set_state(shared: &Shared, state: &str, error: Option<&str>) {
 
 type Socket = crate::relay::Socket;
 
+/// What one read from the socket gave.
+enum Frame {
+    /// Nothing within the socket's read timeout (`relay::connect` sets 250 ms), so the loop
+    /// pings, notices silence and checks for quitting at least that often.
+    Nothing,
+    /// A frame that isn't JSON text: still a sign the server is there.
+    Other,
+    Json(Value),
+}
+
 /// Read frames until one of `kind`; a close ends it with its code.
 fn expect(ws: &mut Socket, kind: &str) -> Result<Value, End> {
     let until = Instant::now() + AUTH_WAIT;
     while Instant::now() < until {
-        match read(ws)? {
-            Some(v) if v["type"] == kind => return Ok(v),
-            _ => {}
+        if let Frame::Json(v) = read(ws)? {
+            if v["type"] == kind {
+                return Ok(v);
+            }
         }
     }
     Err(End::Dropped(format!("the server sent no {kind}")))
 }
 
-/// One frame, `None` when nothing came within the socket's read timeout.
-fn read(ws: &mut Socket) -> Result<Option<Value>, End> {
+fn read(ws: &mut Socket) -> Result<Frame, End> {
     match ws.read() {
-        Ok(Message::Text(t)) => Ok(serde_json::from_str(&t).ok()),
+        Ok(Message::Text(t)) => Ok(serde_json::from_str(&t).map_or(Frame::Other, Frame::Json)),
         Ok(Message::Close(c)) => {
             let code = c.map_or(1005, |c| u16::from(c.code));
             Err(if code == CLOSE_REVOKED {
@@ -196,14 +205,14 @@ fn read(ws: &mut Socket) -> Result<Option<Value>, End> {
                 End::Dropped(format!("the server closed the connection ({code})"))
             })
         }
-        Ok(_) => Ok(None),
+        Ok(_) => Ok(Frame::Other),
         Err(tungstenite::Error::Io(e))
             if matches!(
                 e.kind(),
                 std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
             ) =>
         {
-            Ok(None)
+            Ok(Frame::Nothing)
         }
         Err(e) => Err(End::Dropped(e.to_string())),
     }
@@ -214,7 +223,9 @@ fn send(ws: &mut Socket, v: Value) -> Result<(), End> {
         .map_err(|e| End::Dropped(e.to_string()))
 }
 
-/// One connection, from sign-in until it ends.
+/// One connection, from sign-in until it ends. The backoff starts over only once a connection
+/// stayed up for [`STEADY`], so a server that signs the node in and drops it at once doesn't
+/// get a reconnect every second.
 fn session(
     shared: &Shared,
     dir: &Path,
@@ -223,6 +234,7 @@ fn session(
     quit: &AtomicBool,
     backoff: &mut Backoff,
 ) -> End {
+    let mut up: Option<Instant> = None;
     let mut run = || -> Result<End, End> {
         let base = p
             .server
@@ -235,17 +247,39 @@ fn session(
         let sig = key.sign(&connecting(&p.user, &p.node, nonce));
         send(&mut ws, json!({"type": "auth", "node": p.node, "sig": sig}))?;
         let hello = expect(&mut ws, "hello")?;
-        backoff.reset();
+        up = Some(Instant::now());
         let ms = |k: &str, d: u64| Duration::from_millis(hello[k].as_u64().unwrap_or(d));
         let ping = ms("ping_ms", 15_000).clamp(Duration::from_millis(50), Duration::from_secs(60));
         let dead = ms("offline_ms", 45_000).max(ping * 2);
         set_state(shared, "online", None);
         follow_loop(shared, dir, p, &mut ws, ping, dead, quit)
     };
-    run().unwrap_or_else(|e| e)
+    let end = run().unwrap_or_else(|e| e);
+    if up.is_some_and(|t| t.elapsed() >= STEADY) {
+        backoff.reset();
+    }
+    end
 }
 
-/// Attach each followed project since its number, then keep the connection: ping, take events,
+/// How long a connection stays up before the backoff starts over.
+const STEADY: Duration = Duration::from_secs(30);
+
+/// Append `event` to the project's events in `projects/<id>.jsonl`, the node's plain copy of what
+/// the server sent it. An event is kept there before its number is saved as had, so attaching
+/// again never skips one the node didn't keep.
+fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let folder = dir.join("projects");
+    std::fs::create_dir_all(&folder)?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(folder.join(format!("{project}.jsonl")))?;
+    writeln!(f, "{event}")?;
+    f.sync_data()
+}
+
+/// Attach each followed project since its number, then keep the connection: ping, keep events,
 /// and attach or detach as the followed projects change.
 fn follow_loop(
     shared: &Shared,
@@ -256,44 +290,46 @@ fn follow_loop(
     dead: Duration,
     quit: &AtomicBool,
 ) -> Result<End, End> {
-    let mut follow = Follow::read(dir);
-    for (project, since) in &follow.projects {
-        send(
-            ws,
-            json!({"type": "attach", "project": project, "since": since}),
-        )?;
+    let mut attached: BTreeMap<String, bool> = BTreeMap::new();
+    {
+        let mut s = shared.lock();
+        s.refollow = false;
+        for (project, since) in &s.follow.projects {
+            send(
+                ws,
+                json!({"type": "attach", "project": project, "since": since}),
+            )?;
+            attached.insert(project.clone(), false);
+        }
     }
-    let (mut pinged, mut heard, mut saved) = (Instant::now(), Instant::now(), true);
-    let mut live: BTreeMap<String, bool> = BTreeMap::new();
+    let (mut pinged, mut heard) = (Instant::now(), Instant::now());
     loop {
         if quit.load(Ordering::SeqCst) || Paired::read(dir).as_ref() != Some(p) {
             let _ = ws.close(None);
             return Ok(End::Again);
         }
-        if std::mem::take(&mut shared.lock().refollow) {
-            let want = Follow::read(dir);
-            for (project, since) in &want.projects {
-                if !follow.projects.contains_key(project) {
-                    send(
-                        ws,
-                        json!({"type": "attach", "project": project, "since": since}),
-                    )?;
+        {
+            let mut s = shared.lock();
+            if std::mem::take(&mut s.refollow) {
+                for (project, since) in &s.follow.projects {
+                    if !attached.contains_key(project) {
+                        send(
+                            ws,
+                            json!({"type": "attach", "project": project, "since": since}),
+                        )?;
+                        attached.insert(project.clone(), false);
+                    }
+                }
+                let gone: Vec<String> = attached
+                    .keys()
+                    .filter(|k| !s.follow.projects.contains_key(*k))
+                    .cloned()
+                    .collect();
+                for project in gone {
+                    send(ws, json!({"type": "detach", "project": project}))?;
+                    attached.remove(&project);
                 }
             }
-            for project in follow
-                .projects
-                .keys()
-                .filter(|k| !want.projects.contains_key(*k))
-            {
-                send(ws, json!({"type": "detach", "project": project}))?;
-                live.remove(project);
-            }
-            follow.projects = want
-                .projects
-                .into_iter()
-                .map(|(k, v)| (k.clone(), follow.projects.get(&k).copied().unwrap_or(v)))
-                .collect();
-            saved = false;
         }
         if pinged.elapsed() >= ping {
             send(ws, json!({"type": "ping"}))?;
@@ -302,44 +338,58 @@ fn follow_loop(
         if heard.elapsed() >= dead {
             return Err(End::Dropped("the server stopped answering".into()));
         }
-        let Some(v) = read(ws)? else {
-            if !saved {
-                saved = follow.save(dir).is_ok();
+        let v = match read(ws)? {
+            Frame::Nothing => continue,
+            Frame::Other => {
+                heard = Instant::now();
+                continue;
             }
-            continue;
+            Frame::Json(v) => v,
         };
         heard = Instant::now();
         let project = v["project"].as_str().unwrap_or_default().to_string();
+        let mut s = shared.lock();
         match v["type"].as_str().unwrap_or_default() {
             "event" => {
-                if let (Some(n), Some(since)) =
-                    (v["seq"].as_u64(), follow.projects.get_mut(&project))
-                {
-                    if n > *since {
-                        *since = n;
-                        saved = false;
+                let since = s.follow.projects.get(&project).copied();
+                if let (Some(n), Some(since)) = (v["seq"].as_u64(), since) {
+                    if n > since {
+                        if let Err(e) = keep(dir, &project, &v) {
+                            return Err(End::Dropped(format!("couldn't keep an event: {e}")));
+                        }
+                        s.follow.projects.insert(project.clone(), n);
+                        let _ = s.follow.save(dir);
                     }
                 }
             }
             "live" => {
-                live.insert(project, true);
+                if let Some(l) = attached.get_mut(&project) {
+                    *l = true;
+                }
             }
             "detached" => {
-                follow.projects.remove(&project);
-                live.remove(&project);
-                saved = false;
+                s.follow.projects.remove(&project);
+                let _ = s.follow.save(dir);
+                attached.remove(&project);
                 let reason = v["reason"].as_str().unwrap_or_default();
-                let _ = shared.lock().record(
+                let _ = s.record(
                     json!({"kind": "server.detached", "project": project, "reason": reason}),
                 );
             }
             _ => {}
         }
-        shared.lock().uplink["projects"] = json!(follow
+        let projects: serde_json::Map<String, Value> = s
+            .follow
             .projects
             .iter()
-            .map(|(k, n)| (k.clone(), json!({"since": n, "live": live.contains_key(k)})))
-            .collect::<serde_json::Map<_, _>>());
+            .map(|(k, n)| {
+                (
+                    k.clone(),
+                    json!({"since": n, "live": attached.get(k) == Some(&true)}),
+                )
+            })
+            .collect();
+        s.uplink["projects"] = projects.into();
     }
 }
 
@@ -361,14 +411,17 @@ mod tests {
     fn following_keeps_each_projects_number_and_refuses_what_isnt_a_room() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b) = ("a".repeat(32), "b".repeat(32));
-        Follow::set(dir.path(), std::slice::from_ref(&a)).unwrap();
-        let mut f = Follow::read(dir.path());
+        let mut f = Follow::default();
+        f.set(dir.path(), std::slice::from_ref(&a)).unwrap();
         f.projects.insert(a.clone(), 7);
-        f.save(dir.path()).unwrap();
-        let f = Follow::set(dir.path(), &[a.clone(), b.clone()]).unwrap();
+        f.set(dir.path(), &[a.clone(), b.clone()]).unwrap();
         assert_eq!(f.projects[&a], 7, "kept");
         assert_eq!(f.projects[&b], 0, "new from the start");
-        assert!(Follow::set(dir.path(), &["../x".into()]).is_err());
-        assert_eq!(Follow::read(dir.path()), f);
+        assert!(f.set(dir.path(), &["../x".into()]).is_err());
+        assert_eq!(
+            Follow::read(dir.path()),
+            f,
+            "saved, and kept as it was on a refusal"
+        );
     }
 }
