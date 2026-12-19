@@ -6220,8 +6220,8 @@ fn stream_api(streams: &streams::Streams, project: &str, id: &str) -> Result<rel
 /// so each is only ever ended from then on, then tried once at once, off the window's wait,
 /// through the relay and room each was made in. Like revoking a forgotten project's links, that
 /// try runs while everything is stopped: the person asked for it, and it only ends exposure. One
-/// the relay doesn't confirm is left to the background retry, which waits for Resume. An error
-/// is only logged, so sharing still stops.
+/// the relay doesn't confirm is left to the background retry (its own thread), which waits for
+/// Resume. An error is only logged, so sharing still stops.
 fn end_streams(
     streams: &Arc<streams::Streams>,
     stop: &Arc<stop::Stop>,
@@ -6230,11 +6230,8 @@ fn end_streams(
     let marked = match marked {
         Ok(m) if m.is_empty() => return,
         Ok(m) => m,
-        Err(e) => {
-            // Some may have been marked before the save failed: the retry finds any that were.
-            eprintln!("yoke: ending live streams: {e}");
-            return retry_stream_stops(Arc::clone(streams), Arc::clone(stop));
-        }
+        // Only an unreadable streams.json: nothing here says which streams there are.
+        Err(e) => return eprintln!("yoke: ending live streams: {e}"),
     };
     let (streams, stop) = (Arc::clone(streams), Arc::clone(stop));
     // one-shot: one try at each marked stream's end

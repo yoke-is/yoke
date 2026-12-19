@@ -365,8 +365,11 @@ impl Streams {
             s.stopping = true;
             marked.push((s.project.clone(), s.id.clone()));
         }
+        // Unsaved, the marks still say which to try now; `stop` saves each end on its own.
         if !marked.is_empty() {
-            self.save(&streams)?;
+            if let Err(e) = self.save(&streams) {
+                eprintln!("yoke: marking live streams to be ended: {e}");
+            }
         }
         Ok(marked)
     }
@@ -776,6 +779,24 @@ mod tests {
             .unfinished()
             .unwrap()
             .contains(&("p".to_string(), three.id)));
+    }
+
+    #[test]
+    fn a_stream_two_tries_end_at_once_is_ended_and_logged_once() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let one = s
+            .create("p", PLACE, Visibility::Members, false, &api, &|| true)
+            .unwrap();
+        api.sent.borrow_mut().clear();
+        assert_eq!(s.stop("p", &one.id, &api).unwrap(), None);
+        assert_eq!(s.stop("p", &one.id, &api).unwrap(), None);
+        assert_eq!(api.sent.borrow().len(), 1);
+        let stops = log(&dir)
+            .into_iter()
+            .filter(|l| l["action"] == "stream_stop")
+            .count();
+        assert_eq!(stops, 1);
     }
 
     #[test]
