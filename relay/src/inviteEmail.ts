@@ -83,6 +83,20 @@ export function inviteMail(i: { inviter: string; project: string; role: string; 
   };
 }
 
+/** The email for an invite to the address itself: it carries no link that lets anyone in. */
+export function addressInviteMail(i: { inviter: string; project: string; role: string; to: string; app: string }) {
+  const inviter = cleanName(i.inviter) || "Someone";
+  const project = cleanName(i.project) || "a Yoke project";
+  return {
+    subject: `${inviter} invited you to ${project} on Yoke`,
+    text:
+      `${inviter} invited you to ${project} on Yoke as ${ROLE_LABELS[i.role] ?? "Collaborator"}.\n\n` +
+      `Sign in with ${i.to} to join, in any browser:\n${i.app}\n\n` +
+      `Only someone signed in with this address can use the invite.\n` +
+      `Not expecting this? You can ignore it.\n`,
+  };
+}
+
 export type SendResult = { ok: true } | { ok: false; error: "email_unavailable" | "email_failed"; status: number };
 
 /** Hand one email to Resend. No key: email_unavailable. Resend refusing or unreachable: email_failed. */

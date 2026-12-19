@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, decodeJwt, errors, importSPKI, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { isEmail } from "./inviteEmail";
 import { personName } from "./text";
 
 /** Clerk's public config (vars) and secret key (a Worker secret). Unset means every Clerk check fails closed. */
@@ -61,6 +62,16 @@ export interface Person {
   issuer?: string;
   /** The org's own name, when Clerk gave it. */
   org_name?: string;
+  /** Every address Clerk verified is theirs, as `inviteAddress` writes it. Only `profile` gives these. */
+  verified?: string[];
+}
+
+/** An address as invites keep and compare it, or null when it can't be invited. Plain ASCII only:
+ *  lowercasing some other letters gives ASCII ones, which would let a lookalike pass for the address. */
+export function inviteAddress(email: unknown): string | null {
+  if (typeof email !== "string") return null;
+  const s = email.trim();
+  return /^[\x21-\x7e]+$/.test(s) && isEmail(s) ? s.toLowerCase() : null;
 }
 
 /** Where the person's own photo is: one they uploaded, or one that came with the account they signed
@@ -227,13 +238,14 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   const data = await res.json<{
     id?: string; first_name?: string | null; last_name?: string | null; username?: string | null;
     banned?: boolean; locked?: boolean; primary_email_address_id?: string | null;
-    email_addresses?: { id: string; email_address: string }[]; has_image?: boolean; image_url?: string;
+    email_addresses?: { id: string; email_address: string; verification?: { status?: string } | null }[]; has_image?: boolean; image_url?: string;
   }>().catch(() => { throw new ClerkUnavailable("unreadable answer"); });
   if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
   if (data.banned || data.locked) return null;
   const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
   const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || "");
-  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER) };
+  const verified = (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
+  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified };
 }
 
 /** What a new team is called; the hosted sign-in page names the one it makes the same way. */
