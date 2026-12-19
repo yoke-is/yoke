@@ -60,25 +60,27 @@ function blockOf(range: Range | null): Element | null {
 const UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 const DOWN_KEYS = new Set(["ArrowDown", "PageDown", "End"]);
 
-/** The person's scrolls by wheel, trackpad or key, counted, with where the latest scroll up was and
- *  its count (-1 once a scroll down came after it). */
-type Scrolls = { count: number; up: number; where: EventTarget | null };
+/** One of the person's scrolls by wheel, trackpad or key, numbered in order: `path` is what a wheel
+ *  turned over, as it was then (a redraw can replace the message under the pointer); a key has none. */
+type Scroll = { n: number; up: boolean; path: EventTarget[] | null };
+/** The latest scrolls heard at a place, and how many there have been. */
+type Scrolls = { count: number; recent: Scroll[] };
+const KEPT_SCROLLS = 100;
 
-/** One count for each place listened to, however many readers follow along there. */
+/** One record for each place listened to, however many readers follow along there. */
 const heard = new WeakMap<EventTarget, Scrolls>();
 
 function scrolls(input: EventTarget): Scrolls {
   const known = heard.get(input);
   if (known) return known;
-  const s: Scrolls = { count: 0, up: -1, where: null };
-  const went = (isUp: boolean, where: EventTarget | null) => {
-    s.count++;
-    s.up = isUp ? s.count : -1;
-    s.where = isUp ? where : null;
+  const s: Scrolls = { count: 0, recent: [] };
+  const went = (up: boolean, path: EventTarget[] | null) => {
+    s.recent.push({ n: ++s.count, up, path });
+    if (s.recent.length > KEPT_SCROLLS) s.recent.shift();
   };
   input.addEventListener("wheel", (e) => {
     const dy = (e as WheelEvent).deltaY;
-    if (dy) went(dy < 0, e.target);
+    if (dy) went(dy < 0, e.composedPath());
   }, { capture: true, passive: true });
   input.addEventListener("keydown", (e) => {
     const { key, target } = e as KeyboardEvent;
@@ -91,6 +93,14 @@ function scrolls(input: EventTarget): Scrolls {
   return s;
 }
 
+/** Whether a scroll moved `box` (null: the window): a key, or a wheel over it and, for the window,
+ *  over no box of its own. */
+function moved(scroll: Scroll, box: Element | null): boolean {
+  if (!scroll.path) return true;
+  if (box) return scroll.path.includes(box);
+  return !scroll.path.some((el) => el instanceof Element && el !== document.documentElement && el !== document.body && scrollsUpAndDown(el));
+}
+
 /** A player listener that paints the reading. `bodyOf(key)` finds the reply's body on the page
  *  now: a chat redraw replaces the nodes the reading was prepared from. `input` is where the
  *  person's scrolling is heard. */
@@ -101,14 +111,16 @@ export function followAlong(bodyOf: (key: string) => Element | null, painter: Pa
   let len = 0;
   let fresh: { root: Element; paragraphs: SpokenParagraph[] } | null = null;
   const scrolled = scrolls(input);
-  // The scroll count when this reading began: a scroll up after it, not yet undone by one down,
-  // means the person is reading something else.
+  // The scroll count when this reading began: a scroll up of the reading's box after it, not yet
+  // undone by one down, means the person is reading something else.
   let began = 0;
-  /** A scroll up since the reading began, by key or over the box the reading scrolls in. */
+  /** Whether the latest scroll of the box the reading is in, since the reading began, went up. */
   const scrolledAway = (reading: Element) => {
-    if (scrolled.up <= began) return false;
     const box = scrollerOf(reading);
-    return !(scrolled.where instanceof Node) || !box || box.contains(scrolled.where);
+    for (let i = scrolled.recent.length - 1; i >= 0 && scrolled.recent[i].n > began; i--) {
+      if (moved(scrolled.recent[i], box)) return scrolled.recent[i].up;
+    }
+    return false;
   };
 
   const reset = () => {
@@ -180,8 +192,9 @@ function viewOf(el: Element): Span {
 
 /** The nearest ancestor of `el` that scrolls up and down, if any. */
 function scrollerOf(el: Element): Element | null {
-  for (let a = el.parentElement; a; a = a.parentElement) {
-    if (/(auto|scroll)/.test(getComputedStyle(a).overflowY) && a.scrollHeight > a.clientHeight) return a;
-  }
+  for (let a = el.parentElement; a; a = a.parentElement) if (scrollsUpAndDown(a)) return a;
   return null;
 }
+
+/** Whether `el` scrolls up and down. */
+const scrollsUpAndDown = (el: Element) => /(auto|scroll)/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight;

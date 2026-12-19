@@ -145,14 +145,43 @@ describe("followAlong", () => {
     expect(scrolled).toHaveBeenCalledTimes(2);
   });
 
-  it("counts only a scroll up over the box the reading scrolls in, not one in a panel beside it", () => {
-    const thread = document.body.appendChild(document.createElement("div"));
-    thread.style.overflowY = "auto";
-    Object.defineProperty(thread, "scrollHeight", { value: 5000 });
-    Object.defineProperty(thread, "clientHeight", { value: 800 });
-    const panel = document.body.appendChild(document.createElement("aside"));
-    const root = reply("<p>One.</p><p>Two.</p><p>Three.</p>");
+  it("counts only a scroll over the box the reading scrolls in, not one in a panel beside it", () => {
+    const box = (el: HTMLElement) => {
+      el.style.overflowY = "auto";
+      Object.defineProperty(el, "scrollHeight", { value: 5000 });
+      Object.defineProperty(el, "clientHeight", { value: 800 });
+      return el;
+    };
+    const thread = box(document.body.appendChild(document.createElement("div")));
+    const panel = box(document.body.appendChild(document.createElement("aside")));
+    const root = reply("<p>One.</p><p>Two.</p><p>Three.</p><p>Four.</p>");
     thread.append(root);
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    const wheel = (el: Element, deltaY: number) => el.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true }));
+    const follow = followAlong(() => root, recorder().painter);
+    follow(playing(root, 0, [0, 3]));
+    wheel(panel, -30);
+    follow(playing(root, 1, [0, 3]));
+    expect(scrolled).toHaveBeenCalledTimes(2);
+    // Up in the thread, over something a redraw then takes away, then down and up in the panel:
+    // the thread's scroll up still stands.
+    const under = root.querySelector("p")!.appendChild(document.createElement("span"));
+    wheel(under, -30);
+    under.remove();
+    wheel(panel, 30);
+    follow(playing(root, 2, [0, 5]));
+    wheel(panel, -30);
+    follow(playing(root, 3, [0, 4]));
+    expect(scrolled).toHaveBeenCalledTimes(2);
+  });
+
+  it("where the page itself scrolls, doesn't count a scroll in a box of its own", () => {
+    const panel = document.body.appendChild(document.createElement("aside"));
+    panel.style.overflowY = "auto";
+    Object.defineProperty(panel, "scrollHeight", { value: 5000 });
+    Object.defineProperty(panel, "clientHeight", { value: 800 });
+    const root = reply("<p>One.</p><p>Two.</p><p>Three.</p>");
     const scrolled = vi.fn();
     Element.prototype.scrollIntoView = scrolled;
     const follow = followAlong(() => root, recorder().painter);
@@ -160,7 +189,7 @@ describe("followAlong", () => {
     panel.dispatchEvent(new WheelEvent("wheel", { deltaY: -30, bubbles: true }));
     follow(playing(root, 1, [0, 3]));
     expect(scrolled).toHaveBeenCalledTimes(2);
-    root.querySelector("p")!.dispatchEvent(new WheelEvent("wheel", { deltaY: -30, bubbles: true }));
+    root.dispatchEvent(new WheelEvent("wheel", { deltaY: -30, bubbles: true }));
     follow(playing(root, 2, [0, 5]));
     expect(scrolled).toHaveBeenCalledTimes(2);
   });

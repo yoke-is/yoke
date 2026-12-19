@@ -416,6 +416,50 @@ describe("following the end", () => {
     expect(box.parentElement!.querySelector(".rail-back")).not.toBeNull();
   });
 
+  it("shows New messages for a newer message only, and not for another channel's", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { choose } = await import("./channelsPanel");
+    const q = { ...p, id: "q" };
+    app.call.mockImplementation(((cmd: string) => Promise.resolve(cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c-launch", name: "launch", at: 2 }], placed: { l1: "c-launch", l2: "c-launch" } } : null)) as never);
+    const launch = (i: number, at: number) => ({ type: "sent" as const, id: `l${i}`, at, to: "q", label: "AD", text: `Launch ${i}` });
+    const events: ChatEvent[] = [...thread(5), launch(1, 500)];
+    chat.threads.set("q", [...events]);
+    document.body.replaceChildren(chatView(q as never));
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    const box = document.querySelector<HTMLElement>(".thread")!;
+    Object.defineProperty(box, "scrollHeight", { get: () => 1000 });
+    Object.defineProperty(box, "clientHeight", { get: () => 100 });
+    const redraw = async () => {
+      document.body.replaceChildren(chatView(q as never));
+      await Promise.resolve();
+    };
+    const pill = () => document.querySelector<HTMLButtonElement>(".chat-new-messages")!;
+    await redraw();
+    box.scrollTop = 400;
+    box.dispatchEvent(new Event("scroll"));
+    // Earlier history loaded late adds messages, none newer.
+    chat.threads.set("q", [{ type: "posted" as const, id: "old", at: 0.5, file: "old.md", text: "Older" }, ...events]);
+    await redraw();
+    expect(pill().hidden).toBe(true);
+    events.push({ type: "posted" as const, id: "g1", at: 900, file: "g1.md", text: "In General" });
+    chat.threads.set("q", [...events]);
+    await redraw();
+    expect(pill().hidden).toBe(false);
+    // Another channel: its messages aren't new to the reader, nor is a count change right after.
+    app.render.mockImplementationOnce(() => {});
+    choose("q", "c-launch");
+    await redraw();
+    expect(pill().hidden).toBe(true);
+    box.scrollTop = 400;
+    box.dispatchEvent(new Event("scroll"));
+    events.push(launch(2, 950));
+    chat.threads.set("q", [...events]);
+    await redraw();
+    expect(pill().hidden).toBe(false);
+    app.call.mockImplementation(async () => null);
+  });
+
   it("leaves a scroll under way alone when a redraw keeps the thread on the page", async () => {
     const { box } = await setup();
     const { chatView } = await import("./chatView");

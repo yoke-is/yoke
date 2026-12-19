@@ -100,11 +100,11 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  the reader scrolls elsewhere or the view is put somewhere else). `anchor`: the reader's place
  *  further up, until they scroll. `grown` watches the drawn thread's size, so the view follows
  *  growth the redraw didn't cause (an image's size arriving), at the end or at the anchor. */
-/** `messages`: how many the channel on screen held at the last draw, so one that arrives is told
- *  apart, drawn or beyond the window; `unseen`: one came while the reader wasn't at the end, which the
+/** `newest`: the time of the newest message in the channel on screen at the last draw, so one that
+ *  arrives is told apart, drawn or beyond the window, from older ones loaded or one taken away; `unseen`: one came while the reader wasn't at the end, which the
  *  `pill` offers to go to. `main` and `box` hold
  *  the thread on the page across redraws (see `mount`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; messages?: { channel: string; count: number }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; newest?: { channel: string; at: number }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -311,11 +311,11 @@ export function chatView(p: Project): HTMLElement {
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);
   // Whatever arrives, the person's own message too, leaves a reader further up where they are.
-  const messages = { channel: currentChannel(p.id), count: turns.reduce((n, t) => n + 1 + t.replies.length, 0) };
+  const newest = { channel: currentChannel(p.id), at: turns.reduce((at, t) => Math.max(at, t.at, ...t.replies.map((r) => r.at)), 0) };
   // Another channel's messages aren't new to the reader.
-  if (s.messages && s.messages.channel !== messages.channel) s.unseen = false;
-  else if (s.messages && messages.count > s.messages.count && !s.win.atBottom) s.unseen = true;
-  s.messages = messages;
+  if (s.newest && s.newest.channel !== newest.channel) s.unseen = false;
+  else if (s.newest && newest.at > s.newest.at && !s.win.atBottom) s.unseen = true;
+  s.newest = newest;
   s.pill ??= newMessagesPill(p.id, s);
   s.pill.hidden = !s.unseen || s.win.atBottom;
   const rail = s.rail;
