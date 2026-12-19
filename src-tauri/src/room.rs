@@ -1235,6 +1235,9 @@ pub struct HostRoom {
     /// room: a member list read without the room held counts someone as back only if none came
     /// in between.
     removals: u64,
+    /// People let in whose leave came while the member list couldn't be read: until a list
+    /// read with no removal racing it says whether they are still in, their messages wait.
+    unchecked_leaves: Vec<String>,
     /// The Sends to agents handed to the window, by member and message id, and when.
     offered: std::collections::HashMap<(String, String), std::time::Instant>,
     /// The app's data folder, which holds the project's Library.
@@ -1312,6 +1315,7 @@ impl HostRoom {
             cursor_at: std::collections::HashMap::new(),
             backlog_until: None,
             removals: 0,
+            unchecked_leaves: Vec::new(),
             offered: std::collections::HashMap::new(),
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
@@ -1998,10 +2002,17 @@ impl HostRoom {
             logged: false,
             hire: None,
         };
-        if self.member(member).is_none() {
+        let unchecked = self.unchecked_leaves.iter().any(|u| u == member);
+        if self.member(member).is_none() || unchecked {
             if let Err(e) = self.refresh(members) {
                 eprintln!("yoke: listing room members: {e}");
             }
+        }
+        // A leave that still can't be checked: they may be back waiting on the relay, so the
+        // host approves this one.
+        if self.unchecked_leaves.iter().any(|u| u == member) {
+            self.room.held.push(held);
+            return vec![self.ack(&id, &Ack::Held)];
         }
         // Someone who joined after the last member list, or one that couldn't be
         // read: the relay vouches for `from`, so hold it for Admit.
@@ -3248,8 +3259,17 @@ impl HostRoom {
     /// removal since then may postdate the read, so the list's word that someone is back waits
     /// for the next one. Someone listed after a removal the relay never recorded is back too: it
     /// took them off its list then, and marks as `returning` only those whose removal it recorded.
+    /// Someone it lists as waiting waits here too: a leave this Mac missed, and a single-use
+    /// invite since, left them let in here alone.
     pub fn merge_read(&mut self, list: Vec<Member>, before: u64) {
         let fresh = self.removals == before;
+        if fresh {
+            for id in std::mem::take(&mut self.unchecked_leaves) {
+                if !list.iter().any(|m| m.id == id && m.admitted) {
+                    self.gone(&id);
+                }
+            }
+        }
         for m in list {
             let unrecorded =
                 self.room.revoked.contains(&m.id) && !self.room.recorded.contains(&m.id);
@@ -3257,6 +3277,11 @@ impl HostRoom {
                 self.came_back(&m.id);
             }
             self.joined(&m.id, &m.name, m.photo, m.role);
+            if fresh && !m.admitted {
+                if let Some(x) = self.room.members.iter_mut().find(|x| x.id == m.id) {
+                    x.admitted = false;
+                }
+            }
         }
         self.persist();
     }
@@ -4276,7 +4301,8 @@ impl HostRoom {
     /// A guest who gave up waiting for Admit, or someone let in who left the project: no card, no
     /// held messages. Not marked removed, so a new invite brings them back. An older relay never
     /// says someone let in left, so for them the relay's member list, read now, decides: one it
-    /// still lists as let in stays, as does everyone when it can't be read.
+    /// still lists as let in stays. When it can't be read they stay too, their messages waiting
+    /// until a list is read (`unchecked_leaves`).
     fn left(&mut self, id: &str, members: &dyn Members) {
         if self.member(id).is_some_and(|m| m.admitted) {
             match members.list() {
@@ -4285,10 +4311,18 @@ impl HostRoom {
                 Ok(_) => return,
                 Err(e) => {
                     eprintln!("yoke: checking whether a member let in has left: {e}");
+                    if !self.unchecked_leaves.iter().any(|u| u == id) {
+                        self.unchecked_leaves.push(id.into());
+                    }
                     return;
                 }
             }
         }
+        self.gone(id);
+    }
+
+    /// `left`, once it is settled that they did: no card, no held messages.
+    fn gone(&mut self, id: &str) {
         self.withdraw_held(id, None);
         // A returnee who stops waiting is still removed on the relay, and here.
         if self.room.returned.iter().any(|r| r == id) {
@@ -8741,6 +8775,100 @@ pub(crate) mod tests {
             r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m1","left":true}"#;
         h.on_frame(relay_frame(left), &sous, &waiting);
         assert!(h.member("m1").is_none());
+    }
+
+    /// The relay's list with `m1` back through a single-use invite, waiting for Admit.
+    fn m1_waiting() -> FakeMembers {
+        FakeMembers(vec![Member {
+            id: "m1".into(),
+            name: "Sam".into(),
+            admitted: false,
+            ..Default::default()
+        }])
+    }
+
+    #[test]
+    fn someone_whose_leave_this_mac_missed_waits_once_a_list_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        // The leave frame aged out while the Mac was off; the list read on reconnect is all
+        // there is.
+        let before = h.removals();
+        h.merge_read(m1_waiting().0, before);
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+        let out = h.on_frame(
+            send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &m1_waiting(),
+        );
+        assert_eq!(acks(&h, &out), vec![Ack::Waiting]);
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_list_read_before_the_hosts_admit_doesnt_take_it_back() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.refresh(&m1_waiting()).unwrap();
+        let before = h.removals();
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        h.merge_read(m1_waiting().0, before);
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && m.admitted));
+    }
+
+    #[test]
+    fn a_leave_that_couldnt_be_checked_holds_their_messages_until_a_list_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let down = FakeMembers(vec![]);
+        let left =
+            r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m1","left":true}"#;
+        h.on_frame(relay_frame(left), &sous, &down);
+        // Still unread: their message waits for the host rather than going to an agent.
+        let out = h.on_frame(
+            send(&h, 2, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &down,
+        );
+        assert_eq!(acks(&h, &out), vec![Ack::Held]);
+        // Read now: back through a single-use invite, so they wait for Admit.
+        let out = h.on_frame(
+            send(&h, 3, "m1", "c2", serde_json::json!({"text": "hi"})),
+            &sous,
+            &m1_waiting(),
+        );
+        assert_eq!(acks(&h, &out), vec![Ack::Waiting]);
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_leave_that_couldnt_be_checked_changes_nothing_once_a_list_says_theyre_in() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let left =
+            r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m1","left":true}"#;
+        h.on_frame(relay_frame(left), &sous, &FakeMembers(vec![]));
+        let out = h.on_frame(
+            send(&h, 2, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &FakeMembers(vec![]),
+        );
+        assert_eq!(acks(&h, &out), vec![Ack::Held]);
+        let out = h.on_frame(
+            send(&h, 3, "m1", "c2", serde_json::json!({"text": "hi"})),
+            &sous,
+            &sam(),
+        );
+        assert!(!matches!(acks(&h, &out)[..], [Ack::Waiting | Ack::Held]));
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && m.admitted));
+        // What waited meanwhile is the host's to approve.
+        h.approve("m1", "c1", &sous).1.unwrap();
+        assert!(h.room.held.is_empty());
     }
 
     #[test]

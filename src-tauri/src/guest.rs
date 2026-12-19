@@ -7622,17 +7622,20 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         kim: crate::room::RoomRole,
     ) -> crate::room::tests::FakeMembers {
         use crate::room::Member;
+        // As the relay lists them once the host admits them; the host's app goes by its own Admit.
         crate::room::tests::FakeMembers(vec![
             Member {
                 id: "m1".into(),
                 name: "Sam".into(),
                 role: sam,
+                admitted: true,
                 ..Default::default()
             },
             Member {
                 id: "m2".into(),
                 name: "Kim".into(),
                 role: kim,
+                admitted: true,
                 ..Default::default()
             },
         ])
