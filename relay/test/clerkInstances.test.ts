@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { exportSPKI, generateKeyPair, importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { ClerkUnavailable, membership, profile, verifyToken, type Person } from "../src/clerk";
+import { ClerkUnavailable, membership, profile, verifyToken, type Person, type Verified } from "../src/clerk";
 import worker, { type Env, type Room } from "../src/index";
 
 // The relay's own instance is the test config's; the second stands in for the one apps move to.
@@ -99,6 +99,22 @@ describe("a relay that accepts two Clerk instances", () => {
     });
   });
 
+  it("checks the issuer of an admitted member before granting access to a shared item", async () => {
+    const user = "user_shared";
+    const stub = env.ROOMS.get(env.ROOMS.idFromName("shared-item-issuer"));
+    await stub.init("org_main", "user_host", { role: "org:admin", name: "Host", email: "" }, "project", "shared-item-issuer", true);
+    await runInDurableObject(stub, (relay: Room, state) => {
+      state.storage.sql.exec("INSERT INTO members (id, created, admitted) VALUES (?, 0, 1)", user);
+      state.storage.sql.exec(
+        "INSERT INTO people (id, role, name, email, checked, issuer) VALUES (?, '', '', '', 0, ?)", user, env.CLERK_ISSUER,
+      );
+      const room = relay as unknown as { shareMember(actor: Verified): boolean };
+      const actor = { user, issuer: env.CLERK_ISSUER, exp: 0 };
+      expect(room.shareMember(actor)).toBe(true);
+      expect(room.shareMember({ ...actor, issuer: ALT.CLERK_ALT_ISSUER })).toBe(false);
+    });
+  });
+
   it("deletes an account in the instance the person signed in with", async () => {
     const bearer = await altToken("user_next6");
     const asked = clerk({ [ALT.CLERK_ALT_SECRET_KEY]: ["user_next6"] });
@@ -124,5 +140,33 @@ describe("a relay that accepts two Clerk instances", () => {
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: "account_deletion_unavailable" });
     expect(asked).toEqual([]);
+  });
+});
+
+describe("the Mac app's own OAuth client", () => {
+  const MAC = "yoke-mac-test";
+  const signed = async (claims: Record<string, unknown>) =>
+    new SignJWT(claims).setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+      .setSubject("user_mac1").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h").sign(await mainKey());
+
+  it("is accepted in client_id, azp or aud when the relay names it, alongside the shared client", async () => {
+    const withMac = { ...settings, CLERK_MAC_AUDIENCE: MAC } as Env;
+    for (const claims of [{ client_id: MAC }, { azp: MAC }, { client_id: MAC, azp: MAC, aud: MAC }])
+      expect(await verifyToken(await signed(claims), withMac)).toMatchObject({ user: "user_mac1" });
+    expect(await verifyToken(await mainToken("user_main5"), withMac)).toMatchObject({ user: "user_main5" });
+  });
+
+  it("is refused while the relay doesn't name it, and can't be mixed with another client", async () => {
+    expect(await verifyToken(await signed({ client_id: MAC }), settings)).toBeNull();
+    const withMac = { ...settings, CLERK_MAC_AUDIENCE: MAC } as Env;
+    expect(await verifyToken(await signed({ client_id: MAC, azp: env.CLERK_AUDIENCE }), withMac)).toBeNull();
+    expect(await verifyToken(await signed({ client_id: MAC, aud: "someone-else" }), withMac)).toBeNull();
+    expect(await verifyToken(await signed({ client_id: [MAC] }), withMac)).toBeNull();
+  });
+
+  it("belongs to its own instance: the second instance takes only its own Mac client", async () => {
+    const both = { ...settings, CLERK_MAC_AUDIENCE: MAC, CLERK_ALT_MAC_AUDIENCE: "yoke-mac-next" } as Env;
+    expect(await verifyToken(await altToken("user_next5", "yoke-mac-next"), both)).toMatchObject({ user: "user_next5" });
+    expect(await verifyToken(await altToken("user_next5", MAC), both)).toBeNull();
   });
 });

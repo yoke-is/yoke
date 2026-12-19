@@ -14,10 +14,13 @@ keep_vars = true
 routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # Clerk (D16). Public config, set per environment once DROdio's Clerk app exists:
 #   CLERK_ISSUER (the Frontend API URL), CLERK_AUDIENCE (the "Yoke desktop" OAuth client id),
-#   CLERK_JWT_KEY (the instance's JWT public key, PEM; without it the relay fetches the issuer's JWKS).
+#   CLERK_JWT_KEY (the instance's JWT public key, PEM; without it the relay fetches the issuer's JWKS),
+#   CLERK_MAC_AUDIENCE (optional: the Mac app's own OAuth client id, with Clerk's consent screen off;
+#   the Mac's releases use it once the YOKE_CLERK_MAC_CLIENT_ID repository variable names it). Register
+#   that client in Clerk as public, with PKCE required and http://127.0.0.1/callback its only redirect.
 # CLERK_SECRET_KEY is a Worker secret only: `wrangler secret put CLERK_SECRET_KEY`.
 # While apps move to another Clerk instance, a relay can take that instance's sign-ins too:
-#   CLERK_ALT_ISSUER, CLERK_ALT_AUDIENCE (and optionally CLERK_ALT_JWT_KEY), with its secret key in
+#   CLERK_ALT_ISSUER, CLERK_ALT_AUDIENCE (and optionally CLERK_ALT_JWT_KEY, CLERK_ALT_MAC_AUDIENCE), with its secret key in
 #   CLERK_ALT_SECRET_KEY (a Worker secret). Each person is looked up in the instance they signed in with.
 #   With CLERK_ALT_PUBLISHABLE_KEY too, /sign-in serves that instance when it resumes one of its authorizations.
 # Until they are set, every sign-in is refused.
@@ -29,6 +32,13 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # key, email invites go through the host's own mail app.
 # Google Neural2 speech is off unless SPEECH_ENABLED=true, SPEECH_MONTHLY_CHARS and
 # SPEECH_UNITS_PER_CHAR are positive integers, and the GOOGLE_TTS_API_KEY Worker secret is set.
+# A project's log (optional vars): PROJECT_REQUEST_DAYS (default 7) is how long a request to an agent
+# waits before it expires, and how long one taken has to be done before it ends unconfirmed,
+# PROJECT_ID_DAYS (default 14) how long an id is remembered. Ids are kept as long
+# as a request can last, waiting then taken: one set under twice the wait becomes twice the wait.
+# A person's Macs (optional vars): NODE_PING_SECONDS (default 15) is how often a node pings,
+# NODE_OFFLINE_SECONDS (default 45) the silence after which it is offline. One shorter than two pings
+# becomes three.
 # Memory provisioning: SPARKLE_PARTNER_KEY is a Worker secret (owner role with
 # partner_member:manage). Never put it in vars or the desktop app. Optional vars:
 # SPARKLE_API_URL (default https://api.sparkle.ai/public/v1),
@@ -49,7 +59,7 @@ SPEECH_UNITS_PER_CHAR = "3200"
 
 [[rules]]
 type = "Text"
-globs = ["**/sign-in-client.js", "**/preview-open-client.js", "**/shared-item-client.js", "**/*.html", "**/yoke-logo.svg"]
+globs = ["**/sign-in-client.js", "**/preview-open-client.js", "**/shared-item-client.js", "**/*.html", "**/yoke-logo.svg", "**/assets/kinds/*.svg"]
 fallthrough = true
 
 [[durable_objects.bindings]]
@@ -72,6 +82,14 @@ class_name = "Mailbox"
 name = "DEPLOY_METERS"
 class_name = "DeployMeter"
 
+[[durable_objects.bindings]]
+name = "NODES"
+class_name = "NodeHub"
+
+[[durable_objects.bindings]]
+name = "NODE_DATA"
+class_name = "NodeData"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room"]
@@ -87,6 +105,14 @@ new_sqlite_classes = ["Directory", "Mailbox"]
 [[migrations]]
 tag = "v4-deploy-meters"
 new_sqlite_classes = ["DeployMeter"]
+
+[[migrations]]
+tag = "v5-nodes"
+new_sqlite_classes = ["NodeHub"]
+
+[[migrations]]
+tag = "v6-node-data"
+new_sqlite_classes = ["NodeData"]
 
 # POST /api/rooms, per client IP (per Cloudflare location, best effort).
 [[ratelimits]]
@@ -104,12 +130,15 @@ name = "yoke-relay"
 vars = { DEPLOY_ACCESS_SERVICE = "yoke-relay", DEPLOY_LOGIN_ORIGIN = "https://yoke.is" }
 workers_dev = false
 routes = [
+  { pattern = "yoke.is/api/deploys", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/deploys/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/preview/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/preview-open/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/preview-*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/rooms*", zone_name = "yoke.is" },
-  { pattern = "yoke.is/join/*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/api/projects*", zone_name = "yoke.is" },
+  # A person's Macs: the reads and changes take no query, but /connect names the person in one.
+  { pattern = "yoke.is/api/nodes*", zone_name = "yoke.is" },
   { pattern = "yoke.is/s/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/health", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/orgs/*", zone_name = "yoke.is" },
@@ -118,6 +147,7 @@ routes = [
   { pattern = "yoke.is/api/speech/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/account", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/account/photo", zone_name = "yoke.is" },
+  { pattern = "yoke.is/api/account/projects", zone_name = "yoke.is" },
   # Cloudflare matches the query string too and forbids it in patterns, so only a trailing `*` lets
   # paged reads (?before=N) through. That reserves the whole /api/credits prefix for the relay.
   { pattern = "yoke.is/api/credits*", zone_name = "yoke.is" },
@@ -134,6 +164,8 @@ durable_objects.bindings = [
   { name = "DIRECTORY", class_name = "Directory" },
   { name = "MAILBOX", class_name = "Mailbox" },
   { name = "DEPLOY_METERS", class_name = "DeployMeter" },
+  { name = "NODES", class_name = "NodeHub" },
+  { name = "NODE_DATA", class_name = "NodeData" },
 ]
 ratelimits = [
   { name = "ROOMS_RL", namespace_id = "1003", simple = { limit = 10, period = 60 } },

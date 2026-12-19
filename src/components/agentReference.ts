@@ -1,6 +1,6 @@
 import "./agentReference.css";
-import { agentName, kindOf } from "../agentLogic";
-import { button } from "../dom";
+import { agentName, kindOf, type Kind } from "../agentLogic";
+import { button, h } from "../dom";
 import type { AgentState, Project } from "../logic";
 import { markColor } from "./agentColor";
 import { kindIcon } from "./kindIcon";
@@ -24,24 +24,35 @@ export function agentReferences(
   const candidates = [...names.keys()].filter(name => names.get(name)).sort((a, b) => b.length - a.length);
   if (!candidates.length) return [text];
   const escaped = candidates.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  // Paths, email addresses and longer identifiers are not references to an agent.
-  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_@/.-])(?:${escaped.join("|")})(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}_])`, "gu");
+  // Include an optional @ in the match so the same boundary excludes paths and email addresses.
+  const pattern = new RegExp(`(?<![\\p{L}\\p{N}_@/.-])@?(${escaped.join("|")})(?![\\p{L}\\p{N}_/-]|\\.[\\p{L}\\p{N}_])`, "gu");
   const runs: (Node | string)[] = [];
   let start = 0;
   for (const match of text.matchAll(pattern)) {
     const index = match.index!;
     if (index > start) runs.push(text.slice(start, index));
-    const agent = names.get(match[0])!;
-    const kind = kindOf(agent.backend);
-    const pill = button([kind ? kindIcon(kind) : null, match[0]], () => open(p, agent.name), "chip agent-pill");
-    pill.dataset.agent = agent.name;
-    pill.dataset.said = match[0];
-    paint(p, pill, agent);
-    runs.push(pill);
+    runs.push(agentPill(p, names.get(match[1])!, match[0], open));
     start = index + match[0].length;
   }
   if (start < text.length) runs.push(text.slice(start));
   return runs.length ? runs : [text];
+}
+
+/** What an agent's pill shows: its runtime's icon and its name. The @ it was mentioned by stays in
+ *  the pill's text, so a copy of the message keeps it, but takes no room. */
+export function pillWords(kind: Kind | null, said: string): Node[] {
+  const name = said.replace(/^@/, "");
+  return [...(kind ? [kindIcon(kind)] : []), h("span", { class: "agent-name" }, ...(name !== said ? [h("span", { class: "mention-at" }, "@")] : []), name)];
+}
+
+/** `agent`'s pill in `p`, as `said` names it: pressing it opens the agent's live view. */
+export function agentPill(p: Project, agent: AgentState, said: string, open: (project: Project, cook: string) => void): HTMLElement {
+  const pill = button(pillWords(kindOf(agent.backend), said), () => open(p, agent.name), "chip agent-pill");
+  pill.dataset.agent = agent.name;
+  pill.dataset.project = p.id;
+  pill.dataset.said = said;
+  paint(p, pill, agent);
+  return pill;
 }
 
 /** An agent pill's colour and the words that explain it, from the agent's current state. */
@@ -53,13 +64,15 @@ function paint(p: Project, pill: HTMLElement, agent: AgentState) {
   pill.setAttribute("aria-label", `Live view of ${pill.dataset.said}: ${why}`);
 }
 
-/** Repaint the agent pills in `nodes` (kept from an earlier draw) for the agents' state now. */
-export function repaintAgentPills(p: Project, nodes: Node[], roster: AgentState[]) {
+/** Repaint the agent pills in `nodes` (kept from an earlier draw) for the agents' state now: one
+ *  of `p`'s from `roster`, another project's agent from its own project's, which `elsewhere` gives. */
+export function repaintAgentPills(p: Project, nodes: Node[], roster: readonly AgentState[], elsewhere: (project: string) => [Project, readonly AgentState[]] | undefined = () => undefined) {
   for (const node of nodes) {
     if (!(node instanceof Element)) continue;
     for (const pill of node.querySelectorAll<HTMLElement>(".agent-pill[data-agent]")) {
-      const agent = roster.find((a) => a.name === pill.dataset.agent);
-      if (agent) paint(p, pill, agent);
+      const [owner, agents] = !pill.dataset.project || pill.dataset.project === p.id ? [p, roster] : (elsewhere(pill.dataset.project) ?? [null, []]);
+      const agent = agents.find((a) => a.name === pill.dataset.agent);
+      if (owner && agent) paint(owner, pill, agent);
     }
   }
 }

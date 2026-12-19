@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
@@ -40,7 +41,7 @@ describe("@-mentions in the composer", () => {
     const draw = () => document.body.replaceChildren(composer(p as never));
     app.render.mockImplementation(draw);
     draw();
-    const text = document.querySelector("textarea")!;
+    const text = document.querySelector<TextBox>(".vc-text")!;
     text.value = "@impro";
     text.selectionStart = text.selectionEnd = text.value.length;
     text.dispatchEvent(new Event("input", { bubbles: true }));
@@ -59,7 +60,7 @@ describe("@-mentions in the composer", () => {
     const draw = () => document.body.replaceChildren(composer(p as never));
     app.render.mockImplementation(draw);
     draw();
-    const text = document.querySelector("textarea")!;
+    const text = document.querySelector<TextBox>(".vc-text")!;
     const type = (value: string, caret = value.length) => {
       text.value = value;
       text.selectionStart = text.selectionEnd = caret;
@@ -88,5 +89,41 @@ describe("@-mentions in the composer", () => {
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await new Promise((r) => setTimeout(r, 0));
     expect(call.mock.calls.find(([cmd]) => cmd === "chat_send")?.[1]?.text).toBe("@improver please look");
+  });
+  it("shows code between backticks as code while it's written, leaves a name inside it plain, and sends the words as typed", async () => {
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    text.value = "@improver run `npm test -- @reviewer18` please";
+    text.selectionStart = text.selectionEnd = text.value.length;
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    const draft = document.querySelector(".vc-ghost-draft")!;
+    expect([...draft.querySelectorAll(".vc-code")].map((c) => c.textContent)).toEqual(["`npm test -- @reviewer18`"]);
+    expect([...draft.querySelectorAll(".vc-mark")].map((m) => m.textContent)).toEqual(["@improver"]);
+    expect(draft.textContent).toBe(text.value);
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(call.mock.calls.find(([cmd]) => cmd === "chat_send")?.[1]?.text).toBe("@improver run `npm test -- @reviewer18` please");
+  });
+  it("still takes a whole pill away with one Backspace when code sits beside it", async () => {
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    text.value = "`ls` @improver";
+    text.selectionStart = text.selectionEnd = text.value.length;
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    expect([...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent)).toEqual(["@improver"]);
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+    expect(text.value).toBe("`ls` ");
+    // Inside code, Backspace is the box's own.
+    text.value = "`@improver`";
+    text.selectionStart = text.selectionEnd = "`@improver".length;
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(text.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }))).toBe(true);
+    expect(text.value).toBe("`@improver`");
   });
 });

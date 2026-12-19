@@ -57,7 +57,7 @@ let hosting = false;
 /** On a guest's Mac: answers the guest's canvas parts as the host would. */
 let hostAnswers: ((parts: Part[]) => Promise<void>) | null = null;
 const call = vi.fn(async (cmd: string, a: Record<string, unknown> = {}) => {
-  if (cmd === "room_view") return hosting ? { online: true, hold: false, members: [], held: [] } : null;
+  if (cmd === "room_view") return hosting ? { online: true, members: [], held: [] } : null;
   if (cmd === "room_canvas_send") return null;
   if (cmd === "guest_canvas_send") return hostAnswers?.(a.parts as Part[]);
   if (cmd === "guest_canvas_ask") return null;
@@ -174,6 +174,7 @@ describe("a card's Canvas button", () => {
     canvasToggle(el).click();
     await vi.waitFor(() => expect(editor.mounts).toHaveLength(1));
     expect(addButton(el).textContent).toBe("Add to task");
+    expect(el.querySelector(".canvas-status")?.textContent).toBe("");
     expect(addButton(el).disabled).toBe(true);
     editor.mounts[0].onChange({ text: "drawn", empty: false });
     expect(addButton(el).disabled).toBe(false);
@@ -743,6 +744,11 @@ describe("Share and Export on a canvas", () => {
     const el = await openCard("t-1");
     await openAdded(el, "c1");
     const status = () => el.querySelector(".canvas-status")!.textContent;
+    const exportButton = el.querySelector(".export-canvas")!;
+    expect(exportButton.getAttribute("aria-label")).toBe("Export");
+    expect(exportButton.getAttribute("title")).toBe("Export");
+    expect(exportButton.textContent?.trim()).toBe("");
+    expect(exportButton.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
     picked.next = ["/Users/a/t-1-c1.png", "/Users/a/t-1-c1.excalidraw", null];
     exportItem(el, "Picture (.png)");
     await vi.waitFor(() => expect(status()).toBe("Exported to /Users/a/t-1-c1.png"));

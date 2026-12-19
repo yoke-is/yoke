@@ -42,7 +42,7 @@ function sameChatBounds(before, after) {
   }
 }
 
-async function checkNarrowTaskId(browser) {
+async function checkNarrowTaskHeader(browser) {
   const page = await browser.newPage({ viewport: { width: 760, height: 900 } });
   try {
     const task = {
@@ -59,8 +59,14 @@ async function checkNarrowTaskId(browser) {
     const header = drawer.locator('.drawer-head');
     const id = header.getByText('task-343hi.123456.789012', { exact: true });
     await id.waitFor();
-    assert.equal((await drawer.boundingBox()).width, 280, 'the drawer is 280 pixels wide');
+    const drawerWidth = (await drawer.boundingBox()).width;
+    if (check) assert.equal(drawerWidth, 280, 'the drawer is 280 pixels wide');
+    else if (drawerWidth !== 280) console.warn(`before picture: the drawer is ${drawerWidth}px wide, not 280`);
     await drawer.screenshot({ path: `${out}/${tag}task-panel-280.png` });
+    // The run against the base stops here, so the comparison has a 280 px before picture.
+    if (!check) return;
+    assert.equal(await header.getByRole('button', { name: 'Secret link', exact: true }).count(), 1,
+      'the narrow header includes the Secret link action');
     const layout = await id.evaluate(element => {
       const style = getComputedStyle(element);
       return {
@@ -72,6 +78,19 @@ async function checkNarrowTaskId(browser) {
     assert.deepEqual(layout, { oneLine: true, clips: true, ellipsis: true }, 'the long task ID truncates on one line');
     await checkHeaderButtons(header);
     assert.match(await header.locator('.pill-open').getAttribute('aria-label'), /^task-343hi\.123456\.789012 ·/);
+    const title = header.locator('.title-edit');
+    const { readable, firstWord } = await title.evaluate(element => {
+      const style = getComputedStyle(element);
+      const canvas = document.createElement('canvas').getContext('2d');
+      canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+      // Leave room for the title's 12 px fade beyond the fully readable text.
+      return {
+        readable: Math.max(0, element.clientWidth - padding - 12),
+        firstWord: canvas.measureText(element.value.split(' ')[0]).width,
+      };
+    });
+    assert.ok(readable >= firstWord, `the first word of the title needs ${firstWord.toFixed(1)}px before the fade, but has ${readable}px`);
   } finally {
     await page.close();
   }
@@ -79,7 +98,7 @@ async function checkNarrowTaskId(browser) {
 
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 try {
-  if (check) await checkNarrowTaskId(browser);
+  await checkNarrowTaskHeader(browser);
   if (check) {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     await page.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&access=collaborator&signedin=1&update=none`);
@@ -125,7 +144,7 @@ try {
       assert.equal(await header.getByRole('tab', { name: 'Details', exact: true }).count(), 0, 'there is no Details tab');
       await checkHeaderButtons(header);
       const cardRisk = card.locator('.risk-pill');
-      assert.equal(await cardRisk.textContent(), 'High risk');
+      assert.equal(await cardRisk.textContent(), 'High', 'the card names the level, as the task panel does');
       assert.match(await cardRisk.getAttribute('title'), /^High risk: Auth, API keys/);
       assert.equal(await drawer.locator('details:not(.task-audit)').count(), 0, 'only the audit log collapses');
       const audit = drawer.locator('details.task-audit');
@@ -137,7 +156,7 @@ try {
       await audit.locator('.audit-list li').last().scrollIntoViewIfNeeded();
       await shot('audit');
       const risk = drawer.locator('[data-task-section="details"] .risk-pill');
-      assert.equal(await risk.textContent(), 'High risk');
+      assert.equal(await risk.textContent(), 'High', 'the Details row names the level beside its Risk label');
       assert.match(await risk.getAttribute('title'), /^High risk: Auth, API keys/);
       const titleBox = await title.boundingBox();
       const row = await drawer.locator('.task-assignee').boundingBox();
@@ -151,7 +170,15 @@ try {
       const input = document.querySelector('.drawer .title-edit');
       return input?.value === value && document.activeElement !== input;
     }, longTitle);
-    await title.scrollIntoViewIfNeeded();
+    // A rename redraws the panel twice in quick succession; the field can be swapped between the wait and the scroll.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await title.scrollIntoViewIfNeeded();
+        break;
+      } catch (error) {
+        if (attempt >= 3 || !/not attached/.test(error.message)) throw error;
+      }
+    }
     if (check) {
       const layout = await title.evaluate(element => {
         const style = getComputedStyle(element);
@@ -174,7 +201,7 @@ try {
     }
     await shot('task-long');
 
-    const canvasButton = header.getByRole(check ? 'button' : 'tab', { name: 'Canvas', exact: true });
+    const canvasButton = header.getByRole('button', { name: 'Canvas', exact: true });
     if (check) assert.equal(await canvasButton.getAttribute('aria-pressed'), 'false');
     await canvasButton.click();
     const canvas = page.locator('.canvas-panel');

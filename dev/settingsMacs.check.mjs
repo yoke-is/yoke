@@ -1,8 +1,10 @@
 // Headless check of Settings' Macs section in the mock: the other Macs, a line under one it can't
-// reach, and Add a Mac. No Swarms page is left to open.
+// reach, Add a Mac, and imac's pairing with Yoke's node in each of its states. No Swarms page is
+// left to open.
 //   python3 scripts/check-ui.py -- node dev/settingsMacs.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import { openSettings } from './settings.mjs';
 
 const out = process.argv[2] ?? '.';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
@@ -15,7 +17,7 @@ try {
   // ⌘⇧S no longer opens a Swarms page.
   await page.keyboard.press('Meta+Shift+KeyS');
   assert.equal(await page.locator('.swarms, .swarms-breadcrumb').count(), 0);
-  await page.keyboard.press('Meta+Comma');
+  await openSettings(page);
   const macs = page.locator('section.macs-section');
   await macs.locator('.macs li').first().waitFor();
   await macs.scrollIntoViewIfNeeded();
@@ -26,6 +28,36 @@ try {
   await macs.getByRole('button', { name: 'Add a Mac' }).click();
   await macs.locator('#mac-setup').waitFor();
   await page.screenshot({ path: `${out}/macs-2-add.png` });
+  // imac's row in each pairing state, then Keep agents connected followed to Paired.
+  const states = {
+    unpaired: ['Keep agents connected', null],
+    pairing: [null, "Copying Yoke's node…"],
+    paired: ['Unpair', 'Agents stay connected'],
+    needs_update: ['Update', "imac needs Yoke's node updated"],
+    key_changed: ['Unpair', 'imac answered with a different key, so Yoke stopped using it. Unpair, then pair it again if you changed it'],
+    failed: ['Keep agents connected', "Couldn't start Yoke's node: imac didn't answer over SSH"],
+  };
+  for (const [state, [control, words]] of Object.entries(states)) {
+    await page.goto(`${process.env.YOKE_MOCK_URL}?update=none&machines=${state}`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await openSettings(page);
+    const row = page.locator('section.macs-section .macs li', { hasText: 'imac' });
+    await row.locator('strong').waitFor();
+    if (words) await row.locator('.mac-pairing', { hasText: words }).waitFor();
+    else assert.equal(await row.locator('.mac-pairing').count(), 0, state);
+    assert.equal(await row.locator('button').count(), control ? 1 : 0, state);
+    if (control) assert.equal(await row.locator('button').textContent(), control, state);
+    await row.scrollIntoViewIfNeeded();
+    await page.locator('section.macs-section').screenshot({ path: `${out}/macs-pairing-${state}.png` });
+    console.log(state, JSON.stringify(await row.textContent()));
+  }
+  await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await openSettings(page);
+  const imac = page.locator('section.macs-section .macs li', { hasText: 'imac' });
+  await imac.locator('button.mac-pair').click();
+  await imac.locator('.mac-pairing', { hasText: "Copying Yoke's node…" }).waitFor();
+  await imac.locator('.mac-pairing', { hasText: 'Agents stay connected' }).waitFor({ timeout: 15_000 });
   assert.deepEqual(errors, []);
   console.log('settings macs: OK');
 } finally {

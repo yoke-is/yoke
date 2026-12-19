@@ -1,0 +1,617 @@
+//! Ending an agent's whole process tree. An agent starts as the leader of its own session, so
+//! everything it starts shares that session unless it calls `setsid` itself; one that does is
+//! still found through its parent. One that also leaves its parent (a double fork) is found by
+//! the `YOKE_AGENT` the agent started with, which every process it starts inherits unless it
+//! clears it. macOS hides the environment of Apple's own programs (`sh`, `perl`, `sleep`) from
+//! other processes, so an escaped one of those isn't found; the node's socket refuses them all
+//! instead. Agents run as the person, so none of this is a boundary against one that sets out to
+//! escape. The tree is frozen with SIGSTOP before it is killed, so
+//! nothing in it can start a new process between the walk and the kill.
+
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+/// One process: its id, its parent's, its session's, when it started, and the agent its
+/// `YOKE_AGENT` names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Proc {
+    pub pid: i32,
+    pub ppid: i32,
+    pub sid: i32,
+    pub start: u64,
+    pub agent: Option<String>,
+}
+
+/// The environment variable that names the agent a process was started for.
+pub const AGENT_VAR: &str = "YOKE_AGENT";
+
+/// The value of [`AGENT_VAR`] in a process's environment, a list of `KEY=value` strings.
+fn agent_in<'a>(mut environ: impl Iterator<Item = &'a [u8]>) -> Option<String> {
+    environ
+        .find_map(|kv| kv.strip_prefix(AGENT_VAR.as_bytes())?.strip_prefix(b"="))
+        .map(|v| String::from_utf8_lossy(v).into_owned())
+}
+
+/// The agent `pid` was started for, from the environment it was started with, read into `buf`.
+/// None when it names none or can't be read (another account's process, or one gone), and for an
+/// app in launchd's own session: `open` hands the agent's environment to an app it starts, but the
+/// app is the person's.
+#[cfg(target_os = "macos")]
+fn agent_of_with(pid: i32, buf: &mut Vec<u8>) -> Option<String> {
+    // SAFETY: getsid has no preconditions.
+    if unsafe { libc::getsid(pid) } == 1 {
+        return None;
+    }
+    if buf.is_empty() {
+        let mut max: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>();
+        let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+        // SAFETY: KERN_ARGMAX writes one c_int into `max`, whose size `len` gives.
+        let r = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                2,
+                (&mut max as *mut libc::c_int).cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        buf.resize(
+            if r == 0 && max > 0 {
+                max as usize
+            } else {
+                1 << 20
+            },
+            0,
+        );
+    }
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut len = buf.len();
+    // SAFETY: the buffer holds `len` bytes; the call writes at most that many and says how many.
+    let r = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if r != 0 || len < 4 {
+        return None;
+    }
+    // argc, the executable's path, NUL padding, argc arguments, then the environment. A process
+    // that set its title leaves empty strings before the environment, so one doesn't end it.
+    let data = &buf[..len];
+    let argc = i32::from_ne_bytes(data[..4].try_into().ok()?).max(0) as usize;
+    let mut items = data[4..].split(|&b| b == 0);
+    items.next()?;
+    agent_in(items.skip_while(|i| i.is_empty()).skip(argc))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn agent_of_with(pid: i32, _: &mut Vec<u8>) -> Option<String> {
+    agent_in(
+        std::fs::read(format!("/proc/{pid}/environ"))
+            .ok()?
+            .split(|&b| b == 0),
+    )
+}
+
+/// The agent `pid` was started for, if any.
+pub fn agent_of(pid: i32) -> Option<String> {
+    agent_of_with(pid, &mut Vec::new())
+}
+
+/// Every process this account can see.
+pub fn snapshot() -> Vec<Proc> {
+    let mut buf = Vec::new();
+    pids()
+        .into_iter()
+        .filter_map(info)
+        .map(|p| Proc {
+            agent: agent_of_with(p.pid, &mut buf),
+            ..p
+        })
+        .collect()
+}
+
+/// When `pid` started, as the kernel keeps it: two processes that had the same pid started at
+/// different times.
+pub fn started(pid: i32) -> Option<u64> {
+    info(pid).map(|p| p.start)
+}
+
+#[cfg(target_os = "macos")]
+fn pids() -> Vec<i32> {
+    let mut pids = vec![0i32; 4096];
+    let n = loop {
+        let bytes = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
+        // SAFETY: the buffer holds `bytes` bytes; the call writes at most that many.
+        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        if n < 0 {
+            return Vec::new();
+        }
+        if (n as usize) < pids.len() {
+            break n as usize;
+        }
+        pids.resize(pids.len() * 2, 0);
+    };
+    pids.truncate(n);
+    pids.retain(|&pid| pid > 0);
+    pids
+}
+
+#[cfg(target_os = "macos")]
+fn info(pid: i32) -> Option<Proc> {
+    // SAFETY: a zeroed proc_bsdinfo is valid plain data, and proc_pidinfo writes at most its size.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    // SAFETY: getsid has no preconditions.
+    let sid = unsafe { libc::getsid(pid) };
+    (got == size).then_some(Proc {
+        pid,
+        ppid: info.pbi_ppid as i32,
+        sid,
+        start: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+        agent: None,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn pids() -> Vec<i32> {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    dir.flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+        .collect()
+}
+
+/// From `/proc/<pid>/stat`: after the name come state, ppid, pgrp and session, and the start
+/// time is the 20th field after it.
+#[cfg(not(target_os = "macos"))]
+fn info(pid: i32) -> Option<Proc> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = &stat[stat.rfind(')')? + 1..];
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    Some(Proc {
+        pid,
+        ppid: f.get(1)?.parse().ok()?,
+        sid: f.get(3)?.parse().ok()?,
+        start: f.get(19)?.parse().ok()?,
+        agent: None,
+    })
+}
+
+/// `known` and everything descended from it, in session `sid` or started for `agent`, from one
+/// snapshot.
+pub fn walk(procs: &[Proc], sid: i32, agent: &str, known: &BTreeSet<i32>) -> BTreeSet<i32> {
+    let mut tree: BTreeSet<i32> = known.clone();
+    tree.extend(
+        procs
+            .iter()
+            .filter(|p| p.sid == sid || p.agent.as_deref() == Some(agent))
+            .map(|p| p.pid),
+    );
+    loop {
+        let more: Vec<i32> = procs
+            .iter()
+            .filter(|p| !tree.contains(&p.pid) && tree.contains(&p.ppid))
+            .map(|p| p.pid)
+            .collect();
+        if more.is_empty() {
+            return tree;
+        }
+        tree.extend(more);
+    }
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists and may be signalled.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+fn signal(pids: &BTreeSet<i32>, sig: libc::c_int) {
+    for &pid in pids {
+        // Never this process or a group: only a pid found in the agent's tree.
+        if pid > 1 && pid != std::process::id() as i32 {
+            // SAFETY: kill only sends a signal.
+            unsafe { libc::kill(pid, sig) };
+        }
+    }
+}
+
+/// Freeze the tree of agent `agent` whose root is `root` (the leader of session `root`): walk and
+/// SIGSTOP until a walk finds nothing new. Returns every process in it.
+fn freeze(root: i32, agent: &str, known: &BTreeSet<i32>) -> BTreeSet<i32> {
+    let mut tree = known.clone();
+    tree.insert(root);
+    for _ in 0..50 {
+        let next = walk(&snapshot(), root, agent, &tree);
+        signal(&next, libc::SIGSTOP);
+        let grew = next.len() > tree.len();
+        tree = next;
+        if !grew {
+            break;
+        }
+    }
+    tree.retain(|&p| alive(p));
+    tree
+}
+
+/// End agent `agent`, whose root process `root` leads its own session: SIGTERM to the whole tree
+/// and up to `grace` to exit, then freeze and SIGKILL whatever is left, including anything it
+/// started meanwhile. Whether every process in the tree is gone.
+pub fn end(root: i32, agent: &str, grace: Duration) -> bool {
+    let tree = freeze(root, agent, &BTreeSet::new());
+    signal(&tree, libc::SIGTERM);
+    signal(&tree, libc::SIGCONT);
+    let until = Instant::now() + grace;
+    while Instant::now() < until && tree.iter().any(|&p| alive(p)) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut left = freeze(root, agent, &tree);
+    for _ in 0..50 {
+        signal(&left, libc::SIGKILL);
+        std::thread::sleep(Duration::from_millis(20));
+        left = freeze(root, agent, &left);
+        // A killed child stays a zombie until its parent reaps it; a zombie runs nothing.
+        left.retain(|&p| !zombie(p));
+        if left.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `pid` has exited and waits only to be reaped.
+pub fn zombie(pid: i32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        // proc_pidinfo answers nothing for a zombie, so this asks sysctl for its kinfo_proc,
+        // which libc doesn't declare. Its extern_proc starts with a union of two pointers, then
+        // p_vmspace, p_sigacts and p_flag, so p_stat, a char, is byte 36 (<sys/proc.h>).
+        const P_STAT: usize = 36;
+        const SZOMB: u8 = 5;
+        let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_PID, pid];
+        let mut buf = [0u8; 1024];
+        let mut size = buf.len();
+        // SAFETY: the buffer holds `size` bytes; sysctl writes at most that many.
+        let r = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                4,
+                buf.as_mut_ptr().cast(),
+                &mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        r == 0 && size > P_STAT && buf[P_STAT] == SZOMB
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+            s.rfind(')')
+                .and_then(|i| s[i + 1..].split_whitespace().next().map(|st| st == "Z"))
+                .unwrap_or(false)
+        })
+    }
+}
+
+/// Whether `pid` was started for an agent, or is in the session or process tree of any agent
+/// whose root is in `roots`.
+pub fn in_any(pid: i32, roots: &[i32]) -> bool {
+    if agent_of(pid).is_some() {
+        return true;
+    }
+    if roots.is_empty() {
+        return false;
+    }
+    let procs = snapshot();
+    roots
+        .iter()
+        .any(|&r| walk(&procs, r, "", &BTreeSet::from([r])).contains(&pid))
+}
+
+/// Whether any process of session `sid` still runs, in `procs`, as the session of a leader that
+/// started at `leader_start` (when known). A process that now has the leader's pid but started at
+/// another time means the leader's session emptied and its id was given out again: the kernel
+/// doesn't give out a pid that is still a session's id. A new session led by that process isn't
+/// the leader's.
+pub fn session_runs(procs: &[Proc], sid: i32, leader_start: Option<u64>) -> bool {
+    if recycled(procs, sid, leader_start) {
+        return false;
+    }
+    procs.iter().any(|p| p.sid == sid && !zombie(p.pid))
+}
+
+/// Whether anything of agent `agent` runs in `procs`: a process of session `sid`, as
+/// [`session_runs`] counts them, or one started for that agent wherever it went.
+pub fn runs(procs: &[Proc], sid: i32, leader_start: Option<u64>, agent: &str) -> bool {
+    session_runs(procs, sid, leader_start)
+        || procs
+            .iter()
+            .any(|p| p.agent.as_deref() == Some(agent) && !zombie(p.pid))
+}
+
+/// Whether `pid`, in `procs`, runs, isn't a zombie and leads its own session, as the process that
+/// started at `start` (when known).
+pub fn leads(procs: &[Proc], pid: i32, start: Option<u64>) -> bool {
+    !recycled(procs, pid, start)
+        && procs
+            .iter()
+            .any(|p| p.pid == pid && p.sid == pid && !zombie(pid))
+}
+
+fn recycled(procs: &[Proc], pid: i32, start: Option<u64>) -> bool {
+    start.is_some_and(|s| procs.iter().any(|p| p.pid == pid && p.start != s))
+}
+
+/// Whether `pid` runs and isn't a zombie.
+pub fn running(pid: i32) -> bool {
+    alive(pid) && !zombie(pid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_walk_takes_the_session_every_descendant_and_the_agents_tag_and_nothing_else() {
+        let p = |pid, ppid, sid| Proc {
+            pid,
+            ppid,
+            sid,
+            start: 0,
+            agent: None,
+        };
+        let tagged = |pid, agent: &str| Proc {
+            agent: Some(agent.into()),
+            ..p(pid, 1, pid)
+        };
+        let procs = [
+            p(10, 1, 10),  // the agent, leading session 10
+            p(11, 10, 10), // its shell
+            p(12, 1, 10),  // a double-forked child, adopted by launchd, still in session 10
+            p(13, 11, 13), // a child that called setsid
+            p(14, 13, 13), // ...and its own child
+            p(20, 1, 20),  // another agent
+            p(21, 20, 20),
+            tagged(15, "a1"), // double-forked and setsid, adopted by launchd in a session of its own
+            p(16, 15, 16),    // ...and a child of it that cleared its environment
+            tagged(22, "a2"), // another agent's
+        ];
+        let tree = walk(&procs, 10, "a1", &BTreeSet::from([10]));
+        assert_eq!(tree, BTreeSet::from([10, 11, 12, 13, 14, 15, 16]));
+    }
+
+    #[test]
+    fn the_agent_is_read_from_the_environment_alone() {
+        assert_eq!(
+            agent_in(b"A=1\0YOKE_AGENT=a1\0B=2\0".split(|&b| b == 0)),
+            Some("a1".into())
+        );
+        assert_eq!(
+            agent_in(b"YOKE_AGENTS=a1\0X=YOKE_AGENT=a2\0".split(|&b| b == 0)),
+            None
+        );
+        assert_eq!(agent_in(b"".split(|&b| b == 0)), None);
+    }
+
+    /// Start `exe` tagged as `agent`'s, in a session of its own as an agent's processes are: the
+    /// tests themselves can run in launchd's, where the tag doesn't count.
+    fn tagged_child(exe: &std::path::Path, agent: &str, args: &[&str]) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(args).env(AGENT_VAR, agent);
+        // SAFETY: setsid is async-signal-safe, the only call between fork and exec.
+        unsafe {
+            cmd.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            })
+        };
+        cmd.spawn().unwrap()
+    }
+
+    #[test]
+    fn a_child_started_with_yoke_agent_is_read_as_that_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let sleep = dir.path().join("own-sleep");
+        std::fs::copy("/bin/sleep", &sleep).unwrap();
+        // Apple's own programs hide their environment; a copy signed again is not one of them.
+        #[cfg(target_os = "macos")]
+        assert!(std::process::Command::new("codesign")
+            .args(["-f", "-s", "-"])
+            .arg(&sleep)
+            .status()
+            .unwrap()
+            .success());
+        let mut child = tagged_child(&sleep, "t-agent", &["30"]);
+        let theirs = agent_of(child.id() as i32);
+        let refused = in_any(child.id() as i32, &[]);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(theirs.as_deref(), Some("t-agent"));
+        assert!(
+            refused,
+            "a process started for an agent passes the socket's check"
+        );
+    }
+
+    #[test]
+    fn a_killed_process_nobody_has_reaped_yet_counts_as_ended() {
+        let mut child = tagged_child("/bin/sleep".as_ref(), "t-zombie", &["60"]);
+        let pid = child.id() as i32;
+        let before = running(pid);
+        let ended = end(pid, "t-zombie", Duration::ZERO);
+        let (unreaped, after) = (alive(pid), running(pid));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(before && unreaped);
+        assert!(ended, "Stop says a killed process still runs");
+        assert!(!after, "a zombie counts as running");
+    }
+
+    /// A program that sets its title as Node's `process.title` does, over its arguments with NULs
+    /// after it, then writes its pid to the file its first argument names and waits.
+    #[cfg(target_os = "macos")]
+    fn titled_program(exe: &std::path::Path) {
+        let src = exe.with_extension("c");
+        std::fs::write(
+            &src,
+            r#"
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    FILE *f = fopen(argv[1], "w");
+    char *last = argv[argc - 1];
+    memset(argv[0], 0, last + strlen(last) - argv[0]);
+    argv[0][0] = 't';
+    fprintf(f, "%d\n", getpid());
+    fclose(f);
+    sleep(60);
+}
+"#,
+        )
+        .unwrap();
+        assert!(std::process::Command::new("cc")
+            .arg("-o")
+            .arg(exe)
+            .arg(&src)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    /// An agent's root that has ended, past the highest pid macOS gives out: only the tag leads to
+    /// anything of that agent's.
+    #[cfg(target_os = "macos")]
+    const GONE: i32 = 999_999;
+
+    #[cfg(target_os = "macos")]
+    fn pid_written(file: &std::path::Path) -> i32 {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            if text.ends_with('\n') {
+                return text.trim().parse().unwrap();
+            }
+            assert!(Instant::now() < until, "nothing wrote {file:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_that_set_its_title_is_still_the_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, file) = (dir.path().join("titled"), dir.path().join("pid"));
+        titled_program(&exe);
+        let args = [file.to_str().unwrap(), "run", "dev"];
+        let mut child = tagged_child(&exe, "t-titled", &args);
+        let pid = pid_written(&file);
+        let refused = in_any(pid, &[]);
+        end(GONE, "t-titled", Duration::ZERO);
+        let ended = child.try_wait().unwrap().is_some();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(refused, "a titled process passes the socket's check");
+        assert!(ended, "a titled process outlived Stop");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_the_agent_opened_is_the_persons() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Opened.app");
+        let contents = app.join("Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        titled_program(&contents.join("MacOS/opened"));
+        // Background only: it shows no window and no Dock icon.
+        std::fs::write(
+            contents.join("Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>opened</string>
+<key>CFBundleIdentifier</key><string>is.yoke.test.opened</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSBackgroundOnly</key><true/>
+</dict></plist>"#,
+        )
+        .unwrap();
+        let file = dir.path().join("pid");
+        let args = [
+            "-g",
+            "-n",
+            app.to_str().unwrap(),
+            "--args",
+            file.to_str().unwrap(),
+        ];
+        let mut open = tagged_child("/usr/bin/open".as_ref(), "t-opener", &args);
+        assert!(open.wait().unwrap().success());
+        let pid = pid_written(&file);
+        let refused = in_any(pid, &[]);
+        end(GONE, "t-opener", Duration::ZERO);
+        let survived = running(pid);
+        // SAFETY: kill only sends a signal, to the app this test opened.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        assert!(survived, "Stop ended an app the agent opened");
+        assert!(!refused, "the socket refuses an app the agent opened");
+    }
+
+    #[test]
+    fn a_child_that_exited_unreaped_is_a_zombie() {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id() as i32;
+        let until = Instant::now() + Duration::from_secs(10);
+        while !zombie(pid) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let was = zombie(pid);
+        child.wait().unwrap();
+        assert!(was, "an exited child never read as a zombie");
+        assert!(!zombie(std::process::id() as i32));
+    }
+
+    #[test]
+    fn a_pid_given_to_a_process_that_started_later_isnt_the_leaders_session() {
+        let me = std::process::id() as i32;
+        // No process has this pid, so none of it reads as a zombie.
+        let left = i32::MAX;
+        let p = |pid, sid, start| Proc {
+            pid,
+            ppid: 1,
+            sid,
+            start,
+            agent: None,
+        };
+        // The leader, started at 100, with a child in its session.
+        let ours = [p(me, me, 100), p(left, me, 120)];
+        assert!(session_runs(&ours, me, Some(100)));
+        assert!(leads(&ours, me, Some(100)));
+        // The leader ended, leaving its child: still its session.
+        assert!(session_runs(&ours[1..], me, Some(100)));
+        assert!(!leads(&ours[1..], me, Some(100)));
+        // Its pid now leads a session of a process that started at 500.
+        let theirs = [p(me, me, 500), p(left, me, 510)];
+        assert!(!session_runs(&theirs, me, Some(100)));
+        assert!(!leads(&theirs, me, Some(100)));
+        // With no start recorded (saved before it was), the pid is all there is to go by.
+        assert!(session_runs(&theirs, me, None));
+    }
+}

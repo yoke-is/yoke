@@ -48,6 +48,8 @@
 .board-view .epic-board i.no-tasks { display: block; height: 1.5px; margin: 1.5px 0; border-radius: 2px; background: #e7e5df; }
 .board-view .epic-board.titled { gap: 8px; margin: 14px 0 4px; }
 .board-view .epic-board.titled .status-col { gap: 1.5px; align-items: flex-start; }
+/* A column's stacked pills: as wide as its widest, a little apart. */
+.board-view .epic-board.titled .pills { display: inline-grid; gap: 4px; }
 .board-view .epic-board.titled i.no-tasks { height: 4px; margin: 0; }
 .board-view .epic-board .col-name { margin: 0 0 4px; font-size: 11.5px; font-weight: 600; color: var(--ink); }
 .board-view .epic-board .col-name span { font-weight: 400; }
@@ -60,6 +62,16 @@
 .board-view .lane:first-child { border-left: 0; padding-left: 0; }
 .board-view .lane-cards { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; padding: 1px; min-height: 0; }
 .board-view .lane-empty, .board-view .more { color: var(--b-faint); font-size: 12px; margin: 4px 2px; }
+/* Phone width (a browser only; the Mac window is never this narrow): Epics and the lanes stack, each
+   at full width, and the Board scrolls down instead of sideways. */
+@media (max-width: 720px) {
+  .board-view .board-main { flex-direction: column; overflow-x: hidden; overflow-y: auto; padding: 12px 14px 18px; gap: 14px; }
+  .board-view .epics { width: auto; overflow-y: visible; }
+  .board-view .lanes { grid-template-columns: minmax(0, 1fr); flex: none; min-width: 0; gap: 14px; }
+  .board-view .lane, .board-view .lane:first-child { padding: 0; border-left: 0; }
+  .board-view .lane + .lane { border-top: 1px solid var(--b-rule); padding-top: 10px; }
+  .board-view .lane-cards { overflow-y: visible; }
+}
 
 .board-view .card {
   text-align: left; cursor: pointer; width: 100%;
@@ -67,9 +79,10 @@
 }
 .board-view .card:hover { box-shadow: 0 0 0 1px #cfccc4; }
 .board-view .card .t { margin: 0; font-size: 13px; line-height: 1.4; font-weight: 500; }
+.board-view .card .line { margin: 4px 0 0; font-size: 11.5px; color: var(--b-faint); }
 /* Red text only when its person must act; a wait is ink with an amber mark (amber is never text). */
 .board-view .card .why { margin: 0 0 4px; font-size: 11.5px; color: var(--ink, #15140F); }
-.board-view .card .why::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--warn, #e07b00); vertical-align: 1px; }
+.board-view .card .why::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--warn-mark, #b05e00); vertical-align: 1px; }
 .board-view .card .why.needs-you { color: var(--bad, #a61b1b); }
 .board-view .card .why.needs-you::before { background: var(--bad, #a61b1b); }
 /* On a narrow card the pill and size go to a second line rather than being cut at the edge.
@@ -79,7 +92,7 @@
 /* A long owner's name ends in an ellipsis; the tooltip has it whole. */
 .board-view .card .s .worker { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
-.board-view .chip:not(:where(.task-id-pill)), .board-view .drawer .chip:not(:where(.task-id-pill)) {
+.board-view .chip:not(:where(.task-id-pill, .msg-pill, .mem-pill)), .board-view .drawer .chip:not(:where(.task-id-pill, .msg-pill, .mem-pill)) {
   display: inline-flex; align-items: center; gap: 5px;
   font: 500 11.5px/1 ui-monospace, "SF Mono", Menlo, monospace; padding: 3px 7px 3px 6px;
   border-radius: 5px; background: #fff; border: 1px solid var(--b-rule); color: var(--ink); white-space: nowrap;
@@ -100,6 +113,7 @@
 .board-view .drawer {
   position: absolute; top: 0; right: 0; bottom: 0; width: min(var(--task-panel-w, max(420px, 50vw)), var(--task-panel-cap, 100%)); overflow: hidden; z-index: 3;
   background: #fff; border-left: 1px solid var(--b-rule); box-shadow: -8px 0 24px rgba(21, 20, 15, 0.08);
+  container: task-drawer / inline-size;
 }
 .board-view .task-panel-content { height: 100%; overflow-y: auto; padding: 14px 20px 24px; }
 .board-view .task-panel-shade { position: absolute; inset: 0; z-index: 2; background: rgba(21, 20, 15, .10); pointer-events: none; }
@@ -125,6 +139,14 @@
   .board-view .task-canvas-label { display: none; }
   .board-view .drawer-actions { gap: 4px; }
 }
+@container task-drawer (max-width: 320px) {
+  .board-view .drawer-head { margin-inline: -12px; gap: 4px; }
+  .board-view .drawer-head > .chip.task-id-pill { max-width: min(40%, 76px); }
+  .board-view .drawer-head .drawer-actions { gap: 2px; }
+  .board-view .drawer-head .drawer-actions button:is(.close, .refer, .secret-link-button, .task-canvas-toggle) {
+    width: 24px; height: 26px; padding: 0;
+  }
+}
 .board-view .drawer h2 { font-size: 17px; margin: 14px 0 10px; }
 .board-view .drawer-head .task-title {
   flex: 1; min-width: 0; margin: 0; overflow: hidden; white-space: nowrap;
@@ -134,17 +156,23 @@
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
   mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
 }
+/* At phone width a read-only title wraps: a touch screen has no tooltip to show the rest. The host's
+   title is an editable one-line field and keeps its fade. */
+@media (max-width: 720px) {
+  .board-view .drawer-head { align-items: flex-start; }
+  .board-view .drawer-head h2.task-title, .board-view .drawer-head h2.task-title:not(:focus) { white-space: normal; overflow-wrap: anywhere; -webkit-mask-image: none; mask-image: none; }
+}
 .board-view .drawer h3 { font-size: 12.5px; color: var(--b-muted); margin: 18px 0 8px; }
 .board-view .drawer dl { display: grid; grid-template-columns: 80px 1fr; gap: 6px 12px; margin: 0 0 12px; font-size: 13px; }
 .board-view .drawer dt { color: var(--b-faint); }
 .board-view .drawer dd { margin: 0; }
 .board-view .drawer dd[data-status="blocked"] { color: var(--bad, #a61b1b); }
-.board-view .drawer .unblock { border: 1.5px solid var(--warn, #e07b00); border-radius: 8px; padding: 10px 12px; margin: 0 0 14px; font-size: 13px; line-height: 1.45; }
+.board-view .drawer .unblock { border: 1.5px solid var(--warn-mark, #b05e00); border-radius: 8px; padding: 10px 12px; margin: 0 0 14px; font-size: 13px; line-height: 1.45; }
 .board-view .drawer .unblock h3 { margin: 0 0 4px; color: var(--ink, #15140F); }
 /* Needs you is red like its dot: its person must act. A wait is amber, with an ink heading. */
 .board-view .drawer .unblock.needs-you { border-color: var(--bad, #a61b1b); }
 .board-view .drawer .unblock.needs-you h3 { color: var(--bad, #a61b1b); }
-.board-view .drawer .unblock p, .board-view .drawer .unblock .why, .board-view .drawer .unblock .how { margin: 0 0 6px; }
+.board-view .drawer .unblock p, .board-view .drawer .unblock .why, .board-view .drawer .unblock .how, .board-view .drawer .unblock .proposal { margin: 0 0 6px; }
 .board-view .drawer .unblock :is(.how, .proposal) { white-space: pre-wrap; }
 .board-view .drawer .needs-you-part + .needs-you-part { margin-top: 8px; }
 .board-view .drawer .needs-you-part :is(.why, .proposal, .how) { margin-bottom: 0; overflow-wrap: anywhere; }
@@ -161,7 +189,7 @@
 .board-view .drawer .mentions-list button:hover { background: rgba(21, 20, 15, 0.05); }
 .board-view .drawer .mentions-list .who { display: flex; align-items: center; gap: 6px; color: var(--b-faint); font-size: 11.5px; }
 .board-view .drawer .mentions-list .who b { color: var(--ink); }
-.board-view .drawer .mentions-list .mention-jump { display: inline-flex; width: auto; padding: 0 5px; border: 1px solid var(--b-rule); background: var(--side); border-radius: 4px; font-size: 11.5px; color: var(--ink); }
+.board-view .drawer .mentions-list .mention-jump { width: auto; }
 .board-view .drawer .mentions-list > li { padding: 6px 0; }
 .board-view .drawer .mentions-list .mention-full { color: var(--ink); overflow-wrap: anywhere; }
 .board-view .drawer .mentions-list .mention-full p { margin: 6px 0; }
@@ -169,6 +197,15 @@
 
 .board-view .drawer .mentions-list .snippet { margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .board-view .drawer .mentions-list .snippet code { font: 12px ui-monospace, "SF Mono", monospace; }
+.board-view .drawer .discussion-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.board-view .drawer .discussion-line { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
+.board-view .drawer .discussion-line.reply { margin-left: 16px; }
+.board-view .drawer .discussion-line .who { display: flex; align-items: center; gap: 6px; color: var(--b-faint); font-size: 11.5px; }
+.board-view .drawer .discussion-line .who b { color: var(--ink); }
+.board-view .drawer .discussion-line .text { margin: 4px 0 0; overflow-wrap: anywhere; }
+.board-view .drawer .discussion-line .text p { margin: 4px 0; }
+.board-view .drawer .discussion-error { margin: 0; color: var(--ink); font-size: 12.5px; }
+.board-view .drawer .discussion-tasks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 11.5px; }
 .board-view .drawer .comment { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
 .board-view .drawer .comment .who { color: var(--b-faint); font-size: 11.5px; }
 .board-view .drawer .comment .who b { color: var(--ink); }
@@ -177,7 +214,7 @@
 
 /* Priority chiclet (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
 /* The pill shape, shared by the priority chiclet and task fields. */
-.board-view .prio, .bead-pill .prio, .board-view .size-pill, .board-view .task-risk, .board-view .task-agent {
+.board-view .prio, .bead-pill .prio, .board-view .size-pill, .board-view .task-agent {
   display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 2px 4px; border-radius: var(--radius-chip); white-space: nowrap;
   font: 700 10.5px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums;
 }
@@ -293,7 +330,8 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 /* The panel's size: outlined in black, not filled. */
 .board-view .size-pill { color: var(--ink, #15140F); background: transparent; border: 1px solid var(--ink, #15140F); }
 /* The label the lanes are narrowed to, over the board, with its way back. */
-.board-view .board-filter {
+.board-view .board-filter,
+.board-view .board-stale {
   display: flex; align-items: center; gap: 6px; margin: 12px 22px 0; font-size: 12.5px; color: var(--b-muted);
 }
 .board-view .board-filter button.clear {
@@ -312,18 +350,14 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .mention-media { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
 .mention-media .message-media { margin: 0; }
 .mention-media .message-image img { width: 80px; height: 60px; object-fit: contain; }
-.board-view .risk-pill:not(.task-risk) {
-  display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px;
-  font: 500 11.5px/1.3 system-ui, sans-serif; color: var(--ink, #15140F);
-  background: #f3f2ee; border: 1px solid var(--b-rule);
-}
-.board-view .task-risk, .board-view .drawer .task-agent {
+.board-view .drawer .task-agent {
   color: var(--ink, #15140F); background: transparent; border: 1px solid var(--field-border, var(--b-rule));
 }
-.board-view .task-risk[data-risk="low"] { --field-border: #2563eb; }
-.board-view .task-risk[data-risk="medium"] { --field-border: #7c3aed; }
-.board-view .task-risk[data-risk="high"] { --field-border: #d65e00; }
-.board-view .task-risk[data-risk="very-high"] { --field-border: var(--bad, #a61b1b); }
+/* Risk: its level's name in a purple outline, the same on a card, an epic, the task panel and the Filter row. */
+.board-view .risk-pill {
+  display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px; white-space: nowrap;
+  font: 600 11.5px/1.3 system-ui, sans-serif; color: var(--ink, #15140F); background: #fff; border: 1px solid #7c3aed;
+}
 .board-view .drawer dd.worker { display: flex; flex-wrap: wrap; gap: 4px; }
 .board-view .drawer .task-agent-pick .arci-chip { border-radius: var(--radius-chip); }
 .board-view .drawer :is(.task-assignee, .unblock-actions) button { white-space: nowrap; }
@@ -353,6 +387,13 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .drawer .arci-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .drawer .arci-chip { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 1px 4px 1px 8px; font-size: 12px; }
 .drawer .arci-remove { flex: none; border: 0; background: none; padding: 0 4px; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; }
+/* A person in a people field reads like their @mention in chat: face, name, the same soft pill.
+   Its x waits for the pointer, and still shows for the keyboard when it takes focus. */
+.drawer .arci-chip.person-pill-chip { min-width: 0; max-width: 100%; gap: 4px; border: 0; border-radius: 4px; padding: 1px 2px 1px 3px; background: rgb(21 20 15 / 0.07); box-shadow: 0 0 0 2px rgb(21 20 15 / 0.07); font-weight: 600; }
+.drawer .person-pill-chip .member-avatar { flex: none; width: 16px; height: 16px; font-size: 8px; }
+.drawer .person-pill-chip .arci-remove { opacity: 0; }
+.drawer .person-pill-chip:hover .arci-remove, .drawer .person-pill-chip:focus-within .arci-remove { opacity: 1; }
+@media (hover: none) { .drawer .person-pill-chip .arci-remove { opacity: 1; } }
 .drawer .arci-note { flex-basis: 100%; font-size: 11px; }
 .drawer .task-person-input, .drawer .arci-add { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 3px 6px; background: var(--white); max-width: 100%; }
 .drawer .assignee-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -372,3 +413,43 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .drawer .task-people-option { overflow-wrap: anywhere; border-radius: var(--radius-control); cursor: pointer; }
 .drawer .task-people-option:is(:hover, [aria-selected="true"]) { background: var(--side-sel); }
 .drawer .task-people-group { font-weight: 600; color: var(--muted); }
+.board-view .lane .lane-claimable { margin: -2px 0 6px; font: 400 11.5px/1.3 system-ui, sans-serif; color: var(--muted); }
+
+/* An in-progress card's last line: how long since its task last moved. */
+.board-view .card .card-age { margin: 6px 0 0; font-size: 11.5px; color: var(--b-faint); }
+/* A done task's shipping stage: PR open, Merged or In production. */
+.board-view .card .card-ship { display: flex; align-items: center; gap: 4px; margin: 6px 0 0; font-size: 11.5px; color: var(--b-faint); }
+.board-view .card .card-ship[hidden] { display: none; }
+/* "In progress, not updated in": always over the lanes on the host's board. */
+.board-view .board-stale select,
+.board-view .board-stale input {
+  padding: 2px 6px; border-radius: 4px; font: inherit; font-size: 12px; color: var(--ink); background: #fff; border: 1px solid var(--b-rule);
+}
+.board-view .board-stale input { width: 56px; }
+.board-view .board-kinds {
+  display: flex; align-items: center; gap: 12px; margin: 12px 22px 0; font-size: 12.5px; color: var(--b-muted);
+}
+.board-view .board-kinds label { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); cursor: pointer; }
+/* Filter: Size, Priority and Risk menus, with each choice as a removable pill. */
+.board-view .board-facets {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 12px 22px 0; font-size: 12.5px; color: var(--b-muted);
+}
+.board-view .board-facets select {
+  padding: 2px 6px; border-radius: 4px; font: inherit; font-size: 12px; color: var(--ink); background: #fff; border: 1px solid var(--b-rule);
+}
+.board-view .board-facets .facet-chip { display: inline-flex; align-items: center; gap: 2px; }
+.board-view .board-facets .facet-clear, .board-view .board-facets button.clear {
+  display: inline-flex; align-items: center; gap: 3px; padding: 2px 4px; border-radius: 4px; cursor: pointer;
+  font-size: 12px; color: var(--ink); background: #fff; border: 1px solid var(--b-rule);
+}
+.board-view .board-facets .facet-clear:hover, .board-view .board-facets button.clear:hover { border-color: #cfccc4; }
+.board-view .board-kinds label:has(input:disabled) { cursor: default; color: var(--b-muted); }
+/* An epic in a lane is a dark card, apart from the tasks around it; its pills keep their white. */
+.board-view .card.epic-card { background: var(--ink, #15140f); color: #fff; box-shadow: none; }
+.board-view .card.epic-card:hover { box-shadow: 0 0 0 1px #4a4840; }
+.board-view .card.epic-card .t { color: #fff; }
+.board-view .card.epic-card .line { color: rgba(255, 255, 255, 0.72); }
+.board-view .card.epic-card .why { color: rgba(255, 255, 255, 0.88); }
+.board-view .card.epic-card .why.needs-you { color: #ff9b8f; }
+.board-view .card .work-order { margin: 4px 0 0; font: 400 11.5px/1.3 system-ui, sans-serif; color: var(--muted); }
+.board-view .lane .lane-order-note { margin: -2px 0 8px; font: 400 11.5px/1.35 system-ui, sans-serif; color: var(--muted); }

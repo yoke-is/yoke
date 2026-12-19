@@ -17,7 +17,7 @@ async function setup(answer: (args: Record<string, unknown>) => unknown, picks: 
     if (cmd === "beads_list") return [{ ...task }];
     if (cmd === "bead_show") return { bead: { ...task }, comments: [] };
     if (cmd === "host_name") return "DROdio";
-    if (cmd === "room_view") return { online: true, hold: false, members, held: [] };
+    if (cmd === "room_view") return { online: true, members, held: [] };
     if (cmd === "accountable_list") return picks();
     if (cmd === "accountable_set") return answer(args!);
     return null;
@@ -45,7 +45,7 @@ it("Undo puts back what the host had, not what this window last showed", async (
   await vi.waitFor(() => expect(el.textContent).toContain("Sam is Accountable now."));
   undo(el)!.click();
   // Only if it's still Sam: an Undo never takes away a change someone made since.
-  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "Ana", expect: "Sam", version: 4 }));
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "Ana", expect: "Sam", expect_member: "s", version: 4 }));
 });
 
 it("an Undo the host refuses, because someone changed it since, shows who it is now", async () => {
@@ -82,7 +82,7 @@ it("a pick made from a stale view is refused, and the window shows who it is now
   picks["demo-1"] = "Sam";
   selectPerson(acc(), "Ana");
   await vi.waitFor(() => expect(el.textContent).toContain("it's Sam now"));
-  expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "Ana", expect: "" });
+  expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "Ana", member: "a", expect: "" });
   await vi.waitFor(() => expect(selectedPerson(acc())).toBe("Sam"));
 });
 

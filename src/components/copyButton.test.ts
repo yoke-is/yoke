@@ -34,7 +34,7 @@ describe("copy on hover", () => {
 
   it.each([
     { label: "Unreviewed", notice: "Unreviewed: its reviewer is unavailable.", tooltip: "Unreviewed: its reviewer is unavailable." },
-    { label: "Shown before review", notice: "Shown before review.", tooltip: "This message appeared before any review. If a reviewer has a correction, it will appear below." },
+    { label: "Shown before review", notice: "Shown before review.", tooltip: "This message appeared before any review. If a reviewer edits it, the edit will take its place here." },
   ])("keeps attention and hides $label metadata from the message body", async ({ label, notice, tooltip }) => {
     const { needsAnswer, waitingOnYou, HOST } = await import("../thread");
     const { quoteText } = await import("../replyLogic");
@@ -59,6 +59,26 @@ describe("copy on hover", () => {
       expect(surface).not.toContain("yoke:");
     }
     for (const surface of readable) expect(surface).not.toContain(label);
+  });
+
+  it("shows a reviewer's edit as the reply, with the note and the original on its Reviewed pill", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, text: "status?", to: "p", label: "Concierge" },
+      { type: "reply", id: "m1", at: 2, file: "m1.md", seq: null, is_final: true, text: "_Shown before review._\n\nMerged." },
+      { type: "reply", id: "m1", at: 3, file: "review-h.md", seq: null, is_final: true, text: "_Reviewer edit: it is only queued_\n\nQueued to merge.\n\n<!-- yoke:reviews m1.md -->" },
+    ]);
+    const el = chatView(p as never);
+    const replies = el.querySelectorAll(".msg:not(.me) .reply-body");
+    expect([...replies].map((r) => r.textContent!.trim())).toEqual(["Queued to merge."]);
+    const badges = [...el.querySelectorAll(".who .review-badge")];
+    expect(badges.map((b) => b.textContent)).toEqual(["Reviewed"]);
+    expect(badges[0].getAttribute("title")).toBe("Reviewer’s note: it is only queued\n\nOriginal reply:\nMerged.");
+    expect(badges[0].getAttribute("tabindex")).toBe("0");
+    expect(badges[0].getAttribute("aria-description")).toBe(badges[0].getAttribute("title"));
+    expect(await copyFrom(el.querySelector<HTMLButtonElement>(".msg:not(.me) .who button.copy")!)).toBe("Queued to merge.");
   });
 
   it("strips the hidden yoke markers from a reply's Markdown source", async () => {

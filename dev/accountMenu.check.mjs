@@ -53,7 +53,7 @@ try {
   await menu.waitFor({ state: 'detached' });
 
   // The mock's background check finds 0.2.0 a second after launch.
-  await open('signedin=1');
+  await open('signedin=1&update=ready');
   await side.locator('.update-dot').waitFor({ timeout: 5000 });
   const prompt = page.locator('.update-prompt');
   if (await prompt.count()) await prompt.getByRole('button', { name: 'Close' }).click();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_NAMES, AGENT_TYPES, accountChoices, aliasFor, andList, deriveAlias, listCommand, listProblem, modelText, busyByAccount, nextCookName, preselect, reachesPeople, signinText, slugAlias, type PickableAccount, type PlowChat } from "./addAgent";
+import { AGENT_NAMES, AGENT_TYPES, accountChoices, guestHireText, heldHireText, aliasFor, andList, deriveAlias, listCommand, listProblem, modelText, busyByAccount, nextCookName, preselect, reachesPeople, signinText, slugAlias, type PickableAccount, type PlowChat } from "./addAgent";
 
 describe("the alias Add agent suggests", () => {
   it("is the chat's name, lowercased, with anything but letters and digits as one dash", () => {
@@ -162,6 +162,20 @@ describe("Add agent's account picker", () => {
     expect(preselect(accountChoices(busy, "claude", now), busy, now)).toBe("claude-default");
   });
 
+  it("offers an account whose sign-in couldn't be checked, without starting on it", () => {
+    const list = [
+      acc("claude-default", "claude", { meter: meter([60, 2000]) }),
+      acc("odd", "claude", { logged_in: false, sign_in: "unchecked", meter: meter([1, 2000]) }),
+      acc("out", "claude", { logged_in: false, sign_in: "out" }),
+    ];
+    const choices = accountChoices(list, "claude", now);
+    expect(choices.slice(1)).toEqual([
+      { id: "odd", text: "odd · couldn't check sign-in", disabled: null },
+      { id: "out", text: "out", disabled: "signed out" },
+    ]);
+    expect(preselect(choices, list, now)).toBe("claude-default");
+  });
+
   it("counts each account's agents with work, this Mac's login by kind for agents on no saved account", () => {
     const ag = (name: string, over: Record<string, unknown> = {}) => ({ name, role: "eng", state: "idle", active: null, ...over });
     expect(
@@ -225,5 +239,18 @@ describe("an agent's model and effort in words", () => {
     expect(modelText(null, null)).toBe("");
     // A full model id, as a moved agent may carry, is shown as kitchen gave it.
     expect(modelText("claude-opus-5-5", "low")).toBe("claude-opus-5-5, low effort");
+  });
+});
+
+describe("an Owner guest's new agent", () => {
+  it("says whether it started or waits for the host's approval", () => {
+    expect(guestHireText({ state: "added", name: "eng2" })).toBe("Added eng2 on the host's Mac. It shows under Agents when it's ready.");
+    expect(guestHireText({ state: "waiting", name: "eng2" })).toContain("Nothing starts until they approve it");
+  });
+
+  it("says how the host answered one they kept for approval", () => {
+    expect(heldHireText({ id: "a", name: "eng2", state: "waiting" })).toBe("eng2 waits for the host's approval.");
+    expect(heldHireText({ id: "a", name: "eng2", state: "added" })).toContain("The host approved eng2");
+    expect(heldHireText({ id: "a", name: "eng2", state: "refused", error: "the host declined it." })).toBe("eng2 wasn't added: the host declined it.");
   });
 });

@@ -11,6 +11,8 @@ const app = {
   state: { role: "host", joined: null as { access: string } | null },
 };
 vi.mock("../app", () => app);
+let browserGuest = false;
+vi.mock("../platform", () => ({ get browserGuest() { return browserGuest; } }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 
@@ -30,15 +32,25 @@ describe("the Library page at each role", () => {
   // A test that swaps in its own answers can't leak them into the next, even when it fails.
   beforeEach(() => {
     call.mockReset().mockImplementation(answer);
+    browserGuest = false;
   });
 
-  it("gives a Viewer the items to open, with nothing to add or remove", async () => {
+  it.each(["owner", "collaborator", "viewer"])("only reads in the web app, for an invited %s", async (access) => {
+    browserGuest = true;
+    const el = await page("guest", access);
+    expect(el.textContent).toContain("Meeting notes");
+    for (const gone of [".lib-adders", '[aria-label^="Remove"]', '[aria-label^="Edit"]', '[aria-label^="Download"]']) expect(el.querySelector(gone)).toBeNull();
+    expect(el.querySelector(".lib-guest")?.textContent).toBe("Kept on the project owner's Mac.");
+  });
+
+  it("gives a Viewer the items to look at, with nothing to add or remove", async () => {
     const el = await page("guest", "viewer");
     expect(el.textContent).toContain("Meeting notes");
     expect(el.querySelector(".lib-adders")).toBeNull();
     expect(el.querySelector('[aria-label^="Remove"]')).toBeNull();
     expect(el.querySelector('[aria-label^="Edit"]')).toBeNull();
-    expect(el.textContent).toContain("As a Viewer you can look at and open items.");
+    // A guest can't open a file (a PDF or spreadsheet shows only its kind), so the note says nothing of opening.
+    expect(el.querySelector(".lib-guest")?.textContent).not.toMatch(/\bopen\b/i);
     // Open and Download act on the host's Mac: not a guest's.
     expect(el.querySelector('[aria-label^="Download"]')).toBeNull();
     expect(el.querySelector('[aria-label="Open Meeting notes"]')).toBeNull();
@@ -61,7 +73,7 @@ describe("the Library page at each role", () => {
   });
 
   it.each([
-    ["viewer", "Kept on the project owner's Mac. As a Viewer you can look at and open items."],
+    ["viewer", "Kept on the project owner's Mac."],
     ["collaborator", "Kept on the project owner's Mac. What you add is saved there under your name."],
     ["owner", "Kept on the project owner's Mac. What you add is saved there under your name; as an Owner you can also edit and remove items."],
   ])("tells an invited %s where the Library is kept, naming the project owner", async (access, note) => {

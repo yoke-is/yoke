@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), setMode: vi.fn(), showNotice: vi.fn(), state: { role: "fresh", joined: null as unknown, status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
-vi.mock("./chat", () => ({ replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
+vi.mock("./chat", () => ({ agentGroupsFrom: vi.fn(), replaceThread: vi.fn(), chat: {}, threadTurns: () => [] }));
 vi.mock("./context", () => ({ controlContext: vi.fn(), withContext: (el: HTMLElement) => el }));
 vi.mock("./setup", () => ({ startSetup: vi.fn(), SETUP_PENDING: "yoke.setupPending" }));
 vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
@@ -43,7 +43,7 @@ function backend(room: unknown = null, as: typeof ANA = ANA) {
     if (cmd === "auth_sign_in") return (who = as);
     if (cmd === "auth_sign_out") return (who = null);
     if (cmd === "room_view") return room;
-    if (cmd === "room_create") return { online: true, hold: false, members: [], held: [] };
+    if (cmd === "room_create") return { online: true, members: [], held: [] };
     if (cmd === "room_link") return { id: "l1", role: "collaborator", url: "https://yoke.is/join/r#k=x&i=s", created: 1, joined: 0 };
     if (cmd === "guest_join") return { room: "r", member: "user_1", name: "Ana Lee", outbox: [] };
     return null;
@@ -87,7 +87,7 @@ describe("sign-in", () => {
   it("puts Sign in before a secret link, then copies it", async () => {
     const copy = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
-    await loadRoom({ online: true, hold: false, members: [], held: [] }, "p2");
+    await loadRoom({ online: true, members: [], held: [] }, "p2");
     roomFacts({ ...project, id: "p2" });
     await settle();
     click(roomFacts({ ...project, id: "p2" }), "Create secret link");
@@ -103,7 +103,7 @@ describe("sign-in", () => {
     expect([...outside.querySelectorAll("button")].map((x) => x.textContent)).toEqual(["Invite someone to this project"]);
     const copy = vi.fn();
     vi.stubGlobal("navigator", { clipboard: { writeText: copy } });
-    await loadRoom({ online: true, hold: false, members: [], held: [] }, "p9");
+    await loadRoom({ online: true, members: [], held: [] }, "p9");
     roomFacts({ ...project, id: "p9" }, "t-1");
     await settle();
     click(roomFacts({ ...project, id: "p9" }, "t-1"), "Create secret link");
@@ -145,7 +145,7 @@ describe("sign-in", () => {
     ["guest_join", "Join this project"],
   ])("asks again when %s finds the saved session no longer works, then retries once", async (command, heading) => {
     const id = `expired-${command}`;
-    await loadRoom(command === "room_link" ? { online: true, hold: false, members: [], held: [] } : null, id);
+    await loadRoom(command === "room_link" ? { online: true, members: [], held: [] } : null, id);
     const original = app.call.getMockImplementation()!;
     let expired = true;
     app.call.mockImplementation(async (cmd: string, ...args: unknown[]) => {
@@ -181,7 +181,7 @@ describe("sign-in", () => {
     ["guest_join", "Join this project"],
   ])("after signing in again, a second refusal from %s shows its error instead of asking again", async (command, heading) => {
     const id = `still-refused-${command}`;
-    await loadRoom(command === "room_link" ? { online: true, hold: false, members: [], held: [] } : null, id);
+    await loadRoom(command === "room_link" ? { online: true, members: [], held: [] } : null, id);
     const original = app.call.getMockImplementation()!;
     app.call.mockImplementation(async (cmd: string, ...args: unknown[]) => {
       if (cmd === "auth_person") return ANA;
@@ -449,7 +449,7 @@ it("a signed-in person on no team goes straight to sharing, with no second sign-
   app.call.mockImplementation(async (cmd: string) => {
     if (cmd === "auth_person") return { ...ANA, org: null, org_name: null };
     if (cmd === "room_view") return null;
-    if (cmd === "room_create") return { online: true, hold: false, members: [], held: [] };
+    if (cmd === "room_create") return { online: true, members: [], held: [] };
     return true;
   });
   await loadPerson(); app.call.mockClear();
@@ -485,12 +485,19 @@ describe("Remove this Mac and Delete account", () => {
   const BO = { ...ANA, user_id: "user_2", name: "Bo Chen", email: "bo@example.com" };
   let who: typeof ANA | null;
   let fail: unknown;
+  let projects: () => unknown;
+  const garden = { project: "a".repeat(32), name: "Garden", people: 3 };
+  const parts: Record<string, unknown> = { events: { events: [], seq: 0, more: false }, tasks: { tasks: [{ id: "t-1", title: "Plant" }] }, channels: { channels: [] }, members: { members: [] }, memories: { memories: [{ key: "water", seq: 3, text: "Water on Mondays" }], seq: 3 } };
 
   async function menu() {
     who = ANA;
     fail = null;
-    app.call.mockImplementation(async (cmd: string) => {
+    projects ??= () => [];
+    app.call.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "auth_person") return who;
+      if (cmd === "auth_projects") return projects();
+      if (cmd === "auth_project_read") return parts[String(args!.part)];
+      if (cmd === "auth_save_export") return `${args!.name}.json`;
       if (cmd === "auth_remove_mac" || cmd === "auth_delete_account") {
         if (fail) throw fail;
         return (who = null);
@@ -512,6 +519,71 @@ describe("Remove this Mac and Delete account", () => {
     box.dispatchEvent(new Event("change"));
   }
 
+  beforeEach(() => void (projects = () => []));
+
+  it("names each project that goes and how many lose it, and deletes only those shown", async () => {
+    projects = () => [garden, { project: "b".repeat(32), name: null, people: 0 }];
+    click(await menu(), "Delete account");
+    expect(dialog().textContent).toContain("Checking which of your projects");
+    expect(dialog().querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled, "nothing to agree to before the list").toBe(true);
+    await settle();
+    expect(confirmButton("Delete account permanently").disabled).toBe(true);
+    agree();
+    expect([...dialog().querySelectorAll(".lost-projects li .lost-name")].map((l) => l.textContent)).toEqual(["Garden3 other people lose it", "Unnamed projectOnly you are in it"]);
+    expect(dialog().textContent).not.toContain("Your projects and chats stay on this Mac");
+    expect(dialog().textContent).toContain("erases these 2 projects for everyone in them, and can't be undone");
+    click(dialog(), "Delete account permanently");
+    await settle();
+    expect(app.call).toHaveBeenCalledWith("auth_delete_account", { expectedUser: "user_1", erases: [garden.project, "b".repeat(32)] });
+  });
+
+  it("deletes nothing while it can't tell what would go, and checks again when asked", async () => {
+    projects = () => { throw { kind: "account", message: "down" }; };
+    click(await menu(), "Delete account");
+    await settle();
+    expect(dialog().querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled).toBe(true);
+    expect(dialog().querySelector("[role=alert]")!.textContent).toContain("can't be deleted yet");
+    expect(confirmButton("Delete account permanently").disabled).toBe(true);
+    projects = () => [garden];
+    click(dialog(), "Check again");
+    await settle();
+    expect(dialog().textContent).toContain("3 other people lose it");
+    agree();
+    expect(confirmButton("Delete account permanently").disabled).toBe(false);
+  });
+
+  it("reads the list again, and asks again, when the projects changed meanwhile", async () => {
+    click(await menu(), "Delete account");
+    await settle();
+    agree();
+    projects = () => [garden];
+    fail = { kind: "account", message: "Your projects changed since this opened, so nothing was deleted." };
+    click(dialog(), "Delete account permanently");
+    await settle();
+    await settle();
+    expect(dialog().textContent).toContain("nothing was deleted");
+    expect(dialog().textContent).toContain("Garden");
+    expect(confirmButton("Delete account permanently").disabled).toBe(true);
+  });
+
+  it("saves a copy of a project, and says where, without deleting anything", async () => {
+    projects = () => [garden];
+    click(await menu(), "Delete account");
+    await settle();
+    click(dialog(), "Save a copy");
+    await settle();
+    await settle();
+    const saved = app.call.mock.calls.find(([c]) => c === "auth_save_export")![1] as { name: string; text: string };
+    expect(saved.name).toMatch(/^Garden \d{4}-\d\d-\d\d$/);
+    expect(JSON.parse(saved.text).tasks).toEqual([{ id: "t-1", title: "Plant", comments: [] }]);
+    expect(JSON.parse(saved.text).memories).toEqual([{ key: "water", text: "Water on Mondays" }]);
+    // Memories are read before the log, so the event that saved each one is in the log read.
+    const reads = app.call.mock.calls.filter(([c]) => c === "auth_project_read").map(([, a]) => (a as { part: string }).part);
+    expect(reads.indexOf("memories")).toBeLessThan(reads.indexOf("events"));
+    expect(dialog().querySelector(".lost-projects [role=status]")!.textContent).toBe(`Saved ${saved.name}.json to Downloads.`);
+    expect(calls()).not.toContain("auth_delete_account");
+  });
+
   it("offers both in the signed-in person's menu, and opening one changes nothing", async () => {
     const m = await menu();
     expect([...m.querySelectorAll("button")].map((b) => b.textContent)).toEqual(expect.arrayContaining(["Sign out", "Remove this Mac", "Delete account"]));
@@ -525,9 +597,10 @@ describe("Remove this Mac and Delete account", () => {
 
   it("deletes the account only after an explicit confirmation, for the person shown", async () => {
     click(await menu(), "Delete account");
+    await settle();
     expect(dialog().textContent).toContain("can't be undone");
     expect(dialog().textContent).toContain("takes down any preview sites you published");
-    expect(dialog().textContent).toContain("turns off links you shared to messages and tasks");
+    expect(dialog().textContent).toContain("turns off links you shared to messages and tasks, except ones shared through Yoke's test server.");
     expect(dialog().textContent).toContain("Your projects and chats stay on this Mac");
     expect(confirmButton("Delete account permanently").disabled).toBe(true);
     click(dialog(), "Delete account permanently");
@@ -537,13 +610,14 @@ describe("Remove this Mac and Delete account", () => {
     expect(confirmButton("Delete account permanently").disabled).toBe(false);
     click(dialog(), "Delete account permanently");
     await settle();
-    expect(app.call).toHaveBeenCalledWith("auth_delete_account", { expectedUser: "user_1" });
+    expect(app.call).toHaveBeenCalledWith("auth_delete_account", { expectedUser: "user_1", erases: [] });
     expect(personChip()).toBeNull();
     expect(signInOverlay()).toBeNull();
   });
 
   it("refuses when a different person is signed in than the one the dialog opened for", async () => {
     click(await menu(), "Delete account");
+    await settle();
     agree();
     who = BO;
     await loadPerson();
@@ -565,6 +639,7 @@ describe("Remove this Mac and Delete account", () => {
 
   it("shows a plain error on failure, never the raw upstream text, and stays signed in to retry", async () => {
     click(await menu(), "Delete account");
+    await settle();
     agree();
     fail = { kind: "auth", message: "sign-in failed: relay answered 502 sk_live_upstream_body" };
     click(dialog(), "Delete account permanently");
@@ -575,11 +650,13 @@ describe("Remove this Mac and Delete account", () => {
     expect(personChip()).not.toBeNull();
     // The backend's own account words are shown as they are.
     fail = { kind: "account", message: "Yoke couldn't delete your Memory, so your account was kept. Try again." };
+    agree();
     click(dialog(), "Delete account permanently");
     await settle();
     await settle();
     expect(dialog().textContent).toContain("so your account was kept");
     fail = null;
+    agree();
     click(dialog(), "Delete account permanently");
     await settle();
     expect(personChip()).toBeNull();
@@ -587,6 +664,7 @@ describe("Remove this Mac and Delete account", () => {
 
   it("after a deletion that signed out but failed locally, says only that, and can't run again", async () => {
     click(await menu(), "Delete account");
+    await settle();
     agree();
     fail = { kind: "account", message: "Your account was deleted. Yoke couldn't remove your Memory files on this Mac. Try again." };
     app.call.mockImplementation(async (cmd: string) => {

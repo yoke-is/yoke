@@ -6,6 +6,7 @@
 // (Resend keeps the emails it sends for 30 days.)
 
 import { cleanName } from "./text";
+import { parseInvitePath } from "../../src/invitePath";
 
 export interface InviteEmailEnv {
   /** Resend API key (a Worker secret). Without it the route answers email_unavailable and the
@@ -36,20 +37,26 @@ export function isEmail(s: string): boolean {
   return labels.length > 1 && labels.every((l) => l.length > 0);
 }
 
-/** What follows the `#` of an emailed link, exactly as the app writes it: the invite's secret, the
- *  staging relay for a room there, the invite's token, the task it opens on and that task's canvas,
- *  the role and the project's name, each no longer than the app makes it (a name is 40 characters,
- *  percent-encoded; a canvas id's rule is `stem` in src-tauri/src/canvas.rs).
+/** What follows the `#` of an emailed link: the invite's secret, the staging relay for a room there,
+ *  the invite's token, the task it opens on and that task's canvas, and legacy role and project hints.
+ *  The field lengths match the app's limits, including the canvas id in src-tauri/src/canvas.rs.
  *  Nothing else fits: above all not the room key (`k=`), nor the sender's own words. */
 const FRAGMENT =
-  /^i=([\w-]+)(?:&relay=https:\/\/relay-staging\.yoke\.is)?&w=[\w-]{43}(?:&b=[\w.-]{1,80}(?:&c=[a-z0-9][a-z0-9-]{0,39})?)?&r=(?:owner|collaborator|viewer)(?:&n=[\w.~%-]{1,480})?$/;
+  /^i=([\w-]+)(?:&relay=https:\/\/relay-staging\.yoke\.is)?&w=[\w-]{43}(?:&b=[\w.-]{1,80}(?:&c=[a-z0-9][a-z0-9-]{0,39})?)?(?:&r=(owner|collaborator|viewer)(?:&n=[\w.~%-]{1,480})?)?$/;
 
 /** The invite secret (`i=`) of a single-use link to `room` on one of `origins`, shaped as `FRAGMENT`
  *  says; else null. The link goes into the email exactly as given. */
 export function linkSecret(link: string, room: string, origins: string[]): string | null {
   const at = link.indexOf("#");
-  if (link.length > 2048 || !origins.some((o) => link.slice(0, at) === `${o}/join/${room}`)) return null;
-  return FRAGMENT.exec(link.slice(at + 1))?.[1] ?? null;
+  if (at < 0 || link.length > 2048) return null;
+  const head = link.slice(0, at);
+  const origin = origins.find((origin) => head.startsWith(origin + "/"));
+  if (!origin || head.endsWith("/")) return null;
+  const path = parseInvitePath(head.slice(origin.length));
+  if (!path || path.room !== room) return null;
+  const fragment = link.slice(at + 1);
+  const match = FRAGMENT.exec(fragment);
+  return match && match[0] === fragment && (path.role || match[2]) ? match[1] : null;
 }
 
 /** Each send in `sends` (ms timestamps) still inside the day, or null when `now` is over a limit. */
@@ -72,6 +79,20 @@ export function inviteMail(i: { inviter: string; project: string; role: string; 
       `${inviter} invited you to ${project} on Yoke as ${role}.\n\n` +
       `Open this on your Mac (works once, within 7 days):\n${i.link}\n\n` +
       `Whoever opens it first can join, so don't forward it.\n` +
+      `Not expecting this? You can ignore it.\n`,
+  };
+}
+
+/** The email for an invite to the address itself: it carries no link that lets anyone in. */
+export function addressInviteMail(i: { inviter: string; project: string; role: string; to: string; app: string }) {
+  const inviter = cleanName(i.inviter) || "Someone";
+  const project = cleanName(i.project) || "a Yoke project";
+  return {
+    subject: `${inviter} invited you to ${project} on Yoke`,
+    text:
+      `${inviter} invited you to ${project} on Yoke as ${ROLE_LABELS[i.role] ?? "Collaborator"}.\n\n` +
+      `Sign in with ${i.to} to join, in any browser:\n${i.app}\n\n` +
+      `Only someone signed in with this address can use the invite.\n` +
       `Not expecting this? You can ignore it.\n`,
   };
 }

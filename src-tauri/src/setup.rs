@@ -14,7 +14,11 @@ use std::time::Duration;
 /// The key kitchen's releases are signed with (the one kitchen's own updater trusts).
 const KITCHEN_KEY: &str = "RWSedcUWMQFtSqUudjZcwrlSNZhdpiJg41KYmGVXvc9oR1B8+ww7f4eF";
 const KITCHEN_RELEASES: &str = "https://github.com/plow-pbc/kitchen/releases/latest/download";
-const BD_RELEASES: &str = "https://github.com/gastownhall/beads/releases/latest/download";
+/// The bd setup installs: the one CI runs the read-only bd copy's tests against. A newer bd can
+/// change what that copy depends on (bd 1.4 refuses writes and keys comments differently from
+/// 1.2), so move it only with CI's.
+const BD_VERSION: &str = "1.4.0";
+const BD_RELEASES: &str = "https://github.com/gastownhall/beads/releases/download/v";
 const CLAUDE_INSTALLER: &str = "curl -fsSL https://claude.ai/install.sh | bash";
 /// Where claude and tmux are looked for after kitchen's own folder.
 const TOOL_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
@@ -245,6 +249,16 @@ pub fn open_named(b: &KitchenBridge, folder: &str, name: &str) -> BResult<Projec
 }
 
 pub fn open_named_on(b: &KitchenBridge, host: &str, folder: &str, name: &str) -> BResult<Project> {
+    open_with_storage(b, host, folder, name, Default::default())
+}
+
+pub(crate) fn open_with_storage(
+    b: &KitchenBridge,
+    host: &str,
+    folder: &str,
+    name: &str,
+    mut storage: crate::storage::Setup,
+) -> BResult<Project> {
     let _guard = b.swarm_lock();
     if !folder.starts_with('/') {
         return Err(crate::bridge::BridgeError::Invalid(
@@ -272,6 +286,13 @@ pub fn open_named_on(b: &KitchenBridge, host: &str, folder: &str, name: &str) ->
         .into_iter()
         .find(|p| p.kitchen.host == host && same_project_folder(host, &p.folder, folder))
     {
+        // Matching provider names don't mean the same database, team or folder.
+        let existing = b.store().storage(&p.id)?;
+        if existing.remote() || existing != storage.plan {
+            return Err(crate::bridge::BridgeError::Refused(
+                "This folder already has a project. Its storage is unchanged.".into(),
+            ));
+        }
         return Ok(p);
     }
     let name = match name.trim() {
@@ -280,14 +301,25 @@ pub fn open_named_on(b: &KitchenBridge, host: &str, folder: &str, name: &str) ->
             .map_or("Project".into(), |n| n.to_string_lossy().to_string()),
         n => n.to_string(),
     };
-    let p = b.store().add_project(
-        &name,
-        folder,
-        KitchenRef {
-            host: host.into(),
-            name: kitchen.name,
-        },
-    )?;
+    let id = store::new_id();
+    storage.prepare(b.store().dir(), &id)?;
+    let p = b
+        .store()
+        .add_with_storage(
+            id.clone(),
+            &name,
+            folder,
+            KitchenRef {
+                host: host.into(),
+                name: kitchen.name,
+            },
+            storage.plan,
+        )
+        .inspect_err(|_| {
+            if storage.plan.remote() {
+                crate::storage::disconnect(&id);
+            }
+        })?;
     let beads = ensure_beads(b, &p);
     // The add counts only once it is logged, so it can be undone. Without its log the
     // project is forgotten again; the kitchen started for it and its beads stay.
@@ -296,10 +328,11 @@ pub fn open_named_on(b: &KitchenBridge, host: &str, folder: &str, name: &str) ->
         &p.id,
         crate::store::ActionKind::Added,
         format!(
-            "Added {} with its own swarm in {}{}.",
+            "Added {} with its own swarm in {}{}.{}",
             p.name,
             folder,
-            beads.words()
+            beads.words(),
+            storage.plan.summary()
         ),
         None,
         p.kitchen.clone(),
@@ -341,6 +374,13 @@ impl Beads {
 /// Beads for a project whose folder has none. Best effort: the project is there either
 /// way, and its board offers the same step while beads are missing.
 pub fn ensure_beads(b: &KitchenBridge, p: &Project) -> Beads {
+    if !b
+        .store()
+        .storage(&p.id)
+        .is_ok_and(|plan| plan.needs_beads())
+    {
+        return Beads::Unknown;
+    }
     let had = b.has_beads(p);
     // bd_init does nothing for a folder whose beads are set up, and finishes a half-done one.
     if let Err(e) = b.bd_init(p) {
@@ -540,7 +580,7 @@ pub fn ensure_kitchen(b: &KitchenBridge, folder: &str) -> BResult<KitchenInfo> {
     if changed {
         write_private(&claude_json, &config)?;
     }
-    crate::accounts::trust_folder(b.store(), folder);
+    crate::accounts::trust_folders(b.store(), &[folder.to_string()]);
     // Everything kitchen's supervisor needs, on the PATH it keeps.
     let tools = kitchen_tools(&b.tools(LOCAL)?, &claude, &tmux);
     let out = run(
@@ -828,10 +868,10 @@ fn bd_asset(sums: &str) -> Option<&str> {
 }
 
 pub fn install_bd(dir: &Path) -> Result<String, String> {
-    let sums = String::from_utf8(get(&format!("{BD_RELEASES}/checksums.txt"))?)
+    let sums = String::from_utf8(get(&format!("{BD_RELEASES}{BD_VERSION}/checksums.txt"))?)
         .map_err(|e| e.to_string())?;
     let asset = bd_asset(&sums).ok_or("bd's release has no build for this Mac")?;
-    let tarball = get(&format!("{BD_RELEASES}/{asset}"))?;
+    let tarball = get(&format!("{BD_RELEASES}{BD_VERSION}/{asset}"))?;
     if Some(sha256(&tarball).as_str()) != sum_for(&sums, asset) {
         return Err(format!("{asset} doesn't match its checksum"));
     }
@@ -957,6 +997,23 @@ mod tests {
             "The swarm runtime's SHA256SUMS isn't signed by its release key"
         );
         assert_eq!(sum_for(&sums, "kitchen-darwin"), None, "whole names only");
+    }
+
+    #[test]
+    fn ci_tests_the_bd_setup_installs() {
+        let ci =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/ci.yml");
+        let ci = std::fs::read_to_string(ci).expect("read .github/workflows/ci.yml");
+        let pins: Vec<&str> = ci
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("BD_VERSION:"))
+            .map(str::trim)
+            .collect();
+        assert_eq!(
+            pins,
+            [BD_VERSION],
+            "ci.yml pins BD_VERSION once, unquoted, to setup.rs's BD_VERSION"
+        );
     }
 
     /// Live: the real releases, verified and run. `cargo test -- --ignored setup::`
@@ -1094,6 +1151,38 @@ mod tests {
             .calls()
             .iter()
             .any(|call| call.first().is_some_and(|c| c == "open" || c == "close")));
+    }
+
+    #[test]
+    fn adding_an_existing_folder_cannot_silently_reuse_a_remote_destination() {
+        let rig = crate::bridge::tests::Rig::new();
+        let store = rig.bridge.store();
+        let plan = crate::storage::Plan {
+            tasks: crate::storage::Tasks::Linear,
+            ..Default::default()
+        };
+        let p = store
+            .add_with_storage(
+                store::new_id(),
+                "Existing",
+                "/work/chef",
+                KitchenRef {
+                    host: LOCAL.into(),
+                    name: "chef".into(),
+                },
+                plan,
+            )
+            .unwrap();
+        let changed: crate::storage::Setup = serde_json::from_str(
+            r#"{"tasks":"linear","memories":"beads","chat":"jsonl","credentials":{"linear":"different","team":"OTHER"}}"#
+        ).unwrap();
+        for choice in [Default::default(), changed] {
+            let err =
+                open_with_storage(&rig.bridge, LOCAL, "/work/chef", "New", choice).unwrap_err();
+            assert!(err.to_string().contains("storage is unchanged"));
+        }
+        assert_eq!(store.storage(&p.id).unwrap(), plan);
+        assert_eq!(store.load_projects().unwrap().unwrap().len(), 1);
     }
 
     #[test]

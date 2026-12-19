@@ -1,5 +1,11 @@
+import { agentName } from "./agentLogic";
+import { agents } from "./agents";
 import { call, showNotice, state } from "./app";
+import { writeClipboard } from "./components/copyButton";
+import { rereadMadeBefore } from "./components/madeBeforeHide";
 import { openSecretShare, type SecretShareLink } from "./components/secretShare";
+import { shareMentionTable, type ShareMention } from "./itemShareMentionsLogic";
+import { peopleMentions } from "./people";
 import { roleIn } from "./role";
 import { signedIn, signedInPerson, signInAgain } from "./signin";
 
@@ -9,6 +15,7 @@ type SelectedItem = {
   id: string;
   title: string;
   text: string;
+  author?: string;
 };
 
 function canShare(project: string): boolean {
@@ -30,43 +37,102 @@ function headersIn(text: string): string {
   return headers.join("\n");
 }
 
+/** The names the project answers to now, for the link's page to draw its @-mentions as pills, and
+ *  the full names of its people other than this Mac's, for a message's card to hide. */
+function mentionTable(project: string): { who: ShareMention[]; names: string[] } {
+  const p = state.projects.find((x) => x.id === project);
+  if (!p) return { who: [], names: [] };
+  const status = state.status.get(project);
+  const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
+  const named = roster.map((a) => ({ names: [a.name, agentName(p, a, agents.aliases[project])], backend: a.backend }));
+  const mentions = peopleMentions(p, named.flatMap((a) => a.names));
+  const people = mentions.map((m) => ({ handle: m.handle, photo: m.person.photo }));
+  const names = mentions.filter((m) => !m.person.self).map((m) => m.person.name);
+  return { who: shareMentionTable(named, people), names };
+}
+
 let latestOpen = 0;
+
+/** Starts a clipboard write inside the click, while the browser still counts it as the person's. It
+ *  takes the link's address once the link is read or made; null ends it without copying. */
+function copyWhenMade(): { give: (url: string | null) => void; copied: Promise<boolean> } {
+  let give!: (url: string | null) => void;
+  const url = new Promise<string | null>((resolve) => { give = resolve; });
+  const copied = writeClipboard(url.then((u) => u ?? Promise.reject(new Error("No link to copy."))))
+    .then(() => true, () => false);
+  return { give, copied };
+}
 
 export const itemSharePublisher = {
   canShare,
-  open({ project, kind, id, title, text }: SelectedItem, opener: HTMLButtonElement): void {
-    if (!canShare(project) || !opener.isConnected) return;
+  open({ project, kind, id, title, text, author }: SelectedItem, opener: HTMLButtonElement): Promise<boolean> {
+    if (!canShare(project) || !opener.isConnected) return Promise.resolve(false);
     const opening = ++latestOpen;
     const selectionIsCurrent = () => latestOpen === opening && canShare(project);
     const openingIsCurrent = () => selectionIsCurrent() && opener.isConnected;
     const item = { id: project, target: { kind, id } };
+    // Signing in first takes too long for the click to still count, so that path opens without copying
+    // or making a link.
+    const clip = signedInPerson() ? copyWhenMade() : null;
 
-    async function load(retry: boolean) {
+    // The click's own attempt may sign in again once; the attempt after that comes too late for the
+    // click's clipboard write, which has ended by then.
+    async function load(fromClick: boolean) {
+      let opened = false;
+      try {
+        opened = await show(fromClick);
+      } finally {
+        if (!opened) clip?.give(null);
+      }
+    }
+
+    async function show(fromClick: boolean): Promise<boolean> {
       const account = signedInPerson()?.user_id;
-      if (!account || !openingIsCurrent()) return;
+      if (!account || !openingIsCurrent()) return false;
       const sameAccount = () => signedInPerson()?.user_id === account;
       try {
-        const link = await call<SecretShareLink | null>("item_share_get", item);
-        if (!sameAccount() || !openingIsCurrent()) return;
+        const [link, membersApart] = await Promise.all([
+          call<SecretShareLink | null>("item_share_get", item),
+          // Only the wording depends on it: an unanswered check leaves the usual words.
+          call<boolean>("item_share_members_apart", { id: project }).catch(() => false),
+        ]);
+        if (!sameAccount() || !openingIsCurrent()) return false;
 
         const change = <T>(command: string, signal: AbortSignal, extra: Record<string, unknown> = {}) => {
           signal.throwIfAborted();
           if (!selectionIsCurrent() || !sameAccount()) throw new Error("The shared item is no longer selected.");
           // Once invoked, the Mac owns the operation and keeps its result even if the dialog closes.
-          return call<T>(command, { ...item, ...extra });
+          // The notice of links made before Hide sensitive data reads what the Mac holds after it.
+          return call<T>(command, { ...item, ...extra }).finally(() => void rereadMadeBefore());
         };
-        openSecretShare({ title, textBlock: text, headers: headersIn(text), link: link ?? undefined }, {
-          createLink: (visibility, signal) => change<SecretShareLink>("item_share_create", signal, { title, text, visibility }),
-          setVisibility: (_link, visibility, signal) => change<SecretShareLink>("item_share_visibility", signal, { visibility }),
+        // A message's link is made with a card preview of its sender and first words; the Mac redacts and cuts them.
+        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text), cardPreview: true } : {};
+        // What the Mac seals the item from: a message's own words and sender, and the names the project
+        // answers to, so Hide sensitive data shows the host and agents and hides the project's people.
+        const words = () => {
+          const { who, names } = mentionTable(project);
+          return { title, text, who, people: names, ...(kind === "message" ? { author: author ?? "" } : {}) };
+        };
+        openSecretShare({ title, ...copies, link: link ?? undefined, membersApart }, {
+          createLink: (visibility, hide, signal) =>
+            change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide }),
+          // A message's link may be made again from its words, sealed for its new audience.
+          setVisibility: (_link, visibility, hide, signal) =>
+            change<SecretShareLink>("item_share_visibility", signal, { ...words(), visibility, hide }),
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
-        });
+        // Only the click's own attempt, while its clipboard write is live, makes a link. After a sign-in
+        // the person may have moved on, so the dialog waits for them to press Create link.
+        }, fromClick && clip ? { create: true, made: clip.give, copied: clip.copied } : {});
+        return true;
       } catch (e) {
-        if (!sameAccount() || !openingIsCurrent()) return;
-        if (retry && signInAgain(e, "share this item", () => void load(false), true)) return;
+        if (!sameAccount() || !openingIsCurrent()) return false;
+        if (fromClick && signInAgain(e, "share this item", () => void load(false), true)) return false;
         showNotice("Couldn't read this item's shared link. Try again.");
+        return false;
       }
     }
 
     signedIn("share this item", () => void load(true), true);
+    return clip?.copied ?? Promise.resolve(false);
   },
 };

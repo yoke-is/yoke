@@ -1,5 +1,5 @@
-// Headless check of keeping chat in the Library: the icon on a sent picture's thumbnail and the
-// one among an agent reply's controls each add an item; the Library page lists the picture.
+// Headless check of keeping chat in the Library: the picture's own control saves the file, and
+// message menus save the words. The Library page lists the saved items.
 //   python3 scripts/check-ui.py -- node dev/keepInLibrary.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -16,8 +16,8 @@ try {
   await box.locator('.attach-tile').nth(1).waitFor({ timeout: 10000 });
   // The composer's own thumbnails have nothing to keep yet.
   assert.equal(await box.locator('.lib-keep').count(), 0);
-  await box.locator('textarea').fill('Here is the review deck and what I see on screen.');
-  await box.locator('textarea').press('Enter');
+  await box.locator('.vc-text').fill('Here is the review deck and what I see on screen.');
+  await box.locator('.vc-text').press('Enter');
   const sent = page.locator('.msg.me').last();
   const tile = sent.locator('.attach-strip.sent .attach-tile').first();
   await tile.waitFor({ timeout: 10000 });
@@ -29,28 +29,38 @@ try {
   await keep.click();
   await page.getByText(/^Kept .+ in the Library\.$/).first().waitFor();
 
-  // The kept picture is in the Library.
+  const name = (await keep.getAttribute('aria-label')).replace(/^Keep (.+) in the Library$/, '$1');
+  await sent.locator('.msg-menu > summary').click();
+  await sent.getByRole('menuitem', { name: 'Add to Library', exact: true }).click({ timeout: 8000 });
+  const sentTitle = 'Here is the review deck and what I see on screen.';
+  await page.getByText(`Kept ${sentTitle} in the Library.`, { exact: true }).waitFor();
+
+  // The kept picture and message are in the Library.
   const openLibrary = async () => {
     await page.locator('nav').getByRole('button', { name: 'Library' }).first().click();
     await page.locator('.lib-item').first().waitFor({ timeout: 10000 }).catch(async (e) => { await page.screenshot({ path: `${out}/fail.png` }); throw e; });
     return page.locator('.lib-item .lib-name').allTextContents();
   };
-  const name = (await keep.getAttribute('aria-label')).replace(/^Keep (.+) in the Library$/, '$1');
-  assert.ok((await openLibrary()).includes(name), `${name} in the Library`);
+  const kept = await openLibrary();
+  assert.ok(kept.includes(name), `${name} in the Library`);
+  assert.ok(kept.includes(sentTitle), `${sentTitle} in the Library`);
   await page.screenshot({ path: `${out}/3-library-has-the-picture.png` });
 
-  // An agent's reply, in the demo thread: the icon sits with Copy and More.
+  // An agent reply uses the same menu action and the same icon as Library in the sidebar.
   await page.goto(`${process.env.YOKE_MOCK_URL}?agentnames&silent&signedin=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   // The app reopens the view it was on: back to the chat.
   await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
-  const keepReply = page.locator('.who button[aria-label="Keep in the Library"]').first();
-  await keepReply.waitFor({ state: 'attached', timeout: 15000 });
-  const who = keepReply.locator('xpath=ancestor::div[contains(@class,"who")][1]');
-  await who.hover();
-  assert.equal(await who.locator('button[aria-label="Copy message"]').count(), 1, 'with Copy');
-  await who.screenshot({ path: `${out}/2-keep-beside-copy.png` });
-  await keepReply.click();
+  const reply = page.locator('.msg:has(> .reply-body)').first();
+  assert.equal(await reply.locator('.reply-keep').count(), 0, 'the standalone control is gone');
+  await reply.locator('.msg-menu > summary').click();
+  const add = reply.getByRole('menuitem', { name: 'Add to Library', exact: true });
+  const sidebarIcon = page.locator('nav.side').getByRole('button', { name: 'Library', exact: true }).locator('svg');
+  assert.equal(await add.locator('svg').innerHTML(), await sidebarIcon.innerHTML());
+  assert.equal(await add.locator('svg').getAttribute('width'), '14');
+  await page.screenshot({ path: `${out}/2-add-to-library-menu.png` });
+  await add.click();
+  assert.equal(await reply.locator('.msg-menu[open]').count(), 0, 'selecting the action closes More');
   const toast = page.getByText(/^Kept .+ in the Library\.$/).first();
   await toast.waitFor();
   const replyTitle = (await toast.textContent()).replace(/^Kept (.+) in the Library\.$/, '$1');

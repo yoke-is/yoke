@@ -1,10 +1,12 @@
-import { Link2 } from "lucide";
+import { Check, Link } from "lucide";
 import { render } from "../app";
 import { button } from "../dom";
+import { LINK_COPIED_MS } from "./copyButton";
 import { roleIn } from "../role";
 import { maskUrl } from "./icons";
 
-document.documentElement.style.setProperty("--secret-link-icon", maskUrl(Link2));
+document.documentElement.style.setProperty("--secret-link-icon", maskUrl(Link));
+document.documentElement.style.setProperty("--secret-link-copied-icon", maskUrl(Check));
 
 // The shared text keeps image captions without including local references or image bytes.
 const EMBEDDED_IMAGE = /!\[([^\]\r\n]*)\]\((?:data:image\/[\w.+-]+;base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+(?:\.\d+)+)\)/gi;
@@ -16,11 +18,14 @@ export type SecretLinkTarget = {
   id: string;
   title: string;
   text: string;
+  /** Who sent a message, for its link's card when the host turns its preview on. */
+  author?: string;
 };
 
 export type SecretItemPublisher = {
   canShare(project: string): boolean;
-  open(target: SecretLinkTarget, opener: HTMLButtonElement): void;
+  /** Resolves true once the item's link is on the clipboard. */
+  open(target: SecretLinkTarget, opener: HTMLButtonElement): Promise<boolean> | void;
 };
 
 let publisher: SecretItemPublisher | undefined;
@@ -39,17 +44,31 @@ export function secretLinkButton(
   project: string,
   read: () => Omit<SecretLinkTarget, "project">,
   className = "secret-link-button",
+  tip: "title" | "styled" = "title",
 ): HTMLButtonElement | null {
   if (!canShareSecretItem(project)) return null;
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+  const label = (copied: boolean) => {
+    const words = copied ? "Link copied" : "Secret link";
+    control.classList.toggle("copied", copied);
+    control.setAttribute("aria-label", words);
+    // "styled" draws the dark hover tip the chat's row tools share, from data-tip.
+    if (tip === "styled") control.dataset.tip = words;
+    else control.title = words;
+  };
   const control = button([], () => {
     // A kept row can outlive changes to the publisher or access to the room.
     const current = publisher;
     if (roleIn(project) !== "host" || !current?.canShare(project)) return;
     const target = read();
     const text = target.text.replace(EMBEDDED_IMAGE, (_image, caption: string) => `[Image: ${caption || "image"}]`).trim();
-    current.open({ ...target, text, project }, control);
+    void Promise.resolve(current.open({ ...target, text, project }, control)).then((copied) => {
+      if (!copied) return;
+      clearTimeout(copiedTimer);
+      label(true);
+      copiedTimer = setTimeout(() => label(false), LINK_COPIED_MS);
+    });
   }, className);
-  control.setAttribute("aria-label", "Secret link");
-  control.title = "Secret link";
+  label(false);
   return control;
 }

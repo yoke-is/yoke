@@ -5,7 +5,6 @@
 
 use crate::chat::Event;
 use crate::store::{read_json, write_json};
-use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -16,8 +15,6 @@ use std::time::Duration;
 const BASE: &str = "https://api.sparkle.ai/public/v1";
 const KEYCHAIN_SERVICE: &str = "is.yoke.app.sparkle";
 const KEYCHAIN_ACCOUNT: &str = "api-key";
-/// errSecItemNotFound.
-const NOT_FOUND: i32 = -25300;
 
 /// Only the latest turns are considered: a line older than these is never sent.
 pub const MAX_TURNS: usize = 300;
@@ -201,6 +198,19 @@ pub struct Moment {
     pub library_item: Option<String>,
 }
 
+impl Moment {
+    /// Whether any of its lines belongs to chat message `message`: a turn's id names its message
+    /// (`turns`), also once the line has scrolled out of the thread.
+    pub fn is_from(&self, message: &str) -> bool {
+        self.message.as_deref() == Some(message)
+            || (self.turn_ids.iter()).any(|t| {
+                t.split_once('-')
+                    .and_then(|(_, rest)| rest.strip_prefix(message))
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ViewSpeaker {
     pub key: String,
@@ -313,6 +323,15 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
     let mut sent_groups = HashSet::new();
     // (turn id, speaker key, text, time, message, human)
     let mut said: Vec<(String, String, String, u64, String, Option<String>)> = Vec::new();
+    // A message its sender deleted before any agent replied isn't the project's to remember.
+    let deleted: HashSet<&str> = (events.iter())
+        .filter_map(|e| match e {
+            Event::Cancelled {
+                id, deleted: true, ..
+            } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
     for e in events {
         match e {
             Event::Sent {
@@ -324,6 +343,10 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 group_id,
                 ..
             } => {
+                // Yoke's notices to agents are a log line, not anything someone said.
+                if deleted.contains(id.as_str()) || author.role == crate::chat::Role::Notice {
+                    continue;
+                }
                 if let Some(c) = cook {
                     cooks.insert(id, c);
                 }
@@ -381,9 +404,13 @@ pub fn turns(events: &[Event], host: &str) -> (Vec<Turn>, HashMap<String, Origin
                 file,
                 is_final: true,
                 text,
+                from,
                 ..
             } => {
-                let who = cooks.get(id.as_str()).copied().unwrap_or("Concierge");
+                let who = from
+                    .as_deref()
+                    .or_else(|| cooks.get(id.as_str()).copied())
+                    .unwrap_or("Concierge");
                 said.push((
                     format!("reply-{id}-{file}"),
                     format!("agent:{who}"),
@@ -1295,30 +1322,19 @@ pub fn forget(dir: &Path, project: &str) {
 
 /// Whether a key is saved, without reading the secret itself.
 pub fn has_key() -> bool {
-    use security_framework::item::{ItemClass, ItemSearchOptions};
-    match ItemSearchOptions::new()
-        .class(ItemClass::generic_password())
-        .service(KEYCHAIN_SERVICE)
-        .account(KEYCHAIN_ACCOUNT)
-        .load_attributes(true)
-        .search()
-    {
-        Ok(r) => !r.is_empty(),
-        Err(e) if e.code() == NOT_FOUND => false,
-        Err(e) => {
-            eprintln!("yoke: Sparkle key lookup failed ({})", e.code());
-            false
-        }
-    }
+    crate::keychain::exists(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT).unwrap_or_else(|code| {
+        eprintln!("yoke: Sparkle key lookup failed ({code})");
+        false
+    })
 }
 
 pub fn key() -> Result<Option<String>, String> {
-    match passwords::get_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
-        Ok(b) => String::from_utf8(b)
+    match crate::keychain::get(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
+        Ok(Some(b)) => String::from_utf8(b)
             .map(Some)
             .map_err(|_| "the Keychain item isn't text".into()),
-        Err(e) if e.code() == NOT_FOUND => Ok(None),
-        Err(e) => Err(format!("Keychain read failed ({})", e.code())),
+        Ok(None) => Ok(None),
+        Err(code) => Err(format!("Keychain read failed ({code})")),
     }
 }
 
@@ -1326,18 +1342,14 @@ pub fn key() -> Result<Option<String>, String> {
 pub fn set_key(key: &str) -> Result<(), String> {
     let key = key.trim();
     if key.is_empty() {
-        return match passwords::delete_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT) {
-            Err(e) if e.code() != NOT_FOUND => {
-                Err(format!("Keychain delete failed ({})", e.code()))
-            }
-            _ => Ok(()),
-        };
+        return crate::keychain::delete(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+            .map_err(|code| format!("Keychain delete failed ({code})"));
     }
     if !(key.starts_with("spk_test_") || key.starts_with("spk_live_")) {
         return Err("That isn't a Sparkle API key: they start with spk_test_ or spk_live_.".into());
     }
-    passwords::set_generic_password(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, key.as_bytes())
-        .map_err(|e| format!("Keychain write failed ({})", e.code()))
+    crate::keychain::set(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, key.as_bytes())
+        .map_err(|code| format!("Keychain write failed ({code})"))
 }
 
 /// Sparkle over HTTPS with the caller-provided credential.
@@ -1898,6 +1910,7 @@ mod tests {
         Event::Sent {
             ticket: None,
             group_id: None,
+            unwatched: false,
             id: id.into(),
             at,
             text: text.into(),
@@ -1915,6 +1928,7 @@ mod tests {
             file: format!("{id}-{at}.md"),
             seq: None,
             is_final,
+            from: None,
             text: text.into(),
         }
     }
@@ -2071,6 +2085,7 @@ mod tests {
             project: "p".into(),
             mac: None,
             session: false,
+            person: false,
         };
         Event::AgentChat {
             id: id.into(),
@@ -2083,6 +2098,7 @@ mod tests {
             is_final,
             request_hash: None,
             resend_of: None,
+            thread: None,
             activity,
             observed: activity
                 .is_some_and(|a| {
@@ -2326,6 +2342,24 @@ mod tests {
     }
 
     #[test]
+    fn a_message_its_sender_deleted_is_not_remembered_but_a_cancelled_one_is() {
+        let cancel = |id: &str, deleted| Event::Cancelled {
+            id: id.into(),
+            at: 3_000,
+            deleted,
+        };
+        let events = vec![
+            sent("m1", 1_000, "Keep this", Author::default(), None),
+            sent("m2", 2_000, "Delete this", Author::default(), None),
+            cancel("m1", false),
+            cancel("m2", true),
+        ];
+        let (t, _) = turns(&events, "Marcus Webb");
+        let said: Vec<&str> = t.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(said, ["Keep this"]);
+    }
+
+    #[test]
     fn turns_credit_people_and_agents_and_skip_progress_notes() {
         let events = vec![
             sent("m1", 1_000, "Ship it at 5%", Author::default(), None),
@@ -2348,6 +2382,7 @@ mod tests {
             Event::Cancelled {
                 id: "m2".into(),
                 at: 7_000,
+                deleted: false,
             },
         ];
         let (t, times) = turns(&events, "Marcus Webb");

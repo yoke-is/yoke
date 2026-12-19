@@ -1,0 +1,185 @@
+// npm run build:web && node dev/webArrival.check.mjs [evidence/web/arrival]
+// Arriving at app.yoke.is signed in on yoke.is, in Chromium and WebKit: the built web app and the
+// relay's real sign-in page on their production addresses, with Clerk stood in for and every
+// request answered here.
+import assert from 'node:assert/strict';
+import { mkdir, readFile } from 'node:fs/promises';
+import { extname, resolve, sep } from 'node:path';
+import { build } from 'esbuild';
+import { chromium, webkit } from 'playwright-core';
+import worker, { WEB_ORIGINS } from '../web/worker.mjs';
+
+const dist = resolve('dist-web');
+const out = process.argv[2] ?? 'evidence/web/arrival';
+const { relay, issuer } = WEB_ORIGINS.production;
+const app = 'https://app.yoke.is';
+const person = { sub: 'user_arrival', name: 'Sam Rivera' };
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json' };
+
+const env = {
+  RELAY_ORIGIN: relay, CLERK_ISSUER: issuer, CLERK_CLIENT_ID: 'arrival-client',
+  ASSETS: { async fetch(request) {
+    const file = resolve(dist, `.${decodeURIComponent(new URL(request.url).pathname)}`);
+    if (!file.startsWith(`${dist}${sep}`)) return new Response('Not found', { status: 404 });
+    try { return new Response(await readFile(file), { headers: { 'content-type': types[extname(file)] ?? 'application/octet-stream' } }); }
+    catch { return new Response('Not found', { status: 404 }); }
+  } },
+};
+
+const bundled = await build({ entryPoints: ['relay/src/sign-in.ts'], bundle: true, write: false, format: 'esm', loader: { '.html': 'text', '.svg': 'text', '.js': 'text' } });
+const { signInPage } = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString('base64')}`);
+const publishable = `pk_live_${Buffer.from(`${new URL(issuer).hostname}$`).toString('base64').replace(/=+$/, '')}`;
+
+const clerk = `window.Clerk = {
+  async load() {}, session: { id: 'sess_arrival' }, organization: { id: 'org_arrival' },
+  user: { firstName: 'Sam' },
+  async redirectWithAuth(url) { location.href = url; },
+};`;
+
+/** A browser profile whose yoke.is sign-in is `uat` old (0 is signed out, null never visited). */
+async function profile(browser, viewport, uat, { refuse = false } = {}) {
+  const context = await browser.newContext({ viewport });
+  if (uat !== null) await context.addCookies([{ name: '__client_uat', value: String(uat), domain: '.yoke.is', path: '/', secure: true, sameSite: 'Lax' }]);
+  const seen = { signIn: 0, authorize: 0, token: 0, unexpected: [], errors: [] };
+  const cors = { 'access-control-allow-origin': app, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
+  const send = async (route, response) => route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
+  await context.route('**/*', async (route) => {
+    const request = route.request(), url = new URL(request.url());
+    if (url.origin === app) return send(route, await worker.fetch(new Request(url, { method: request.method() }), env));
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    if (url.origin === relay && url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: `<a href="${app}/">Open Yoke</a>` });
+    if (url.origin === relay && url.pathname === '/sign-in') {
+      seen.signIn++;
+      return send(route, signInPage({ CLERK_ISSUER: issuer, CLERK_AUDIENCE: 'arrival-client', CLERK_PUBLISHABLE_KEY: publishable }, { search: url.search, home: `${app}/` }));
+    }
+    if (url.origin === relay && url.pathname === '/auth-logo.svg') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg"/>' });
+    if (url.origin === relay && url.pathname === '/api/projects') return route.fulfill({ headers: cors, json: { projects: [], invites: [] } });
+    if (url.origin === relay && url.pathname === '/api/health') return route.fulfill({ headers: cors, json: { protocol: 2 } });
+    if (url.origin === issuer && url.pathname.startsWith('/npm/')) return route.fulfill({ headers: { 'access-control-allow-origin': '*' }, contentType: 'text/javascript', body: clerk });
+    if (url.origin === issuer && url.pathname === '/oauth/authorize') {
+      seen.authorize++;
+      const back = new URL(url.searchParams.get('redirect_uri'));
+      back.searchParams.set('state', url.searchParams.get('state'));
+      back.searchParams.set(...(refuse ? ['error', 'access_denied'] : ['code', 'arrival-code']));
+      // A page, since a fulfilled redirect would leave this interception for the real site.
+      return route.fulfill({ contentType: 'text/html', body: `<script>location.replace(${JSON.stringify(back.href)})</script>` });
+    }
+    if (url.origin === issuer && url.pathname === '/oauth/token') {
+      seen.token++;
+      const claims = Buffer.from(JSON.stringify({ sub: person.sub })).toString('base64url');
+      return route.fulfill({ headers: cors, json: { access_token: `a.${claims}.b`, refresh_token: 'arrival-refresh', expires_in: 3600 } });
+    }
+    if (url.origin === issuer && url.pathname === '/oauth/token/revoke') return route.fulfill({ headers: cors, json: {} });
+    if (url.origin === issuer && url.pathname === '/oauth/userinfo') return route.fulfill({ headers: cors, json: person });
+    seen.unexpected.push(url.origin + url.pathname);
+    return route.abort();
+  });
+  const open = async () => {
+    const page = await context.newPage();
+    page.on('pageerror', error => seen.errors.push(error.message));
+    page.on('dialog', dialog => void dialog.accept());
+    return page;
+  };
+  const done = async () => {
+    for (const page of context.pages()) await page.waitForLoadState('networkidle');
+    assert.deepEqual(seen.errors, []);
+    assert.deepEqual(seen.unexpected, []);
+    await context.close();
+  };
+  return { open, seen, done };
+}
+
+const signedIn = page => page.getByRole('button', { name: 'Sign out', exact: true }).waitFor({ timeout: 15_000 });
+const signedOut = page => page.getByRole('button', { name: 'Sign in', exact: true }).waitFor({ timeout: 15_000 });
+const pressContinue = page => page.getByRole('button', { name: 'Continue', exact: true }).click({ timeout: 15_000 });
+
+async function check(name, browser, viewport) {
+  const size = `${viewport.width}x${viewport.height}`;
+  {
+    // Signing in on yoke.is lands on the app, which needs no second press.
+    const { open, seen, done } = await profile(browser, viewport, 1797500000);
+    const page = await open();
+    await page.goto(`${relay}/sign-in`);
+    await pressContinue(page);
+    await signedIn(page);
+    assert.deepEqual([seen.signIn, seen.authorize, seen.token], [2, 1, 1], 'one sign-in, started once');
+    const note = page.locator('.web-no-projects');
+    await note.waitFor();
+    assert.match(await note.innerText(), /signed in as Sam Rivera/i);
+    const box = await note.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= viewport.width, 'the explanation fits the window');
+    await page.screenshot({ path: `${out}/${name}-${size}-signed-in-no-projects.png` });
+    await page.reload();
+    await signedIn(page);
+    assert.equal(seen.authorize, 1, 'a reload keeps the sign-in');
+
+    // Signing out stays signed out, here and in a new tab.
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await signedOut(page);
+    const later = await open();
+    await later.goto(app);
+    await signedOut(later);
+    assert.equal(seen.signIn, 2, 'signing out never starts a sign-in');
+    await done();
+  }
+  {
+    // The site's Open Yoke link, then Back out of the sign-in page: the app waits to be asked.
+    const { open, seen, done } = await profile(browser, viewport, 1797500000);
+    const page = await open();
+    await page.goto(relay);
+    await page.getByRole('link', { name: 'Open Yoke' }).click();
+    await page.getByRole('heading', { name: 'Continue as Sam' }).waitFor();
+    await page.goto(app);
+    await signedOut(page);
+    assert.equal(seen.signIn, 1);
+    const other = await open();
+    await other.goto(app);
+    await pressContinue(other);
+    await signedIn(other);
+    await done();
+  }
+  {
+    // A refused sign-in says so and doesn't go round again, even after a reload.
+    const { open, seen, done } = await profile(browser, viewport, 1797500000, { refuse: true });
+    const page = await open();
+    await page.goto(app);
+    await pressContinue(page);
+    await page.getByRole('alert').getByText("Sign-in didn't finish. Try signing in again.").waitFor();
+    // WebKit reports a request the reload cuts short as an access-control error.
+    await page.waitForLoadState('networkidle');
+    await page.reload();
+    await signedOut(page);
+    assert.deepEqual([seen.signIn, seen.authorize], [1, 1], 'no loop');
+    await done();
+  }
+  for (const uat of [null, 0]) {
+    const { open, seen, done } = await profile(browser, viewport, uat);
+    const page = await open();
+    await page.goto(app);
+    await signedOut(page);
+    assert.equal(await page.locator('.web-no-projects').count(), 0);
+    assert.equal(seen.signIn, 0, 'nobody signed in on yoke.is, so nothing starts');
+    await done();
+  }
+  {
+    // An invite link keeps its own Join step.
+    const { open, seen, done } = await profile(browser, viewport, 1797500000);
+    const page = await open();
+    await page.goto(`${app}/join/${'a'.repeat(32)}#k=${Buffer.alloc(32).toString('base64url')}&i=arrival&relay=${relay}`);
+    await signedOut(page);
+    assert.match(await page.getByLabel(/invite link/i).inputValue(), /\/join\/a{32}#/);
+    assert.equal(seen.signIn, 0);
+    await done();
+  }
+  console.log(`${name} ${size}: landing, Open Yoke, sign out, refusal, signed-out visits and invite links passed.`);
+}
+
+await mkdir(out, { recursive: true });
+const failed = [];
+await Promise.all(Object.entries({ chromium, webkit }).map(async ([name, type]) => {
+  const browser = await type.launch();
+  try {
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) await check(name, browser, viewport);
+  } catch (error) { failed.push(`${name}: ${error.stack}`); } finally { await browser.close(); }
+}));
+if (failed.length) { console.error(failed.join('\n')); process.exitCode = 1; }

@@ -1,0 +1,241 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
+const members = [
+  { id: "m1", name: "Mark Smith", admitted: true, role: "owner" },
+  { id: "m2", name: "Mary", admitted: true, role: "viewer" },
+  { id: "m3", name: "Wren Ito", admitted: false, role: "collaborator" },
+];
+const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
+  if (cmd === "chat_send") return { type: "sent", id: "m1", at: Date.now(), text: a!.text, to: "p", label: "AD" };
+  if (cmd === "room_view") return { online: true, members, held: [] };
+  if (cmd === "host_name") return "Ana Lee";
+  if (cmd === "room_accountable") return { host: "Ana Lee", people: ["Ana Lee", "Mark Smith", "Sam"] };
+  return null;
+});
+const app = {
+  call,
+  render: vi.fn(),
+  refreshProject: vi.fn(),
+  setView: vi.fn(),
+  setMode: vi.fn(),
+  initBeads: vi.fn(),
+  showNotice: vi.fn(),
+  statusWriter: vi.fn(),
+  selectedProject: () => p,
+  state: {
+    role: "host",
+    relayUp: true,
+    joined: null as unknown,
+    projects: [p],
+    selected: "p" as string | null,
+    status: new Map<string, unknown>(),
+    beads: new Map(),
+    mode: { kind: "view" },
+  },
+};
+vi.mock("../app", () => app);
+const openLive = vi.hoisted(() => vi.fn());
+vi.mock("./liveView", async (actual) => ({ ...(await actual<typeof import("./liveView")>()), openLive }));
+const store = new Map<string, string>();
+vi.stubGlobal("localStorage", { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() });
+
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+async function composerOn() {
+  const { composer } = await import("./composer");
+  const draw = () => document.body.replaceChildren(composer(p as never));
+  app.render.mockImplementation(draw);
+  draw();
+  const text = document.querySelector<TextBox>(".vc-text")!;
+  const type = async (value: string) => {
+    // The first look asks who is in the project; the answer draws again.
+    for (let i = 0; i < 2; i++) {
+      text.value = value;
+      text.selectionStart = text.selectionEnd = value.length;
+      text.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+    }
+  };
+  const rows = () => [...document.querySelectorAll(".mentions li")].map((li) => li.textContent);
+  return { text, type, rows };
+}
+
+describe("@-mentioning the project's people", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    call.mockClear();
+    store.clear();
+    document.body.replaceChildren();
+    app.state.role = "host";
+    app.state.joined = null;
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }] });
+  });
+
+  it("offers the host the people admitted to the room, by first name, then themself, never someone waiting", async () => {
+    const { text, type, rows } = await composerOn();
+    await type("thanks @ma");
+    expect(rows()).toEqual(["@Mark Mark Smith, person here", "@Mary Person here", "@marble Agent here"]);
+    await type("thanks @");
+    expect(rows().filter((r) => /(person here|You)$/i.test(r!) && !r!.startsWith("@all"))).toEqual(["@Mark Mark Smith, person here", "@Mary Person here", "@Ana You"]);
+    await type("@wr");
+    expect(rows()).toEqual([]);
+    // A reminder to themself: their own name is offered too, after everyone else's.
+    await type("@an");
+    expect(rows()).toEqual(["@Ana You"]);
+    await type("thanks @Mark-");
+    expect(rows()).toEqual(["@Mark-Smith Mark Smith, person here"]);
+    await type("thanks @mar");
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(text.value).toBe("thanks @Mark ");
+    expect([...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent)).toEqual(["@Mark"]);
+  });
+
+  it("sends a message that mentions a person to the Concierge, as written", async () => {
+    const { chat, sendMessage } = await import("../chat");
+    chat.threads.set("p", []);
+    expect(await sendMessage(p as never, "@Mark can you check the launch copy?")).toBe(true);
+    expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@Mark can you check the launch copy?" });
+  });
+
+  it("shows a person's mention as a person pill with their face, and an agent's as its agent pill", async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [
+      { type: "sent", id: "s1", at: 1, text: "@Ana-Lee and @mark, ask @marble", to: "p", label: "AD", author: { id: "m1", name: "Mark Smith", role: "guest" } },
+    ] as never);
+    // The room's people, then the host's own name, are read as the chat first draws.
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const pills = [...document.querySelectorAll(".msg .bubble :is(.mention, .agent-pill)")];
+    expect(pills.map((m) => [m.textContent, m.classList.contains("person-mention"), m.classList.contains("agent-pill")])).toEqual([
+      ["AL@Ana-Lee", true, false],
+      ["MS@mark", true, false],
+      ["@marble", false, true],
+    ]);
+    expect(pills[1].getAttribute("title")).toBe("Mark Smith");
+    // Each person's pill opens their page in People: a room member by their id, the host as themself.
+    (pills[1] as HTMLElement).click();
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "id:m1" });
+    (pills[0] as HTMLElement).click();
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "you" });
+    // The agent's pill opens that agent.
+    expect(pills[2].tagName).toBe("BUTTON");
+    (pills[2] as HTMLElement).click();
+    expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+  });
+
+  it("draws an agent's pill whatever case its @name is written in; a name no one has stays text; an agent's name is the agent's", async () => {
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }, { name: "mary", role: "eng" }] });
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [{ type: "sent", id: "s3", at: 1, text: "@Marble, @nobody and @Mary", to: "p", label: "AD" }] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const pills = [...document.querySelectorAll(".msg .bubble :is(.mention, .agent-pill)")];
+    expect(pills.map((m) => [m.tagName, m.textContent, m.classList.contains("agent-pill")])).toEqual([
+      // Written in another case, the pill names the agent as it is named.
+      ["BUTTON", "@marble", true],
+      // As the composer offers it, a name an agent holds goes to the agent, not Mary the person.
+      ["BUTTON", "@mary", true],
+    ]);
+    expect(document.querySelector(".msg .bubble")!.textContent).toContain("@nobody");
+    expect(pills[0].getAttribute("aria-label")).toMatch(/^Live view of @marble/);
+    (pills[0] as HTMLElement).click();
+    expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+  });
+
+  it("draws an agent mentioned by the name it is shown by as its pill, which opens it", async () => {
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "marble", role: "eng" }] });
+    const { agents } = await import("../agents");
+    agents.aliases.p = { marble: "Pebble" };
+    try {
+      const { chat } = await import("../chat");
+      const view = await import("./chatView");
+      const draw = () => document.body.replaceChildren(view.chatView(p as never));
+      chat.threads.set("p", [{ type: "sent", id: "s5", at: 1, text: "ask @Pebble", to: "p", label: "AD" }] as never);
+      for (let i = 0; i < 3; i++) {
+        draw();
+        await settle();
+      }
+      const pills = [...document.querySelectorAll<HTMLElement>(".msg .bubble .agent-pill")];
+      expect(pills.map((m) => [m.textContent, m.dataset.agent])).toEqual([["@Pebble", "marble"]]);
+      expect(pills[0].getAttribute("aria-label")).toMatch(/^Live view of @Pebble/);
+      pills[0].click();
+      expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+    } finally {
+      delete agents.aliases.p;
+    }
+  });
+
+  it("doesn't guess between two agents whose names differ only in case", async () => {
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous" }, { name: "Fern", role: "eng" }, { name: "fern", role: "eng" }] });
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [{ type: "sent", id: "s4", at: 1, text: "@fern and @FERN", to: "p", label: "AD" }] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const pills = [...document.querySelectorAll(".msg .bubble :is(.mention, .agent-pill)")];
+    expect(pills.map((m) => [m.textContent, m.classList.contains("agent-pill")])).toEqual([["@fern", true], ["@FERN", false]]);
+  });
+
+  it("offers and draws a person typed without their name's accents, or with them", async () => {
+    members.push({ id: "m4", name: "Łukasz Nowak", admitted: true, role: "collaborator" }, { id: "m5", name: "Zoë", admitted: true, role: "viewer" });
+    try {
+      const { type, rows } = await composerOn();
+      await type("hi @lu");
+      expect(rows()).toEqual(["@Łukasz Łukasz Nowak, person here"]);
+      await type("hi @Zoë");
+      expect(rows()).toEqual(["@Zoe Zoë, person here"]);
+      const { chat } = await import("../chat");
+      const view = await import("./chatView");
+      const draw = () => document.body.replaceChildren(view.chatView(p as never));
+      chat.threads.set("p", [{ type: "sent", id: "s2", at: 1, text: "@Lukasz and @Zoë", to: "p", label: "AD" }] as never);
+      for (let i = 0; i < 3; i++) {
+        draw();
+        await settle();
+      }
+      expect([...document.querySelectorAll(".msg .bubble .person-mention")].map((m) => m.getAttribute("title"))).toEqual(["Łukasz Nowak", "Zoë"]);
+    } finally {
+      members.splice(3);
+    }
+  });
+
+  it("offers the host themself in a project no one else has joined, to leave a reminder, and draws it as their pill", async () => {
+    const saved = members.splice(0);
+    try {
+      const { type, rows } = await composerOn();
+      await type("note to self @an");
+      expect(rows()).toEqual(["@Ana You"]);
+      const { chat } = await import("../chat");
+      const view = await import("./chatView");
+      chat.threads.set("p", [{ type: "sent", id: "r1", at: 1, text: "@Ana renew the domain", to: "p", label: "AD" }] as never);
+      for (let i = 0; i < 3; i++) {
+        document.body.replaceChildren(view.chatView(p as never));
+        await settle();
+      }
+      expect([...document.querySelectorAll(".msg .bubble .person-mention")].map((m) => m.textContent)).toEqual(["AL@Ana"]);
+    } finally {
+      members.push(...saved);
+    }
+  });
+
+  it("offers a guest the host and the room's other people, then themself", async () => {
+    app.state.role = "guest";
+    app.state.joined = { room: "p", member: "m9", name: "Sam", host: { name: "Ana Lee" }, access: "collaborator", admitted: true };
+    const { type, rows } = await composerOn();
+    await type("hi @");
+    expect(rows().filter((r) => /(person here|You)$/i.test(r!) && !r!.startsWith("@all"))).toEqual(["@Ana Ana Lee, person here", "@Mark Mark Smith, person here", "@Sam You"]);
+  });
+});

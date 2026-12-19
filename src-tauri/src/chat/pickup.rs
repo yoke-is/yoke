@@ -54,6 +54,9 @@ struct Waiting {
     session: Option<String>,
     replacement: Option<String>,
     noted: bool,
+    /// Yoke's own setup message: a paused agent takes it once it runs again, so only a ticket
+    /// the swarm dropped or an agent that can't take it is worth the person's attention.
+    unwatched: bool,
 }
 
 impl OpenIndex {
@@ -75,6 +78,7 @@ impl OpenIndex {
                 session: m.session.clone(),
                 replacement: None,
                 noted: self.noted.contains(&m.id),
+                unwatched: m.unwatched,
             })
             .collect()
     }
@@ -125,6 +129,8 @@ enum Why {
     Busy,
     /// Its agent is "blocked" or "paused".
     Held(&'static str),
+    /// Its agent is paused on a usage limit, with the limit's own words when its runtime gave some.
+    Limit(Option<String>),
     /// Its agent is no longer in the swarm.
     Left,
     /// Its session hasn't taken it from the inbox.
@@ -134,6 +140,37 @@ enum Why {
     /// The swarm or the inbox can't be read, or the swarm doesn't say whether the agent took it.
     Unclear,
 }
+
+/// Why a paused agent isn't on a message: a usage limit, in its CLI's words after the error type
+/// (`rate_limit: You've hit your weekly limit · resets …`, first line only, at most
+/// [`LIMIT_WORDS`] characters), or else just paused. A reason without that prefix gives no words.
+fn paused_why(reason: Option<&serde_json::Value>) -> Why {
+    let text = match reason {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+        None => String::new(),
+    };
+    if !crate::limit_move::is_limit_pause(&text) {
+        return Why::Held("paused");
+    }
+    let says = ["rate_limit", "billing_error"]
+        .iter()
+        .find_map(|t| text.strip_prefix(t)?.strip_prefix(':'))
+        .and_then(|rest| rest.lines().find(|l| !l.trim().is_empty()))
+        .map(|line| {
+            let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            let line = line.trim_end_matches('.');
+            match line.char_indices().nth(LIMIT_WORDS) {
+                Some((cut, _)) => format!("{}…", &line[..cut]),
+                None => line.to_string(),
+            }
+        })
+        .filter(|says| !says.is_empty());
+    Why::Limit(says)
+}
+
+/// The most of a limit's own words a note quotes.
+const LIMIT_WORDS: usize = 200;
 
 /// What the recipients' Mac says of their messages.
 enum Found {
@@ -180,7 +217,7 @@ impl Record {
         let hindered = match agent {
             None => Some(Why::Left),
             Some(a) if a.blocked.is_some() => Some(Why::Held("blocked")),
-            Some(a) if a.paused.is_some() => Some(Why::Held("paused")),
+            Some(a) if a.paused.is_some() => Some(paused_why(a.paused.as_ref())),
             _ => None,
         };
         // Being handed this very ticket isn't other work.
@@ -363,7 +400,10 @@ impl Threads {
                     }
                     Pickup::Stuck { why, over } => {
                         let again = std::mem::replace(&mut wait.stuck, true);
-                        if again && lasting(wait.since) && !m.noted {
+                        let waits_its_turn = m.unwatched
+                            && !over
+                            && matches!(why, Why::Held("paused") | Why::Limit(_));
+                        if again && lasting(wait.since) && !m.noted && !waits_its_turn {
                             self.not_picked_up(thread, &m, now, why, over)?;
                         }
                     }
@@ -398,6 +438,8 @@ impl Threads {
                 Why::Idle => format!("{label}{agent} isn't working on {message}. {screen}"),
                 Why::Busy => format!("{label}{agent} is busy and hasn't started on {message}. {screen}"),
                 Why::Held(held) => format!("{label}{agent} is {held}, so it isn't working on {message}. {screen}"),
+                Why::Limit(None) => format!("{label}{agent} is paused on a usage limit, so it isn't working on {message}."),
+                Why::Limit(Some(says)) => format!("{label}{agent} is paused on a usage limit, so it isn't working on {message}. The limit says: {says}."),
                 Why::Left => format!("{label}{agent} has left the swarm, so it isn't working on {message}. Send it to another agent."),
                 Why::InInbox => format!("{label}{message} is still in {agent}'s inbox. {screen}"),
                 Why::Disconnected => format!("{label}{agent} was disconnected with {message} still in its inbox. Send it to another agent."),
@@ -437,6 +479,7 @@ impl Threads {
                     project: thread.into(),
                     mac: None,
                     session: false,
+                    person: false,
                 };
                 let whose = match (author.role, author.name.as_str()) {
                     (Role::Host, _) => "your message".into(),
@@ -472,6 +515,7 @@ impl Threads {
                     project: thread.into(),
                     mac: None,
                     session: false,
+                    person: false,
                 },
                 to,
                 text: say(m.replacement.as_deref().unwrap_or(agent), &message),
@@ -483,6 +527,7 @@ impl Threads {
                 activity: None,
                 observed: None,
                 resend_of: None,
+                thread: None,
             }],
         )?;
         Ok(())
@@ -630,6 +675,15 @@ mod tests {
         }
 
         fn message_to(&self, to: &Project, id: &str, ticket: &str) {
+            self.sent_to(to, id, ticket, false);
+        }
+
+        /// Yoke's own setup message `id` for a switch the host turned, held as `ticket`.
+        fn setup(&self, id: &str, ticket: &str) {
+            self.sent_to(&self.project, id, ticket, true);
+        }
+
+        fn sent_to(&self, to: &Project, id: &str, ticket: &str, unwatched: bool) {
             self.add(Event::Sent {
                 id: id.into(),
                 at: self.sent,
@@ -641,6 +695,7 @@ mod tests {
                 author: Author::default(),
                 ticket: Some(ticket.into()),
                 group_id: None,
+                unwatched,
             });
         }
 
@@ -651,6 +706,7 @@ mod tests {
                 project: self.project.id.clone(),
                 mac: None,
                 session,
+                person: false,
             };
             let request = Event::AgentChat {
                 id: id.into(),
@@ -665,6 +721,7 @@ mod tests {
                 activity: None,
                 observed: None,
                 resend_of: None,
+                thread: None,
             };
             self.connect_dragon(true);
             if self.project.kitchen.host != "down" {
@@ -757,6 +814,7 @@ mod tests {
             author: Author::default(),
             ticket: Some("t1".into()),
             group_id: None,
+            unwatched: false,
         });
         s.says(&[("eng", idle())], &[("t1", "eng", "delivered")]);
         s.look(270);
@@ -900,6 +958,72 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_paused_on_a_usage_limit_is_called_out_with_the_limit_s_words() {
+        let weekly = "You've hit your weekly limit · resets Dec 22 at 8pm (America/Los_Angeles)";
+        for (agent, status, says) in [
+            (
+                serde_json::json!({"paused": format!("rate_limit: {weekly}")}),
+                "queued",
+                format!("Not picked up: AP is paused on a usage limit, so it isn't working on your message “Fix the login page”. The limit says: {weekly}."),
+            ),
+            (
+                serde_json::json!({"paused": format!("rate_limit: {weekly}")}),
+                "completed",
+                format!("AP is paused on a usage limit, so it isn't working on your message “Fix the login page”. The limit says: {weekly}."),
+            ),
+            // A reason that is only JSON, or that doesn't lead with the limit's type, has no words
+            // to quote: whatever follows its first colon could be anything.
+            (
+                serde_json::json!({"paused": {"kind": "rate_limit"}}),
+                "queued",
+                "Not picked up: AP is paused on a usage limit, so it isn't working on your message “Fix the login page”.".to_string(),
+            ),
+            (
+                serde_json::json!({"paused": "API Error: 429 {\"type\":\"rate_limit\"} resets 8:00pm"}),
+                "queued",
+                "Not picked up: AP is paused on a usage limit, so it isn't working on your message “Fix the login page”.".to_string(),
+            ),
+            // Only the first line, its spaces collapsed, and no more than 200 characters of it.
+            (
+                serde_json::json!({"paused": format!("rate_limit:\n  resets   8:00pm.\n{}", "trace ".repeat(50))}),
+                "queued",
+                "Not picked up: AP is paused on a usage limit, so it isn't working on your message “Fix the login page”. The limit says: resets 8:00pm.".to_string(),
+            ),
+            (
+                serde_json::json!({"paused": format!("rate_limit: {}", "x".repeat(300))}),
+                "queued",
+                format!("Not picked up: AP is paused on a usage limit, so it isn't working on your message “Fix the login page”. The limit says: {}….", "x".repeat(200)),
+            ),
+            (
+                serde_json::json!({"paused": "rate_limit: ..."}),
+                "queued",
+                "Not picked up: AP is paused on a usage limit, so it isn't working on your message “Fix the login page”.".to_string(),
+            ),
+            // Any other pause, as text or JSON, is only a pause.
+            (
+                serde_json::json!({"paused": {"kind": "authentication_failed"}}),
+                "queued",
+                "Not picked up: AP is paused, so it isn't working on your message “Fix the login page”. Check AP's live screen.".to_string(),
+            ),
+        ] {
+            let s = Swarm::on(LOCAL);
+            s.message("m1", "t1");
+            s.says(&[("sous", agent)], &[("t1", "sous", status)]);
+            s.looks(270, 600);
+            let notes = s.notes();
+            assert_eq!(
+                notes,
+                vec![format!("<!-- yoke:needs-answer -->\n{says}")],
+                "{status}"
+            );
+            assert_eq!(
+                crate::preamble::kitchen_words(&notes[0]),
+                Vec::<String>::new()
+            );
+        }
+    }
+
+    #[test]
     fn a_held_agent_is_called_out_whatever_became_of_the_ticket() {
         let on_another =
             serde_json::json!({"busy": true, "active": "t0", "blocked": blocked()["blocked"]});
@@ -993,6 +1117,7 @@ mod tests {
             file: "m1.1.md".into(),
             seq: Some(1),
             is_final: false,
+            from: None,
             text: "On it".into(),
         });
         s.looks(270, 900);
@@ -1050,6 +1175,46 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(s.status_reads(), reads, "nothing is left to look up");
+    }
+
+    #[test]
+    fn a_setup_message_to_a_paused_agent_asks_nothing_of_the_person_and_waits_for_its_reply() {
+        let on_limit = serde_json::json!({"paused": "rate_limit: You've hit your weekly limit"});
+        for agent in [paused(), on_limit] {
+            let s = Swarm::on(LOCAL);
+            s.setup("m1", "t1");
+            s.says(&[("sous", agent.clone())], &[("t1", "sous", "queued")]);
+            s.looks(270, 900);
+            assert_eq!(s.notes(), Vec::<String>::new(), "{agent}");
+            let open = s.threads.open_messages(&s.project.id).unwrap();
+            assert_eq!(open, vec![("m1".to_string(), s.project.id.clone())]);
+        }
+    }
+
+    #[test]
+    fn a_setup_message_lost_or_with_nobody_to_take_it_is_still_called_out() {
+        for (agents, status, note) in [
+            (vec![("sous", paused())], "completed", "AP is paused"),
+            (vec![], "queued", "Not picked up: AP has left the swarm"),
+            (
+                vec![("sous", idle())],
+                "queued",
+                "Not picked up: AP isn't working",
+            ),
+            (
+                vec![("sous", blocked())],
+                "queued",
+                "Not picked up: AP is blocked",
+            ),
+        ] {
+            let s = Swarm::on(LOCAL);
+            s.setup("m1", "t1");
+            s.says(&agents, &[("t1", "sous", status)]);
+            s.looks(270, 900);
+            let notes = s.notes();
+            assert_eq!(notes.len(), 1, "{status}: {notes:?}");
+            assert!(notes[0].contains(note), "{status}: {notes:?}");
+        }
     }
 
     #[test]
@@ -1167,6 +1332,7 @@ mod tests {
                 },
                 ticket: Some("t1".into()),
                 group_id: None,
+                unwatched: false,
             });
             s.says(&[("sous", idle())], &[("t1", "sous", "queued")]);
             s.looks(270, 330);
@@ -1202,6 +1368,7 @@ mod tests {
         let line = serde_json::to_string(&Event::Cancelled {
             id: "m1".into(),
             at: s.sent,
+            deleted: false,
         })
         .unwrap();
         let cancels = format!("echo '{line}' >> {}", thread.display());
@@ -1286,6 +1453,7 @@ mod tests {
             project: s.project.id.clone(),
             mac: None,
             session: false,
+            person: false,
         };
         s.add(Event::AgentChat {
             id: "r1".into(),
@@ -1300,6 +1468,7 @@ mod tests {
             activity: None,
             observed: None,
             resend_of: None,
+            thread: None,
         });
         crate::store::write_json(
             &s.threads.dispatch_path("r1"),
@@ -1426,6 +1595,7 @@ mod tests {
         s.add(Event::Cancelled {
             id: "m1".into(),
             at: s.sent + MINUTE,
+            deleted: false,
         });
         s.add(Event::Sent {
             id: "m2".into(),
@@ -1438,6 +1608,7 @@ mod tests {
             author: Author::default(),
             ticket: None,
             group_id: None,
+            unwatched: false,
         });
         s.looks(270, 900);
         assert_eq!((s.notes().len(), s.status_reads()), (0, 0));

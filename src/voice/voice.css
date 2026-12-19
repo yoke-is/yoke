@@ -33,12 +33,18 @@
 .vc-listen[data-tone="blocked"] .vc-dot,
 .vc-listen[data-tone="warn"] .vc-dot { box-shadow: inset 0 0 0 1.5px var(--vc-danger); }
 @keyframes vc-pulse { 50% { opacity: 0.35; } }
-/* The ghost must match .vc-text's box and type exactly, or the live words drift off the draft's end. */
+/* The ghost must match .vc-text's box and type exactly, or the live words drift off the draft's end.
+   Both keep a scroll bar's room, so a Mac set to show scroll bars narrows them alike. */
 .vc-field { position: relative; }
-.vc-ghost { position: absolute; inset: 0; overflow: hidden; pointer-events: none; padding: 12px 14px 6px; font: inherit; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: break-word; }
+.vc-ghost { position: absolute; inset: 0; overflow: hidden; pointer-events: none; padding: 12px 14px 6px; font: inherit; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-gutter: stable; }
 .vc-ghost-draft { color: transparent; }
+/* Code between backticks, in the box and in the ghost's copy of it alike: only the box colours it. */
+.vc-code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.93em; }
+.vc-text .vc-code { border-radius: 4px; color: var(--code-ink, #a3122b); background: rgb(21 20 15 / 0.045); box-shadow: inset 0 0 0 1px rgb(21 20 15 / 0.1); }
+.vc-text .vc-tick { color: var(--vc-muted); }
 .vc-interim { color: var(--vc-muted); }
-.vc-hush::placeholder { color: transparent; }
+.vc-text[data-empty]::before { content: attr(data-placeholder); position: absolute; top: 12px; left: 14px; right: 14px; color: var(--vc-muted); pointer-events: none; }
+.vc-hush[data-empty]::before { color: transparent; }
 .vc-hint { font-size: 12px; color: var(--vc-muted); white-space: nowrap; }
 .vc-hint:empty { display: none; }
 /* The send countdown fills the level strip left to right, so a pause visibly arms the send. */
@@ -62,7 +68,8 @@
 
 /* A container for the narrow-composer rule below; it is a block that fills its column, so containment doesn't shrink it. */
 .vc-box { container-type: inline-size; border: 1px solid var(--vc-rule); border-radius: 12px; background: #fff; box-shadow: 0 1px 2px rgba(21, 20, 15, 0.04); }
-.vc-text { display: block; width: 100%; resize: none; border: 0; outline: 0; background: transparent; padding: 12px 14px 6px; font: inherit; font-size: 14px; line-height: 1.5; min-height: 52px; color: var(--vc-ink); }
+.vc-text { position: relative; display: block; box-sizing: border-box; width: 100%; max-height: 200px; overflow-y: auto; border: 0; outline: 0; background: transparent; padding: 12px 14px 6px; font: inherit; font-size: 14px; line-height: 1.5; min-height: 52px; color: var(--vc-ink); white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-gutter: stable; cursor: text; }
+.vc-text[aria-disabled="true"] { cursor: default; }
 /* In a narrow window the row wraps: the hands-free switch and Send go under the mode buttons. */
 .vc-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 6px 8px 8px 10px; }
 .vc-spacer { flex: 1; }
@@ -95,3 +102,9 @@
 .vc-listen[data-tone="responding"] .vc-level i.on, .vc-listen[data-tone="responding"] .vc-dot { background: var(--vc-ink); box-shadow: none; }
 .vc-mute { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 22px; padding: 3px; border: 0; border-radius: 4px; background: transparent; color: var(--vc-ink); }
 .vc-mute:hover { background: var(--side, #f3f2ee); }
+/* An agent's @name in the draft draws as its pill in a sent message: its runtime's icon and its
+   name in monospace. The box and the ghost's copy share these, so the live words stay at the draft's end. */
+.vc-mark.agent-mention { font: 500 12px/1 ui-monospace, "SF Mono", monospace; white-space: nowrap; }
+.vc-mark.agent-mention .kind { display: inline-block; width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; }
+.vc-mark.agent-mention .kind svg { display: block; width: 100%; height: 100%; }
+.vc-text .vc-mark.agent-mention .kind { color: var(--idle); }

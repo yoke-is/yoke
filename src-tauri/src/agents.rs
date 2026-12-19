@@ -130,10 +130,62 @@ pub fn brief(b: &KitchenBridge, project: &Project) -> Result<Brief> {
     parse_brief(&b.kitchen_call(&k.host, &k.name, &["status", "--full"])?)
 }
 
+/// Who sees the agent's screen when a line is typed into it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Typing {
+    /// Nobody is looking at it (a steer from the chat): a line and Enter typed over a
+    /// question would answer it, so a permission the person never read could be granted.
+    /// Refused while the screen shows a question or the agent is blocked.
+    Unseen,
+    /// The person is looking at the screen in the live view and types what they mean, an
+    /// answer included.
+    Seen,
+}
+
+/// Whether `lines` end in a question a typed line would answer and Escape would decline: an
+/// option prompt, or a `(y/n)`-style question.
+pub(crate) fn at_question(lines: &[String]) -> bool {
+    crate::asks::prompt(lines).is_some() || yes_no_question(lines)
+}
+
+/// A `(y/n)`-style question among the screen's last lines, which a typed line would answer.
+/// Lines below the question, such as an input box and a footer, can take several. Output that
+/// only mentions y/n also matches: refusing to type is the safe side of that mistake.
+fn yes_no_question(lines: &[String]) -> bool {
+    static YES_NO: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = YES_NO.get_or_init(|| regex::Regex::new(r"(?i)\b(y|yes)\s*/\s*(n|no)\b").unwrap());
+    lines
+        .iter()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(10)
+        .any(|l| re.is_match(l))
+}
+
+/// How the person's own name for `cook` in `project` reads, else its kitchen name.
+pub(crate) fn cook_label(b: &KitchenBridge, project: &Project, cook: &str) -> Result<String> {
+    Ok(load_aliases(b.store())?
+        .projects
+        .get(&project.id)
+        .and_then(|names| names.get(cook))
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| cook.to_string()))
+}
+
 /// Type `text` into `cook` and press Enter. Kitchen types only while an
 /// expected text is on screen, so a line just read from the screen is the
-/// expectation.
-pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -> Result<Typed> {
+/// expectation. `Typing::Unseen` refuses, before any key, when that screen
+/// can't be read, shows a question or belongs to a blocked agent: each
+/// refusal is worded for the person. Best effort: a question drawn after the
+/// read and before the typing isn't seen.
+pub fn type_line(
+    b: &KitchenBridge,
+    project: &Project,
+    cook: &str,
+    text: &str,
+    typing: Typing,
+) -> Result<Typed> {
     check_cook(cook)?;
     let text = text.trim();
     if text.is_empty() {
@@ -147,7 +199,32 @@ pub fn type_line(b: &KitchenBridge, project: &Project, cook: &str, text: &str) -
     let k = b.kitchen_of(project)?;
     // No retry: a failed call may still have typed, and a second try would
     // type the line twice.
-    let screen = parse_screen(&b.kitchen_call(&k.host, &k.name, &["peek", "--", cook])?)?;
+    let screen = b
+        .kitchen_call(&k.host, &k.name, &["peek", "--", cook])
+        .and_then(|out| parse_screen(&out));
+    if typing == Typing::Unseen {
+        let label = || cook_label(b, project, cook).unwrap_or_else(|_| cook.to_string());
+        match &screen {
+            Err(e) => {
+                eprintln!(
+                    "yoke: couldn't read {cook}'s screen in {} before typing: {e}",
+                    project.id
+                );
+                return Err(BridgeError::Refused(format!(
+                    "Couldn't read {}'s screen, so nothing was typed. Try again.",
+                    label()
+                )));
+            }
+            Ok(s) if s.state == "blocked" || at_question(&s.lines) => {
+                return Err(BridgeError::Refused(format!(
+                    "{} is waiting on a question or is blocked, so a typed line could answer it. Answer it first.",
+                    label()
+                )));
+            }
+            Ok(_) => {}
+        }
+    }
+    let screen = screen?;
     let Some(expect) = expectation(&screen.lines, cook) else {
         return Err(BridgeError::Failed(format!("{cook}'s screen is empty.")));
     };
@@ -264,14 +341,22 @@ pub fn hire(
     account: Option<&str>,
     profile: &Profile,
 ) -> Result<Hire> {
-    hire_in(
+    let hire = hire_in(
         b,
         project,
         (name, folder, backend, account),
         profile,
         &account_launch::kitchen_root(),
-        account_launch::has_token,
-    )
+        account_launch::has_live_token,
+    )?;
+    // A new agent follows Settings, whatever an earlier agent of its name was set to. Not for
+    // `hire_as`: a replacement on another account is the same agent, and keeps its setting.
+    if hire == Hire::Hired {
+        if let Err(e) = crate::agent_autonomy::forget(b.store().dir(), &project.id, name) {
+            eprintln!("yoke: couldn't clear {name}'s earlier autonomy: {e}");
+        }
+    }
+    Ok(hire)
 }
 
 /// How a cook starts besides its name, folder and account: the model and effort Add agent
@@ -302,8 +387,17 @@ pub fn hire_as(
         (name, folder, "claude", account),
         profile,
         &account_launch::kitchen_root(),
-        account_launch::has_token,
+        account_launch::has_live_token,
     )
+}
+
+/// Whose name is being changed, so [`name_taken_by`] doesn't count their own names against them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Renaming<'a> {
+    /// The agent with this kitchen name.
+    Agent(&'a str),
+    /// The project's Concierge (the swarm's `sous`).
+    Concierge,
 }
 
 /// Whether `name` already means someone in `project`, ignoring case: a Concierge or an `@project`
@@ -315,6 +409,18 @@ pub(crate) fn name_taken(
     roster: &[crate::bridge::AgentState],
     name: &str,
 ) -> Result<bool> {
+    name_taken_by(store, project, roster, name, None)
+}
+
+/// [`name_taken`], leaving out the names of whoever is `renaming`.
+pub(crate) fn name_taken_by(
+    store: &Store,
+    project: &Project,
+    roster: &[crate::bridge::AgentState],
+    name: &str,
+    renaming: Option<Renaming>,
+) -> Result<bool> {
+    let concierge = renaming == Some(Renaming::Concierge);
     let aliases = load_aliases(store)?;
     let aliases = aliases.projects.get(&project.id);
     let projects = store.load_projects()?.unwrap_or_default();
@@ -325,22 +431,81 @@ pub(crate) fn name_taken(
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("-");
-        name.eq_ignore_ascii_case(&p.chief) || name.eq_ignore_ascii_case(&handle)
+        let own_chief = concierge && p.id == project.id;
+        (!own_chief && name.eq_ignore_ascii_case(&p.chief)) || name.eq_ignore_ascii_case(&handle)
     });
     let session = crate::session_members::names(store, &project.id)
         .iter()
         .any(|s| s.eq_ignore_ascii_case(name));
-    Ok(name.eq_ignore_ascii_case("sous")
+    let concierge_name = name.eq_ignore_ascii_case(crate::bridge::CHIEF_OF_STAFF)
         || name.eq_ignore_ascii_case("Concierge")
-        || name.eq_ignore_ascii_case(&project.chief)
+        || name.eq_ignore_ascii_case(&project.chief);
+    Ok((concierge_name && !concierge)
         || reserved_project
         || session
         || roster.iter().any(|a| {
-            a.name.eq_ignore_ascii_case(name)
+            let own = match renaming {
+                Some(Renaming::Agent(cook)) => a.name == cook,
+                Some(Renaming::Concierge) => a.name == crate::bridge::CHIEF_OF_STAFF,
+                None => false,
+            };
+            !own && (a.name.eq_ignore_ascii_case(name)
                 || aliases
                     .and_then(|aliases| aliases.get(&a.name))
-                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
+                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name)))
         }))
+}
+
+/// The project's agents, or when its swarm can't be read, every agent Yoke keeps a display name for
+/// there: renaming works while a swarm is unreachable and keeps clear of the names Yoke has. An
+/// agent with no display name isn't known then, so its kitchen name isn't checked.
+fn roster_for_rename(
+    b: &KitchenBridge,
+    project: &Project,
+) -> Result<Vec<crate::bridge::AgentState>> {
+    if let Ok(status) = b.status(project) {
+        return Ok(status.agents);
+    }
+    let aliases = load_aliases(b.store())?;
+    Ok(aliases
+        .projects
+        .get(&project.id)
+        .into_iter()
+        .flat_map(|names| names.keys())
+        .map(|cook| crate::bridge::AgentState {
+            name: cook.clone(),
+            ..Default::default()
+        })
+        .collect())
+}
+
+/// Give `cook` in `project` the display name `alias` (blank goes back to its kitchen name), refusing
+/// a name someone else in the project already has.
+pub fn rename(b: &KitchenBridge, project: &Project, cook: &str, alias: &str) -> Result<Aliases> {
+    check_cook(cook)?;
+    let wanted = alias.trim();
+    if !wanted.is_empty() {
+        let roster = roster_for_rename(b, project)?;
+        let renaming = Some(Renaming::Agent(cook));
+        if name_taken_by(b.store(), project, &roster, wanted, renaming)? {
+            return Err(BridgeError::Invalid(name_taken_text(wanted)));
+        }
+    }
+    set_alias(b.store(), &project.id, cook, wanted)
+}
+
+/// Name `project`'s Concierge `chief` (blank goes back to "Concierge"), refusing a name someone
+/// else in the project already has.
+pub fn rename_concierge(b: &KitchenBridge, project: &Project, chief: &str) -> Result<Project> {
+    let wanted = chief.trim();
+    if !wanted.is_empty() {
+        let roster = roster_for_rename(b, project)?;
+        let renaming = Some(Renaming::Concierge);
+        if name_taken_by(b.store(), project, &roster, wanted, renaming)? {
+            return Err(BridgeError::Invalid(name_taken_text(wanted)));
+        }
+    }
+    Ok(b.store().set_chief(&project.id, chief)?)
 }
 
 pub(crate) fn name_taken_text(name: &str) -> String {
@@ -404,9 +569,14 @@ fn hire_in(
             } else {
                 accounts::signed_in(&acc)
             };
+            if !signed_in && acc.keychain {
+                return problem(
+                    format!("{}'s token has ended or isn't in the Keychain. Renew it in Settings → Accounts, or choose another account.", acc.label),
+                );
+            }
             if !signed_in {
                 return problem(
-                    format!("{} isn't signed in any more. Sign in to it again from Add agent, or choose another account.", acc.label),
+                    format!("{} isn't signed in any more. Sign in to it again from Add agents, or choose another account.", acc.label),
                 );
             }
             Some(acc)
@@ -476,11 +646,11 @@ fn hire_in(
     let mut before = None;
     if let Some(acc) = &account {
         let launch = account_launch::launcher_for(b.store(), acc).map_err(fail)?;
-        // A project added after the person said yes is trusted here, before its first agent.
-        accounts::trust_folder(b.store(), folder);
+        // A project added since the accounts were last read is trusted before its first agent.
+        accounts::trust_folders(b.store(), &[folder.to_string()]);
         let help = b.kitchen_call(&k.host, &k.name, &["hire", "--help"])?;
         if account_launch::hire_help_has_account(&help) {
-            account_launch::set_kitchen_account(root, &acc.id, &launch).map_err(fail)?;
+            account_launch::set_kitchen_account(root, acc, &launch).map_err(fail)?;
             if let Some(i) = &instance {
                 before =
                     account_launch::set_cook_account(b.store(), i, name, None).map_err(fail)?;
@@ -649,8 +819,8 @@ fn where_(host: &str) -> String {
 }
 
 /// `kitchen attach` for `cook` of kitchen `name`, run by `kitchen` (an absolute path), wrapped in
-/// `ssh -t` for another Mac, checking its host key as `key_alias` when Yoke reaches it by
-/// another address.
+/// `ssh -t` for another Mac, which must hold its known host key (as `key_alias` when Yoke
+/// reaches it by another address).
 fn attach_line(
     host: &str,
     key_alias: Option<&str>,
@@ -679,11 +849,11 @@ fn attach_line(
     }
     // A host is never read as an ssh option, whatever it starts with.
     let key = key_alias.map(|a| format!("HostKeyAlias={a}"));
-    let mut ssh = vec!["ssh", "-t"];
+    // The known key must match, as in Yoke's own ssh calls; a relaxed personal ssh config would
+    // otherwise accept a new or changed key, or whichever machine answers on .local.
+    let mut ssh = vec!["ssh", "-t", "-o", "StrictHostKeyChecking=yes"];
     if let Some(key) = &key {
-        // The alias's known key must match; a relaxed personal ssh config would otherwise
-        // trust whichever machine answers on .local.
-        ssh.extend(["-o", "StrictHostKeyChecking=yes", "-o", key]);
+        ssh.extend(["-o", key]);
     }
     ssh.extend(["--", host, &attach]);
     Ok(sh_join(&ssh))
@@ -994,11 +1164,23 @@ mod tests {
         );
         let remote = attach_line("me@imac", None, k, "site", "eng-2").unwrap();
         let outer = words(&remote);
-        assert_eq!(outer[..4], ["ssh", "-t", "--", "me@imac"]);
-        assert_eq!(outer.len(), 5, "the remote command is one ssh argument");
+        // A Mac reached by its own address still needs its known key, whatever the person's own
+        // ssh config says about unknown or changed keys.
+        assert_eq!(
+            outer[..6],
+            [
+                "ssh",
+                "-t",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "--",
+                "me@imac"
+            ]
+        );
+        assert_eq!(outer.len(), 7, "the remote command is one ssh argument");
         // The remote shell reads that argument back into kitchen's argv.
         assert_eq!(
-            words(&outer[4]),
+            words(&outer[6]),
             [k, "attach", "--kitchen", "site", "--", "eng-2"]
         );
     }
@@ -1033,9 +1215,9 @@ mod tests {
         let k = "/Users/a b/bin/kit'chen";
         let line = attach_line("-oProxyCommand=x", None, k, "my kitchen;rm", "app").unwrap();
         let outer = words(&line);
-        assert_eq!(outer[..4], ["ssh", "-t", "--", "-oProxyCommand=x"]);
+        assert_eq!(outer[4..6], ["--", "-oProxyCommand=x"]);
         assert_eq!(
-            words(&outer[4]),
+            words(&outer[6]),
             [k, "attach", "--kitchen", "my kitchen;rm", "--", "app"]
         );
         assert_eq!(
@@ -1179,7 +1361,7 @@ mod tests {
             let rig = Rig::new();
             let p = rig.project(host, "chef", "/work/chef");
             assert!(
-                type_line(&rig.bridge, &p, "eng1", "  it's $HOME `x`  ")
+                type_line(&rig.bridge, &p, "eng1", "  it's $HOME `x`  ", Typing::Seen)
                     .unwrap()
                     .sent
             );
@@ -1365,12 +1547,12 @@ mod tests {
         let p = rig.project(LOCAL, "chef", "/work/chef");
         for bad in ["  ", "one\ntwo"] {
             assert!(matches!(
-                type_line(&rig.bridge, &p, "eng1", bad),
+                type_line(&rig.bridge, &p, "eng1", bad, Typing::Seen),
                 Err(BridgeError::Invalid(_))
             ));
         }
         assert!(matches!(
-            type_line(&rig.bridge, &p, "../x", "hi"),
+            type_line(&rig.bridge, &p, "../x", "hi", Typing::Seen),
             Err(BridgeError::Invalid(_))
         ));
         assert!(rig.calls().is_empty());
@@ -1380,7 +1562,7 @@ mod tests {
     fn type_line_keeps_a_leading_dash_a_value() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
-        type_line(&rig.bridge, &p, "eng1", "--force").unwrap();
+        type_line(&rig.bridge, &p, "eng1", "--force", Typing::Seen).unwrap();
         let calls = rig.calls();
         assert_eq!(&calls[1][4..], &["--", "eng1", "--force"]);
         assert_eq!(calls[2][3], "--expect=--force");
@@ -1390,13 +1572,17 @@ mod tests {
     fn type_line_says_when_enter_failed_and_never_types_twice() {
         let rig = Rig::new();
         let p = rig.project("box", "chef", "/work/chef");
-        let t = type_line(&rig.bridge, &p, "eng1", "FAILPRESS now").unwrap();
+        let t = type_line(&rig.bridge, &p, "eng1", "FAILPRESS now", Typing::Seen).unwrap();
         assert!(!t.sent);
         assert!(t.detail.unwrap().contains("expected text not found"));
         assert_eq!(t.kind.as_deref(), Some("failed"));
         assert_eq!(error_kind(&BridgeError::Timeout("x".into())), "timeout");
-        assert!(type_line(&rig.bridge, &p, "eng1", "FAILTYPE now").is_err());
-        assert!(type_line(&rig.bridge, &p, "eng1", "fine").unwrap().sent);
+        assert!(type_line(&rig.bridge, &p, "eng1", "FAILTYPE now", Typing::Seen).is_err());
+        assert!(
+            type_line(&rig.bridge, &p, "eng1", "fine", Typing::Seen)
+                .unwrap()
+                .sent
+        );
         let types = rig.calls().iter().filter(|c| c[0] == "type").count();
         assert_eq!(types, 3, "one type per attempt");
     }
@@ -1427,11 +1613,94 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_no_question_is_seen_under_a_footer() {
+        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for q in [
+            "Overwrite? (y/n)",
+            "Continue [Y/n]",
+            "Trust host (yes/no/[fingerprint])?",
+            "Apply? [y/n/a]",
+            "ok y/n",
+        ] {
+            assert!(
+                yes_no_question(&lines(&[
+                    q,
+                    "",
+                    "╭────╮",
+                    "│ >  │",
+                    "╰────╯",
+                    "? for shortcuts"
+                ])),
+                "{q}"
+            );
+        }
+        for not in [
+            "Analyzing...",
+            "syncing/notes",
+            "why/no-op.rs",
+            "yesterday/now",
+        ] {
+            assert!(!yes_no_question(&lines(&[not])), "{not}");
+        }
+    }
+
+    #[test]
+    fn unseen_typing_never_types_over_a_question_or_into_a_blocked_agent() {
+        let rig = Rig::new();
+        let p = rig.project(LOCAL, "chef", "/work/chef");
+        let refused = |screen: &str| {
+            std::fs::write(rig.dir.path().join("peek.json"), screen).unwrap();
+            let e = type_line(&rig.bridge, &p, "eng1", "y", Typing::Unseen).unwrap_err();
+            assert!(matches!(&e, BridgeError::Refused(_)), "{e:?}");
+            e.to_string()
+        };
+        for screen in [
+            r#"{"agent":"eng1","state":"busy","lines":["Overwrite config.toml? (y/n)","  k/eng1 | eng | t1"]}"#,
+            r#"{"agent":"eng1","state":"busy","lines":["Do you want to proceed?","❯ 1. Yes","  2. No"]}"#,
+            r#"{"agent":"eng1","state":"blocked","lines":["  k/eng1 | eng | t1"]}"#,
+        ] {
+            assert!(
+                refused(screen).starts_with("eng1 is waiting on a question"),
+                "{screen}"
+            );
+        }
+        assert!(refused("not json").starts_with("Couldn't read eng1's screen"));
+        // A peek that fails outright (kitchen, ssh) is the same refusal, never its raw error.
+        std::fs::remove_file(rig.dir.path().join("peek.json")).unwrap();
+        let e = type_line(&rig.bridge, &p, "failpeek", "y", Typing::Unseen).unwrap_err();
+        assert!(
+            matches!(&e, BridgeError::Refused(d) if d.starts_with("Couldn't read failpeek's screen")
+                && !d.contains("no running kitchen")),
+            "{e:?}"
+        );
+        assert!(
+            rig.calls().iter().all(|c| c[0] == "peek"),
+            "no key was sent: {:?}",
+            rig.calls()
+        );
+        // The live view's person sees the question, and their answer goes.
+        std::fs::write(
+            rig.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"busy","lines":["Overwrite config.toml? (y/n)","  k/eng1 | eng | t1"]}"#,
+        )
+        .unwrap();
+        assert!(
+            type_line(&rig.bridge, &p, "eng1", "y", Typing::Seen)
+                .unwrap()
+                .sent
+        );
+        assert!(rig
+            .calls()
+            .iter()
+            .any(|c| c[0] == "type" && c.last().unwrap() == "y"));
+    }
+
+    #[test]
     fn type_line_refuses_an_empty_screen() {
         let rig = Rig::new();
         let p = rig.project(LOCAL, "chef", "/work/chef");
         assert!(matches!(
-            type_line(&rig.bridge, &p, "blank", "hi"),
+            type_line(&rig.bridge, &p, "blank", "hi", Typing::Seen),
             Err(BridgeError::Failed(_))
         ));
         assert!(rig.calls().iter().all(|c| c[0] == "peek"));
@@ -1888,12 +2157,11 @@ mod tests {
                 "eng1"
             ]
         );
-        accounts::set_trust(rig.bridge.store(), "01dir", true, &[]).unwrap();
         assert_eq!(
             hire_t(&rig, &p, "eng2", &folder, "claude", Some("01dir")).unwrap(),
             Hire::Hired
         );
-        // The person said yes for 01dir: the hire's folder is trusted in its own config.
+        // With nothing asked of the person, the hire's folder is trusted in its own config.
         let c: serde_json::Value = read_json(&Path::new(&dir).join(".claude.json"))
             .unwrap()
             .unwrap();
@@ -1974,6 +2242,17 @@ mod tests {
             Some("01out"),
         ));
         assert!(m.contains("isn't signed in any more"), "{m}");
+        // A token past its end date (or gone from the Keychain) says where to renew it.
+        saved(&rig, "01end", "claude", true, true);
+        let m = problem(hire_in(
+            &rig.bridge,
+            &local,
+            ("eng1", &folder, "claude", Some("01end")),
+            &Profile::default(),
+            &rig.dir.path().join("kroot"),
+            |_| false,
+        ));
+        assert!(m.contains("Renew it in Settings → Accounts"), "{m}");
         assert!(matches!(
             hire_t(&rig, &local, "eng1", &folder, "codex", Some("01acc")),
             Err(BridgeError::Invalid(_))
@@ -2118,6 +2397,101 @@ mod tests {
         assert_eq!(
             &rig.calls()[0],
             &["peek", "--kitchen", "chef", "--full", "--", "eng1"]
+        );
+    }
+
+    /// A project with agents Atlas (shown as Maple) and eng1, a Concierge called AD, a connected
+    /// session Dragon and another project called Cedar 2, whose Concierge is Oak.
+    fn crowded() -> (Rig, Project) {
+        let rig = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"Atlas","role":"eng","state":"idle"},{"name":"eng1","role":"eng","state":"idle"}]}"#,
+        );
+        let p = rig.project("box", "ad", "/");
+        let store = rig.bridge.store();
+        let p = store.set_chief(&p.id, "AD").unwrap();
+        set_alias(store, &p.id, "Atlas", "Maple").unwrap();
+        let other = rig.project("box", "other", "/");
+        store.rename_project(&other.id, "Cedar 2", None).unwrap();
+        store.set_chief(&other.id, "Oak").unwrap();
+        crate::session_members::connect(&rig.bridge, &p, "Dragon", "Ana").unwrap();
+        (rig, p)
+    }
+
+    #[test]
+    fn renaming_an_agent_to_a_name_in_use_is_refused() {
+        let (rig, p) = crowded();
+        for name in [
+            "maple",
+            "ATLAS",
+            "ad",
+            "Concierge",
+            "sous",
+            "cedar-2",
+            "oak",
+            "dragon",
+        ] {
+            let e = rename(&rig.bridge, &p, "eng1", name).unwrap_err();
+            assert_eq!(e.to_string(), name_taken_text(name), "{name}");
+        }
+        let names = load_aliases(rig.bridge.store()).unwrap().projects[&p.id].clone();
+        assert_eq!(names, BTreeMap::from([("Atlas".into(), "Maple".into())]));
+    }
+
+    #[test]
+    fn an_agent_keeps_or_goes_back_to_its_own_names() {
+        let (rig, p) = crowded();
+        let store = rig.bridge.store();
+        for (name, shown) in [
+            ("maple", Some("maple")),
+            ("Atlas", None),
+            ("Birch", Some("Birch")),
+            ("", None),
+        ] {
+            rename(&rig.bridge, &p, "Atlas", name).unwrap();
+            let a = load_aliases(store).unwrap();
+            let got = a.projects.get(&p.id).and_then(|n| n.get("Atlas"));
+            assert_eq!(got.map(String::as_str), shown, "{name}");
+        }
+        rename(&rig.bridge, &p, "eng1", "Builder").unwrap();
+    }
+
+    #[test]
+    fn renaming_the_concierge_to_a_name_in_use_is_refused() {
+        let (rig, p) = crowded();
+        for name in ["eng1", "Maple", "atlas", "cedar-2", "Oak", "DRAGON"] {
+            let e = rename_concierge(&rig.bridge, &p, name).unwrap_err();
+            assert_eq!(e.to_string(), name_taken_text(name), "{name}");
+        }
+        assert_eq!(rig.bridge.store().get_project(&p.id).unwrap().chief, "AD");
+    }
+
+    #[test]
+    fn the_concierge_keeps_or_goes_back_to_its_own_names() {
+        let (rig, p) = crowded();
+        for (name, chief) in [
+            ("ad", "ad"),
+            ("Concierge", "Concierge"),
+            ("sous", "sous"),
+            ("Juniper", "Juniper"),
+            ("", ""),
+        ] {
+            let got = rename_concierge(&rig.bridge, &p, name).unwrap();
+            assert_eq!(got.chief, chief, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_swarm_still_keeps_renames_clear_of_saved_names() {
+        let (rig, p) = crowded();
+        let store = rig.bridge.store();
+        let p = store
+            .modify_project(&p.id, |p| p.kitchen.host = "down".into())
+            .unwrap();
+        let e = rename_concierge(&rig.bridge, &p, "Maple").unwrap_err();
+        assert_eq!(e.to_string(), name_taken_text("Maple"));
+        assert_eq!(
+            rename_concierge(&rig.bridge, &p, "Juniper").unwrap().chief,
+            "Juniper"
         );
     }
 }

@@ -2,8 +2,9 @@
 use crate::bridge::{BridgeError, KitchenBridge};
 use crate::quote::{sh_join, sh_quote};
 use crate::store::Project;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 
 #[derive(Debug, Serialize)]
 pub struct Method {
@@ -19,8 +20,96 @@ pub struct Discovery {
     pub warnings: Vec<String>,
     pub needs_instructions: bool,
     pub knightwatch: Vec<crate::knightwatch_reviews::Review>,
+    pub open_pulls: Option<Vec<OpenPull>>,
     /// GitHub check runs on the commit the project folder has checked out.
     pub head_checks: Option<HeadChecks>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct OpenPull {
+    pub number: u64,
+    pub title: String,
+    pub author: Option<String>,
+    pub created_at: String,
+    #[serde(skip_serializing)]
+    head: String,
+}
+
+fn open_pulls(
+    read: &dyn Fn(&[&str]) -> Result<String, String>,
+    repo: &str,
+) -> Option<Vec<OpenPull>> {
+    let endpoint = format!("repos/{repo}/pulls?state=open&per_page=100");
+    // Project Macs need return only the fields Deploy uses, not full PR bodies.
+    let raw = read(&[
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        "--paginate",
+        "--jq",
+        "[.[]|{number,title,author:.user.login,created_at,head:.head.sha}]",
+        &endpoint,
+    ])
+    .ok()?;
+    let mut pages = serde_json::Deserializer::from_str(&raw)
+        .into_iter::<Vec<OpenPull>>()
+        .peekable();
+    pages.peek()?;
+    let mut seen = HashSet::new();
+    let mut pulls = Vec::new();
+    for page in pages {
+        pulls.extend(
+            page.ok()?
+                .into_iter()
+                .filter(|pull| seen.insert(pull.number)),
+        );
+    }
+    Some(pulls)
+}
+
+fn count_merged(
+    read: &dyn Fn(&[&str]) -> Result<String, String>,
+    repo: &str,
+    since: &str,
+) -> Option<u64> {
+    // Only the UTC timestamp sent by Deploy can become a search qualifier.
+    if since.len() != 20
+        || !since
+            .bytes()
+            .zip(b"0000-00-00T00:00:00Z")
+            .all(|(b, pattern)| {
+                if *pattern == b'0' {
+                    b.is_ascii_digit()
+                } else {
+                    b == *pattern
+                }
+            })
+    {
+        return None;
+    }
+    let query = format!("q=repo:{repo} is:pr is:merged merged:>={since}");
+    let raw = read(&[
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        "--method",
+        "GET",
+        "search/issues",
+        "-f",
+        &query,
+        "-f",
+        "per_page=1",
+        "--jq",
+        "{total_count,incomplete_results}",
+    ])
+    .ok()?;
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    if value["incomplete_results"] != false {
+        return None;
+    }
+    value["total_count"].as_u64()
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -236,9 +325,8 @@ fn discover(
     instructions: Result<String, String>,
 ) -> Discovery {
     let mut out = Discovery::default();
-    match instructions {
-        Ok(s) if !s.trim().is_empty() && s.len() <= 32768 => out.instructions = Some(s),
-        Ok(s) if s.len() > 32768 => out
+    match &instructions {
+        Ok(s) if s.len() > NOTE_MAX => out
             .warnings
             .push("The deployment note exceeds 32 KB.".into()),
         Err(_) => out
@@ -246,6 +334,7 @@ fn discover(
             .push("The deployment note could not be read.".into()),
         _ => {}
     }
+    out.instructions = usable(instructions);
     let remote = read(&["git", "remote", "get-url", "origin"]);
     out.repository = remote.as_deref().ok().and_then(github_repo);
     if let Some(repo) = out.repository.clone() {
@@ -284,6 +373,7 @@ fn discover(
             let statuses = get("status?per_page=100");
             head_checks(sha, runs.as_ref(), statuses.as_ref())
         });
+        out.open_pulls = open_pulls(read, &repo);
         let saved =
             read(&["sh", "-c", &crate::knightwatch_reviews::script(&repo)]).unwrap_or_else(|_| {
                 out.warnings
@@ -291,18 +381,12 @@ fn discover(
                 String::new()
             });
         if !saved.trim().is_empty() {
-            let pulls = format!("repos/{repo}/pulls?state=open&per_page=100");
-            let heads = read(&[
-                "gh",
-                "api",
-                "--hostname",
-                "github.com",
-                "--paginate",
-                &pulls,
-            ])
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| crate::knightwatch_reviews::open_heads(&v));
+            let heads = out.open_pulls.as_ref().map(|pulls| {
+                pulls
+                    .iter()
+                    .map(|pull| (pull.number, pull.head.clone()))
+                    .collect()
+            });
             if heads.is_none() {
                 out.warnings.push(
                     "Could not read open pull requests, so Knightwatch verdicts are shown unchecked.".into(),
@@ -321,23 +405,56 @@ fn discover(
     out
 }
 
+fn project_read(
+    bridge: &KitchenBridge,
+    project: &Project,
+    args: &[&str],
+) -> Result<String, String> {
+    let args: Vec<String> = args.iter().map(|s| (*s).into()).collect();
+    let script = format!("cd {} && {}", sh_quote(&project.folder), sh_join(&args));
+    let result = bridge
+        .run_script(&project.kitchen.host, &script)
+        .map_err(|e| e.to_string())?;
+    if result.success() {
+        Ok(result.stdout)
+    } else {
+        Err("read failed".into())
+    }
+}
+
+pub fn merged_count(
+    bridge: &KitchenBridge,
+    project: &Project,
+    repository: &str,
+    since: &str,
+) -> Option<u64> {
+    let read = |args: &[&str]| project_read(bridge, project, args);
+    let origin = read(&["git", "remote", "get-url", "origin"]).ok()?;
+    let repo = github_repo(&origin)?;
+    if repo != repository {
+        return None;
+    }
+    count_merged(&read, &repo, since)
+}
+
 pub fn inspect(bridge: &KitchenBridge, project: &Project) -> Discovery {
+    discover(
+        &|args| project_read(bridge, project, args),
+        read_note(bridge, project),
+    )
+}
+
+/// The project's `.yoke/deploy.md` as `inspect` shows it, read alone: none when it is missing,
+/// blank, over `NOTE_MAX` or can't be read. Nothing else is asked, of the folder or of GitHub.
+pub fn note(bridge: &KitchenBridge, project: &Project) -> Option<String> {
+    usable(read_note(bridge, project))
+}
+
+fn read_note(bridge: &KitchenBridge, project: &Project) -> Result<String, String> {
     let cwd = sh_quote(&project.folder);
-    let run = |args: &[&str]| -> Result<String, String> {
-        let args: Vec<String> = args.iter().map(|s| (*s).into()).collect();
-        let script = format!("cd {cwd} && {}", sh_join(&args));
-        let result = bridge
-            .run_script(&project.kitchen.host, &script)
-            .map_err(|e| e.to_string())?;
-        if result.success() {
-            Ok(result.stdout)
-        } else {
-            Err("read failed".into())
-        }
-    };
     // Never execute the note; keep it bounded and don't follow either symlink out of the project.
-    let script = format!("cd {cwd} && if [ -L .yoke ] || [ -L .yoke/deploy.md ]; then exit 1; elif [ -f .yoke/deploy.md ]; then head -c 32769 .yoke/deploy.md; fi");
-    let note = bridge
+    let script = format!("cd {cwd} && if [ -L .yoke ] || [ -L .yoke/deploy.md ]; then exit 1; elif [ -f .yoke/deploy.md ]; then head -c {} .yoke/deploy.md; fi", NOTE_MAX + 1);
+    bridge
         .run_script(&project.kitchen.host, &script)
         .and_then(|o| {
             if o.success() {
@@ -346,40 +463,81 @@ pub fn inspect(bridge: &KitchenBridge, project: &Project) -> Discovery {
                 Err(BridgeError::Failed("deployment note unavailable".into()))
             }
         })
-        .map_err(|e| e.to_string());
-    discover(&run, note)
+        .map_err(|e| e.to_string())
+}
+
+/// A note read, if it is one to show.
+fn usable(note: Result<String, String>) -> Option<String> {
+    note.ok()
+        .filter(|s| !s.trim().is_empty() && s.len() <= NOTE_MAX)
 }
 
 /// The longest deployment note the person can write here: `inspect` reads no more than this.
 pub const NOTE_MAX: usize = 32 * 1024;
 
-/// The script that writes `text` as the project's `.yoke/deploy.md`, only while it has none: never
-/// over an existing note and never through a link out of the project. The text travels
-/// base64-encoded, so nothing in it reaches the shell.
-pub fn save_note_script(folder: &str, text: &str) -> Result<String, String> {
-    use base64::Engine;
+/// The script that writes `text` as the project's `.yoke/deploy.md`, never through a link out of
+/// the project. Without `previous` it writes only while the project has no note. With `previous`,
+/// the note the person was shown, it replaces that note, or removes it when `text` is empty, and
+/// only while the file still holds exactly `previous`: a note changed meanwhile stays. Both texts
+/// travel base64-encoded, so nothing in them reaches the shell.
+pub fn save_note_script(
+    folder: &str,
+    text: &str,
+    previous: Option<&str>,
+) -> Result<String, String> {
     let text = text.trim();
-    if text.is_empty() {
+    if text.is_empty() && previous.is_none() {
         return Err("Write how this project ships first.".into());
     }
     if text.len() > NOTE_MAX {
         return Err("That note is too long: keep it under 32 KB.".into());
     }
-    let b64 = base64::engine::general_purpose::STANDARD.encode(format!("{text}\n"));
-    // Published with `ln`, which never replaces a file: a note the Concierge wrote meanwhile stays.
+    let new = if text.is_empty() {
+        String::new()
+    } else {
+        format!("{text}\n")
+    };
+    let cd = format!("cd {} || exit 4", sh_quote(folder));
+    let Some(previous) = previous else {
+        // Published with `ln`, which never replaces a file: a note the Concierge wrote meanwhile stays.
+        return Ok(format!(
+            "{cd}; if [ -L .yoke ] || [ -e .yoke/deploy.md ] || [ -L .yoke/deploy.md ]; then exit 3; fi; mkdir -p .yoke || exit 4; t=.yoke/deploy.md.yoke-new; rm -f \"$t\" || exit 4; {} > \"$t\" 2>/dev/null || {{ rm -f \"$t\"; exit 4; }}; ln \"$t\" .yoke/deploy.md 2>/dev/null; r=$?; rm -f \"$t\"; [ $r -eq 0 ] && exit 0; if [ -e .yoke/deploy.md ] || [ -L .yoke/deploy.md ]; then exit 3; fi; exit 4",
+            decode(&new)
+        ));
+    };
+    let write = if new.is_empty() {
+        "rm -f .yoke/deploy.md || exit 4".to_string()
+    } else {
+        format!(
+            "{} > \"$t\" 2>/dev/null || exit 4; mv -f \"$t\" .yoke/deploy.md || exit 4",
+            decode(&new)
+        )
+    };
+    // The file must be the one the person saw: still there, not a link, and byte for byte the same.
     Ok(format!(
-        "cd {} || exit 4; if [ -L .yoke ] || [ -e .yoke/deploy.md ] || [ -L .yoke/deploy.md ]; then exit 3; fi; mkdir -p .yoke || exit 4; t=.yoke/deploy.md.yoke-new; rm -f \"$t\" || exit 4; {{ printf %s {} | base64 -D 2>/dev/null || printf %s {} | base64 -d; }} > \"$t\" 2>/dev/null || {{ rm -f \"$t\"; exit 4; }}; ln \"$t\" .yoke/deploy.md 2>/dev/null; r=$?; rm -f \"$t\"; [ $r -eq 0 ] && exit 0; if [ -e .yoke/deploy.md ] || [ -L .yoke/deploy.md ]; then exit 3; fi; exit 4",
-        sh_quote(folder),
-        sh_quote(&b64),
-        sh_quote(&b64)
+        "{cd}; if [ -L .yoke ] || [ -L .yoke/deploy.md ] || [ ! -f .yoke/deploy.md ]; then exit 5; fi; p=.yoke/deploy.md.yoke-was; t=.yoke/deploy.md.yoke-new; trap 'rm -f \"$p\" \"$t\"' EXIT; {} > \"$p\" 2>/dev/null || exit 4; cmp -s \"$p\" .yoke/deploy.md || exit 5; {write}",
+        decode(previous)
     ))
 }
 
-/// Write the deployment note the person typed, on the project's host, when it has none. It needs no
-/// log or undo of its own: it is a plain file in the person's project, typed by them, removed like
-/// the note the Concierge writes (delete `.yoke/deploy.md`), and visible to git.
-pub fn save_note(bridge: &KitchenBridge, project: &Project, text: &str) -> Result<(), String> {
-    let script = save_note_script(&project.folder, text)?;
+/// Shell that prints `text`, sent as base64 so none of it is read as shell.
+fn decode(text: &str) -> String {
+    use base64::Engine;
+    let b64 = sh_quote(&base64::engine::general_purpose::STANDARD.encode(text));
+    format!("{{ printf %s {b64} | base64 -D 2>/dev/null || printf %s {b64} | base64 -d; }}")
+}
+
+/// Write the deployment note the person typed, on the project's host: a new one when it has none,
+/// or, given the note they were shown, a replacement for it or (with empty text) its removal. It
+/// needs no log of its own: it is a plain file in the person's project, typed by them and visible to
+/// git, and the tab offers Undo after a change or a removal.
+pub fn save_note(
+    bridge: &KitchenBridge,
+    project: &Project,
+    text: &str,
+    previous: Option<&str>,
+) -> Result<(), String> {
+    let script = save_note_script(&project.folder, text, previous)?;
     let out = bridge
         .run_script(&project.kitchen.host, &script)
         .map_err(|_| {
@@ -389,6 +547,7 @@ pub fn save_note(bridge: &KitchenBridge, project: &Project, text: &str) -> Resul
     match out.code {
         Some(0) => Ok(()),
         Some(3) => Err("This project already has .yoke/deploy.md, or its .yoke folder is a link. Refresh to see it.".into()),
+        Some(5) => Err("The deployment note changed since it was shown here, so it was left as it is. Refresh to see it.".into()),
         _ => Err("Couldn't write .yoke/deploy.md in the project folder. Check that the folder is there and has room, then try again.".into()),
     }
 }
@@ -411,11 +570,11 @@ mod tests {
         let folder = d.path().to_str().unwrap();
         let text =
             "Ships through https://github.com/o/r/actions/workflows/release.yml '$(rm -rf ~)' `x`";
-        assert!(sh(&save_note_script(folder, text).unwrap()));
+        assert!(sh(&save_note_script(folder, text, None).unwrap()));
         let note = std::fs::read_to_string(d.path().join(".yoke/deploy.md")).unwrap();
         assert_eq!(note, format!("{text}\n"), "written as typed, nothing run");
         assert!(
-            !sh(&save_note_script(folder, "other").unwrap()),
+            !sh(&save_note_script(folder, "other", None).unwrap()),
             "never over a note"
         );
         assert_eq!(
@@ -425,9 +584,12 @@ mod tests {
         let e = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::os::unix::fs::symlink(outside.path(), e.path().join(".yoke")).unwrap();
-        assert!(!sh(
-            &save_note_script(e.path().to_str().unwrap(), "x").unwrap()
-        ));
+        assert!(!sh(&save_note_script(
+            e.path().to_str().unwrap(),
+            "x",
+            None
+        )
+        .unwrap()));
         assert!(
             !outside.path().join("deploy.md").exists(),
             "never through a link"
@@ -447,21 +609,21 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let gone = d.path().join("gone");
         assert_eq!(
-            code(&save_note_script(gone.to_str().unwrap(), "x").unwrap()),
+            code(&save_note_script(gone.to_str().unwrap(), "x", None).unwrap()),
             Some(4)
         );
         std::fs::write(d.path().join(".yoke"), "a file").unwrap();
         assert_eq!(
-            code(&save_note_script(d.path().to_str().unwrap(), "x").unwrap()),
+            code(&save_note_script(d.path().to_str().unwrap(), "x", None).unwrap()),
             Some(4)
         );
         let e = tempfile::tempdir().unwrap();
         assert_eq!(
-            code(&save_note_script(e.path().to_str().unwrap(), "x").unwrap()),
+            code(&save_note_script(e.path().to_str().unwrap(), "x", None).unwrap()),
             Some(0)
         );
         assert_eq!(
-            code(&save_note_script(e.path().to_str().unwrap(), "y").unwrap()),
+            code(&save_note_script(e.path().to_str().unwrap(), "y", None).unwrap()),
             Some(3)
         );
         assert!(
@@ -472,10 +634,105 @@ mod tests {
 
     #[test]
     fn an_empty_or_oversized_note_is_refused_before_anything_runs() {
-        assert!(save_note_script("/p", "  \n ").is_err());
-        assert!(save_note_script("/p", &"a".repeat(NOTE_MAX + 1)).is_err());
+        assert!(save_note_script("/p", "  \n ", None).is_err());
+        assert!(save_note_script("/p", &"a".repeat(NOTE_MAX + 1), None).is_err());
+        assert!(save_note_script("/p", &"a".repeat(NOTE_MAX + 1), Some("x")).is_err());
+    }
+
+    #[test]
+    fn a_shown_note_is_replaced_or_cleared_only_while_it_is_unchanged() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().to_str().unwrap();
+        let file = d.path().join(".yoke/deploy.md");
+        assert_eq!(
+            code(&save_note_script(folder, "first", Some("first\n")).unwrap()),
+            Some(5),
+            "no note to replace"
+        );
+        assert!(sh(&save_note_script(folder, "first", None).unwrap()));
+        let text = "Ships via https://github.com/o/r/actions '$(touch pwned)' `x`";
+        assert_eq!(
+            code(&save_note_script(folder, text, Some("stale\n")).unwrap()),
+            Some(5),
+            "changed meanwhile"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "first\n");
+        assert!(sh(&save_note_script(folder, text, Some("first\n")).unwrap()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{text}\n"));
+        assert!(!d.path().join("pwned").exists(), "nothing in the text ran");
+        assert!(sh(&save_note_script(
+            folder,
+            " ",
+            Some(&format!("{text}\n"))
+        )
+        .unwrap()));
+        assert!(!file.exists(), "cleared");
+        let left: Vec<_> = std::fs::read_dir(d.path().join(".yoke")).unwrap().collect();
+        assert!(left.is_empty(), "no temp file left");
+        // Undo of the clear is a new note again.
+        assert!(sh(&save_note_script(folder, text, None).unwrap()));
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("deploy.md"), "x\n").unwrap();
+        let e = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), e.path().join(".yoke")).unwrap();
+        assert_eq!(
+            code(&save_note_script(e.path().to_str().unwrap(), "", Some("x\n")).unwrap()),
+            Some(5)
+        );
+        assert!(
+            outside.path().join("deploy.md").exists(),
+            "never through a link"
+        );
     }
     use serde_json::json;
+
+    #[test]
+    fn open_pulls_read_every_page_without_repeating_a_pull() {
+        let raw = r#"[{"number":42,"title":"Add tests","author":"alice","created_at":"2026-12-10T08:00:00Z","head":"a"}]
+[{"number":42,"title":"Add tests","author":"alice","created_at":"2026-12-10T08:00:00Z","head":"a"},{"number":41,"title":"Update docs","author":null,"created_at":"2026-12-09T08:00:00Z","head":"b"}]"#;
+        let read = |args: &[&str]| {
+            assert!(args.contains(&"--paginate"));
+            assert_eq!(
+                args.last(),
+                Some(&"repos/team/repo/pulls?state=open&per_page=100")
+            );
+            Ok(raw.into())
+        };
+        let pulls = open_pulls(&read, "team/repo").unwrap();
+        assert_eq!(pulls.iter().map(|p| p.number).collect::<Vec<_>>(), [42, 41]);
+        assert_eq!(pulls[0].author.as_deref(), Some("alice"));
+        assert!(pulls[1].author.is_none());
+        assert!(open_pulls(&|_| Ok("[]".into()), "team/repo")
+            .unwrap()
+            .is_empty());
+        assert!(open_pulls(&|_| Ok("[]\n{}".into()), "team/repo").is_none());
+    }
+
+    #[test]
+    fn merged_counts_use_the_repo_and_cutoff_and_distinguish_zero_from_unknown() {
+        let since = "2026-12-01T00:00:00Z";
+        let read = |args: &[&str]| {
+            assert!(args.contains(&"GET"));
+            assert!(
+                args.contains(&"q=repo:team/repo is:pr is:merged merged:>=2026-12-01T00:00:00Z")
+            );
+            Ok(r#"{"total_count": 1042, "incomplete_results": false}"#.into())
+        };
+        assert_eq!(count_merged(&read, "team/repo", since), Some(1042));
+        let zero = |_: &[&str]| Ok(r#"{"total_count":0,"incomplete_results":false}"#.into());
+        assert_eq!(count_merged(&zero, "team/repo", since), Some(0));
+        let incomplete = |_: &[&str]| Ok(r#"{"total_count":4,"incomplete_results":true}"#.into());
+        assert_eq!(count_merged(&incomplete, "team/repo", since), None);
+        assert_eq!(
+            count_merged(
+                &|_| panic!("invalid cutoff made a request"),
+                "team/repo",
+                "yesterday"
+            ),
+            None
+        );
+    }
+
     #[test]
     fn parses_only_credential_free_github_origins() {
         for s in [
@@ -726,6 +983,20 @@ mod tests {
             }
         };
         assert!(discover(&detached, Ok(String::new())).head_checks.is_none());
+    }
+    #[test]
+    fn a_note_read_alone_shows_only_when_inspect_would() {
+        assert_eq!(
+            usable(Ok("Ships by hand.".into())).as_deref(),
+            Some("Ships by hand.")
+        );
+        assert_eq!(usable(Ok(" \n".into())), None);
+        assert_eq!(
+            usable(Ok("x".repeat(NOTE_MAX))).map(|s| s.len()),
+            Some(NOTE_MAX)
+        );
+        assert_eq!(usable(Ok("x".repeat(NOTE_MAX + 1))), None);
+        assert_eq!(usable(Err("unavailable".into())), None);
     }
     #[test]
     fn plain_folders_use_the_note_without_api_calls() {

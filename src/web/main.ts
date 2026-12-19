@@ -1,3 +1,4 @@
+import { startsOnArrival, staySignedOut } from "./arrival";
 import { browserEnv, type WebAuthConfig } from "./auth";
 import { createWebClient, takeSignInInvite } from "./client";
 import { parseSharedItem, sharedItemFragment, SHARED_ITEM_AFTER_SIGN_IN, takeStartupLinks } from "./sharedItemLink";
@@ -7,12 +8,13 @@ import "./shell.css";
 const callbackPath = "/oauth/callback";
 const callback = location.pathname === callbackPath ? new URL(location.href) : null;
 const { invite: initialInvite, sharedItem: initialSharedItem } = takeStartupLinks(location, history);
+const path = location.pathname;
 if (callback) history.replaceState(null, "", "/");
 
-function notice(message: string) {
+function notice(message: string, role = "alert") {
   const p = document.createElement("p");
   p.className = "web-start-notice";
-  p.setAttribute("role", "alert");
+  p.setAttribute("role", role);
   p.textContent = message;
   document.getElementById("app")!.before(p);
 }
@@ -44,30 +46,37 @@ async function bootWeb() {
     persist: async () => navigator.storage?.persist?.(),
     changed: () => {},
   };
-  const client = await createWebClient({ issuer, clientId, relay, redirect: location.origin + callbackPath }, env, transport, trustedRelays, async message => window.confirm(message), undefined, initialInvite);
+  const client = await createWebClient({ issuer, clientId, relay, redirect: location.origin + callbackPath }, env, transport, trustedRelays, async message => window.confirm(message), undefined, callback ? null : initialInvite);
   let sharedItem = initialSharedItem;
   const takePendingSharedItem = () => {
     const pending = env.session.getItem(SHARED_ITEM_AFTER_SIGN_IN);
     env.session.removeItem(SHARED_ITEM_AFTER_SIGN_IN);
     return parseSharedItem(pending);
   };
-  client.auth.onSignedOut(() => {
+  const arrival = { path, sharedItem: !!initialSharedItem, cookie: document.cookie, issuer, host: location.hostname, session: env.session, local: () => localStorage };
+  client.auth.onSignedOut((_sub, here) => {
+    staySignedOut({ ...arrival, cookie: document.cookie }, here);
     takePendingSharedItem();
     location.replace("/");
   });
 
-  let resumeJoin = false;
+  if (startsOnArrival(arrival)) {
+    notice("Signing you in…", "status");
+    return client.auth.beginSignIn();
+  }
+
+  let resumeJoin: string | null = null;
   if (callback) {
     const invite = takeSignInInvite(env.session);
     const item = takePendingSharedItem();
     try {
       await client.finishSignIn(callback);
-      resumeJoin = !!invite;
+      resumeJoin = invite;
       sharedItem = invite ? null : item;
     } catch {
       notice("Sign-in didn't finish. Try signing in again.");
+      client.restoreInvite(invite);
     }
-    client.restoreInvite(invite);
   }
 
   installBridge({ listen: client.listen, async invoke<T>(cmd: string, args: Record<string, unknown> = {}) {
@@ -88,9 +97,10 @@ async function bootWeb() {
         takePendingSharedItem();
         return client.invoke<T>(cmd, args);
       }
+      case "app_mode": return client.invoke<T>(cmd, { ...args, ...((resumeJoin || sharedItem) && { stay: true }) });
       case "web_resume_join": {
         const resume = resumeJoin;
-        resumeJoin = false;
+        resumeJoin = null;
         return resume as T;
       }
       case "open_url": {
@@ -100,6 +110,7 @@ async function bootWeb() {
         return undefined as T;
       }
       case "canvas_export": return browserFile(args) as T;
+      case "auth_save_export": return browserFile({ name: `${args.name}.json`, scene: args.text }) as T;
       case "set_badge": {
         const count = Number(args.count);
         document.title = count > 0 ? `(${count}) Yoke` : "Yoke";
@@ -108,7 +119,10 @@ async function bootWeb() {
       case "web_forget": {
         const signedIn = !!env.session.getItem("yoke.sub");
         const forgotten = await client.invoke<boolean>(cmd, args);
-        if (forgotten && !signedIn) location.replace("/");
+        if (forgotten && !signedIn) {
+          staySignedOut(arrival, false);
+          location.replace("/");
+        }
         return forgotten as T;
       }
       default: return client.invoke<T>(cmd, args);

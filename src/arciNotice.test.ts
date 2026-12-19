@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Bead } from "./boardLogic";
-import { accountableFor } from "./accountableLogic";
+import { accountableFor, PROJECT } from "./accountableLogic";
 import { changesBetween, hostHears, informedNote, noticeFor } from "./arciNotice";
 
 const bead = (over: Partial<Bead>): Bead => ({ id: "t", title: "Task", description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: "u1", closed_at: null, ...over });
@@ -51,13 +51,30 @@ it("what changed and who is Accountable are as the host's app has them, which te
   const shared = JSON.parse(readFileSync(new URL("../test-fixtures/task-changes.json", import.meta.url), "utf8")) as {
     before: Partial<Bead>[]; after: Partial<Bead>[]; changes: Record<string, string>;
     host: string; people: string[]; chosen: Record<string, string>; messages: Record<string, string>; tasks: Partial<Bead>[]; accountable: Record<string, string>;
+    defaults: Record<string, { name: string; from: string }>;
+    with_project: { project: string; accountable: Record<string, string>; defaults: Record<string, { name: string; from: string }> };
   };
   const changes = changesBetween(shared.before.map(bead), shared.after.map(bead));
   expect(Object.fromEntries(changes.map((c) => [c.id, c.to]))).toEqual(shared.changes);
   const tasks = shared.tasks.map(bead);
   const byId = new Map(tasks.map((b) => [b.id, b]));
   const author = (id: string) => (shared.messages[id] ? { name: shared.messages[id], host: shared.messages[id] === shared.host } : null);
-  expect(Object.fromEntries(tasks.map((b) => [b.id, accountableFor(b, byId, shared.chosen, shared.people, shared.host, author).name]))).toEqual(shared.accountable);
+  // As the host left it, then with a project's own Accountable person to fall back to.
+  const cases = [
+    shared,
+    { ...shared.with_project, chosen: { ...shared.chosen, [PROJECT]: shared.with_project.project } },
+  ];
+  for (const { chosen, accountable, defaults: expected } of cases) {
+    expect(Object.fromEntries(tasks.map((b) => [b.id, accountableFor(b, byId, chosen, shared.people, shared.host, author).name]))).toEqual(accountable);
+    // A task's default, its own pick aside, where it turned on a cited message: the host's Mac sends these to guests.
+    const defaults = tasks.flatMap((b) => {
+      let cites = false;
+      const asked = (id: string) => ((cites = true), author(id));
+      const { name, from } = accountableFor(b, byId, { ...chosen, [b.id]: "" }, shared.people, shared.host, asked);
+      return cites ? [[b.id, { name, from }]] : [];
+    });
+    expect(Object.fromEntries(defaults)).toEqual(expected);
+  }
 });
 
 describe("hostHears", () => {
@@ -68,6 +85,13 @@ describe("hostHears", () => {
 
   it("the host hears when they're Accountable", () => {
     expect(hostHears(task, byId, { t: "DROdio" }, {}, "DROdio", members)).toBe("accountable");
+  });
+
+  it("a task an agent filed, with the project's Accountable person named, is theirs to hear about, not the host's", () => {
+    const filed = bead({ id: "f", created_by: "fern" });
+    const all = new Map([["f", filed]]);
+    expect(hostHears(filed, all, {}, {}, "DROdio", members)).toBe("accountable");
+    expect(hostHears(filed, all, { [PROJECT]: "Ana" }, {}, "DROdio", members)).toBeNull();
   });
 
   it("or on the Informed list, but not when someone else is Accountable and they aren't listed", () => {
@@ -94,6 +118,7 @@ it("the notice names the change and why the host hears it, and several changes s
   expect(noticeFor([])).toBeNull();
   expect(noticeFor([{ change: c, why: "accountable" }])).toEqual({ title: "Done: Ship it", body: "You're Accountable for it." });
   expect(noticeFor([{ change: { ...c, to: "blocked" }, why: "informed" }])).toEqual({ title: "Blocked: Ship it", body: "You're on its Informed list." });
+  expect(noticeFor([{ change: c, why: "asked" }])).toEqual({ title: "Done: Ship it", body: "You asked for it." });
   expect(noticeFor([{ change: c, why: "accountable" }, { change: { ...c, title: "Test it", to: "blocked" }, why: "informed" }]))
     .toEqual({ title: "2 tasks changed", body: "Done: Ship it; Blocked: Test it" });
 });
@@ -101,11 +126,25 @@ it("the notice names the change and why the host hears it, and several changes s
 describe("informedNote", () => {
   it("says the host is told only when they are Accountable or Informed", () => {
     expect(informedNote("DROdio", [], "DROdio", [])).toBe("You're told here when it's blocked or done.");
-    expect(informedNote("DROdio", ["Ana"], "Ana", ["drodio", "fern"])).toBe("You're told here when it's blocked or done. fern isn't told yet: Yoke tells only the project's people for now.");
+    expect(informedNote("DROdio", ["Ana"], "Ana", ["drodio", "fern"], undefined, ["fern"])).toBe("You're told here when it's blocked or done. Yoke tells fern in chat when it's blocked or done.");
   });
 
-  it("names once each the agents, and people no longer in the project, who should be told and aren't", () => {
-    expect(informedNote("DROdio", ["Ana"], "Ana", ["cl-106", "ana", "Ben", "CL-106"])).toBe("cl-106 and Ben aren't told yet: Yoke tells only the project's people for now.");
+  it("says Yoke tells the project's agents, once each, under the name the list has", () => {
+    expect(informedNote("DROdio", ["Ana"], "Ana", ["cl-106", "ana", "Wren", "CL-106"], undefined, ["CL-106", "Wren"])).toBe("Yoke tells cl-106 and Wren in chat when it's blocked or done.");
+  });
+
+  it("names once each the agents no longer in the project, and people who left, as not told", () => {
+    expect(informedNote("DROdio", ["Ana"], "Ana", ["cl-106", "ana", "Ben", "CL-106"], undefined, ["fern"])).toBe("cl-106 and Ben aren't told.");
+    expect(informedNote("DROdio", ["Ana"], "Ana", ["cl-106", "fern"], undefined, ["fern"])).toBe("Yoke tells fern in chat when it's blocked or done. cl-106 isn't told.");
+  });
+
+  it("knows an agent by its handle as well as its display name, and claims nothing of agents not yet read", () => {
+    expect(informedNote("DROdio", [], "DROdio", ["cl-106"], undefined, ["cl-106", "Wren"])).toBe("You're told here when it's blocked or done. Yoke tells cl-106 in chat when it's blocked or done.");
+    expect(informedNote("DROdio", [], "DROdio", ["cl-106", "Ben"], undefined, null)).toBe("You're told here when it's blocked or done.");
+  });
+
+  it("never counts a member picked by id, or an Accountable name, as an agent who is told", () => {
+    expect(informedNote("DROdio", [], "fern", [{ id: "m9", name: "fern" }], undefined, ["fern"])).toBe("fern isn't told.");
   });
 
   it("says nothing when the guests it concerns are told, or there is no one", () => {

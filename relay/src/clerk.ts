@@ -1,9 +1,14 @@
 import { createRemoteJWKSet, decodeJwt, errors, importSPKI, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { isEmail } from "./inviteEmail";
+import { personName } from "./text";
 
 /** Clerk's public config (vars) and secret key (a Worker secret). Unset means every Clerk check fails closed. */
 export interface ClerkEnv {
   CLERK_ISSUER?: string;
   CLERK_AUDIENCE?: string;
+  /** The Mac app's own OAuth client, accepted alongside CLERK_AUDIENCE (the client the iPhone and
+   *  web app share). A separate client lets the Mac skip Clerk's consent screen without the others. */
+  CLERK_MAC_AUDIENCE?: string;
   CLERK_JWT_KEY?: string;
   CLERK_SECRET_KEY?: string;
   CLERK_API_URL?: string;
@@ -14,17 +19,18 @@ export interface ClerkEnv {
    */
   CLERK_ALT_ISSUER?: string;
   CLERK_ALT_AUDIENCE?: string;
+  CLERK_ALT_MAC_AUDIENCE?: string;
   CLERK_ALT_JWT_KEY?: string;
   CLERK_ALT_SECRET_KEY?: string;
 }
 
 /** One Clerk instance's settings, in the shape every check and lookup below reads. */
-type Instance = Pick<ClerkEnv, "CLERK_ISSUER" | "CLERK_AUDIENCE" | "CLERK_JWT_KEY" | "CLERK_SECRET_KEY" | "CLERK_API_URL">;
+type Instance = Pick<ClerkEnv, "CLERK_ISSUER" | "CLERK_AUDIENCE" | "CLERK_MAC_AUDIENCE" | "CLERK_JWT_KEY" | "CLERK_SECRET_KEY" | "CLERK_API_URL">;
 
 function instances(env: ClerkEnv): Instance[] {
   const main: Instance = env;
   if (!env.CLERK_ALT_ISSUER || !env.CLERK_ALT_AUDIENCE) return [main];
-  return [main, { CLERK_ISSUER: env.CLERK_ALT_ISSUER, CLERK_AUDIENCE: env.CLERK_ALT_AUDIENCE, CLERK_JWT_KEY: env.CLERK_ALT_JWT_KEY, CLERK_SECRET_KEY: env.CLERK_ALT_SECRET_KEY, CLERK_API_URL: env.CLERK_API_URL }];
+  return [main, { CLERK_ISSUER: env.CLERK_ALT_ISSUER, CLERK_AUDIENCE: env.CLERK_ALT_AUDIENCE, CLERK_MAC_AUDIENCE: env.CLERK_ALT_MAC_AUDIENCE, CLERK_JWT_KEY: env.CLERK_ALT_JWT_KEY, CLERK_SECRET_KEY: env.CLERK_ALT_SECRET_KEY, CLERK_API_URL: env.CLERK_API_URL }];
 }
 
 const trimmed = (issuer: string | undefined) => issuer?.replace(/\/+$/, "");
@@ -56,6 +62,16 @@ export interface Person {
   issuer?: string;
   /** The org's own name, when Clerk gave it. */
   org_name?: string;
+  /** Every address Clerk verified is theirs, as `inviteAddress` writes it. Only `profile` gives these. */
+  verified?: string[];
+}
+
+/** An address as invites keep and compare it, or null when it can't be invited. Plain ASCII only:
+ *  lowercasing some other letters gives ASCII ones, which would let a lookalike pass for the address. */
+export function inviteAddress(email: unknown): string | null {
+  if (typeof email !== "string") return null;
+  const s = email.trim();
+  return /^[\x21-\x7e]+$/.test(s) && isEmail(s) ? s.toLowerCase() : null;
 }
 
 /** Where the person's own photo is: one they uploaded, or one that came with the account they signed
@@ -124,12 +140,16 @@ export async function verifyToken(token: unknown, settings: ClerkEnv): Promise<V
       requiredClaims: ["sub", "exp"],
     });
     if (payload.client_id === undefined && payload.azp === undefined) return refused(token, "no client_id or azp");
-    if (payload.client_id !== undefined && payload.client_id !== env.CLERK_AUDIENCE) return refused(token, "client_id isn't this app");
-    if (payload.azp !== undefined && payload.azp !== env.CLERK_AUDIENCE) return refused(token, "azp isn't this app");
+    // The client is the one named in client_id, else azp; it must be one of this instance's apps,
+    // and every other place that names a client must name that same one.
+    const apps = [env.CLERK_AUDIENCE, env.CLERK_MAC_AUDIENCE].filter((a): a is string => !!a);
+    const app = (payload.client_id ?? payload.azp) as unknown;
+    if (typeof app !== "string" || !apps.includes(app)) return refused(token, `${payload.client_id !== undefined ? "client_id" : "azp"} isn't this app`);
+    if (payload.azp !== undefined && payload.azp !== app) return refused(token, "azp isn't this app");
     if (payload.aud !== undefined) {
       const auds = [payload.aud].flat();
       const issuer = env.CLERK_ISSUER.replace(/\/+$/, "");
-      const matched = auds.includes(env.CLERK_AUDIENCE)
+      const matched = auds.includes(app)
         ? "this app"
         : auds.some((a) => typeof a === "string" && a.replace(/\/+$/, "") === issuer)
           ? "the issuer"
@@ -197,7 +217,7 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
   if (!m) return null;
   const u = m.public_user_data!;
   const email = u.identifier ?? "";
-  const person: Person = { role: m.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || email, email, photo: photoOf(u), issuer: trimmed(env.CLERK_ISSUER) };
+  const person: Person = { role: m.role, name: personName([u.first_name, u.last_name].filter(Boolean).join(" ")), email, photo: photoOf(u), issuer: trimmed(env.CLERK_ISSUER) };
   const org_name = typeof m.organization?.name === "string" ? m.organization.name.trim() : "";
   if (org_name) person.org_name = org_name;
   return person;
@@ -218,13 +238,14 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   const data = await res.json<{
     id?: string; first_name?: string | null; last_name?: string | null; username?: string | null;
     banned?: boolean; locked?: boolean; primary_email_address_id?: string | null;
-    email_addresses?: { id: string; email_address: string }[]; has_image?: boolean; image_url?: string;
+    email_addresses?: { id: string; email_address: string; verification?: { status?: string } | null }[]; has_image?: boolean; image_url?: string;
   }>().catch(() => { throw new ClerkUnavailable("unreadable answer"); });
   if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
   if (data.banned || data.locked) return null;
   const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
-  const name = [data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || email;
-  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER) };
+  const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || "");
+  const verified = (data.email_addresses ?? []).flatMap((e) => (e.verification?.status === "verified" && inviteAddress(e.email_address)) || []);
+  return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER), verified };
 }
 
 /** What a new team is called; the hosted sign-in page names the one it makes the same way. */

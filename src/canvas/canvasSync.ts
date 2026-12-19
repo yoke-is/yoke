@@ -9,6 +9,9 @@ import * as Y from "yjs";
 import { SaveQueue } from "./canvasLogic";
 import { pieces } from "./updatePieces";
 import { fromBase64, toBase64 } from "../base64";
+import { MAX_BYTES, PART_CHARS } from "./wire";
+
+export { MAX_BYTES, PART_CHARS } from "./wire";
 
 /** The fields of an Excalidraw element this code reads; the rest travels as is. */
 export interface El {
@@ -42,10 +45,6 @@ export interface Incoming extends Part {
   role?: "owner" | "collaborator" | "viewer";
 }
 
-/** Base64 characters per part (the Rust side refuses more). */
-export const PART_CHARS = 160_000;
-/** The largest message, decoded. */
-export const MAX_BYTES = 1024 * 1024;
 /** The most one change or catch-up carries, in messages of at most MAX_BYTES:
  *  about 70 relay frames, a seventh of the backlog the relay keeps for canvases. */
 export const SHARED_MAX = 8 * 1024 * 1024;

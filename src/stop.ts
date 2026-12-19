@@ -1,10 +1,10 @@
 import { listen } from "@tauri-apps/api/event";
 import { OctagonX } from "lucide";
 import { call, loadProjects, render } from "./app";
-import { button, h } from "./dom";
+import { button, focusKeyed, h } from "./dom";
 import { icon } from "./components/icons";
 import type { KitchenRef, UiError } from "./logic";
-import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
+import { afterResume, canResume, canRetry, isStopKey, kitchenLine, kitchensUnchecked, nodeUnconfirmed, stopLine, stopSince, stopTitle, type StopState } from "./stopLogic";
 import { stopped, observeStop } from "./stopSignal";
 import { confirmEmergencyStop, dismissEmergencyStop } from "./components/emergencyStop";
 
@@ -135,13 +135,15 @@ export function stopBar(): HTMLElement | null {
   const resume = button("Resume", () => void resumeAll(), "stop-resume");
   if (!canResume(s)) {
     resume.setAttribute("disabled", "");
-    resume.setAttribute("title", "Waiting for every swarm to answer");
+    resume.setAttribute("title", "Waiting for Stop to finish");
   }
   const kitchens = (s.kitchens ?? []).map((k) =>
     h("li", {}, h("span", {}, kitchenLine(k)), canRetry(k) ? button("Retry", () => void stopAll("button"), "stop-retry") : null),
   );
   const unchecked = kitchensUnchecked(s);
   if (unchecked) kitchens.unshift(h("li", {}, h("span", {}, unchecked), button("Retry", () => void stopAll("button"), "stop-retry")));
+  const node = nodeUnconfirmed(s);
+  if (node) kitchens.unshift(h("li", { class: "stop-node" }, h("span", {}, node)));
   const picks = s.by === "unreadable" ? suspendedPicks() : null;
   return h(
     "div",
@@ -180,7 +182,7 @@ function suspendedPicks(): HTMLElement | null {
 /** The toolbar's Stop button (⌘.); hidden while stopped, where the bar has Resume. */
 export function stopButton(): HTMLElement | null {
   if (!stop.state || stop.state.stopped) return null;
-  const b = button([icon(OctagonX), h("span", { class: "bar-word" }, "Stop")], () => confirmEmergencyStop(() => void stopAll("button")), "bar-act stop-act");
+  const b = focusKeyed(button([icon(OctagonX), h("span", { class: "bar-word" }, "Stop")], () => confirmEmergencyStop(() => void stopAll("button")), "bar-act stop-act"), "stop-act");
   b.setAttribute("aria-label", "Stop");
   b.setAttribute("title", "Emergency stop — asks before stopping. ⌘. stops immediately.");
   return b;

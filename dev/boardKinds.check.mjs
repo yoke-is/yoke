@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict';
+// Run: python3 scripts/check-ui.py -- node dev/boardKinds.check.mjs
+// Show: Epics and Tasks narrow the lanes to one kind of card; an epic in a lane is a dark card.
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from 'playwright-core';
+const out = process.env.BOARD_SHOTS ?? mkdtempSync(join(tmpdir(), 'board-kinds-'));
+mkdirSync(out, { recursive: true });
+const tag = process.env.SHOT_TAG ?? 'after';
+const browser = await chromium.launch({ headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(`${process.env.YOKE_MOCK_URL}?hooli=1&signedin=1&silent=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor();
+  await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+  await page.locator('.board-view .card').first().waitFor();
+  await page.screenshot({ path: `${out}/board-kinds-both-${tag}.png` });
+  const kinds = () => page.locator('.board-view .lane .card').evaluateAll((cs) => cs.map((c) => (c.classList.contains('epic-card') ? 'epic' : 'task')));
+  const colours = await page.locator('.board-view .lane .card').evaluateAll((cs) =>
+    cs.map((c) => ({ epic: c.classList.contains('epic-card'), bg: getComputedStyle(c).backgroundColor, title: getComputedStyle(c.querySelector('.t')).color })),
+  );
+  const both = await kinds();
+  assert(both.includes('epic') && both.includes('task'), 'The mock board shows both kinds at first');
+  for (const c of colours) {
+    if (c.epic) assert.equal(c.title, 'rgb(255, 255, 255)', 'An epic card has white words');
+    else assert.equal(c.bg, 'rgb(255, 255, 255)', 'A task card stays white');
+  }
+  assert(colours.some((c) => c.epic && c.bg !== 'rgb(255, 255, 255)'), 'An epic card is dark');
+  await page.locator('.board-kinds [name="show-tasks"]').click();
+  assert.deepEqual([...new Set(await kinds())], ['epic'], 'Unticking Tasks leaves the epics');
+  assert(await page.locator('.board-kinds [name="show-epics"]').isDisabled(), "The one left can't be unticked");
+  await page.screenshot({ path: `${out}/board-kinds-epics-${tag}.png` });
+  await page.locator('.board-kinds [name="show-tasks"]').click();
+  await page.locator('.board-kinds [name="show-epics"]').click();
+  assert.deepEqual([...new Set(await kinds())], ['task'], 'Unticking Epics leaves the tasks');
+  await page.screenshot({ path: `${out}/board-kinds-tasks-${tag}.png` });
+  console.log({ screenshots: out, both: both.length });
+} finally { await browser.close(); }

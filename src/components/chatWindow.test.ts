@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../thread";
 
 const p = { id: "w", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), initBeads: vi.fn(), selectedProject: () => p, state: { role: "host", projects: [p], selected: "w", view: "chat", joined: null, mode: { kind: "view" }, status: new Map(), beads: new Map(), rooms: new Map() } };
@@ -13,6 +14,34 @@ const thread = (n: number) => Array.from({ length: n }, (_, i) => [
 ]).flat();
 
 const turnIds = (view: HTMLElement) => [...new Set([...view.querySelectorAll<HTMLElement>("[data-msg]")].map((n) => n.dataset.msg!.split("#")[0]))];
+
+it("marks exactly the saved Inbox questions and jumps to the newest marked reply in a turn", async () => {
+  const { chat, replaceThread } = await import("../chat");
+  const { chatView, dropScrollers } = await import("./chatView");
+  const { currentInbox } = await import("./inboxView");
+  dropScrollers(new Set());
+  const mark = (text: string) => `${NEEDS_ANSWER_MARKER}\n${text}`;
+  const events: ChatEvent[] = [
+    ...thread(105),
+    { type: "reply", id: "t0", at: 2, file: "older.md", seq: 1, is_final: true, text: mark("Earlier choice?") },
+    { type: "reply", id: "t0", at: 2, file: "newer.md", seq: 2, is_final: true, text: mark("Which account?") },
+    { type: "posted", id: "post", at: 30, file: "post.md", text: mark("Which day?") },
+    { type: "agent_chat", id: "agent", at: 40, from: { name: "eng", project: p.id }, to: { name: "concierge", project: p.id }, text: mark("Which owner?") },
+  ];
+  replaceThread(p.id, events);
+  chat.threads.set(p.id, [...events, { type: "posted", id: "unsaved", at: 50, file: "unsaved.md", text: mark("Only shown?") }]);
+  const view = chatView(p as never);
+  // The project's channels are read before anyone can press a tick.
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  const ticks = [...view.querySelectorAll<HTMLButtonElement>(".rail-answer")];
+  expect(currentInbox().answer.map((item) => item.key)).toEqual(["agent", "post", "t0"]);
+  expect(ticks).toHaveLength(3);
+  ticks.find((tick) => tick.getAttribute("aria-label")?.includes("Which account?"))!.click();
+  expect(chatView(p as never).querySelector('[data-msg="t0#2"].shown')?.textContent).toContain("Which account?");
+  replaceThread(p.id, [...events, { type: "sent", id: "answer", at: 1, to: p.id, label: "AD", text: "Here are the choices." }]);
+  expect(currentInbox().answer).toHaveLength(0);
+  expect(chatView(p as never).querySelectorAll(".rail-answer")).toHaveLength(0);
+});
 
 beforeEach(() => {
   const saved = new Map<string, string>();
@@ -47,6 +76,7 @@ it("draws earlier turns on request, keeping the same button for keyboard focus",
   expect(view.querySelector(".chat-earlier")).toBe(first);
   document.body.replaceChildren(view);
   first.click();
+  document.body.replaceChildren(chatView(p as never));
   const all = chatView(p as never);
   document.body.replaceChildren(all);
   expect(all.querySelector(".chat-earlier")).toBeNull();
@@ -231,6 +261,51 @@ describe("following the end", () => {
     return { box, size, redraw };
   };
   afterEach(() => vi.unstubAllGlobals());
+
+  it("restores the end or saved reading position when switching back triggers two renders", async () => {
+    const { box } = await setup();
+    const { chatView } = await import("./chatView");
+    const other = { ...p, id: "other", name: "Site" };
+    const draw = (project: typeof p) => document.body.replaceChildren(chatView(project as never));
+
+    const reopen = async () => {
+      draw(other);
+      await Promise.resolve();
+      expect(box.isConnected).toBe(false);
+      box.scrollTop = 0; // A browser resets the detached thread's scroll.
+      draw(p);
+      draw(p);
+      await Promise.resolve();
+    };
+
+    expect(box.scrollTop).toBe(1000);
+    await reopen();
+    expect(box.scrollTop).toBe(1000);
+
+    box.scrollTop = 400;
+    box.dispatchEvent(new Event("scroll"));
+    await reopen();
+    expect(box.scrollTop).toBe(400);
+  });
+
+  it("discards a pending pagination offset when a project is left before restoring scroll", async () => {
+    const { box, size, redraw } = await setup();
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    chat.threads.set(p.id, thread(120));
+    await redraw();
+    box.scrollTop = 400;
+    box.dispatchEvent(new Event("scroll"));
+    box.querySelector<HTMLButtonElement>(".chat-earlier")!.click();
+    document.body.replaceChildren(chatView(p as never));
+    document.body.replaceChildren(chatView({ ...p, id: "other" } as never));
+    await Promise.resolve();
+
+    size.height = 2000;
+    box.scrollTop = 0;
+    await redraw();
+    expect(box.scrollTop).toBe(400);
+  });
 
   it("stops following once the reader scrolls up, even a little", async () => {
     const { box, size } = await setup();

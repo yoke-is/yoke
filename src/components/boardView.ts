@@ -1,29 +1,33 @@
-import { call, render, setView, state } from "../app";
+import { call, render, setView, showNotice, state } from "../app";
 import { agents } from "../agents";
 import { agentName, taskBead } from "../agentLogic";
-import { chat, lightFactsChange, messageAuthor, noteBeads, tellConcierge, threadTurns } from "../chat";
+import { chat, lightFactsChange, messageAuthor, noteBeads, projectCooks, sendMessage, tellConcierge, threadTurns } from "../chat";
+import { AGENT_LINE, discussionMessage, discussionOf } from "../epicDiscussionLogic";
+import { agentChatLog } from "../agentChatLogic";
+import { openAgentChatLog } from "./agentChatLogPanel";
 import { workersOf } from "../ownerLogic";
 import { lightCounts, type Bead } from "../boardLogic";
-import { boardView as beadsBoard, type DetailPresentation } from "../board";
-import { h } from "../dom";
+import { boardView as beadsBoard, stopBoard, type DetailPresentation } from "../board";
+import { openLinear } from "./dialogs";
+import { button, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
-import type { Project } from "../logic";
-import { isGuestIn, roleIn } from "../role";
+import type { Project, UiError } from "../logic";
+import { accessIn, isGuestIn, onServer, roleIn } from "../role";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
 import { showInChat } from "./chatView";
 import { focusMemory } from "./memoryView";
 import { referTo } from "./composer";
-import { noticeLine, unreachableBanner, unreachableProblem } from "./status";
+import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
 import { secretLinkButton } from "./secretLinkButton";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
  *  and Chat's pills and work lines when Chat is showing beside a task (a change made in its
  *  drawer, such as an assignment, is read here first). */
-export function onBeads(id: string, beads: Bead[]) {
+export function onBeads(id: string, beads: Bead[], read?: number) {
   const changed = lightFactsChange(id, lightCounts(beads));
-  const news = noteBeads(id, beads);
+  const news = noteBeads(id, beads, read);
   if (changed || (news && state.view === "chat")) render();
 }
 
@@ -44,21 +48,83 @@ function roster(p: Project): string[] {
   return list.map((a) => agentName(p, a, agents.aliases[p.id]));
 }
 
+/** The agents Yoke tells of a task on whose Informed list they are, by handle and by the name
+ *  the agents panel shows; null until the project's agents are read. */
+function informedAgents(p: Project): string[] | null {
+  const st = state.status.get(p.id);
+  if (!st || typeof st !== "object" || !("agents" in st)) return null;
+  return st.agents.filter((a) => a.role !== "sous").flatMap((a) => [a.name, agentName(p, a, agents.aliases[p.id])]);
+}
+
 export function taskDetailsView(p: Project, close: () => void, showLabel: (label: string) => void): HTMLElement {
   return content(p, {close, showLabel});
 }
 
 function content(p: Project, presentation?: DetailPresentation) {
-  return beadsBoard(p, call, isGuestIn(p.id), (text) => tellConcierge(p, text), (beads) => onBeads(p.id, beads), {
+  // A project on the server has no Concierge to tell: its people and agents see the change itself.
+  return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || tellConcierge(p, text), (beads, read) => onBeads(p.id, beads, read), {
+    server: () => {
+      const s = onServer(p.id);
+      return s && { write: !!state.joined?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
+    },
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
+    discussion: (id) => discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? [])),
+    // A Viewer reads the discussion; anyone who may write in the chat may post to it.
+    mayDiscuss: () => accessIn(p.id) !== "viewer",
+    discuss: async (id, words) => {
+      const { message, recipient } = discussionMessage(id, words, projectCooks(p));
+      // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
+      chat.sendError.delete(p.id);
+      return (await sendMessage(p, message, undefined, false, recipient)) ? null : (chat.sendError.get(p.id) ?? "Not sent.");
+    },
     messageAuthor: (id) => messageAuthor(p.id, id),
     media: (id, sources) => taskMedia(threadTurns(p.id), id, sources),
-    show: (key) => showInChat(p.id, key),
+    // An agent's line to another agent is kept in the agent-to-agent chat log, not the chat.
+    show: (key) => (key.startsWith(AGENT_LINE) ? openAgentChatLog(p.id) : showInChat(p.id, key)),
     refer: (id) => referTo(p, id),
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
-  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p));
+    omittedBeads: () => (isGuestIn(p.id) ? (state.joined?.omitted_open_beads ?? state.joined?.omitted_beads ?? 0) : 0),
+  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p), () => informedAgents(p));
+}
+
+const syncing = new Set<string>();
+export function syncButton(p: Project) {
+  const tracker = p.task_tracker ?? "beads";
+  const label = tracker === "linear" ? "Linear sync" : tracker === "postgres" ? "Refresh" : "GitHub sync";
+  const sync = async () => {
+    if (syncing.has(p.id)) return;
+    syncing.add(p.id);
+    render();
+    try {
+      const count = await call<number>("sync_project_tasks", { id:p.id, tracker });
+      if (state.selected === p.id) {
+        stopBoard();
+        showNotice(`${label} complete. ${count} ${count === 1 ? "issue" : "issues"} on this Board.`);
+      }
+    } catch (e) {
+      showNotice((e as UiError).message || "Sync failed. Check the project tracker.");
+    } finally {
+      syncing.delete(p.id);
+      render();
+    }
+  };
+  const start = () => {
+    if (tracker !== "beads") return void sync();
+    const dialog = h("dialog", { class: "project-registry", "aria-label": label },
+      h("h2", {}, "Sync with GitHub Issues?"),
+      h("p", {}, `Beads will import GitHub issues and publish local tasks from ${p.name} to its configured GitHub repository. Anyone with access to that repository can read those issues.`),
+      h("div", { class:"registry-actions" },
+        button("Cancel", () => dialog.close()),
+        button("Sync with GitHub", () => { dialog.close(); void sync(); }, "primary")));
+    dialog.addEventListener("close", () => dialog.remove());
+    document.body.append(dialog);
+    dialog.showModal();
+  };
+  const b = button(syncing.has(p.id) ? "Syncing…" : label, start, "btn");
+  b.disabled = syncing.has(p.id);
+  return b;
 }
 
 /** Mockup C's board (epic strip, four lanes, card drawer) under the shared toolbar. */
@@ -66,5 +132,9 @@ export function boardView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
   const omitted = isGuestIn(p.id) ? (state.joined?.omitted_beads ?? 0) : 0;
   const note = omitted ? h("p", { class: "notice" }, `${omitted} more task${omitted === 1 ? "" : "s"} on the host's board didn't fit and aren't shown here.`) : null;
-  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), note, content(p));
+  const linear = p.task_tracker === "linear";
+  const tracker = isGuestIn(p.id) ? null :
+    h("div", { class: "board-tracker" }, linear ? "Tasks in Linear" : p.task_tracker === "postgres" ? "Tasks in Postgres" : "Tasks in Beads",
+      p.task_tracker === "postgres" ? null : button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"), syncButton(p));
+  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), reviewLine(), note, tracker, content(p));
 }

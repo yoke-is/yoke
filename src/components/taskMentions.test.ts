@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const app = {
@@ -30,7 +31,7 @@ async function load() {
   const { composer } = await import("./composer");
   app.render.mockImplementation(() => document.body.replaceChildren(composer(p as never)));
   app.render();
-  const box = document.querySelector<HTMLTextAreaElement>("textarea")!;
+  const box = document.querySelector<TextBox>(".vc-text")!;
   const type = (value: string) => {
     box.value = value;
     box.setSelectionRange(value.length, value.length);
@@ -63,6 +64,13 @@ describe("task mentions in the composer", () => {
     await flush();
     expect(app.call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ text: "re: yoke-msd7 look at" }));
     expect(document.querySelector(".task-mentions .bead-pill")).toBeNull();
+  });
+
+  it("names suggested tasks and epics by their display ids, without the raw yoke- id", async () => {
+    const { type } = await load();
+    type("@msd7");
+    const rows = [...document.querySelectorAll('.mentions [role="option"]')].map((li) => li.textContent);
+    expect(rows).toEqual(["@epic-msd7 Epic", "@task-msd7.1 Task"]);
   });
 
   it("looks up a task by its display alias and sends the canonical id", async () => {
@@ -101,10 +109,11 @@ describe("task mentions in the composer", () => {
     expect(document.querySelector<HTMLElement>(".mentions")!.hidden).toBe(true);
   });
 
-  it("doesn't list the whole graph on a bare @; guests can reference shared tasks without agent choices", async () => {
+  it("lists tasks and epics on a bare @ by their display ids; guests can reference shared tasks without agent choices", async () => {
     const { type } = await load();
     type("@");
     expect(document.querySelector(".mentions")?.textContent).not.toContain("yoke-msd7");
+    expect([...document.querySelectorAll(".mentions .mention-group-title")].map((t) => t.textContent)).toEqual(expect.arrayContaining(["Epics", "Tasks"]));
     app.state.role = "guest";
     try {
       type("@msd7");
