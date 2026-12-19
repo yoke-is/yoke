@@ -47,6 +47,11 @@ path = "src/bin/yoke-live.rs"
 required-features = ["dev-tools"]
 
 [[bin]]
+name = "yoke-knightwatch-app"
+path = "src/bin/yoke-knightwatch-app.rs"
+required-features = ["dev-tools"]
+
+[[bin]]
 name = "yoke-memory"
 path = "src/bin/yoke-memory.rs"
 required-features = ["dev-tools"]
@@ -104,6 +109,9 @@ hmac = "0.12"
 # Pairing a phone: the control room's link as a QR code.
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 base64 = "0.22"
+# GitHub App JWTs use the same ring implementation already used by TLS.
+ring = "0.17"
+zeroize = "1"
 getrandom = "0.2"
 # Host setup: checking kitchen's signed and bd's checksummed releases.
 sha2 = "0.10"
@@ -116,6 +124,8 @@ unicode-normalization = "0.1"
 [target.'cfg(target_os = "macos")'.dependencies]
 # Sign-in: the refresh token in the Keychain, under an access list that trusts Yoke.
 security-framework = "3.7"
+security-framework-sys = "2.17"
+core-foundation = "0.10"
 # Dock banners whose clicks come back (attention.rs).
 mac-notification-sys = "0.6"
 # Local snapshots of this window's selected content, also used by voice on macOS.

@@ -1,7 +1,7 @@
 //! Reviews new PR heads on their own for projects set to Automatic: about once a minute it
 //! reads each such repository's open PRs, queues every head it hasn't seen, and runs the
-//! oldest queued review, one at a time, with the local Knightwatch CLI (`--no-post` until a
-//! posting account is set up). A review the person asks for in the Deploy tab joins the same
+//! oldest queued review, one at a time, with the local Knightwatch CLI (`--no-post`). A separate
+//! configured GitHub App may post its result afterwards. A review asked for in Deploy joins the same
 //! queue, ahead of the automatic ones, in Automatic and On request projects; Off refuses it and
 //! drops one still waiting. The queue is kept in `knightwatch-queue.json` so a head is
 //! reviewed once across restarts; a review that was running when Yoke quit runs again. One
@@ -103,6 +103,10 @@ pub struct Project {
 pub trait Review: Send {
     /// `Some(succeeded)` once it has ended.
     fn finished(&mut self) -> Option<bool>;
+    /// The local review completed, but publication was not confirmed.
+    fn posting_failed(&self) -> bool {
+        false
+    }
     /// End it and anything it started.
     fn cancel(&mut self);
 }
@@ -179,8 +183,14 @@ impl Runner {
             let entries = inner.entries.get_or_insert_with(|| load(&self.dir));
             let before = entries.clone();
             if let Some(ended) = inner.running.as_mut().and_then(|r| r.finished()) {
+                let state = if ended {
+                    State::Done
+                } else if inner.running.as_ref().is_some_and(|r| r.posting_failed()) {
+                    State::PostFailed
+                } else {
+                    State::Failed
+                };
                 inner.running = None;
-                let state = if ended { State::Done } else { State::Failed };
                 for e in entries.iter_mut().filter(|e| e.state == State::Running) {
                     e.state = state;
                 }
@@ -566,6 +576,64 @@ impl Review for Cli {
     }
 }
 
+/// The CLI exits before a posting-only worker can load the App credential. Network requests
+/// do not hold the runner lock, so Stop can prevent posting while authentication is in flight.
+struct Posting {
+    cli: Cli,
+    poster: Option<Box<dyn FnOnce() -> Result<(), &'static str> + Send>>,
+    receiver: Option<std::sync::mpsc::Receiver<bool>>,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl Review for Posting {
+    fn finished(&mut self) -> Option<bool> {
+        if let Some(receiver) = &self.receiver {
+            return match receiver.try_recv() {
+                Ok(done) => Some(done),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(_) => Some(false),
+            };
+        }
+        match self.cli.finished() {
+            Some(true) => {
+                let (sender, receiver) = std::sync::mpsc::channel();
+                self.receiver = Some(receiver);
+                let poster = self.poster.take()?;
+                // one-shot: publish this completed review, checking cancellation before each request.
+                std::thread::spawn(move || {
+                    let result = poster();
+                    if let Err(message) = result {
+                        crate::applog::write(&format!("Knightwatch: the local review ended, but App posting failed: {message}"));
+                    }
+                    let _ = sender.send(result.is_ok());
+                });
+                None
+            }
+            other => other,
+        }
+    }
+    fn posting_failed(&self) -> bool {
+        self.receiver.is_some()
+    }
+    fn cancel(&mut self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.cli.cancel();
+    }
+}
+impl Drop for Posting {
+    fn drop(&mut self) {
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+// Saved queue data cannot turn the review agent into a credential-bearing poster.
+fn local_args(job: &Job) -> Vec<String> {
+    let mut local = job.clone();
+    local.post = false;
+    local.args()
+}
+
 /// Run `cmd` in the person's login shell, so it finds the tools their Terminal does.
 fn login_shell(cmd: &str) -> std::process::Command {
     use std::os::unix::process::CommandExt;
@@ -634,15 +702,27 @@ impl World for Live<'_> {
     }
 
     fn start(&self, job: &Job) -> Result<Box<dyn Review>, String> {
+        let home = std::env::var_os("HOME").ok_or("This Mac has no home directory.")?;
+        let snapshot = crate::knightwatch_post::Snapshot::new(Path::new(&home), job);
         let tool = crate::knightwatch_setup::tool_path(self.bridge.store().dir());
         let mut words = vec![crate::quote::sh_quote(&tool.to_string_lossy())];
-        words.extend(job.args().iter().map(|a| crate::quote::sh_quote(a)));
+        words.extend(local_args(job).iter().map(|a| crate::quote::sh_quote(a)));
         let child = login_shell(&format!("exec {}", words.join(" ")))
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .map_err(|e| e.to_string())?;
-        Ok(Box::new(Cli(child)))
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = cancelled.clone();
+        let job = job.clone();
+        Ok(Box::new(Posting {
+            cli: Cli(child),
+            poster: Some(Box::new(move || {
+                crate::knightwatch_post::completed(&job, &snapshot, &stopped)
+            })),
+            receiver: None,
+            cancelled,
+        }))
     }
 }
 
@@ -665,6 +745,69 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
+
+    #[test]
+    fn saved_post_flags_cannot_give_the_review_subprocess_posting_access() {
+        for post in [false, true] {
+            let target = Job {
+                repo: "acme/widgets".into(),
+                pr: 7,
+                head: "a".repeat(40),
+                base: "b".repeat(40),
+                post,
+            };
+            assert_eq!(
+                local_args(&target).last().map(String::as_str),
+                Some("--no-post")
+            );
+        }
+    }
+
+    #[test]
+    fn a_posting_worker_does_not_hold_up_stop() {
+        use std::os::unix::process::CommandExt;
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let check = cancelled.clone();
+        let (started, begun) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let mut review = Posting {
+            cli: Cli(child),
+            cancelled,
+            receiver: None,
+            poster: Some(Box::new(move || {
+                started.send(()).unwrap();
+                wait.recv().unwrap();
+                if check.load(Ordering::SeqCst) {
+                    Err("Stopped")
+                } else {
+                    Ok(())
+                }
+            })),
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while review.receiver.is_none() && std::time::Instant::now() < deadline {
+            assert_eq!(review.finished(), None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        begun.recv_timeout(Duration::from_secs(5)).unwrap();
+        review.cancel();
+        // Releasing only after cancel returns proves it didn't join a slow posting worker.
+        release.send(()).unwrap();
+        loop {
+            if let Some(done) = review.finished() {
+                assert!(!done);
+                assert!(review.posting_failed());
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 
     #[derive(Default)]
     struct Flags {
