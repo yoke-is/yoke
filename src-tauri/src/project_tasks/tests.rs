@@ -704,4 +704,10 @@ fn the_tasks_bd_doesnt_take_are_listed_and_the_others_still_named() {
         (vec!["tt-2".to_string()], vec!["tt-3".to_string()])
     );
     assert_ne!(bd.tasks().unwrap()["tt-3"].fields["title"], "Forced");
+    // Nobody changed tt-2 in bd, so a later run doesn't say they did.
+    let again = mirror(&bd, &server, done.seq).unwrap();
+    assert_eq!(
+        (again.not_taken, again.put_back),
+        (vec!["tt-2".to_string()], vec![])
+    );
 }

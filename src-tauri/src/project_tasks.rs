@@ -57,8 +57,6 @@ const LEFT_OUT: &[&str] = &[
     "dependent_count",
     "comment_count",
 ];
-/// Statuses the project server may give a task, as bd names them.
-const STATUS_IN_BD: &[(&str, &str)] = &[("done", "closed")];
 /// Set when a task is made. bd never changes them, so a copy isn't compared by them.
 const MADE: &[&str] = &["created_at", "created_by"];
 
@@ -354,12 +352,12 @@ impl Task {
             .remove("id")
             .and_then(|v| v.as_str().map(str::to_string));
         fields.retain(|k, _| FIELDS.contains(&k.as_str()) || k == "parent" || k == "dependencies");
-        let said = fields.get("status").and_then(Value::as_str);
-        if let Some(&(_, status)) = STATUS_IN_BD.iter().find(|(s, _)| Some(*s) == said) {
-            fields.insert("status".into(), json!(status));
+        // The server's `done` is bd's `closed`.
+        if fields.get("status").and_then(Value::as_str) == Some("done") {
+            fields.insert("status".into(), json!("closed"));
             // bd gives a closed task with no time it closed the time it took it, so it would never
             // match: it closed when it last changed.
-            if status == "closed" && fields.get("closed_at").is_none_or(Value::is_null) {
+            if fields.get("closed_at").is_none_or(Value::is_null) {
                 let at = fields.get("updated_at").cloned().unwrap_or_default();
                 fields.insert("closed_at".into(), at);
             }
@@ -725,6 +723,7 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
         .filter(|t| !now.get(&t.id).is_some_and(|n| n.same(t)))
         .map(|t| t.id.clone())
         .collect();
+    done.put_back.retain(|id| !done.not_taken.contains(id));
     Ok(done)
 }
 
