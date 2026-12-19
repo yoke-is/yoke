@@ -53,7 +53,7 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
     if (e.type === "reply" && e.is_final) {
       const at = replyAt(t, e);
       const named = mention(e.text, at);
-      if (named.mentionsYou || (ours && (isUrgent(e.text) || needsAnswer(e.text) || !isRoomConversation(e.text)))) out.push({ key: `reply|${e.id}|${e.file}`, who: e.from || t.label, text: e.text, ...named });
+      if (named.mentionsYou || (ours && (isUrgent(e.text) || needsAnswer(e.text) || !isRoomConversation(e.text)))) out.push({ key: `reply|${e.id}|${e.file}`, who: ours ? t.label : e.from || t.label, text: e.text, ...named });
     }
     if (e.type === "bot" && e.role === "bot") {
       const named = mention(e.text, replyAt(t, e));
@@ -101,10 +101,12 @@ export class Attention {
     for (const i of fresh) unread.add(i.key);
     this.unread.set(thread, unread);
     if (o.inFront) return null;
-    const mention = fresh.filter((i) => i.mentionsYou).at(-1);
+    const mentions = fresh.filter((i) => i.mentionsYou);
+    const mention = mentions.at(-1);
     if (mention) {
       this.bannerAt.set(thread, o.now);
-      return { thread, title: `${mention.who} mentioned you`, body: firstLine(mention.text), ...(mention.message ? { message: mention.message } : {}) };
+      const more = mentions.length > 1 ? ` (+${mentions.length - 1} more)` : "";
+      return { thread, title: `${mention.who} mentioned you${more}`, body: firstLine(mention.text), ...(mention.message ? { message: mention.message } : {}) };
     }
     if (o.now - (this.bannerAt.get(thread) ?? -Infinity) < QUIET_MS) return null;
     this.bannerAt.set(thread, o.now);

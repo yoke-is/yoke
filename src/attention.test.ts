@@ -140,6 +140,30 @@ describe("Attention", () => {
     expect(itemsIn(events, sam, "AD", ["Sam"]).some((i) => i.mentionsYou)).toBe(false);
   });
 
+  it("names how many more mentions came with the one a banner shows", () => {
+    const answer = (id: string, text: string): ChatEvent => ({ ...reply(id, text), from: "Dragon" } as ChatEvent);
+    const a = new Attention();
+    const me = { ...away, me: ["Sam"] };
+    a.observe("G", [], sam, me);
+    const banner = a.observe("G", [sent("a"), answer("a", "@Sam first"), sent("b"), answer("b", "@Sam second")], sam, me);
+    expect(banner).toMatchObject({ title: "Dragon mentioned you (+1 more)", body: "@Sam second", message: "b#0" });
+  });
+
+  it("tells the viewer a Concierge post or a bot's answer to someone else mentioned them", () => {
+    const posted: ChatEvent = { type: "posted", id: "p1", at: 3, file: "p1.md", text: "Review done. @Sam please merge." };
+    expect(itemsIn([posted], HOST, "AD", ["Me"])).toEqual([{ key: "posted|p1", who: "AD", text: posted.text }]);
+    expect(itemsIn([posted], sam, "AD", ["Sam"])).toEqual([{ key: "posted|p1", who: "AD", text: posted.text, mentionsYou: true, message: "p1#0" }]);
+    const ask: ChatEvent = { type: "bot", id: "q", at: 1, alias: "jira", role: "me", from: "", text: "status?", author: HOST };
+    const said: ChatEvent = { type: "bot", id: "q", at: 2, alias: "jira", role: "bot", from: "Jira", text: "@Sam owns it." };
+    expect(itemsIn([ask, said], sam, "AD", ["Sam"]).find((i) => i.key.startsWith("bot|"))).toMatchObject({ who: "Jira", mentionsYou: true, message: "q#0" });
+    expect(itemsIn([ask, said], sam, "AD", ["Bo"]).some((i) => i.key.startsWith("bot|"))).toBe(false);
+  });
+
+  it("names an answer to the viewer's own message by the agent it went to, as before", () => {
+    const answer = { ...reply("a", "Done."), from: "Dragon" } as ChatEvent;
+    expect(itemsIn([sent("a"), answer], HOST).at(-1)?.who).toBe("AD");
+  });
+
   it("gives a thread one banner per quiet spell, naming how many more came", () => {
     const a = new Attention();
     a.observe("Y", [], HOST, away);
