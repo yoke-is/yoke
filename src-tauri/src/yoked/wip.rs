@@ -298,25 +298,31 @@ impl Wip {
         }
         let over = format!("GIT_ALLOW_PROTOCOL={}", self.protocols);
         let to = format!("{commit}:refs/heads/{branch}");
-        // An agent may amend what was already pushed. That replaces the branch only while it is
-        // exactly where this Mac left it.
-        let ours = last.map(|c| format!("--force-with-lease=refs/heads/{branch}:{c}"));
-        let mut args = vec![
-            "push",
-            "--porcelain",
-            "--no-follow-tags",
-            "--recurse-submodules=no",
-        ];
-        args.extend(ours.as_deref());
-        args.extend(["--", work.remote, &to]);
-        let out = self.git(&repo, &[&over], &args, NETWORK)?;
+        let send = |more: Option<&str>| {
+            let mut args = vec![
+                "push",
+                "--porcelain",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+            ];
+            args.extend(more);
+            args.extend(["--", work.remote, &to]);
+            self.git(&repo, &[&over], &args, NETWORK)
+        };
         let behind = |l: &str| {
             l.starts_with('!')
                 && ["(fetch first)", "(non-fast-forward)", "(stale info)"]
                     .iter()
                     .any(|why| l.contains(why))
         };
-        if !out.success() && out.stdout.lines().any(behind) {
+        let refused = |out: &Output| !out.success() && out.stdout.lines().any(behind);
+        let mut out = send(None)?;
+        // An agent may amend what was already pushed. That replaces the branch only while it is
+        // exactly where this Mac left it.
+        if let Some(c) = last.filter(|_| refused(&out)) {
+            out = send(Some(&format!("--force-with-lease=refs/heads/{branch}:{c}")))?;
+        }
+        if refused(&out) {
             return Ok(Pushed::Behind);
         }
         Self::ok(out, "pushing the work")?;
@@ -432,6 +438,14 @@ mod tests {
         let c = git(&agent, &["rev-parse", "HEAD"]);
         assert_eq!(r.push(), Ok(Pushed::Commit(c.clone())));
         assert_eq!(git(&remote, &["rev-parse", "yoke/t-1"]), c);
+        // The branch was deleted, then this Mac went down after a push but before saving it.
+        git(&remote, &["branch", "-q", "-D", "yoke/t-1"]);
+        let c = commit(&agent, "again");
+        assert_eq!(r.push(), Ok(Pushed::Commit(c)));
+        commit(&agent, "unsaved");
+        git(&agent, &["push", "-q", &r.remote, "HEAD:yoke/t-1"]);
+        let next = commit(&agent, "after");
+        assert_eq!(r.push(), Ok(Pushed::Commit(next)));
     }
 
     #[test]

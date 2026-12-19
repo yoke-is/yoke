@@ -49,6 +49,8 @@ type Row = {
   requester: string;
   fence: number;
   expires: number;
+  /** How its Stop ended. On the board, how one would end now: null while its last Mac may still be
+   *  working on it and can be asked. */
   outcome: Outcome | null;
 };
 
@@ -160,8 +162,7 @@ export class Leases {
     this.mayStop(user, r);
     if (r.state === "done") return { task, outcome: "already_finished" };
     if (r.state === "stopping" || r.state === "stopped") return { task, outcome: r.outcome };
-    // On the board with an outcome, it was stopped and allowed again, and no Mac has had it since.
-    const outcome = r.state === "board" && r.outcome ? "cancelled" : null;
+    const outcome = r.state === "board" ? r.outcome : null;
     this.sql.exec("UPDATE leases SET state = ?, outcome = ? WHERE task = ?", outcome ? "stopped" : "stopping", outcome, task);
     this.record(user, "stop", task, { outcome });
     return { task, outcome };
@@ -181,20 +182,22 @@ export class Leases {
     const r = this.row(task);
     if (!r || r.state !== "stopped") throw new LeaseRefused("not_stopped", 409);
     this.mayStop(user, r);
-    this.sql.exec("UPDATE leases SET state = 'board' WHERE task = ?", task);
+    this.sql.exec("UPDATE leases SET state = 'board', outcome = ? WHERE task = ?", r.outcome === "unconfirmed" ? "unconfirmed" : "cancelled", task);
     this.record(user, "stop.lifted", task, {});
   }
 
   /** The node was removed from its person's account and will never answer: what it held goes back to
-   *  the board, and a Stop it hadn't answered ends as unconfirmed. */
+   *  the board, and a Stop it hadn't answered, or one that comes before another Mac takes the work,
+   *  ends as unconfirmed. */
   removed(by: Node): void {
+    this.sql.exec("UPDATE leases SET outcome = 'unconfirmed' WHERE state = 'board' AND outcome IS NULL AND user = ? AND node = ?", by.user, by.node);
     const held = this.sql.exec<Row>("SELECT * FROM leases WHERE state IN ('leased', 'stopping') AND user = ? AND node = ? ORDER BY task", by.user, by.node).toArray();
     for (const r of held) {
-      if (r.state === "leased") {
-        this.sql.exec("UPDATE leases SET state = 'board' WHERE task = ?", r.task);
+      const state = r.state === "leased" ? "board" : "stopped";
+      this.sql.exec("UPDATE leases SET state = ?, outcome = 'unconfirmed' WHERE task = ?", state, r.task);
+      if (state === "board") {
         this.record(r.user, "lease.ended", r.task, { node: r.node, agent: r.agent });
       } else {
-        this.sql.exec("UPDATE leases SET state = 'stopped', outcome = 'unconfirmed' WHERE task = ?", r.task);
         this.record(r.user, "stop", r.task, { outcome: "unconfirmed", node: r.node });
       }
     }

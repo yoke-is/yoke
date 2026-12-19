@@ -154,6 +154,23 @@ describe("Stop", () => {
     expect(leases.renew(ben, [{ task: "t-3", fence }]).lost).toEqual([]);
   }));
 
+  it("never waits for a removed Mac, nor says its work was cancelled", () => within(({ leases, clock }) => {
+    leases.take(ana, "t-1", "app", "ana");
+    clock.now += 10 * MINUTE;
+    leases.sweep();
+    leases.take(ana, "t-2", "app", "ana");
+    leases.removed(ana);
+    for (const task of ["t-1", "t-2"]) {
+      expect(leases.stop("ana", task).outcome).toBe("unconfirmed");
+      leases.allow("ana", task);
+      expect(leases.stop("ana", task).outcome).toBe("unconfirmed");
+      leases.allow("ana", task);
+      // Another Mac has it now, and can be asked.
+      leases.take(ben, task, "web", "ben");
+      expect(leases.stop("ben", task).outcome).toBeNull();
+    }
+  }));
+
   it("is the requester's or the agent's owner's alone, and only they lift it", () => within(({ leases }) => {
     for (const [task, user] of [["t-1", "ana"], ["t-2", "cy"]] as const) {
       // Ana's agent, at Cy's request.
