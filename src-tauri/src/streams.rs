@@ -320,6 +320,59 @@ impl Streams {
         Ok(None)
     }
 
+    /// End every stream of `project`, as when its sharing stops or it is forgotten, each through
+    /// the relay and room it was made in (`api_for(relay, room)`). Each goes as `stop` does: kept,
+    /// with its key and secret, until the relay confirms. Gives the ids still waiting on that.
+    pub fn end_project<B>(
+        &self,
+        project: &str,
+        api_for: impl Fn(&str, &str) -> B,
+    ) -> Result<Vec<String>, String>
+    where
+        B: std::ops::Deref,
+        B::Target: StreamApi + Sized,
+    {
+        self.end_where(|s| s.project == project, api_for)
+    }
+
+    /// End every stream made in relay room `room`, as when that room is deleted, the same way.
+    pub fn end_in_room<B>(
+        &self,
+        room: &str,
+        api_for: impl Fn(&str, &str) -> B,
+    ) -> Result<Vec<String>, String>
+    where
+        B: std::ops::Deref,
+        B::Target: StreamApi + Sized,
+    {
+        self.end_where(|s| s.room == room, api_for)
+    }
+
+    fn end_where<B>(
+        &self,
+        ours: impl Fn(&Saved) -> bool,
+        api_for: impl Fn(&str, &str) -> B,
+    ) -> Result<Vec<String>, String>
+    where
+        B: std::ops::Deref,
+        B::Target: StreamApi + Sized,
+    {
+        let ours: Vec<Saved> = {
+            let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+            self.load()?.into_iter().filter(|s| ours(s)).collect()
+        };
+        let mut left = Vec::new();
+        for s in ours {
+            if self
+                .stop(&s.project, &s.id, &*api_for(&s.relay, &s.room))?
+                .is_some()
+            {
+                left.push(s.id);
+            }
+        }
+        Ok(left)
+    }
+
     /// Change who can open stream `id`. Narrowing ends exposure, so it is allowed while everything
     /// is stopped; widening isn't, and never takes a stream made for members to anyone.
     pub fn set_visibility(
@@ -621,6 +674,87 @@ mod tests {
         assert!(s.list("p").unwrap().is_empty());
         assert_eq!(s.unfinished().unwrap(), vec![("p".into(), view.id.clone())]);
         assert_eq!(s.list("p").unwrap()[0].state, StreamState::Stopping);
+    }
+
+    #[test]
+    fn ending_a_project_ends_each_of_its_streams_and_keeps_one_the_relay_didnt_confirm() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let one = s
+            .create("p", PLACE, Visibility::Anyone, true, &api, &|| true)
+            .unwrap();
+        let two = s
+            .create("p", PLACE, Visibility::Members, false, &api, &|| true)
+            .unwrap();
+        let other = s
+            .create("q", PLACE, Visibility::Members, false, &api, &|| true)
+            .unwrap();
+        // The relay confirms the first end and doesn't answer the second.
+        let ends = RefCell::new(0);
+        let left = s
+            .end_project("p", |relay, room| {
+                assert_eq!((relay, room), (PLACE.relay, PLACE.room));
+                *ends.borrow_mut() += 1;
+                *api.end_fails.borrow_mut() = *ends.borrow() > 1;
+                &api
+            })
+            .unwrap();
+        assert_eq!(left, vec![two.id.clone()]);
+        let p = s.list("p").unwrap();
+        assert_eq!(p.len(), 1);
+        assert_eq!(
+            (p[0].id.as_str(), p[0].state),
+            (two.id.as_str(), StreamState::Stopping)
+        );
+        // The kept one still has its key and secret, for the retry; the ended one's are gone.
+        let saved = file(&dir);
+        assert!(!saved.contains(&one.id));
+        assert!(saved.contains(&two.id));
+        assert_eq!(s.list("q").unwrap()[0].id, other.id);
+        assert_eq!(
+            s.unfinished().unwrap(),
+            vec![("p".to_string(), two.id.clone())]
+        );
+        let stops: Vec<_> = log(&dir)
+            .into_iter()
+            .filter(|l| l["action"] == "stream_stop")
+            .collect();
+        assert_eq!(stops.len(), 1);
+        assert_eq!(stops[0]["stream"], one.id.as_str());
+        assert!(stops[0]["undo"].as_str().unwrap().contains("new stream"));
+    }
+
+    #[test]
+    fn deleting_a_room_ends_only_the_streams_made_in_it() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        let here = s
+            .create("p", PLACE, Visibility::Members, false, &api, &|| true)
+            .unwrap();
+        let elsewhere = Place {
+            relay: PLACE.relay,
+            room: "fedcba9876543210fedcba9876543210",
+        };
+        let kept = s
+            .create("p", elsewhere, Visibility::Members, false, &api, &|| true)
+            .unwrap();
+        assert!(s.end_in_room(PLACE.room, |_, _| &api).unwrap().is_empty());
+        let left = s.list("p").unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, kept.id);
+        assert!(api.sent.borrow().contains(&format!("DELETE {}", here.id)));
+    }
+
+    #[test]
+    fn ending_a_project_also_ends_a_stream_whose_create_never_got_an_answer() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        *api.unsure.borrow_mut() = true;
+        let _ = s.create("p", PLACE, Visibility::Anyone, true, &api, &|| true);
+        *api.unsure.borrow_mut() = false;
+        assert!(s.end_project("p", |_, _| &api).unwrap().is_empty());
+        assert!(s.unfinished().unwrap().is_empty());
+        assert!(api.sent.borrow().last().unwrap().starts_with("DELETE "));
     }
 
     #[test]
