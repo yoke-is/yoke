@@ -1024,6 +1024,21 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
     assert_eq!(body(&r)["result"], key.id());
     let r = c.ask("s1", "node.status", json!({}));
     assert_eq!(body(&r)["paired"]["node"], key.id());
+
+    // An agent can write the file, but naming another server there, with nothing confirmed,
+    // leaves the node paired with none.
+    let file = super::pairing::Paired::path(&n.dir);
+    let good = fs::read_to_string(&file).unwrap();
+    fs::write(
+        &file,
+        good.replace("https://yoke.is", "https://evil.example"),
+    )
+    .unwrap();
+    let r = c.ask("s1b", "node.status", json!({}));
+    assert_eq!(body(&r)["paired"], Value::Null, "{r:?}");
+    fs::write(&file, good).unwrap();
+    let r = c.ask("s1c", "node.status", json!({}));
+    assert_eq!(body(&r)["paired"]["server"], "https://yoke.is");
     let r = c.ask("p6", "node.unpaired", json!({}));
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     let r = c.ask("s2", "node.status", json!({}));
@@ -1071,9 +1086,8 @@ fn post(ws: &mut ServerSide, v: Value) {
     ws.send(tungstenite::Message::text(v.to_string())).unwrap();
 }
 
-/// Accept the node's connection within a few seconds, check its signature over a fresh
-/// challenge, and say hello.
-fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) -> ServerSide {
+/// Accept the node's connection within a few seconds.
+fn accept(l: &std::net::TcpListener) -> ServerSide {
     l.set_nonblocking(true).unwrap();
     let until = Instant::now() + Duration::from_secs(10);
     let tcp = loop {
@@ -1086,12 +1100,18 @@ fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) ->
     tcp.set_nonblocking(false).unwrap();
     tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut path = String::new();
-    let mut ws = tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
+    let ws = tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
         path = r.uri().to_string();
         Ok(a)
     })
     .unwrap();
     assert_eq!(path, "/api/nodes/connect?user=user_abc");
+    ws
+}
+
+/// Accept the node's connection, check its signature over a fresh challenge, and say hello.
+fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) -> ServerSide {
+    let mut ws = accept(l);
     post(&mut ws, json!({"type": "challenge", "nonce": nonce}));
     let auth = frame(&mut ws);
     assert_eq!(
@@ -1103,10 +1123,18 @@ fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) ->
     let sig = URL_SAFE_NO_PAD
         .decode(auth["sig"].as_str().unwrap())
         .unwrap();
-    let message = super::pairing::connecting("user_abc", &key.id(), nonce);
-    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public)
-        .verify(message.as_bytes(), &sig)
-        .expect("signed this challenge");
+    let dialed = format!("http://{}", l.local_addr().unwrap());
+    let signed_for = |server: &str| {
+        let message = super::pairing::connecting(server, "user_abc", &key.id(), nonce);
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &public)
+            .verify(message.as_bytes(), &sig)
+            .is_ok()
+    };
+    assert!(signed_for(&dialed), "signed this challenge");
+    assert!(
+        !signed_for("https://yoke.is"),
+        "another server's challenge, passed on, is no sign-in there"
+    );
     post(
         &mut ws,
         json!({"type": "hello", "node": key.id(), "ping_ms": 100, "offline_ms": 1000}),
@@ -1318,6 +1346,113 @@ fn a_project_the_server_cant_read_is_attached_again_after_a_growing_wait() {
     up.join().unwrap();
 }
 
+/// Read what the node still sends until it closes the connection, within a few seconds.
+fn closes(ws: &mut ServerSide) {
+    let until = Instant::now() + Duration::from_secs(3);
+    ws.get_ref()
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    while Instant::now() < until {
+        match ws.read() {
+            Ok(tungstenite::Message::Close(_)) => return,
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(_) => return,
+        }
+    }
+    panic!("the node didn't close the connection");
+}
+
+/// Nothing connects to `l` for longer than an idle node waits to look again.
+fn nobody_connects(l: &std::net::TcpListener, why: &str) {
+    l.set_nonblocking(true).unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        assert!(l.accept().is_err(), "{why}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A node paired with `server` by `key`, its connection running until `quit`.
+fn connected_node(
+    home: &Path,
+    key: &Arc<super::key::NodeKey>,
+    server: &str,
+) -> (Node, Client, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    let n = node(home, Arc::new(StandInKitchen::default()), Timing::default());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let mut c = Client::connected(&n);
+    pair_with(&mut c, "p1", server, &key.id());
+    let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let up = std::thread::spawn(move || super::uplink::uplink_loop(&s, &q));
+    (n, c, quit, up)
+}
+
+#[test]
+fn stop_closes_the_servers_connection_and_only_resume_opens_it_again() {
+    let home = tempfile::tempdir().unwrap();
+    let key = Arc::new(super::key::for_test());
+    let (l, server) = stand_in_server();
+    let (n, mut c, quit, up) = connected_node(home.path(), &key, &server);
+    let a = "a".repeat(32);
+    c.ask("f1", "node.follow", json!({"projects": [a]}));
+
+    // Stopped while still signing in: closed without waiting for the server's challenge.
+    let mut ws = accept(&l);
+    c.ask("x1", "stop", json!({}));
+    closes(&mut ws);
+    nobody_connects(&l, "a stopped node doesn't connect");
+    assert_eq!(n.shared.lock().uplink["state"], "stopped");
+    c.ask("x2", "resume", json!({}));
+
+    let mut ws = sign_in(&l, &key, "nonce-1");
+    assert_eq!(not_ping(&mut ws)["since"], 0);
+    post(
+        &mut ws,
+        json!({"type": "event", "project": a, "seq": 9, "kind": "chat"}),
+    );
+    wait_for("the event's number", &|| {
+        n.shared.lock().follow.projects[&a] == 9
+    });
+    c.ask("x3", "stop", json!({}));
+    closes(&mut ws);
+    nobody_connects(&l, "a stopped node doesn't reconnect");
+    c.ask("x4", "resume", json!({}));
+    let mut ws = sign_in(&l, &key, "nonce-2");
+    assert_eq!(
+        not_ping(&mut ws),
+        json!({"type": "attach", "project": a, "since": 9}),
+        "what came while it was stopped isn't lost"
+    );
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
+#[test]
+fn a_server_written_into_the_pairing_file_is_never_connected_to() {
+    let home = tempfile::tempdir().unwrap();
+    let key = Arc::new(super::key::for_test());
+    let (l, server) = stand_in_server();
+    let (elsewhere, other) = stand_in_server();
+    let (n, _c, quit, up) = connected_node(home.path(), &key, &server);
+    let mut ws = sign_in(&l, &key, "nonce-1");
+
+    let file = super::pairing::Paired::path(&n.dir);
+    let good = fs::read_to_string(&file).unwrap();
+    fs::write(&file, good.replace(&server, &other)).unwrap();
+    closes(&mut ws);
+    nobody_connects(&elsewhere, "only the person's confirm picks the server");
+    assert_eq!(n.shared.lock().uplink["state"], "unpaired");
+    assert_eq!(n.confirm.asked(), 1);
+
+    fs::write(&file, good).unwrap();
+    sign_in(&l, &key, "nonce-2");
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
 /// Accept the node's next connection, whichever endpoint it is for: its path, and the socket.
 fn accept_ws(l: &std::net::TcpListener) -> (String, ServerSide) {
     l.set_nonblocking(true).unwrap();
@@ -1423,7 +1558,7 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
         if path == "/api/nodes/connect?user=user_abc" {
             verify(
                 &key,
-                &super::pairing::connecting("user_abc", &key.id(), nonce),
+                &super::pairing::connecting(&server, "user_abc", &key.id(), nonce),
                 &auth["sig"],
             );
             post(
@@ -1438,7 +1573,7 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
             );
             verify(
                 &key,
-                &super::pairing::data_connecting("user_abc", &key.id(), nonce),
+                &super::pairing::data_connecting(&server, "user_abc", &key.id(), nonce),
                 &auth["sig"],
             );
             post(
