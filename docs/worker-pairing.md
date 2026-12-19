@@ -1,0 +1,58 @@
+# Connecting a worker Mac: first contact and its security
+
+Builds on [worker setup](worker-setup.md) and node pairing (`src-tauri/src/machines.rs`). Step 1 ships first; step 2 follows in its own change, and until then a Mac that refuses this Mac's key goes on to setup's own check, which says how to fix it.
+
+## Where it stops today
+
+Discovery already works: Settings → Macs → Add a Mac lists the Macs on this network that have Remote Login on, found with `dns-sd` (`src-tauri/src/nearby.rs`). Everything after that runs over Yoke's SSH bridge, which always passes `BatchMode=yes` and `StrictHostKeyChecking=yes` (`ssh_args` in `src-tauri/src/bridge.rs`). Neither can be answered from a window, so a Mac this Mac has never reached fails in one of two ways:
+
+1. **Unknown host key.** ssh has no saved key for that Mac. Yoke says to connect once in Terminal and accept the key (`host_key_unconfirmed`).
+2. **No authorized key.** The worker's account doesn't list this Mac's public key in `~/.ssh/authorized_keys`, so ssh can't log in without a password. Yoke shows ssh's `Permission denied` and the person has to run `ssh-copy-id` (and maybe `ssh-keygen`) in Terminal.
+
+Both are one-time steps. They are the only reason a person needs Terminal to add a worker Mac.
+
+## What Yoke does
+
+Both steps happen in the window (`src-tauri/src/first_contact.rs`), run before **Check this Mac**, without making the connection any weaker than the Terminal path it replaces.
+
+### 1. Confirm the Mac's identity (host key)
+
+- Yoke reads the key the Mac offers with `ssh-keyscan` (ed25519 first), at the host name and port ssh's own config gives for the address `dns-sd` resolved or the one typed (`ssh -G`), and saves it under the name ssh checks (`[name]:port` off port 22, or the config's `HostKeyAlias`). A Mac the config reaches through `ProxyJump` or `ProxyCommand` gets no Trust button, since keyscan would read some other machine's key: the window shows one copyable command (`ssh <address> true`) so ssh itself shows the key and asks, then Check again. (Yoke reads `ssh -G` without the bridge's own `-o` options, which don't choose a proxy; a `Match exec` block that does is the limit.) Nothing is logged in to.
+- The window shows the Mac's name, its address and the key's SHA256 fingerprint. It says plainly that this is the step that proves the Mac answering is the person's own, and how to check the fingerprint on that Mac.
+- The window also shows the read-only command that prints the same fingerprint on that Mac (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`), with a copy button.
+- Only when the person presses **Trust this Mac**, and only if the Mac still offers a key with the fingerprint they were shown, does Yoke add one plain line for that name to `~/.ssh/known_hosts`. It doesn't change ssh's settings.
+- A Mac whose key *changed* is still refused, with the existing help (`remoteAccessHelp.ts`). Yoke never replaces or removes a saved key, so `StrictHostKeyChecking=yes` keeps holding for every later call.
+- Undo removes the line Yoke added, and only that line (`ssh-keygen -R` is not used, since it would also remove lines the person added). The add and the undo are lines in the worker setup log.
+
+This is the trust-on-first-use step ssh asks for in Terminal ("Are you sure you want to continue connecting?"), shown with the same fingerprint. Someone else on the network who answers Bonjour with the person's Mac's name could still offer their own key. The fingerprint check is the defence, and the window asks for it, exactly as ssh does. Bonjour names aren't authenticated, so the window always shows the address next to the name.
+
+### 2. Let this Mac log in (authorized key)
+
+- If this Mac's account has no SSH key, Yoke makes one with `ssh-keygen -t ed25519` at ssh's default path, with no passphrase, as `ssh-keygen` itself suggests. It never overwrites an existing key. The window says so before the password is typed. The new key stays when the steps are undone: it is this Mac's ordinary SSH key, which other tools may come to use, so the log records that it was made and the person deletes it if they want.
+- Yoke asks for the password of the account on the worker Mac in a password field in the window. The password goes only to the local `ssh` process: its `SSH_ASKPASS` helper, made in a private temporary folder for this one login, reads it from a named pipe that Yoke writes it to, so it is never in a file, an argument, an environment variable or a log. The folder is deleted when the login ends.
+- Over that connection Yoke appends this Mac's public key to the worker's `~/.ssh/authorized_keys`, creating the file with mode 600 when needed and starting a new line when the file lacks a final newline, with `yoke-worker-setup` as the line's comment. It removes nothing.
+- Yoke records the add only when its script there says it appended the line; a line already there (from an earlier setup, or the person) is never claimed, so no undo removes it. When ssh here still can't log in afterwards (ssh offers another key, or that Mac refuses keys over its folders' permissions or asks for more than a key), Yoke says so instead of asking for the password again.
+- **Remove this Mac's key there** removes that line over SSH (neither undo is offered while the last check found that Mac's workers running, since they need both); Yoke checks the logged line is still exactly what it writes before putting it in a script there, and **Forget this Mac's key** removes the known_hosts line; both show while the step stands. The add, and its undo, are lines in the worker setup log, with the Mac and the key's fingerprint, never the password.
+- From then on every call is the existing `BatchMode=yes` bridge with no password.
+
+A person who prefers their own key setup can skip this and type `name@address`, as today.
+
+### 3. After that
+
+Node pairing (`machines.rs`) and worker setup run unchanged. The node pins its own key on first answer, so a later impersonation of the Mac needs both its SSH host key and its node key.
+
+## What this changes in "What leaves the Mac"
+
+Nothing leaves the person's Macs. The password stays between the window and the local ssh process, and the public key goes only to the worker Mac over SSH. AGENTS.md's Worker setup line says so.
+
+## Stop and global rules
+
+- Both steps refuse while everything is stopped (global Stop).
+- Both are host-only commands (`HOST_ONLY`), since a guest has no SSH bridge.
+- Neither starts or nudges an agent.
+
+## Not in this change
+
+- **Tailscale peers.** `tailscale status --json` could list the person's other Macs off this network. That is a new discovery source with its own trust questions: Tailscale names are authenticated by the tailnet, so the host-key check could lean on it. It is filed as its own task. Typing the Tailscale name works today.
+- **Wording when a connection fails, and Remote Login help**: yoke-e26bf.5.
+- **The dotted "+ Add a worker Mac" box**: yoke-e26bf.1. This flow opens from it once that lands.

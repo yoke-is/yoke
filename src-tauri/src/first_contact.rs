@@ -1,0 +1,318 @@
+//! First contact with a worker Mac: trusting its host key in the window instead of Terminal.
+//!
+//! Yoke's background calls run ssh with `BatchMode=yes` and `StrictHostKeyChecking=yes`, so a
+//! Mac this one has never reached fails until its host key is saved here. Trust saves a key only
+//! when the person presses it, and only a key with the fingerprint they were shown; a Mac whose
+//! saved key differs is refused, never re-keyed. Each trust, and its undo, is a line in
+//! `worker-first-contact.jsonl`; undo removes exactly the line the trust added.
+
+use crate::bridge::{BridgeError, ReachStep, Result, WorkerReach};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// What the window shows for a Mac before setup can check it.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Contact {
+    /// `ready`, `trust` (an unsaved host key), `changed` (a saved key differs), `login`
+    /// (the Mac doesn't let this Mac's key in, which setup's own check then explains), `proxied` (an unsaved host key on a Mac the ssh
+    /// config reaches through another machine, which ssh itself has to confirm) or `unreachable`.
+    pub step: &'static str,
+    pub address: String,
+    /// The key the Mac offers, as `SHA256:…`, while it waits to be trusted.
+    pub fingerprint: Option<String>,
+    pub key_type: Option<String>,
+    /// Steps Yoke took for this Mac that can still be undone.
+    pub undo: Vec<&'static str>,
+}
+
+/// What the first-contact steps do on this Mac and over SSH; faked in tests.
+pub trait Link {
+    fn reach(&self, host: &str) -> Result<WorkerReach>;
+    /// Where ssh really connects for `address` after its config: host name, port and any
+    /// `HostKeyAlias` the config sets.
+    fn target(&self, address: &str) -> Result<Target>;
+    /// `ssh-keyscan` lines (`name type key`) for `host` on `port`.
+    fn scan(&self, host: &str, port: u16) -> Result<Vec<String>>;
+    fn fingerprint(&self, line: &str) -> Result<String>;
+    /// Whether known_hosts already holds any key for `name`.
+    fn known(&self, name: &str) -> Result<bool>;
+    fn known_hosts(&self) -> PathBuf;
+    fn log(&self) -> PathBuf;
+    fn stopped(&self) -> bool;
+}
+
+/// Where ssh connects for an address, as `ssh -G` reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Target {
+    pub host: String,
+    pub port: u16,
+    pub alias: Option<String>,
+    /// The config sends ssh through `ProxyJump` or `ProxyCommand`.
+    pub proxied: bool,
+}
+
+/// The name ssh looks the host key up by in known_hosts.
+fn known_name(reach: &WorkerReach, target: &Target) -> String {
+    if let Some(alias) = reach.alias.as_ref().or(target.alias.as_ref()) {
+        return alias.clone();
+    }
+    let host = target.host.to_ascii_lowercase();
+    if target.port == 22 {
+        host
+    } else {
+        format!("[{host}]:{}", target.port)
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+struct Entry {
+    at: u128,
+    action: String,
+    host: String,
+    /// The exact line added to known_hosts.
+    line: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<String>,
+}
+
+fn refused(message: &str) -> BridgeError {
+    BridgeError::Refused(message.to_string())
+}
+
+fn entries(link: &dyn Link) -> Vec<Entry> {
+    std::fs::read_to_string(link.log())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// The line a step added for `host` that no later undo took back.
+fn active(link: &dyn Link, host: &str, action: &str) -> Option<String> {
+    let mut line = None;
+    for e in entries(link).into_iter().filter(|e| e.host == host) {
+        if e.action == action {
+            line = Some(e.line);
+        } else if e.action == format!("undo {action}") && line.as_deref() == Some(e.line.as_str()) {
+            line = None;
+        }
+    }
+    line
+}
+
+fn record(
+    link: &dyn Link,
+    host: &str,
+    action: &str,
+    line: &str,
+    fingerprint: Option<&str>,
+) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = link.log();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let entry = Entry {
+        at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+        action: action.into(),
+        host: host.into(),
+        line: line.into(),
+        fingerprint: fingerprint.map(str::to_string),
+    };
+    let mut bytes =
+        serde_json::to_vec(&entry).map_err(|_| refused("Yoke couldn't record this step."))?;
+    bytes.push(b'\n');
+    std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(&bytes)?;
+    Ok(())
+}
+
+fn not_stopped(link: &dyn Link) -> Result<()> {
+    if link.stopped() {
+        return Err(refused("Everything is stopped. Resume to connect a Mac."));
+    }
+    Ok(())
+}
+
+const KINDS: [&str; 3] = ["ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa"];
+
+/// The key lines the Mac offers, under the name ssh checks them by, ed25519 first. A Mac the
+/// ssh config reaches through another machine is refused: keyscan would read that one's key.
+fn offers(link: &dyn Link, reach: &WorkerReach) -> Result<(String, Vec<(String, String)>)> {
+    let target = link.target(&reach.address)?;
+    if target.proxied {
+        return Err(refused("Your ssh config reaches that Mac through another machine, so Yoke can't read its key itself."));
+    }
+    let name = known_name(reach, &target);
+    let mut lines: Vec<(String, String)> = link
+        .scan(&target.host, target.port)?
+        .into_iter()
+        .filter_map(|l| {
+            let mut parts = l.split_whitespace();
+            let (_, kind, key) = (parts.next()?, parts.next()?, parts.next()?);
+            valid_key(kind, key).then(|| (format!("{name} {kind} {key}"), kind.to_string()))
+        })
+        .collect();
+    lines.sort_by_key(|(_, kind)| KINDS.iter().position(|k| k == kind));
+    if lines.is_empty() {
+        return Err(refused(
+            "That Mac didn't offer a key Yoke can check. Make sure Remote Login is on there.",
+        ));
+    }
+    Ok((name, lines))
+}
+
+/// The key to show: the preferred one the Mac offers, its kind and fingerprint.
+fn offered(link: &dyn Link, reach: &WorkerReach) -> Result<(String, String, String)> {
+    let (_, lines) = offers(link, reach)?;
+    let (line, kind) = lines.into_iter().next().unwrap_or_default();
+    let fingerprint = link.fingerprint(&line)?;
+    Ok((line, kind, fingerprint))
+}
+
+fn valid_key(kind: &str, key: &str) -> bool {
+    KINDS.contains(&kind)
+        && !key.is_empty()
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+}
+
+/// Where `host` stands, with the key to show when it waits to be trusted.
+pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
+    not_stopped(link)?;
+    let reach = link.reach(host)?;
+    let mut contact = Contact {
+        step: "ready",
+        address: reach.address.clone(),
+        fingerprint: None,
+        key_type: None,
+        undo: undoable(link, host),
+    };
+    match reach.step {
+        ReachStep::Ready => {}
+        ReachStep::Login => contact.step = "login",
+        ReachStep::Unreachable => contact.step = "unreachable",
+        ReachStep::HostKey => {
+            let target = link.target(&reach.address)?;
+            if link.known(&known_name(&reach, &target))? {
+                contact.step = "changed";
+            } else if target.proxied {
+                contact.step = "proxied";
+            } else {
+                let (_, kind, fingerprint) = offered(link, &reach)?;
+                contact.step = "trust";
+                contact.fingerprint = Some(fingerprint);
+                contact.key_type = Some(kind);
+            }
+        }
+    }
+    Ok(contact)
+}
+
+fn undoable(link: &dyn Link, host: &str) -> Vec<&'static str> {
+    ["trust"]
+        .into_iter()
+        .filter(|a| active(link, host, a).is_some())
+        .collect()
+}
+
+/// Save the Mac's host key, only if it is still the one with `fingerprint` and none is saved.
+pub fn trust(link: &dyn Link, host: &str, fingerprint: &str) -> Result<Contact> {
+    not_stopped(link)?;
+    let reach = link.reach(host)?;
+    if reach.step != ReachStep::HostKey {
+        return look(link, host);
+    }
+    let (name, lines) = offers(link, &reach)?;
+    if link.known(&name)? {
+        return look(link, host);
+    }
+    // Any key the Mac offers with the fingerprint shown, so one key type answering slowly
+    // never swaps in another.
+    let mut chosen = None;
+    for (line, _) in lines {
+        if link.fingerprint(&line)? == fingerprint {
+            chosen = Some(line);
+            break;
+        }
+    }
+    let line = chosen.ok_or_else(|| refused("That Mac now offers a different key than the one shown. Check again before trusting it."))?;
+    append_line(&link.known_hosts(), &line)?;
+    record(link, host, "trust", &line, Some(fingerprint))?;
+    look(link, host)
+}
+
+/// Take back the last `what` (only "trust" so far) Yoke did for `host`.
+pub fn undo(link: &dyn Link, host: &str, what: &str) -> Result<Contact> {
+    not_stopped(link)?;
+    let action = match what {
+        "trust" => "trust",
+        _ => return Err(refused("Nothing like that to undo.")),
+    };
+    let line =
+        active(link, host, action).ok_or_else(|| refused("Nothing to undo for that Mac."))?;
+    remove_line(&link.known_hosts(), &line)?;
+    record(link, host, &format!("undo {action}"), &line, None)?;
+    look(link, host)
+}
+
+fn append_line(path: &std::path::Path, line: &str) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(dir) = path.parent() {
+        if !dir.exists() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+        }
+    }
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)?;
+    let lead = if existing.is_empty() || existing.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    file.write_all(format!("{lead}{line}\n").as_bytes())?;
+    Ok(())
+}
+
+/// Rewrite `path` without the lines equal to `line`, keeping every other line and the mode.
+fn remove_line(path: &std::path::Path, line: &str) -> Result<()> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Ok(());
+    };
+    let kept: String = text
+        .lines()
+        .filter(|l| *l != line)
+        .map(|l| format!("{l}\n"))
+        .collect();
+    // Through a symlinked known_hosts to the file itself, so the link stays.
+    let path = &std::fs::canonicalize(path)?;
+    let tmp = path.with_extension("yoke-tmp");
+    std::fs::write(&tmp, kept)?;
+    if let Ok(meta) = std::fs::metadata(path) {
+        std::fs::set_permissions(&tmp, meta.permissions())?;
+    }
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+pub mod live;
+
+#[cfg(test)]
+mod tests;

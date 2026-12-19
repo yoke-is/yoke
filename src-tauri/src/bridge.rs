@@ -2175,6 +2175,64 @@ impl KitchenBridge {
         })
     }
 
+    /// Whether the normal background connection reaches a worker Mac yet, and if not which
+    /// first-contact step is missing, with the address and host key name ssh checked it by.
+    pub(crate) fn worker_reach(
+        &self,
+        host: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<WorkerReach> {
+        self.no_guest()?;
+        if host == LOCAL {
+            return Err(BridgeError::Invalid("Choose another Mac.".into()));
+        }
+        let ssh = self.ssh_program();
+        fs::create_dir_all(&self.control_dir)?;
+        set_private(&self.control_dir);
+        let mut last = (host.to_string(), None::<String>);
+        let reached = self.ssh_resolving(host, timeout, &mut |address, alias, timeout| {
+            last = (address.to_string(), alias.map(str::to_string));
+            exec::run_until(
+                Spec {
+                    program: &ssh,
+                    args: &ssh_key_args(ssh_args(&self.control_dir, address), alias),
+                    cwd: Path::new("/"),
+                    path: &exec::path_for(&[&ssh]),
+                    stdin: Some("true\n"),
+                    timeout,
+                },
+                cancelled,
+            )
+            .map_err(|_| BridgeError::Failed("Yoke couldn't reach that Mac over SSH.".into()))?
+            .ok_or_else(|| BridgeError::Failed("Stopped.".into()))
+        });
+        let (address, alias) = last;
+        let step = match reached {
+            Ok(_) => ReachStep::Ready,
+            Err(e) if host_key_unconfirmed_error(&e) => ReachStep::HostKey,
+            Err(BridgeError::Unreachable(d)) if d.contains("Permission denied") => ReachStep::Login,
+            Err(BridgeError::Unreachable(_)) => ReachStep::Unreachable,
+            Err(e) => return Err(e),
+        };
+        Ok(WorkerReach {
+            step,
+            address,
+            alias,
+        })
+    }
+
+    /// The ssh program the bridge runs.
+    pub(crate) fn ssh_program(&self) -> String {
+        self.config
+            .lock()
+            .unwrap()
+            .tools
+            .ssh
+            .clone()
+            .unwrap_or_else(|| "/usr/bin/ssh".into())
+    }
+
     /// The project's kitchen, discovering (and saving) it when not yet known.
     pub fn kitchen_of(&self, project: &Project) -> Result<KitchenRef> {
         if self
@@ -2884,6 +2942,26 @@ exit "$rc"
 "#,
         plain = remote_script(cwd, argv),
     )
+}
+
+/// Which first-contact step a worker Mac still needs before Yoke's background calls reach it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReachStep {
+    Ready,
+    /// ssh refused the Mac's host key: none saved for it, or a different one.
+    HostKey,
+    /// The Mac answered but doesn't let this Mac's SSH key log in.
+    Login,
+    Unreachable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerReach {
+    pub step: ReachStep,
+    /// The address ssh dialled (a short name may have become `<name>.local`).
+    pub address: String,
+    /// The `HostKeyAlias` Yoke gave ssh for it, if any.
+    pub alias: Option<String>,
 }
 
 /// One ssh run at an address, with the host key alias to check it under, within a timeout.

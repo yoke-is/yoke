@@ -37,6 +37,7 @@ pub mod envbackup;
 pub mod envfiles;
 pub mod envrestore;
 pub mod exec;
+pub mod first_contact;
 pub mod guest;
 pub mod hands;
 pub mod hired_on;
@@ -224,8 +225,11 @@ const HOST_ONLY: &[&str] = &[
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
+    "worker_contact",
+    "worker_contact_undo",
     "worker_folders",
     "worker_setup",
+    "worker_trust",
     // The host's own project kitchens.
     "stop_retry_reopen",
     "stop_suspended_kitchens",
@@ -2470,6 +2474,62 @@ async fn worker_folders(
         kind: "failed".into(),
         message: "Yoke couldn't list that Mac's folders.".into(),
     })?
+}
+
+/// Runs one first-contact step for a worker Mac off the window's thread.
+async fn contact<F>(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    step: F,
+) -> R<first_contact::Contact>
+where
+    F: FnOnce(&first_contact::live::Live) -> bridge::Result<first_contact::Contact>
+        + Send
+        + 'static,
+{
+    let link = first_contact::live::Live {
+        bridge: Arc::clone(b.inner()),
+        stop: Arc::clone(s.inner()),
+    };
+    // one-shot: one bounded first-contact step; its ssh child observes Stop.
+    tauri::async_runtime::spawn_blocking(move || step(&link).map_err(UiError::from))
+        .await
+        .map_err(|_| UiError {
+            kind: "failed".into(),
+            message: "Yoke couldn't finish that step.".into(),
+        })?
+}
+
+/// Whether Yoke can reach a worker Mac yet, and the key it offers when it waits to be trusted.
+#[tauri::command]
+async fn worker_contact(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+) -> R<first_contact::Contact> {
+    contact(b, s, move |l| first_contact::look(l, &host)).await
+}
+
+/// Save a worker Mac's host key, at the person's press, if it is still the one they were shown.
+#[tauri::command]
+async fn worker_trust(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+    fingerprint: String,
+) -> R<first_contact::Contact> {
+    contact(b, s, move |l| first_contact::trust(l, &host, &fingerprint)).await
+}
+
+/// Take back the last first-contact step Yoke did for a worker Mac.
+#[tauri::command]
+async fn worker_contact_undo(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+    what: String,
+) -> R<first_contact::Contact> {
+    contact(b, s, move |l| first_contact::undo(l, &host, &what)).await
 }
 
 /// The person's other Macs on this network that accept SSH, for the worker picker.
@@ -8348,6 +8408,9 @@ pub fn run() {
             machine_unpair,
             machine_update,
             worker_setup,
+            worker_contact,
+            worker_trust,
+            worker_contact_undo,
             nearby_macs,
             worker_folders,
             team_offer,

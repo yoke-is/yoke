@@ -1,0 +1,43 @@
+// Headless check: a worker Mac Yoke has never reached (`?worker-new-mac`). Settings → Macs → Add a Mac
+// picks it, shows the key it offers and the command that shows the same key on that Mac, trusts it at
+// the press, then goes on to the usual check, with Forget this Mac's key to undo it.
+//   python3 scripts/check-ui.py -- node dev/workerContact.check.mjs OUT_DIR
+import { chromium } from 'playwright-core';
+import assert from 'node:assert/strict';
+import { openSettings } from './settings.mjs';
+
+const out = process.argv[2] ?? '.';
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${process.env.YOKE_MOCK_URL}?worker-new-mac&worker-one-mac&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await openSettings(page);
+  const macs = page.locator('section.macs-section');
+  await macs.getByRole('button', { name: 'Add a Mac' }).click();
+  const setup = page.locator('section.worker-setup');
+  await setup.locator('.worker-mac input:checked').waitFor();
+  await setup.getByLabel('Project folder on that Mac').fill('/Users/ana/projects/app');
+  await setup.getByRole('button', { name: 'Check this Mac' }).click();
+
+  const step = setup.locator('.worker-contact-step');
+  await step.locator('h4', { hasText: 'Is this your Pool House iMac?' }).waitFor();
+  assert.match(await step.locator('.worker-fingerprint').textContent(), /^SHA256:/);
+  assert.equal(await step.locator('.worker-key-command code').textContent(), 'ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub');
+  assert.equal(await setup.locator('.worker-tools').count(), 0, 'setup waits for the key to be trusted');
+  await step.scrollIntoViewIfNeeded();
+  await setup.screenshot({ path: `${out}/contact-1-trust.png` });
+
+  await step.getByRole('button', { name: 'Trust this Mac' }).click();
+  await setup.locator('.worker-tools').waitFor();
+  assert.equal(await setup.locator('.worker-contact-step').count(), 0);
+  assert.ok(await setup.getByRole('button', { name: "Forget this Mac's key" }).isVisible());
+  await setup.screenshot({ path: `${out}/contact-2-checked.png` });
+
+  assert.deepEqual(errors, []);
+  console.log('ok', { out });
+} finally {
+  await browser.close();
+}

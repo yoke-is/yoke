@@ -1180,7 +1180,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("env_restore", "restore from 1Password"),
     ("stop_retry_reopen", "reopen a swarm"),
+    ("worker_contact", "connect a worker Mac"),
+    ("worker_contact_undo", "connect a worker Mac"),
     ("worker_folders", "browse a worker Mac's folders"),
+    ("worker_trust", "connect a worker Mac"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and

@@ -49,3 +49,41 @@ export function signinStep(c: WorkerCheck, mac: string, at: { exchanging: boolea
     say: (c.code ? "On the page that opened, sign in and type this code." : "Sign in on the page that opened.") + " Yoke checks on its own and goes on when you're done.",
   };
 }
+/** Where a worker Mac stands before setup can check it (`first_contact.rs`). */
+export interface WorkerContact {
+  step: "ready" | "trust" | "changed" | "login" | "proxied" | "unreachable";
+  address: string;
+  fingerprint: string | null;
+  key_type: string | null;
+  undo: "trust"[];
+}
+/** The one-time step a Mac needs before setup goes on, worded for the person; null when none.
+ *  A Mac that doesn't let this Mac's key in goes on to setup's check, which says how to fix it. */
+export function contactStep(c: WorkerContact, mac: string): { title: string; say: string } | null {
+  if (c.step === "trust") return {
+    title: `Is this your ${mac}?`,
+    say: `Yoke hasn't connected to ${mac} (${c.address}) before. It offers the key below. To be sure it's your Mac and not another one answering in its name, open Terminal on ${mac} and run the command below: it shows the same key. Then trust it, once.`,
+  };
+  if (c.step === "changed") return {
+    title: `${mac} doesn't match the Mac Yoke knows`,
+    say: `The key ${mac} (${c.address}) offers isn't the one saved for it. That happens after reinstalling macOS, or when another machine answers in its name. Yoke won't connect until you check why.`,
+  };
+  if (c.step === "proxied") return {
+    title: `Connect to ${mac} once yourself`,
+    say: `Your ssh config reaches ${mac} through another machine, so Yoke can't read the key it offers. Run this in Terminal, check the key ssh shows, and answer yes; then check this Mac again.`,
+  };
+  return null;
+}
+/** The one command that lets ssh itself ask the person to confirm a proxied Mac's key. */
+export function firstSshCommand(address: string): string {
+  return /^[\w.@:%-]+$/.test(address) ? `ssh ${address} true` : `ssh '${address.replace(/'/g, "'\\''")}' true`;
+}
+/** What Undo takes back for a step Yoke did. */
+export const CONTACT_UNDO: Record<"trust", string> = {
+  trust: "Forget this Mac's key",
+};
+/** The read-only command that prints, on the worker Mac itself, the fingerprint of the key it offers. */
+export function hostKeyCommand(keyType: string | null): string {
+  const kind = keyType === "ssh-rsa" ? "rsa" : keyType?.startsWith("ecdsa") ? "ecdsa" : "ed25519";
+  return `ssh-keygen -lf /etc/ssh/ssh_host_${kind}_key.pub`;
+}
