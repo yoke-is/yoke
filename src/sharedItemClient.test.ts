@@ -1045,3 +1045,33 @@ it.each(chatMarkdownCases)("draws the chat Markdown case '$name' as the app does
   const article = document.querySelector("article")!;
   await vi.waitFor(() => expect(chatMarkdownShape(article.children)).toEqual(c.sharedPage?.shape ?? c.shape));
 });
+
+it("links a bare https address without the punctuation after it, and leaves http and code alone", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: "Read https://yoke.is/docs/(intro). Not http://yoke.is or `https://yoke.is/x`, nor a.https://yoke.is." };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article a.md-link")).not.toBeNull());
+  const links = [...document.querySelectorAll<HTMLAnchorElement>("article a")];
+  expect(links.map(a => [a.textContent, a.getAttribute("href"), a.target, a.rel])).toEqual([
+    ["https://yoke.is/docs/(intro)", "https://yoke.is/docs/(intro)", "_blank", "noopener noreferrer"],
+  ]);
+  expect(document.querySelector("article p")!.textContent).toContain("(intro). Not http://yoke.is");
+});
+
+it("draws a table's header, rows and alignment, its cells' Markdown inline", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: "| Name | Count |\n|:---|---:|\n| **a** \\| b | 2 |\n| c |\nafter" };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article .markdown-table")).not.toBeNull());
+  const table = document.querySelector("article .markdown-table table")!;
+  const cells = (tag: string) => [...table.querySelectorAll(tag)].map(c => [c.textContent, c.className]);
+  expect(cells("th")).toEqual([["Name", "md-align-left"], ["Count", "md-align-right"]]);
+  expect(cells("td")).toEqual([["a | b", "md-align-left"], ["2", "md-align-right"], ["c", "md-align-left"], ["", "md-align-right"], ["after", "md-align-left"], ["", "md-align-right"]]);
+  expect(table.querySelector("td strong")!.textContent).toBe("a");
+});
+
+// A trim that rescans the address per bracket runs past the test's timeout here.
+it("trims a long run of brackets after a bare address, and never links one carrying a redaction", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: `https://yoke.is/a${")".repeat(50_000)} and https://yoke.is/?k=\uE000s30\uE001` };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article a.md-link")).not.toBeNull());
+  expect([...document.querySelectorAll("article a")].map(a => a.getAttribute("href"))).toEqual(["https://yoke.is/a", "https://yoke.is/?k="]);
+});

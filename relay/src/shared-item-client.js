@@ -314,39 +314,106 @@ function decorated(text, refs, mentions) {
   return parts;
 }
 
-/** `code`, **bold**, *italic* or _italic_, and [a link](https://…), as the app's Markdown shows them.
- *  Code stays as written; bold and italic words keep their pills. */
+/** `code`, **bold**, *italic* or _italic_, [a link](https://…) and a bare https address, as the
+ *  app's Markdown shows them. Code stays as written; bold and italic words keep their pills. */
 const INLINE = new RegExp([
   '`([^`\\n]+)`',
   '\\*\\*(?=\\S)([^\\n]+?)(?<=\\S)\\*\\*',
   '\\[([^\\]\\n]+)\\]\\((https://[^\\s()]+)\\)',
+  '(?<![\\p{L}\\p{N}_./@-])(https://[^\\s<>"`\\uE000\\uE001]+)',
   '(?<![\\p{L}\\p{N}*])\\*(?=[^\\s*])([^*\\n]+?)(?<=[^\\s*])\\*(?![\\p{L}\\p{N}*])',
   '(?<![\\p{L}\\p{N}_])_(?=[^\\s_])([^_\\n]+?)(?<=[^\\s_])_(?![\\p{L}\\p{N}_])',
 ].join('|'), 'gu');
+
+/** A bare address without the sentence punctuation after it, or a closing bracket it doesn't
+ *  open, as the app trims it (trimUrl in src/markdown.ts). */
+function trimmedUrl(url) {
+  const n = { '(': 0, ')': 0, '[': 0, ']': 0 };
+  for (const c of url) if (c in n) n[c]++;
+  let end = url.length;
+  for (;;) {
+    const last = url[end - 1];
+    const unbalanced = (last === ')' && n['('] < n[')']) || (last === ']' && n['['] < n[']']);
+    if (!(/[.,;:!?'*_~]/.test(last) || unbalanced)) return url.slice(0, end);
+    if (last in n) n[last]--;
+    end--;
+  }
+}
+
+/** The address a link may open: https, with a host, no longer than the app opens (safeHref and
+ *  MAX_URL in src/markdown.ts). */
+function openable(url) {
+  if (url.length > 4096 || !/^https:\/\/[^/?#]/.test(url)) return false;
+  try {
+    new URL(url);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A link that opens in a new tab, its words shown as written. */
+function mdLink(href, label) {
+  const link = el('a', 'md-link', ...shown(label));
+  link.href = href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return link;
+}
 
 function inline(text, refs, mentions) {
   const parts = [];
   let at = 0;
   for (const match of text.matchAll(INLINE)) {
     parts.push(...decorated(text.slice(at, match.index), refs, mentions));
-    const [, code, bold, label, href, star, under] = match;
+    const [, code, bold, label, href, bare, star, under] = match;
+    if (bare !== undefined) {
+      const url = trimmedUrl(bare);
+      if (openable(url)) {
+        parts.push(mdLink(url, url));
+        // Punctuation trimmed off goes on as words.
+        at = match.index + url.length;
+      } else {
+        parts.push(...decorated(bare, refs, mentions));
+        at = match.index + bare.length;
+      }
+      continue;
+    }
     if (code !== undefined) parts.push(el('code', null, ...shown(code)));
     else if (bold !== undefined) parts.push(el('strong', null, ...inline(bold, refs, mentions)));
-    else if (label !== undefined) {
-      const link = el('a', 'md-link', ...shown(label));
-      link.href = href;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      parts.push(link);
-    } else parts.push(el('em', null, ...inline(star ?? under, refs, mentions)));
+    else if (label !== undefined) parts.push(mdLink(href, label));
+    else parts.push(el('em', null, ...inline(star ?? under, refs, mentions)));
     at = match.index + match[0].length;
   }
   parts.push(...decorated(text.slice(at), refs, mentions));
   return parts;
 }
 
-/** The item's words as the app shows a message: paragraphs, headings, lists, rules and code blocks,
- *  with inline Markdown and pills inside them. Nothing in the words becomes HTML. */
+/** A table row's cells, split on pipes that aren't escaped, as the app splits them (tableCells in
+ *  src/markdown.ts). */
+function tableCells(line) {
+  const source = line.trim();
+  const cells = [];
+  let cell = '';
+  let endedOnPipe = false;
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    endedOnPipe = false;
+    if (c === '\\' && source[i + 1] === '|') { cell += '|'; i++; }
+    else if (c === '\\' && source[i + 1] === '\\') { cell += '\\\\'; i++; }
+    else if (c === '|') { cells.push(cell.trim()); cell = ''; endedOnPipe = true; }
+    else cell += c;
+  }
+  cells.push(cell.trim());
+  if (source.startsWith('|')) cells.shift();
+  if (endedOnPipe) cells.pop();
+  return cells;
+}
+
+const LIST_ENTRY = /^\s*(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/;
+
+/** The item's words as the app shows a message: paragraphs, headings, lists, rules, tables and code
+ *  blocks, with inline Markdown and pills inside them. Nothing in the words becomes HTML. */
 function formatted(text, refs, mentions) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const blocks = [];
@@ -372,6 +439,27 @@ function formatted(text, refs, mentions) {
       paragraph = list = null;
       continue;
     }
+    const header = tableCells(line);
+    const separator = tableCells(lines[i + 1] ?? '');
+    if (line.includes('|') && !LIST_ENTRY.test(line) && separator.length && header.length === separator.length && separator.every(c => /^:?-{3,}:?$/.test(c))) {
+      const align = separator.map(c => (c.startsWith(':') ? (c.endsWith(':') ? 'center' : 'left') : c.endsWith(':') ? 'right' : null));
+      const cell = (tag, words_, n) => el(tag, align[n] ? 'md-align-' + align[n] : null, ...words(words_));
+      const rows = [];
+      for (i += 2; i < lines.length && lines[i].trim() && !/^\s*(`{3,}|~{3,})/.test(lines[i]) && !/^\s{0,3}#{1,6}\s/.test(lines[i]) && !LIST_ENTRY.test(lines[i]); i++) {
+        const cells = tableCells(lines[i]);
+        rows.push(el('tr', null, ...header.map((_, n) => cell('td', cells[n] ?? '', n))));
+      }
+      i--;
+      const head = el('tr', null, ...header.map((c, n) => cell('th', c, n)));
+      for (const th of head.children) th.scope = 'col';
+      const table = el('div', 'markdown-table', el('table', null, el('thead', null, head), el('tbody', null, ...rows)));
+      table.tabIndex = 0;
+      table.setAttribute('role', 'region');
+      table.setAttribute('aria-label', 'Table');
+      blocks.push(table);
+      paragraph = list = null;
+      continue;
+    }
     // Read from the trimmed line, with closing #s taken off by hand: a pattern that also skips
     // trailing spaces backtracks over a long run of them for seconds.
     const heading = /^(#{1,6})\s+(.*)$/.exec(line.trim());
@@ -385,7 +473,7 @@ function formatted(text, refs, mentions) {
       paragraph = list = null;
       continue;
     }
-    const entry = /^\s*(?:([-*+])|(\d{1,9})[.)])\s+(.*)$/.exec(line);
+    const entry = LIST_ENTRY.exec(line);
     if (entry) {
       const ordered = entry[2] !== undefined;
       if (!list || list.ordered !== ordered) {
