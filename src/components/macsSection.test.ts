@@ -65,6 +65,15 @@ it("opens the worker setup when asked from elsewhere, before or after the sectio
   expect(again.hidden).toBe(false);
 });
 
+it("an older section stopped after a newer one is built leaves the newer one answering", async () => {
+  const older = macsSection((async () => []) as never);
+  const newer = macsSection((async () => []) as never);
+  stop = () => { older.stop(); newer.stop(); };
+  older.stop();
+  openMacSetup();
+  expect(newer.element.querySelector<HTMLElement>("#mac-setup")!.hidden).toBe(false);
+});
+
 it("reads again every few seconds until Settings closes, and drops the old rows when a read fails", async () => {
   vi.useFakeTimers();
   let answer: () => KitchenCard[] = () => [card({ host: "imac.local" })];

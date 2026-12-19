@@ -66,11 +66,12 @@ export function macsSection(call: Call): { element: HTMLElement; stop: () => voi
   }, "btn");
   add.setAttribute("aria-expanded", "false");
   add.setAttribute("aria-controls", "mac-setup");
-  expandSetup = () => {
+  const expand = () => {
     setupWanted = false;
     if (!adding) add.click();
   };
-  if (setupWanted) expandSetup();
+  expandSetup = expand;
+  if (setupWanted) expand();
   let shown = "";
   let reading = false;
   let stopped = false;
@@ -142,7 +143,7 @@ export function macsSection(call: Call): { element: HTMLElement; stop: () => voi
     element: h("section", { class: "macs-section" }, h("h2", {}, "Macs"), list, add, steps),
     stop: () => {
       stopped = true;
-      expandSetup = null;
+      if (expandSetup === expand) expandSetup = null;
       clearInterval(timer);
       if (soon !== null) clearTimeout(soon);
     },
