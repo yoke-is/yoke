@@ -258,10 +258,15 @@ fn load(store: &Store) -> io::Result<Accounts> {
 
 /// The CLI's own folder for an account: its `dir`, else the CLI's default.
 fn cli_dir(a: &Account) -> PathBuf {
+    cli_dir_in(a, &home())
+}
+
+/// [`cli_dir`] with this Mac's home folder passed in.
+fn cli_dir_in(a: &Account, home: &Path) -> PathBuf {
     match (a.dir.is_empty(), a.provider.as_str()) {
         (false, _) => PathBuf::from(&a.dir),
-        (true, "claude") => home().join(".claude"),
-        (true, _) => home().join(".codex"),
+        (true, "claude") => home.join(".claude"),
+        (true, _) => home.join(".codex"),
     }
 }
 
@@ -753,7 +758,7 @@ fn list_with(
     a.expire_pending();
     let mut views = Vec::new();
     for acc in a.accounts.iter_mut() {
-        let dir = cli_dir(acc);
+        let dir = cli_dir_in(acc, home);
         let filed = (acc.provider == "claude" && acc.keychain)
             .then(|| token_filed(&acc.id))
             .flatten();
@@ -2462,6 +2467,28 @@ mod tests {
             .map(|w| (w.used_percent, w.resets_at))
             .collect();
         assert_eq!(windows, vec![(3.0, 2000018000), (30.0, 2000500000)]);
+    }
+
+    #[test]
+    fn this_macs_login_reads_its_usage_under_the_home_it_is_given() {
+        let (d, s) = store();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(
+            home.join(".claude").join(USAGE),
+            r#"{"rate_limits":{"five_hour":{"used_percentage":37.0,"resets_at":2000018000}}}"#,
+        )
+        .unwrap();
+        let views = list_with(&s, &[], |_| None, 100, &home).unwrap();
+        let used: Vec<f64> = mac_view(&views)
+            .meter
+            .as_ref()
+            .expect("the status line's reading in this home")
+            .windows
+            .iter()
+            .map(|w| w.used_percent)
+            .collect();
+        assert_eq!(used, vec![37.0]);
     }
 
     #[test]
