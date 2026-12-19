@@ -1,6 +1,7 @@
 //! What `yoked` does with a request, whichever connection it came on: the local socket and
 //! `yoked call` both hand requests here, so the two give the same answer.
 
+use super::agents::Agents;
 use super::contract::{self, Attach, Attached, Connect, Connected, Message};
 use super::done::{Done, Entry, State};
 use super::kitchen::Kitchen;
@@ -16,11 +17,20 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Requests that change something: each runs once by id.
-const EFFECTS: &[&str] = &["stop", "resume"];
+const EFFECTS: &[&str] = &["stop", "resume", "agent.start", "agent.stop"];
 /// Everything else this node takes.
-const OTHERS: &[&str] = &["connect", "attach", "ack", "node.status"];
+const OTHERS: &[&str] = &["connect", "attach", "ack", "node.status", "agent.list"];
 /// What a stopped node still takes.
-const WHILE_STOPPED: &[&str] = &["stop", "resume", "connect", "attach", "ack", "node.status"];
+const WHILE_STOPPED: &[&str] = &[
+    "stop",
+    "resume",
+    "connect",
+    "attach",
+    "ack",
+    "node.status",
+    "agent.stop",
+    "agent.list",
+];
 pub const STOPPED: &str = "Everything is stopped on this Mac. Resume to send again.";
 
 pub struct Server {
@@ -40,6 +50,8 @@ pub struct Server {
     key: Option<String>,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
+    /// The agents this node started.
+    pub agents: Agents,
 }
 
 /// What a request needs.
@@ -56,7 +68,11 @@ pub enum Step {
     },
     /// A request with an effect, taken and saved as running: run it without the server held,
     /// then [`Server::finish`] it.
-    Run { id: String, method: String },
+    Run {
+        id: String,
+        method: String,
+        params: Map<String, Value>,
+    },
     /// A request id sent again while it still runs: [`Server::wait`] for its final response.
     Wait { id: String },
 }
@@ -101,6 +117,7 @@ impl Server {
         log.rotate(now_secs() / 86_400)?;
         let done = Done::open(&dir.join("done.jsonl"))?;
         let stopped = dir.join("stopped.json").exists();
+        let agents = Agents::open(&dir)?;
         let mut s = Server {
             yoke: yoke.to_path_buf(),
             dir,
@@ -115,6 +132,7 @@ impl Server {
             kitchen_version,
             key: None,
             waiting: HashMap::new(),
+            agents,
         };
         let present: HashSet<String> = watch::scan(yoke)?.iter().map(|f| f.key()).collect();
         for (_, ev) in s.log.since(0)? {
@@ -134,6 +152,11 @@ impl Server {
     /// The node's public key, shown to each client that connects.
     pub fn set_key(&mut self, key: String) {
         self.key = Some(key);
+    }
+
+    /// Add `event` to the log, for every attached client.
+    pub fn record(&mut self, event: Value) -> io::Result<u64> {
+        self.log.append(event)
     }
 
     pub fn last(&self) -> u64 {
@@ -367,14 +390,31 @@ impl Server {
                 b["uptime"] = self.started.elapsed().as_secs().into();
                 reply(Message::ok(id, b))
             }
-            "stop" | "resume" => {
+            "agent.list" => reply(Message::ok(id, json!({"agents": self.agents.list()}))),
+            "stop" | "resume" | "agent.start" | "agent.stop" => {
+                if method == "agent.start" {
+                    let start = serde_json::from_value::<super::agents::Start>(Value::Object(
+                        params.clone(),
+                    ))
+                    .map_err(|_| "agent.start sends name, project, folder and prompt".to_string())
+                    .and_then(|s| s.check());
+                    if let Err(e) = start {
+                        return reply(Message::error(id, &e));
+                    }
+                }
+                if method == "agent.stop" && !params.get("agent").is_some_and(Value::is_string) {
+                    return reply(Message::error(id, "agent.stop names the agent"));
+                }
                 if let Some(e) = self.done.begin(id)? {
                     return reply(response(&e));
                 }
-                self.set_stopped(method == "stop")?;
+                if matches!(method, "stop" | "resume") {
+                    self.set_stopped(method == "stop")?;
+                }
                 Ok(Step::Run {
                     id: id.into(),
                     method: method.into(),
+                    params: params.clone(),
                 })
             }
             other => reply(Message::error(
@@ -431,7 +471,7 @@ fn event_key(ev: &Value) -> String {
     )
 }
 
-/// Run a request [`Server::handle`] took, without the server held: how it ended.
+/// Run a kitchen request [`Server::handle`] took, without the server held: how it ended.
 pub fn run(method: &str, kitchen: &dyn Kitchen) -> (State, String) {
     match method {
         "stop" => match kitchen.list() {
