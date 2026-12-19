@@ -96,7 +96,7 @@ export function openCommandPalette(beforeActivate?: () => void) {
   if (palette) { closeCommandPalette(); return; }
   // A palette never stacks over another modal, where Escape could close both.
   if (document.querySelector('[aria-modal="true"]')) return;
-  const input = h("input", { role: "combobox", "aria-label": "Search commands", "aria-autocomplete": "list", "aria-expanded": "true", "aria-controls": "command-results", autocomplete: "off", spellcheck: "false", placeholder: "Search projects, people, agents, chats, tasks and actions…" });
+  const input = h("input", { role: "combobox", "aria-label": "Search commands", "aria-autocomplete": "list", "aria-expanded": "true", "aria-controls": "command-results", autocomplete: "off", spellcheck: "false", placeholder: "Search projects, people, agents, chats, tasks and messages…" });
   const list = h("div", { id: "command-results", class: "command-results", role: "listbox", "aria-label": "Destinations" });
   const status = h("p", { class: "command-status", role: "status" });
   const close = button("esc", () => closeCommandPalette(), "command-close"); close.setAttribute("aria-label", "Close command palette");
@@ -157,6 +157,8 @@ function draw(current: Palette, keepSelection = true) {
       label.append(h("span", { class: "command-snippet" }, cut.before, cut.match ? h("mark", {}, cut.match) : null, cut.after));
     }
     const row = button([icon(icons[kind], 15), h("span", { class: "command-option-text" }, label, h("span", { class: "command-option-detail" }, entry.detail))], () => activate(entry), "command-option");
+    // A name cut short on its one line is read in full on hover.
+    row.title = entry.detail ? `${entry.label}\n${entry.detail}` : entry.label;
     row.id = `command-result-${index}`; row.setAttribute("role", "option"); row.setAttribute("tabindex", "-1"); row.setAttribute("aria-selected", String(index === current.selected));
     row.addEventListener("pointermove", () => { current.selected = index; highlight(current); });
     container.append(row);

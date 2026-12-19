@@ -14,6 +14,8 @@ vi.mock("./components/reportProblem", () => ({ openReport: routes.openReport }))
 vi.mock("./settings", () => ({ focusSettingsSection: routes.focusSettingsSection }));
 const chat = vi.hoisted(() => ({ threads: new Map<string, any[]>() }));
 vi.mock("./chat", () => ({ chat }));
+const channels = vi.hoisted(() => ({ choose: vi.fn(), list: [{ id: "general", name: "General", at: 0 }, { id: "c2", name: "Design review", at: 0 }] }));
+vi.mock("./components/channelsPanel", () => ({ hasChannels: () => true, channelsOf: () => ({ channels: channels.list, placed: {} }), choose: channels.choose }));
 const people = vi.hoisted(() => ({ known: [] as any[] }));
 vi.mock("./components/chatView", () => ({ showInChat: routes.showInChat, knownMentions: () => people.known }));
 const talk = vi.hoisted(() => ({ projects: new Set<string>(), unread: 0, open: vi.fn() }));
@@ -198,6 +200,7 @@ it("draws each result as the @ menu does: an icon, the name, and its detail on a
   const text = row.querySelector(".command-option-text")!;
   expect([text.querySelector(".command-option-label")!.textContent, text.querySelector(".command-option-detail")!.textContent]).toEqual(["Pool House iMac", "Project · imac"]);
   expect(document.querySelector('[aria-label="Projects"]')!.classList.contains("command-group")).toBe(true);
+  expect(row.title).toBe("Pool House iMac\nProject · imac");
 });
 it("offers the open project's people and chats, and opens a person's page or the chat", async () => {
   people.known = [
@@ -210,9 +213,9 @@ it("offers the open project's people and chats, and opens a person's page or the
   expect([...group.querySelectorAll(".command-option")].map((r) => r.textContent)).toEqual(["Mark KuYoke"]);
   key("Enter"); expect(app.setMode).toHaveBeenCalledWith({ kind: "people", person: expect.stringContaining("u1") });
 
-  openCommandPalette(); search("general");
-  expect(document.querySelector('[aria-label="Chats"] .command-option-label')!.textContent).toBe("#General");
-  key("Enter"); expect(app.select).toHaveBeenCalledWith("local"); expect(app.setView).toHaveBeenCalledWith("chat");
+  openCommandPalette(); search("design");
+  expect(document.querySelector('[aria-label="Chats"] .command-option-label')!.textContent).toBe("#Design-review");
+  key("Enter"); expect(app.select).toHaveBeenCalledWith("local"); expect(app.setView).toHaveBeenCalledWith("chat"); expect(channels.choose).toHaveBeenCalledWith("local", "c2");
 });
 it("leaves people out of a project this Mac joined", () => {
   app.state.selected = "remote"; (app.state as any).joined = { room: "remote" };
