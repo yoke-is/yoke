@@ -141,6 +141,8 @@ export function installDragToChat(): void {
   setAskAbout((control) => {
     const project = selectedProject();
     if (!project || !control.isConnected || !inAskScope(control, project.id)) return false;
+    // Pressed again (Enter, Space) while its box draws: the one Ask window is already on its way.
+    if (drawing) return true;
     dismiss();
     const b = visibleRect(control);
     const sel: Rect = {

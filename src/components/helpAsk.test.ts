@@ -97,6 +97,19 @@ describe("the ? help icon", () => {
     expect(sent).not.toHaveBeenCalled();
   });
 
+  it("pressed again while its box draws (Enter, Space), opens one Ask window and asks once", async () => {
+    const { gesture, ask } = await setup();
+    ask.click();
+    ask.click();
+    expect(document.querySelectorAll(".yk-box")).toHaveLength(1);
+    const { OPENING_GRACE_MS } = await import("../drag/popover");
+    await vi.advanceTimersByTimeAsync(gesture.HELP_BOX_MS + OPENING_GRACE_MS);
+    expect(document.querySelectorAll(".yk-pop")).toHaveLength(1);
+    expect(sent).toHaveBeenCalledTimes(1);
+    document.querySelector<HTMLButtonElement>(".yk-pop-close")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
   it("with no project open, says so instead of boxing anything", async () => {
     const { ask } = await setup();
     app.state.selected = null;

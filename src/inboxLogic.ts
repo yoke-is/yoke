@@ -4,6 +4,7 @@
  *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
 import { eventKey, isQuiet, isRoomConversation, waitingAsks, type Author, type ChatEvent } from "./thread";
+import { isSelectionBlock } from "./drag/selection";
 
 export interface InboxItem {
   project: string;
@@ -141,7 +142,10 @@ export function inboxOf(
     const mine = new Map<string, string>();
     const sentTo = new Map<string, string>();
     const cookOf = new Map<string, string>();
+    // Asked about a selection: read in its Ask window, which the chat leaves out (a question waiting on the viewer aside).
+    const askWindow = new Set<string>();
     for (const e of events) {
+      if (e.type === "sent" && isSelectionBlock(e.context)) askWindow.add(e.id);
       if (e.type === "sent" && e.cook) {
         sentTo.set(e.id, e.label);
         cookOf.set(e.id, e.cook);
@@ -179,7 +183,7 @@ export function inboxOf(
     // Newest first, so of several answers to one message the latest is the one listed.
     for (let i = events.length - 1; i >= from; i--) {
       const e = events[i];
-      if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, viewer)) continue;
+      if (!("text" in e) || !e.text || isRoomConversation(e.text) || quiet(e) || writtenBy(e, viewer) || askWindow.has(e.id)) continue;
       const by = who(e);
       if (!by) continue;
       if (mentions(e.text, names)) add(out.mentions, item(e, by));

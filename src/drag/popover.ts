@@ -14,7 +14,7 @@ import { h } from "../dom";
 import { reviewBadge } from "../components/reviewBadge";
 import { markdown } from "../components/markdownView";
 import type { Project } from "../logic";
-import { chiefLabel, elapsed, OPENING_QUESTION, stripMarkers, type Turn } from "../thread";
+import { chiefLabel, elapsed, OPENING_QUESTION, SLOW_MS, stripMarkers, type Turn } from "../thread";
 import { withoutTicket } from "../help";
 import { SEND_FAILED } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
@@ -68,8 +68,6 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 
   // The main view re-renders on its own schedule; this only redraws when its turns change.
   const mine = (): Turn[] => threadTurns(p.id).filter((t) => t.context === block);
-  // Asked about this selection before: its answer is already here, so the opening question isn't sent again.
-  const askedBefore = !prepareOpening && mine().some((t) => t.text === OPENING_QUESTION && !t.cancelled);
   function refresh() {
     const turns = mine();
     const key = JSON.stringify(turns.map((t) => [t.id, t.replies.length, t.answered, t.cancelled]));
@@ -98,13 +96,17 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     render();
     throw { kind: "send", message };
   }
+  /** Asked about this selection before, and answered or still being answered: it shows here, so
+   *  the opening question isn't sent again. Read when it would go, once the thread has loaded. */
+  const askedBefore = () => !opening && !prepareOpening && mine().some((t) =>
+    t.text === OPENING_QUESTION && !t.cancelled && (t.answered || Date.now() - t.at < SLOW_MS));
   let opening: Promise<void> | null = null;
   const openingTimer = window.setTimeout(() => void openingQuestion(), OPENING_GRACE_MS);
   /** Sends the opening question once; a question typed in the grace waits for it, to keep their order. */
   function openingQuestion(): Promise<void> {
     window.clearTimeout(openingTimer);
     // Closed (Esc, ×) before it went: a send the closing flushes asks nothing.
-    if (closed || askedBefore) return Promise.resolve();
+    if (closed || askedBefore()) return Promise.resolve();
     opening ??= sendOpening().catch((e: { message?: string }) => {
       failed.textContent = `Couldn't ask “${OPENING_QUESTION}”: ${e.message ?? SEND_FAILED}`;
       failed.hidden = false;

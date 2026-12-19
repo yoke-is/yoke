@@ -803,6 +803,20 @@ describe("a question asked about a selection", () => {
     expect(view.querySelector('[data-msg="m2"]')).toBeNull();
   });
 
+  it("shows one whose answer asks the person something, so it isn't missed once the Ask window closes", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    const { NEEDS_ANSWER_MARKER } = await import("../thread");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Autonomy level" }], "Settings");
+    chat.threads.set("p", [
+      { type: "sent", id: "m2", at: 2, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nWant me to raise it to Senior?` },
+    ]);
+    expect(chatView(p as never).textContent).toContain("Want me to raise it to Senior?");
+  });
+
   it("leaves an otherwise empty chat its start: what to ask, and Add agents", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");

@@ -133,6 +133,25 @@ describe("selection popover", () => {
     }
   });
 
+  it("asks again when the earlier opening question went unanswered and is past waiting for", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    const block = "[Selected] stale";
+    chat.threads.set("p", [{ type: "sent", id: "u1", at: Date.now() - 3_600_000, text: "Tell me about this.", to: "p", label: "Concierge", context: block }]);
+    vi.useFakeTimers();
+    try {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, block, () => {});
+      await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS);
+      expect(sent.mock.calls.map((c) => c[1])).toEqual(["Tell me about this."]);
+      await pop.close();
+    } finally {
+      vi.useRealTimers();
+      chat.threads.delete("p");
+    }
+  });
+
   it("opened over the chat, asks in the channel on screen then, even once another is shown", async () => {
     const { openPopover } = await import("./popover");
     const { channelsOf, choose } = await import("../components/channelsPanel");

@@ -243,12 +243,24 @@ function groupTurns(turns: Turn[]) {
   return { groups, firstId };
 }
 
+/** Questions asked about a selection, which stay in their Ask window: all but one whose answer
+ *  waits on the viewer, which the chat shows so it isn't missed once the Ask window is closed. */
+function askWindowOnly(p: Project): Set<string> {
+  const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context)).map((t) => t.id);
+  if (!asked.length) return new Set();
+  const waiting = new Set(waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)).map((e) => e.id));
+  return new Set(asked.filter((id) => !waiting.has(id)));
+}
+
 /** The thread the chat shows: everything but what was said inside an Inbox card and not moved
- *  here, and what was asked about a selection, which stays in its Ask window. */
-const chatTurns = (id: string) => threadTurns(id).filter((t) => !inCardOnly(t) && !isSelectionBlock(t.context));
+ *  here, and what stays in an Ask window. */
+const chatTurns = (p: Project) => {
+  const askOnly = askWindowOnly(p);
+  return threadTurns(p.id).filter((t) => !inCardOnly(t) && !askOnly.has(t.id));
+};
 
 /** What the chat shows: the channel on screen. */
-const mainTurns = (id: string) => channelTurns(id, chatTurns(id));
+const mainTurns = (p: Project) => channelTurns(p.id, chatTurns(p));
 
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
@@ -265,7 +277,7 @@ export function chatView(p: Project): HTMLElement {
   const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in.
   const channelsRead = jump?.project !== p.id || revealChannel(p.id, jump.key, jump);
-  const turns = mainTurns(p.id);
+  const turns = mainTurns(p);
   const { groups, firstId } = groupTurns(turns);
   const viewer = viewerIn(p.id);
   const answers = currentInbox().answer.filter((item) => item.project === p.id);
@@ -302,7 +314,7 @@ export function chatView(p: Project): HTMLElement {
   s.earlier ??= button("", () => earlier(s), "link chat-earlier");
   s.earlier.textContent = earlierLabel(s.win, start);
   s.later ??= button("", () => {
-    showLater(s.win, groupTurns(mainTurns(p.id)).groups.map(([first]) => first.id));
+    showLater(s.win, groupTurns(mainTurns(p)).groups.map(([first]) => first.id));
     render();
   }, "link chat-earlier chat-later");
   s.later.textContent = laterLabel(s.win, ids.length - end);
@@ -388,8 +400,8 @@ export function chatView(p: Project): HTMLElement {
   });
   // What waits on the person, by message id, so a channel not on screen still says it has some.
   const unsent = guest ? state.joined?.outbox ?? [] : [];
-  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...mentionMarks(chatTurns(p.id), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id), ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
-  const body = h("div", { class: "thread-box" }, hasChannels(p.id) ? channelsPanel(p, [...chatTurns(p.id), ...unsent], waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) }))) : null, s.el, rail.el);
+  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...mentionMarks(chatTurns(p), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id), ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
+  const body = h("div", { class: "thread-box" }, hasChannels(p.id) ? channelsPanel(p, [...chatTurns(p), ...unsent], waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) }))) : null, s.el, rail.el);
   return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p));
 }
 
@@ -1157,7 +1169,7 @@ function startHere(p: Project): HTMLElement | null {
   const events = chat.threads.get(p.id);
   if (isGuestIn(p.id) || !events) return null;
   // Questions asked about a selection stay in their Ask window, so they leave the chat empty.
-  const asked = new Set(threadTurns(p.id).filter((t) => isSelectionBlock(t.context)).map((t) => t.id));
+  const asked = askWindowOnly(p);
   if (events.some((e) => !asked.has((e as { id?: string }).id ?? ""))) return null;
   return h(
     "div",
