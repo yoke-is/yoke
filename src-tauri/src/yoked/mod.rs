@@ -3,10 +3,11 @@
 //! by id, remembers Stop, and is reached through its local socket, or over SSH through
 //! `yoked call` ([`call`]). It starts and stops agents itself ([`agents`]): `agent.start`,
 //! `agent.stop` (the agent's whole process tree, [`tree`]) and `agent.list`, and global `stop`
-//! ends every agent it runs. Its kitchen and file-watch handlers are interim: they do what the
+//! ends every agent it runs. Claude Code and Codex are both driven through one interface
+//! ([`crate::adapters`]): each agent is given its first message, and once that turn ends its stdin
+//! is closed, so the runtime ends. Its kitchen and file-watch handlers are interim: they do what the
 //! app's SSH scripts do today, for agents still run by kitchen.
 
-pub mod adapters;
 pub mod agents;
 pub mod call;
 pub mod contract;
@@ -18,6 +19,7 @@ pub mod server;
 pub mod tree;
 pub mod watch;
 
+use crate::adapters::{self, Event, Live, Session};
 use agents::{Agent, Life, Outcome, Start};
 use contract::Message;
 use done::State;
@@ -192,7 +194,8 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         }
         s.agents.output(id)
     };
-    let launch = match adapter.launch(output.parent().expect("in a folder"), &start.want(id)) {
+    let want = start.want(id);
+    let launch = match adapter.launch(output.parent().expect("in a folder"), &want) {
         Ok(l) => l,
         Err(e) => {
             let _ = shared.lock().agents.set(id, Life::Exited, None, None);
@@ -226,6 +229,15 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         stop_agent(shared, id);
         return (State::Failed, server::STOPPED.into());
     }
+    // An agent already gone fails this write; its exit is recorded below all the same.
+    if let Ok(live) = Live::open(Session::new(adapter.protocol(&want)), sp.stdin.clone()) {
+        let _ = live.send(&start.prompt);
+        let (sh, who, stdin, stdout) = (shared.clone(), agent.clone(), sp.stdin, sp.stdout);
+        // one-shot: reads one agent's output until its last process closes it.
+        std::thread::spawn(move || {
+            let _ = live.pump(stdout, |event| heard(&sh, &who, &stdin, event));
+        });
+    }
     let sh = shared.clone();
     let conn = sp.conn;
     let who = agent.clone();
@@ -241,6 +253,29 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         let _ = s.record(json!({"kind": "agent.exited", "agent": id2, "name": agent.name, "project": agent.project, "code": code}));
     });
     (State::Done, id.to_string())
+}
+
+/// Record what an agent's runtime said, for every attached client. Once its turn has ended, or
+/// it can't take one, its stdin closes and the runtime ends.
+fn heard(shared: &Shared, a: &Agent, stdin: &agents::Stdin, event: Event) {
+    let (kind, mut body) = match event {
+        Event::TurnEnded { outcome, text } => {
+            stdin.close();
+            let outcome = format!("{outcome:?}").to_lowercase();
+            ("agent.turn", json!({"outcome": outcome, "text": text}))
+        }
+        Event::Broken(why) => {
+            stdin.close();
+            ("agent.broken", json!({"text": why}))
+        }
+        Event::Refused(what) => ("agent.refused", json!({"text": what})),
+        Event::Session(_) | Event::Ready | Event::TurnStarted | Event::Text(_) => return,
+    };
+    body["kind"] = kind.into();
+    body["agent"] = a.id.clone().into();
+    body["name"] = a.name.clone().into();
+    body["project"] = a.project.clone().into();
+    let _ = shared.lock().record(body);
 }
 
 /// An agent's tools, done by the node that started it.

@@ -735,6 +735,100 @@ fn global_stop_ends_every_agent_and_refuses_new_ones() {
     assert_eq!(body(&r)["error"], STOPPED);
 }
 
+/// A stand-in Claude Code that speaks stream-json on stdin and stdout: one turn, answered "done".
+const TALKING_CLAUDE: &str = r#"#!/bin/sh
+[ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
+while read -r line; do
+  printf '%s\n' "$line" >> in.txt
+  case "$line" in
+    *control_request*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"open"}}' ;;
+    *'"type":"user"'*)
+      echo '{"type":"system","subtype":"init","session_id":"s1"}'
+      echo '{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}'
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+echo ended > ended.txt
+"#;
+
+/// A stand-in `codex app-server`: JSON-RPC on stdin and stdout, one turn, answered "done".
+const TALKING_CODEX: &str = r#"#!/bin/sh
+[ "$1" = login ] && { echo 'Logged in'; exit 0; }
+while read -r line; do
+  printf '%s\n' "$line" >> in.txt
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
+    *'"method":"config/read"'*) echo '{"id":2,"result":{"config":{"mcp_servers":{"mine":{}}}}}' ;;
+    *'"method":"thread/start"'*) echo '{"id":3,"result":{"thread":{"id":"t1"}}}' ;;
+    *'"method":"turn/start"'*)
+      echo '{"id":4,"result":{}}'
+      echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1","status":"inProgress"}}}'
+      echo '{"method":"item/completed","params":{"threadId":"t1","item":{"type":"agentMessage","text":"done","phase":"final_answer"}}}'
+      echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}' ;;
+  esac
+done
+echo ended > ended.txt
+"#;
+
+#[test]
+fn the_node_drives_claude_code_and_codex_through_one_interface() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for (name, stub) in [("claude", TALKING_CLAUDE), ("codex", TALKING_CODEX)] {
+        fs::write(bin.join(name), stub).unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    for runtime in ["claude", "codex"] {
+        let work = home.path().join(runtime);
+        fs::create_dir_all(&work).unwrap();
+        let r = c.ask(
+            runtime,
+            "agent.start",
+            json!({"name": runtime, "project": "p1", "folder": work, "prompt": "work", "runtime": runtime}),
+        );
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+        // Its turn ends, its stdin closes, and the runtime ends.
+        let ended = file_when_written(&work.join("ended.txt"));
+        assert_eq!(ended, "ended\n");
+        let sent = fs::read_to_string(work.join("in.txt")).unwrap();
+        assert!(
+            sent.contains("work"),
+            "{runtime} got its first message: {sent}"
+        );
+        assert!(!sent.contains("--"), "{sent}");
+        if runtime == "codex" {
+            assert!(sent.contains(r#""permissions":"yoke-folder""#), "{sent}");
+            assert!(sent.contains(r#""mine":{"enabled":false}"#), "{sent}");
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        let turn = loop {
+            let events = n.shared.lock().events_after(0).unwrap();
+            let found = events
+                .iter()
+                .map(body)
+                .find(|e| e["kind"] == "agent.turn" && e["agent"] == runtime);
+            if let Some(e) = found {
+                break e;
+            }
+            assert!(Instant::now() < until, "{runtime}: no agent.turn");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(
+            (turn["outcome"].as_str(), turn["text"].as_str()),
+            (Some("completed"), Some("done"))
+        );
+    }
+}
+
 #[test]
 fn a_stop_for_agents_only_leaves_the_kitchens_running() {
     let home = tempfile::tempdir().unwrap();

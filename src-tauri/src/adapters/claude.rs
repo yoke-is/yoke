@@ -4,12 +4,15 @@
 //
 // Changes from upstream: kept only the launch's arguments, settings and environment and the
 // sign-in check (`launch`, `check_login`, `login_status`); the agent runs headless (`-p` with
-// stream-json output) instead of in a terminal UI, so kitchen's plugins, status line, remote
-// control, role prompt, mailbox and folder rules are left out; and no permission mode is passed,
-// so an agent gets nothing beyond Claude Code's defaults (kitchen's `auto` and `yolo` are for an
-// agent a person approved, which needs Touch ID on a node).
+// stream-json in and out) instead of in a terminal UI, so kitchen's plugins, status line, remote
+// control, role prompt, mailbox and folder rules are left out; its messages go on stdin, read
+// by `Talk`; and no permission mode is passed, so an agent gets nothing beyond Claude Code's
+// defaults (kitchen's `auto` and `yolo` are for an agent a person approved, which needs Touch ID
+// on a node).
 
-use super::{Adapter, Launch, Want};
+//! Claude Code, as `claude -p` with a JSON message per line each way.
+
+use super::{Adapter, Event, Launch, Outcome, Protocol, Step, Want};
 use serde_json::{json, Value};
 use std::io::{Read, Seek};
 use std::path::Path;
@@ -39,20 +42,25 @@ impl Adapter for Claude {
             .map_err(|e| format!("couldn't write the agent's settings: {e}"))?;
         let mut args = vec![
             "-p".to_string(),
-            want.prompt.to_string(),
+            "--input-format".into(),
+            "stream-json".into(),
             "--output-format".into(),
             "stream-json".into(),
             "--verbose".into(),
             // No one is at a terminal to answer it.
             "--disallowedTools".into(),
             "AskUserQuestion".into(),
-            "--session-id".into(),
-            session_id(want.id),
+        ];
+        match want.resume {
+            Some(id) => args.extend(["--resume".into(), id.into()]),
+            None => args.extend(["--session-id".into(), session_id(want.id)]),
+        }
+        args.extend([
             "--name".into(),
             want.name.into(),
             "--settings".into(),
             file.display().to_string(),
-        ];
+        ]);
         for (flag, value) in [("--model", want.model), ("--effort", want.effort)] {
             if let Some(value) = value {
                 args.extend([flag.into(), value.into()]);
@@ -71,6 +79,103 @@ impl Adapter for Claude {
             env,
         })
     }
+
+    fn protocol(&self, _: &Want) -> Box<dyn Protocol> {
+        Box::new(Talk::default())
+    }
+}
+
+/// The request id of the `initialize` that opens the conversation.
+const OPEN: &str = "open";
+
+#[derive(Default)]
+struct Talk {
+    session: Option<String>,
+    /// This turn was told to end, so an error is how it ended, not a failure.
+    interrupted: bool,
+}
+
+impl Talk {
+    fn ended(&mut self, v: &Value) -> Vec<Event> {
+        let interrupted = std::mem::take(&mut self.interrupted);
+        let denied = v["permission_denials"].as_array().into_iter().flatten();
+        let mut events: Vec<Event> = denied
+            .filter_map(|d| d["tool_name"].as_str())
+            .map(|tool| Event::Refused(tool.into()))
+            .collect();
+        let failed = v["is_error"] == true || v["subtype"] != "success";
+        let errors = || {
+            let all = v["errors"].as_array().into_iter().flatten();
+            all.filter_map(Value::as_str).collect::<Vec<_>>().join("\n")
+        };
+        events.push(Event::TurnEnded {
+            outcome: match (failed, interrupted) {
+                (false, _) => Outcome::Completed,
+                (true, true) => Outcome::Interrupted,
+                (true, false) => Outcome::Failed,
+            },
+            text: v["result"].as_str().map_or_else(errors, String::from),
+        });
+        events
+    }
+}
+
+impl Protocol for Talk {
+    fn open(&mut self) -> Vec<String> {
+        vec![control(OPEN, "initialize")]
+    }
+
+    fn turn(&mut self, text: &str) -> Vec<String> {
+        vec![json!({"type": "user", "message": {"role": "user", "content": text}}).to_string()]
+    }
+
+    fn interrupt(&mut self) -> Vec<String> {
+        self.interrupted = true;
+        vec![control("interrupt", "interrupt")]
+    }
+
+    fn read(&mut self, line: &str) -> Step {
+        let v: Value = serde_json::from_str(line).unwrap_or_default();
+        let events = match v["type"].as_str() {
+            Some("control_response") if v["response"]["request_id"] == OPEN => {
+                match v["response"]["error"].as_str() {
+                    Some(e) => vec![Event::Broken(e.into())],
+                    None => vec![Event::Ready],
+                }
+            }
+            // Each turn opens with one, not only the first.
+            Some("system") if v["subtype"] == "init" => {
+                let id = v["session_id"].as_str().map(String::from);
+                let mut events = Vec::new();
+                if id != self.session {
+                    events.extend(id.clone().map(Event::Session));
+                    self.session = id;
+                }
+                events.push(Event::TurnStarted);
+                events
+            }
+            // One with a parent is a subagent talking to this agent.
+            Some("assistant") if v["parent_tool_use_id"].is_null() => {
+                let blocks = v["message"]["content"].as_array().into_iter().flatten();
+                blocks
+                    .filter(|b| b["type"] == "text")
+                    .filter_map(|b| b["text"].as_str())
+                    .map(|t| Event::Text(t.into()))
+                    .collect()
+            }
+            Some("result") => self.ended(&v),
+            _ => Vec::new(),
+        };
+        Step {
+            events,
+            write: Vec::new(),
+        }
+    }
+}
+
+fn control(id: &str, subtype: &str) -> String {
+    json!({"type": "control_request", "request_id": id, "request": {"subtype": subtype}})
+        .to_string()
 }
 
 /// Claude Code takes a UUID for a session: one made from the agent's id, so the same agent
@@ -137,13 +242,18 @@ mod tests {
         let want = Want {
             id: "a1",
             name: "Atlas",
-            prompt: "work",
+            folder: d.path(),
             model: Some("opus"),
             effort: None,
+            resume: None,
         };
         let l = Claude.launch(d.path(), &want).unwrap();
         assert_eq!(l.program, "claude");
-        assert_eq!(&l.args[..2], ["-p", "work"]);
+        assert_eq!(&l.args[..3], ["-p", "--input-format", "stream-json"]);
+        assert!(l
+            .args
+            .windows(2)
+            .any(|w| w == ["--session-id", &session_id("a1")]));
         assert!(l.args.windows(2).any(|w| w == ["--model", "opus"]));
         for risky in [
             "--permission-mode",
