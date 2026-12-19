@@ -9581,6 +9581,45 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert!(h.broadcast(&events).is_empty());
     }
 
+    /// The web app reads the same fixture (src/web/channels.test.ts), so both show the same.
+    #[test]
+    fn shared_channel_frames_show_what_the_web_app_shows() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/guest-channels.json")).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut g) = pair(d.path());
+        let host = v["host"].as_str().unwrap();
+        assert_eq!(g.j.member, v["member"].as_str().unwrap());
+        g.hello(true, Some(host), None);
+        let mut seq = 0;
+        for step in v["steps"].as_array().unwrap() {
+            for f in step["frames"].as_array().unwrap() {
+                let kind = f["type"].as_str().unwrap();
+                let key =
+                    (f["key"].as_str()).map_or(g.key.clone(), |k| RoomKey::decode(k).unwrap());
+                let plain = serde_json::to_vec(&f["plain"]).unwrap();
+                let body = key.seal(Sender::Host, kind, ROOM, f["id"].as_str().unwrap(), &plain);
+                seq += 1;
+                let f = Frame {
+                    v: 1,
+                    seq: Some(seq),
+                    from: Some(host.into()),
+                    kind: kind.into(),
+                    body: Some(body),
+                    ..Frame::default()
+                };
+                g.on_frame(f, Instant::now());
+            }
+            let shown = serde_json::to_value(g.view(Instant::now()).channels).unwrap();
+            assert_eq!(shown, step["channels"], "{}", step["name"]);
+            let thread = g.thread();
+            let ids: Vec<_> = (thread.iter())
+                .filter_map(crate::channels::message_of)
+                .collect();
+            assert_eq!(serde_json::json!(ids), step["thread"], "{}", step["name"]);
+        }
+    }
+
     #[test]
     fn a_message_a_guest_sends_in_a_channel_lands_there_and_never_in_one_they_cant_read() {
         let d = tempfile::tempdir().unwrap();

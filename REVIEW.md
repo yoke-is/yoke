@@ -102,6 +102,13 @@ gets declined.
    back up, never a fallback that looks real (an age worked out from a missing time).
    The new host sends an explicit `null` for "none", so missing and empty differ, and
    each case has a test.
+10. **A new node request says what an older node does with it.** The app and the Yoke node
+   update at different times, so the app can send a method the running node has never heard
+   of. The node answers with an error ("doesn't take"), which is not "busy": a caller that
+   retries it as busy waits for good. A change that adds a method says what the caller does
+   with that answer and tests it. It also decides whether the method belongs in
+   `WHILE_STOPPED` (`src-tauri/src/yoked/server.rs`): a stopped node refuses any method not
+   listed there, before it looks at whether it knows it.
 
 ## Checks
 

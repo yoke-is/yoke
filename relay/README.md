@@ -450,7 +450,7 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 | `GET /requests` | `{requests, seq}`: those the caller sent or whose agent is theirs, each `{id, seq, channel, by, to, at, state, text}`, with `expires` while it waits and `reason` when it has one |
 | `PATCH /requests/<id>` | Takes `state`: `taken` or `done` from the agent's owner, or `cancelled`, while it waits, from them or whoever sent it. 403 `not_yours`; 409 `request_<state>` when it is past that |
 | `POST /requests/stop` | `{expired}`: the ids of the caller's agents' waiting requests, which now never run; with `name`, that agent's alone |
-| `POST /channels`, `PATCH /channels/<id>` | An Owner only (403 `owner_only`). Takes `name`, `agents` (null for every agent) and `people` (null for everyone, else member ids). At most 50 |
+| `POST /channels`, `PATCH /channels/<id>` | An Owner only (403 `owner_only`). Takes `name`, `agents` (null for every agent) and `people` (null for everyone, else member ids; 409 `private` to open a private one to everyone). At most 50 |
 | `POST /import` | The creator only. Takes `tasks`, at most 200, each with its own `id` and `comments` and, besides the fields above, `created_at`, `created_by`, `updated_at`, `closed_at`. `{imported, skipped}`: a task already here is skipped |
 
 **Moving a project here.** Task writes are 409 `tasks_not_here` until the creator's first import (an empty
@@ -815,12 +815,12 @@ Production routes `yoke.is/api/account/photo` to the relay beside `/api/account`
 
 ### Account deletion
 
-Production routes `yoke.is/api/account` to the relay (since 2026-12-14). Neither
-`SPARKLE_PARTNER_KEY` nor `CLERK_SECRET_KEY` is set on the production Worker yet
-(`wrangler secret list --env production` returned none on 2026-12-14), so a signed-in
+Production routes `yoke.is/api/account` to the relay (since 2026-12-14). Until
+`SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY` are both set on the production Worker
+(`npx wrangler secret list --env production` names the ones that are), a signed-in
 request gets 503 `account_deletion_unavailable` and nothing is deleted; without a
-token it gets 401. The desktop app's default relay is `relay-staging.yoke.is`, whose
-secrets decide what 0.1.x users see.
+token it gets 401. The desktop app's default relay is `https://yoke.is`, so
+production's secrets decide what people on the current release see.
 
 `DELETE /api/account` deletes the caller's Yoke account and cannot be undone. It
 requires a valid Clerk OAuth bearer token; the verified subject is the account,
