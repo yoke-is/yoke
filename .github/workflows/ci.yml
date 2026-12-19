@@ -424,6 +424,24 @@ jobs:
       - name: Rust build
         working-directory: src-tauri
         run: cargo build --locked ${{ matrix.features }}
+      # The tracker tests (project_tasks) run real bd; without it they would skip and still pass.
+      # Pinned to the bd these tests pass with; 1.4 breaks them (yoke-oa6xd), so bump it on purpose.
+      - name: Install bd
+        env:
+          BD_VERSION: 1.2.2
+        run: |
+          asset="beads_${BD_VERSION}_darwin_$(uname -m | sed 's/x86_64/amd64/').tar.gz"
+          base="https://github.com/gastownhall/beads/releases/download/v${BD_VERSION}"
+          dir="$RUNNER_TEMP/bd"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 --retry-all-errors -o "$dir/$asset" "$base/$asset"
+          curl -fsSL --retry 3 --retry-all-errors -o "$dir/checksums.txt" "$base/checksums.txt"
+          sum=$(awk -v a="$asset" '$2 == a' "$dir/checksums.txt")
+          [ -n "$sum" ] || { echo "checksums.txt has no line for $asset"; exit 1; }
+          (cd "$dir" && printf '%s\n' "$sum" | shasum -a 256 -c -)
+          tar -xzf "$dir/$asset" -C "$dir"
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/bd" version
       - name: Rust tests
         working-directory: src-tauri
         run: cargo test --locked ${{ matrix.features }}

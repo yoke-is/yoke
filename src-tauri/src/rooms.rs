@@ -49,6 +49,35 @@ pub fn log_link(
     }
 }
 
+/// One live stream's start, change of who can open it, or stop, in `room-links.jsonl` with its undo:
+/// who it was for and whether it hid sensitive data, never its link, key or publish secret.
+pub fn log_stream(
+    dir: &Path,
+    project: &str,
+    action: &str,
+    id: &str,
+    visibility: crate::item_shares::Visibility,
+    hide: bool,
+    undo: &str,
+) {
+    use std::io::Write;
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let line = serde_json::json!({
+        "at": at, "project": project, "action": action, "stream": id,
+        "visibility": visibility, "hide": hide, "undo": undo,
+    });
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(LINK_LOG))
+        .and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(e) = written {
+        eprintln!("yoke: logging a live stream for {project}: {e}");
+    }
+}
+
 /// Every answer the host gave a request to join, and each Admit that went through by itself when
 /// the person who asked used the invite, one JSON line each, with its undo. Never an address
 /// or a link.
