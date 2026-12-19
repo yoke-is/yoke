@@ -225,6 +225,31 @@ pub struct Held {
     /// by a version of Yoke that didn't enter it: the host's answer enters it first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub logged: bool,
+    /// An Owner's ask to add an agent, held for the host's Approve in place of a message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hire: Option<HeldHire>,
+}
+
+/// An Owner's new agent waiting for the host's Approve.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HeldHire {
+    pub name: String,
+    pub backend: String,
+    /// The ask's reply key, kept so the answer can be sealed once the host answers, after a
+    /// restart too. Left out of what the window is shown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reply: String,
+}
+
+impl Held {
+    /// As the window shows it: without an Owner's reply key.
+    pub fn for_window(&self) -> Held {
+        let mut h = self.clone();
+        if let Some(x) = &mut h.hire {
+            x.reply.clear();
+        }
+        h
+    }
 }
 
 /// One canvas of one bead, as a guest's Send to agents names it.
@@ -1167,15 +1192,17 @@ const CHANNEL_AGENTS: &str =
     "That agent can't be asked in this channel. Write to one that is in it, or send this in General.";
 const CHANNELS_UNREAD: &str =
     "The host's Yoke couldn't read this project's channels, so the message didn't go. Try again.";
+/// An Owner's new agent under a name another one waiting for the host's Approve holds.
+pub const HIRE_NAME_WAITING: &str =
+    "A new agent with that name already waits for the host's approval. Choose another name";
 /// A room starts one Owner's new agent at a time.
 pub const HIRE_BUSY: &str = "The host's Mac is still starting another agent. Try again in a moment";
 /// An Owner's new agent whose start ended without saying how it went.
 pub const HIRE_LOST: &str = "The host's Mac couldn't start the agent. Try again";
-/// Why the host turns down a new agent while it approves guests' messages first.
-pub const HIRE_HELD: &str =
-    "The host approves each request to their agents first, so a new agent can't be added. Ask the host to add it";
 /// What a guest is told when the host denies their message.
 pub const DECLINED: &str = "the host declined it";
+/// Deny on a message that isn't held any more.
+const NO_LONGER_WAITING: &str = "That message is no longer waiting.";
 /// What a guest's window shows of a held message they cancelled, if it missed the answer.
 pub const WITHDRAWN: &str = "you cancelled it";
 
@@ -1210,6 +1237,9 @@ pub struct HostRoom {
     /// room: a member list read without the room held counts someone as back only if none came
     /// in between.
     removals: u64,
+    /// People let in whose leave came while the member list couldn't be read: until a list
+    /// read with no removal racing it says whether they are still in, their messages wait.
+    unchecked_leaves: Vec<String>,
     /// The Sends to agents handed to the window, by member and message id, and when.
     offered: std::collections::HashMap<(String, String), std::time::Instant>,
     /// The app's data folder, which holds the project's Library.
@@ -1287,6 +1317,7 @@ impl HostRoom {
             cursor_at: std::collections::HashMap::new(),
             backlog_until: None,
             removals: 0,
+            unchecked_leaves: Vec::new(),
             offered: std::collections::HashMap::new(),
             store_dir: app_dir.to_path_buf(),
             library_in: crate::library_room::Assembler::default(),
@@ -1761,6 +1792,7 @@ impl HostRoom {
                 cook: None,
                 channel: None,
                 logged: false,
+                hire: None,
             };
             if !self.post_host_reply(&reply, sous, true) {
                 self.room.host_replies.push(reply);
@@ -1970,11 +2002,19 @@ impl HostRoom {
             cook: msg.cook,
             channel: msg.channel,
             logged: false,
+            hire: None,
         };
-        if self.member(member).is_none() {
+        let unchecked = self.unchecked_leaves.iter().any(|u| u == member);
+        if self.member(member).is_none() || unchecked {
             if let Err(e) = self.refresh(members) {
                 eprintln!("yoke: listing room members: {e}");
             }
+        }
+        // A leave that still can't be checked: they may be back waiting on the relay, so the
+        // host approves this one.
+        if self.unchecked_leaves.iter().any(|u| u == member) {
+            self.room.held.push(held);
+            return vec![self.ack(&id, &Ack::Held)];
         }
         // Someone who joined after the last member list, or one that couldn't be
         // read: the relay vouches for `from`, so hold it for Admit.
@@ -2185,6 +2225,7 @@ impl HostRoom {
                         cook: Some(cook.clone()),
                         channel: channel.clone(),
                         logged: false,
+                        hire: None,
                     };
                     let refused = self.channel_refusal(member, &asked);
                     let passes = self.passes(member, Some(cook), sous);
@@ -2281,11 +2322,6 @@ impl HostRoom {
                     }
                     (Vec::new(), done.map(|v| Answer::Jobs(Box::new(v))))
                 }
-                // A new agent takes ready work under the host's login: while guests' messages wait
-                // for the host's approval, it is refused as a steer is.
-                OwnerAsk::Hire { .. } if !self.room.auto_approve => {
-                    (Vec::new(), Err(HIRE_HELD.into()))
-                }
                 // Started on the host's Mac and login, as the host's own Add agents starts one;
                 // the asker is named in `room-owner-actions.jsonl`, with Retire as its undo.
                 OwnerAsk::Hire { name, .. } if crate::agents::check_cook(name).is_err() => {
@@ -2294,28 +2330,28 @@ impl HostRoom {
                 OwnerAsk::Hire { backend, .. } if !HIRE_RUNTIMES.contains(&backend.as_str()) => {
                     (Vec::new(), Err(NOT_A_RUNTIME.into()))
                 }
+                // Two waiting under one name couldn't both start.
+                OwnerAsk::Hire { name, .. }
+                    if (self.room.held.iter())
+                        .filter_map(|h| h.hire.as_ref())
+                        .any(|x| x.name.eq_ignore_ascii_case(name)) =>
+                {
+                    (Vec::new(), Err(HIRE_NAME_WAITING.into()))
+                }
+                // A new agent takes ready work under the host's login: while guests' messages wait
+                // for the host's approval, it waits with them, for the host's own Approve only.
+                OwnerAsk::Hire { name, backend } if !self.room.auto_approve => {
+                    match self.hold_hire(member, id, &reply, name, backend) {
+                        Ok(frames) => return frames,
+                        Err(e) => (Vec::new(), Err(e)),
+                    }
+                }
                 // One at a time, so a room can't start more than the Mac's budget at once.
                 OwnerAsk::Hire { .. } if !self.hiring.is_empty() => {
                     (Vec::new(), Err(HIRE_BUSY.into()))
                 }
-                // Answered by `hired` once started, which can take a while on another Mac.
                 OwnerAsk::Hire { name, backend } => {
-                    let outcome = std::sync::Arc::new(std::sync::Mutex::new(None));
-                    let started = Started {
-                        log: self.owner_log(member, &a.ask),
-                        name: name.clone(),
-                        slot: std::sync::Arc::clone(&outcome),
-                        set: false,
-                    };
-                    self.hiring.push(Hiring {
-                        member: member.into(),
-                        id: id.into(),
-                        reply,
-                        name: name.clone(),
-                        outcome,
-                    });
-                    sous.hire_then(name, backend, Box::new(move |done| started.finish(done)));
-                    return self.hired();
+                    return self.start_hire(member, id, reply, name, backend, sous);
                 }
                 // Only an id from the host's own list: it goes into a request the host signs.
                 OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
@@ -2338,6 +2374,94 @@ impl HostRoom {
         self.log_ask(member, &a.ask, &done);
         frames.push(self.answer(member, id, &reply, done));
         frames
+    }
+
+    /// Start an Owner's new agent; answered by `hired` once started, which can take a while on
+    /// another Mac.
+    fn start_hire(
+        &mut self,
+        member: &str,
+        id: &str,
+        reply: RoomKey,
+        name: &str,
+        backend: &str,
+        sous: &dyn Sous,
+    ) -> Vec<Frame> {
+        let ask = OwnerAsk::Hire {
+            name: name.into(),
+            backend: backend.into(),
+        };
+        let outcome = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let started = Started {
+            log: self.owner_log(member, &ask),
+            name: name.into(),
+            slot: std::sync::Arc::clone(&outcome),
+            set: false,
+        };
+        self.hiring.push(Hiring {
+            member: member.into(),
+            id: id.into(),
+            reply,
+            name: name.into(),
+            outcome,
+        });
+        sous.hire_then(name, backend, Box::new(move |done| started.finish(done)));
+        self.hired()
+    }
+
+    /// Keep an Owner's new agent for the host's Approve or Deny, entered in the project's audit
+    /// log as waiting first, as a message is; why not, when that entry can't be written.
+    fn hold_hire(
+        &mut self,
+        member: &str,
+        id: &str,
+        reply: &RoomKey,
+        name: &str,
+        backend: &str,
+    ) -> Result<Vec<Frame>, String> {
+        let runtime = if backend == "codex" {
+            "Codex"
+        } else {
+            "Claude"
+        };
+        let held = Held {
+            member: member.into(),
+            id: id.into(),
+            text: format!("Add a {runtime} agent called {name}"),
+            context: None,
+            canvas: None,
+            cook: None,
+            channel: None,
+            logged: true,
+            hire: Some(HeldHire {
+                name: name.into(),
+                backend: backend.into(),
+                reply: reply.encode(),
+            }),
+        };
+        self.enter(&held, &Approval::Pending)
+            .map_err(|()| NOT_LOGGED.to_string())?;
+        self.room.held.push(held);
+        self.persist();
+        Ok(vec![self.ack(id, &Ack::Held)])
+    }
+
+    /// A held new agent the host approved: started for its Owner, who may no longer be one.
+    fn release_hire(&mut self, m: &Member, h: &Held, x: &HeldHire, sous: &dyn Sous) -> Vec<Frame> {
+        let Some(reply) = RoomKey::decode(&x.reply) else {
+            let error = "the ask's reply key isn't one".to_string();
+            return vec![self.finish(&m.id, &h.id, Ack::Refused { error })];
+        };
+        if m.role != RoomRole::Owner {
+            let ask = OwnerAsk::Hire {
+                name: x.name.clone(),
+                backend: x.backend.clone(),
+            };
+            let done = Err(OWNERS_HIRE.to_string());
+            self.log_ask(&m.id, &ask, &done);
+            return vec![self.answer(&m.id, &h.id, &reply, done)];
+        }
+        self.start_hire(&m.id, &h.id, reply, &x.name, &x.backend, sous)
     }
 
     /// An Owner's ask answered, sealed with its reply key.
@@ -3137,8 +3261,17 @@ impl HostRoom {
     /// removal since then may postdate the read, so the list's word that someone is back waits
     /// for the next one. Someone listed after a removal the relay never recorded is back too: it
     /// took them off its list then, and marks as `returning` only those whose removal it recorded.
+    /// Someone it lists as waiting waits here too: a leave this Mac missed, and a single-use
+    /// invite since, left them let in here alone.
     pub fn merge_read(&mut self, list: Vec<Member>, before: u64) {
         let fresh = self.removals == before;
+        if fresh {
+            for id in std::mem::take(&mut self.unchecked_leaves) {
+                if !list.iter().any(|m| m.id == id && m.admitted) {
+                    self.gone(&id);
+                }
+            }
+        }
         for m in list {
             let unrecorded =
                 self.room.revoked.contains(&m.id) && !self.room.recorded.contains(&m.id);
@@ -3146,6 +3279,11 @@ impl HostRoom {
                 self.came_back(&m.id);
             }
             self.joined(&m.id, &m.name, m.photo, m.role);
+            if fresh && !m.admitted {
+                if let Some(x) = self.room.members.iter_mut().find(|x| x.id == m.id) {
+                    x.admitted = false;
+                }
+            }
         }
         self.persist();
     }
@@ -3775,21 +3913,13 @@ impl HostRoom {
         let Some(m) = self.room.members.iter_mut().find(|m| m.id == member) else {
             return (Vec::new(), Err("not a member of this room".into()));
         };
-        // The relay says again that someone already in is admitted when they reopen a link: what
-        // they asked waits for the host's answer as before.
-        let already = std::mem::replace(&mut m.admitted, true);
+        m.admitted = true;
         m.asked_again = false;
         // A guest admitted after the last snapshot left the relay's backlog still gets one.
         self.forget_snapshots();
         self.persist();
-        let ahead: BTreeMap<String, Approval> = (self.room.held.iter())
-            .filter(|h| h.member == member && !already)
-            .filter_map(|h| Some((h.id.clone(), self.passes(member, h.cook.as_deref(), sous)?)))
-            .collect();
-        let (mut frames, result) = self.release(
-            |h| ahead.get(&h.id).filter(|_| h.member == member).cloned(),
-            sous,
-        );
+        // Whatever no longer needs the host's Approve goes now, as it would at the next tick.
+        let (mut frames, result) = self.release_ready(sous);
         // What is still held waits for the host's Approve. A request that can't be entered now is
         // entered with the host's answer, which isn't carried out without it.
         for mut h in std::mem::take(&mut self.room.held) {
@@ -3883,9 +4013,11 @@ impl HostRoom {
     fn gate_fact(&self, h: &Held, approval: &Approval) -> crate::audit::Fact {
         use crate::audit::{hash, Actor, Fact};
         let name = self.name_of(&h.member);
-        let agent = match h.cook.as_deref() {
-            None | Some("sous") => "Concierge",
-            Some(cook) => cook,
+        // A new agent held for Approve is the agent the entry is about.
+        let agent = match (&h.hire, h.cook.as_deref()) {
+            (Some(x), _) => x.name.as_str(),
+            (None, None | Some("sous")) => "Concierge",
+            (None, Some(cook)) => cook,
         };
         let host = |name: &str| {
             Actor::person(&Author {
@@ -3893,25 +4025,38 @@ impl HostRoom {
                 ..Author::default()
             })
         };
+        // What the host approves: an agent working on a message, or a new agent being added.
+        let (asked, to, doing) = match &h.hire {
+            Some(_) => (
+                format!("to add {agent}"),
+                format!("to add {agent}"),
+                format!("adding {agent}"),
+            ),
+            None => (
+                agent.to_string(),
+                format!("to {agent}"),
+                format!("{agent} working on this"),
+            ),
+        };
         let (kind, action, actor) = match approval {
             Approval::Pending | Approval::NotRequired => (
                 "request",
-                format!("{name} asked {agent}"),
+                format!("{name} asked {asked}"),
                 Actor::person(&Author::guest(&h.member, &name)),
             ),
             Approval::ApprovedBy { name: by } => (
                 "approval",
-                format!("{by} approved {agent} working on this for {name}"),
+                format!("{by} approved {doing} for {name}"),
                 host(by),
             ),
             Approval::DeniedBy { name: by } => (
                 "denial",
-                format!("{by} denied {agent} working on this for {name}"),
+                format!("{by} denied {doing} for {name}"),
                 host(by),
             ),
             Approval::WithdrawnBy { name: by } => (
                 "withdrawal",
-                format!("{by} withdrew {name}'s request to {agent}"),
+                format!("{by} withdrew {name}'s request {to}"),
                 host(by),
             ),
             Approval::Yolo { .. } => (
@@ -3953,6 +4098,13 @@ impl HostRoom {
             let Some(approval) = pick(&h) else {
                 continue;
             };
+            // One new agent at a time: the next stays held for another Approve.
+            if h.hire.is_some() && !self.hiring.is_empty() {
+                if result.is_ok() {
+                    result = Err(HIRE_BUSY.into());
+                }
+                continue;
+            }
             if self.enter(&h, &approval).is_err() {
                 if result.is_ok() {
                     result = Err(APPROVAL_NOT_LOGGED.into());
@@ -3962,6 +4114,10 @@ impl HostRoom {
             self.room
                 .held
                 .retain(|x| !(x.member == h.member && x.id == h.id));
+            if let Some(x) = &h.hire {
+                frames.extend(self.release_hire(&m, &h, x, sous));
+                continue;
+            }
             match self.deliver(&m, &h, sous, false) {
                 Ok(f) => frames.extend(f),
                 Err(e) => {
@@ -3984,7 +4140,19 @@ impl HostRoom {
     /// through, after they were held (or before this Mac's Yoke could tell). A Viewer's stay for
     /// the host to answer.
     pub fn release_passing(&mut self, sous: &dyn Sous) -> Vec<Frame> {
+        let (frames, result) = self.release_ready(sous);
+        if let Err(e) = result {
+            eprintln!("yoke: sending held messages that no longer wait: {e}");
+        }
+        frames
+    }
+
+    /// Send every held message of an admitted Owner or Collaborator that no longer waits for the
+    /// host's Approve (`passes`).
+    fn release_ready(&mut self, sous: &dyn Sous) -> (Vec<Frame>, Result<(), String>) {
+        // A new agent goes only on the host's own Approve.
         let ahead: BTreeMap<(String, String), Approval> = (self.room.held.iter())
+            .filter(|h| h.hire.is_none())
             .filter(|h| {
                 self.member(&h.member)
                     .is_some_and(|m| m.admitted && m.role != RoomRole::Viewer)
@@ -3995,14 +4163,10 @@ impl HostRoom {
             })
             .collect();
         if ahead.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Ok(()));
         }
         let key = |h: &Held| (h.member.clone(), h.id.clone());
-        let (frames, result) = self.release(|h| ahead.get(&key(h)).cloned(), sous);
-        if let Err(e) = result {
-            eprintln!("yoke: sending held messages that no longer wait: {e}");
-        }
-        frames
+        self.release(|h| ahead.get(&key(h)).cloned(), sous)
     }
 
     /// Send one held message now (the host approved it).
@@ -4032,15 +4196,23 @@ impl HostRoom {
         sous: &dyn Sous,
     ) -> (Vec<Frame>, Result<(), String>) {
         let found = |h: &Held| h.member == member && h.id == id;
+        // Sent meanwhile (its agent went to YOLO), withdrawn or denied already: the host is told.
         let Some(at) = self.room.held.iter().position(found) else {
-            return (Vec::new(), Ok(()));
+            return (Vec::new(), Err(NO_LONGER_WAITING.into()));
         };
         let name = sous.host_name();
         let denied = Approval::DeniedBy { name };
         if self.enter(&self.room.held[at], &denied).is_err() {
             return (Vec::new(), Err(DENIAL_NOT_LOGGED.into()));
         }
-        self.room.held.remove(at);
+        let gone = self.room.held.remove(at);
+        if let Some(x) = gone.hire {
+            let ask = OwnerAsk::Hire {
+                name: x.name,
+                backend: x.backend,
+            };
+            self.log_ask(member, &ask, &Err(DECLINED.into()));
+        }
         let error = DECLINED.into();
         let out = vec![self.finish(member, id, Ack::Refused { error })];
         self.persist();
@@ -4130,7 +4302,8 @@ impl HostRoom {
     /// A guest who gave up waiting for Admit, or someone let in who left the project: no card, no
     /// held messages. Not marked removed, so a new invite brings them back. An older relay never
     /// says someone let in left, so for them the relay's member list, read now, decides: one it
-    /// still lists as let in stays, as does everyone when it can't be read.
+    /// still lists as let in stays. When it can't be read they stay too, their messages waiting
+    /// until a list is read (`unchecked_leaves`).
     fn left(&mut self, id: &str, members: &dyn Members) {
         if self.member(id).is_some_and(|m| m.admitted) {
             match members.list() {
@@ -4139,10 +4312,18 @@ impl HostRoom {
                 Ok(_) => return,
                 Err(e) => {
                     eprintln!("yoke: checking whether a member let in has left: {e}");
+                    if !self.unchecked_leaves.iter().any(|u| u == id) {
+                        self.unchecked_leaves.push(id.into());
+                    }
                     return;
                 }
             }
         }
+        self.gone(id);
+    }
+
+    /// `left`, once it is settled that they did: no card, no held messages.
+    fn gone(&mut self, id: &str) {
         self.withdraw_held(id, None);
         // A returnee who stops waiting is still removed on the relay, and here.
         if self.room.returned.iter().any(|r| r == id) {
@@ -6101,11 +6282,13 @@ pub(crate) mod tests {
         host_at(Autonomy::Teammate);
         assert_eq!(ask(&mut h, Some("app")), Ack::Held);
 
-        // Held ones still wait, also when someone already in opens the project's link again and
-        // the relay says once more that they are admitted.
+        // Held ones that no longer need the host's Approve go at once when someone already in opens
+        // the project's link again and the relay says once more that they are admitted; one for an
+        // agent at another level still waits.
         host_at(Autonomy::Yolo);
         let waiting = h.room.held.len();
-        h.link(RoomRole::Collaborator, &FakeLinks::default())
+        let (link, _) = h
+            .link(RoomRole::Collaborator, &FakeLinks::default())
             .unwrap();
         let back = Frame {
             v: 1,
@@ -6117,11 +6300,18 @@ pub(crate) mod tests {
             name: Some("Sammy".into()),
             role: Some(RoomRole::Collaborator),
             admitted: Some(true),
+            invite: Some(link.id),
             ..Frame::default()
         };
         h.on_frame(back, &sous, &sam());
         assert_eq!(h.member("m1").unwrap().name, "Sammy");
-        assert_eq!(h.room.held.len(), waiting);
+        let still: Vec<_> = h.room.held.iter().map(|m| m.cook.as_deref()).collect();
+        assert!(still.len() < waiting);
+        assert_eq!(still, [Some("rev")]);
+        // Deny on one that went meanwhile says so rather than that it was denied.
+        let gone = h.discard("m1", "c6", &sous);
+        assert!(gone.0.is_empty());
+        assert_eq!(gone.1.unwrap_err(), NO_LONGER_WAITING);
     }
 
     #[test]
@@ -8595,6 +8785,100 @@ pub(crate) mod tests {
             r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m1","left":true}"#;
         h.on_frame(relay_frame(left), &sous, &waiting);
         assert!(h.member("m1").is_none());
+    }
+
+    /// The relay's list with `m1` back through a single-use invite, waiting for Admit.
+    fn m1_waiting() -> FakeMembers {
+        FakeMembers(vec![Member {
+            id: "m1".into(),
+            name: "Sam".into(),
+            admitted: false,
+            ..Default::default()
+        }])
+    }
+
+    #[test]
+    fn someone_whose_leave_this_mac_missed_waits_once_a_list_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        // The leave frame aged out while the Mac was off; the list read on reconnect is all
+        // there is.
+        let before = h.removals();
+        h.merge_read(m1_waiting().0, before);
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+        let out = h.on_frame(
+            send(&h, 1, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &m1_waiting(),
+        );
+        assert_eq!(acks(&h, &out), vec![Ack::Waiting]);
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_list_read_before_the_hosts_admit_doesnt_take_it_back() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.refresh(&m1_waiting()).unwrap();
+        let before = h.removals();
+        h.admit("m1", &sous, &sam()).1.unwrap();
+        h.merge_read(m1_waiting().0, before);
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && m.admitted));
+    }
+
+    #[test]
+    fn a_leave_that_couldnt_be_checked_holds_their_messages_until_a_list_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let down = FakeMembers(vec![]);
+        let left =
+            r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m1","left":true}"#;
+        h.on_frame(relay_frame(left), &sous, &down);
+        // Still unread: their message waits for the host rather than going to an agent.
+        let out = h.on_frame(
+            send(&h, 2, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &down,
+        );
+        assert_eq!(acks(&h, &out), vec![Ack::Held]);
+        // Read now: back through a single-use invite, so they wait for Admit.
+        let out = h.on_frame(
+            send(&h, 3, "m1", "c2", serde_json::json!({"text": "hi"})),
+            &sous,
+            &m1_waiting(),
+        );
+        assert_eq!(acks(&h, &out), vec![Ack::Waiting]);
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_leave_that_couldnt_be_checked_changes_nothing_once_a_list_says_theyre_in() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let left =
+            r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m1","left":true}"#;
+        h.on_frame(relay_frame(left), &sous, &FakeMembers(vec![]));
+        let out = h.on_frame(
+            send(&h, 2, "m1", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &FakeMembers(vec![]),
+        );
+        assert_eq!(acks(&h, &out), vec![Ack::Held]);
+        let out = h.on_frame(
+            send(&h, 3, "m1", "c2", serde_json::json!({"text": "hi"})),
+            &sous,
+            &sam(),
+        );
+        assert!(!matches!(acks(&h, &out)[..], [Ack::Waiting | Ack::Held]));
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && m.admitted));
+        // What waited meanwhile is the host's to approve.
+        h.approve("m1", "c1", &sous).1.unwrap();
+        assert!(h.room.held.is_empty());
     }
 
     #[test]

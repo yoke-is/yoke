@@ -4,8 +4,9 @@ import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
 import { EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch, readEpochs, readKeyRows, writeKeyRows } from "./roomKeys";
-import { ProjectLog, eraseLog, Refused, authored, type Answer, type Author, type Event, type LogEnv } from "./projectLog";
-import { cleanName } from "./text";
+import { ProjectLog, eraseLog, Refused, authored, type Answer, type Author, type Event, type LogEnv, type Page } from "./projectLog";
+import type { NodeHub } from "./nodes";
+import { cleanName, hostsName, personName } from "./text";
 import { invitedAt } from "./projects";
 import { webAppForRelay } from "./join";
 export { cleanName };
@@ -167,6 +168,7 @@ interface Attachment {
 
 interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv {
   AUTH_TIMEOUT_MS?: string;
+  NODES?: DurableObjectNamespace<NodeHub>;
   DEPLOY_LOGIN_ORIGIN?: string;
   DIRECTORY: DurableObjectNamespace<Directory>;
 }
@@ -200,9 +202,14 @@ const json = (data: unknown, status = 200) =>
 const error = (code: string, status: number) => json({ error: code }, status);
 
 type ShareVisibility = "anyone" | "members";
-type ItemShare = { visibility: ShareVisibility | null; sealed: string | null };
-const ITEM_SHARES_TABLE = "CREATE TABLE IF NOT EXISTS item_shares (id TEXT PRIMARY KEY, visibility TEXT, sealed TEXT, preview TEXT)";
+type ItemShare = { visibility: ShareVisibility | null; sealed: string | null; level: ShareLevel | null };
+const ITEM_SHARES_TABLE = "CREATE TABLE IF NOT EXISTS item_shares (id TEXT PRIMARY KEY, visibility TEXT, sealed TEXT, preview TEXT, level TEXT)";
 const shareVisibility = (value: unknown): value is ShareVisibility => value === "anyone" || value === "members";
+/** How much the host's Mac hid from an item before sealing it, as it says: the relay never sees the
+ *  text, so it takes the Mac's word, and refuses to show a link to anyone with nothing hidden. */
+type ShareLevel = "none" | "floor" | "full";
+const shareLevel = (value: unknown): value is ShareLevel => value === "none" || value === "floor" || value === "full";
+const hidden = (level: ShareLevel | null | undefined) => level === "floor" || level === "full";
 
 /** What a message link's card shows: unlike the item, it is stored in plain text, so the host's Mac
  *  sends only a name and an excerpt, both already cut and redacted. */
@@ -239,6 +246,8 @@ export class Room extends DurableObject<RoomEnv> {
   /** The room's tables are known to exist: only destroy() removes them. */
   private made = false;
   private projectLog?: ProjectLog;
+  /** A poke to the members' nodes is due once the write under way is done. */
+  private poking = false;
 
   constructor(ctx: DurableObjectState, env: RoomEnv) {
     super(ctx, env);
@@ -273,6 +282,7 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY)");
     this.sql.exec(ITEM_SHARES_TABLE);
     if (!this.has("SELECT preview FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN preview TEXT");
+    if (!this.has("SELECT level FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN level TEXT");
     this.sql.exec(JOIN_REQUESTS_TABLE);
     this.sql.exec(ROOM_KEYS_TABLE);
     this.sql.exec(EPOCHS_TABLE);
@@ -381,13 +391,17 @@ export class Room extends DurableObject<RoomEnv> {
     const had = this.sql.exec<{ name: string; photo: string | null }>("SELECT name, photo FROM people WHERE id = ?", user).toArray()[0];
     this.sql.exec(
       `INSERT INTO people (id, role, name, email, checked, photo, issuer, addresses) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, coalesce(?8, '[]'))
-       ON CONFLICT (id) DO UPDATE SET role = ?2, name = coalesce(nullif(?3, ''), name), email = coalesce(nullif(?4, ''), email), checked = ?5,
+       ON CONFLICT (id) DO UPDATE SET role = ?2, name = coalesce(nullif(?3, ''), ?9), email = coalesce(nullif(?4, ''), email), checked = ?5,
          photo = CASE WHEN ?2 = '' THEN photo ELSE ?6 END, issuer = ?7, addresses = coalesce(?8, addresses)`,
-      user, p?.role ?? "", p?.name ?? "", p?.email ?? "", Date.now(), p?.photo ?? null, p?.issuer ?? "",
+      user, p?.role ?? "", personName(p?.name ?? ""), p?.email ?? "", Date.now(), p?.photo ?? null, p?.issuer ?? "",
       // Only a project on the server invites addresses, so only it needs them.
       p?.verified && this.meta("tasks_on_server") ? JSON.stringify(p.verified) : null,
+      personName(had?.name ?? ""),
     );
-    return !!p && !!had && (had.name !== (p.name || had.name) || had.photo !== (p.photo ?? null));
+    const name = personName(p?.name ?? "") || personName(had?.name ?? "");
+    // A name stored before addresses were kept out of it differs from its cleaned self, so the host
+    // is told once that it changed, as it has.
+    return !!p && !!had && (had.name !== name || had.photo !== (p.photo ?? null));
   }
 
   /** Tells the host a member's name and photo as they are now, at the role they have. */
@@ -400,7 +414,7 @@ export class Room extends DurableObject<RoomEnv> {
     // No member: the host itself, or someone removed while Clerk was being asked.
     if (!m) return;
     const { photo, ...rest } = m;
-    this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, ...rest, ...(photo && { photo }), ...(this.isRemoved(user) && { returning: true }) });
+    this.forward({ v: 1, from: RELAY, type: "member", body: "", member: user, ...rest, name: hostsName(m.name), ...(photo && { photo }), ...(this.isRemoved(user) && { returning: true }) });
     await this.schedule();
   }
 
@@ -418,7 +432,7 @@ export class Room extends DurableObject<RoomEnv> {
   async closeItemShares(owner: string): Promise<void> {
     if (this.meta("owner") !== owner) return;
     this.ctx.storage.transactionSync(() => {
-      this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL, preview = NULL");
+      this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL, preview = NULL, level = NULL");
       this.setMeta("shares_closed", "1");
       // The project's log goes too: its tasks, chat and requests are plain text, and with its creator
       // gone no one could delete them. Nothing makes it again: every project route refuses from here.
@@ -454,7 +468,7 @@ export class Room extends DurableObject<RoomEnv> {
     const row = this.sql
       .exec<{ role: string; name: string; email: string; photo: string | null; checked: number; issuer: string }>("SELECT role, name, email, photo, checked, issuer FROM people WHERE id = ?", user)
       .toArray()[0];
-    if (row?.role && row.issuer === askedOf(this.env, issuer) && row.checked > Date.now() - MEMBER_TTL_MS) return row;
+    if (row?.role && row.issuer === askedOf(this.env, issuer) && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
     // Read again: a guest who left or was removed while Clerk answered must not be written back.
     if (gone()) return null;
@@ -509,7 +523,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   private itemShare(id: string): ItemShare | undefined {
     return this.sql.exec<ItemShare>(
-      "SELECT visibility, sealed FROM item_shares WHERE id = ?", id,
+      "SELECT visibility, sealed, level FROM item_shares WHERE id = ?", id,
     ).toArray()[0];
   }
 
@@ -535,31 +549,41 @@ export class Room extends DurableObject<RoomEnv> {
     if (method !== "POST" && method !== "PUT" && method !== "PATCH" && method !== "DELETE") return error("method_not_allowed", 405);
     const actor = await this.shareActor(request, false);
     if (actor instanceof Response) return actor;
-    const read = method === "DELETE" ? null : await jsonWithin<{ visibility?: unknown; sealed?: unknown; preview?: unknown }>(request, MAX_BODY);
+    const read = method === "DELETE" ? null : await jsonWithin<{ visibility?: unknown; sealed?: unknown; preview?: unknown; level?: unknown }>(request, MAX_BODY);
     if (read instanceof Response) return read;
     // Do all writes without an await. In particular, a late create cannot overwrite a revocation.
     if (this.meta("kind") !== "project" || this.meta("owner") !== actor.user) return error("not_found", 404);
     if (!this.shareMember(actor)) return error("not_member", 403);
     if (method === "DELETE") {
       this.sql.exec(
-        "INSERT INTO item_shares (id) VALUES (?) ON CONFLICT (id) DO UPDATE SET visibility = NULL, sealed = NULL, preview = NULL", id,
+        "INSERT INTO item_shares (id) VALUES (?) ON CONFLICT (id) DO UPDATE SET visibility = NULL, sealed = NULL, preview = NULL, level = NULL", id,
       );
       return new Response(null, { status: 204 });
     }
     const body = read?.body;
     if (!body || typeof body !== "object" || Array.isArray(body)) return error("bad_share", 400);
-    const fields = Object.keys(body).length;
     const { visibility, sealed } = body;
+    // An older Mac names no level: it may still share with members, never with anyone.
+    const level = body.level ?? null;
+    if (level !== null && !shareLevel(level)) return error("bad_share", 400);
+    const fields = Object.keys(body).length - (body.level === undefined ? 0 : 1);
     if (method === "PATCH") {
-      if (fields !== 1 || !shareVisibility(visibility)) return error("bad_share", 400);
-      const changed = this.sql.exec("UPDATE item_shares SET visibility = ? WHERE id = ? AND sealed IS NOT NULL", visibility, id).rowsWritten;
-      return changed ? new Response(null, { status: 204 }) : error("not_found", 404);
+      if (fields !== 1 || body.level !== undefined || !shareVisibility(visibility)) return error("bad_share", 400);
+      const current = this.itemShare(id);
+      if (!current?.sealed) return error("not_found", 404);
+      // The Mac publishes the hidden snapshot first: the members' text never reaches anyone.
+      if (visibility === "anyone" && !hidden(current.level)) return error("needs_redaction", 409);
+      this.sql.exec("UPDATE item_shares SET visibility = ? WHERE id = ?", visibility, id);
+      return new Response(null, { status: 204 });
     }
     if (!sealedItem(sealed)) return error("bad_share", 400);
     if (method === "PUT") {
       if (fields !== 1) return error("bad_share", 400);
-      const changed = this.sql.exec("UPDATE item_shares SET sealed = ? WHERE id = ? AND sealed IS NOT NULL", sealed, id).rowsWritten;
-      return changed ? new Response(null, { status: 204 }) : error("not_found", 404);
+      const current = this.itemShare(id);
+      if (!current?.sealed) return error("not_found", 404);
+      if (current.visibility === "anyone" && !hidden(level)) return error("needs_redaction", 409);
+      this.sql.exec("UPDATE item_shares SET sealed = ?, level = ? WHERE id = ?", sealed, level, id);
+      return new Response(null, { status: 204 });
     }
     // A message's link comes with its card preview, in the same request, so it is never live without it.
     const raw = body.preview;
@@ -568,10 +592,11 @@ export class Room extends DurableObject<RoomEnv> {
     if (fields !== (raw === undefined ? 2 : 3) || !shareVisibility(visibility) || (raw !== undefined && !preview)) {
       return error("bad_share", 400);
     }
+    if (visibility === "anyone" && !hidden(level)) return error("needs_redaction", 409);
     if (this.meta("shares_closed")) return error("not_found", 404);
     const created = this.sql.exec(
-      "INSERT OR IGNORE INTO item_shares (id, visibility, sealed, preview) VALUES (?, ?, ?, ?)",
-      id, visibility, sealed, preview && JSON.stringify(preview),
+      "INSERT OR IGNORE INTO item_shares (id, visibility, sealed, preview, level) VALUES (?, ?, ?, ?, ?)",
+      id, visibility, sealed, preview && JSON.stringify(preview), level,
     ).rowsWritten;
     return created ? new Response(null, { status: 201 }) : error("share_id_used", 409);
   }
@@ -783,7 +808,7 @@ export class Room extends DurableObject<RoomEnv> {
           "SELECT m.id, p.name, p.email, p.photo, m.admitted, m.created, m.role, EXISTS (SELECT 1 FROM removed r WHERE r.id = m.id) AS back FROM members m LEFT JOIN people p USING (id) ORDER BY m.created",
         )
         .toArray()
-        .map(({ back, ...r }) => ({ ...r, admitted: r.admitted === 1, returning: back === 1, online: this.sockets(r.id).length > 0 }));
+        .map(({ back, ...r }) => ({ ...r, name: hostsName(r.name ?? ""), admitted: r.admitted === 1, returning: back === 1, online: this.sockets(r.id).length > 0 }));
       return json({ members });
     }
     m = pathname.match(/^\/members\/(user_\w+)\/admit$/);
@@ -794,7 +819,7 @@ export class Room extends DurableObject<RoomEnv> {
           "SELECT id AS member, name, email, photo, share, status, created FROM join_requests ORDER BY created, rowid",
         )
         .toArray()
-        .map((r) => ({ ...r, returning: this.isRemoved(r.member) }));
+        .map((r) => ({ ...r, name: hostsName(r.name), returning: this.isRemoved(r.member) }));
       return json({ requests });
     }
     m = pathname.match(/^\/join-requests\/(user_\w+)$/);
@@ -883,7 +908,7 @@ export class Room extends DurableObject<RoomEnv> {
     const role = this.access(user);
     if (role === was) return;
     const person = this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", user).toArray()[0];
-    this.openLog()?.member(user, role ?? null, person?.name);
+    this.openLog()?.member(user, role ?? null, personName(person?.name ?? ""));
   }
 
   /** Everyone let in, the creator first. An Owner also sees who waits for Admit, and everyone's email. */
@@ -897,7 +922,7 @@ export class Room extends DurableObject<RoomEnv> {
       )
       .toArray()
       .map((p) => ({
-        id: p.id, name: p.name, photo: p.photo, role: p.role ?? "owner", admitted: p.id === host || p.admitted === 1,
+        id: p.id, name: personName(p.name), photo: p.photo, role: p.role ?? "owner", admitted: p.id === host || p.admitted === 1,
         online: this.sockets(p.id).length > 0, ...(owner && { email: p.email }),
       }));
   }
@@ -977,7 +1002,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.mayImport(user);
       return { status: 200, body: this.log.readImport(seq("after", 0)) };
     }
-    if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), seq: this.log.head() } };
+    if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), comments: this.log.commentCounts(), seq: this.log.head() } };
     const task = /^\/tasks\/([\w.-]+)$/.exec(path);
     if (task) return { status: 200, body: this.log.task(task[1]) };
     throw new Refused("not_found", 404);
@@ -1039,6 +1064,8 @@ export class Room extends DurableObject<RoomEnv> {
       const att = ws.deserializeAttachment() as Attachment;
       if (att.log === "live" && att.admitted) this.catchUp(ws, { ...att, since: head });
     }
+    // The import's events go out as one batch, so nodes are told once here rather than by tell().
+    this.pokeNodes();
     return answer;
   }
 
@@ -1146,7 +1173,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private hostName(): string {
-    return this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", this.meta("owner")!).toArray()[0]?.name ?? "";
+    return personName(this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", this.meta("owner")!).toArray()[0]?.name ?? "");
   }
 
   /** Makes the note in an address's object (`invitedAt`) say whether an invite to it waits here. Asked
@@ -1193,6 +1220,45 @@ export class Room extends DurableObject<RoomEnv> {
       const att = ws.deserializeAttachment() as Attachment;
       if (att.log === "live" && att.admitted && this.log.reader(att.member!)(event)) post(ws, text);
     }
+    if (!this.poking) {
+      this.poking = true;
+      queueMicrotask(() => {
+        this.poking = false;
+        this.pokeNodes();
+      });
+    }
+  }
+
+  /** The people whose nodes follow this project's log, each with the number of their latest read. */
+  private nodeFollowers(): { user: string; gen: number }[] {
+    return this.has("SELECT 1 FROM node_subs LIMIT 0") ? this.sql.exec<{ user: string; gen: number }>("SELECT user, gen FROM node_subs").toArray() : [];
+  }
+
+  /** Tells each follower's nodes there is something new; they read it with nodeSince. A person
+   *  whose nodes no longer follow the project stops being told, unless they read again meanwhile. */
+  private pokeNodes(followers = this.nodeFollowers(), room = this.meta("room")) {
+    const nodes = this.env.NODES;
+    if (!nodes || !room) return;
+    for (const { user, gen } of followers) {
+      nodes.get(nodes.idFromName(user)).poke(room).then(
+        (listening) => void (!listening && this.exists() && this.sql.exec("DELETE FROM node_subs WHERE user = ? AND gen = ?", user, gen)),
+        (e) => console.error("node poke failed:", e),
+      );
+    }
+  }
+
+  /** A page of the log for `user`'s node, which then follows the project and is poked as it changes.
+   *  Anyone no longer let in is refused and unfollowed. */
+  async nodeSince(user: string, since: number): Promise<{ page: Page } | { error: string }> {
+    if (this.meta("kind") !== "project") return { error: "no_project" };
+    this.sql.exec("CREATE TABLE IF NOT EXISTS node_subs (user TEXT PRIMARY KEY, gen INTEGER NOT NULL)");
+    if (!this.access(user)) {
+      this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
+      return { error: "not_member" };
+    }
+    this.sql.exec("INSERT INTO node_subs (user, gen) VALUES (?, 1) ON CONFLICT (user) DO UPDATE SET gen = gen + 1", user);
+    this.log.expire(Date.now());
+    return { page: this.log.since(user, since) };
   }
 
   /** Sends a client of the log a page of what it missed. It asks for the next one when there is more,
@@ -1308,7 +1374,9 @@ export class Room extends DurableObject<RoomEnv> {
    * room outlives its slot and a retried delete finishes it, rather than the slot outliving the room. */
   private async destroy(): Promise<Response> {
     const owner = this.meta("owner")!;
-    await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(this.meta("room")!);
+    const room = this.meta("room")!;
+    const followers = this.nodeFollowers();
+    await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).releaseRoom(room);
     for (const ws of this.ctx.getWebSockets()) {
       shut(ws, CLOSE_DELETED, "room deleted");
     }
@@ -1317,6 +1385,8 @@ export class Room extends DurableObject<RoomEnv> {
     this.made = false;
     this.projectLog = undefined;
     this.seq = 0;
+    // Their nodes read again and are told the project is gone.
+    this.pokeNodes(followers, room);
     return new Response(null, { status: 204 });
   }
 
@@ -1418,7 +1488,7 @@ export class Room extends DurableObject<RoomEnv> {
     // read the invites again on it. Only a move or a changed profile repeats their admission, as
     // before: the host acts on that.
     if (moved || changed || was?.invite !== invite.id) {
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, invite: invite.id, by, ...(photo && { photo }), ...(admitted && (moved || changed) && { admitted: true }), ...(removed && { returning: true }) });
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name: hostsName(name), email, role, invite: invite.id, by, ...(photo && { photo }), ...(admitted && (moved || changed) && { admitted: true }), ...(removed && { returning: true }) });
       await this.schedule();
     }
     await this.listFor(member);

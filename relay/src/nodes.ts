@@ -1,0 +1,493 @@
+// A person's Macs on the server. Each Mac runs one node, which holds an Ed25519 key that never leaves
+// its Keychain. Pairing ties that key's public half to the person's Clerk identity: the Mac app,
+// signed in as them, sends the key with the node's signature over a challenge from here, so only a
+// node that holds the private half can be paired. From then on the node connects with that key
+// alone, signing a fresh challenge each time, and the server knows it by its key, never by its name
+// or address. One Durable Object per person holds their nodes and every node's control connection.
+
+import { DurableObject } from "cloudflare:workers";
+import { verifyToken, type ClerkEnv } from "./clerk";
+import { jsonWithin } from "./body";
+import type { Room } from "./room";
+import type { Page } from "./projectLog";
+
+export interface NodeEnv {
+  ROOMS?: DurableObjectNamespace<Room>;
+  /** Seconds between a node's pings. */
+  NODE_PING_SECONDS?: string;
+  /** Seconds of silence after which a node is offline and its connection closed. */
+  NODE_OFFLINE_SECONDS?: string;
+  AUTH_TIMEOUT_MS?: string;
+  /** This server's origin as nodes dial it, where the request's own can't be trusted to say. */
+  NODE_SERVER_ORIGIN?: string;
+}
+
+export const PING_SECONDS = 15;
+export const OFFLINE_SECONDS = 45;
+/** How long a pairing or connection challenge may be answered. */
+export const CHALLENGE_MS = 5 * 60_000;
+const CHALLENGES_MAX = 20;
+const NODES_MAX = 50;
+/** Projects one node may follow at once. */
+const ATTACHED_MAX = 200;
+const AUTH_TIMEOUT_MS = 5000;
+
+/** Close codes a node acts on: a revoked key pairs again; the others reconnect. */
+export const CLOSE_REVOKED = 4003;
+export const CLOSE_SILENT = 4008;
+export const CLOSE_REPLACED = 4009;
+
+/** What a node signs. Each names the person and what it is for, so one signature can't be used for another.
+ *  `connecting` names the server the node dialed too, so a server can't sign in to another with it. */
+export const pairing = (user: string, nonce: string, machine: string, key: string) => `yoke-node-pair/1\n${user}\n${nonce}\n${machine}\n${key}`;
+export const connecting = (server: string, user: string, node: string, nonce: string) => `yoke-node-connect/1\n${server}\n${user}\n${node}\n${nonce}`;
+
+/** This server's origin. Cloudflare's routes fix the host of a request; a plain workerd server takes
+ *  any Host a caller sends, and one behind a TLS proxy sees http, so there NODE_SERVER_ORIGIN says it. */
+export const serverOrigin = (request: Request, env: NodeEnv) => new URL(env.NODE_SERVER_ORIGIN || request.url).origin;
+
+/** The ping interval and the silence after which a node is offline, in ms. Offline always allows two pings to go missing. */
+export function timing(env: NodeEnv): { ping: number; offline: number } {
+  const seconds = (s: string | undefined, fallback: number) => {
+    const n = Number(s);
+    return (s && Number.isFinite(n) && n > 0 ? n : fallback) * 1000;
+  };
+  const ping = seconds(env.NODE_PING_SECONDS, PING_SECONDS);
+  const offline = seconds(env.NODE_OFFLINE_SECONDS, OFFLINE_SECONDS);
+  return { ping, offline: offline >= 2 * ping ? offline : 3 * ping };
+}
+
+/** A refusal the hub makes: its code goes back to the Worker, which gives it a status from REFUSALS. */
+class NodeRefused extends Error {}
+
+type Refusable<T> = { ok: T } | { error: string };
+
+async function refusable<T>(run: () => T | Promise<T>): Promise<Refusable<T>> {
+  try {
+    return { ok: await run() };
+  } catch (e) {
+    if (e instanceof NodeRefused) return { error: e.message };
+    throw e;
+  }
+}
+
+const B64URL = /^[A-Za-z0-9_-]+$/;
+const MACHINE = /^[A-Za-z0-9_-]{16,64}$/;
+const NONCE = /^[A-Za-z0-9_-]{43}$/;
+
+function bytes(b64url: string): Uint8Array | null {
+  if (!B64URL.test(b64url)) return null;
+  try {
+    return Uint8Array.from(atob(b64url.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+
+function b64url(b: Uint8Array): string {
+  return btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** Whether `sig` is the Ed25519 signature of `message` by public key `key`, all base64url. */
+export async function signedBy(key: string, message: string, sig: unknown): Promise<boolean> {
+  const raw = bytes(key);
+  const signature = typeof sig === "string" ? bytes(sig) : null;
+  if (raw?.length !== 32 || signature?.length !== 64) return false;
+  try {
+    const k = await crypto.subtle.importKey("raw", raw, { name: "Ed25519" }, false, ["verify"]);
+    return await crypto.subtle.verify({ name: "Ed25519" }, k, signature, new TextEncoder().encode(message));
+  } catch {
+    return false;
+  }
+}
+
+/** A node's id: from its key, so the same key is the same node wherever it connects from. */
+export async function nodeId(key: string): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)));
+  return `n-${[...d.slice(0, 8)].map((x) => x.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** A node as its person sees it. */
+export interface NodeInfo {
+  id: string;
+  key: string;
+  machine: string;
+  name: string;
+  paired: number;
+  online: boolean;
+  /** When it last pinged or connected, or null if it never has. */
+  seen: number | null;
+  /** When and why its key stopped being accepted: `revoked` by its person, `replaced` by a new key from
+   *  the same Mac, `account_deleted` with its person's account. */
+  revoked?: { at: number; reason: string };
+}
+
+type NodeRow = { id: string; key: string; machine: string; name: string; paired: number; seen: number | null; revoked: number | null; reason: string | null };
+
+/** Kept on each socket so it survives hibernation. Until `node` is set, the socket has only a challenge. */
+interface Attachment { server: string; user: string; nonce: string; deadline: number; node?: string; seen?: number; closed?: true }
+
+export class NodeHub extends DurableObject<NodeEnv> {
+  private sql: SqlStorage;
+
+  constructor(ctx: DurableObjectState, env: NodeEnv) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS nodes (id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, machine TEXT NOT NULL, name TEXT NOT NULL, paired INTEGER NOT NULL, seen INTEGER, revoked INTEGER, reason TEXT);
+      CREATE TABLE IF NOT EXISTS challenges (nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS changes (at INTEGER NOT NULL, kind TEXT NOT NULL, node TEXT NOT NULL, data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS cursors (node TEXT NOT NULL, project TEXT NOT NULL, since INTEGER NOT NULL, live INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (node, project));
+    `);
+  }
+
+  /** Reads in progress, per project, and the projects with news since theirs began. */
+  private pulling = new Map<string, Promise<void>>();
+  private dirty = new Set<string>();
+
+  /** A project of the person's changed. Answers whether any of their nodes follows it. */
+  async poke(project: string): Promise<boolean> {
+    if (!this.followers(project).length) return false;
+    await this.pull(project);
+    return true;
+  }
+
+  /** The cursors on `project` of nodes connected now, each with its socket. */
+  private followers(project: string): { node: string; since: number; live: number; ws: WebSocket }[] {
+    return this.sql.exec<{ node: string; since: number; live: number }>("SELECT node, since, live FROM cursors WHERE project = ?", project).toArray()
+      .flatMap((c) => this.sockets(c.node).slice(0, 1).map((ws) => ({ ...c, ws })));
+  }
+
+  /** Reads what each node following `project` hasn't been sent. One read per project at a time; news
+   *  that comes during one starts another after it. */
+  private pull(project: string): Promise<void> {
+    const running = this.pulling.get(project);
+    if (running) {
+      this.dirty.add(project);
+      return running;
+    }
+    const run = (async () => {
+      try {
+        do {
+          this.dirty.delete(project);
+          for (const f of this.followers(project)) await this.send(project, f.node);
+        } while (this.dirty.has(project));
+      } finally {
+        this.pulling.delete(project);
+      }
+    })();
+    this.pulling.set(project, run);
+    return run;
+  }
+
+  /** Sends `node` what happened in `project` after its cursor, page by page, then `live` once it has caught up. */
+  private async send(project: string, node: string) {
+    const rooms = this.env.ROOMS;
+    if (!rooms) return;
+    for (;;) {
+      const cursor = this.sql.exec<{ since: number; live: number }>("SELECT since, live FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
+      const ws = this.sockets(node)[0];
+      if (!cursor || !ws) return;
+      const { user } = ws.deserializeAttachment() as Attachment;
+      const read = (await rooms.get(rooms.idFromName(project)).nodeSince(user, cursor.since)) as { page: Page } | { error: string };
+      // Re-attached, detached or disconnected meanwhile: this read is stale.
+      const now = this.sql.exec<{ since: number }>("SELECT since FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
+      if (now?.since !== cursor.since || this.sockets(node)[0] !== ws) {
+        if (now) continue;
+        return;
+      }
+      if ("error" in read) {
+        this.sql.exec("DELETE FROM cursors WHERE node = ? AND project = ?", node, project);
+        return post(ws, { type: "detached", project, reason: read.error });
+      }
+      const { events, seq, more } = read.page;
+      for (const event of events) post(ws, { type: "event", project, ...event });
+      const live = !more && !cursor.live;
+      this.sql.exec("UPDATE cursors SET since = ?, live = ? WHERE node = ? AND project = ?", seq, cursor.live || live ? 1 : 0, node, project);
+      if (live) post(ws, { type: "live", project, seq });
+      if (!more) return;
+    }
+  }
+
+  /** The node asks to follow `project` from `since`, the last number it has: it is sent what came
+   *  after, then `live`, then each event as it happens. */
+  private async attach(ws: WebSocket, node: string, msg: Record<string, unknown>) {
+    const { project, since } = msg;
+    if (typeof project !== "string" || !/^[0-9a-f]{32}$/.test(project)) return post(ws, { type: "refused", error: "bad_project" });
+    if (!Number.isSafeInteger(since) || (since as number) < 0) return post(ws, { type: "refused", project, error: "bad_since" });
+    const known = this.sql.exec("SELECT 1 FROM cursors WHERE node = ? AND project = ?", node, project).toArray().length > 0;
+    if (!known && this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM cursors WHERE node = ?", node).one().n >= ATTACHED_MAX) {
+      return post(ws, { type: "refused", project, error: "too_many_projects" });
+    }
+    this.sql.exec("INSERT INTO cursors (node, project, since) VALUES (?1, ?2, ?3) ON CONFLICT (node, project) DO UPDATE SET since = ?3, live = 0", node, project, since as number);
+    await this.pull(project);
+  }
+
+  /** A challenge the Mac app has its node sign to pair. Each is answered once, within CHALLENGE_MS. */
+  challenge(): Promise<Refusable<{ nonce: string; expires: number }>> {
+    return refusable(() => this.newChallenge());
+  }
+
+  private newChallenge(): { nonce: string; expires: number } {
+    const now = Date.now();
+    this.sql.exec("DELETE FROM challenges WHERE expires <= ?", now);
+    if (this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM challenges").one().n >= CHALLENGES_MAX) throw new NodeRefused("too_many_challenges");
+    const nonce = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    const expires = now + CHALLENGE_MS;
+    this.sql.exec("INSERT INTO challenges (nonce, expires) VALUES (?, ?)", nonce, expires);
+    return { nonce, expires };
+  }
+
+  /** Pairs `key` to `user`, who is signed in, when the node's signature shows it holds the private
+   *  half. A key the Mac already had paired is revoked as `replaced`: a reinstall or a lost Keychain
+   *  leaves one key per Mac. A revoked key never pairs again. */
+  async pair(user: string, body: unknown): Promise<Refusable<NodeInfo>> {
+    return refusable(() => this.pairKey(user, body));
+  }
+
+  private async pairKey(user: string, body: unknown): Promise<NodeInfo> {
+    const { key, machine, name, nonce, sig } = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+    if (typeof key !== "string" || bytes(key)?.length !== 32) throw new NodeRefused("bad_key");
+    if (typeof machine !== "string" || !MACHINE.test(machine)) throw new NodeRefused("bad_machine");
+    if (typeof name !== "string" || !name.trim() || name.length > 100) throw new NodeRefused("bad_name");
+    if (typeof nonce !== "string" || !NONCE.test(nonce)) throw new NodeRefused("bad_nonce");
+    const ok = await signedBy(key, pairing(user, nonce, machine, key), sig);
+    const id = await nodeId(key);
+    // From here no await, so the challenge is spent and the key paired in one step.
+    const spent = this.sql.exec("DELETE FROM challenges WHERE nonce = ? AND expires > ? RETURNING nonce", nonce, Date.now()).toArray().length > 0;
+    if (!spent) throw new NodeRefused("bad_nonce");
+    if (!ok) throw new NodeRefused("bad_signature");
+    return this.ctx.storage.transactionSync(() => {
+      const was = this.row(id);
+      if (was?.revoked) throw new NodeRefused("key_revoked");
+      if (!was) {
+        if (this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM nodes WHERE revoked IS NULL").one().n >= NODES_MAX) throw new NodeRefused("too_many_nodes");
+        for (const old of this.sql.exec<NodeRow>("SELECT * FROM nodes WHERE machine = ? AND revoked IS NULL", machine).toArray()) this.revokeRow(old, "replaced");
+        this.sql.exec("INSERT INTO nodes (id, key, machine, name, paired) VALUES (?, ?, ?, ?, ?)", id, key, machine, name.trim(), Date.now());
+        this.note("paired", id, { machine, name: name.trim() });
+      } else if (was.machine !== machine) {
+        throw new NodeRefused("key_on_another_machine");
+      }
+      return this.info(this.row(id)!);
+    });
+  }
+
+  /** Every node the person paired, revoked ones too, newest first. */
+  list(): NodeInfo[] {
+    return this.sql.exec<NodeRow>("SELECT * FROM nodes ORDER BY paired DESC").toArray().map((r) => this.info(r));
+  }
+
+  /** Stops accepting a node's key and ends its connections. */
+  revoke(id: string): Promise<Refusable<NodeInfo>> {
+    return refusable(() => this.revokeNode(id));
+  }
+
+  private revokeNode(id: string): NodeInfo {
+    const r = this.row(id);
+    if (!r) throw new NodeRefused("no_node");
+    if (!r.revoked) this.ctx.storage.transactionSync(() => this.revokeRow(r, "revoked"));
+    return this.info(this.row(id)!);
+  }
+
+  /** Revokes every node of the person's, whose account is being deleted: no key of theirs connects again. */
+  revokeAll(): void {
+    this.ctx.storage.transactionSync(() => {
+      for (const r of this.sql.exec<NodeRow>("SELECT * FROM nodes WHERE revoked IS NULL").toArray()) this.revokeRow(r, "account_deleted");
+    });
+  }
+
+  /** What was paired and revoked, oldest first: the person's record of who could act as their Macs. */
+  changes(): { at: number; kind: string; node: string; data: unknown }[] {
+    return this.sql.exec<{ at: number; kind: string; node: string; data: string }>("SELECT * FROM changes ORDER BY rowid").toArray().map((c) => ({ ...c, data: JSON.parse(c.data) }));
+  }
+
+  private revokeRow(r: NodeRow, reason: string) {
+    this.sql.exec("UPDATE nodes SET revoked = ?, reason = ? WHERE id = ?", Date.now(), reason, r.id);
+    this.note(reason, r.id, { machine: r.machine, name: r.name });
+    for (const ws of this.sockets(r.id)) shut(ws, CLOSE_REVOKED, "revoked");
+  }
+
+  private note(kind: string, node: string, data: Record<string, unknown>) {
+    this.sql.exec("INSERT INTO changes (at, kind, node, data) VALUES (?, ?, ?, ?)", Date.now(), kind, node, JSON.stringify(data));
+  }
+
+  private row(id: string): NodeRow | undefined {
+    return this.sql.exec<NodeRow>("SELECT * FROM nodes WHERE id = ?", id).toArray()[0];
+  }
+
+  private info(r: NodeRow): NodeInfo {
+    return {
+      id: r.id, key: r.key, machine: r.machine, name: r.name, paired: r.paired, seen: r.seen,
+      online: !r.revoked && this.sockets(r.id).length > 0,
+      ...(r.revoked && { revoked: { at: r.revoked, reason: r.reason! } }),
+    };
+  }
+
+  /** The authenticated, open control connections of `node`. */
+  private sockets(node: string): WebSocket[] {
+    return this.ctx.getWebSockets().filter((ws) => {
+      const att = ws.deserializeAttachment() as Attachment;
+      return ws.readyState === WebSocket.OPEN && !att.closed && att.node === node;
+    });
+  }
+
+  /** A node's control connection for `user`. It is sent a challenge, and must answer it signed with a
+   *  paired key before the deadline; nothing else is read until then. */
+  async fetch(request: Request): Promise<Response> {
+    const user = new URL(request.url).searchParams.get("user") ?? "";
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return Response.json({ error: "upgrade_required" }, { status: 426 });
+    const [client, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server);
+    const nonce = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    const deadline = Date.now() + (Number(this.env.AUTH_TIMEOUT_MS) || AUTH_TIMEOUT_MS);
+    server.serializeAttachment({ server: serverOrigin(request, this.env), user, nonce, deadline } satisfies Attachment);
+    post(server, { type: "challenge", nonce });
+    await this.schedule();
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    const att = ws.deserializeAttachment() as Attachment;
+    if (att.closed) return;
+    let msg: Record<string, unknown>;
+    try {
+      if (typeof message !== "string") throw new Error("binary");
+      msg = JSON.parse(message);
+      if (!msg || typeof msg !== "object") throw new Error("not an object");
+    } catch {
+      return shut(ws, 1007, "frames are JSON text");
+    }
+    if (!att.node) return this.authenticate(ws, att, msg);
+    const now = Date.now();
+    att.seen = now;
+    ws.serializeAttachment(att);
+    this.sql.exec("UPDATE nodes SET seen = ? WHERE id = ?", now, att.node);
+    if (msg.type === "ping") post(ws, { type: "pong", at: now });
+    await this.schedule();
+    if (msg.type === "attach") await this.attach(ws, att.node, msg);
+    else if (msg.type === "detach" && typeof msg.project === "string") this.sql.exec("DELETE FROM cursors WHERE node = ? AND project = ?", att.node, msg.project);
+  }
+
+  private async authenticate(ws: WebSocket, att: Attachment, msg: Record<string, unknown>) {
+    const id = typeof msg.node === "string" ? msg.node : "";
+    const r = msg.type === "auth" ? this.row(id) : undefined;
+    if (!r || r.revoked || !(await signedBy(r.key, connecting(att.server, att.user, r.id, att.nonce), msg.sig))) {
+      return shut(ws, r?.revoked ? CLOSE_REVOKED : 4001, r?.revoked ? "revoked" : "unauthorized");
+    }
+    // Read again after the await: a revoke or another connection may have landed meanwhile.
+    if ((ws.deserializeAttachment() as Attachment).closed) return;
+    if (this.row(id)!.revoked) return shut(ws, CLOSE_REVOKED, "revoked");
+    for (const old of this.sockets(id)) shut(old, CLOSE_REPLACED, "replaced");
+    // A new connection attaches afresh, each project from the number the node has.
+    this.sql.exec("DELETE FROM cursors WHERE node = ?", id);
+    const now = Date.now();
+    ws.serializeAttachment({ ...att, node: id, seen: now } satisfies Attachment);
+    this.sql.exec("UPDATE nodes SET seen = ? WHERE id = ?", now, id);
+    const { ping, offline } = timing(this.env);
+    post(ws, { type: "hello", node: id, ping_ms: ping, offline_ms: offline });
+    await this.schedule();
+  }
+
+  /** Wakes for the earliest auth deadline or node falling silent. */
+  private async schedule() {
+    const { offline } = timing(this.env);
+    let next = Infinity;
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as Attachment;
+      if (ws.readyState !== WebSocket.OPEN || att.closed) continue;
+      next = Math.min(next, att.node ? att.seen! + offline : att.deadline);
+    }
+    if (next !== Infinity) await this.ctx.storage.setAlarm(next);
+  }
+
+  /** Closes connections that never authenticated, and those of nodes silent for too long: they are offline. */
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    const { offline } = timing(this.env);
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as Attachment;
+      if (att.closed) continue;
+      if (!att.node && att.deadline <= now) shut(ws, 4001, "auth timeout");
+      else if (att.node && att.seen! + offline <= now) shut(ws, CLOSE_SILENT, "no ping");
+    }
+    await this.schedule();
+  }
+
+  async webSocketClose(ws: WebSocket, code: number): Promise<void> {
+    try {
+      ws.close(code === 1005 ? 1000 : code, "bye");
+    } catch {
+      // Already closed.
+    }
+  }
+}
+
+/** Closes a socket from the server's side; what its client sends from then on is ignored. */
+function shut(ws: WebSocket, code: number, reason: string) {
+  const att = ws.deserializeAttachment() as Attachment;
+  ws.serializeAttachment({ ...att, closed: true });
+  try {
+    ws.close(code, reason);
+  } catch {
+    // Already closed.
+  }
+}
+
+function post(ws: WebSocket, msg: unknown) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  try {
+    ws.send(JSON.stringify(msg));
+  } catch {
+    // Closed between the check and the send.
+  }
+}
+
+interface RateLimiter { limit(options: { key: string }): Promise<{ success: boolean }> }
+export interface NodeRoutesEnv extends ClerkEnv, NodeEnv {
+  NODES: DurableObjectNamespace<NodeHub>;
+  ROOMS_RL?: RateLimiter;
+}
+
+/** `/api/nodes…`: the person's own Macs, read and changed with their sign-in, and each node's
+ *  connection, which signs in with its key alone. */
+export async function nodes(request: Request, env: NodeRoutesEnv, path: string): Promise<Response> {
+  const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "cache-control": "no-store" } });
+  const limited = async (key: string) => !!env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key })).success;
+  const method = request.method;
+  if (path === "/connect") {
+    const user = new URL(request.url).searchParams.get("user") ?? "";
+    if (!/^user_\w+$/.test(user)) return json({ error: "bad_user" }, 400);
+    if (await limited(`node-connect:${request.headers.get("cf-connecting-ip") ?? "unknown"}`)) return json({ error: "rate_limited" }, 429);
+    return env.NODES.get(env.NODES.idFromName(user)).fetch(request);
+  }
+  const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
+  if (!token) return json({ error: "unauthorized" }, 401);
+  const hub = env.NODES.get(env.NODES.idFromName(token.user));
+  const one = /^\/(n-[0-9a-f]{16})$/.exec(path);
+  const answer = <T>(r: Refusable<T>, wrap: (ok: T) => unknown, status = 200) =>
+    "error" in r ? json({ error: r.error }, REFUSALS[r.error] ?? 400) : json(wrap(r.ok), status);
+  if (path === "" && method === "GET") return json({ nodes: await hub.list(), ...timingOf(env) });
+  if (path === "/changes" && method === "GET") return json({ changes: await hub.changes() });
+  if (path === "/challenge" && method === "POST") {
+    if (await limited(`node-pair:${token.user}`)) return json({ error: "rate_limited" }, 429);
+    return answer(await hub.challenge(), (c) => c, 201);
+  }
+  if (path === "" && method === "POST") {
+    const read = await jsonWithin<unknown>(request);
+    if (read instanceof Response) return read;
+    return answer(await hub.pair(token.user, read.body), (node) => ({ node, ...timingOf(env) }), 201);
+  }
+  if (one && method === "DELETE") return answer(await hub.revoke(one[1]), (node) => ({ node }));
+  return json({ error: "not_found" }, 404);
+}
+
+const timingOf = (env: NodeEnv) => {
+  const { ping, offline } = timing(env);
+  return { ping_ms: ping, offline_ms: offline };
+};
+
+/** The status of each refusal the hub makes. */
+const REFUSALS: Record<string, number> = {
+  bad_key: 400, bad_machine: 400, bad_name: 400, bad_nonce: 400, bad_signature: 403, key_revoked: 409,
+  key_on_another_machine: 409, too_many_nodes: 409, too_many_challenges: 429, no_node: 404,
+};

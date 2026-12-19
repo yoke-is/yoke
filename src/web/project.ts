@@ -6,13 +6,13 @@ import { GENERAL, type Channel } from '../channelsLogic';
 import type { ChatEvent } from '../thread';
 import type { GuestView, Pending as Waiting } from '../app';
 import type { RoomRole } from '../room';
+import type { ServerPerson as Person } from '../serverProjectLogic';
 import type { GuestEnv } from './guest';
 
 export interface Listed { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string }
 export type Invited = Omit<Listed, 'admitted'>;
 /** `incomplete`: a project couldn't be asked about itself just now, so one may be missing. */
 export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete?: boolean }
-export interface Person { id: string; name: string; photo: string | null; role: RoomRole; admitted: boolean; online: boolean; email?: string }
 
 type Json = Record<string, any>;
 interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: string; ref: string; data: Json }
@@ -188,7 +188,7 @@ export class ServerProject {
     switch (e.kind) {
       case 'task': {
         const had = this.tasks.get(e.ref);
-        if (!had || had.seq < e.seq) this.tasks.set(e.ref, { ...had, ...e.data, id: e.ref, seq: e.seq } as Task);
+        if (!had || had.seq <= e.seq) this.tasks.set(e.ref, { ...had, ...e.data, id: e.ref, seq: e.seq } as Task);
         return;
       }
       case 'message': if (this.channels.some(c => c.id === e.ref)) this.hear(e); return;
@@ -266,6 +266,20 @@ export class ServerProject {
   status() {
     return { kitchen_id: this.id, agents: this.agents().map(({ name, owner }) => ({ name, role: 'cook', state: 'unknown', active: null, owner: { id: owner, name: this.name(owner) } })) };
   }
+  async create(title: string): Promise<string> {
+    const { id, seq } = await this.write<{ id: string; seq: number }>('POST', '/tasks', { title });
+    // Its own event, with every field, may have come first.
+    if (!this.tasks.has(id)) await this.apply({ kind: 'task', ref: id, seq, data: { title, status: 'open', issue_type: 'task', priority: 2, labels: [] } } as unknown as LogEvent);
+    return id;
+  }
+  /** Changes fields, and shows them at once rather than when their event comes back. */
+  private async patch(id: string, fields: Json) {
+    const { seq } = await this.write<{ seq: number }>('PATCH', `/tasks/${encodeURIComponent(id)}`, fields);
+    const { if_seq: _, ...data } = fields;
+    const had = this.tasks.get(id);
+    // It keeps the seq it had: someone else's change from just before this one may still be on its way.
+    if (had && had.seq < seq) this.tasks.set(id, { ...had, ...data } as Task);
+  }
   /** A Board change, as the Mac app's `bead_write` names them. Answers the name it is recorded under. */
   async change(id: string, w: { kind: string; [field: string]: unknown }): Promise<string> {
     const task = `/tasks/${encodeURIComponent(id)}`;
@@ -274,12 +288,16 @@ export class ServerProject {
       const had = this.tasks.get(id);
       const labels = had?.labels ?? [];
       // Only while the labels are still those read, so a label someone adds meanwhile stays.
-      if (!labels.includes(String(w.label))) await this.write('PATCH', task, { labels: [...labels, w.label], if_seq: had?.seq });
-    } else if (['title', 'status', 'rank', 'priority'].includes(w.kind)) await this.write('PATCH', task, { [w.kind]: w[w.kind] ?? null });
-    else if (w.kind === 'assignee') await this.write('PATCH', task, { assignee: w.assignee || null });
+      if (!labels.includes(String(w.label))) await this.patch(id, { labels: [...labels, w.label], if_seq: had?.seq });
+    } else if (['title', 'status', 'rank', 'priority'].includes(w.kind)) await this.patch(id, { [w.kind]: w[w.kind] ?? null });
+    else if (w.kind === 'assignee') await this.patch(id, { assignee: w.assignee || null });
     else throw new ApiError('not_found', true);
     return this.name(this.sub);
   }
+  async invites() { return (await this.call('GET', '/invites')).invites; }
+  async remove(member: string) { await this.call('DELETE', `/members/${member}`); await this.readPeople(); }
+  async admit(member: string) { await this.write('POST', `/members/${member}/admit`, {}); await this.readPeople(); }
+  private async readPeople() { this.takePeople((await this.call('GET', '/members')).members); this.env.changed(); }
   members(): Person[] { return [...this.people.values()]; }
 
   view(): GuestView {
@@ -289,7 +307,7 @@ export class ServerProject {
     return {
       room: this.id, member: this.sub, name: this.name(this.sub), connected: this.connected, admitted, access: role,
       // No Mac has to be online for this project.
-      host_online: this.connected, server: { requests: this.requests, mine: this.host === this.sub },
+      host_online: this.connected, server: { requests: this.requests, mine: this.host === this.sub, people: this.members() },
       removed: this.removed, revoked: this.removed && !this.left_org, deleted: this.deleted, left_org: this.left_org, problem: null, omitted_beads: 0,
       outbox: waiting, host: null,
       channels: this.channels.length ? { channels: this.channels, placed, names: Object.fromEntries(this.names) } : null,
