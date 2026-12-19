@@ -524,9 +524,12 @@ describe("a channel's settings panel, when things go wrong", () => {
     bo.checked = !bo.checked;
     bo.dispatchEvent(new Event("change"));
     let refuse: (e: unknown) => void = () => {};
-    app.call.mockImplementationOnce(() => new Promise((_, no) => { refuse = no; }));
+    app.call.mockImplementationOnce((cmd: string) => (cmd === "channel_people" ? new Promise((_, no) => { refuse = no; }) : Promise.resolve(null)));
     document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
-    panel.choose("p", "general");
+    // A jump to General while the save is under way.
+    panel.revealChannel("p", "m1", {});
+    drawBoth();
+    expect(document.querySelector(".channel-settings-panel")).toBeNull();
     refuse({ kind: "invalid", message: "That channel is gone." });
     await flush();
     drawBoth();

@@ -429,15 +429,14 @@ export const PRIVATE_NOTE = "Only the people chosen here, and you, can see this 
 export function channelSettingsPanel(p: Project): HTMLElement | null {
   const now = settings;
   if (!now) return null;
-  // Another project, or another channel brought on screen (chosen, jumped to or just added): the
-  // panel is for the channel it was opened on. A save under way keeps it open to tell how it went.
-  if (!now.saving && (now.project !== p.id || isGuestIn(p.id) || chosen.get(p.id) !== now.channel)) {
+  // The panel is for the channel it was opened on, while that channel is on screen: another
+  // project, another channel (chosen, jumped to or just added) or the channel gone closes it. A
+  // save under way goes on, and says how it went under the Channels list.
+  const channel = now.project === p.id && !isGuestIn(p.id) && chosen.get(p.id) === now.channel ? channelsOf(p.id).channels.find((c) => c.id === now.channel) : undefined;
+  if (!channel) {
     settings = null;
     return null;
   }
-  // A list still being read may not hold it yet; the Channels panel closes this once it's gone.
-  const channel = channelsOf(p.id).channels.find((c) => c.id === now.channel);
-  if (!channel) return null;
   const { cooks, people } = offered.get(p.id) ?? { cooks: [], people: [] };
   const isPrivate = !now.people.every;
   const side = (kind: "public" | "private", label: string, glyph: typeof Hash, disabled: boolean) => {
@@ -467,22 +466,23 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
     const people = chosenOf(now.people);
     const parts: [Part, string[] | null][] = [["people", people], ["agents", chosenOf(now.agents)]];
     // Said only when who can see it really changed before the agents were refused.
-    const peopleChange = !same(channel.people ?? null, people);
+    const peopleChange = !same(views.get(p.id)?.channels.find((c) => c.id === now.channel)?.people ?? null, people);
     let savedPeople = false;
+    // In the panel while it's open; under the Channels list once it has closed.
+    const fail = (why: string) => {
+      const said = savedPeople ? `Saved who can see it, but not its agents: ${why}` : why;
+      if (settings === now) now.error = said;
+      else problems.set(p.id, said);
+    };
     try {
       for (const [part, list] of parts) {
         const why = await setPart(p.id, now.channel, part, list, false, true);
-        if (why) {
-          now.error = savedPeople ? `Saved who can see it, but not its agents: ${why}` : why;
-          // Closed meanwhile: the reason shows under the Channels list instead.
-          if (settings !== now) problems.set(p.id, now.error);
-          return;
-        }
+        if (why) return fail(why);
         if (part === "people") savedPeople = peopleChange;
       }
       if (settings === now) settings = null;
     } catch {
-      now.error = "Couldn't save the channel's settings.";
+      fail("Couldn't save the channel's settings.");
     } finally {
       now.saving = false;
       render();
