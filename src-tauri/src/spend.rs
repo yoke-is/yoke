@@ -148,25 +148,28 @@ impl Cache {
         may_ask: bool,
         fetch: impl FnOnce() -> Reading,
     ) -> Option<Spend> {
-        let due = {
+        let (due, who) = {
             let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            if m.get(id).is_some_and(|(_, _, w)| w.as_deref() != who) {
+            let last_who = m.get(id).and_then(|(_, _, w)| w.clone());
+            if who.is_some() && last_who.is_some() && last_who.as_deref() != who {
                 m.remove(id);
             }
+            // An account that can't be read just now (its file mid-rewrite) is taken to be the last.
+            let who = who.map(str::to_string).or(last_who);
             let due = may_ask && m.get(id).is_none_or(|(at, _, _)| now - at >= POLL_SECS);
             if due {
                 // Claimed before the ask, so a second list meanwhile doesn't ask again.
                 let last = m.get(id).map_or(Reading::Unknown, |(_, r, _)| *r);
-                m.insert(id.to_string(), (now, last, who.map(str::to_string)));
+                m.insert(id.to_string(), (now, last, who.clone()));
             }
-            due
+            (due, who)
         };
         if due {
             let r = fetch();
             self.0
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(id.to_string(), (now, r, who.map(str::to_string)));
+                .insert(id.to_string(), (now, r, who));
         }
         let m = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let (at, r, _) = m.get(id)?.clone();
@@ -340,6 +343,13 @@ mod tests {
             Reading::Used(96.0)
         });
         assert_eq!(s.unwrap().used_percent, Some(96.0));
+        // An account that can't be read for a moment is no switch: nothing is asked or dropped.
+        for _ in 0..2 {
+            for who in [None, Some("acct-old")] {
+                let s = c.reading("claude-default", who, 40, true, || unreachable!());
+                assert_eq!(s.unwrap().used_percent, Some(96.0));
+            }
+        }
     }
 
     #[test]

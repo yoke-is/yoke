@@ -89,14 +89,19 @@ struct SeenLogin {
 }
 
 /// Since when (Unix seconds) the login of account `id` has been signed in to the Claude account
-/// `now_in`, recording a switch at `now`: a reading written earlier may be another account's.
+/// `now_in`, recording a switch at `now`: a reading written earlier may be another account's. A
+/// switch is dated to when Yoke first sees it, so a reading the new account wrote before that is
+/// dropped too, until the next one. When the account can't be read (signed out, or the file
+/// mid-rewrite), the last switch still holds.
 fn signed_in_since(
     seen: &mut std::collections::BTreeMap<String, SeenLogin>,
     id: &str,
     now_in: Option<String>,
     now: i64,
 ) -> i64 {
-    let Some(account) = now_in else { return 0 };
+    let Some(account) = now_in else {
+        return seen.get(id).map_or(0, |s| s.since);
+    };
     match seen.get(id) {
         Some(s) if s.account == account => s.since,
         last => {
@@ -728,6 +733,8 @@ fn list_with(
     let _g = store.lock();
     let mut a = load(store)?;
     a.expire_pending();
+    let ids: Vec<String> = a.accounts.iter().map(|x| x.id.clone()).collect();
+    a.seen.retain(|id, _| ids.contains(id));
     let mut views = Vec::new();
     for acc in a.accounts.iter_mut() {
         let dir = cli_dir(acc);
@@ -1825,6 +1832,12 @@ mod tests {
             None,
             "not shown as this account's"
         );
+        // Signed out for a moment: the old account's tap still isn't shown.
+        let mut v: Value = read_json(&dir.join(".claude.json")).unwrap().unwrap();
+        v["oauthAccount"] = Value::Null;
+        write_json(&dir.join(".claude.json"), &v).unwrap();
+        assert_eq!(five_hour(&[], 1_000_220), None);
+        signs_in("acct-new");
 
         // A tap the new account wrote counts, and the switch isn't moved by later lists.
         tap(12.0, 9_500, 1_000_250);
