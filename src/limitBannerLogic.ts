@@ -1,7 +1,7 @@
 // The top-of-window warning when a Claude or Codex account nears a plan limit: which account,
 // which window, and what happens next in plain words. Readings come from Settings → Accounts'
 // meters, so this says nothing an account's meter doesn't show.
-import { daysLeft, span, spendWindow, TOKEN_WARN_DAYS, tokenEndsSoon, usagePercent, type AccountView, type Window } from "./accounts";
+import { daysLeft, shownAsSaved, span, spendWindow, TOKEN_WARN_DAYS, tokenEndsSoon, usagePercent, type AccountView, type Window } from "./accounts";
 import { toUiError } from "./logic";
 
 export type LimitLevel = "info" | "warn" | "danger";
@@ -85,7 +85,8 @@ export function signedOutBanner(accounts: AccountView[], nowSec: number): LimitB
 /** Start with the closest limit and include the Claude warning when it needs hand-off advice.
  * Already-paused agents have their own banner with a visible move action. */
 export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: number | null = 90, stopped = false): UsageLimitBanner | null {
-  const signedIn = accounts.filter((a) => a.logged_in);
+  // This Mac's own login on a saved account is counted once, as that account (Settings shows it so).
+  const signedIn = accounts.filter((a) => a.logged_in && !shownAsSaved(a));
   const near = signedIn.flatMap((a) => {
     const w = worstWindow(a, nowSec);
     const level = w && levelOf(w.used_percent);
@@ -235,7 +236,7 @@ function otherAccount(accounts: AccountView[], a: AccountView, nowSec: number, f
 /** Other signed-in accounts of `a`'s kind, with one that has room and one whose usage isn't known yet. */
 function roomFor(accounts: AccountView[], a: AccountView, nowSec: number, full: Set<string>): { others: AccountView[]; roomy?: AccountView; unread?: AccountView } {
   // One with no reading yet is unknown, not empty.
-  const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id));
+  const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id) && !shownAsSaved(o));
   return {
     others,
     roomy: others.find((o) => o.meter && (worstWindow(o, nowSec)?.used_percent ?? 0) < 80),

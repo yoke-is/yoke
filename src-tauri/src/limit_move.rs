@@ -2545,6 +2545,8 @@ mod tests {
             tap: true,
             pending: false,
             duplicate_of: None,
+            same_login_as: None,
+            mac_login: false,
             sign_in: None,
             token_ends: None,
         }

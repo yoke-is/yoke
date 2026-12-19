@@ -42,7 +42,7 @@
 //                       With mode=guest, the host wrote Sam one instead
 //   donestages          three more done tasks whose pull requests are open, merged and in production
 //   drodio=needs|working  DROdio's project tasks: one working, plus one needs-you with needs
-//   dup                 a second sign-in to this Mac's Claude login, flagged as a duplicate
+//   dup                 a second sign-in to the work account's login, flagged as a duplicate
 //   epics               more epics to rank, short and long titles
 //   filed               a task filed from a chat message names that message
 //   firstsignin         the person is DROdio in a 'Yoke project' organization
@@ -72,6 +72,7 @@
 //   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
 //   machines=STATE      Settings → Macs: imac's pairing with Yoke's node is pairing, paired,
 //                       needs_update, key_changed or failed; =unavailable offers no pairing
+//   maclogin            this Mac's Claude login is signed in to a saved account, listed once (with accounts)
 //   madebefore          a message link and a task link for anyone were made before Hide sensitive data
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
@@ -368,11 +369,13 @@ const limitPct = Number(params.get("limit") ?? 62);
 const spendOf = params.has("spend") ? { used_percent: Number(params.get("spend")) || 0, as_of: Math.floor(Date.now() / 1000) } : null;
 const savedAccounts: Record<string, unknown>[] = params.has("accounts")
   ? [
-      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(limitPct, 81), spend: spendOf }),
+      mockAccount("claude-default", "claude", "This Mac's Claude login", { email: "me@example.com", meter: meterOf(limitPct, 81), spend: spendOf, same_login_as: params.has("maclogin") ? "Personal" : null }),
       ...(params.has("solo") ? [] : [mockAccount("01jwork", "claude", "work@example.com", { email: "work@example.com", meter: meterOf(12, 34), spend: params.has("spend") ? { used_percent: null, as_of: Math.floor(Date.now() / 1000) } : null })]),
       mockAccount("codex-default", "codex", "This Mac's Codex login"),
-      // `&dup`: a second sign-in to this Mac's login, flagged as a likely duplicate.
-      ...(params.has("dup") ? [mockAccount("01jdup", "claude", "Personal Max", { email: "me@example.com", duplicate_of: "This Mac's Claude login" })] : []),
+      // `&dup`: a second sign-in to the work account's login, flagged as a likely duplicate.
+      ...(params.has("dup") ? [mockAccount("01jdup", "claude", "Personal Max", { email: "work@example.com", duplicate_of: "work@example.com" })] : []),
+      // `&maclogin`: this Mac's own Claude login is signed in to a saved account, listed once as that account.
+      ...(params.has("maclogin") ? [mockAccount("01jpersonal", "claude", "Personal", { email: "me@example.com", mac_login: true, meter: meterOf(limitPct, 81) })] : []),
       // `&folder`: a Claude login in its own folder, which trusts your projects.
       ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false, trust_projects: true })] : []),
       // `&signedout`: a folder login whose sign-in expired, with a status-line reading from 2d 21h ago,

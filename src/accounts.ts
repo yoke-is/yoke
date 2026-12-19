@@ -36,6 +36,10 @@ export interface AccountView {
   spend?: { used_percent: number | null; as_of: number } | null;
   /** The label of an earlier account that looks like the same login. */
   duplicate_of?: string | null;
+  /** This Mac's own Claude login only: the saved account it is signed in to, shown in its place. */
+  same_login_as?: string | null;
+  /** A saved Claude account that this Mac's own Claude login is signed in to too. */
+  mac_login?: boolean;
   /** False once the person pressed Stop trusting projects; absent until Yoke first trusts them. */
   trust_projects?: boolean | null;
   /** Claude folder logins: what `claude auth status` says now, the check the limit mover makes.
@@ -301,6 +305,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
     h("div", { class: "account-head" }, agentTypeIcon(a.provider), nameField(a, r), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
     a.warning ? h("p", { class: "warn" }, a.warning) : null,
     a.duplicate_of ? h("p", { class: "warn" }, `Looks like a duplicate of ${a.duplicate_of}.`) : null,
+    a.mac_login ? h("p", { class: "muted mac-login" }, "This Mac's own Claude login is signed in to this account too.") : null,
     meters,
     spend ? h("p", { class: "muted spend" }, spend) : null,
     token ? h("p", { class: token.warn ? "warn token-line" : "muted token-line" }, token.text) : null,
@@ -323,6 +328,12 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, a.keychain ? `Removed ${a.label} and deleted its token from the Keychain. Agents already on it stop at their next restart. ${TOKEN_NOT_CANCELLED}` : `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
     ),
   );
+}
+
+/** This Mac's own Claude login, signed in to a saved account: that account's card stands for it.
+ * Not while its sign-in reads signed out, so the card that says so stays on screen. */
+export function shownAsSaved(a: AccountView): boolean {
+  return !!a.same_login_as && a.sign_in !== "out";
 }
 
 /** The Accounts section; refreshes every 30 s while on screen. */
@@ -459,7 +470,8 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
       h("p", { class: "help" }, "Each account signs in separately."),
       settingsHelp("Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time. Claude accounts trust your projects, so each project's own Claude settings, hooks and MCP servers can run; Stop trusting projects takes that back."),
       status ? h("p", { class: "notice" }, status) : null,
-      h("ul", { class: "account-list" }, ...list.map((a) => card(a, act, nowSec, rename, tokens))),
+      // This Mac's own login on a saved account is that account's card, not a second one.
+      h("ul", { class: "account-list" }, ...list.filter((a) => !shownAsSaved(a)).map((a) => card(a, act, nowSec, rename, tokens))),
       add,
     ];
     el.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));

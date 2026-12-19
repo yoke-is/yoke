@@ -30,6 +30,15 @@ describe("limitBanner", () => {
     expect(limitBanner([], NOW)).toBeNull();
   });
 
+  it("counts this Mac's login on a saved account once, as Settings lists it", () => {
+    const banner = limitBanner([
+      acct("claude-default", "This Mac's Claude login", [["5h", 85]], { same_login_as: "Personal" }),
+      acct("p", "Personal", [["5h", 85]], { mac_login: true }),
+      acct("w", "Work", [["5h", 10]]),
+    ], NOW);
+    expect(banner?.count).toBe("1 of 2 accounts near limit");
+  });
+
   it("turns blue at 80, yellow at 90 and red at 95, on the most-used window", () => {
     expect(limitBanner([acct("a", "Main", [["5h", 10], ["7d", 80]])], NOW)?.level).toBe("info");
     expect(limitBanner([acct("a", "Main", [["5h", 90]])], NOW)?.level).toBe("warn");
@@ -243,6 +252,15 @@ describe("pauseBanner", () => {
       text: "Agents paused: “Main” hit its limit. 1 agent on it is paused until someone resumes it. There's no other Claude account with room, so Yoke will stop working soon. Add one in Settings → Accounts.",
       key: JSON.stringify(["paused", ["claude-default"]]),
     });
+  });
+
+  it("never offers this Mac's login as room when it is the paused account's own login", () => {
+    const accounts = [
+      acct("claude-default", "This Mac's Claude login", [["5h", 6]], { same_login_as: "Personal" }),
+      acct("p", "Personal", [["5h", 99]], { mac_login: true }),
+    ];
+    const b = pauseBanner(accounts, [{ paused: spend, account: "p" }], NOW)!;
+    expect(b.text).toContain("There's no other Claude account with room");
   });
 
   it("counts the cooks per account, never offers an account whose cooks are paused too, and ignores pauses that aren't limits", () => {
