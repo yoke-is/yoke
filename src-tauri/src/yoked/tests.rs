@@ -836,6 +836,94 @@ fn the_node_drives_claude_code_and_codex_through_one_interface() {
     }
 }
 
+/// A stand-in `codex app-server` started from inside a Codex session: it records the session's
+/// variables it sees, asks to run a command that carries a token, and fails its turn with an error
+/// quoting another.
+const LEAKY_CODEX: &str = r#"#!/bin/sh
+[ "$1" = login ] && { echo 'Logged in'; exit 0; }
+env | grep '^CODEX_' > env.txt
+while read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
+    *'"method":"config/read"'*) echo '{"id":2,"result":{"config":{}}}' ;;
+    *'"method":"thread/start"'*) echo '{"id":3,"result":{"thread":{"id":"t1"}}}' ;;
+    *'"method":"turn/start"'*)
+      echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1","status":"inProgress"}}}'
+      echo '{"id":9,"method":"item/commandExecution/requestApproval","params":{"threadId":"t1","command":"curl -H \"Authorization: Bearer aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0iL\" https://x.test"}}'
+      echo '{"id":4,"error":{"code":-1,"message":"upstream refused key QWErTYuiOPasDFghJKlzXCvbNM12+345/678="}}' ;;
+  esac
+done
+echo ended > ended.txt
+"#;
+
+#[test]
+fn a_codex_agent_keeps_neither_its_starters_session_nor_secrets_in_what_it_reports() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("codex"), LEAKY_CODEX).unwrap();
+    fs::set_permissions(bin.join("codex"), fs::Permissions::from_mode(0o755)).unwrap();
+    // As when the node runs inside a Codex session, which passes these on to what it starts.
+    for var in ["CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID"] {
+        std::env::set_var(var, "outer-session");
+    }
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let r = c.ask(
+        "leaky",
+        "agent.start",
+        json!({"name": "leaky", "project": "p1", "folder": work, "prompt": "work", "runtime": "codex"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    file_when_written(&work.join("ended.txt"));
+    let seen = fs::read_to_string(work.join("env.txt")).unwrap();
+    assert!(!seen.contains("outer-session"), "{seen}");
+    let until = Instant::now() + Duration::from_secs(10);
+    let events = loop {
+        let events: Vec<Value> = n
+            .shared
+            .lock()
+            .events_after(0)
+            .unwrap()
+            .iter()
+            .map(body)
+            .collect();
+        if events.iter().any(|e| e["kind"] == "agent.turn") {
+            break events;
+        }
+        assert!(Instant::now() < until, "no agent.turn: {events:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let said: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["kind"] == "agent.turn" || e["kind"] == "agent.refused")
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    let text = serde_json::to_string(&said).unwrap();
+    assert!(
+        text.contains("curl"),
+        "what was refused still shows: {text}"
+    );
+    assert!(
+        text.contains("upstream refused key"),
+        "why it failed still shows: {text}"
+    );
+    for secret in [
+        "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0iL",
+        "QWErTYuiOPasDFghJKlzXCvbNM12",
+    ] {
+        assert!(!text.contains(secret), "{text}");
+    }
+}
+
 #[test]
 fn a_stop_for_agents_only_leaves_the_kitchens_running() {
     let home = tempfile::tempdir().unwrap();
@@ -1012,15 +1100,29 @@ fn nothing_from_a_start_can_pass_as_a_flag() {
         ("name", "-x"),
         ("model", "--dangerously-skip-permissions"),
         ("effort", "a b"),
+        ("model", "opus\n--yolo"),
+        ("model", ""),
     ] {
         let mut p = json!({"name": "a", "project": "p1", "folder": home.path(), "prompt": "w"});
         p[k] = v.into();
         let r = c.ask(&format!("f-{k}"), "agent.start", p);
         assert_eq!(body(&r)["ok"], false, "{k}: {r:?}");
     }
-    let ok = json!({"name": "a", "project": "p1", "folder": home.path(), "prompt": "w",
-                    "model": "claude-opus-4.1", "effort": "high"});
-    assert_eq!(body(&c.ask("f-ok", "agent.start", ok))["ok"], true);
+    // Model ids as the runtimes and their providers write them.
+    for (i, model) in [
+        "claude-opus-4.1",
+        "opus[1m]",
+        "us.anthropic.claude-opus-4-5-20251101-v1:0",
+        "anthropic/claude-sonnet-4.5",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ok = json!({"name": format!("a{i}"), "project": "p1", "folder": home.path(),
+                        "prompt": "w", "model": model, "effort": "high"});
+        let r = c.ask(&format!("f-ok{i}"), "agent.start", ok);
+        assert_eq!(body(&r)["ok"], true, "{model}: {r:?}");
+    }
     // A prompt may start like a flag, so it goes to the runtime on stdin, never as an argument.
     let work = home.path().join("work");
     fs::create_dir_all(&work).unwrap();
