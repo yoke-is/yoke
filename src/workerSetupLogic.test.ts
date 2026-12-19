@@ -43,9 +43,10 @@ it("knows which worker refusals come with a fix, by the openings bridge.rs write
   for (const other of ["WORKER_ASLEEP", "WORKER_NOT_FOUND"]) expect(workerFix(opening(other))).toBeNull();
   expect(workerFix(null)).toBeNull();
 });
-it("puts this Mac's key on the worker in one line, quoting only an odd address", () => {
+it("puts this Mac's key on a plain address in one line, and offers none for any other", () => {
   expect(keyCopyCommand("pat@mini.local")).toBe("test -f ~/.ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519; ssh-copy-id -i ~/.ssh/id_ed25519.pub pat@mini.local");
   expect(keyCopyCommand("-oProxyCommand=x")).toBeNull();
   expect(keyCopyCommand("me@-oProxyCommand=x")).toBeNull();
-  expect(keyCopyCommand("a b'c")).toMatch(/ssh-copy-id -i ~\/\.ssh\/id_ed25519\.pub 'a b'\\''c'$/);
+  expect(keyCopyCommand("a b'c")).toBeNull();
+  expect(keyCopyCommand("mini.local\nrm")).toBeNull();
 });

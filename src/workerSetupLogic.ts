@@ -58,12 +58,11 @@ export function workerFix(message: string | null | undefined): "remote_login" | 
   return null;
 }
 /** The one line, run on this Mac, that makes this Mac a key if it has none and puts it on `host`.
- *  None for an address ssh-copy-id would read as an option (one starting with "-", before or after
- *  the @), which quoting doesn't stop. */
+ *  Only for a plain name@address: none for anything else, nor for a part starting with "-", which
+ *  ssh-copy-id would read as an option. */
 export function keyCopyCommand(host: string): string | null {
-  if (host.split("@").some((part) => part.startsWith("-"))) return null;
-  const at = /^[A-Za-z0-9_.@-]+$/.test(host) ? host : `'${host.replace(/'/g, "'\\''")}'`;
-  return `test -f ~/.ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519; ssh-copy-id -i ~/.ssh/id_ed25519.pub ${at}`;
+  if (!/^[A-Za-z0-9_.@-]+$/.test(host) || host.split("@").some((part) => part.startsWith("-"))) return null;
+  return `test -f ~/.ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519; ssh-copy-id -i ~/.ssh/id_ed25519.pub ${host}`;
 }
 /** What turns Remote Login on from Terminal on the worker Mac. */
 export const REMOTE_LOGIN_COMMAND = "sudo systemsetup -setremotelogin on";

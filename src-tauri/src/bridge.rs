@@ -2967,9 +2967,13 @@ pub(crate) const WORKER_SIGNIN_TYPED_NAME: &str = "That Mac turned down the sign
 /// sentence names both.
 fn worker_unreachable(host: &str, why: &str) -> BridgeError {
     if let Some(at) = why.find(HOST_KEY_UNCONFIRMED) {
-        return BridgeError::Refused(why[at..].into());
+        let sentence = why[at..].lines().next().unwrap_or_default();
+        return BridgeError::Refused(sentence.into());
     }
-    let has = |words: &[&str]| words.iter().any(|w| why.contains(w));
+    // The address is free text, so only what ssh said after it is matched.
+    let prefix = format!("{host}: ");
+    let said = why.strip_prefix(prefix.as_str()).unwrap_or(why);
+    let has = |words: &[&str]| words.iter().any(|w| said.contains(w));
     let sentence = if has(&["Connection refused"]) {
         WORKER_REMOTE_LOGIN_OFF
     } else if has(&["Permission denied", "Too many authentication failures"]) {
@@ -6120,8 +6124,16 @@ esac
             BridgeError::Refused(confirm.clone())
         );
         assert_eq!(
-            worker_unreachable("mini", &confirm),
+            worker_unreachable("mini", &format!("{confirm}\nssh: more from the other Mac")),
             BridgeError::Refused(confirm)
+        );
+        // Words in the address itself don't pick a sentence.
+        assert_eq!(
+            worker_unreachable(
+                "refused.local",
+                "refused.local: kex_exchange_identification: reset"
+            ),
+            BridgeError::Unreachable("refused.local".into())
         );
     }
 
