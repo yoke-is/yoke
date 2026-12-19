@@ -111,7 +111,7 @@ function handsRow(item: HandsItem, p: Priority): HTMLElement {
 /** What only the host can do in one project, as the Inbox lists it there: each unhandled checklist
  *  item, P0 first, then each agent's open on-screen choice. Empty for an invited person. */
 export function handsIn(project: string, priority: (task: string | null) => Priority): HTMLElement[] {
-  if (state.role !== "host" || roleIn(project) !== "host") return [];
+  if (roleIn(project) !== "host") return [];
   void refreshHands();
   const rows = byPriority(pending().filter(i => i.project === project), i => priority(taskOf(i))).map(item => handsRow(item, priority(taskOf(item))));
   const p = state.projects.find(x => x.id === project);

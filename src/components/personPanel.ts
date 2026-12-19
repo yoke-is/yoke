@@ -119,6 +119,8 @@ function library(p: Project, name: string, fresh: boolean): HTMLElement | null {
   return h("section", { class: "person-section person-library", "aria-label": "Library" },
     h("h4", {}, "Library"),
     body,
+    // An invited person's Yoke reads the Library only while it is open.
+    Array.isArray(items) && isGuestIn(p.id) ? h("p", { class: "muted" }, "As of when you last opened the Library.") : null,
     theirs.length > ITEMS_SHOWN ? h("p", { class: "muted" }, `The latest ${ITEMS_SHOWN} of ${theirs.length}.`) : null);
 }
 
@@ -135,8 +137,8 @@ function messageButton(p: Project, who: Author, facts: PersonFacts): HTMLElement
 }
 
 /** What the panel and People show of `who` in `p`, from the top: what needs them, what only they
- *  can do, their messages, their Library items, and Message. */
-/** `fresh`: read the Library again, as when the panel opens. */
+ *  can do, their messages, their Library items, and Message. `fresh`: read the Library again, as
+ *  when the panel opens. */
 export function personDetails(p: Project, who: Author, fresh = false): HTMLElement[] {
   const facts = factsIn(p, who);
   const you = isViewer(p, who);
@@ -180,7 +182,7 @@ export function personPanel(p: Project): HTMLElement | null {
   const facts = factsIn(p, open.who);
   const key = `${p.id}|${open.key}`;
   // Kept across redraws, so the panel's scroll and its edge's width stay where the person left them.
-  const opening = !drawn || drawn.key !== key;
+  const opening = drawn?.key !== key;
   if (!drawn || opening) {
     const body = h("div", { class: "person-details" });
     drawn = { key, body, panel: sidePanel({ name: "person", label: `About ${facts.name}`, kicker: "Person", icon: UserRound, title: facts.name, onClose: closePersonPanel }, body) };

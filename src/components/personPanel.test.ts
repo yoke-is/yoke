@@ -7,7 +7,8 @@ const room = vi.hoisted(() => ({ members: [{ id: "g1", name: "Mark Ku", admitted
 vi.mock("../room", () => ({ roomMembers: () => room.members, isShared: () => room.shared }));
 const dm = vi.hoisted(() => ({ lists: new Map<string, unknown>(), openDm: vi.fn() }));
 vi.mock("../dm", () => ({ dmLists: dm.lists, openDm: dm.openDm }));
-vi.mock("../role", () => ({ isGuestIn: () => false, featuresIn: () => ({ library: true }) }));
+const role = vi.hoisted(() => ({ guest: false }));
+vi.mock("../role", () => ({ isGuestIn: () => role.guest, featuresIn: () => ({ library: true }) }));
 const chat = vi.hoisted(() => ({ events: [] as unknown[], turns: [] as unknown[] }));
 vi.mock("../chat", () => ({ chat: { threads: { get: () => chat.events } }, threadTurns: () => chat.turns, writableAgents: () => new Set(["ap"]), beadPriority: () => null }));
 const jump = vi.hoisted(() => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() }));
@@ -33,6 +34,7 @@ const sent = (id: string, at: number, author: unknown, text = id) => ({ id, at, 
 beforeEach(() => {
   // A fresh module each test: which sections are open is kept in it.
   vi.resetModules();
+  role.guest = false;
   library.fresh = [];
   chat.events = [];
   chat.turns = [];
@@ -132,6 +134,13 @@ describe("person panel", () => {
     // An invited person's Yoke reads the Library only while it is open.
     library.items = "unread";
     expect(personDetails(p as never, mark)[3].textContent).toContain("Open the Library to see what Mark Ku added.");
+    // There a list read earlier may be out of date, and says so.
+    role.guest = true;
+    app.state.joined = { member: "me", host: { name: "DROdio" } };
+    library.items = [{ id: "i1", title: "Onboarding.png", added_by: "Mark Ku", added_at: 1 }];
+    expect(personDetails(p as never, mark)[3].textContent).toContain("As of when you last opened the Library.");
+    role.guest = false;
+    app.state.joined = null;
     library.items = "disk full";
     expect(personDetails(p as never, mark)[3].textContent).toContain("Couldn't read the Library: disk full");
   });
