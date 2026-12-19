@@ -1086,6 +1086,7 @@ describe("item share card previews", () => {
   const sealed = "A".repeat(40);
   const path = (r: Room_) => `/api/rooms/${r.room}/shares/${id}`;
   const preview = { name: "Dragon", text: "Ship the release notes before the demo, and keep [hidden] out of them." };
+  const publish = (r: Room_, body: unknown = { visibility: "anyone", sealed, preview }) => call(path(r), { token: r.hostToken, body });
   const head = async (r: Room_) => {
     const page = await SELF.fetch(`${BASE}/s/${r.room}/${id}`);
     expect(page.status).toBe(200);
@@ -1094,42 +1095,49 @@ describe("item share card previews", () => {
   const stored = (r: Room_) => runInDurableObject(stub(r.room), (_, state) =>
     state.storage.sql.exec<{ preview: string | null }>("SELECT preview FROM item_shares WHERE id = ?", id).one().preview);
 
-  it("keeps the card generic until the host turns the preview on, then shows only its name and excerpt", async () => {
+  it("stores a message link's name and excerpt with it, and its card shows them", async () => {
     const r = await createRoom();
-    expect((await call(path(r), { token: r.hostToken, body: { visibility: "anyone", sealed } })).status).toBe(201);
-    expect(await stored(r), "a new link stores no preview").toBeNull();
-    expect(await head(r)).toContain('<meta property="og:title" content="Shared with you on Yoke">');
-
-    expect((await call(`${path(r)}/preview`, { method: "PUT", token: r.hostToken, body: preview })).status).toBe(204);
+    expect((await publish(r)).status).toBe(201);
     expect(JSON.parse((await stored(r))!)).toEqual(preview);
     const shown = await head(r);
     expect(shown).toContain('<meta property="og:title" content="Message from Dragon">');
     expect(shown).toContain(`<meta property="og:description" content="${preview.text}">`);
     expect(shown).not.toContain("encrypted");
-    // The item itself stays sealed.
+    // The item itself stays sealed, and the preview is read nowhere else.
     expect(await (await call(path(r), { method: "GET" })).json()).toEqual({ sealed });
+  });
 
-    expect((await call(`${path(r)}/preview`, { method: "DELETE", token: r.hostToken })).status).toBe(204);
+  it("keeps the generic card for a link made without one, such as a task's", async () => {
+    const r = await createRoom();
+    expect((await publish(r, { visibility: "anyone", sealed })).status).toBe(201);
     expect(await stored(r)).toBeNull();
     expect(await head(r)).toContain('<meta property="og:title" content="Shared with you on Yoke">');
   });
 
   it("deletes the preview when the link is revoked", async () => {
     const r = await createRoom();
-    expect((await call(path(r), { token: r.hostToken, body: { visibility: "anyone", sealed } })).status).toBe(201);
-    expect((await call(`${path(r)}/preview`, { method: "PUT", token: r.hostToken, body: preview })).status).toBe(204);
+    expect((await publish(r)).status).toBe(201);
     expect((await call(path(r), { method: "DELETE", token: r.hostToken })).status).toBe(204);
     expect(await stored(r)).toBeNull();
     expect(await head(r)).toContain('<meta property="og:title" content="Shared with you on Yoke">');
-    expect((await call(`${path(r)}/preview`, { method: "PUT", token: r.hostToken, body: preview })).status, "a revoked link takes none").toBe(404);
+    expect((await publish(r)).status, "a revoked id is never live again").toBe(409);
     expect(await stored(r)).toBeNull();
+  });
+
+  it("keeps the preview when the host refreshes the sealed item or changes who can read it", async () => {
+    const r = await createRoom();
+    expect((await publish(r)).status).toBe(201);
+    expect((await call(path(r), { method: "PUT", token: r.hostToken, body: { sealed: "B".repeat(40) } })).status).toBe(204);
+    expect((await call(path(r), { method: "PATCH", token: r.hostToken, body: { visibility: "members" } })).status).toBe(204);
+    expect(JSON.parse((await stored(r))!)).toEqual(preview);
+    expect((await call(path(r), { method: "PUT", token: r.hostToken, body: { sealed, preview } })).status, "set only with the link").toBe(400);
+    expect((await call(`${path(r)}/preview`, { method: "PUT", token: r.hostToken, body: preview })).status, "no route of its own").toBe(404);
   });
 
   it("escapes what it shows", async () => {
     const r = await createRoom();
-    expect((await call(path(r), { token: r.hostToken, body: { visibility: "anyone", sealed } })).status).toBe(201);
-    const body = { name: 'Al "x" <b>', text: `"><script>alert(1)</script> & '` };
-    expect((await call(`${path(r)}/preview`, { method: "PUT", token: r.hostToken, body })).status).toBe(204);
+    const odd = { name: 'Al "x" <b>', text: `"><script>alert(1)</script> & '` };
+    expect((await publish(r, { visibility: "anyone", sealed, preview: odd })).status).toBe(201);
     const shown = await head(r);
     expect(shown).not.toContain("<script>alert");
     expect(shown).toContain('content="Message from Al &quot;x&quot; &lt;b&gt;"');
@@ -1138,23 +1146,22 @@ describe("item share card previews", () => {
 
   it("gives a room made before previews its column, keeping its links", async () => {
     const r = await createRoom();
-    expect((await call(path(r), { token: r.hostToken, body: { visibility: "anyone", sealed } })).status).toBe(201);
+    const older = "e".repeat(32);
+    expect((await call(`/api/rooms/${r.room}/shares/${older}`, { token: r.hostToken, body: { visibility: "anyone", sealed } })).status).toBe(201);
     await runInDurableObject(stub(r.room), (relay: Room, state) => {
       state.storage.sql.exec("ALTER TABLE item_shares DROP COLUMN preview");
       (relay as unknown as { upgrade(): void }).upgrade();
       (relay as unknown as { upgrade(): void }).upgrade();
     });
-    expect(await (await call(path(r), { method: "GET" })).json()).toEqual({ sealed });
-    expect(await stored(r)).toBeNull();
-    expect((await call(`${path(r)}/preview`, { method: "PUT", token: r.hostToken, body: preview })).status).toBe(204);
+    expect(await (await call(`/api/rooms/${r.room}/shares/${older}`, { method: "GET" })).json()).toEqual({ sealed });
+    expect((await publish(r)).status).toBe(201);
+    expect(JSON.parse((await stored(r))!)).toEqual(preview);
   });
 
   it("takes only a name and at most 140 characters, from the host alone", async () => {
     const r = await createRoom();
     const g = await guest(r);
-    expect((await call(path(r), { token: r.hostToken, body: { visibility: "anyone", sealed } })).status).toBe(201);
-    const put = (body: unknown, bearer = r.hostToken) => call(`${path(r)}/preview`, { method: "PUT", token: bearer, body });
-    for (const body of [
+    for (const bad of [
       { ...preview, text: "x".repeat(141) },
       { ...preview, name: "n".repeat(81) },
       { ...preview, sealed },
@@ -1165,15 +1172,15 @@ describe("item share card previews", () => {
       { ...preview, text: "line\nbreak" },
       { ...preview, text: 5 },
       [preview.name, preview.text],
+      null,
     ]) {
-      expect((await put(body)).status, JSON.stringify(body)).toBe(400);
+      expect((await publish(r, { visibility: "anyone", sealed, preview: bad })).status, JSON.stringify(bad)).toBe(400);
     }
-    expect((await put({ ...preview, text: "é".repeat(140) })).status, "140 characters, not bytes").toBe(204);
-    expect((await put(preview, g.token)).status).toBe(403);
-    expect((await call(`${path(r)}/preview`, { method: "PUT", body: preview })).status).toBe(401);
-    expect((await call(`${path(r)}/preview`, { method: "DELETE", token: g.token })).status).toBe(403);
-    expect((await call(`${path(r)}/preview`, { method: "GET" })).status, "read only through the card").toBe(405);
-    expect(JSON.parse((await stored(r))!)).toEqual({ ...preview, text: "é".repeat(140) });
+    expect((await publish(r, { visibility: "anyone", sealed, preview, extra: 1 })).status).toBe(400);
+    expect((await call(path(r), { token: g.token, body: { visibility: "anyone", sealed, preview } })).status).toBe(403);
+    const long = { ...preview, text: "é".repeat(140) };
+    expect((await publish(r, { visibility: "anyone", sealed, preview: long })).status, "140 characters, not bytes").toBe(201);
+    expect(JSON.parse((await stored(r))!)).toEqual(long);
   });
 });
 

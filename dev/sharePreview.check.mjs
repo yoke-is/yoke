@@ -1,7 +1,7 @@
 // Run against the local relay and fake Clerk, never a deployed room:
 //   node dev/sharePreview.check.mjs <relay-origin> <fixture-dir> [out-dir]
-// Makes a message link, reads its page's card tags as a chat app would with the preview off, on,
-// off again and after revoking, and draws each card the way a chat app lays one out, from those tags.
+// Makes a task link (no preview) and a message link (made with its preview), reads each page's card
+// tags as a chat app would, before and after revoking, and draws each card as a chat app lays one out.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
@@ -44,30 +44,28 @@ const { room } = await (await request("/api/rooms", 201, {
 const root = `/api/rooms/${room}`;
 let browser;
 try {
+  // The sealed snapshot's bytes don't matter to the card; the relay never reads them.
+  const sealed = () => randomBytes(64).toString("base64url");
+  const task = randomBytes(16).toString("hex");
+  await request(`${root}/shares/${task}`, 201, { method: "POST", token: host, body: { visibility: "anyone", sealed: sealed() } });
+  const off = await cardOf(`/s/${room}/${task}`);
+  assert.equal(off.title, "Shared with you on Yoke");
+  assert.match(off.description, /encrypted/);
+
   const id = randomBytes(16).toString("hex");
   const path = `${root}/shares/${id}`;
-  // The sealed snapshot's bytes don't matter to the card; the relay never reads them.
-  await request(path, 201, { method: "POST", token: host, body: { visibility: "anyone", sealed: randomBytes(64).toString("base64url") } });
   const page = `/s/${room}/${id}`;
-  // What the Mac sends once the host turns the switch on (built by src-tauri/src/item_share_preview.rs).
+  // What the Mac sends with a message's link (built by src-tauri/src/item_share_preview.rs).
   const preview = {
     name: "Dragon",
     text: "Ship the v0.1.28 notes before Friday's demo. Ask [hidden] for the numbers and keep the dashboards out of the deck; I'll take the Q&A at the…",
   };
   assert.ok([...preview.text].length <= 140);
-
-  const off = await cardOf(page);
-  assert.equal(off.title, "Shared with you on Yoke");
-  assert.match(off.description, /encrypted/);
-  await request(`${path}/preview`, 204, { method: "PUT", token: host, body: preview });
+  await request(path, 201, { method: "POST", token: host, body: { visibility: "members", sealed: sealed(), preview } });
   const on = await cardOf(page);
   assert.deepEqual(on, { site: "Yoke", title: "Message from Dragon", description: preview.text });
-  await request(`${path}/preview`, 204, { method: "DELETE", token: host });
-  assert.deepEqual(await cardOf(page), off, "turned off, the card is generic again");
-  await request(`${path}/preview`, 204, { method: "PUT", token: host, body: preview });
   await request(path, 204, { method: "DELETE", token: host });
   assert.deepEqual(await cardOf(page), off, "revoked, the card is generic again");
-  await request(`${path}/preview`, 404, { method: "PUT", token: host, body: preview });
 
   browser = await chromium.launch();
   const shot = await browser.newPage({ viewport: { width: 560, height: 200 }, deviceScaleFactor: 2 });
@@ -80,13 +78,13 @@ try {
       .card{border-left:4px solid #dddddd;padding:2px 0 2px 12px;max-width:500px}
       .site{font-weight:700;font-size:14px}.title{color:#1264a3;font-weight:700}.desc{margin-top:2px}
     </style><div class="note">${escape(label)}</div>
-    <div class="link">${escape(new URL(page, "https://yoke.is").href)}#k=…</div>
+    <div class="link">${escape(new URL(`/s/${room}/${id}`, "https://yoke.is").href)}#k=…</div>
     <div class="card"><div class="site">${escape(card.site)}</div><div class="title">${escape(card.title)}</div><div class="desc">${escape(card.description)}</div></div>`);
     await shot.screenshot({ path: join(directory, name), fullPage: true });
   };
-  await draw(off, "card-off.png", "Preview off (the default): the card the relay's page gives a chat app");
-  await draw(on, "card-on.png", "Preview on: the same link's card, from the page's og:title and og:description");
-  console.log("PASS local relay: card generic when off, name and excerpt when on, generic again when turned off and after revoke; a revoked link takes no preview.");
+  await draw(on, "card-message.png", "A message's link, pasted: its card, from the page's og:title and og:description");
+  await draw(off, "card-revoked.png", "The same link after Revoke: the preview is deleted and the card is generic (a task's link looks the same)");
+  console.log("PASS local relay: a message link's card shows its name and excerpt; a task link's and a revoked link's are generic.");
   console.log("Screenshots in " + directory);
 } finally {
   await browser?.close();

@@ -305,7 +305,6 @@ const HOST_ONLY: &[&str] = &[
     "item_share_create",
     "item_share_get",
     "item_share_members_apart",
-    "item_share_preview",
     "item_share_revoke",
     "item_share_visibility",
     "jobs_accept",
@@ -6148,6 +6147,7 @@ async fn item_share_create(
     text: String,
     visibility: item_shares::Visibility,
     who: Option<Vec<item_shares::Mention>>,
+    author: Option<String>,
 ) -> R<item_shares::LinkView> {
     let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
@@ -6156,6 +6156,10 @@ async fn item_share_create(
         if !may_send() {
             return Err("Resume Yoke on the host Mac to share this item.".into());
         }
+        let preview = match target.kind {
+            item_shares::Kind::Message => message_preview(&bridge, author, &text, &who),
+            _ => None,
+        };
         let mut snapshot = match target.kind {
             item_shares::Kind::Message => {
                 item_share_snapshots::shared_message(&bridge, &id, &target, title, text)?
@@ -6165,12 +6169,42 @@ async fn item_share_create(
             }
         };
         snapshot.who = item_share_mentions::known(who.unwrap_or_default());
+        snapshot.preview = preview;
         let (room, api) = r
             .item_share_room(&id, true, &may_send)?
             .ok_or("This project’s sharing is unavailable.")?;
         shares.create(&id, &target, &snapshot, visibility, &room, &api, &may_send)
     })
     .await
+}
+
+/// The card preview a message's link is made with: its sender and opening words, redacted and cut
+/// on this Mac, which the relay keeps in plain text. None when the message has no words.
+fn message_preview(
+    bridge: &KitchenBridge,
+    author: Option<String>,
+    text: &str,
+    who: &Option<Vec<item_shares::Mention>>,
+) -> Option<item_share_preview::Preview> {
+    let who = who.as_deref().unwrap_or_default();
+    // The chat calls a host with no name "Owner" (`authorName` in src/thread.ts).
+    let host = Some(bridge.host_author().name)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Owner".into());
+    let people = redact::People {
+        host: Some(host),
+        agents: who
+            .iter()
+            .filter(|m| m.agent.is_some())
+            .map(|m| m.name.clone())
+            .collect(),
+        names: who
+            .iter()
+            .filter(|m| m.agent.is_none())
+            .map(|m| m.name.clone())
+            .collect(),
+    };
+    item_share_preview::build(author.as_deref().unwrap_or_default(), text, people)
 }
 
 #[tauri::command]
@@ -6194,67 +6228,6 @@ async fn item_share_visibility(
             .item_share_room(&id, false, &may_send)?
             .ok_or("This project’s sharing is unavailable.")?;
         shares.set_visibility(&id, &target, visibility, &room, &api, &may_send)
-    })
-    .await
-}
-
-/// Turns a message link's card preview on or off. On sends the message's sender and its opening
-/// words, redacted and cut on this Mac, to the relay in plain text, for the card a pasted link draws.
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn item_share_preview(
-    r: RoomsState<'_>,
-    shares: ItemSharesState<'_>,
-    b: State<'_, Bridge>,
-    s: State<'_, Arc<stop::Stop>>,
-    g: GuestState<'_>,
-    id: String,
-    target: item_shares::Target,
-    on: bool,
-    author: Option<String>,
-    text: Option<String>,
-    who: Option<Vec<item_shares::Mention>>,
-) -> R<item_shares::LinkView> {
-    let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
-    let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
-    on_rooms(r, move |r| {
-        let may_send = || !stop.is_stopped() && guest.hosts(&id);
-        if !may_send() {
-            return Err("Resume Yoke on the host Mac to change the link's preview.".into());
-        }
-        let preview = if on {
-            let who = who.unwrap_or_default();
-            // The chat calls a host with no name "Owner" (`authorName` in src/thread.ts).
-            let host = Some(bridge.host_author().name)
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| "Owner".into());
-            let people = redact::People {
-                host: Some(host),
-                agents: who
-                    .iter()
-                    .filter(|m| m.agent.is_some())
-                    .map(|m| m.name.clone())
-                    .collect(),
-                names: who
-                    .iter()
-                    .filter(|m| m.agent.is_none())
-                    .map(|m| m.name.clone())
-                    .collect(),
-            };
-            let preview = item_share_preview::build(
-                author.as_deref().unwrap_or_default(),
-                text.as_deref().unwrap_or_default(),
-                people,
-            )
-            .ok_or("This message has no words to preview.")?;
-            Some(preview)
-        } else {
-            None
-        };
-        let (room, api) = r
-            .item_share_room(&id, false, &may_send)?
-            .ok_or("This project’s sharing is unavailable.")?;
-        shares.set_preview(&id, &target, preview.as_ref(), &room, &api, &may_send)
     })
     .await
 }
@@ -7919,7 +7892,6 @@ pub fn run() {
             item_share_members_apart,
             item_share_create,
             item_share_visibility,
-            item_share_preview,
             item_share_revoke,
             room_owned,
             room_delete,

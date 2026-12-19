@@ -1,4 +1,4 @@
-import { AlignLeft, Check, ChevronRight, Link, List, Mail, MessageSquareText, Shield } from "lucide";
+import { AlignLeft, Check, ChevronRight, Link, List, Mail, Shield } from "lucide";
 import { button, h } from "../dom";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 import { LINK_COPIED_MS, writeClipboard } from "./copyButton";
@@ -11,9 +11,6 @@ export type SecretShareLink = Readonly<{
   url: string;
   visibility: SecretLinkVisibility;
   pending?: "visibility" | "revoke";
-  /** The link's card shows who sent the item and its opening words: as last asked, when unconfirmed. */
-  preview?: boolean;
-  preview_unconfirmed?: boolean;
 }>;
 
 /** An item's copy options appear only when given: a message has them, tasks and epics share just the link. */
@@ -22,6 +19,8 @@ export type SecretShareItem = {
   textBlock?: string;
   headers?: string;
   link?: SecretShareLink;
+  /** The link's card, when pasted, shows who sent the item and its first words: a message's does. */
+  cardPreview?: boolean;
   /** The project's links live in a room only its owner is in (its own room is on another relay,
    *  such as the test server), so a members-only link opens for the owner alone. */
   membersApart?: boolean;
@@ -32,8 +31,6 @@ export type SecretShareItem = {
 export type SecretShareActions = {
   createLink(visibility: SecretLinkVisibility, signal: AbortSignal): Promise<SecretShareLink>;
   setVisibility(link: SecretShareLink, visibility: SecretLinkVisibility, signal: AbortSignal): Promise<SecretShareLink>;
-  /** Only for an item whose link can show a preview when pasted: a message. */
-  setPreview?(link: SecretShareLink, on: boolean, signal: AbortSignal): Promise<SecretShareLink>;
   emailLink?(link: SecretShareLink, recipient: string, signal: AbortSignal): Promise<void>;
   revokeLink(link: SecretShareLink, signal: AbortSignal): Promise<void>;
 };
@@ -71,11 +68,6 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     h("option", { value: "anyone" }, "Anyone with this link can view"),
     h("option", { value: "members" }, item.membersApart ? "Only you" : "Project members"));
   const status = h("p", { role: "status", "aria-atomic": "true", class: "secret-share-status" });
-  const setPreview = actions.setPreview?.bind(actions);
-  const previewSwitch = h("input", {
-    type: "checkbox", role: "switch", class: "secret-share-preview-switch", "aria-describedby": "secret-share-preview-help",
-  });
-  const previewHelp = h("p", { class: "secret-share-muted", id: "secret-share-preview-help" });
   const address = h("input", { "aria-label": "Secret link", readonly: "", type: "url" });
   const noLink = h("span", { class: "secret-share-muted" }, "No link yet");
   const linkLabel = document.createTextNode("Create link");
@@ -170,11 +162,9 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       h("section", { class: "secret-share-section" },
         h("h3", { class: "secret-share-label" }, icon(Link), "Share secret link"),
         h("div", { class: "secret-share-field-row" }, h("div", {}, address, noLink), linkButton),
-        h("p", { class: "secret-share-muted" }, "Opens at this section")),
-      setPreview ? h("section", { class: "secret-share-section" },
-        h("label", { class: "secret-share-preview-row" },
-          h("span", { class: "secret-share-label" }, icon(MessageSquareText), "Show a preview when pasted"), previewSwitch),
-        previewHelp) : null,
+        h("p", { class: "secret-share-muted" }, "Opens at this section"),
+        item.cardPreview ? h("p", { class: "secret-share-muted" },
+          "Pasted, the link shows a card with who sent this and its first 140 characters, sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.") : null),
       copies,
       emailLink ? h("section", { class: "secret-share-section" },
         h("h3", { class: "secret-share-label" }, icon(Mail), "Share link via email"), form) : null),
@@ -233,16 +223,6 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       linkIcon = nextIcon;
       linkButton.classList.toggle("copied", copied);
     }
-    const previewOn = !!link?.preview;
-    previewSwitch.checked = previewOn;
-    previewSwitch.disabled = busy || !link || !!pending;
-    previewHelp.textContent = !link
-      ? "Off. Once the link exists, you can let its card show who sent this and its first words."
-      : link.preview_unconfirmed
-        ? "The preview change is unconfirmed. Turn it on or off again."
-        : previewOn
-          ? "On. The link's card shows the sender's name and the first 140 characters, with sensitive data hidden. Yoke's server keeps them unencrypted, and anyone who sees the link can read them, whatever its visibility."
-          : "Off. The link's card says only that something was shared on Yoke. Nothing of this item is sent unencrypted.";
     select.disabled = busy || pending === "revoke";
     linkButton.disabled = busy || !!pending;
     for (const o of options) o.control.disabled = busy || o.empty;
@@ -299,20 +279,6 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       visibility = link.visibility;
       rememberVisibility(visibility, version);
     }, true);
-  });
-  previewSwitch.addEventListener("change", () => {
-    const current = link;
-    const on = previewSwitch.checked;
-    if (!setPreview || !current) return;
-    void run(on ? "turning on the preview" : "turning off the preview", on ? "Preview on." : "Preview off.",
-      on ? "Couldn't turn on the preview." : "Couldn't turn off the preview.", async () => {
-        try {
-          link = await setPreview(current, on, lifetime.signal);
-        } catch (error) {
-          link = { ...current, preview: on, preview_unconfirmed: true };
-          throw error;
-        }
-      }, true);
   });
   form.addEventListener("submit", (event) => {
     event.preventDefault();

@@ -64,7 +64,7 @@ it("loads the selected item before opening and dispatches narrow native requests
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
   const [[item, actions]] = showDialog.mock.calls;
   expect(item).toEqual({
-    title: selected.title, textBlock: selected.text, headers: "# Heading", link, membersApart: false,
+    title: selected.title, textBlock: selected.text, headers: "# Heading", cardPreview: true, link, membersApart: false,
   });
   expect(apart).toHaveBeenCalledExactlyOnceWith({ id: "project" });
   expect(actions.emailLink).toBeUndefined();
@@ -76,7 +76,7 @@ it("loads the selected item before opening and dispatches narrow native requests
   expect(call.mock.calls.slice(1)).toEqual([
     // With who the project's names are, so the link's page draws its @-mentions as pills.
     ["item_share_create", {
-      ...request, title: selected.title, text: selected.text, visibility: "members",
+      ...request, title: selected.title, text: selected.text, visibility: "members", author: "",
       who: [{ name: "dragon-7", agent: "claude" }, { name: "Dragon", agent: "claude" }, { name: "Mary", photo: "https://img.clerk.com/mary" }],
     }],
     ["item_share_visibility", { ...request, visibility: "anyone" }],
@@ -84,23 +84,13 @@ it("loads the selected item before opening and dispatches narrow native requests
   ]);
 });
 
-it("sends the sender and words for a message's preview only when it is turned on", async () => {
+it("makes a message's link with its sender, for the card the Mac builds, and says so", async () => {
   itemSharePublisher.open({ ...selected, author: "Dragon" }, opener());
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
-  const [[, actions]] = showDialog.mock.calls;
-  const { signal } = new AbortController();
-  await actions.createLink("anyone", signal);
-  // Creating the link sends no author: the card stays generic until the switch is turned on.
-  expect(call.mock.calls[1][1]).not.toHaveProperty("author");
-  await actions.setPreview!(link, true, signal);
-  await actions.setPreview!(link, false, signal);
-  expect(call.mock.calls.slice(2)).toEqual([
-    ["item_share_preview", {
-      ...request, on: true, author: "Dragon", text: selected.text,
-      who: [{ name: "dragon-7", agent: "claude" }, { name: "Dragon", agent: "claude" }, { name: "Mary", photo: "https://img.clerk.com/mary" }],
-    }],
-    ["item_share_preview", { ...request, on: false }],
-  ]);
+  const [[item, actions]] = showDialog.mock.calls;
+  expect(item.cardPreview).toBe(true);
+  await actions.createLink("anyone", new AbortController().signal);
+  expect(call.mock.calls[1]).toEqual(["item_share_create", expect.objectContaining({ author: "Dragon", text: selected.text })]);
 });
 
 it("tells the dialog when the project's links live in a room only its owner is in", async () => {
@@ -121,7 +111,8 @@ it.each(["task", "epic"] as const)("offers the %s kind only its link, without te
   itemSharePublisher.open({ ...selected, kind, id: "yoke-1" }, opener());
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
   expect(showDialog.mock.calls[0][0]).toEqual({ title: selected.title, link, membersApart: false });
-  expect(showDialog.mock.calls[0][1].setPreview, "only a message's link shows a preview").toBeUndefined();
+  await showDialog.mock.calls[0][1].createLink("anyone", new AbortController().signal);
+  expect(call.mock.calls[1][1], "only a message's link has a card preview").not.toHaveProperty("author");
 });
 
 it.each(["project", "role", "joined room", "opener", "account"] as const)("discards an open when its %s changes before the load returns", async (changed) => {

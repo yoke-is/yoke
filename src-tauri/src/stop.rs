@@ -1117,7 +1117,6 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("guest_links", "manage sharing"),
     ("guest_members", "manage sharing"),
     ("item_share_create", "share an item"),
-    ("item_share_preview", "change a link's preview"),
     ("item_share_visibility", "change link visibility"),
     ("library_make_memories", "make memories from a Library item"),
     ("library_preview", "draw Library previews"),

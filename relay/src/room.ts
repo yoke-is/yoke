@@ -186,8 +186,8 @@ type ItemShare = { visibility: ShareVisibility | null; sealed: string | null };
 const ITEM_SHARES_TABLE = "CREATE TABLE IF NOT EXISTS item_shares (id TEXT PRIMARY KEY, visibility TEXT, sealed TEXT, preview TEXT)";
 const shareVisibility = (value: unknown): value is ShareVisibility => value === "anyone" || value === "members";
 
-/** What a link's card may show when its host turned that on: unlike the item, it is stored in plain
- *  text, so the host's Mac sends only a name and an excerpt, both already cut and redacted. */
+/** What a message link's card shows: unlike the item, it is stored in plain text, so the host's Mac
+ *  sends only a name and an excerpt, both already cut and redacted. */
 export type SharePreview = { name: string; text: string };
 export const PREVIEW_NAME_MAX = 80;
 export const PREVIEW_TEXT_MAX = 140;
@@ -505,7 +505,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (method !== "POST" && method !== "PUT" && method !== "PATCH" && method !== "DELETE") return error("method_not_allowed", 405);
     const actor = await this.shareActor(request, false);
     if (actor instanceof Response) return actor;
-    const read = method === "DELETE" ? null : await jsonWithin<{ visibility?: unknown; sealed?: unknown }>(request, MAX_BODY);
+    const read = method === "DELETE" ? null : await jsonWithin<{ visibility?: unknown; sealed?: unknown; preview?: unknown }>(request, MAX_BODY);
     if (read instanceof Response) return read;
     // Do all writes without an await. In particular, a late create cannot overwrite a revocation.
     if (this.meta("kind") !== "project" || this.meta("owner") !== actor.user) return error("not_found", 404);
@@ -531,37 +531,19 @@ export class Room extends DurableObject<RoomEnv> {
       const changed = this.sql.exec("UPDATE item_shares SET sealed = ? WHERE id = ? AND sealed IS NOT NULL", sealed, id).rowsWritten;
       return changed ? new Response(null, { status: 204 }) : error("not_found", 404);
     }
-    if (fields !== 2 || !shareVisibility(visibility)) return error("bad_share", 400);
-    if (this.meta("shares_closed")) return error("not_found", 404);
-    const created = this.sql.exec("INSERT OR IGNORE INTO item_shares (id, visibility, sealed) VALUES (?, ?, ?)", id, visibility, sealed).rowsWritten;
-    return created ? new Response(null, { status: 201 }) : error("share_id_used", 409);
-  }
-
-  /** The host turns a live link's card preview on (PUT, its name and excerpt) or off (DELETE).
-   *  Revoking the link deletes it too. */
-  private async sharePreviewChange(request: Request, id: string): Promise<Response> {
-    const method = request.method;
-    if (method !== "PUT" && method !== "DELETE") return error("method_not_allowed", 405);
-    if (this.meta("kind") !== "project") return error("not_found", 404);
-    const actor = await this.shareActor(request, false);
-    if (actor instanceof Response) return actor;
-    const read = method === "DELETE" ? null : await jsonWithin<Record<string, unknown>>(request, MAX_BODY);
-    if (read instanceof Response) return read;
-    // Without an await from here, so a revocation can't land between the check and the write.
-    if (this.meta("kind") !== "project" || this.meta("owner") !== actor.user) return error("not_found", 404);
-    if (!this.shareMember(actor)) return error("not_member", 403);
-    if (method === "DELETE") {
-      this.sql.exec("UPDATE item_shares SET preview = NULL WHERE id = ?", id);
-      return new Response(null, { status: 204 });
+    // A message's link comes with its card preview, in the same request, so it is never live without it.
+    const raw = body.preview;
+    const preview = raw === undefined ? null
+      : raw && typeof raw === "object" && !Array.isArray(raw) ? sharePreview(raw as Record<string, unknown>) : null;
+    if (fields !== (raw === undefined ? 2 : 3) || !shareVisibility(visibility) || (raw !== undefined && !preview)) {
+      return error("bad_share", 400);
     }
-    const body = read?.body;
-    const preview = body && typeof body === "object" && !Array.isArray(body) ? sharePreview(body) : null;
-    if (!preview) return error("bad_preview", 400);
     if (this.meta("shares_closed")) return error("not_found", 404);
-    const changed = this.sql.exec(
-      "UPDATE item_shares SET preview = ? WHERE id = ? AND sealed IS NOT NULL", JSON.stringify(preview), id,
+    const created = this.sql.exec(
+      "INSERT OR IGNORE INTO item_shares (id, visibility, sealed, preview) VALUES (?, ?, ?, ?)",
+      id, visibility, sealed, preview && JSON.stringify(preview),
     ).rowsWritten;
-    return changed ? new Response(null, { status: 204 }) : error("not_found", 404);
+    return created ? new Response(null, { status: 201 }) : error("share_id_used", 409);
   }
 
   /** The card preview of live link `id`, for its page; null when it has none or isn't live. */
@@ -665,12 +647,11 @@ export class Room extends DurableObject<RoomEnv> {
   async fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (pathname === "/shares" || pathname.startsWith("/shares/")) {
-      const [, id, sub] = /^\/shares\/([0-9a-f]{32})(\/join|\/reply|\/preview)?$/.exec(pathname) ?? [];
+      const [, id, sub] = /^\/shares\/([0-9a-f]{32})(\/join|\/reply)?$/.exec(pathname) ?? [];
       const response = !id
         ? error("not_found", 404)
         : sub === "/join" ? await this.askToJoin(request, id)
         : sub === "/reply" ? await this.shareReply(request, id)
-        : sub === "/preview" ? await this.sharePreviewChange(request, id)
         : await this.sharedItem(request, id);
       response.headers.set("cache-control", "no-store");
       return response;

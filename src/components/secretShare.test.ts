@@ -361,52 +361,12 @@ it("says so when Create link makes the link but can't copy it", async () => {
   expect(button(dialog, "Copy link").classList.contains("copied")).toBe(false);
 });
 
-it("offers a preview switch, off by default, only when the item's link can show one", async () => {
-  const toggle = (dialog: HTMLDialogElement) => dialog.querySelector<HTMLInputElement>('input[role="switch"]');
-  const plain = open({ ...item, link: { url, visibility: "anyone" } }, service());
-  expect(toggle(plain), "a task's link has no preview").toBeNull();
-  plain.close();
-
-  const actions = { ...service(), setPreview: vi.fn(async (link: Link, on: boolean, _signal: AbortSignal) => ({ ...link, preview: on })) };
-  const unmade = open(item, actions);
-  expect(toggle(unmade)!.checked).toBe(false);
-  expect(toggle(unmade)!.disabled, "nothing to preview before the link exists").toBe(true);
-  unmade.close();
-
-  const dialog = open({ ...item, link: { url, visibility: "members" } }, actions);
-  const control = toggle(dialog)!;
-  expect(control.checked).toBe(false);
-  expect(control.disabled).toBe(false);
-  expect(dialog.textContent).toContain("Show a preview when pasted");
-  expect(dialog.textContent).toContain("Nothing of this item is sent unencrypted.");
-  expect(actions.setPreview).not.toHaveBeenCalled();
-
-  control.checked = true;
-  control.dispatchEvent(new Event("change", { bubbles: true }));
-  await vi.waitFor(() => expect(dialog.textContent).toContain("Preview on."));
-  expect(actions.setPreview).toHaveBeenCalledExactlyOnceWith({ url, visibility: "members" }, true, expect.any(AbortSignal));
-  expect(control.checked).toBe(true);
-  expect(dialog.textContent).toContain("Yoke's server keeps them unencrypted, and anyone who sees the link can read them");
-
-  control.checked = false;
-  control.dispatchEvent(new Event("change", { bubbles: true }));
-  await vi.waitFor(() => expect(dialog.textContent).toContain("Preview off."));
-  expect(actions.setPreview).toHaveBeenLastCalledWith({ url, visibility: "members", preview: true }, false, expect.any(AbortSignal));
-  expect(control.checked).toBe(false);
-});
-
-it("says a preview change the Mac couldn't confirm may have gone through", async () => {
-  const actions = { ...service(), setPreview: vi.fn(async () => { throw new Error("lost"); }) };
-  const dialog = open({ ...item, link: { url, visibility: "anyone" } }, actions);
-  const control = dialog.querySelector<HTMLInputElement>('input[role="switch"]')!;
-  control.checked = true;
-  control.dispatchEvent(new Event("change", { bubbles: true }));
-  await vi.waitFor(() => expect(dialog.textContent).toContain("Couldn't turn on the preview."));
-  expect(control.checked).toBe(true);
-  expect(dialog.textContent).toContain("The preview change is unconfirmed.");
-  // A reopened dialog reads the same from the Mac's saved link.
-  dialog.close();
-  const reopened = open({ ...item, link: { url, visibility: "anyone", preview: true, preview_unconfirmed: true } }, actions);
-  expect(reopened.querySelector<HTMLInputElement>('input[role="switch"]')!.checked).toBe(true);
-  expect(reopened.textContent).toContain("The preview change is unconfirmed.");
+it("tells the person a message's link card shows its sender and first words, unencrypted", () => {
+  const note = "Yoke's server keeps those unencrypted, and anyone who sees the link can read them";
+  const message = open({ ...item, cardPreview: true, link: { url, visibility: "members" } }, service());
+  expect(message.textContent).toContain(note);
+  expect(message.querySelector('input[role="switch"]'), "there is no switch: every message link has it").toBeNull();
+  message.close();
+  const task = open({ title: item.title, link: { url, visibility: "anyone" } }, service());
+  expect(task.textContent).not.toContain(note);
 });

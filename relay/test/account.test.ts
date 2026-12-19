@@ -209,10 +209,10 @@ describe("DELETE /api/account", () => {
       await other.init("org_me", "user_other", { role: "org:admin", name: "Other", email: "other@example.com", issuer: env.CLERK_ISSUER }, "project", theirs, true);
       await runInDurableObject(other, (_, state) => void state.storage.sql.exec("INSERT INTO item_shares (id, visibility, sealed) VALUES (?, 'anyone', ?)", "a".repeat(32), "A".repeat(40)));
       for (const r of [own, links]) {
-        expect((await r.publish("a")).status).toBe(201);
-        expect((await r.stub.fetch(`${r.at("a")}/preview`, {
-          method: "PUT", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ name: "Me", text: "hello" }),
-        })).status).toBe(204);
+        expect((await r.stub.fetch(r.at("a"), {
+          method: "POST", headers: { authorization: `Bearer ${bearer}` },
+          body: JSON.stringify({ visibility: "anyone", sealed: "A".repeat(40), preview: { name: "Me", text: "hello" } }),
+        })).status).toBe(201);
       }
       expect((await call()).status).toBe(204);
       expect([await own.read("a"), await links.read("a")]).toEqual([404, 404]);

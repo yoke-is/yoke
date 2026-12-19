@@ -1,12 +1,12 @@
-//! The card preview a host may turn on for a message's secret link: who sent it and its opening
-//! words. Unlike the sealed snapshot, the relay stores this in plain text and shows it to anyone
-//! who pastes or opens the link, so it is built here, on the Mac, with every sensitive kind hidden
+//! The card preview every message's secret link is made with: who sent it and its opening words.
+//! Unlike the sealed snapshot, the relay stores this in plain text and shows it to anyone who
+//! pastes or opens the link, so it is built here, on the Mac, with every sensitive kind hidden
 //! (Hide sensitive data at its fullest, whatever the link's audience) and then cut short.
 
 use crate::redact::{self, People};
 use crate::share_privacy::{Audience, Redaction};
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
 /// The most characters of the message the card shows, an ellipsis included.
@@ -17,7 +17,7 @@ pub const NAME_MAX: usize = 80;
 const HIDDEN: &str = "[hidden]";
 
 /// Exactly what the relay is sent and keeps for the card: nothing else of the item goes with it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preview {
     pub name: String,
     pub text: String,

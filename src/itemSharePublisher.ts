@@ -100,16 +100,14 @@ export const itemSharePublisher = {
           // Once invoked, the Mac owns the operation and keeps its result even if the dialog closes.
           return call<T>(command, { ...item, ...extra });
         };
-        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text) } : {};
+        // A message's link is made with a card preview of its sender and first words; the Mac redacts and cuts them.
+        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text), cardPreview: true } : {};
         openSecretShare({ title, ...copies, link: link ?? undefined, membersApart }, {
-          createLink: (visibility, signal) => change<SecretShareLink>("item_share_create", signal, { title, text, visibility, who: mentionTable(project) }),
+          createLink: (visibility, signal) => change<SecretShareLink>("item_share_create", signal, {
+            title, text, visibility, who: mentionTable(project), ...(kind === "message" ? { author: author ?? "" } : {}),
+          }),
           setVisibility: (_link, visibility, signal) => change<SecretShareLink>("item_share_visibility", signal, { visibility }),
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
-          // Only a message's link can show its sender and first words when pasted; the Mac redacts and cuts them.
-          ...(kind === "message" ? {
-            setPreview: (_link: SecretShareLink, on: boolean, signal: AbortSignal) =>
-              change<SecretShareLink>("item_share_preview", signal, on ? { on, author: author ?? "", text, who: mentionTable(project) } : { on }),
-          } : {}),
         // Only the click's own attempt, while its clipboard write is live, makes a link. After a sign-in
         // the person may have moved on, so the dialog waits for them to press Create link.
         }, fromClick && clip ? { create: true, made: clip.give, copied: clip.copied } : {});

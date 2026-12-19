@@ -508,17 +508,6 @@ impl Api {
         id: &str,
         may_send: &dyn Fn() -> bool,
     ) -> Result<ureq::Request, String> {
-        self.item_part_request(method, id, "", may_send)
-    }
-
-    /// `part` is "" for the link itself, or one of its routes such as "/preview".
-    fn item_part_request(
-        &self,
-        method: &str,
-        id: &str,
-        part: &'static str,
-        may_send: &dyn Fn() -> bool,
-    ) -> Result<ureq::Request, String> {
         if id.len() != 32
             || !id
                 .bytes()
@@ -536,7 +525,7 @@ impl Api {
         }
         let (base, room) = self.url.rsplit_once("/api/rooms/").ok_or(SHARING_FAILED)?;
         let url = format!(
-            "{}/api/rooms/{room}/shares/{id}{part}",
+            "{}/api/rooms/{room}/shares/{id}",
             base.trim_end_matches('/')
         );
         Ok(ureq::AgentBuilder::new()
@@ -552,9 +541,14 @@ impl Api {
         id: &str,
         visibility: crate::item_shares::Visibility,
         sealed: &str,
+        preview: Option<&crate::item_share_preview::Preview>,
         may_send: &dyn Fn() -> bool,
     ) -> Result<ItemShareCreated, String> {
-        let body = serde_json::json!({ "visibility": visibility, "sealed": sealed });
+        let mut body = serde_json::json!({ "visibility": visibility, "sealed": sealed });
+        if let Some(preview) = preview {
+            // The one part of a link the relay can read: its card's name and excerpt.
+            body["preview"] = serde_json::json!(preview);
+        }
         match self.item_request("POST", id, may_send)?.send_json(body) {
             Ok(response) if response.status() == 201 => Ok(ItemShareCreated::Created),
             Err(ureq::Error::Status(409, response)) => {
@@ -601,11 +595,10 @@ impl Api {
         &self,
         method: &str,
         id: &str,
-        part: &'static str,
         body: Option<serde_json::Value>,
         may_send: &dyn Fn() -> bool,
     ) -> Result<(), String> {
-        let request = self.item_part_request(method, id, part, may_send)?;
+        let request = self.item_request(method, id, may_send)?;
         let response = match body {
             Some(body) => request.send_json(body),
             None => request.call(),
@@ -627,7 +620,6 @@ impl Api {
         self.change_item_share(
             "PUT",
             id,
-            "",
             Some(serde_json::json!({ "sealed": sealed })),
             may_send,
         )
@@ -642,28 +634,13 @@ impl Api {
         self.change_item_share(
             "PATCH",
             id,
-            "",
             Some(serde_json::json!({ "visibility": visibility })),
             may_send,
         )
     }
 
-    /// Puts the card preview of link `id` on the relay, in plain text, or with None deletes it.
-    pub(crate) fn set_item_share_preview(
-        &self,
-        id: &str,
-        preview: Option<&crate::item_share_preview::Preview>,
-        may_send: &dyn Fn() -> bool,
-    ) -> Result<(), String> {
-        let (method, body) = match preview {
-            Some(preview) => ("PUT", Some(serde_json::json!(preview))),
-            None => ("DELETE", None),
-        };
-        self.change_item_share(method, id, "/preview", body, may_send)
-    }
-
     pub(crate) fn revoke_item_share(&self, id: &str) -> Result<(), String> {
-        self.change_item_share("DELETE", id, "", None, &|| true)
+        self.change_item_share("DELETE", id, None, &|| true)
     }
 
     /// Revoke a removed project's link. A room the relay no longer has holds no link either. Only
