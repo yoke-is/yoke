@@ -190,6 +190,7 @@ it("a click on a mention banner opens the message it is about", async () => {
   vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => true, querySelector: () => null, addEventListener: () => {} });
   vi.stubGlobal("window", { addEventListener: () => {} });
   const shown = vi.fn();
+  const had = Object.getOwnPropertyDescriptor(state, "projects");
   showMessagesWith(shown);
   Object.assign(state, { projects: [] });
   try {
@@ -202,8 +203,10 @@ it("a click on a mention banner opens the message it is about", async () => {
     open({ payload: { thread: "G", message: null } });
     expect(shown).not.toHaveBeenCalled();
   } finally {
+    // The module's own handler is a no-op until the chat registers one, as in these tests.
     showMessagesWith(() => {});
-    delete (state as { projects?: unknown }).projects;
+    if (had) Object.defineProperty(state, "projects", had);
+    else delete (state as { projects?: unknown }).projects;
     vi.unstubAllGlobals();
   }
 });
