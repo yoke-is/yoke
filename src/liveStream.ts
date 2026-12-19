@@ -6,6 +6,8 @@ import "./liveStream.css";
 
 /** Told whenever this window changes a project's streams, so its status shows the change at once. */
 const CHANGED = "yoke:live-streams";
+/** How often the status reads the Mac's file again while a stop is unconfirmed. */
+export const POLL_MS = 5000;
 const changed = (project: string) => window.dispatchEvent(new CustomEvent(CHANGED, { detail: project }));
 
 /** Opens the secret-link dialog for a live stream of the whole project: who can watch, Hide
@@ -69,10 +71,24 @@ export function liveStreamStatus(project: string): HTMLElement {
       button(status.stop, () => void stop(), "btn live-stream-stop"),
     );
   };
+  const listening = new AbortController();
+  let polling: ReturnType<typeof setTimeout> | undefined;
+  let mounted = false;
+  /** Once taken off the page, it stops listening and polling. */
+  const gone = () => {
+    if (element.isConnected) mounted = true;
+    else if (mounted) { listening.abort(); clearTimeout(polling); }
+    return mounted && !element.isConnected;
+  };
   const read = async () => {
+    if (gone()) return;
     try { streams = await call<StreamView[]>("stream_state", { id: project }); }
     catch { streams = []; }
+    if (gone()) return;
     render();
+    // The Mac keeps trying a stop the relay hasn't confirmed; its file says when one is confirmed.
+    clearTimeout(polling);
+    if (streams.some((s) => s.state === "stopping")) polling = setTimeout(() => void read(), POLL_MS);
   };
   const stop = async () => {
     stopping = true;
@@ -89,8 +105,8 @@ export function liveStreamStatus(project: string): HTMLElement {
     }
   };
   window.addEventListener(CHANGED, (event) => {
-    if ((event as CustomEvent<string>).detail === project && element.isConnected) void read();
-  });
+    if ((event as CustomEvent<string>).detail === project) void read();
+  }, { signal: listening.signal });
   render();
   void read();
   return element;

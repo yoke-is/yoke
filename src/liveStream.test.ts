@@ -63,15 +63,39 @@ it("creates a stream from the dialog, and the project's status then says Live wi
 it("stops from the status, which says Stopping… while the relay hasn't confirmed and clears once it has", async () => {
   streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#k=key", visibility: "anyone", hide: true, state: "live" }];
   stopConfirms = false;
-  const { liveStreamStatus } = await import("./liveStream");
+  const { liveStreamStatus, POLL_MS } = await import("./liveStream");
   const status = liveStreamStatus("p");
   document.body.append(status);
   await vi.waitFor(() => expect(buttonIn(status, "Stop")).toBeDefined());
   buttonIn(status, "Stop").click();
   await vi.waitFor(() => expect(status.textContent).toBe("Stopping…"));
   expect(calls.filter((c) => c.cmd === "stream_stop").map((c) => c.args)).toEqual([{ id: "p", stream: "s1" }]);
-  // The Mac confirms later: the next read finds no stream.
-  streams = [];
-  window.dispatchEvent(new CustomEvent("yoke:live-streams", { detail: "p" }));
+  // The Mac's retry confirms it later: the status reads its file again and finds no stream.
+  vi.useFakeTimers();
+  try {
+    streams = [];
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+  } finally {
+    vi.useRealTimers();
+  }
   await vi.waitFor(() => expect(status.hidden).toBe(true));
+});
+
+it("stops reading once it is taken off the page", async () => {
+  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping" }];
+  const { liveStreamStatus, POLL_MS } = await import("./liveStream");
+  const status = liveStreamStatus("p");
+  document.body.append(status);
+  await vi.waitFor(() => expect(status.textContent).toBe("Stopping…"));
+  status.remove();
+  vi.useFakeTimers();
+  try {
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    const reads = calls.filter((c) => c.cmd === "stream_state").length;
+    await vi.advanceTimersByTimeAsync(POLL_MS * 3);
+    window.dispatchEvent(new CustomEvent("yoke:live-streams", { detail: "p" }));
+    expect(calls.filter((c) => c.cmd === "stream_state").length).toBe(reads);
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -719,14 +719,23 @@ impl crate::streams::StreamApi for Api {
         hide: bool,
         level: crate::redact::Level,
         publish_hash: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::streams::CreateError> {
+        use crate::streams::CreateError;
         let body = serde_json::json!({
             "visibility": visibility, "hide": hide, "level": level.as_str(), "publish_hash": publish_hash,
         });
-        match self.stream_request("PUT", id)?.send_json(body) {
+        let request = self
+            .stream_request("PUT", id)
+            .map_err(CreateError::Refused)?;
+        match request.send_json(body) {
             Ok(r) if r.status() == 200 || r.status() == 201 => Ok(()),
-            Ok(_) => Err(SHARING_FAILED.into()),
-            Err(error) => Err(stream_error(error)),
+            // An answer that says no: the stream was never made. A server error may come after it was.
+            Err(error @ ureq::Error::Status(code, _)) if code < 500 => {
+                Err(CreateError::Refused(stream_error(error)))
+            }
+            // No answer, or one we can't read: it may have been made.
+            Ok(_) => Err(CreateError::Unsure(SHARING_FAILED.into())),
+            Err(error) => Err(CreateError::Unsure(stream_error(error))),
         }
     }
 

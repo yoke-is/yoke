@@ -31,6 +31,14 @@ export async function publishHash(secret: string): Promise<string> {
   return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** Compares two hex hashes without stopping at the first difference. */
+function sameHash(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
 /** The level a stream must have been redacted at for its audience: members see the project as it is,
  *  anyone with the link only with Hide sensitive data on. */
 function levelFor(visibility: StreamVisibility, hide: boolean): Level | null {
@@ -91,7 +99,7 @@ export async function changeStream(sql: SqlStorage, id: string, body: Record<str
     // Read again: the stream may have ended or changed while the hash was taken.
     const now = row(sql, id);
     if (!now || now.ended) return refused("not_found", 404);
-    if (hash !== now.publish_hash) return refused("needs_publish_secret", 403);
+    if (!sameHash(hash, now.publish_hash)) return refused("needs_publish_secret", 403);
   }
   sql.exec("UPDATE streams SET visibility = ? WHERE id = ? AND ended = 0", visibility, id);
   const after = row(sql, id);

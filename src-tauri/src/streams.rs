@@ -32,6 +32,13 @@ const MEMBERS_ONLY: &str =
 const WIDEN_STOPPED: &str =
     "Everything is stopped. Resume to open this live stream to more people.";
 
+/// Why the relay didn't make a stream: it answered no, or no answer came, so it may have.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CreateError {
+    Refused(String),
+    Unsure(String),
+}
+
 /// The relay's routes for streams, so tests can stand in for it.
 pub trait StreamApi {
     /// Make stream `id`, with only the publish secret's hash.
@@ -42,7 +49,7 @@ pub trait StreamApi {
         hide: bool,
         level: Level,
         publish_hash: &str,
-    ) -> Result<(), String>;
+    ) -> Result<(), CreateError>;
     /// Change who can open it. Widening needs the publish secret; narrowing doesn't.
     fn set_stream_visibility(
         &self,
@@ -256,10 +263,19 @@ impl Streams {
         let Some(at) = streams.iter().position(|s| s.id == saved.id) else {
             return Err(NO_STREAM.into());
         };
-        if let Err(error) = made {
-            streams.remove(at);
-            self.save(&streams)?;
-            return Err(error);
+        match made {
+            Ok(()) => {}
+            Err(CreateError::Refused(error)) => {
+                streams.remove(at);
+                self.save(&streams)?;
+                return Err(error);
+            }
+            // It may have landed: kept, and only ever ended, so no stream lives on unknown.
+            Err(CreateError::Unsure(error)) => {
+                streams[at].stopping = true;
+                self.save(&streams)?;
+                return Err(error);
+            }
         }
         streams[at].confirmed = true;
         self.save(&streams)?;
@@ -283,11 +299,15 @@ impl Streams {
         else {
             return Ok(None);
         };
-        if !streams[at].stopping {
+        // Ending exposure doesn't wait on this Mac's disk: the relay is asked even if the mark fails.
+        let marked = if streams[at].stopping {
+            Ok(())
+        } else {
             streams[at].stopping = true;
-            self.save(&streams)?;
-        }
+            self.save(&streams)
+        };
         if api.end_stream(id).is_err() {
+            marked?;
             return Ok(Some(streams[at].view()));
         }
         let ended = streams.remove(at);
@@ -394,6 +414,7 @@ mod tests {
     struct Fake {
         sent: RefCell<Vec<String>>,
         refuse: RefCell<Option<String>>,
+        unsure: RefCell<bool>,
         end_fails: RefCell<bool>,
     }
 
@@ -405,14 +426,17 @@ mod tests {
             hide: bool,
             level: Level,
             publish_hash: &str,
-        ) -> Result<(), String> {
+        ) -> Result<(), CreateError> {
             let v = serde_json::to_string(&visibility).unwrap();
             self.sent.borrow_mut().push(format!(
                 "PUT {id} {v} {hide} {} {publish_hash}",
                 level.as_str()
             ));
+            if *self.unsure.borrow() {
+                return Err(CreateError::Unsure("no answer".into()));
+            }
             match self.refuse.borrow().clone() {
-                Some(e) => Err(e),
+                Some(e) => Err(CreateError::Refused(e)),
                 None => Ok(()),
             }
         }
@@ -597,6 +621,24 @@ mod tests {
         assert!(s.list("p").unwrap().is_empty());
         assert_eq!(s.unfinished().unwrap(), vec![("p".into(), view.id.clone())]);
         assert_eq!(s.list("p").unwrap()[0].state, StreamState::Stopping);
+    }
+
+    #[test]
+    fn a_create_with_no_answer_is_kept_to_be_ended_never_shown_live() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        *api.unsure.borrow_mut() = true;
+        assert_eq!(
+            s.create("p", PLACE, Visibility::Anyone, true, &api, &|| true),
+            Err("no answer".into())
+        );
+        let left = s.unfinished().unwrap();
+        assert_eq!(left.len(), 1);
+        let listed = s.list("p").unwrap();
+        assert_eq!(listed[0].state, StreamState::Stopping);
+        assert_eq!(listed[0].url, None);
+        assert_eq!(s.stop("p", &left[0].1, &api).unwrap(), None);
+        assert!(s.list("p").unwrap().is_empty());
     }
 
     #[test]

@@ -6226,14 +6226,19 @@ async fn stream_create(
             relay: &room.relay,
             room: &room.room,
         };
-        streams.create(
+        let made = streams.create(
             &id,
             place,
             visibility,
             hide.unwrap_or(true),
             &api,
             &may_send,
-        )
+        );
+        // A create with no answer may have landed on the relay: it is ended in the background.
+        if made.is_err() && streams.unfinished().is_ok_and(|left| !left.is_empty()) {
+            retry_stream_stops(Arc::clone(&streams), Arc::clone(&stop));
+        }
+        made
     })
     .await
 }
@@ -6263,16 +6268,19 @@ async fn stream_stop(
 
 static STREAM_RETRIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Ends every stream whose stop the relay hasn't confirmed, every 30 s while Yoke runs and
-/// everything isn't stopped, for up to a day: by then the relay has ended an idle stream itself.
+/// Ends every stream whose stop the relay hasn't confirmed, and any a create left unsure, until
+/// each is confirmed: first after 30 s, then less often, up to every 10 minutes. It waits while
+/// everything is stopped.
 fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
     use std::sync::atomic::Ordering;
     if STREAM_RETRIES.swap(true, Ordering::SeqCst) {
         return;
     }
     stop::spawn("stream-stops", move || {
-        for _ in 0..2880 {
-            std::thread::sleep(std::time::Duration::from_secs(30));
+        let mut wait = 30;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(wait));
+            wait = (wait * 2).min(600);
             if stop.is_stopped() {
                 continue;
             }
