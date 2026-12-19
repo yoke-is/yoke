@@ -6,7 +6,7 @@ import worker, { type Env } from "../src/index";
 import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/quota";
 import {
-  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, JOIN_REQUESTS_MAX, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX, BOARDS_BACKLOG_MAX,
+  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, JOIN_REQUESTS_MAX, LINK_LASTS_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX, BOARDS_BACKLOG_MAX,
   deliverable,
 } from "../src/room";
 import { MEMBERS_ROWS_MAX, MEMBER_ROWS_MAX, ROOM_ROWS_MAX, ROWS_PER_WRITE } from "../src/roomKeys";
@@ -897,6 +897,11 @@ describe("invites", () => {
     });
     const ada = await token(seat(r.org, "Ada"));
     expect((await redeem(r.room, link.secret, ada)).status).toBe(410);
+    // Still listed, as run out, so the host has its id to renew it.
+    const { invites } = (await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(invites).toHaveLength(1);
+    expect(invites[0]).toMatchObject({ id: link.id, reusable: true });
+    expect(invites[0].expires).toBeLessThan(Date.now());
     const renewed = await call(`/api/rooms/${r.room}/invites/${link.id}`, { method: "PATCH", token: r.hostToken, body: { lasts: null } });
     expect(await renewed.json()).toEqual({ id: link.id, expires: null });
     expect((await redeem(r.room, link.secret, ada)).status).toBe(201);
@@ -950,6 +955,22 @@ describe("invites", () => {
     expect((await redeem(r.room, link.secret, await token(ada))).status).toBe(201);
     expect((await patch(link.id, { lasts: 60_000 }, await token(ada))).status).toBe(403);
     expect((await listed())[0].expires).toBeNull();
+  });
+
+  it("every offered length, and until revoked, reads back as chosen when made and when changed", async () => {
+    const r = await createRoom();
+    const listed = async (id: string) => ((await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg).invites.find((i: Msg) => i.id === id);
+    const near = (got: number | null, lasts: number | null, from: number) => lasts === null ? got === null : got !== null && got >= from + lasts && got <= Date.now() + lasts;
+    for (const lasts of [...LINK_LASTS_MS, null]) {
+      let from = Date.now();
+      const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true, lasts } })).json()) as Msg;
+      expect([lasts, near(link.expires, lasts, from), near((await listed(link.id)).expires, lasts, from)]).toEqual([lasts, true, true]);
+      for (const next of [...LINK_LASTS_MS, null]) {
+        from = Date.now();
+        const changed = (await (await call(`/api/rooms/${r.room}/invites/${link.id}`, { method: "PATCH", token: r.hostToken, body: { lasts: next } })).json()) as Msg;
+        expect([lasts, next, near(changed.expires, next, from), near((await listed(link.id)).expires, next, from)]).toEqual([lasts, next, true, true]);
+      }
+    }
   });
 
   it("refuses a length on a single-use invite, or one that isn't offered", async () => {
