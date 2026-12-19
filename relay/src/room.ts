@@ -452,7 +452,10 @@ export class Room extends DurableObject<RoomEnv> {
     const owner = this.meta("owner");
     if (!owner) return false;
     if (this.meta("shares_closed")) return true;
-    if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) return false;
+    if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) {
+      // Read again: a deletion that landed while the directory answered counts.
+      return !!this.meta("shares_closed");
+    }
     await this.closeItemShares(owner);
     return true;
   }
@@ -971,7 +974,8 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     const read = method === "GET" ? null : await jsonWithin<unknown>(request, path === "/import" ? IMPORT_BODY : MAX_BODY);
     if (read instanceof Response) return read;
-    // No await from here on, so a Remove or a new role that landed meanwhile counts.
+    // No await from here on, so a Remove, a new role or the creator's account deletion that landed meanwhile counts.
+    if (this.meta("shares_closed")) return error("not_found", 404);
     const role = this.access(caller.user);
     if (!role) return error("not_member", 403);
     const people = /^\/(invites)(?:\/([0-9a-f]{16}))?$|^\/(members)\/(user_\w+)(\/admit)?$/.exec(path);
@@ -1279,11 +1283,19 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** A page of the log for `user`'s node, which then follows the project and is poked as it changes.
-   *  Anyone no longer let in is refused and unfollowed. */
+   *  Anyone no longer let in, or gone from Clerk, is refused and unfollowed. */
   async nodeSince(user: string, since: number): Promise<{ page: Page } | { error: string }> {
-    if (this.meta("kind") !== "project") return { error: "no_project" };
+    if (this.meta("kind") !== "project" || await this.ownerDeleted()) return { error: "no_project" };
+    const last = this.sql.exec<{ role: string; issuer: string }>("SELECT role, issuer FROM people WHERE id = ?", user).toArray()[0];
+    const known = await this.person(user, last?.issuer || undefined).catch((e) => {
+      // Clerk is unreachable: its last answer stands, so an outage can't keep a Stop from a node.
+      if (e instanceof ClerkUnavailable) return last?.role;
+      throw e;
+    });
+    // No await from here on, so a Remove or a deletion that landed meanwhile counts.
+    if (this.meta("kind") !== "project" || this.meta("shares_closed")) return { error: "no_project" };
     this.sql.exec("CREATE TABLE IF NOT EXISTS node_subs (user TEXT PRIMARY KEY, gen INTEGER NOT NULL)");
-    if (!this.access(user)) {
+    if (!known || !this.access(user)) {
       this.sql.exec("DELETE FROM node_subs WHERE user = ?", user);
       return { error: "not_member" };
     }

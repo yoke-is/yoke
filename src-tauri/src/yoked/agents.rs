@@ -78,6 +78,10 @@ pub struct Agent {
     pub life: Life,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<i32>,
+    /// When the process `pid` names started, read when the pid was saved, so a later process
+    /// given the same pid isn't taken for it. One saved before this was kept has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
     pub at: u64,
@@ -112,6 +116,13 @@ pub struct Start {
     pub autonomy: Option<Autonomy>,
 }
 
+/// A model or effort as runtimes and providers write them (`opus[1m]`, `provider/model`, a
+/// Bedrock id ending `:0`): 1 to 128 of letters, digits and `._-:/[]@`, not starting like a flag.
+fn runtime_word(v: &str) -> bool {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"._-:/[]@".contains(&b);
+    (1..=128).contains(&v.len()) && !v.starts_with('-') && v.bytes().all(allowed)
+}
+
 fn claude() -> String {
     "claude".into()
 }
@@ -125,7 +136,7 @@ impl Start {
             );
         }
         for v in [&self.model, &self.effort].into_iter().flatten() {
-            if !contract::valid_id(v.replace('.', "_").as_str()) || v.starts_with('-') {
+            if !runtime_word(v) {
                 return Err(format!("{v:?} isn't a model or effort the node takes"));
             }
         }
@@ -178,10 +189,11 @@ impl Agents {
             Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e),
         };
+        let procs = tree::snapshot();
         for a in by_id.values_mut() {
             match a.life {
                 Life::Starting => a.life = Life::Unconfirmed,
-                Life::Running if !a.session_runs() => a.life = Life::Exited,
+                Life::Running if !a.session_runs(&procs) => a.life = Life::Exited,
                 _ => {}
             }
         }
@@ -206,11 +218,13 @@ impl Agents {
     /// running from before the node restarted stays `running`, with Stop, until it ends: the node
     /// can't talk to it, but global Stop and the socket's agent check still count it.
     pub fn list(&self) -> Vec<Agent> {
+        let any = self.by_id.values().any(|a| a.life == Life::Running);
+        let procs = if any { tree::snapshot() } else { Vec::new() };
         self.by_id
             .values()
             .cloned()
             .map(|mut a| {
-                if a.life == Life::Running && !a.session_runs() {
+                if a.life == Life::Running && !a.session_runs(&procs) {
                     a.life = Life::Exited;
                 }
                 a
@@ -244,6 +258,7 @@ impl Agents {
                 autonomy: s.autonomy,
                 life: Life::Starting,
                 pid: None,
+                started: None,
                 code: None,
                 at: now_secs(),
             },
@@ -264,7 +279,10 @@ impl Agents {
                 a.code = code;
             } else {
                 a.life = life;
-                a.pid = pid.or(a.pid);
+                if let Some(p) = pid {
+                    a.pid = Some(p);
+                    a.started = tree::started(p);
+                }
                 a.code = code;
             }
             a.at = now_secs();
@@ -274,16 +292,17 @@ impl Agents {
 }
 
 impl Agent {
-    /// Whether anything in the session its pid leads still runs.
-    fn session_runs(&self) -> bool {
-        self.pid.is_some_and(tree::session_runs)
+    /// Whether anything in the session its pid leads still runs, in `procs`.
+    fn session_runs(&self, procs: &[tree::Proc]) -> bool {
+        self.pid
+            .is_some_and(|p| tree::session_runs(procs, p, self.started))
     }
-}
 
-/// Whether `pid` still runs and leads a session of its own, as an agent this node started does.
-fn still_ours(pid: i32) -> bool {
-    // SAFETY: getsid has no preconditions.
-    tree::running(pid) && unsafe { libc::getsid(pid) } == pid
+    /// Whether its own process still runs and leads its session, as one this node started does.
+    fn leads(&self, procs: &[tree::Proc]) -> bool {
+        self.pid
+            .is_some_and(|p| tree::leads(procs, p, self.started))
+    }
 }
 
 /// A spawned agent: its process, the node's end of its per-agent connection, and its stdin and
@@ -343,6 +362,9 @@ pub fn spawn(
         agent_end.as_raw_fd()
     };
     let mut cmd = Command::new(&launch.program);
+    for var in &launch.env_remove {
+        cmd.env_remove(var);
+    }
     cmd.args(&launch.args)
         .envs(&launch.env)
         .current_dir(folder)
@@ -486,11 +508,12 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
     let Some(pid) = a.pid else {
         return (Outcome::AlreadyFinished, true);
     };
-    if a.life == Life::Running && still_ours(pid) {
+    let procs = tree::snapshot();
+    if a.life == Life::Running && a.leads(&procs) {
         return (Outcome::Cancelled, tree::end(pid, grace));
     }
-    // The kernel never gives out a pid still in use as a session's id, so the session `pid`
-    // is still this agent's.
-    let ended = !tree::session_runs(pid) || tree::end(pid, grace);
+    // The kernel never gives out a pid still in use as a session's id, so while anything of
+    // the session runs it is still this agent's; a pid given out since is told by its start.
+    let ended = !a.session_runs(&procs) || tree::end(pid, grace);
     (Outcome::AlreadyFinished, ended)
 }
