@@ -82,6 +82,25 @@ it("ends a request taken 7 days ago and never finished as unconfirmed, and never
   expect(await listed(p, bo)).toMatchObject([{ id, state: "unconfirmed" }]);
 });
 
+it("keeps a request taken late on the sender's list for 14 days from the take, not from the send", async () => {
+  const p = await project();
+  const [ada, bo] = [await p.member("ada"), await p.member("bo")];
+  const id = await ask(p, ada, bo);
+  await age(p, 6.9);
+  expect((await set(p, bo, id, "taken")).status).toBe(200);
+  await age(p, 7.1);
+  await runDurableObjectAlarm(p.stub);
+  expect(await listed(p, ada)).toMatchObject([{ id, state: "unconfirmed" }]);
+  // 14.1 days after it was sent, the next write clears out old requests; this one ended a moment ago.
+  await age(p, 0.1);
+  await ask(p, ada, bo);
+  expect((await listed(p, ada)).filter((r) => r.id === id)).toMatchObject([{ id, state: "unconfirmed", reason: "time" }]);
+  // 14 days after the take it goes.
+  await age(p, 7);
+  await ask(p, ada, bo);
+  expect((await listed(p, ada)).filter((r) => r.id === id)).toEqual([]);
+});
+
 it("gives a project log made before requests kept their take time somewhere to keep it", () =>
   runInDurableObject(env.CREDITS.get(env.CREDITS.newUniqueId()), (_, state) => {
     state.storage.sql.exec("CREATE TABLE requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT)");
