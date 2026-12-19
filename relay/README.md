@@ -884,6 +884,10 @@ without either the route answers 503 `account_deletion_unavailable` and calls no
    deletion stopped after freeing its slot) checks the mark before it serves or takes a
    shared item, a reply to one or a request to join from one, and closes its items the first time it finds it. From then on no room of
    theirs takes a new item, as a token can outlive the account.
+   The [project log](#project-server) of each project they created is erased at the same time: its tasks, comments,
+   channels, messages and requests, which everyone let in loses. Such a room checks the mark on every project route
+   too, erases its log the first time it finds it, and from then on answers 404 `not_found`, so no log is made there
+   again. What the person wrote in projects others created stays in those projects' logs, under their user id.
    If that fails the answer is 502 `item_shares_revoke_failed` and Clerk is not
    touched; a retry finishes the rest.
 4. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,

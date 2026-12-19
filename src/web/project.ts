@@ -1,0 +1,304 @@
+// A project on the server, as the web app works in it. The server holds the one copy of its tasks,
+// chat and channels, so nothing here is sealed or kept in the browser: opening it reads what is there,
+// and its numbered events keep that current (relay/README.md, "Project server").
+import type { Bead, BeadDetail, Comment } from '../boardLogic';
+import { GENERAL, type Channel } from '../channelsLogic';
+import type { ChatEvent } from '../thread';
+import type { GuestView, Pending as Waiting } from '../app';
+import type { RoomRole } from '../room';
+import type { GuestEnv } from './guest';
+
+export interface Listed { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string }
+export type Invited = Omit<Listed, 'admitted'>;
+/** `incomplete`: a project couldn't be asked about itself just now, so one may be missing. */
+export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete?: boolean }
+export interface Person { id: string; name: string; photo: string | null; role: RoomRole; admitted: boolean; online: boolean; email?: string }
+
+type Json = Record<string, any>;
+interface LogEvent { seq: number; at: number; by: string; agent?: string; kind: string; ref: string; data: Json }
+type Task = Bead & { seq: number };
+interface Sending { id: string; text: string; at: number; channel: string; cook?: string; error?: string; posted?: boolean }
+
+export const UNNAMED = 'Untitled project';
+const REFUSED: Record<string, string> = {
+  not_member: 'This project no longer lets your Yoke account in.', no_room: 'This project was deleted.',
+  viewer: 'Viewers can read this project but not change it.', host_only: 'Only the person who made this project can do that.',
+  owner_only: 'Only an Owner can do that.', no_channel: 'That channel is gone. Choose another one.',
+  no_agent: "That agent's owner isn't in this channel.", agent_not_in_channel: "This channel doesn't hold that agent.",
+  no_task: 'That task is gone.', tasks_not_here: "This project hasn't moved to the server yet.", changed: 'Someone else just changed this. Try again.',
+  not_invited: 'This invite was withdrawn or has run out. Ask for a new one.', is_host: 'You made this project, so you are already in it.',
+  bad_email: "That isn't an email address Yoke can invite.", too_many_invites: 'Too many invites are waiting. Withdraw one first.',
+  rate_limited: 'Too many tries just now. Wait a minute and try again.', identity_unavailable: "Yoke couldn't check your account just now. Try again.",
+  bad_text: 'That is empty, or too long to send in one message.',
+};
+/** Why a request didn't go through. `refused`: the server said no, so sending it again won't help. */
+export class ApiError extends Error {
+  readonly kind = 'project';
+  constructor(readonly code: string, readonly refused: boolean) {
+    super(REFUSED[code] ?? (code === 'unreachable' ? "Yoke couldn't reach the server. Try again." : "Yoke couldn't do that just now. Try again."));
+  }
+}
+const newId = (): string => crypto.randomUUID();
+
+export class ProjectApi {
+  constructor(private env: Pick<GuestEnv, 'fetch' | 'token'>, readonly relay: string) {}
+  async call<T = Json>(method: string, path: string, body?: Json): Promise<T> {
+    let r: Response;
+    const token = await this.env.token();
+    try {
+      r = await this.env.fetch(`${this.relay}/api/projects${path}`, { method, headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': 'application/json' }) }, ...(body && { body: JSON.stringify(body) }) });
+    } catch { throw new ApiError('unreachable', false); }
+    const said = r.status === 204 ? {} : await r.json().catch(() => ({}));
+    if (!r.ok) throw new ApiError(String(said?.error ?? ''), r.status >= 400 && r.status < 500 && r.status !== 401 && r.status !== 429);
+    return said as T;
+  }
+  mine() { return this.call<MyProjects>('GET', ''); }
+  join(project: string) { return this.call<{ role: RoomRole; admitted: boolean }>('POST', `/${project}/join`, { id: newId() }); }
+}
+
+export class ServerProject {
+  private tasks = new Map<string, Task>();
+  private said = new Map<string, LogEvent>();
+  private channels: Channel[] = [];
+  private people = new Map<string, Person>(); private host = '';
+  /** Names outlive membership: what someone wrote stays theirs after they go. */
+  private names = new Map<string, string>();
+  private requests: Record<string, { state: string; reason?: string }> = {};
+  private sending: Sending[] = [];
+  private seq = 0;
+  private socket: WebSocket | null = null; private connected = false; private stopped = false;
+  private removed = false; private deleted = false; private left_org = false; private loaded = false;
+  private backoff = 1000; private resend?: ReturnType<typeof setTimeout>; private resendIn = 2000; private timer?: ReturnType<typeof setTimeout>; private heartbeat?: ReturnType<typeof setInterval>;
+  private heard = 0; private reading?: Promise<void>; private flushing = false;
+
+  constructor(readonly api: ProjectApi, readonly me: { id: string; name: string }, public listed: Listed, readonly env: GuestEnv) {}
+  get id() { return this.listed.project; }
+  get sub() { return this.me.id; }
+  call<T = Json>(method: string, path: string, body?: Json) { return this.api.call<T>(method, `/${this.id}${path}`, body); }
+  write<T = Json>(method: string, path: string, body: Json, id = newId()) { return this.call<T>(method, path, { id, ...body }); }
+
+  async open() {
+    if (this.listed.admitted) await this.read();
+    this.connect();
+  }
+
+  /** Everything as it is now. Events from the lowest number read here come after, and applying one twice changes nothing. */
+  private read(): Promise<void> {
+    return (this.reading ??= (async () => {
+      const [c, t, m, r] = await Promise.all([
+        this.call('GET', '/channels'), this.call('GET', '/tasks'), this.call('GET', '/members'), this.call('GET', '/requests'),
+      ]);
+      const from = Math.min(c.seq, t.seq, m.seq, r.seq);
+      this.tasks = new Map(t.tasks.map((task: Task) => [task.id, task]));
+      for (const q of r.requests) this.requests[q.id] = { state: q.state, reason: q.reason };
+      this.host = m.host;
+      this.takePeople(m.members);
+      await this.takeChannels(c.channels);
+      this.seq = from; this.loaded = true;
+    })().finally(() => { this.reading = undefined; }));
+  }
+  private takePeople(members: Person[]) {
+    const named = members.map(p => ({ ...p, name: p.name || (p.id === this.sub && this.me.name) || 'Someone with no name' }));
+    this.people = new Map(named.map(p => [p.id, p]));
+    for (const p of named) this.names.set(p.id, p.name);
+  }
+  /** The channels this person can read now. What was said in one they can't any more goes at once. */
+  private async takeChannels(channels: { id: string; name: string; agents: string[] | null; people: string[] | null }[]) {
+    const had = new Set(this.channels.map(c => c.id));
+    this.channels = channels.map(c => ({ id: c.id, name: c.name, at: 0, ...(c.agents && { agents: c.agents }), ...(c.people && { people: c.people }) }));
+    const now = new Set(channels.map(c => c.id));
+    for (const [id, e] of this.said) if (!now.has(e.ref)) this.said.delete(id);
+    await Promise.all(channels.filter(c => !had.has(c.id)).map(async c => {
+      const { messages } = await this.call<{ messages: LogEvent[] }>('GET', `/channels/${c.id}/messages`);
+      if (this.channels.some(x => x.id === c.id)) for (const e of messages) this.hear(e);
+    }));
+  }
+  private hear(e: LogEvent) {
+    this.said.set(e.data.id, e);
+    this.sending = this.sending.filter(s => s.id !== e.data.id);
+  }
+
+  private connect() {
+    if (this.stopped) return;
+    void (async () => {
+      let token: string;
+      try { token = await this.env.token(); } catch { return this.retry(); }
+      if (this.stopped) return;
+      const ws = this.env.socket(`${this.api.relay.replace(/^http/, 'ws')}/api/projects/${this.id}/ws`);
+      this.socket = ws; this.heard = this.env.now();
+      let events = Promise.resolve();
+      ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token, since: this.seq }));
+      ws.onmessage = e => {
+        this.heard = this.env.now();
+        // One that can't be taken in ends the connection: the next one starts again from the last that was.
+        events = events.then(() => ws === this.socket ? this.take(JSON.parse(String(e.data))) : undefined).catch(() => ws.close());
+      };
+      ws.onerror = () => ws.close();
+      ws.onclose = e => { if (ws === this.socket) this.closed(e.code); };
+      clearInterval(this.heartbeat);
+      // A browser can't ping, so after a minute's silence the connection is made again.
+      this.heartbeat = setInterval(() => { if (this.env.now() - this.heard >= 60_000) ws.close(); }, 20_000);
+    })();
+  }
+  private retry() {
+    if (this.stopped) return;
+    this.timer = setTimeout(() => this.connect(), this.backoff);
+    this.backoff = Math.min(30_000, this.backoff * 2);
+  }
+  private closed(code: number) {
+    this.socket = null; this.connected = false; clearInterval(this.heartbeat);
+    // 4001 is a sign-in the server didn't take in time as well as a place that is gone, so ask which.
+    if (code === 4001) {
+      void this.api.mine().then(({ projects, incomplete }) => incomplete || projects.some(p => p.project === this.id) ? this.retry() : this.out(code), () => this.retry());
+    } else if ([4003, 4004, 4005].includes(code)) this.out(code);
+    else this.retry();
+    this.env.changed();
+  }
+  private out(code: number) {
+    if (this.stopped) return;
+    this.removed = true; this.deleted = code === 4005; this.left_org = code === 4004;
+    this.forget();
+    this.env.changed();
+  }
+  /** Out of the project: nothing of it stays in this tab. */
+  private forget() {
+    this.tasks.clear(); this.said.clear(); this.people.clear(); this.channels = []; this.sending = []; this.requests = {};
+  }
+
+  private async take(m: Json) {
+    if (this.stopped) return;
+    if (m.type === 'hello') {
+      const was = this.listed.admitted;
+      this.listed = { ...this.listed, role: m.role, admitted: m.admitted };
+      this.connected = true; this.backoff = 1000;
+      // Read again when they are let in, or let back in: their place decides what they may read.
+      if (m.admitted && (!was || !this.loaded)) await this.read();
+      if (!m.admitted) this.loaded = false;
+      await this.flush();
+    } else if (m.type === 'event') {
+      await this.apply(m as unknown as LogEvent);
+      this.seq = Math.max(this.seq, m.seq);
+    } else if (m.type === 'more' || m.type === 'live') {
+      this.seq = Math.max(this.seq, m.seq);
+      if (m.type === 'more') this.socket?.send(JSON.stringify({ type: 'attach' }));
+    } else return;
+    this.env.changed();
+  }
+  private async apply(e: LogEvent) {
+    switch (e.kind) {
+      case 'task': {
+        const had = this.tasks.get(e.ref);
+        if (!had || had.seq < e.seq) this.tasks.set(e.ref, { ...had, ...e.data, id: e.ref, seq: e.seq } as Task);
+        return;
+      }
+      case 'message': if (this.channels.some(c => c.id === e.ref)) this.hear(e); return;
+      case 'request': this.requests[e.data.id] = { state: e.data.state, reason: e.data.reason }; return;
+      case 'channel': case 'channel_left': return this.takeChannels((await this.call('GET', '/channels')).channels);
+      case 'member':
+        if (e.data.name) this.names.set(e.ref, e.data.name);
+        this.takePeople((await this.call('GET', '/members')).members);
+        return;
+      case 'project': this.listed = { ...this.listed, name: e.data.name }; return;
+    }
+  }
+
+  /** Sends a message. Its id is made here, so one sent again after a lost answer is posted once. */
+  async send(text: string, context?: unknown, cook?: string, channel = GENERAL) {
+    if (!text.trim()) throw new Error('Say something first.');
+    if (this.removed) throw new ApiError('not_member', true);
+    if (this.listed.role === 'viewer') throw new ApiError('viewer', true);
+    this.sending.push({ id: newId(), text: typeof context === 'string' && context ? `${context}\n\n${text}` : text, at: this.env.now(), channel, ...(cook && { cook }) });
+    this.env.changed();
+    await this.flush();
+  }
+  private async flush() {
+    if (this.flushing || !this.listed.admitted) return;
+    this.flushing = true;
+    try {
+      for (let s; (s = this.sending.find(x => !x.error && !x.posted)); ) {
+        const owners = s.cook ? this.agents().filter(a => a.name === s.cook) : [];
+        if (s.cook && owners.length !== 1) {
+          s.error = owners.length ? `Two people here have an agent called ${s.cook}, so Yoke can't tell which you mean.` : REFUSED.no_agent;
+          continue;
+        }
+        try {
+          await this.write('POST', '/messages', { text: s.text, channel: s.channel, ...(s.cook && { to: { member: owners[0].owner, agent: s.cook } }) }, s.id);
+          // Its event takes its place in the thread; until that comes it stays here as sent.
+          s.posted = true; this.resendIn = 2000;
+        } catch (e) {
+          if (!(e instanceof ApiError) || !e.refused) {
+            // It keeps its place and its id, and goes again by itself.
+            clearTimeout(this.resend);
+            if (!this.stopped && !this.removed) this.resend = setTimeout(() => void this.flush(), this.resendIn);
+            this.resendIn = Math.min(30_000, this.resendIn * 2);
+            return;
+          }
+          s.error = e.message;
+        }
+      }
+    } finally { this.flushing = false; this.env.changed(); }
+  }
+  dismiss(id: string) { this.sending = this.sending.filter(s => s.id !== id || !s.error); this.env.changed(); }
+
+  /** The agents known here and whose each is: those that have written in the chat. The server keeps no list of them. */
+  private agents(): { name: string; owner: string }[] {
+    return [...new Map([...this.said.values()].flatMap(e => e.agent && this.people.has(e.by) ? [[`${e.by}/${e.agent}`, { name: e.agent, owner: e.by }] as const] : [])).values()];
+  }
+  private name(id: string) { return this.people.get(id)?.name || this.names.get(id) || (id === this.sub ? this.me.name || 'you' : 'Someone who left'); }
+
+  thread(): ChatEvent[] {
+    return [...this.said.values()].sort((a, b) => a.seq - b.seq).map(e => {
+      const { id, text, to, re } = e.data;
+      // An agent's answer to what it was asked goes under that message. Anything else it says is its own.
+      const asked = re && this.said.get(re)?.data.to;
+      if (e.agent && asked?.agent === e.agent && asked.member === e.by) return { type: 'reply', id: String(re), at: e.at, file: '', seq: e.seq, is_final: true, text };
+      const author = e.agent ? { id: `${e.by}/${e.agent}`, name: e.agent, role: 'guest' as const } : { id: e.by, name: this.name(e.by), role: 'guest' as const };
+      return { type: 'sent', id, at: e.at, text, to: this.id, label: to?.agent ?? '', author, ...(to && { cook: to.agent }) };
+    });
+  }
+  beads(): Bead[] { return [...this.tasks.values()].map(({ seq: _seq, ...task }) => task); }
+  async bead(id: string): Promise<BeadDetail> {
+    const { task, comments } = await this.call<{ task: Task; comments: LogEvent[] }>('GET', `/tasks/${encodeURIComponent(id)}`);
+    const { seq: _seq, ...bead } = task;
+    return { bead, comments: comments.map((c): Comment => ({ author: c.data.author ?? c.agent ?? this.name(c.by), text: c.data.text, created_at: c.data.created_at ?? new Date(c.at).toISOString() })) };
+  }
+  /** What the agents are doing isn't on the server, so their state is said to be unknown. */
+  status() {
+    return { kitchen_id: this.id, agents: this.agents().map(({ name, owner }) => ({ name, role: 'cook', state: 'unknown', active: null, owner: { id: owner, name: this.name(owner) } })) };
+  }
+  /** A Board change, as the Mac app's `bead_write` names them. Answers the name it is recorded under. */
+  async change(id: string, w: { kind: string; [field: string]: unknown }): Promise<string> {
+    const task = `/tasks/${encodeURIComponent(id)}`;
+    if (w.kind === 'comment') await this.write('POST', `${task}/comments`, { text: w.text });
+    else if (w.kind === 'label') {
+      const had = this.tasks.get(id);
+      const labels = had?.labels ?? [];
+      // Only while the labels are still those read, so a label someone adds meanwhile stays.
+      if (!labels.includes(String(w.label))) await this.write('PATCH', task, { labels: [...labels, w.label], if_seq: had?.seq });
+    } else if (['title', 'status', 'rank', 'priority'].includes(w.kind)) await this.write('PATCH', task, { [w.kind]: w[w.kind] ?? null });
+    else if (w.kind === 'assignee') await this.write('PATCH', task, { assignee: w.assignee || null });
+    else throw new ApiError('not_found', true);
+    return this.name(this.sub);
+  }
+  members(): Person[] { return [...this.people.values()]; }
+
+  view(): GuestView {
+    const { role, admitted } = this.listed;
+    const waiting: Waiting[] = this.sending.map(s => ({ id: s.id, text: s.text, at: s.at, ack: s.error ? { status: 'refused', error: s.error } : s.posted ? { status: 'sent' } : null }));
+    const placed = Object.fromEntries([...[...this.said.values()].map(e => [e.data.id, e.ref]), ...this.sending.map(s => [s.id, s.channel])].filter(([, c]) => c !== GENERAL));
+    return {
+      room: this.id, member: this.sub, name: this.name(this.sub), connected: this.connected, admitted, access: role,
+      // No Mac has to be online for this project.
+      host_online: this.connected, server: { requests: this.requests, mine: this.host === this.sub },
+      removed: this.removed, revoked: this.removed && !this.left_org, deleted: this.deleted, left_org: this.left_org, problem: null, omitted_beads: 0,
+      outbox: waiting, host: null,
+      channels: this.channels.length ? { channels: this.channels, placed, names: Object.fromEntries(this.names) } : null,
+    };
+  }
+  stop() {
+    this.stopped = true; this.connected = false;
+    clearTimeout(this.timer); clearTimeout(this.resend); clearInterval(this.heartbeat);
+    const ws = this.socket; this.socket = null; ws?.close();
+    this.forget();
+  }
+}

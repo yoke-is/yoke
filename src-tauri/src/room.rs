@@ -5311,6 +5311,15 @@ fn shared_agents(
         a.active_seconds = None;
         // Only the host uses the account id to hide its own local attribution.
         if let Some(owner) = &mut a.owner {
+            // A host with no name was recorded as owner by their email, which is theirs alone.
+            if holds_address(&owner.name) {
+                let theirs = owner.user_id.is_some() && owner.user_id == host.user;
+                owner.name = if theirs {
+                    host.name.clone()
+                } else {
+                    NO_NAME.into()
+                };
+            }
             owner.user_id = None;
         }
     });
@@ -5337,16 +5346,37 @@ pub struct SharedHost {
     /// Where their photo is, when they have one.
     #[serde(default)]
     pub photo: Option<String>,
+    /// Their account id, which stays on the host's Mac: never sent, so a guest's copy has none
+    /// and only the host's can match an agent's owner to them.
+    #[serde(skip)]
+    pub user: Option<String>,
+}
+
+/// What guests are told for a person whose only name is an email address.
+const NO_NAME: &str = "Someone with no name";
+
+/// Whether `name` holds an email address, which goes to no one the host shares a project with.
+fn holds_address(name: &str) -> bool {
+    name.split_whitespace().any(|w| {
+        let parts: Vec<&str> = w.split('@').collect();
+        parts
+            .windows(2)
+            .any(|p| !p[0].is_empty() && !p[1].is_empty())
+    })
 }
 
 /// The name and photo in the host's profile while they are signed in, else the name of the Mac's
 /// account (`mac`). What Yoke records stays under the Mac's: tasks and picks are matched by it.
 fn shared_host(signed_in: Option<crate::auth::Person>, mac: &str) -> SharedHost {
-    let (name, photo) = signed_in
-        .map(|p| (crate::chat::display_name(&p.name), p.photo))
+    let (name, photo, user) = signed_in
+        .map(|p| (crate::chat::display_name(&p.name), p.photo, Some(p.user_id)))
         .unwrap_or_default();
-    let name = if name.is_empty() { mac.into() } else { name };
-    SharedHost { name, photo }
+    let name = if name.is_empty() || holds_address(&name) {
+        mac.into()
+    } else {
+        name
+    };
+    SharedHost { name, photo, user }
 }
 
 /// A new room's key and record. `shown`: the thread's length now; what was
@@ -6626,6 +6656,7 @@ pub(crate) mod tests {
         SharedHost {
             name: "DROdio".into(),
             photo: Some("https://img.clerk.com/dan".into()),
+            user: Some("user_1".into()),
         }
     }
 
@@ -6642,13 +6673,29 @@ pub(crate) mod tests {
         };
         assert_eq!(shared_host(Some(signed_in("DROdio")), "Dan Rodio"), host);
         // Someone who never set a name goes by the Mac's, never by their email.
-        let by_mac = |photo| SharedHost {
+        let by_mac = |photo, user: Option<&str>| SharedHost {
             name: "Dan Rodio".into(),
             photo,
+            user: user.map(Into::into),
         };
         let unnamed = shared_host(Some(signed_in(" ")), "Dan Rodio");
-        assert_eq!(unnamed, by_mac(host.photo.clone()));
-        assert_eq!(shared_host(None, "Dan Rodio"), by_mac(None));
+        assert_eq!(unnamed, by_mac(host.photo.clone(), Some("user_1")));
+        assert_eq!(shared_host(None, "Dan Rodio"), by_mac(None, None));
+        // Nor by an address they typed where Clerk asks for a name.
+        for typed in [
+            "dan@example.com",
+            "Dan dan@example.com",
+            "Dan <dan@example.com>",
+            // Any word with text on both sides of an @ counts, a dotless one too.
+            "dan@home",
+        ] {
+            let sent = shared_host(Some(signed_in(typed)), "Dan Rodio");
+            assert_eq!(sent, by_mac(host.photo.clone(), Some("user_1")), "{typed}");
+        }
+        assert_eq!(
+            shared_host(Some(signed_in("@dan")), "Dan Rodio").name,
+            "@dan"
+        );
 
         let st = crate::bridge::KitchenStatus {
             kitchen_id: "k".into(),
@@ -6677,6 +6724,38 @@ pub(crate) mod tests {
         assert_eq!(v["agents"][0]["owner"]["name"], "DROdio");
         assert_eq!(v["agents"][0]["owner"]["this_mac"], false);
         assert!(v["agents"][0]["owner"].get("user_id").is_none());
+    }
+
+    #[test]
+    fn guests_never_see_an_email_as_whose_agent_it_is() {
+        // owners.rs records a host with no name by their email; one recorded under another
+        // account on this Mac isn't the host's to rename.
+        let owned = |name: &str, user: &str| crate::bridge::AgentState {
+            name: format!("{user}-agent"),
+            owner: Some(crate::owners::OwnerView {
+                name: name.into(),
+                user_id: Some(user.into()),
+                this_mac: false,
+            }),
+            ..Default::default()
+        };
+        let st = crate::bridge::KitchenStatus {
+            kitchen_id: "k".into(),
+            agents: vec![
+                owned("dan@example.com", "user_1"),
+                owned("eve@example.com", "user_2"),
+                owned("Ada", "user_3"),
+            ],
+        };
+        let v = shared_agents(st, "", &BTreeMap::new(), &drodio());
+        let names: Vec<&str> = v["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["owner"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["DROdio", "Someone with no name", "Ada"]);
+        assert!(!v.to_string().contains('@'), "{v}");
     }
 
     fn words(tickets: &[(&str, &str)]) -> TicketWords {

@@ -97,6 +97,7 @@ async function bootWeb() {
         takePendingSharedItem();
         return client.invoke<T>(cmd, args);
       }
+      case "app_mode": return client.invoke<T>(cmd, { ...args, ...((resumeJoin || sharedItem) && { stay: true }) });
       case "web_resume_join": {
         const resume = resumeJoin;
         resumeJoin = null;

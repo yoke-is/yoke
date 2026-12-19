@@ -60,6 +60,9 @@ export interface GuestView {
   /** The relay isn't letting in the account that joined, and didn't say the host removed it. */
   not_let_in?: boolean;
   problem: string | null;
+  /** The project is on the server, so nothing waits on a host's Mac: where each request to an agent
+   *  is, and whether this person made the project. Only the web app opens one so far. */
+  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean };
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
   /** How many of those were open; an older Yoke doesn't say. */

@@ -30,3 +30,7 @@ body { display: flex; flex-direction: column; height: 100dvh; }
   .web-mac-banner .banner-close { width: 44px; height: 44px; }
   .web-mac-banner a { display: inline-block; padding-block: 12px; margin-block: -12px; }
 }
+
+.web-invites { padding: .5rem 1rem; background: var(--side); border-bottom: 1px solid var(--line); }
+.web-invites > div { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: .5rem .8rem; padding-block: .2rem; }
+@media (pointer: coarse) { .web-invites .btn { min-width: 44px; min-height: 44px; } }
