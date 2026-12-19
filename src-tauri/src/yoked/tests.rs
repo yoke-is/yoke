@@ -622,6 +622,7 @@ if [ -f sock.txt ]; then
   wait; exit 0
 fi
 if [ -f later.txt ]; then
+  mv later.txt waiting.txt
   while [ ! -f go.txt ]; do sleep 0.05; done
   printf '%s\n' '{"request":"g3","method":"start_agent","name":"helper","prompt":"help"}' >&3
   read -r line <&3; printf '%s\n' "$line" > later-answer.txt
