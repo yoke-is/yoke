@@ -9,7 +9,8 @@ export function personName(name: string): string {
 }
 
 /** What the host's app is told for someone with no name: released apps leave a person with an
- *  empty name out of who can be Accountable or Responsible. */
+ *  empty name out of who can be Accountable or Responsible. Only what goes to the host's app carries
+ *  it; the stored name, the log and a joiner's own answer stay empty. */
 export const NO_NAME = "Someone with no name";
 export const hostsName = (name: string) => personName(name) || NO_NAME;
 

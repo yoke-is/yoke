@@ -384,6 +384,8 @@ export class Room extends DurableObject<RoomEnv> {
       personName(had?.name ?? ""),
     );
     const name = personName(p?.name ?? "") || personName(had?.name ?? "");
+    // A name stored before addresses were kept out of it differs from its cleaned self, so the host
+    // is told once that it changed, as it has.
     return !!p && !!had && (had.name !== name || had.photo !== (p.photo ?? null));
   }
 

@@ -19,6 +19,8 @@ function clerkSays(name: Record<string, string | null>) {
 it.each([
   ["no name at all", { first_name: null, last_name: null, username: null }, ""],
   ["an address typed as the name", { first_name: "nora@example.com", last_name: null }, ""],
+  // The whole name goes, not just the address in it: showing less is the safe side.
+  ["an address inside the name", { first_name: "Nora (nora@example.com)", last_name: null }, ""],
   ["a name", { first_name: "Nora", last_name: "Ek" }, "Nora Ek"],
 ])("names someone with %s by their name, never their email", async (_, name, shown) => {
   clerkSays(name);
