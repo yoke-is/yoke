@@ -305,6 +305,12 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       );
   const spend = spendLine(a);
   const token = tokenLine(a, nowSec);
+  // Sessions started with plain `claude` use this Mac's own login, so a card that stands for it
+  // offers that login's status line, not one in its own folder.
+  const tap = mac ?? a;
+  const tapLine = mac
+    ? `Swarm agents report this account's usage on their own. To also count the Claude sessions you start yourself on this Mac, Yoke can add a status line to this Mac's own login, ${settingsPath(mac)}.`
+    : `Swarm agents report this account's usage on their own. To also count Claude sessions you start yourself, Yoke can add a status line to ${settingsPath(a)}.`;
   return h(
     "li",
     { class: "account", "data-id": a.id },
@@ -317,9 +323,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
     token ? h("p", { class: token.warn ? "warn token-line" : "muted token-line" }, token.text) : null,
     a.keychain ? h("p", { class: "muted token-cancel" }, TOKEN_NOT_CANCELLED) : null,
     trustRow(a, act),
-    tapUseful(a)
-      ? h("p", { class: "muted" }, `Swarm agents report this account's usage on their own. To also count Claude sessions you start yourself, Yoke can add a status line to ${settingsPath(a)}.`)
-      : null,
+    tapUseful(tap) ? h("p", { class: "muted tap-offer" }, tapLine) : null,
     tokens.get(a),
     h(
       "div",
@@ -327,7 +331,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       a.sign_in === "out" && !a.pending && !a.keychain ? btn("Sign in again", () => act("account_sign_in_again", { id: a.id }, `Sign in to ${a.label} in the Terminal window that opened, then come back here.`), "sign-in-again") : null,
       offersToken(a) ? btn(a.keychain ? "Renew token" : "Use a one-year token", () => tokens.start(a), "use-token") : null,
       offersStopToken(a) ? btn("Stop using token", () => act("account_stop_token", { id: a.id }, stoppedTokenText(a)), "stop-token") : null,
-      tapUseful(a) ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
+      tapUseful(tap) ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: tap.id }, `Added a status line to ${settingsPath(tap)}.`)) : null,
       a.duplicate_of ? btn("Keep both", () => act("account_keep_duplicate", { id: a.id }, `Kept ${a.label}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
       btn("Rename", () => r.start(a)),

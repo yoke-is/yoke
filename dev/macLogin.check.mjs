@@ -22,10 +22,12 @@ try {
   await card('01jpersonal').waitFor();
   await page.locator('main h2').filter({ hasText: /^Accounts$/ }).first().evaluate((el) => el.scrollIntoView({ block: 'start' }));
   await page.screenshot({ path: `${out}/accounts-mac-login${tag}.png` });
+  await card('01jpersonal').screenshot({ path: `${out}/accounts-mac-login-card${tag}.png` });
   if (!tag || tag === '-after') {
     assert.equal(await card('claude-default').count(), 0, "no second card for this Mac's login");
     assert.equal((await card('01jpersonal').locator('.mac-login').textContent()).trim(), "This Mac's own Claude login is signed in to this account too.");
     assert.equal(await card('01jwork').locator('.mac-login').count(), 0);
+    assert.ok((await card('01jpersonal').locator('.tap-offer').textContent()).includes("this Mac's own login, ~/.claude/settings.json"), "the status line offered is this Mac's own login's");
     assert.equal(await card('codex-default').count(), 1, "the Codex login is still listed");
     assert.ok((await card('01jpersonal').textContent()).includes('5-hour: 62% used'), "the Mac's usage shows on its card");
     // The banner counts the accounts Settings lists: Personal, Work and the Codex login.
