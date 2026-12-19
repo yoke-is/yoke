@@ -37,6 +37,9 @@
 .agent .now { grid-column: 2 / 4; }
 /* The complete task pill gets its own line so badges never squeeze the agent name. */
 .agent > .task-pill { grid-column: 2 / 4; grid-row: 2; justify-self: start; }
+/* Closed, the task pill takes the name's place beside the mark and arrow, on one line. */
+.agent .who > .task-pill { flex: 0 1 auto; flex-wrap: nowrap; min-width: 0; overflow: hidden; padding-block: 2px; }
+.agent .who > .task-pill .pill-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 .agent .task-pill:hover { background: var(--side-sel); }
 /* The agent's working line, live off its terminal: light gray and monospace. */
 .agent .preview { display: block; grid-column: 2 / 4; min-width: 0; margin-top: 2px; font: 10.5px/1.45 ui-monospace, "SF Mono", Menlo, monospace; color: var(--faint); }

@@ -73,7 +73,8 @@ describe("agents panel", () => {
       call.mockImplementation(async () => null);
     }
   });
-  const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name)!;
+  // A closed row on a task shows its task's pill, not its name; its caret still names it.
+  const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name || r.querySelector(".caret")?.getAttribute("aria-label") === `Details for ${name}`)!;
   it("groups two people's agents under a header per person, for the host and for a guest", async () => {
     const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
     const mark = { name: "Mark", user_id: "user_mark", this_mac: false };
@@ -93,12 +94,12 @@ describe("agents panel", () => {
     for (const a of app.state.status.get("p").agents) a.owner = dro;
     expect((await panel()).querySelector(".owner-head")).toBeNull();
   });
-  it("closes each agent to its mark, caret and name; the caret opens today's detail and the choice is kept", async () => {
+  it("closes each agent to its mark, caret and name, or its task's pill in place of the name; the caret opens today's detail and the choice is kept", async () => {
     rows.allOpen = false;
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
     try {
-      // app works on a task, so open it would show the task's pill.
+      // app works on a task: closed, its row shows that task's pill in place of its name.
       const { agents } = await import("../agents");
       agents.briefs.set("p", { tickets: { t1: "yoke-131: Build the panel" }, last_reports: {} });
       const { chat } = await import("../chat");
@@ -108,14 +109,31 @@ describe("agents panel", () => {
       const caret = app1.querySelector<HTMLElement>(".who .caret")!;
       expect(caret.getAttribute("aria-expanded")).toBe("false");
       expect(caret.getAttribute("aria-label")).toBe("Details for app");
-      // Closed, the mark, the arrow and the name are one pill that opens it: nothing in it renames.
-      expect(caret.classList).toContain("agent-pill");
-      expect([caret.querySelector(".kind") !== null, caret.querySelector(".name")?.textContent]).toEqual([true, "app"]);
-      expect(app1.querySelector("button.name, .pencil")).toBeNull();
-      // Closed: nothing below the name, and only the role beside it, without the model...
-      expect(app1.querySelector(".task-pill, .now, .peek, .preview, .owner, .voice-line")).toBeNull();
-      expect(app1.querySelector(".who .role")!.textContent).toBe("eng");
+      // Closed on a task: the mark and arrow open the row, and the task's pill follows them, no name.
+      expect(caret.querySelector(".kind")).not.toBeNull();
+      expect(caret.querySelector(".name, .task-pill")).toBeNull();
+      expect(app1.querySelector(".name")).toBeNull();
+      expect(caret.nextElementSibling?.classList).toContain("task-pill");
+      expect(app1.querySelector(".who > .task-pill .pill-id")!.textContent).toContain("131");
+      expect(app1.querySelectorAll(".task-pill")).toHaveLength(1);
+      // Its name, role and state word are the open row's (the mark's colour says its state); nothing below the pill.
+      expect(app1.querySelector(".role, .agent-state")).toBeNull();
+      expect(app1.querySelector(".now, .peek, .preview, .owner, .voice-line, button.name, .pencil")).toBeNull();
+      // With no task, the mark, the arrow and the name are one pill that opens it: nothing in it renames.
+      const rev = row(el, "rev").querySelector<HTMLElement>(".who .caret")!;
+      expect(rev.classList).toContain("agent-pill");
+      expect([rev.querySelector(".kind") !== null, rev.querySelector(".name")?.textContent]).toEqual([true, "rev"]);
+      expect(row(el, "rev").querySelector(".task-pill, button.name")).toBeNull();
+      // ...and only the role beside it, without the model.
+      expect(row(el, "rev").querySelector(".who .role")!.textContent).toBe("reviewer");
       expect(row(el, "Concierge").querySelector(".role")).toBeNull();
+      // The pill follows the agent's work: a new ticket's bead replaces it on the next render.
+      agents.briefs.set("p", { tickets: { t1: "yoke-9rp: Fix the sidebar" }, last_reports: {} });
+      chat.beadIds.set("p", new Set(["yoke-131", "yoke-9rp"]));
+      el = await panel();
+      expect(row(el, "app").querySelector(".who > .task-pill .pill-id")!.textContent).toContain("9rp");
+      agents.briefs.set("p", { tickets: { t1: "yoke-131: Build the panel" }, last_reports: {} });
+      el = await panel();
       // ...except why an agent is held, which a person may have to act on.
       expect(row(el, "ops").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("false");
       expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
@@ -129,9 +147,11 @@ describe("agents panel", () => {
       const pill = row(el, "app").querySelector(".who .agent-pill")!;
       expect(pill.tagName).toBe("SPAN");
       expect([pill.querySelector(".caret .kind") !== null, pill.querySelector("button.name")?.getAttribute("title")]).toEqual([true, "Rename"]);
-      // Open, the role and the model kitchen started it with sit beside the name.
+      // Open, the name, the role and the model kitchen started it with sit together, the task pill below.
+      expect(row(el, "app").querySelector(".who button.name .label")!.textContent).toBe("app");
       expect(row(el, "app").querySelector(".role")!.textContent).toBe("eng · Opus, high effort");
-      expect(row(el, "app").querySelector(".task-pill .pill-id")!.textContent).toContain("131");
+      expect(row(el, "app").querySelector(".who .task-pill")).toBeNull();
+      expect(row(el, "app").querySelector(":scope > .task-pill .pill-id")!.textContent).toContain("131");
       expect(row(el, "app").querySelector(".peek")).not.toBeNull();
       // Only that agent opened; a new module (as after a restart) reads it back.
       expect(row(el, "rev").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("false");
