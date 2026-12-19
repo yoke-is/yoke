@@ -200,6 +200,14 @@ const handler = {
 
     if (pathname === "/api/deploys" || pathname.startsWith("/api/deploys/")) return deploys(request, env, pathname.slice("/api/deploys".length), ctx);
 
+    // A project's log is kept by its room, which knows who is let in.
+    const project = pathname.match(/^\/api\/projects\/([0-9a-f]{32})(\/.*)$/);
+    if (project) {
+      const url = new URL(request.url);
+      url.pathname = `/project${project[2]}`;
+      return toRoom(env, project[1], new Request(url, request));
+    }
+
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
     const m = pathname.match(/^\/api\/rooms\/([0-9a-f]{32})(\/.*)$/);
     if (m) {
