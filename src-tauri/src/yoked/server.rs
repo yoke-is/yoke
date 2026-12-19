@@ -95,6 +95,8 @@ pub struct Server {
     pub uplink: Value,
     /// Set when the followed projects changed: the connection attaches and detaches.
     pub refollow: bool,
+    /// The server and account the person last confirmed pairing for, until `node.paired`.
+    pub pending_pair: Option<super::pairing::Pending>,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
     /// The agents this node started.
@@ -181,6 +183,7 @@ impl Server {
             node_key: KeyState::Waiting,
             uplink: json!({"state": "unpaired"}),
             refollow: false,
+            pending_pair: None,
             waiting: HashMap::new(),
             agents,
         };

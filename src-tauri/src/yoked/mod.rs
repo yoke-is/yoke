@@ -171,10 +171,22 @@ fn node_pairing(
     };
     match method {
         "node.pair" => {
-            let hardware = pairing::hardware_uuid()?;
-            pairing::pair(&*key?, shared.confirm.as_ref(), &hardware, params)
+            let key = key?;
+            let (signed, pending) = pairing::pair(
+                &key,
+                shared.confirm.as_ref(),
+                &pairing::hardware_uuid,
+                params,
+            )?;
+            shared.lock().pending_pair = Some(pending);
+            Ok(signed)
         }
-        "node.paired" => pairing::paired(&*key?, &dir, params).map(|p| p.node),
+        "node.paired" => {
+            let key = key?;
+            // Each confirmed pairing is saved at most once, whatever the answer.
+            let pending = shared.lock().pending_pair.take();
+            pairing::paired(&key, &dir, pending, params).map(|p| p.node)
+        }
         _ => {
             pairing::unpaired(&dir)?;
             // The server revoked the old key, and never takes it again: pairing again needs a
@@ -189,9 +201,11 @@ fn node_pairing(
 }
 
 /// Read the node's key from the login Keychain, never asking the person: while it is locked,
-/// wait and say so, and try again every `every`.
+/// wait and say so, and try again every `every`. Any other failure (a Keychain not yet ready
+/// at boot) is tried again too, less often.
 pub fn key_loop(shared: &Shared, every: Duration, quit: &AtomicBool) {
     let mut said = false;
+    let mut last_failure = String::new();
     while !quit.load(Ordering::SeqCst) {
         match key::NodeKey::load() {
             Ok(k) => {
@@ -209,9 +223,12 @@ pub fn key_loop(shared: &Shared, every: Duration, quit: &AtomicBool) {
                 std::thread::sleep(every);
             }
             Err(key::KeyError::Failed(e)) => {
-                eprintln!("yoked: {e}");
+                if e != last_failure {
+                    eprintln!("yoked: {e}");
+                    last_failure = e.clone();
+                }
                 shared.lock().node_key = server::KeyState::Failed(e);
-                return;
+                std::thread::sleep(every * 4);
             }
         }
     }
