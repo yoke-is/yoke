@@ -596,6 +596,8 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         .filter(|c| how == "auto" && c.paused.as_deref().is_some_and(is_limit_pause))
         .cloned()
         .collect();
+    // After `paused` is taken: its copies keep why each was kept, so one held only by its runtime
+    // still says so below.
     for c in &mut cooks {
         if m.cant_switch(c).is_some() {
             c.kept = true;

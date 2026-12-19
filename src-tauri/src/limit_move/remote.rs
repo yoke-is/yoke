@@ -156,8 +156,9 @@ impl<'a> Remote<'a> {
         }
     }
 
-    /// Whether `kitchen` on this Mac can switch an agent's account in place.
-    fn can_switch(&self, kitchen: &str) -> bool {
+    /// Whether `kitchen` on this Mac can switch an agent's account in place; `None` when it
+    /// didn't answer.
+    fn can_switch(&self, kitchen: &str) -> Option<bool> {
         let key = (
             self.b.store().dir().to_path_buf(),
             self.host.clone(),
@@ -169,21 +170,19 @@ impl<'a> Remote<'a> {
                 .map(|(can, _)| *can)
         };
         if let Some(can) = fresh(&CAN_SWITCH.lock().unwrap_or_else(|e| e.into_inner())) {
-            return can;
+            return Some(can);
         }
         // Only an answer counts: a call that failed is asked again on the next pass.
-        let Ok(help) = self
+        let help = self
             .b
             .kitchen_call(&self.host, kitchen, &["move", "--help"])
-        else {
-            return false;
-        };
+            .ok()?;
         let can = help.contains("--account");
         CAN_SWITCH
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key, (can, Instant::now()));
-        can
+        Some(can)
     }
 
     fn sh(&self, script: String, timeout: Duration) -> Result<crate::exec::Output> {
@@ -258,8 +257,15 @@ impl Mover for Remote<'_> {
             };
             crate::owners::stamp(store, &p.id, &mut st, || None)?;
             named_by_kitchen(&mut st);
-            if !self.can_switch(&k.name) {
-                stuck.insert(p.id.clone());
+            statuses.push(raw);
+            match self.can_switch(&k.name) {
+                Some(true) => {}
+                Some(false) => {
+                    stuck.insert(p.id.clone());
+                }
+                // Not known this pass: its agents are left out, so none moves or is said to wait
+                // for its runtime; their readings still count.
+                None => continue,
             }
             for a in st.agents {
                 let lead = a.role == "sous";
@@ -272,7 +278,6 @@ impl Mover for Remote<'_> {
                     ..cook_of(&p.id, a)
                 });
             }
-            statuses.push(raw);
         }
         let (accts, launchers) =
             remote_accounts(&self.host, &config.stdout, &statuses, super::now_secs());
@@ -556,6 +561,28 @@ mod tests {
         assert_eq!(pressed, super::super::Outcome::Nothing);
         fs::write(rig.dir.path().join("kitchen-move"), "").unwrap();
         clear_can_switch();
+        let again = super::super::move_next(&remote, now, "auto").unwrap();
+        assert!(
+            matches!(again, super::super::Outcome::Moved { .. }),
+            "{again:?}"
+        );
+    }
+
+    #[test]
+    fn a_kitchen_that_doesnt_answer_whether_it_can_switch_moves_nothing_and_says_nothing() {
+        let rig = stuck_rig();
+        rig.bridge.set_move_paused(true).unwrap();
+        fs::write(rig.dir.path().join("kitchen-move"), "").unwrap();
+        fs::write(rig.dir.path().join("kitchen-move-fails"), "").unwrap();
+        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        let now = super::super::now_secs();
+        let out = super::super::move_next(&remote, now, "auto").unwrap();
+        assert_eq!(out, super::super::Outcome::Nothing);
+        let lines = log_lines(&rig);
+        assert!(lines.iter().all(|l| l["cook"] != "eng1"), "{lines:?}");
+        // Its answer isn't kept: once it answers, the agent moves.
+        fs::remove_file(rig.dir.path().join("kitchen-move-fails")).unwrap();
         let again = super::super::move_next(&remote, now, "auto").unwrap();
         assert!(
             matches!(again, super::super::Outcome::Moved { .. }),
