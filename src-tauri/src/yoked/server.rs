@@ -28,7 +28,14 @@ const EFFECTS: &[&str] = &[
     "node.unpaired",
 ];
 /// Everything else this node takes.
-const OTHERS: &[&str] = &["connect", "attach", "ack", "node.status", "agent.list"];
+const OTHERS: &[&str] = &[
+    "connect",
+    "attach",
+    "ack",
+    "node.status",
+    "agent.list",
+    "node.follow",
+];
 /// What a stopped node still takes.
 const WHILE_STOPPED: &[&str] = &[
     "stop",
@@ -40,6 +47,7 @@ const WHILE_STOPPED: &[&str] = &[
     "agent.stop",
     "agent.list",
     "node.unpaired",
+    "node.follow",
 ];
 /// What the node says while the login Keychain is locked: it waits, never asking.
 pub const LOCKED: &str =
@@ -83,6 +91,10 @@ pub struct Server {
     key: Option<String>,
     /// The node's own key, once the Keychain gave it.
     pub node_key: KeyState,
+    /// The connection to the project server, as `node.status` shows it.
+    pub uplink: Value,
+    /// Set when the followed projects changed: the connection attaches and detaches.
+    pub refollow: bool,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
     /// The agents this node started.
@@ -167,6 +179,8 @@ impl Server {
             kitchen_version,
             key: None,
             node_key: KeyState::Waiting,
+            uplink: json!({"state": "unpaired"}),
+            refollow: false,
             waiting: HashMap::new(),
             agents,
         };
@@ -267,6 +281,7 @@ impl Server {
             "kitchens": self.status.clone().unwrap_or(Value::Null),
             "stopped": self.stopped,
             "key": self.node_key.name(),
+            "server": self.uplink,
             "paired": super::pairing::Paired::read(&self.dir).map(|p| json!({"server": p.server, "node": p.node})),
         })
     }
@@ -444,6 +459,21 @@ impl Server {
                 reply(Message::ok(id, b))
             }
             "agent.list" => reply(Message::ok(id, json!({"agents": self.agents.list()}))),
+            "node.follow" => {
+                let projects: Option<Vec<String>> = params
+                    .get("projects")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                let Some(projects) = projects else {
+                    return reply(Message::error(id, "node.follow sends projects: [room ids]"));
+                };
+                match super::uplink::Follow::set(&self.dir, &projects) {
+                    Ok(f) => {
+                        self.refollow = true;
+                        reply(Message::ok(id, json!({"projects": f.projects})))
+                    }
+                    Err(e) => reply(Message::error(id, &e)),
+                }
+            }
             "stop" | "resume" | "agent.start" | "agent.stop" | "node.pair" | "node.paired"
             | "node.unpaired" => {
                 if method == "agent.start" {

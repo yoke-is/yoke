@@ -18,6 +18,7 @@ pub mod log;
 pub mod pairing;
 pub mod server;
 pub mod tree;
+pub mod uplink;
 pub mod watch;
 
 use agents::{Agent, Life, Outcome, Start};

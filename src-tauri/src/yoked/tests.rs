@@ -988,3 +988,133 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
     let r = c.ask("s2", "node.status", json!({}));
     assert_eq!(body(&r)["paired"], Value::Null);
 }
+
+/// A stand-in for the project server's node endpoint: each connection it accepts.
+fn stand_in_server() -> (std::net::TcpListener, String) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    (l, url)
+}
+
+type ServerSide = tungstenite::WebSocket<std::net::TcpStream>;
+
+fn frame(ws: &mut ServerSide) -> Value {
+    loop {
+        if let tungstenite::Message::Text(t) = ws.read().unwrap() {
+            return serde_json::from_str(&t).unwrap();
+        }
+    }
+}
+
+fn post(ws: &mut ServerSide, v: Value) {
+    ws.send(tungstenite::Message::text(v.to_string())).unwrap();
+}
+
+/// Accept the node's connection, check its signature over a fresh challenge, and say hello.
+fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) -> ServerSide {
+    let (tcp, _) = l.accept().unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut path = String::new();
+    let mut ws = tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
+        path = r.uri().to_string();
+        Ok(a)
+    })
+    .unwrap();
+    assert_eq!(path, "/api/nodes/connect?user=user_abc");
+    post(&mut ws, json!({"type": "challenge", "nonce": nonce}));
+    let auth = frame(&mut ws);
+    assert_eq!(
+        (auth["type"].as_str(), auth["node"].as_str()),
+        (Some("auth"), Some(key.id().as_str()))
+    );
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let public = URL_SAFE_NO_PAD.decode(key.public()).unwrap();
+    let sig = URL_SAFE_NO_PAD
+        .decode(auth["sig"].as_str().unwrap())
+        .unwrap();
+    let message = super::pairing::connecting("user_abc", &key.id(), nonce);
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public)
+        .verify(message.as_bytes(), &sig)
+        .expect("signed this challenge");
+    post(
+        &mut ws,
+        json!({"type": "hello", "node": key.id(), "ping_ms": 100, "offline_ms": 1000}),
+    );
+    ws
+}
+
+#[test]
+fn the_node_signs_in_pings_and_attaches_again_from_the_last_number_it_got() {
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let (l, server) = stand_in_server();
+    let paired = json!({"server": server, "user": "user_abc", "node": key.id()});
+    super::pairing::paired(&key, &n.dir, paired.as_object().unwrap()).unwrap();
+    let project = "a".repeat(32);
+    super::uplink::Follow::set(&n.dir, std::slice::from_ref(&project)).unwrap();
+    let mut f = super::uplink::Follow::read(&n.dir);
+    f.projects.insert(project.clone(), 3);
+    f.save(&n.dir).unwrap();
+
+    let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let up = std::thread::spawn(move || super::uplink::uplink_loop(&s, &q));
+
+    let mut ws = sign_in(&l, &key, "nonce-1");
+    let attach = frame(&mut ws);
+    assert_eq!(
+        attach,
+        json!({"type": "attach", "project": project, "since": 3})
+    );
+    let started = Instant::now();
+    assert_eq!(frame(&mut ws)["type"], "ping");
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "pings at the hello's interval"
+    );
+    post(
+        &mut ws,
+        json!({"type": "event", "project": project, "seq": 9, "kind": "chat"}),
+    );
+    post(
+        &mut ws,
+        json!({"type": "live", "project": project, "seq": 9}),
+    );
+    let until = Instant::now() + Duration::from_secs(3);
+    while super::uplink::Follow::read(&n.dir).projects[&project] != 9 {
+        assert!(Instant::now() < until, "the number it got is saved");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(ws);
+
+    // Dropped: it comes back by itself and asks only for what came after 9.
+    let mut ws = sign_in(&l, &key, "nonce-2");
+    assert_eq!(
+        frame(&mut ws),
+        json!({"type": "attach", "project": project, "since": 9})
+    );
+    ws.close(Some(tungstenite::protocol::CloseFrame {
+        code: 4003.into(),
+        reason: "revoked".into(),
+    }))
+    .unwrap();
+    let _ = ws.flush();
+
+    // Revoked: no reconnect while the pairing is the same.
+    l.set_nonblocking(true).unwrap();
+    let until = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < until {
+        assert!(l.accept().is_err(), "a revoked key doesn't connect again");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(n.shared.lock().uplink["state"], "revoked");
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
