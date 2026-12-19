@@ -5,7 +5,9 @@ import { settingsHelp } from "./settingsDetails";
 import type { Call } from "./settings";
 import { agentTypeIcon } from "./components/agentTypeIcon";
 import { signinPanel } from "./components/signinPanel";
-import { signinText, type Signin } from "./addAgent";
+import { shownAsSaved, signinText, type Signin } from "./addAgent";
+
+export { shownAsSaved };
 
 export interface Window {
   name: string;
@@ -334,14 +336,6 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, a.keychain ? `Removed ${a.label} and deleted its token from the Keychain. Agents already on it stop at their next restart. ${TOKEN_NOT_CANCELLED}` : `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
     ),
   );
-}
-
-/** This Mac's own Claude login, signed in to a saved account: that account's card stands for it.
- * Only while both read signed in, so a card that must say signed out, and a login that still
- * works beside one that doesn't, stay on screen. */
-export function shownAsSaved(a: AccountView, list: AccountView[]): boolean {
-  const signedIn = (x: AccountView) => x.logged_in && x.sign_in !== "out";
-  return !!a.same_login_as && signedIn(a) && list.some((x) => x.mac_login && signedIn(x));
 }
 
 /** The Accounts section; refreshes every 30 s while on screen. */

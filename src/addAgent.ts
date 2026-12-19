@@ -200,6 +200,20 @@ export interface PickableAccount {
   logged_in: boolean;
   sign_in?: "in" | "out" | "unchecked" | null;
   meter: { windows: { used_percent: number; resets_at: number }[] } | null;
+  /** This Mac's own Claude login only: the saved account it is signed in to. */
+  same_login_as?: string | null;
+  /** A saved Claude account that this Mac's own Claude login is signed in to too. */
+  mac_login?: boolean;
+}
+
+type Linkable = Pick<PickableAccount, "logged_in" | "sign_in" | "same_login_as" | "mac_login">;
+
+/** This Mac's own Claude login, signed in to a saved account: that account's card stands for it.
+ * Only while both read signed in, so a card that must say signed out, and a login that still
+ * works beside one that doesn't, stay on screen. */
+export function shownAsSaved(a: Linkable, list: Linkable[]): boolean {
+  const signedIn = (x: Linkable) => x.logged_in && x.sign_in !== "out";
+  return !!a.same_login_as && signedIn(a) && list.some((x) => x.mac_login && signedIn(x));
 }
 
 /** One choice in Add agent's account picker. */
@@ -224,10 +238,14 @@ export function accountChoices(accounts: PickableAccount[], backend: HireBackend
     const used = usedPercent(a, nowSec);
     return used === null ? "" : ` · ${Math.round(used)}% used`;
   };
-  const choices: AccountChoice[] = [{ id: own?.id ?? `${backend}-default`, text: `${own?.label ?? `This Mac's ${backend === "claude" ? "Claude" : "Codex"} login`}${own ? usage(own) : ""}`, disabled: null }];
+  const who = (a: PickableAccount) => (a.email && a.email !== a.label ? ` (${a.email})` : "");
+  // This Mac's own login on a saved account is one choice under that account's name, as
+  // Settings shows one card. It keeps this Mac's login, the folder its agents already run in.
+  const twin = own && shownAsSaved(own, mine) ? mine.find((a) => a.mac_login) : undefined;
+  const ownText = twin ? `${twin.label}${who(twin)}` : (own?.label ?? `This Mac's ${backend === "claude" ? "Claude" : "Codex"} login`);
+  const choices: AccountChoice[] = [{ id: own?.id ?? `${backend}-default`, text: `${ownText}${own ? usage(own) : ""}`, disabled: null }];
   for (const a of mine) {
-    if (!a.dir) continue;
-    const who = a.email && a.email !== a.label ? ` (${a.email})` : "";
+    if (!a.dir || a === twin) continue;
     // A check that couldn't run says nothing about the account, so it stays the person's to pick.
     const unchecked = a.sign_in === "unchecked";
     const disabled = !a.logged_in && !unchecked
@@ -235,7 +253,7 @@ export function accountChoices(accounts: PickableAccount[], backend: HireBackend
       : backend === "codex"
         ? "not yet usable by agents"
         : null;
-    choices.push({ id: a.id, text: `${a.label}${who}${unchecked ? " · couldn't check sign-in" : usage(a)}`, disabled });
+    choices.push({ id: a.id, text: `${a.label}${who(a)}${unchecked ? " · couldn't check sign-in" : usage(a)}`, disabled });
   }
   return choices;
 }
