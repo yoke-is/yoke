@@ -1,6 +1,7 @@
 // Headless check: the one line between the chat and the Agents panel is drawn only beside the panel.
 // In an invited person's narrow window (720 px or less) the panel sits over the chat, not beside it,
-// so the chat draws no line down its right edge; a wide window still draws it.
+// so the prompt rail's line stays off the chat's right edge and the panel doesn't reach left over the
+// chat; a wide window puts the line on the edge, with the panel's shade reaching under it.
 //   python3 scripts/check-ui.py -- node dev/guestChatLine.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -9,8 +10,9 @@ const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 const line = (page) => page.evaluate(() => {
-  const chat = document.querySelector('main.chat');
-  return chat ? getComputedStyle(chat).backgroundImage : null;
+  const rail = document.querySelector('.rail-line');
+  const panel = document.querySelector('aside.panel');
+  return { railRight: rail ? getComputedStyle(rail).right : null, panelMargin: getComputedStyle(panel).marginLeft };
 });
 try {
   const results = {};
@@ -30,8 +32,11 @@ try {
     await page.close();
   }
   if (!process.env.SHOT_TAG || process.env.SHOT_TAG === 'after') {
-    assert.equal(results['guest-narrow'], 'none', `the narrow guest chat draws no line: ${results['guest-narrow']}`);
-    assert.match(results['host-wide'], /gradient/, 'a wide window still draws the line beside the panel');
+    const narrow = results['guest-narrow'], wide = results['host-wide'];
+    assert.notEqual(narrow.railRight, '0px', `the narrow guest chat draws the line on its edge: ${JSON.stringify(narrow)}`);
+    assert.equal(narrow.panelMargin, '0px', `the panel reaches over the narrow guest chat: ${JSON.stringify(narrow)}`);
+    assert.equal(wide.railRight, '0px', `a wide window doesn't put the line on the chat's edge: ${JSON.stringify(wide)}`);
+    assert.ok(parseFloat(wide.panelMargin) < 0, `a wide window's panel doesn't reach under the line: ${JSON.stringify(wide)}`);
   }
   console.log('chat line:', results);
 } finally {
