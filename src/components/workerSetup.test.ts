@@ -378,3 +378,9 @@ describe('plain-words sign-in',()=>{
   expect(input.value).toBe('');
  });
 });
+it("says a tool setup installed for Yoke is Yoke's, with its folder on hover, and leaves the Mac's own tools plain",async()=>{
+ const view=await form();app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[{id:'Codex',ready:true,for_yoke:true},{id:'Rust',ready:true},{id:'Swarm engine',ready:false,for_yoke:true}],detail:'Ready'});click(view,'Check this Mac');await flush();
+ const rows=[...view.querySelectorAll('.worker-tools li')];
+ expect(rows.map(r=>r.textContent)).toEqual(['ReadyCodex · installed for Yoke','ReadyRust','NeededSwarm engine']);
+ expect(rows[0].querySelector<HTMLElement>('.worker-private')!.title).toBe('~/.local/share/yoke-worker');
+});
