@@ -14,6 +14,7 @@ import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
 import { accountsSection, type AccountView } from "./accounts";
 import { macsSection } from "./components/macsSection";
+import { yourMacsSection } from "./components/yourMacsSection";
 import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
@@ -241,7 +242,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   });
   stopMacs?.();
   const macs = macsSection(call);
-  stopMacs = macs.stop;
+  const yourMacs = yourMacsSection(call);
+  stopMacs = () => { macs.stop(); yourMacs.stop(); };
   const knightwatch = knightwatchSection(call, ownProjects);
   const capacity = capacitySection(call);
   const phone = phoneSection(call);
@@ -710,6 +712,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("label", {}, "Move running agents to another of your accounts when theirs reaches ", switchAt),
         settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name. Agents already paused on a limit move at any setting."),
       ),
+      yourMacs.element,
       macs.element,
       h(
         "section",

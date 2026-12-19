@@ -71,6 +71,8 @@
 //   machines=STATE      Settings → Macs: imac's pairing with Yoke's node is pairing, paired,
 //                       needs_update, key_changed or failed; =unavailable offers no pairing
 //   media               a reply carries pictures
+//   nodemacs=paired|fail  Settings → Your Macs (with signedin): this Mac is already paired, or the list
+//                       can't be read; default: two other Macs, this one not paired
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   members=N           the first room is open with N admitted people and one waiting; the Share
 //                       dialog also needs relay=up
@@ -195,6 +197,9 @@ let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
 /** Settings → Macs' pairings, by host, once the page has read or changed one. */
 let mockMachines: Map<string, Record<string, unknown>> | null = null;
+// Settings → Your Macs: the person's Macs on Yoke's server (`?nodemacs=`).
+let mockNodeMacs: Record<string, unknown>[] | null = null;
+const MOCK_THIS_MAC = { id: "node-this", name: "Ana's MacBook Pro", online: true, seen: Date.now(), this_mac: true };
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
@@ -1646,6 +1651,27 @@ mockIPC(async (cmd, args) => {
         }[flag] ?? { ...at, state: "unpaired" }]]);
       }
       return { available: flag !== "unavailable", machines: [...(mockMachines ?? new Map()).values()].filter((m) => m.state !== "unpaired") };
+    }
+    case "node_macs": {
+      if (!person) throw "Sign in to Yoke first, then try again.";
+      if (params.get("nodemacs") === "fail") throw "Couldn't read your Macs from Yoke's server. Try again.";
+      mockNodeMacs ??= [
+        ...(params.get("nodemacs") === "paired" ? [MOCK_THIS_MAC] : []),
+        { id: "node-studio", name: "Studio", online: true, seen: Date.now() - 4_000, this_mac: false },
+        { id: "node-air", name: "MacBook Air", online: false, seen: Date.now() - 3 * 3_600_000, this_mac: false },
+      ];
+      return mockNodeMacs;
+    }
+    case "node_pair": {
+      if (!person) throw "Sign in to Yoke first, then try again.";
+      // The node's Touch ID prompt takes a moment.
+      await new Promise((r) => setTimeout(r, 1500));
+      mockNodeMacs = [{ ...MOCK_THIS_MAC, seen: Date.now() }, ...(mockNodeMacs ?? []).filter((m) => !m.this_mac)];
+      return MOCK_THIS_MAC.id;
+    }
+    case "node_unpair": {
+      mockNodeMacs = (mockNodeMacs ?? []).filter((m) => !m.this_mac);
+      return null;
     }
     case "machine_pair":
     case "machine_update": {
