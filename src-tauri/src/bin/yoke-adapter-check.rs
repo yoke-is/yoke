@@ -154,6 +154,8 @@ struct Bench {
     url: String,
     /// Every request the model got.
     asked: Arc<Mutex<Vec<String>>>,
+    /// How many agents it has started, so each gets an id of its own as the node gives them.
+    started: std::sync::atomic::AtomicUsize,
 }
 
 impl Bench {
@@ -191,6 +193,7 @@ impl Bench {
             folder,
             url,
             asked,
+            started: Default::default(),
         })
     }
 
@@ -199,8 +202,13 @@ impl Bench {
     }
 
     fn start(&self, resume: Option<&str>) -> Result<Running, String> {
+        // Claude Code refuses a session id it has used, and its id is made from the agent's.
+        let n = self
+            .started
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let id = format!("check-{n}");
         let want = Want {
-            id: "check",
+            id: &id,
             name: "check",
             folder: &self.folder,
             model: None,
