@@ -31,7 +31,7 @@ npm run typecheck
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
-                                       # /api/account/photo, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
+                                       # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
@@ -578,7 +578,7 @@ These routes take the person's Clerk access token and act on their own nodes onl
 | Route | Result |
 |---|---|
 | `POST /api/nodes/challenge` | 201 `{nonce, expires}`: for the node to sign, once, within 5 minutes. 429 with 20 outstanding |
-| `POST /api/nodes` | Pairs. Takes `key` (32 bytes, base64url), `machine` (an opaque id the node keeps for its Mac, 16 to 64 of `A-Za-z0-9_-`), `name`, `nonce` and `sig`, the node's signature over `yoke-node-pair/1\n<user>\n<nonce>\n<machine>\n<key>`. 201 `{node, ping_ms, offline_ms}`. A key already paired to that Mac answers the same. Any other key of that Mac is revoked as `replaced`, so a reinstall or a lost Keychain leaves one key per Mac. 403 `bad_signature`; 400 `bad_nonce` for one unknown, expired or already tried; 409 `key_revoked`, `key_on_another_machine`, `too_many_nodes` (50) |
+| `POST /api/nodes` | Pairs. Takes `key` (32 bytes, base64url, as an encoder writes it: another spelling of the same bytes is 400 `bad_key`), `machine` (an opaque id the node keeps for its Mac, 16 to 64 of `A-Za-z0-9_-`), `name`, `nonce` and `sig`, the node's signature over `yoke-node-pair/1\n<user>\n<nonce>\n<machine>\n<key>`. 201 `{node, ping_ms, offline_ms}`. A key already paired to that Mac answers the same. Any other key of that Mac is revoked as `replaced`, so a reinstall or a lost Keychain leaves one key per Mac. 403 `bad_signature`; 400 `bad_nonce` for one unknown, expired or already tried; 409 `key_revoked`, `key_on_another_machine`, `too_many_nodes` (50) |
 | `GET /api/nodes` | `{nodes, ping_ms, offline_ms}`: each `{id, key, machine, name, paired, online, seen, revoked?}`, newest first. `revoked` is `{at, reason}`, `reason` `revoked`, `replaced` or `account_deleted` |
 | `DELETE /api/nodes/<id>` | Revokes it and closes its connection. `{node}`; 404 `no_node` |
 | `GET /api/nodes/changes` | `{changes}`: each pairing and revocation, `{at, kind, node, data}`, oldest first |
@@ -603,13 +603,17 @@ sent each event after `since` as the person reads the log (as `/events` would gi
 `{"type":"event","project",…}`, then `{"type":"live","project","seq"}`, then each event as it happens. Keep the
 highest `seq` per project from events and `live`, and attach again with it after reconnecting: a new connection
 follows nothing until it does. `{"type":"detach","project"}` stops following. `{"type":"detached","project","reason"}`
-says the server stopped: `not_member` (not let in, or no longer) or `no_project` (none by that id, or deleted).
+says the server stopped: `not_member` (not let in, or no longer, or gone from Clerk, which is asked at most every
+5 minutes; while it can't be reached its last answer stands), `no_project` (none by that id, deleted, or its
+creator deleted their account) or `unread` (reading it failed: attach it again after a wait).
 `{"type":"refused","project"?,"error"}`: `bad_project`, `bad_since`, `too_many_projects` (200 a node). Nothing
 polls: a project's room tells the person's `NodeHub` when its log changes, and the hub reads what each node
-following it hasn't been sent.
+following it hasn't been sent, for all of that person's Macs at once. When that read fails, only that project is
+dropped: the node is told `detached` with reason `unread`, and attaches it again after a wait from the number it has,
+so it misses nothing, a Stop included, and its other projects go on.
 
 One connection per node: a new one closes the one before with 4009. Revoking closes it with 4003; a node
-told 4003 pairs again with a new key rather than reconnecting. Connecting is limited per address (`ROOMS_RL`).
+told 4003 pairs again with a new key rather than reconnecting. Connecting is limited per address (`ROOMS_RL`), apart from data connections.
 
 ### WebSocket `GET /api/nodes/data?user=<user id>&node=<node id>`
 
@@ -667,8 +671,8 @@ closes it when the token expires.
 ### Browser guests
 
 Only `https://app.yoke.is` and `https://app-staging.yoke.is` receive CORS access
-on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `/leave`, `DELETE /api/account`, `GET /api/projects`
-and the project server routes under `/api/projects/<room>/`.
+on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `/leave`, `DELETE /api/account`, `GET /api/account/projects`,
+`GET /api/projects` and the project server routes under `/api/projects/<room>/`.
 Preflight allows only each route's method and `authorization, content-type`;
 Clerk authentication and room permissions still apply. Other routes, including
 `/api/oauth/token`, have no browser CORS grant. Room sockets reject other Origins;
@@ -917,7 +921,7 @@ or body is ignored. Reads and edits are each rate-limited per person. 422
 `identity_unavailable` means Clerk can't be asked, or the relay has no secret key.
 What Clerk said is never passed on. Browser pages get no CORS access to these.
 
-Production routes `yoke.is/api/account/photo` to the relay beside `/api/account`.
+Production routes `yoke.is/api/account/photo` and `yoke.is/api/account/projects` to the relay beside `/api/account`.
 
 ### Account deletion
 
@@ -933,6 +937,15 @@ requires a valid Clerk OAuth bearer token; the verified subject is the account,
 and any id in the URL or body is ignored. Requests are rate-limited per person.
 Both the `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY` Worker secrets are required;
 without either the route answers 503 `account_deletion_unavailable` and calls no one.
+
+Deleting an account erases the [project log](#project-server) of every project the person created, for
+everyone in it, so the app warns first. `GET /api/account/projects` answers `{projects: [{project, name,
+people}]}`: each project that would go and how many other people are let in. The deletion's body names
+the ones the person was shown, `{"erases": ["<project>", …]}`. If any is missing the answer is 409
+`projects_not_confirmed` and nothing is deleted, so an older app, or a project begun since, can't skip the
+warning. When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
+room made before rooms were listed in its creator's directory is listed there at the first write to its log.
+To keep a copy, its creator reads the project through `/events`, `/tasks`, `/channels` and `/members`.
 
 1. The person's Memory is purged first, through their `CreditAccount` (the same path
    as `DELETE /api/memory/member`). If that fails the answer is 502

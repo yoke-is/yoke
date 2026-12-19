@@ -20,7 +20,9 @@ case " $* " in
 <plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>
 XML
   ;;
-  *" -dv "*) printf '%s\n' "Authority=Developer ID Application: Test (TEAM1)" "TeamIdentifier=TEAM1" \
+  # The binary named by OTHER_TEAM reads as signed by another team.
+  *" -dv "*) team=TEAM1; [ -n "${OTHER_TEAM:-}" ] && [ "${!#}" != "${!#%/"$OTHER_TEAM"}" ] && team=TEAM2
+    printf '%s\n' "Authority=Developer ID Application: Test ($team)" "TeamIdentifier=$team" \
       "CodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1+1 location=embedded" >&2 ;;
 esac
 exit 0
@@ -44,7 +46,7 @@ check() { # name expected actual
 # app DIR: a Yoke.app with the binaries verify-bundle.sh expects.
 app() {
   mkdir -p "$1/Yoke.app/Contents/MacOS" &&
-    touch "$1/Yoke.app/Contents/MacOS/"{tmux,yoke,yoke-session}
+    touch "$1/Yoke.app/Contents/MacOS/"{tmux,yoke,yoke-session,yoked}
 }
 staple() { touch "$1/Yoke.app/Contents/CodeResources-ticket"; }
 dmg() { # SRCDIR OUT
@@ -68,7 +70,13 @@ check "a DMG made before the app was stapled fails on the app inside" "fail insi
 
 rm -f "$tmp/good/Yoke.app/Contents/MacOS/yoke-session"
 check "a bundle missing yoke-session fails" fail "$(verify "$tmp/good/Yoke.app" "$tmp/good.dmg")"
-touch "$tmp/good/Yoke.app/Contents/MacOS/"{yoke-session,yoke-roundtrip}
+touch "$tmp/good/Yoke.app/Contents/MacOS/yoke-session"
+rm -f "$tmp/good/Yoke.app/Contents/MacOS/yoked"
+check "a bundle missing the node, yoked, fails" fail "$(verify "$tmp/good/Yoke.app" "$tmp/good.dmg")"
+touch "$tmp/good/Yoke.app/Contents/MacOS/yoked"
+check "a yoked signed by another team fails" fail "$(OTHER_TEAM=yoked verify "$tmp/good/Yoke.app" "$tmp/good.dmg")"
+check "the same bundle with every helper signed by the team passes" pass "$(verify "$tmp/good/Yoke.app" "$tmp/good.dmg")"
+touch "$tmp/good/Yoke.app/Contents/MacOS/yoke-roundtrip"
 check "an unexpected development binary fails" fail "$(verify "$tmp/good/Yoke.app" "$tmp/good.dmg")"
 
 [ "$failures" = 0 ] && echo "all verify-bundle tests passed" || { echo "$failures failed"; exit 1; }
