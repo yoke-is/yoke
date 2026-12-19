@@ -20,6 +20,7 @@ import { isOpen, setOpen } from "../agentOpen";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { macRows, makeRemoteAgent, otherMacs, thisMacHead } from "./remoteAgents";
+import { countsBadge, remoteAgentRows, rowCounts } from "./agentCounts";
 import { avatar } from "../photos";
 import { ownPhoto } from "../profile";
 import { sessionGroup } from "./sessionMembers";
@@ -96,17 +97,26 @@ export function agentsPanel(p: Project): HTMLElement {
       const macs = only ? [] : otherMacs(p);
       if (macs.length && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
       for (const g of groups) {
-        if (groups.length > 1 || macs.length) ul.append(personHead(g, isGuestIn(p.id)));
+        const person = groups.length > 1 || macs.length ? personHead(g, isGuestIn(p.id)) : null;
+        if (person) ul.append(person);
         const onMacs = g.you && macs.length > 0;
-        if (onMacs && g.agents.length) ul.append(thisMacHead(p));
+        const mac = onMacs && g.agents.length ? thisMacHead(p) : null;
+        if (mac) ul.append(mac);
         const hasLead = g.agents[0]?.role === "sous";
-        for (const a of g.agents) {
+        const rows = g.agents.map((a) => {
           const agent = row(p, a);
           if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
           if (onMacs) agent.classList.add("on-mac");
-          ul.append(withContext(agent, agentContext(p, a)));
-        }
-        if (g.you && !only) ul.append(...macRows(p, (r, a) => remoteAgentRow(r, a, p.id)));
+          return withContext(agent, agentContext(p, a));
+        });
+        ul.append(...rows);
+        const others = g.you && !only ? macRows(p, (r, a) => remoteAgentRow(r, a, p.id)) : [];
+        ul.append(...others);
+        // Each Mac's row counts its own agents; the person's row counts them all, across their Macs.
+        const here = countsBadge(rowCounts(rows));
+        if (mac && here) mac.append(here);
+        const all = countsBadge(rowCounts([...rows, ...others.flatMap(remoteAgentRows)]));
+        if (person && all) person.append(all);
       }
       return ul;
     };

@@ -19,6 +19,7 @@ import { CircleAlert, Monitor, Unplug } from "lucide";
 import { icon } from "./icons";
 import { menuItem, rowMenu } from "./rowMenu";
 import { isGuestIn } from "../role";
+import { countsBadge, remoteAgentRows, rowCounts } from "./agentCounts";
 
 /** Draws one of another Mac's agents: the Agents panel's row, passed in so this module needn't import it. */
 export type AgentRowOf = (r: Project, a: AgentState) => HTMLElement;
@@ -32,9 +33,16 @@ export function otherMacs(here: Project): Project[] {
   return state.projects.filter((r) => r.id !== here.id && isRemoteAgent(r));
 }
 
-/** Each other Mac's row, then its lead with its agents nested under it. */
+/** Each other Mac's row, with how many of its agents are working and idle, then its lead with its
+ *  agents nested under it. */
 export function macRows(here: Project, agentRow: AgentRowOf): HTMLElement[] {
-  return otherMacs(here).flatMap((r) => [remoteRow(r, here), remoteCooks(r, agentRow)].filter((x): x is HTMLElement => !!x));
+  return otherMacs(here).flatMap((r) => {
+    const head = remoteRow(r, here);
+    const cooks = remoteCooks(r, agentRow);
+    const badge = countsBadge(rowCounts(remoteAgentRows(cooks)));
+    if (badge) head.querySelector(":scope > .who")?.append(badge);
+    return [head, cooks].filter((x): x is HTMLElement => !!x);
+  });
 }
 
 /** The heading over this Mac's own agents, when the person has other Macs too. */
