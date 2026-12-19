@@ -350,9 +350,21 @@ fn follow(
                 match again {
                     Some((s, n, at)) => {
                         let now = Instant::now();
-                        // A node that is back takes a waiting Stop now, not at the end of its wait.
-                        if now >= at || (down && answers(dir)) {
+                        if now >= at {
                             break (s, n + 1);
+                        }
+                        // A node that is back takes a waiting Stop now, not at the end of its wait.
+                        // It is looked for without the lock, so `set` never waits on a connect.
+                        if down {
+                            drop(w);
+                            let back = answers(dir);
+                            w = m.lock().unwrap_or_else(|e| e.into_inner());
+                            if w.is_some() {
+                                continue;
+                            }
+                            if back {
+                                break (s, n + 1);
+                            }
                         }
                         let nap = if down {
                             (at - now).min(retry.0)
@@ -407,6 +419,8 @@ fn follow(
             Err(e) if e == NOT_RUNNING => {
                 missed(ran);
                 down = ran;
+                // A node that comes back and refuses again says so again.
+                refused = None;
                 if !ran {
                     waiting = false;
                 } else if !std::mem::replace(&mut waiting, true) {
