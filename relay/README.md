@@ -604,7 +604,9 @@ sent each event after `since` as the person reads the log (as `/events` would gi
 highest `seq` per project from events and `live`, and attach again with it after reconnecting: a new connection
 follows nothing until it does. `{"type":"detach","project"}` stops following. `{"type":"detached","project","reason"}`
 says the server stopped: `not_member` (not let in, or no longer) or `no_project` (none by that id, or deleted).
-`{"type":"refused","project"?,"error"}`: `bad_project`, `bad_since`, `too_many_projects` (200 a node). Nothing
+`{"type":"refused","project"?,"error"}`: `bad_project`, `bad_since`, `too_many_projects` (200 a node), or
+`read_failed`: the server couldn't read the project before the node was live, and it no longer follows it, so
+attach again. A read that fails once the node is live is tried again at the project's next change. Nothing
 polls: a project's room tells the person's `NodeHub` when its log changes, and the hub reads what each node
 following it hasn't been sent.
 

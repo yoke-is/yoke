@@ -170,7 +170,10 @@ export class NodeHub extends DurableObject<NodeEnv> {
       try {
         do {
           this.dirty.delete(project);
-          for (const f of this.followers(project)) await this.send(project, f.node);
+          for (const f of this.followers(project)) {
+            // One node's failure mustn't end the round for the nodes after it.
+            await this.send(project, f.node).catch((e) => console.error("node send failed:", e));
+          }
         } while (this.dirty.has(project));
       } finally {
         this.pulling.delete(project);
@@ -189,12 +192,25 @@ export class NodeHub extends DurableObject<NodeEnv> {
       const ws = this.sockets(node)[0];
       if (!cursor || !ws) return;
       const { user } = ws.deserializeAttachment() as Attachment;
-      const read = (await rooms.get(rooms.idFromName(project)).nodeSince(user, cursor.since)) as { page: Page } | { error: string };
+      let read: { page: Page } | { error: string } | { failed: unknown };
+      try {
+        read = (await rooms.get(rooms.idFromName(project)).nodeSince(user, cursor.since)) as { page: Page } | { error: string };
+      } catch (failed) {
+        read = { failed };
+      }
       // Re-attached, detached or disconnected meanwhile: this read is stale.
       const now = this.sql.exec<{ since: number }>("SELECT since FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
       if (now?.since !== cursor.since || this.sockets(node)[0] !== ws) {
         if (now) continue;
         return;
+      }
+      if ("failed" in read) {
+        console.error("node read failed:", read.failed);
+        // A live node keeps its cursor and catches up at the project's next change. One still catching
+        // up would wait for a `live` that isn't coming, so it is told, and attaches again.
+        if (cursor.live) return;
+        this.sql.exec("DELETE FROM cursors WHERE node = ? AND project = ?", node, project);
+        return post(ws, { type: "refused", project, error: "read_failed" });
       }
       if ("error" in read) {
         this.sql.exec("DELETE FROM cursors WHERE node = ? AND project = ?", node, project);

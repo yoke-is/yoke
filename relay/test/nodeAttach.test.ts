@@ -1,4 +1,4 @@
-import { runInDurableObject } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { beforeEach, expect, it, vi } from "vitest";
 import { call, mockClerk, project, requestId, type Msg, type Someone } from "./projectFixture";
 import { connect, nodeKey, pair } from "./nodeFixture";
@@ -141,4 +141,42 @@ it("refuses an attach it can't read", async () => {
   // A room that isn't a project, or doesn't exist.
   conn.send({ type: "attach", project: "0".repeat(32), since: 0 });
   expect(await conn.until("detached")).toEqual({ type: "detached", project: "0".repeat(32), reason: "no_project" });
+});
+
+/** Makes the next `n` project reads of `user`'s hub throw, as a failed room RPC would. */
+function failReads(user: string, n: number) {
+  return runInDurableObject(env.NODES.get(env.NODES.idFromName(user)), (hub) => {
+    const h = hub as unknown as { env: { ROOMS: unknown } };
+    const real = h.env.ROOMS as DurableObjectNamespace;
+    h.env = { ...h.env, ROOMS: {
+      idFromName: (name: string) => real.idFromName(name),
+      get: (id: DurableObjectId) => {
+        const room = real.get(id) as unknown as { nodeSince: (...a: unknown[]) => Promise<unknown> };
+        return { nodeSince: async (...a: unknown[]) => {
+          if (n-- > 0) throw new Error("room unreachable (test)");
+          return room.nodeSince(...a);
+        } };
+      },
+    } };
+  });
+}
+
+it("one node's failed read doesn't stop the others, and a failed attach is told", async () => {
+  const p = await project();
+  const [a, b] = [await (await mac(p.host)).open(), await (await mac(p.host)).open()];
+  await a.attach(p.room);
+  await b.attach(p.room);
+  await failReads(p.host.user, 1);
+  await task(p, p.host, "one");
+  // Whichever node's read failed, the other is still sent the event.
+  await vi.waitFor(() => expect([a, b].some((c) => titles(c.events(p.room)).includes("one"))).toBe(true), { timeout: 3000 });
+  // The failed one was live, so it keeps following and catches up at the next change.
+  await task(p, p.host, "two");
+  for (const c of [a, b]) await vi.waitFor(() => expect(titles(c.events(p.room))).toEqual(["one", "two"]), { timeout: 3000 });
+
+  const second = await another(p.host);
+  await failReads(p.host.user, 1);
+  a.send({ type: "attach", project: second, since: 0 });
+  expect(await a.until("refused", (m) => m.project === second)).toEqual({ type: "refused", project: second, error: "read_failed" });
+  expect(await a.attach(second)).toMatchObject({ type: "live", project: second });
 });
