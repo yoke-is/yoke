@@ -192,6 +192,25 @@ struct Saved {
 }
 
 impl Saved {
+    /// Takes in the project's people as they are now, and whether that changed anything. A name
+    /// once known stays hidden; the host's own name, never.
+    fn learn(&mut self, host: Option<String>, names: &[String]) -> bool {
+        let mut changed = host.is_some() && host != self.host;
+        if host.is_some() {
+            self.host = host;
+        }
+        for name in names {
+            if !self.names.contains(name) {
+                self.names.push(name.clone());
+                changed = true;
+            }
+        }
+        let host = self.host.clone();
+        let before = self.names.len();
+        self.names.retain(|name| Some(name) != host.as_ref());
+        changed || self.names.len() != before
+    }
+
     fn matches(&self, project: &str, target: &Target, room: &Room) -> bool {
         self.project == project
             && &self.target == target
@@ -641,18 +660,7 @@ impl Shares {
         let Some(at) = live_at(&shares, project, target, room) else {
             return Ok(());
         };
-        let share = &mut shares[at];
-        let mut changed = host.is_some() && host != share.host;
-        if host.is_some() {
-            share.host = host;
-        }
-        for name in names {
-            if !share.names.contains(name) && share.host.as_ref() != Some(name) {
-                share.names.push(name.clone());
-                changed = true;
-            }
-        }
-        if changed {
+        if shares[at].learn(host, names) {
             self.save(&shares)?;
         }
         Ok(())
@@ -755,11 +763,13 @@ impl Shares {
         first.map_or(Ok(()), Err)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn refresh(
         &self,
         project: &str,
         target: &Target,
         snapshot: &Snapshot,
+        people: &[String],
         room: &Room,
         api: &Api,
         may_send: &dyn Fn() -> bool,
@@ -773,6 +783,10 @@ impl Shares {
         let Some(at) = live_at(&shares, project, target, room) else {
             return Ok(false);
         };
+        // Someone who joined since is hidden from this pass on, as Hide sensitive data promises.
+        if shares[at].learn(None, people) {
+            self.save(&shares)?;
+        }
         // The refresh loop reads the tracker, not the window: it keeps the table the link was made with.
         let who = if snapshot.who.is_empty() {
             &shares[at].who
@@ -1168,7 +1182,7 @@ mod tests {
         // The refresh loop's snapshot comes from the tracker, with no table: the link's own is used.
         let (_, changed) = item(Kind::Task, "@Kite took it over.");
         assert!(store
-            .refresh(PROJECT, &target, &changed, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &changed, &[], &room, &api, &|| true)
             .unwrap());
         let put = incoming(&requests);
         assert_eq!(
@@ -1246,11 +1260,11 @@ mod tests {
         assert!(patch.starts_with("PATCH "));
         assert_eq!(body(&patch), serde_json::json!({ "visibility": "anyone" }));
         assert!(!reopened
-            .refresh(PROJECT, &target, &selected, &room, &api, active)
+            .refresh(PROJECT, &target, &selected, &[], &room, &api, active)
             .unwrap());
         let (_, changed) = item(Kind::Task, "new selected text");
         assert!(reopened
-            .refresh(PROJECT, &target, &changed, &room, &api, active)
+            .refresh(PROJECT, &target, &changed, &[], &room, &api, active)
             .unwrap());
         let put = incoming(&requests);
         assert!(put.starts_with("PUT "));
@@ -1335,7 +1349,7 @@ mod tests {
         assert_eq!(log(dir.path()).lines().count(), 1);
         assert!(restarted.live_items().unwrap().is_empty());
         assert!(!restarted
-            .refresh(PROJECT, &target, &changed, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &changed, &[], &room, &api, &|| true)
             .unwrap());
     }
 
@@ -1437,7 +1451,7 @@ mod tests {
         assert!(pending.pending == Some(LinkPending::Revoke));
         assert!(restarted.live_items().unwrap().is_empty());
         assert!(!restarted
-            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
             .unwrap());
         restarted.revoke(PROJECT, &target, &room, &api).unwrap();
         let second_delete = incoming(&requests);
@@ -1806,7 +1820,7 @@ mod tests {
         assert!(restarted.live_items().unwrap().is_empty());
         let (_, changed) = item(Kind::Task, "New snapshot");
         assert!(!restarted
-            .refresh(PROJECT, &target, &changed, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &changed, &[], &room, &api, &|| true)
             .unwrap());
         let restored = restarted
             .set_visibility(
@@ -1895,12 +1909,12 @@ mod tests {
             .unwrap();
         let _ = incoming(&requests);
         assert!(store
-            .refresh(PROJECT, &target, &changed, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &changed, &[], &room, &api, &|| true)
             .is_err());
         assert!(incoming(&requests).starts_with("PUT "));
         let restarted = Shares::new(dir.path().into());
         assert!(restarted
-            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
             .unwrap());
         let put = incoming(&requests);
         assert!(put.starts_with("PUT "));
@@ -2198,7 +2212,7 @@ mod tests {
         fs::write(dir.path().join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
         let store = Shares::new(dir.path().into());
         assert!(store
-            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
             .unwrap());
         let put = body(&incoming(&requests));
         assert_eq!(put["level"], "floor");
@@ -2346,7 +2360,7 @@ mod tests {
         assert!(requests.recv_timeout(Duration::from_millis(200)).is_err());
         // The next pass of the refresh loop seals it for members, as it is.
         assert!(store
-            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
             .unwrap());
         let put = body(&incoming(&requests));
         assert_eq!(put["level"], "none");
@@ -2354,13 +2368,14 @@ mod tests {
     }
 
     #[test]
-    fn someone_who_joined_after_the_link_was_made_is_hidden_from_then_on() {
+    fn someone_who_joined_after_the_link_was_made_is_hidden_at_the_next_refresh() {
         let dir = tempfile::tempdir().unwrap();
-        let (room, api, requests) = serve(2, |at, _| match at {
+        let (room, api, requests) = serve(3, |at, _| match at {
             0 => reply("201 Created", ""),
             _ => reply("204 No Content", ""),
         });
-        let (target, mut snapshot) = item(Kind::Task, "Pair with Quill Latecomer on it");
+        let (target, mut snapshot) =
+            item(Kind::Task, "Pair with Quill Latecomer, ask Hollis Quent");
         snapshot.host = Some("Hollis Quent".into());
         let store = Shares::new(dir.path().into());
         let link = store
@@ -2377,28 +2392,38 @@ mod tests {
             .unwrap();
         let sealed = body(&incoming(&requests));
         assert!(strings(&decrypt(&link, sealed["sealed"].as_str().unwrap())).contains("Quill"));
-        // Unchanged people change nothing; a new one is hidden at the next pass.
-        store
-            .learn_people(PROJECT, &target, &room, Some("Hollis Quent".into()), &[])
-            .unwrap();
+        // The refresh loop passes the room's members as they are now: no one new, nothing sent.
         assert!(!store
-            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
             .unwrap());
+        // Someone new is hidden at the next pass, without the host touching the link.
+        let people = ["Quill Latecomer".to_string()];
+        assert!(store
+            .refresh(PROJECT, &target, &snapshot, &people, &room, &api, &|| true)
+            .unwrap());
+        let page = strings(&decrypt(
+            &link,
+            body(&incoming(&requests))["sealed"].as_str().unwrap(),
+        ));
+        assert!(
+            !page.contains("Quill") && !page.contains("Latecomer"),
+            "{page}"
+        );
+        assert!(
+            page.contains("Hollis Quent"),
+            "the host's own name stays: {page}"
+        );
+        // A name known as one of the people that is now the host's is no longer hidden.
         store
-            .learn_people(
-                PROJECT,
-                &target,
-                &room,
-                Some("Hollis Quent".into()),
-                &["Quill Latecomer".into(), "Hollis Quent".into()],
-            )
+            .learn_people(PROJECT, &target, &room, Some("Quill Latecomer".into()), &[])
             .unwrap();
         assert!(store
-            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
             .unwrap());
-        let put = body(&incoming(&requests));
-        let page = strings(&decrypt(&link, put["sealed"].as_str().unwrap()));
-        assert!(!page.contains("Quill"), "{page}");
-        assert!(!page.contains("Latecomer"), "{page}");
+        let page = strings(&decrypt(
+            &link,
+            body(&incoming(&requests))["sealed"].as_str().unwrap(),
+        ));
+        assert!(page.contains("Quill Latecomer"), "{page}");
     }
 }
