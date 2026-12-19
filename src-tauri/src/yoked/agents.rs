@@ -181,9 +181,7 @@ impl Agents {
         for a in by_id.values_mut() {
             match a.life {
                 Life::Starting => a.life = Life::Unconfirmed,
-                // Still running from before the node restarted: it can still be stopped by pid,
-                // as long as that pid still leads the agent's own session.
-                Life::Running if !a.pid.is_some_and(still_ours) => a.life = Life::Exited,
+                Life::Running if !a.session_runs() => a.life = Life::Exited,
                 _ => {}
             }
         }
@@ -204,16 +202,27 @@ impl Agents {
         self.by_id.get(id)
     }
 
+    /// Every agent, one `running` shown as `exited` once nothing in its session runs. One still
+    /// running from before the node restarted stays `running`, with Stop, until it ends: the node
+    /// can't talk to it, but global Stop and the socket's agent check still count it.
     pub fn list(&self) -> Vec<Agent> {
-        self.by_id.values().cloned().collect()
+        self.by_id
+            .values()
+            .cloned()
+            .map(|mut a| {
+                if a.life == Life::Running && !a.session_runs() {
+                    a.life = Life::Exited;
+                }
+                a
+            })
+            .collect()
     }
 
     /// Every agent still running.
     pub fn running(&self) -> Vec<Agent> {
-        self.by_id
-            .values()
+        self.list()
+            .into_iter()
             .filter(|a| a.life == Life::Running)
-            .cloned()
             .collect()
     }
 
@@ -261,6 +270,13 @@ impl Agents {
             a.at = now_secs();
         }
         self.save()
+    }
+}
+
+impl Agent {
+    /// Whether anything in the session its pid leads still runs.
+    fn session_runs(&self) -> bool {
+        self.pid.is_some_and(tree::session_runs)
     }
 }
 

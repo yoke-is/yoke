@@ -341,6 +341,8 @@ const hiredCooks: { name: string; backend: string; swarm: string; model?: string
   ? [{ name: "Atlas", backend: "claude" }, { name: "Cedar", backend: "codex" }, { name: "Finch", backend: "claude" }]
       .map((cook) => ({ ...cook, swarm: JSON.stringify(["local", "yoke"]) })) : [];
 // Add agents → model choice per project and runtime, as agent-models.json keeps it.
+/** This Mac's node agents, as node_agents lists them: each one Add starts. */
+const mockNodeAgents: { id: string; name: string; project: string; life: string; runtime: string; at: number }[] = [];
 const mockModels = new Map<string, { model?: string; effort?: string }>();
 for (const cook of hiredCooks) registerMockAgent("01SEEDLOCAL", cook.name, cook.backend);
 // Add agents → account sign-in: `?signin=fail` ends in an error, `?signin=noemail` asks for a
@@ -2999,10 +3001,17 @@ mockIPC(async (cmd, args) => {
       };
     case "node_agent_start": {
       await new Promise((r) => setTimeout(r, 400));
+      mockNodeAgents.unshift({ id: `mock-${a.name}`, name: a.name, project: a.id, life: "running", runtime: "claude", at: Date.now() });
       return `mock-${a.name}`;
     }
-    case "node_agent_stop":
+    case "node_agent_stop": {
+      const agent = mockNodeAgents.find((n) => n.id === a.agent);
+      if (agent?.life !== "running") return "already_finished";
+      agent.life = "stopped";
       return "cancelled";
+    }
+    case "node_agents":
+      return mockNodeAgents.filter((n) => n.project === a.id);
     case "agent_hire": {
       await new Promise((r) => setTimeout(r, 800));
       if (hireMode === "error") throw { kind: "failed", message: "command failed: kitchen hire on local: no running kitchen" };
