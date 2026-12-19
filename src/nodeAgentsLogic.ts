@@ -31,7 +31,7 @@ export function nodeLife(life: string): { word: string; color: "green" | "amber"
   }
 }
 
-/** Whether Stop has anything of the agent's to end. */
+/** Whether Stop has anything of the agent's to end: one still starting is ended once spawned. */
 export function stoppable(a: NodeAgent): boolean {
-  return a.life === "running";
+  return a.life === "running" || a.life === "starting";
 }
