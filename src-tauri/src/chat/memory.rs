@@ -105,6 +105,9 @@ pub(super) fn server_of(
         .ok()
         .flatten()
         .ok_or("This Mac doesn't keep the project's room, so Yoke can't reach its server.")?;
+    if !crate::relay::trusted(&saved.relay, &crate::relay::base()) {
+        return Err(crate::rooms::UNTRUSTED.into());
+    }
     let token: crate::relay::Token =
         std::sync::Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()));
     Ok(crate::project_tasks::Project::new(
@@ -274,6 +277,37 @@ mod tests {
     }
 
     #[test]
+    fn stop_holds_a_memory_request_unnoted_until_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "ad", dir.path().to_str().unwrap());
+        let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let out = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&out).unwrap();
+        let body = serde_json::json!({"from": "AD", "key": "deploy-day", "text": "Fridays"});
+        fs::write(out.join("memory.a1.md"), format!("{MARKER}\n{body}")).unwrap();
+        let posted = |t: &Threads| {
+            t.load(&p.id)
+                .unwrap()
+                .into_iter()
+                .filter(|e| matches!(e, Event::Posted { .. }))
+                .count()
+        };
+        t.outbox_with_delivery(&rig.bridge, &p.id, false).unwrap();
+        assert_eq!(posted(&t), 0, "a stopped request said something");
+        // Read but not acknowledged: it stays claimed, to be read again.
+        assert!(
+            out.join("claimed/memory.a1.md").exists(),
+            "Stop took the request"
+        );
+        assert!(!out.join("sent/memory.a1.md").exists());
+        t.outbox(&rig.bridge, &p.id).unwrap();
+        assert_eq!(posted(&t), 1);
+        assert!(out.join("sent/memory.a1.md").exists());
+    }
+
+    #[test]
     fn the_outbox_says_why_an_unmoved_project_saved_nothing_and_takes_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let (notes, waiting) = from_the_outbox(dir.path());
@@ -297,10 +331,30 @@ mod tests {
         fs::create_dir_all(room.parent().unwrap()).unwrap();
         fs::write(
             &room,
-            r#"{"project":"P","relay":"https://relay.example","room":"r1"}"#,
+            r#"{"project":"P","relay":"https://yoke.is","room":"r1"}"#,
         )
         .unwrap();
         assert!(server_of(dir.path(), "P", &moved).is_ok());
+    }
+
+    #[test]
+    fn a_room_file_naming_a_server_yoke_doesnt_trust_gets_no_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let moved = crate::storage::Brief {
+            server_memory: true,
+            ..Default::default()
+        };
+        let room = crate::room::path(dir.path(), "P");
+        fs::create_dir_all(room.parent().unwrap()).unwrap();
+        fs::write(
+            &room,
+            r#"{"project":"P","relay":"http://127.0.0.1:9","room":"r1"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            server_of(dir.path(), "P", &moved).err().as_deref(),
+            Some(crate::rooms::UNTRUSTED)
+        );
     }
 
     #[test]
