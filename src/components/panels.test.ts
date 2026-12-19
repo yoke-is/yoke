@@ -706,6 +706,9 @@ describe("agents panel", () => {
     await vi.waitFor(() => expect(agents.frontDesks).toEqual({}));
     expect(call).toHaveBeenCalledWith("set_front_desk", { id: "p", cook: null });
     expect((await panel()).querySelector(".front-desk-saved")).toBeNull();
+    // A desk that left the swarm takes no chat (the lead gets it), so nothing is said.
+    agents.frontDesks = { p: "gone" };
+    expect((await panel()).querySelector(".front-desk-saved")).toBeNull();
   });
 });
 

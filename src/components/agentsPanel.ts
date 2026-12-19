@@ -123,7 +123,7 @@ export function agentsPanel(p: Project): HTMLElement {
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`), log), makeRemoteAgent(p), keepImproving(p), only ? null : savedFrontDesk(p), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)));
+  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`), log), makeRemoteAgent(p), keepImproving(p), only ? null : savedFrontDesk(p, st), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)));
 }
 
 /** The agents of a project on the server: those that have written in its chat, and whose each is. The
@@ -150,10 +150,12 @@ function personHead(g: OwnerGroup<AgentState>, guest: boolean): HTMLElement {
 }
 
 /** A Front desk an earlier version saved still takes the project's chat first: say so, with the way back
- *  to the Concierge, since the panel no longer offers the choice. */
-function savedFrontDesk(p: Project): HTMLElement | null {
+ *  to the Concierge, since the panel no longer offers the choice. One no longer in the swarm takes none:
+ *  the lead gets its messages. */
+function savedFrontDesk(p: Project, st: ReturnType<typeof state.status.get>): HTMLElement | null {
   const desk = agents.frontDesks[p.id];
   if (!desk || isGuestIn(p.id)) return null;
+  if (!st || typeof st !== "object" || !("agents" in st) || !st.agents.some((a) => a.name === desk && a.role !== "sous")) return null;
   const back = button("Send them to the Concierge", () => void clearFrontDesk(p.id), "front-desk-clear");
   if (agents.clearingFrontDesk.has(p.id)) back.setAttribute("disabled", "");
   return h("p", { class: "note front-desk-saved" }, `Messages that name no agent go to ${agentName(p, { name: desk }, agents.aliases[p.id])} first. `, back);
