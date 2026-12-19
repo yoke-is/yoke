@@ -1,5 +1,5 @@
-// An agent's side panel, opened from its pill: what it works on now, its live screen for the
-// host, and the lines it sent or was sent on the agents' thread lately.
+// An agent's side panel, opened from its pill: what it works on now and, for the host, its live
+// screen and the lines it sent or was sent on the agents' thread lately.
 import "./agentPanel.css";
 import { Bot } from "lucide";
 import { render, state } from "../app";
@@ -85,12 +85,14 @@ function details(p: Project, a: AgentState, shown: string, view: string): HTMLEl
     bead ? taskPill(bead, beadProject, named ? first : undefined) : null,
     h("p", { class: doing ? "agent-panel-doing" : "agent-panel-doing muted" }, doing || "Nothing right now."),
     held ? h("p", { class: "agent-panel-held", ...(why ? { title: why } : {}) }, held) : null);
-  // The host watches the agent's screen; an invited person sees its task and lines only.
-  const screen = isGuestIn(p.id) ? null : h("section", { class: "agent-panel-screen" },
+  // The host watches the agent's screen and reads its lines. An invited person sees its task only:
+  // rooms never send them the agents' thread, so an empty list there would say something false.
+  if (isGuestIn(p.id)) return [h("p", { class: "agent-panel-facts muted" }, facts), work];
+  const screen = h("section", { class: "agent-panel-screen" },
     h("h4", {}, "Screen"),
     button([agentPreview(p.id, a.name), previewOf(p.id, a.name).length ? null : h("span", { class: "hint" }, previewFailing(p.id, a.name) ? "Can't read the screen" : "Show the live screen")], () => openLive(p, a.name), "peek agent-panel-peek"),
     button("Open live view", () => openLive(p, a.name), "link"));
-  return [h("p", { class: "agent-panel-facts muted" }, facts), work, ...(screen ? [screen] : []), activity(p, a, shown)];
+  return [h("p", { class: "agent-panel-facts muted" }, facts), work, screen, activity(p, a, shown)];
 }
 
 function activity(p: Project, a: AgentState, shown: string): HTMLElement {
@@ -99,8 +101,7 @@ function activity(p: Project, a: AgentState, shown: string): HTMLElement {
   const rows = lines.map(({ event, way, other }) => h("li", { class: "agent-panel-line" },
     h("span", { class: "muted" }, `${way === "to" ? "To" : "From"} ${other} · ${ago(now - event.at)}`),
     h("span", {}, firstLine(event.text, 160))));
-  // Invited people never get the agents' thread, so its log isn't theirs to open.
-  const log = isGuestIn(p.id) ? null : button("Agent-to-agent chat log", () => { openFor = null; openAgentChatLog(p.id); }, "link");
+  const log = button("Agent-to-agent chat log", () => { openFor = null; openAgentChatLog(p.id); }, "link");
   return h("section", { class: "agent-panel-activity" },
     h("h4", {}, "Recent activity"),
     rows.length ? h("ul", {}, ...rows) : h("p", { class: "muted" }, `No lines from or to ${shown} yet.`),

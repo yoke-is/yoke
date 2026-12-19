@@ -69,7 +69,7 @@ it("says so when the agent has left the roster", async () => {
   expect(agentPanel(project as never)!.textContent).toContain("Atlas isn't among Yoke's agents now.");
 });
 
-it("shows an invited person the task and lines, but not the screen or the agents' log", async () => {
+it("shows an invited person the task, but not the screen or the agents' thread, which rooms never send them", async () => {
   await setUp();
   guest.on = true;
   const { agentPanel, openAgentPanel } = await import("./agentPanel");
@@ -77,6 +77,8 @@ it("shows an invited person the task and lines, but not the screen or the agents
   const panel = agentPanel(project as never)!;
   expect(panel.querySelector('.agent-panel-work [data-bead-id="yoke-42"]')).not.toBeNull();
   expect(panel.querySelector(".agent-panel-screen")).toBeNull();
+  expect(panel.querySelector(".agent-panel-activity")).toBeNull();
+  expect(panel.textContent).not.toContain("No lines from or to");
   expect([...panel.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Agent-to-agent chat log");
 });
 
