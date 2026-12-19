@@ -17,15 +17,17 @@ Mac, and how".
 
 ## D2. A Mac runs agents only for its own signed-in person
 
-In a moved project, any member's Mac may run agents: that person's own, on their own agent logins and
-in their own copy of the code. It takes only requests addressed to that person's agents, and only
-they can take one (`setRequest` in `relay/src/projectLog.ts`). Nothing another member does runs on it
-otherwise, and a Viewer's agents are sent nothing. The server's part is built; no app runs agents this way yet.
+In a moved project, any member's Mac may run agents: that person's own, on their own agent logins
+and in their own copy of the code. It takes only requests addressed to that person's agents, and
+only they can take one (`setRequest` in `relay/src/projectLog.ts`). Nothing another member does runs
+on it otherwise, and a Viewer's agents are sent nothing. The server's part is built; no app runs
+agents this way yet.
 
-In a project not moved, a Mac that only joins runs no tools. A joined project is drawn from the host's frames, and its messages go out as sealed `send` frames
-for the host to act on. A Mac that only joins never runs or looks for kitchen, `bd` or other tools
-(the top of `src-tauri/src/guest.rs`, the `guest` flag in `src-tauri/src/bridge.rs`); one that
-hosts projects of its own goes on hosting them.
+In a project not moved, a Mac that only joins runs no tools. A joined project is drawn from the
+host's frames, and its messages go out as sealed `send` frames for the host to act on. A Mac that
+only joins never runs or looks for kitchen, `bd` or other tools (the top of
+`src-tauri/src/guest.rs`, the `guest` flag in `src-tauri/src/bridge.rs`); one that hosts projects of
+its own goes on hosting them.
 
 ## D3. The server is the one writer
 
@@ -35,16 +37,17 @@ their role on each write (`project()` in `relay/src/room.ts`). No Mac has to be 
 read or write. What stays the creator's alone: moving the project to the server, inviting,
 admitting and removing people (D13), and reading every private channel.
 
-The tasks are brought once from bd on the host's Mac, and the copies the room held are deleted only after every
-one has been read back and compared. After that, bd there is a read-only copy written from the
-server's log. A direct `bd` write is refused; one forced past that is put back to what the server says and
-named (`src-tauri/src/project_tasks.rs`). A comment forced in that way is the one thing not noticed.
-Pictures written into a comment too long for the server stay in that bd, with a note in their place.
+The tasks are brought once from bd on the host's Mac, and the copies the room held are deleted only
+after every one has been read back and compared. After that, bd there is a read-only copy written
+from the server's log. A direct `bd` write is refused; one forced past that is put back to what the
+server says and named (`src-tauri/src/project_tasks.rs`). A comment forced in that way is the one
+thing not noticed. Pictures written into a comment too long for the server stay in that bd, with a
+note in their place.
 
-In a project not moved, the host's app is the sole authority. Only the host's app talks to the swarm, reads the agents' replies and keeps
-the thread. It turns each `send` frame into a ticket for the project's Concierge or one of its
-agents, after checking who sent it, and broadcasts the thread, tasks and agents back
-(`src-tauri/src/room.rs`).
+In a project not moved, the host's app is the sole authority. Only the host's app talks to the
+swarm, reads the agents' replies and keeps the thread. It turns each `send` frame into a ticket for
+the project's Concierge or one of its agents, after checking who sent it, and broadcasts the thread,
+tasks and agents back (`src-tauri/src/room.rs`).
 
 ## D7. The server reads a moved project's content
 
@@ -56,15 +59,17 @@ without a key being handed over, and with one writer (D3).
 What keeps a private channel private is the server's access check, not a key. One rule, `channels()` in
 `relay/src/projectLog.ts`, decides which channels a person reads, and every read, replay and live event goes
 by it: a channel is open to everyone in the project unless it is for chosen people, and then
-only they and the project's creator see its messages or that it exists.
+only they and the project's creator see its messages or that it exists. A private channel is never opened to
+everyone afterwards, since that would show them what was said in it.
 
-The server never holds code, and never an agent login or a private key. It takes a message's words as they come
-and does nothing that depends on reading them, so a channel's messages could be sealed later without
-changing the log. Nothing seals them now.
+The server never holds code, and never an agent login or a private key. It takes a message's words
+as they come and does nothing that depends on reading them, so a channel's messages could be sealed
+later without changing the log. Nothing seals them now.
 
-In a project not moved, what the room carries is end-to-end encrypted. Frame bodies are sealed with the room key, and the relay carries ciphertext only
-(`src-tauri/src/seal.rs`). The two exceptions are the frames that hand an invited person the room
-key, wrapped so the relay can't read it (`src-tauri/src/keywrap.rs`).
+In a project not moved, what the room carries is end-to-end encrypted. Frame bodies are sealed with
+the room key, and the relay carries ciphertext only (`src-tauri/src/seal.rs`). The two exceptions
+are the frames that hand an invited person the room key, wrapped so the relay can't read it
+(`src-tauri/src/keywrap.rs`).
 
 ## D9. What acts with the host's own permissions stays the host's
 
@@ -117,11 +122,11 @@ drops a repeat by its id (`src-tauri/src/guest.rs`).
 
 ## D16. People sign in with Clerk; a Mac's node has a key of its own
 
-People are who Clerk says, in both kinds of project, and the server checks their token and that they are still in
-the project on every call, trusting Clerk's answer for at most 5 minutes (`caller()` in `relay/src/room.ts`).
-A node is a machine, not a person: it has its own key, made on that Mac and kept in its Keychain
-(`src-tauri/src/yoked/key.rs`), and no node or server route acts as its user. The server takes no node key
-yet: only a signed-in person's token works there.
+People are who Clerk says, in both kinds of project, and the server checks their token and that they
+are still in the project on every call, trusting Clerk's answer for at most 5 minutes (`caller()` in
+`relay/src/room.ts`). A node is a machine, not a person: it has its own key, made on that Mac and
+kept in its Keychain (`src-tauri/src/yoked/key.rs`), and no node or server route acts as its user.
+The server takes no node key yet: only a signed-in person's token works there.
 
 Yoke signs in to Clerk with OAuth and PKCE in the system browser, through a one-shot loopback
 listener on `127.0.0.1` (`src-tauri/src/auth.rs`).
