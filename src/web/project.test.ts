@@ -97,6 +97,15 @@ it('forgets the project, and stops trying, once the person is removed', async ()
   expect(f.sockets).toHaveLength(1);
 });
 
+it('names someone the relay sends with no name, and the person themselves by their own name', async () => {
+  const f = fixture();
+  f.answers['/members'] = { host: 'user_hana', members: [{ id: 'user_rio', name: '', role: 'collaborator', admitted: true }, { id: ME, name: '', role: 'collaborator', admitted: true }], seq: 5 };
+  f.answers['/channels/general/messages'] = { messages: [message(1, 'general', 'hi', {}, undefined, 'user_rio')] };
+  await f.start();
+  expect(f.p.members().map(m => m.name)).toEqual(['Someone with no name', 'Me Myself']);
+  expect(f.p.thread()[0]).toMatchObject({ text: 'hi', author: { name: 'Someone with no name' } });
+});
+
 it('reads nothing while waiting for Admit, and everything once let in', async () => {
   const f = fixture({ admitted: false }); await f.start();
   expect(f.texts()).toEqual([]);
