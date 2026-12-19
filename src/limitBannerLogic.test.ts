@@ -112,7 +112,9 @@ describe("limitBanner", () => {
     const unknown = token("u", "Unknown", null);
     expect(signedOutBanner([far, unknown], NOW)).toBeNull();
     const soon = token("b", "Night shift", NOW + 9 * day - 60);
-    expect(signedOutBanner([far, soon], NOW)).toEqual({ level: "warn", text: "The one-year token of Claude account “Night shift” ends in 9 days. Renew it in Settings.", key: JSON.stringify(["token:b"]) });
+    expect(signedOutBanner([far, soon], NOW)).toEqual({ level: "warn", text: "The one-year token of Claude account “Night shift” ends in 9 days. Renew it in Settings.", key: JSON.stringify(["token:b:14"]) });
+    // Closing the 14-day warning doesn't close the last day's.
+    expect(signedOutBanner([token("b", "Night shift", NOW + 3600)], NOW)!.key).toBe(JSON.stringify(["token:b:1"]));
     expect(signedOutBanner([token("b", "Night shift", NOW + 14 * day)], NOW)!.level).toBe("warn");
     expect(signedOutBanner([token("b", "Night shift", NOW + 14 * day + 1)], NOW)).toBeNull();
     const sooner = token("c", "Lab", NOW + 3600);
@@ -122,7 +124,7 @@ describe("limitBanner", () => {
     expect(signedOutBanner([ended, soon], NOW)).toEqual({
       level: "danger",
       text: "Claude account “Old” is signed out and needs to sign in again. The one-year token of Claude account “Night shift” ends in 9 days. Renew it in Settings.",
-      key: JSON.stringify(["d", "token:b"]),
+      key: JSON.stringify(["d", "token:b:14"]),
     });
   });
 

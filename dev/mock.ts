@@ -3267,7 +3267,7 @@ function saveSignin(label: string) {
   if (target) {
     Object.assign(target, { keychain: true, keeps_folder: true, token_ends: nowSec() + 365 * 86400, logged_in: true, sign_in: null, meter: null });
     signin = null;
-    return { state: "saved", account: target };
+    return { state: "saved", account: target, signed_in_as: target.email ?? undefined };
   }
   const acc = mockAccount(`01jnew${savedAccounts.length}`, provider, label, { email: provider === "claude" && label.includes("@") ? label : null });
   savedAccounts.push(acc);

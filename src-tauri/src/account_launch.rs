@@ -605,6 +605,7 @@ mod tests {
             expected_email: None,
             keychain: true,
             keeps_folder: true,
+            token_filed_at: None,
             keep_duplicate: false,
             trust_projects: None,
             trusted: Vec::new(),

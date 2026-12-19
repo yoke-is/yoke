@@ -57,6 +57,9 @@ pub enum Signin {
     /// Saved: hire on `account`.
     Saved {
         account: Account,
+        /// The email the sign-in was made as, when Yoke could read it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signed_in_as: Option<String>,
     },
     Failed {
         provider: String,
@@ -567,6 +570,7 @@ fn finish(
     token: Option<&str>,
     email: Option<String>,
 ) -> Signin {
+    let email_seen = email.clone();
     let saved = (|| -> io::Result<Account> {
         if let Some(tok) = token {
             account_launch::store_token(&s.id, label, tok)?;
@@ -589,7 +593,10 @@ fn finish(
         Ok(account) => {
             let _ = std::fs::remove_dir_all(s.dir.join(BIN));
             let _ = std::fs::remove_file(s.dir.join(URL_FILE));
-            Signin::Saved { account }
+            Signin::Saved {
+                account,
+                signed_in_as: email_seen,
+            }
         }
         Err(e) => Signin::Failed {
             provider: s.provider.clone(),
@@ -607,30 +614,54 @@ fn finish_target(store: &Store, s: &mut Session, token: &str) -> Signin {
     let Some(target) = s.target.clone() else {
         return Signin::Idle;
     };
-    let end = match target_mismatch(&target, folder_email(&s.dir).as_deref()) {
-        Some(message) => Signin::Failed {
-            provider: s.provider.clone(),
-            message,
-        },
-        None => match account_launch::store_token(&target.id, &target.label, token)
-            .and_then(|()| accounts::use_token(store, &target.id))
-        {
-            Ok(account) => Signin::Saved { account },
-            Err(e) => {
-                // A folder login keeps running on its folder; a renewal keeps what it filed.
-                if !target.keychain {
-                    account_launch::delete_token(&target.id);
-                }
-                Signin::Failed {
-                    provider: s.provider.clone(),
-                    message: e.to_string(),
-                }
-            }
-        },
-    };
+    let end = file_for(
+        &target,
+        &s.provider,
+        folder_email(&s.dir),
+        token,
+        account_launch::store_token,
+        |id| accounts::use_token(store, id),
+        account_launch::delete_token,
+    );
     let _ = std::fs::remove_dir_all(&s.dir);
     s.end = Some(end.clone());
     end
+}
+
+/// File `token`, signed in as `got`, for `target` with `keep` and switch the account onto it with
+/// `switch`. When switching fails, `delete` takes back a token filed for a folder login, which
+/// keeps running on its folder; a renewal keeps the new token, which works as the old one did.
+fn file_for(
+    target: &Account,
+    provider: &str,
+    got: Option<String>,
+    token: &str,
+    keep: impl FnOnce(&str, &str, &str) -> io::Result<()>,
+    switch: impl FnOnce(&str) -> io::Result<Account>,
+    delete: impl FnOnce(&str),
+) -> Signin {
+    let failed = |message: String| Signin::Failed {
+        provider: provider.into(),
+        message,
+    };
+    if let Some(message) = target_mismatch(target, got.as_deref()) {
+        return failed(message);
+    }
+    if let Err(e) = keep(&target.id, &target.label, token) {
+        return failed(e.to_string());
+    }
+    match switch(&target.id) {
+        Ok(account) => Signin::Saved {
+            account,
+            signed_in_as: got,
+        },
+        Err(e) => {
+            if !target.keychain {
+                delete(&target.id);
+            }
+            failed(e.to_string())
+        }
+    }
 }
 
 /// Why a token signed in as `got` can't be `target`'s: a different email than the one the
@@ -692,6 +723,20 @@ pub fn code(code: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Stop a token sign-in running for saved account `id`, so it can't finish after the account
+/// stopped using a token.
+pub fn cancel_for(id: &str) {
+    let mut g = lock();
+    if g.as_ref()
+        .and_then(|s| s.target.as_ref())
+        .is_some_and(|t| t.id == id)
+    {
+        if let Some(s) = g.take() {
+            forget_folder(s);
+        }
+    }
+}
+
 /// Stop the sign-in, if one is running, and forget what it made.
 pub fn cancel() {
     if let Some(s) = lock().take() {
@@ -727,6 +772,7 @@ mod tests {
             expected_email: Some("Am@Example.com".into()),
             keychain: false,
             keeps_folder: false,
+            token_filed_at: None,
             keep_duplicate: false,
             trust_projects: None,
             trusted: Vec::new(),
@@ -742,6 +788,89 @@ mod tests {
             ..acc
         };
         assert_eq!(target_mismatch(&unknown, Some("me@other.com")), None);
+    }
+
+    #[test]
+    fn a_token_for_a_saved_account_is_filed_then_switched_and_taken_back_only_for_a_folder_login() {
+        use std::cell::RefCell;
+        let folder = Account {
+            id: "01w".into(),
+            provider: "claude".into(),
+            label: "AmForge".into(),
+            dir: "/acc/w".into(),
+            expected_email: Some("am@example.com".into()),
+            keychain: false,
+            keeps_folder: false,
+            token_filed_at: None,
+            keep_duplicate: false,
+            trust_projects: None,
+            trusted: Vec::new(),
+        };
+        let renewing = Account {
+            keychain: true,
+            keeps_folder: true,
+            ..folder.clone()
+        };
+        let tok = "fake_token_0123456789abcdef";
+        let calls = RefCell::new(Vec::<String>::new());
+        let run = |target: &Account, got: Option<&str>, keep_ok: bool, switch_ok: bool| {
+            calls.borrow_mut().clear();
+            let end = file_for(
+                target,
+                "claude",
+                got.map(str::to_string),
+                tok,
+                |id, _, t| {
+                    assert_eq!(t, tok);
+                    calls.borrow_mut().push(format!("keep {id}"));
+                    if keep_ok {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other("Keychain refused"))
+                    }
+                },
+                |id| {
+                    calls.borrow_mut().push(format!("switch {id}"));
+                    if switch_ok {
+                        Ok(target.clone())
+                    } else {
+                        Err(io::Error::other("kitchen.json is read-only"))
+                    }
+                },
+                |id| calls.borrow_mut().push(format!("delete {id}")),
+            );
+            (end, calls.borrow().clone())
+        };
+        let (end, done) = run(&folder, Some("am@example.com"), true, true);
+        assert_eq!(done, ["keep 01w", "switch 01w"]);
+        assert!(
+            matches!(end, Signin::Saved { signed_in_as: Some(ref e), .. } if e == "am@example.com")
+        );
+        // An unreadable email is saved, and says so by naming none.
+        let (end, _) = run(&folder, None, true, true);
+        assert!(matches!(
+            end,
+            Signin::Saved {
+                signed_in_as: None,
+                ..
+            }
+        ));
+        // Another login: nothing filed.
+        let (end, done) = run(&folder, Some("me@other.com"), true, true);
+        assert!(matches!(end, Signin::Failed { .. }));
+        assert!(done.is_empty());
+        // The Keychain refused: nothing switched.
+        let (end, done) = run(&folder, Some("am@example.com"), false, true);
+        assert!(matches!(end, Signin::Failed { ref message, .. } if message == "Keychain refused"));
+        assert_eq!(done, ["keep 01w"]);
+        // The switch failed: a folder login's token is taken back; a renewal's new one stays.
+        let (_, done) = run(&folder, Some("am@example.com"), true, false);
+        assert_eq!(done, ["keep 01w", "switch 01w", "delete 01w"]);
+        let (end, done) = run(&renewing, Some("am@example.com"), true, false);
+        assert_eq!(done, ["keep 01w", "switch 01w"]);
+        assert!(
+            matches!(end, Signin::Failed { ref message, .. } if message == "kitchen.json is read-only")
+        );
     }
 
     #[test]
@@ -904,7 +1033,7 @@ mod tests {
                 provider: "codex".into()
             }
         );
-        let Signin::Saved { account } = name(&store, "Codex work").unwrap() else {
+        let Signin::Saved { account, .. } = name(&store, "Codex work").unwrap() else {
             panic!("not saved");
         };
         assert_eq!(

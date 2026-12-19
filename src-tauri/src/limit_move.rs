@@ -2263,6 +2263,7 @@ mod tests {
                 expected_email: None,
                 keychain: false,
                 keeps_folder: false,
+                token_filed_at: None,
                 keep_duplicate: false,
                 trust_projects: None,
                 trusted: Vec::new(),

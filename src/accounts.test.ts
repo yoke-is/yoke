@@ -101,7 +101,7 @@ describe("one-year tokens", () => {
       const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
         if (cmd === "accounts_list") return [saved ? { ...folder, keychain: true, keeps_folder: true, token_ends: now + 365 * day } : folder];
         if (cmd === "account_signin_start") return { state: "starting", provider: "claude" };
-        if (cmd === "account_signin_poll") return saved ? { state: "saved", account: { id: "w", provider: "claude", label: "AmForge" } } : { state: "open", provider: "claude", url: "https://claude.ai/oauth/authorize?x=1", code: null };
+        if (cmd === "account_signin_poll") return saved ? { state: "saved", account: { id: "w", provider: "claude", label: "AmForge" }, signed_in_as: "am@example.com" } : { state: "open", provider: "claude", url: "https://claude.ai/oauth/authorize?x=1", code: null };
         return args;
       });
       const el = accountsSection(call as never, () => now * 1000);
@@ -119,9 +119,9 @@ describe("one-year tokens", () => {
       expect(call).not.toHaveBeenCalledWith("account_signin_cancel");
       saved = true;
       await vi.advanceTimersByTimeAsync(1100);
-      expect(panel()?.textContent).toBe("AmForge now runs its agents on a one-year token. Agents already running switch at their next restart.");
+      expect(panel()?.textContent).toBe("AmForge now runs its agents on a one-year token. The token is for am@example.com. Agents already running switch at their next restart.");
       expect(el.querySelector('.account[data-id="w"] button.use-token')?.textContent).toBe("Renew token");
-      expect(el.querySelector('.account[data-id="w"] .token-cancel')?.textContent).toBe(TOKEN_NOT_CANCELLED);
+      expect(el.querySelector<HTMLButtonElement>('.account[data-id="w"] button.stop-token')?.title).toBe(TOKEN_NOT_CANCELLED);
       // Stop using token is the way back, and says what deleting the token doesn't do.
       saved = false;
       el.querySelector<HTMLButtonElement>('.account[data-id="w"] button.stop-token')!.click();

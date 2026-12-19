@@ -77,7 +77,8 @@ export function signedOutBanner(accounts: AccountView[], nowSec: number): LimitB
     const list = and(soon.map(accountName));
     lines.push(soon.length === 1 ? `The one-year token of ${list} ends ${when}. Renew it in Settings.` : `The one-year tokens of ${list} end within ${TOKEN_WARN_DAYS} days, the first ${when}. Renew them in Settings.`);
   }
-  const key = JSON.stringify([...out.map((a) => a.id).sort(), ...soon.map((a) => `token:${a.id}`).sort()]);
+  // A closed warning shows again once its token is down to its last day.
+  const key = JSON.stringify([...out.map((a) => a.id).sort(), ...soon.map((a) => `token:${a.id}:${daysLeft(a.token_ends!, nowSec) <= 1 ? 1 : TOKEN_WARN_DAYS}`).sort()]);
   return { level: out.length ? "danger" : "warn", text: lines.join(" "), key };
 }
 

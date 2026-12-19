@@ -30,10 +30,7 @@ try {
   await shown.waitFor();
   await shown.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/2-token-ending${tag}.png` });
-  if (!after) {
-    assert.deepEqual(errors, []);
-    process.exit(0);
-  }
+  if (after) {
   assert.match(await card('01jnight').locator('.token-line.warn').textContent(), /^Its one-year token ends in 9 days, on .+\. Renew it before then\.$/);
   assert.equal(await card('01jnight').locator('button.use-token').textContent(), 'Renew token');
   assert.match(await card('01jwork').locator('.token-line').textContent(), /^Runs on a one-year token until /);
@@ -48,13 +45,13 @@ try {
   await page.screenshot({ path: `${out}/3-token-signin${tag}.png` });
   await amforge.locator('input[name="signin-code"]').fill('mock-code');
   await amforge.getByRole('button', { name: 'Send code' }).click();
-  await amforge.getByText('DROdio AmForge now runs its agents on a one-year token.', { exact: false }).waitFor({ timeout: 6000 });
+  await amforge.getByText('DROdio AmForge now runs its agents on a one-year token. The token is for amforge@example.com.', { exact: false }).waitFor({ timeout: 6000 });
   await amforge.locator('button.use-token', { hasText: 'Renew token' }).waitFor();
   assert.match(await amforge.locator('.token-line').textContent(), /^Runs on a one-year token until /);
   assert.equal(await amforge.locator('.meter.signed-out').count(), 0);
   await amforge.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/4-token-saved${tag}.png` });
-  assert.ok((await amforge.locator('.token-cancel').textContent()).includes("doesn't cancel it at Anthropic"));
+  assert.ok((await amforge.locator('button.stop-token').getAttribute('title')).includes("doesn't cancel it at Anthropic"));
   // Stop using token puts it back on its folder login and says the token isn't cancelled.
   await amforge.locator('button.stop-token').click();
   await amforge.locator('button.use-token', { hasText: 'Use a one-year token' }).waitFor();
@@ -64,6 +61,7 @@ try {
   assert.equal(await amforge.locator('.token-line').count(), 0);
   await page.locator('.settings .accounts .notice').scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/5-token-stopped${tag}.png` });
+  }
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
