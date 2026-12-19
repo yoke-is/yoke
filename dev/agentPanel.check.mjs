@@ -1,5 +1,5 @@
 // Headless check: pressing an agent's pill in the chat opens that agent's side panel, with what it
-// works on, its screen and its recent lines; pressing the X closes it.
+// works on, its screen and its recent lines; the X and Escape close it.
 //   python3 scripts/check-ui.py -- node dev/agentPanel.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -38,6 +38,11 @@ try {
   assert.deepEqual(seen.headings, ['Working on', 'Screen', 'Recent activity']);
   await page.screenshot({ path: `${out}/agent-panel${tag}.png` });
   await panel.locator('.side-panel-close').click();
+  await panel.waitFor({ state: 'detached' });
+  await pill.click();
+  await panel.waitFor();
+  await page.locator('.chat-thread, .chat').first().click({ position: { x: 5, y: 5 } }).catch(() => {});
+  await page.keyboard.press('Escape');
   await panel.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
   console.log('ok', { out });

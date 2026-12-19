@@ -22,3 +22,8 @@ it("leaves out a same-named agent of another project and the host's own posts", 
   const host = line("h", 2, "Atlas", "AP", { from: { name: "Atlas", project: "p", person: true } });
   expect(recentActivity([elsewhere, host], "p", "Atlas", 10)).toEqual([]);
 });
+
+it("leaves out roster notes: an agent added or leaving sent nothing", () => {
+  const events = [line("t", 1, "sous", "Atlas", { activity: "ticket" }), line("h", 2, "sous", "Atlas", { activity: "hired" }), line("c", 3, "Atlas", "sous", { activity: "clocked_out" }), line("r", 4, "Atlas", "sous", { activity: "report" })];
+  expect(recentActivity(events, "p", "Atlas", 10).map((x) => x.event.id)).toEqual(["r", "t"]);
+});

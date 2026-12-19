@@ -50,6 +50,8 @@ function rosterIn(id: string): AgentState[] {
 
 /** The open agent panel beside `view`, or null while none is open there. */
 export function agentPanel(view: Project): HTMLElement | null {
+  // Another project on screen closes it, so coming back doesn't reopen a panel left behind.
+  if (openFor && openFor.view !== view.id) openFor = null;
   const open = agentPanelFor(view.id);
   if (!open) return null;
   const p = state.projects.find((x) => x.id === open.project);

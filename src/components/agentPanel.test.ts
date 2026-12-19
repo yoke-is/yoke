@@ -4,6 +4,11 @@ const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi
 vi.mock("../app", () => app);
 const openLive = vi.fn();
 vi.mock("./liveView", () => ({ openLive, liveCook: () => null, liveView: () => null }));
+const guest = vi.hoisted(() => ({ on: false }));
+vi.mock("../role", async (actual) => {
+  const real = await actual<typeof import("../role")>();
+  return { ...real, isGuestIn: (id: string) => guest.on || real.isGuestIn(id) };
+});
 
 const project = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const atlas = { name: "Atlas", role: "cook", backend: "claude", state: "busy", active: "t1" };
@@ -11,7 +16,7 @@ const atlas = { name: "Atlas", role: "cook", backend: "claude", state: "busy", a
 afterEach(async () => {
   const { chat } = await import("../chat");
   const { closeAgentPanel } = await import("./agentPanel");
-  closeAgentPanel();
+  closeAgentPanel(); guest.on = false;
   app.state.status.clear(); app.state.projects = []; openLive.mockClear();
   chat.threads.delete("p"); chat.beadClaims.delete("p"); chat.beadIds.delete("p");
 });
@@ -55,11 +60,29 @@ it("keeps the live view one press away for the host", async () => {
   expect(openLive).toHaveBeenCalledWith(project, "Atlas");
 });
 
-it("says so when the agent has left the roster, and shows nothing beside another project", async () => {
+it("says so when the agent has left the roster", async () => {
   await setUp();
   const { agentPanel, openAgentPanel } = await import("./agentPanel");
   openAgentPanel(project as never, "Atlas");
   app.state.status.set("p", { kitchen_id: "k", agents: [] });
   expect(agentPanel(project as never)!.textContent).toContain("Atlas isn't among Yoke's agents now.");
+});
+
+it("shows an invited person the task and lines, but not the screen or the agents' log", async () => {
+  await setUp();
+  guest.on = true;
+  const { agentPanel, openAgentPanel } = await import("./agentPanel");
+  openAgentPanel(project as never, "Atlas");
+  const panel = agentPanel(project as never)!;
+  expect(panel.querySelector('.agent-panel-work [data-bead-id="yoke-42"]')).not.toBeNull();
+  expect(panel.querySelector(".agent-panel-screen")).toBeNull();
+  expect([...panel.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Agent-to-agent chat log");
+});
+
+it("closes when another project is on screen, so coming back doesn't reopen it", async () => {
+  await setUp();
+  const { agentPanel, openAgentPanel } = await import("./agentPanel");
+  openAgentPanel(project as never, "Atlas");
   expect(agentPanel({ ...project, id: "q" } as never)).toBeNull();
+  expect(agentPanel(project as never)).toBeNull();
 });
