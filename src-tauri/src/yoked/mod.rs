@@ -275,8 +275,9 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     (State::Done, id.to_string())
 }
 
-/// Record what an agent's runtime said, for every attached client. Once its turn has ended, or
-/// it can't take one, its stdin closes and the runtime ends.
+/// Record what an agent's runtime said, for every attached client, with any secret it quotes
+/// hidden: a refused command line or a runtime's error can carry a token. Once its turn has
+/// ended, or it can't take one, its stdin closes and the runtime ends.
 fn heard(shared: &Shared, a: &Agent, stdin: &agents::Stdin, event: Event) {
     let (kind, mut body) = match event {
         Event::TurnEnded { outcome, text } => {
@@ -291,6 +292,7 @@ fn heard(shared: &Shared, a: &Agent, stdin: &agents::Stdin, event: Event) {
         Event::Refused(what) => ("agent.refused", json!({"text": what})),
         Event::Session(_) | Event::Ready | Event::TurnStarted | Event::Text(_) => return,
     };
+    body["text"] = crate::secrets::redact(body["text"].as_str().unwrap_or_default()).into();
     body["kind"] = kind.into();
     body["agent"] = a.id.clone().into();
     body["name"] = a.name.clone().into();

@@ -116,6 +116,13 @@ pub struct Start {
     pub autonomy: Option<Autonomy>,
 }
 
+/// A model or effort as runtimes and providers write them (`opus[1m]`, `provider/model`, a
+/// Bedrock id ending `:0`): 1 to 128 of letters, digits and `._-:/[]@`, not starting like a flag.
+fn runtime_word(v: &str) -> bool {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"._-:/[]@".contains(&b);
+    (1..=128).contains(&v.len()) && !v.starts_with('-') && v.bytes().all(allowed)
+}
+
 fn claude() -> String {
     "claude".into()
 }
@@ -129,7 +136,7 @@ impl Start {
             );
         }
         for v in [&self.model, &self.effort].into_iter().flatten() {
-            if !contract::valid_id(v.replace('.', "_").as_str()) || v.starts_with('-') {
+            if !runtime_word(v) {
                 return Err(format!("{v:?} isn't a model or effort the node takes"));
             }
         }
@@ -355,6 +362,9 @@ pub fn spawn(
         agent_end.as_raw_fd()
     };
     let mut cmd = Command::new(&launch.program);
+    for var in &launch.env_remove {
+        cmd.env_remove(var);
+    }
     cmd.args(&launch.args)
         .envs(&launch.env)
         .current_dir(folder)
