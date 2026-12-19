@@ -1278,6 +1278,82 @@ fn the_node_signs_in_pings_and_attaches_again_from_the_last_number_it_kept() {
     up.join().unwrap();
 }
 
+#[test]
+fn a_project_the_server_cant_read_is_attached_again_after_a_growing_wait() {
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let (l, server) = stand_in_server();
+    let mut c = Client::connected(&n);
+    let (a, b) = ("a".repeat(32), "b".repeat(32));
+    let r = c.ask("f1", "node.follow", json!({"projects": [a, b]}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    pair_with(&mut c, "p1", &server, &key.id());
+
+    let waits = super::uplink::Waits {
+        drop: (Duration::from_millis(50), Duration::from_secs(1)),
+        unread: (Duration::from_millis(300), Duration::from_secs(10)),
+        steady: Duration::from_secs(60),
+    };
+    let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let up = std::thread::spawn(move || super::uplink::uplink_with(&s, &q, waits));
+
+    // The server can't read `a`: each attach of it is answered `detached`, `unread`.
+    let mut ws = sign_in(&l, &key, "nonce-1");
+    let mut tries: Vec<Instant> = Vec::new();
+    let until = Instant::now() + Duration::from_secs(10);
+    while tries.len() < 4 {
+        assert!(
+            Instant::now() < until,
+            "`a` was attached {} times: a project the server couldn't read stays followed",
+            tries.len()
+        );
+        let f = frame(&mut ws);
+        if f["type"] == "ping" {
+            post(&mut ws, json!({"type": "pong"}));
+            continue;
+        }
+        assert_eq!(f["type"], "attach", "{f}");
+        let project = f["project"].as_str().unwrap().to_string();
+        if project == a {
+            tries.push(Instant::now());
+            post(
+                &mut ws,
+                json!({"type": "detached", "project": a, "reason": "unread"}),
+            );
+        } else {
+            post(
+                &mut ws,
+                json!({"type": "event", "project": b, "seq": 5, "kind": "stop"}),
+            );
+            post(&mut ws, json!({"type": "live", "project": b, "seq": 5}));
+        }
+    }
+    let gaps: Vec<Duration> = tries.windows(2).map(|w| w[1] - w[0]).collect();
+    for (i, g) in gaps.iter().enumerate() {
+        assert!(
+            *g >= Duration::from_millis(300 << i),
+            "wait {i} before attaching again was {g:?}: {gaps:?}"
+        );
+    }
+    assert!(gaps.windows(2).all(|w| w[1] > w[0]), "{gaps:?}");
+    // The other project caught up on the same connection, and `a` is still followed.
+    assert_eq!(n.shared.lock().follow.projects[&b], 5);
+    assert_eq!(n.shared.lock().follow.projects[&a], 0);
+    l.set_nonblocking(true).unwrap();
+    assert!(l.accept().is_err(), "the connection stayed up");
+    let _ = ws.close(None);
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
 /// Read what the node still sends until it closes the connection, within a few seconds.
 fn closes(ws: &mut ServerSide) {
     let until = Instant::now() + Duration::from_secs(3);
