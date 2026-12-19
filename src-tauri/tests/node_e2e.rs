@@ -83,8 +83,11 @@ impl Drop for Node {
                         .ok()
                         .and_then(|s| s.trim().parse::<i32>().ok())
                     {
-                        // SAFETY: kill only sends a signal, to a pid the stand-in wrote.
-                        unsafe { libc::kill(pid, libc::SIGKILL) };
+                        // Only one that still runs: an ended one's pid may be another's now.
+                        if running(pid) {
+                            // SAFETY: kill only sends a signal, to a pid the stand-in wrote.
+                            unsafe { libc::kill(pid, libc::SIGKILL) };
+                        }
                     }
                 }
             }
@@ -115,7 +118,12 @@ impl Node {
             .spawn()
             .unwrap();
         let node = Node { home, child };
-        node.wait_for("its socket", || node.dir().join("call.sock").exists());
+        // Its socket can be there a moment before it listens: ready once a call is answered.
+        node.wait_for("answer on its socket", || {
+            let ask = serde_json::json!({"request": "ready", "method": "agent.list"});
+            node.dir().join("call.sock").exists()
+                && node.call(ask).iter().any(|m| m["response"] == "ready")
+        });
         node
     }
 
@@ -153,12 +161,9 @@ impl Node {
             .spawn()
             .unwrap();
         let mut stdin = c.stdin.take().unwrap();
-        writeln!(
-            stdin,
-            r#"{{"request":"c0","method":"connect","versions":[1,1]}}"#
-        )
-        .unwrap();
-        writeln!(stdin, "{request}").unwrap();
+        // A call that ended early fails its write; what it printed says why.
+        let connect = r#"{"request":"c0","method":"connect","versions":[1,1]}"#;
+        let _ = writeln!(stdin, "{connect}\n{request}");
         drop(stdin);
         let mut stdout = c.stdout.take().unwrap();
         // one-shot: reads one call's output until it ends.
@@ -246,17 +251,14 @@ fn a_claude_agent_starts_reports_and_its_whole_tree_stops() {
     }
 
     let output = n.dir().join("agents/e2e-1/output.log");
-    let log = fs::read_to_string(&output).unwrap_or_default();
+    let log = fs::read_to_string(&output).unwrap_or_else(|e| panic!("{output:?}: {e}"));
     assert!(
         !log.contains(r#""type":"#),
         "the agent's stdout is in {output:?}: {log}"
     );
 
     let reported = n.events("a1").into_iter().any(|e| {
-        let e = e.to_string();
-        e.contains("agent.report")
-            && e.contains(r#""agent":"e2e-1""#)
-            && e.contains("stub reporting")
+        e["kind"] == "agent.report" && e["agent"] == "e2e-1" && e["text"] == "stub reporting"
     });
     assert!(reported, "no report from e2e-1 on its own connection");
 
@@ -265,9 +267,9 @@ fn a_claude_agent_starts_reports_and_its_whole_tree_stops() {
         "agent": "e2e-1"}),
     );
     assert_eq!(r["result"], "cancelled", "{r}");
-    for &p in &pids {
-        assert!(!running(p), "{p} of {pids:?} still runs");
-    }
+    n.wait_for("end of every process of the agent", || {
+        pids.iter().all(|&p| !running(p))
+    });
 }
 
 #[test]
@@ -280,16 +282,13 @@ fn a_codex_agent_answers_its_turn_and_ends() {
         "runtime": "codex"}),
     );
     assert_eq!(r["state"], "done", "{r}");
-    let of = |kind: &str, e: &Value| {
-        let s = e.to_string();
-        s.contains(kind) && s.contains(r#""e2e-2""#)
-    };
+    let of = |kind: &str, e: &Value| e["kind"] == kind && e["agent"] == "e2e-2";
     n.wait_for("agent.exited for e2e-2", || {
         n.events("a2").iter().any(|e| of("agent.exited", e))
     });
     let turn = n.events("a3").into_iter().find(|e| of("agent.turn", e));
-    let turn = turn.expect("no agent.turn for e2e-2").to_string();
-    assert!(turn.contains("codex stub answered"), "{turn}");
+    let turn = turn.expect("no agent.turn for e2e-2");
+    assert_eq!(turn["text"], "codex stub answered", "{turn}");
     let sent = fs::read_to_string(work.join("codex-in.txt")).unwrap();
     assert!(sent.contains(r#""permissions":"yoke-folder""#), "{sent}");
 }
