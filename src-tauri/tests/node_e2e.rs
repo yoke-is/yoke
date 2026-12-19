@@ -206,13 +206,15 @@ impl Node {
     }
 }
 
+/// Whether `pid` runs and isn't a zombie; never panics, since `Drop` asks it too.
 fn running(pid: i32) -> bool {
-    let out = Command::new("ps")
+    Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .output()
-        .unwrap();
-    let stat = String::from_utf8_lossy(&out.stdout);
-    !stat.trim().is_empty() && !stat.contains('Z')
+        .is_ok_and(|out| {
+            let stat = String::from_utf8_lossy(&out.stdout);
+            !stat.trim().is_empty() && !stat.contains('Z')
+        })
 }
 
 fn pid_in(f: &Path) -> i32 {
