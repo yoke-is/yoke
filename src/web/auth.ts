@@ -280,6 +280,19 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     await ended();
   }
 
+  /** Keep `name` on the account through the relay, which has Clerk change it, as the desktop app's
+   *  Edit profile does; the person this tab shows then carries it. */
+  async function setName(expected: string, name: unknown) {
+    await mustBe(expected);
+    const r = await reach(`${cfg.relay.replace(/\/$/, "")}/api/account`, { method: "PATCH", headers: { authorization: `Bearer ${await getAccessToken()}`, "content-type": "application/json" }, body: JSON.stringify({ name }) });
+    if (!r.ok) throw fail("account", r.status === 429 ? "Too many changes just now. Try again in a minute." : "Your name couldn't be changed. Try another.");
+    const kept = (await r.json().catch(() => null)) as { name?: unknown } | null;
+    const who = await whoIs();
+    if (!who || who.user_id !== expected) throw fail("account", ACCOUNT_CHANGED);
+    if (typeof kept?.name === "string" && kept.name.trim()) person = { ...who, name: kept.name };
+    return person ?? who;
+  }
+
   /** The `auth_*` commands, as the desktop app answers them. */
   async function answer(cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
     switch (cmd) {
@@ -290,6 +303,7 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       case "auth_cancel_sign_in": return;
       case "auth_sign_out": await signOut(); return;
       case "auth_delete_account": return deleteAccount(String(args.expectedUser), args.erases);
+      case "auth_set_name": return setName(String(args.expectedUser), args.name);
       case "auth_projects": return ((await read(String(args.expectedUser), "/api/account/projects")) as { projects: unknown }).projects;
       case "auth_project_read": {
         const { project, part } = args as { project: string; part: string };

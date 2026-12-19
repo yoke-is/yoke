@@ -21,7 +21,9 @@ import { admittedOwner, isGuestIn, onServer, shutOut, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
 import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
-import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from "./signin";
+import { accountFailure, personEdited, shownName, signedIn, signInAgain, signedInPerson, startSignIn, type Person } from "./signin";
+import { needsName } from "./joinNameLogic";
+import { askJoinName } from "./components/joinName";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
 import { serverPeople } from "./components/serverPeople";
@@ -240,8 +242,27 @@ export async function openBrowserRoom(id: string, start?: () => void) {
   }
 }
 
+/** Keep `name` on the signed-in person's account; null once saved, else the words to show. */
+async function saveName(name: string): Promise<string | null> {
+  const owner = signedInPerson()?.user_id;
+  if (!owner) return "You're signed out now. Sign in again, then join.";
+  try {
+    const after = await call<Person>("auth_set_name", { expectedUser: owner, name });
+    personEdited(after);
+    return needsName(after) ? "Your name couldn't be saved. Try another." : null;
+  } catch (e) {
+    return accountFailure(e);
+  }
+}
+
 async function joinRoom(invite: string, joined: () => void, failed: (error: UiError) => void) {
   if (busy) return;
+  // The host learns who joined from the account's name, so one without a name adds it first.
+  if (needsName(signedInPerson())) {
+    busy = true;
+    const named = await askJoinName(saveName).finally(() => (busy = false));
+    if (!named) return;
+  }
   busy = true;
   joinError = null;
   render();
@@ -308,7 +329,7 @@ function joinForm(joined: () => void): HTMLElement {
     joinError ? h("p", { class: "error" }, joinError) : null,
     h("div", { class: "actions" }, join),
   );
-  // The host sees the name from the guest's Clerk account; the guest doesn't type one.
+  // The host sees the name from the guest's Clerk account; the guest types one only when it has none.
   // `retried`: this is the attempt after signing in again, so a second refusal shows its error.
   const submit = (invite: string, retried = false): Promise<void> => joinRoom(invite, joined, (error) => {
     if (retried || !signInAgain(error, "join this project", () => void submit(invite, true))) joinError = error.message;

@@ -7,7 +7,7 @@ export async function browserAccess(request: Request, next: () => Promise<Respon
   const allowed = origin !== null && origins.includes(origin);
   if (/^\/api\/(rooms|projects)\/[0-9a-f]{32}\/ws$/.test(path) && origin !== null && !allowed)
     return Response.json({ error: "origin_not_allowed" }, { status: 403, headers: { "cache-control": "no-store" } });
-  const methods = path === "/api/health" ? ["GET"] : path === "/api/projects" ? ["GET"] : path === "/api/account" ? ["DELETE"] : path === "/api/account/projects" ? ["GET"]
+  const methods = path === "/api/health" ? ["GET"] : path === "/api/projects" ? ["GET"] : path === "/api/account" ? ["DELETE", "PATCH"] : path === "/api/account/projects" ? ["GET"]
     : /^\/api\/rooms\/[0-9a-f]{32}\/(redeem|leave)$/.test(path) ? ["POST"]
     : /^\/api\/projects\/[0-9a-f]{32}\//.test(path) ? ["GET", "POST", "PATCH", "DELETE"] : null;
   if (!methods) return next();
