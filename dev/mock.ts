@@ -176,7 +176,7 @@ import { version } from "../package.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
 import releasedNotes from "./whatsNewReleaseFixture.json";
 import { slugAlias } from "../src/addAgent";
-import { AGENT_SESSIONS_KEY, MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
+import { AGENT_SESSIONS_KEY, MOCK_TICKETS, mockAgentAliases, registerMockAgent, rowAutonomy, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
@@ -383,6 +383,17 @@ function mockVoices(): MockVoices {
 if (params.has("noauto") && !localStorage.getItem(AUTO_KEY)) localStorage.setItem(AUTO_KEY, "off");
 const autoUpdate = () => localStorage.getItem(AUTO_KEY) !== "off";
 const SWITCH_AT_KEY = "yoke-mock-switch-at";
+/** Settings → Usage limits: whether the watcher moves agents paused on a limit (off unless set). */
+const MOVE_PAUSED_KEY = "yoke-mock-move-paused";
+/** Agents kept paused on a limit from their ⋯ menu, as `[project, cook]` pairs. */
+const KEPT_PAUSED_KEY = "yoke-mock-kept-paused";
+const keptPaused = (): { project: string; cook: string }[] => {
+  try {
+    return (JSON.parse(localStorage.getItem(KEPT_PAUSED_KEY) ?? "[]") as [string, string][]).map(([project, cook]) => ({ project, cook }));
+  } catch {
+    return [];
+  }
+};
 const switchAt = () => Number(localStorage.getItem(SWITCH_AT_KEY) ?? 90);
 const updated = params.has("updated");
 // Settings > 1Password: `?op=missing|off|one|two|slow|odd` (default two accounts, like a person with
@@ -1368,7 +1379,15 @@ mockIPC(async (cmd, args) => {
       ? load().flatMap((p) => status.agents.filter((x) => x.role !== "sous").map((x) => ({ project: p.id, cook: x.name, ...(movedBack ? {} : { retry_at: Math.floor(Date.now() / 1000) + 2400 }) })))
       : [],
     switch_at: switchAt(),
+    move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true",
+    kept: keptPaused(),
   };
+  if (cmd === "agent_keep_paused") {
+    const rest = keptPaused().filter((k) => k.project !== a.project || k.cook !== a.cook);
+    const next = a.keep ? [...rest, { project: a.project, cook: a.cook }] : rest;
+    localStorage.setItem(KEPT_PAUSED_KEY, JSON.stringify(next.map((k) => [k.project, k.cook])));
+    return a.keep;
+  }
   // As limit_move::classify reads the sample swarm: everything but its own Claude agents stays.
   if (cmd === "agent_move_plan") {
     const project = load()[0]?.id ?? "01SEEDLOCAL";
@@ -1379,6 +1398,7 @@ mockIPC(async (cmd, args) => {
         : backend !== "claude" ? "codex"
         : x.owner !== DROdio ? "not_yours"
         : !limitPaused && !["idle", "busy"].includes(x.state) ? "not_running"
+        : keptPaused().some((k) => k.project === project && k.cook === x.name) ? "kept"
         : movedBack ? "held"
         : limitPaused || !switchAt() || (x.state === "idle" && !x.active && !x.queued) ? "in_place"
         : "replaced";
@@ -1783,7 +1803,7 @@ mockIPC(async (cmd, args) => {
         const task = /^\s*([A-Za-z0-9_.-]+)/.exec(MOCK_TICKETS[x.active ?? ""] ?? "")?.[1].replace(/\.+$/, "");
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
-      return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused).map(shared) };
+      return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
@@ -2564,6 +2584,9 @@ mockIPC(async (cmd, args) => {
     case "set_switch_at":
       localStorage.setItem(SWITCH_AT_KEY, String(a.percent));
       return a.percent;
+    case "set_move_paused":
+      localStorage.setItem(MOVE_PAUSED_KEY, String(a.on));
+      return a.on;
     case "set_agent_sessions":
       localStorage.setItem(AGENT_SESSIONS_KEY, a.on ? "on" : "off");
       return a.on;
@@ -2842,7 +2865,7 @@ mockIPC(async (cmd, args) => {
         medium: "Changes to what users see or how the product behaves, new endpoints with no auth or billing, dependency bumps, public privacy wording; reverts cleanly.",
         high: "Auth, API keys, billing and metering, storing or deleting user data, database migrations, public API contracts.",
         very_high: "Irreversible or acting outside our systems: destroying real data, rotating secrets or credentials, spending money, legal or privacy commitments, production infra changes that could lock people out, rewriting history on main, acting as DROdio with third parties.",
-      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", agent_sessions: localStorage.getItem(AGENT_SESSIONS_KEY) !== "off", bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
+      }, ...(params.has("autonomy-unreadable") ? { autonomy_instructions: [], autonomy_instructions_error: "Saved autonomy instructions could not be read." } : { autonomy_instructions: autonomyInstructions() }), sparkle: sparkle(), auto_update: autoUpdate(), switch_at: switchAt(), move_paused: localStorage.getItem(MOVE_PAUSED_KEY) === "true", backlog_sweep: localStorage.getItem(BACKLOG_SWEEP_KEY) === "true", agent_sessions: localStorage.getItem(AGENT_SESSIONS_KEY) !== "off", bots: bots(), guidelines: localStorage.getItem(GUIDELINES_KEY) ?? "", replacements: replacements(), instructions: defaultInstructions(), tools: { kitchen: "/Users/me/.local/bin/kitchen", bd: "/opt/homebrew/bin/bd", plow: "/Users/me/.local/bin/plow", ssh: "/usr/bin/ssh" } };
     case "set_replacements": {
       const rows = (a.rows as unknown as { heard: string; write: string }[]).map((r) => ({ heard: r.heard.trim(), write: r.write.trim() })).filter((r) => r.heard);
       localStorage.setItem(REPLACEMENTS_KEY, JSON.stringify(rows));
