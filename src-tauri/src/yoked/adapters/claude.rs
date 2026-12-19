@@ -39,7 +39,6 @@ impl Adapter for Claude {
             .map_err(|e| format!("couldn't write the agent's settings: {e}"))?;
         let mut args = vec![
             "-p".to_string(),
-            want.prompt.to_string(),
             "--output-format".into(),
             "stream-json".into(),
             "--verbose".into(),
@@ -58,6 +57,8 @@ impl Adapter for Claude {
                 args.extend([flag.into(), value.into()]);
             }
         }
+        // After `--`, a prompt such as `--settings=...` is the prompt, not an option.
+        args.extend(["--".into(), want.prompt.to_string()]);
         let env = [
             ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
             ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
@@ -143,7 +144,8 @@ mod tests {
         };
         let l = Claude.launch(d.path(), &want).unwrap();
         assert_eq!(l.program, "claude");
-        assert_eq!(&l.args[..2], ["-p", "work"]);
+        assert_eq!(l.args[0], "-p");
+        assert_eq!(&l.args[l.args.len() - 2..], ["--", "work"]);
         assert!(l.args.windows(2).any(|w| w == ["--model", "opus"]));
         for risky in [
             "--permission-mode",
