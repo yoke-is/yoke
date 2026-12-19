@@ -31,6 +31,7 @@ A task is not done until you have run the checks for what you touched and pasted
 - UI change that adds, removes or reorders cards or rows (Board cards, list items, panel rows): run every release scene before asking for review, `python3 scripts/check-ui.py --timeout 900 -- node scripts/screenshots/release-features.mjs --all --out "$(mktemp -d)"`. On a PR the scenes run only in the non-blocking `App screenshots` workflow, so a scene your change broke otherwise first fails in the merge queue. A scene or check that means one kind of row says so (`.card:not(.epic-card)`), not the first `.card`
 - Anything calling `kitchen`, `bd` or `ssh`: run `target/debug/yoke-roundtrip --isolated` (built with `--features dev-tools`). It runs the app's scripts in a throwaway home with stand-ins for `ssh` and `kitchen`, for a ticket and its reply, an agent request and its answer, and a request to a connected session and its answer, and never touches `~/.yoke` or a live agent. Against a local swarm too, if you have one, run it without `--isolated`
 - A bug fix comes with a test that fails without the fix
+- A test writes its expected values out (the numbers, the copy as a person reads it, or the recorded fact such as a name), never computed with the code under test: a mutation of that code moves the expectation with it, and the test still passes. Mutation-check each assert you rely on, not only the suite
 
 ## How we work
 - Brainstorm, plan, test first, implement, review.
