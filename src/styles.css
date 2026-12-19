@@ -457,6 +457,19 @@ input, select { font: inherit; color: inherit; }
 .channel-agents-edit, .channel-agents-undo, .channel-people-edit, .channel-people-undo { font-size: 12px; padding: 0 4px; }
 .channel-pick { display: flex; align-items: center; gap: 6px; }
 .channel-error { margin: 6px 4px 0; color: var(--danger); font-size: 12px; }
+.channel-row-line { flex: 1 1 100%; min-width: 0; display: flex; align-items: center; gap: 2px; }
+.channel-settings { flex: none; width: 22px; height: 22px; display: grid; place-items: center; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); cursor: pointer; }
+.channel-settings:hover, .channel-settings[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
+.channel-settings-form { display: flex; flex-direction: column; gap: 14px; }
+.channel-access { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; border: 0; }
+.channel-access legend { padding: 0 0 6px; color: var(--faint); font-size: 12px; }
+.channel-access-switch { display: inline-flex; align-self: flex-start; gap: 2px; padding: 2px; border-radius: var(--radius-control); background: rgba(21, 20, 15, 0.06); }
+.channel-access-public, .channel-access-private { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); font: inherit; cursor: pointer; }
+.channel-access-switch button[aria-pressed="true"] { background: var(--ink); color: var(--white); }
+.channel-access-switch button:disabled { opacity: 0.5; cursor: default; }
+.channel-settings-form .channel-note { font-size: 12px; }
+.channel-settings-form .channel-agents-choice, .channel-settings-form .channel-people-choice { font-size: 13px; gap: 4px; }
+.channel-settings-actions { display: flex; gap: 8px; }
 /* The prompt rail stands in for the scrollbar. */
 .thread { flex: 1; min-height: 0; overflow: auto; padding: 28px 16px 8px 0; position: relative; scrollbar-width: none; }
 .thread::-webkit-scrollbar { display: none; }

@@ -381,3 +381,92 @@ describe("whether a channel is for chosen people", () => {
     expect(panel.forChosenPeople("fc-unread", "c-people")).toBe(false);
   });
 });
+
+describe("a channel's settings panel", () => {
+  const people = [{ id: "m1", label: "Bo" }, { id: "m2", label: "Cy" }];
+  const cooks = [{ name: "ana", label: "Ana" }, { name: "eng1", label: "eng1" }];
+  const drawBoth = () => {
+    const side = panel.channelSettingsPanel(p);
+    document.body.replaceChildren(panel.channelsPanel(p, turns, new Set(), cooks, people), ...(side ? [side] : []));
+  };
+  const pressed = (kind: string) => document.querySelector(`.channel-access-${kind}`)?.getAttribute("aria-pressed");
+
+  it("opens from the gear of the channel on screen, and makes it private for chosen people or public again", async () => {
+    saved = { channels: [general, launch], placed: {} };
+    panel.choose("p", "general");
+    drawBoth();
+    // General is everyone's: no gear there.
+    expect(document.querySelector(".channel-settings")).toBeNull();
+    panel.choose("p", launch.id);
+    drawBoth();
+    expect(document.querySelectorAll(".channel-settings").length).toBe(1);
+    expect(document.querySelector(".channel-settings-panel")).toBeNull();
+    document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
+    drawBoth();
+    const side = document.querySelector(".channel-settings-panel")!;
+    expect(side.querySelector(".side-panel-head h3")?.textContent).toBe("launch");
+    // The switch comes first, and a public channel shows no list of people.
+    expect(side.querySelector(".channel-settings-form")!.firstElementChild?.classList.contains("channel-access")).toBe(true);
+    expect([pressed("public"), pressed("private")]).toEqual(["true", "false"]);
+    expect(side.querySelector(".channel-people-choice")).toBeNull();
+    expect(side.querySelector(".channel-note")?.textContent).toBe(panel.PUBLIC_NOTE);
+
+    // Private: choose Bo, Save.
+    document.querySelector<HTMLButtonElement>(".channel-access-private")!.click();
+    drawBoth();
+    expect([pressed("public"), pressed("private")]).toEqual(["false", "true"]);
+    expect(document.querySelector(".channel-settings-panel .channel-everyone")).toBeNull();
+    const bo = document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-person[value="m1"]')!;
+    bo.checked = true;
+    bo.dispatchEvent(new Event("change"));
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    await flush();
+    expect(app.call).toHaveBeenCalledWith("channel_people", { id: "p", channel: launch.id, people: ["m1"] });
+    // The agents weren't changed, so nothing was asked of them.
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "channel_agents")).toEqual([]);
+    drawBoth();
+    expect(document.querySelector(".channel-settings-panel")).toBeNull();
+    expect(document.querySelector('.channel-row[data-channel="c-launch"] .channel-people')?.textContent).toBe("for you + 1");
+
+    // Opened again it shows Private, with Bo ticked; Public and Save makes it everyone's again.
+    document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
+    drawBoth();
+    expect(pressed("private")).toBe("true");
+    expect(document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-person[value="m1"]')!.checked).toBe(true);
+    document.querySelector<HTMLButtonElement>(".channel-access-public")!.click();
+    drawBoth();
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_people", { id: "p", channel: launch.id });
+    drawBoth();
+    expect(document.querySelector('.channel-row[data-channel="c-launch"] .channel-people')).toBeNull();
+  });
+
+  it("changes which agents the channel holds, and Cancel changes nothing", async () => {
+    saved = { channels: [general, launch], placed: {} };
+    panel.choose("p", launch.id);
+    drawBoth();
+    document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
+    drawBoth();
+    const every = document.querySelector<HTMLInputElement>(".channel-settings-panel .channel-every")!;
+    every.checked = false;
+    every.dispatchEvent(new Event("change"));
+    drawBoth();
+    const ana = document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-agent[value="ana"]')!;
+    ana.checked = true;
+    ana.dispatchEvent(new Event("change"));
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    await flush();
+    expect(app.call).toHaveBeenLastCalledWith("channel_agents", { id: "p", channel: launch.id, agents: ["ana"] });
+    const calls = app.call.mock.calls.length;
+    drawBoth();
+    document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
+    drawBoth();
+    document.querySelector<HTMLButtonElement>(".channel-access-private")!.click();
+    drawBoth();
+    document.querySelector<HTMLButtonElement>(".channel-settings-cancel")!.click();
+    drawBoth();
+    expect(document.querySelector(".channel-settings-panel")).toBeNull();
+    expect(app.call.mock.calls.length).toBe(calls);
+  });
+});
