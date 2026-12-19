@@ -50,7 +50,7 @@ describe("tasks on the server", () => {
   it("refuses malformed fields, unknown tasks and unknown routes", async () => {
     const p = await project();
     const { id } = (await p.api(p.host, "POST", "/tasks", { title: "T" })).body;
-    for (const [body, code] of [[{ title: "" }, "bad_title"], [{ priority: 9 }, "bad_priority"], [{ labels: "x" }, "bad_labels"], [{ created_by: "someone" }, "bad_field"], [{ constructor: 1 }, "bad_field"], [{}, "no_change"], [{ id: "short", title: "x" }, "bad_id"], [{ agent: "", title: "x" }, "bad_agent"]] as const) {
+    for (const [body, code] of [[{ title: "" }, "bad_title"], [{ priority: 9 }, "bad_priority"], [{ labels: "x" }, "bad_labels"], [{ due_at: "2027-01-05" }, "bad_due_at"], [{ dependencies: [{ depends_on_id: "a", type: "parent-child" }] }, "bad_dependencies"], [{ created_by: "someone" }, "bad_field"], [{ constructor: 1 }, "bad_field"], [{}, "no_change"], [{ id: "short", title: "x" }, "bad_id"], [{ agent: "", title: "x" }, "bad_agent"]] as const) {
       expect((await p.api(p.host, "PATCH", `/tasks/${id}`, body)).body).toEqual({ error: code });
     }
     expect((await p.api(p.host, "PATCH", "/tasks/none", { title: "x" })).status).toBe(404);
@@ -59,7 +59,7 @@ describe("tasks on the server", () => {
     expect((await p.api(p.host, "GET", "/nothing")).status).toBe(404);
   });
 
-  it("moves a project's tasks here: the relay's sealed copy goes and no other is taken", async () => {
+  it("moves a project's tasks here: the relay's sealed copy goes only once the import is compared, and no other is taken", async () => {
     const p = await project({ moved: false });
     const ada = await p.member("ada");
     expect((await p.api(ada, "POST", "/tasks", { title: "Early" })).body).toEqual({ error: "tasks_not_here" });
@@ -70,11 +70,29 @@ describe("tasks on the server", () => {
     const kinds = () => runInDurableObject(p.stub, (_, ctx) => ctx.storage.sql.exec<{ t: string }>("SELECT json_extract(frame, '$.type') AS t FROM frames WHERE t IN ('beads', 'event')").toArray().map((r) => r.t));
     await vi.waitFor(async () => expect(await kinds()).toEqual(["beads", "event"]));
 
-    const tasks = [{ id: "yoke-1.2", title: "Old task", status: "in_progress", issue_type: "bug", priority: 0, assignee: "moss", labels: ["a"], parent: "yoke-1", dependencies: [{ depends_on_id: "yoke-1", type: "parent-child" }], created_at: "2026-12-01T00:00:00Z", created_by: "sous", updated_at: "2026-12-02T00:00:00Z", closed_at: null, rank: null, comments: [{ author: "moss", text: "Log: began", created_at: "2026-12-01T01:00:00Z" }] }];
+    const tasks = [{ id: "yoke-1.2", title: "Old task", status: "in_progress", issue_type: "bug", priority: 0, assignee: "moss", labels: ["a"], parent: "yoke-1", dependencies: [{ depends_on_id: "yoke-2", type: "blocks" }], notes: "n", metadata: { rank: 1 }, created_at: "2026-12-01T00:00:00Z", created_by: "sous", updated_at: "2026-12-02T00:00:00Z", started_at: "2026-12-01T00:30:00Z", comments: [{ author: "moss", text: "Log: began", created_at: "2026-12-01T01:00:00Z" }] }, { id: "yoke-1", title: "Epic" }];
+    const held = { tasks: 2, comments: 1 };
     const coOwner = await p.member("olive", "owner");
-    for (const who of [ada, coOwner]) expect((await p.api(who, "POST", "/import", { tasks })).body).toEqual({ error: "host_only" });
-    expect((await p.api(p.host, "POST", "/import", { tasks })).body).toEqual({ imported: 1, skipped: [] });
-    expect((await p.api(p.host, "POST", "/import", { tasks })).body).toEqual({ imported: 0, skipped: ["yoke-1.2"] });
+    for (const who of [ada, coOwner]) {
+      expect((await p.api(who, "POST", "/import", { tasks })).body).toEqual({ error: "host_only" });
+      expect((await p.api(who, "POST", "/import/finish", held)).body).toEqual({ error: "host_only" });
+      expect((await p.api(who, "GET", "/import")).body).toEqual({ error: "host_only" });
+    }
+    // An earlier try that stopped half way leaves nothing behind.
+    await p.api(p.host, "POST", "/import", { tasks: [{ id: "stale", title: "Stale" }], first: true });
+    expect((await p.api(p.host, "POST", "/import", { tasks: tasks.slice(0, 1), first: true })).body).toEqual({ tasks: 1, comments: 1 });
+    expect((await p.api(p.host, "POST", "/import", { tasks: tasks.slice(1) })).body).toEqual(held);
+    expect((await p.api(p.host, "GET", "/import")).body).toEqual({ tasks: [tasks[0], { ...tasks[1], comments: [] }], next: null });
+
+    // Until it is finished with the counts that were compared, nothing has moved and the old copy stays.
+    expect((await p.api(p.host, "POST", "/import/finish", { tasks: 1, comments: 1 })).body).toEqual({ error: "import_differs" });
+    expect((await p.api(p.host, "POST", "/tasks", { title: "Early" })).body).toEqual({ error: "tasks_not_here" });
+    expect((await p.api(ada, "GET", "/tasks")).body.tasks).toEqual([]);
+    expect(await kinds()).toEqual(["beads", "event"]);
+
+    const id = requestId();
+    expect((await p.api(p.host, "POST", "/import/finish", { id, ...held })).body).toEqual({ ...held, seq: 4 });
+    expect((await p.api(p.host, "POST", "/import/finish", { id, ...held })).body).toEqual({ ...held, seq: 4 });
     expect(await kinds()).toEqual(["event"]);
     old.send({ type: "beads", body: "sealed board" });
     expect(await old.until((m) => m.type === "error")).toMatchObject({ error: "tasks_on_server" });
@@ -82,13 +100,42 @@ describe("tasks on the server", () => {
     const { comments, ...fields } = tasks[0];
     const read = (await p.api(ada, "GET", "/tasks/yoke-1.2")).body;
     expect(read.task).toMatchObject(fields);
-    expect(read.comments).toMatchObject([{ by: p.host.user, data: { ...comments[0], imported: true } }]);
+    expect(read.comments).toMatchObject([{ by: p.host.user, data: { ...comments![0], imported: true } }]);
+    // It happens once.
+    for (const path of ["/import", "/import/finish"]) expect((await p.api(p.host, "POST", path, { tasks: [] })).body).toEqual({ error: "tasks_on_server" });
+    expect((await p.api(p.host, "GET", "/tasks")).body.tasks).toHaveLength(2);
   });
 
-  it("takes an import whole or not at all", async () => {
-    const p = await project();
-    expect((await p.api(p.host, "POST", "/import", { tasks: [{ id: "a", title: "Fine" }, { id: "b" }] })).status).toBe(400);
-    expect((await p.api(p.host, "GET", "/tasks")).body).toEqual({ tasks: [], seq: 0 });
+  it("takes a batch whole or not at all, and names the task it refuses", async () => {
+    const p = await project({ moved: false });
+    const send = async (...tasks: Record<string, unknown>[]) => (await p.api(p.host, "POST", "/import", { tasks })).body;
+    const fine = { id: "a", title: "Fine" };
+    expect(await send(fine, { id: "b" })).toEqual({ error: "bad_title", task: "b" });
+    expect(await send(fine, { id: "b", title: "B", comments: [{ author: "x", text: "y" }] })).toEqual({ error: "bad_comments", task: "b" });
+    expect(await send(fine, { id: "b", title: "B", owner: "x" })).toEqual({ error: "bad_field", task: "b" });
+    expect(await send(fine, fine)).toEqual({ error: "task_twice", task: "a" });
+    expect((await p.api(p.host, "GET", "/import")).body).toEqual({ tasks: [], next: null });
+  });
+
+  it("reads a big import back in pages", async () => {
+    const p = await project({ moved: false });
+    const big = (id: string) => ({ id, title: id, notes: "x".repeat(60_000), comments: Array.from({ length: 9 }, () => ({ author: "moss", text: "y".repeat(60_000), created_at: "2026-12-01T00:00:00Z" })) });
+    for (const id of ["a", "b", "c"]) expect((await p.api(p.host, "POST", "/import", { tasks: [big(id)] })).status).toBe(200);
+    const first = (await p.api(p.host, "GET", "/import")).body;
+    expect(first.tasks.map((t: any) => t.id)).toEqual(["a", "b"]);
+    const rest = (await p.api(p.host, "GET", `/import?after=${first.next}`)).body;
+    expect([rest.tasks.map((t: any) => t.id), rest.next]).toEqual([["c"], null]);
+  });
+
+  it("sends a client that is already live the tasks an import brought", async () => {
+    const p = await project({ moved: false });
+    const c = await socket(p.room, p.host);
+    await c.until((m) => m.type === "live");
+    await p.move(Array.from({ length: PAGE_EVENTS + 1 }, (_, i) => ({ id: `t${i}`, title: "x" })));
+    expect(await c.until((m) => m.type === "more")).toEqual({ type: "more", seq: PAGE_EVENTS });
+    c.send({ type: "attach" });
+    await c.until((m) => m.type === "live" && m.seq === PAGE_EVENTS + 1);
+    expect(c.events().map((e) => e.seq)).toEqual(Array.from({ length: PAGE_EVENTS + 1 }, (_, i) => i + 1));
   });
 });
 
@@ -113,10 +160,8 @@ describe("attach since N", () => {
   });
 
   it("pages a long history, with no gap or repeat for what happens meanwhile", async () => {
-    const p = await project();
-    for (let batch = 0; batch < 3; batch++) {
-      await p.api(p.host, "POST", "/import", { tasks: Array.from({ length: 200 }, (_, i) => ({ id: `t${batch}-${i}`, title: "x" })) });
-    }
+    const p = await project({ moved: false });
+    await p.move(Array.from({ length: 600 }, (_, i) => ({ id: `t${i}`, title: "x" })));
     const c = await socket(p.room, p.host);
     expect(await c.until((m) => m.type === "more")).toEqual({ type: "more", seq: PAGE_EVENTS });
     await p.api(p.host, "POST", "/tasks", { title: "Meanwhile" });

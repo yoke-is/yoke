@@ -56,7 +56,17 @@ export async function project({ moved = true } = {}) {
   expect(room).toMatch(/^[0-9a-f]{32}$/);
   const api = (who: Someone | null, method: string, path: string, body?: Msg) =>
     call(who, method, `/api/projects/${room}${path}`, body && { id: requestId(), ...body });
-  if (moved) expect((await api(host, "POST", "/import", { tasks: [] })).status).toBe(200);
+  /** Moves the project here with `tasks`, in batches as a Mac sends them. */
+  const move = async (tasks: Msg[]) => {
+    let held: Msg = {};
+    for (let i = 0; i === 0 || i < tasks.length; i += 200) {
+      const sent = await api(host, "POST", "/import", { tasks: tasks.slice(i, i + 200), ...(!i && { first: true }) });
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+      held = sent.body;
+    }
+    expect((await api(host, "POST", "/import/finish", held)).status).toBe(200);
+  };
+  if (moved) await move([]);
   const rooms = (method: string, path: string, body?: Msg) => call(host, method, `/api/rooms/${room}${path}`, body);
   const join = async (who: Someone, role: string, admit = true) => {
     const { body } = await rooms("POST", "/invites", { role });
@@ -68,7 +78,7 @@ export async function project({ moved = true } = {}) {
     await join(who, role, admit);
     return who;
   };
-  return { room: room as string, host, api, rooms, join, member, stub: env.ROOMS.get(env.ROOMS.idFromName(room)) };
+  return { room: room as string, host, api, move, rooms, join, member, stub: env.ROOMS.get(env.ROOMS.idFromName(room)) };
 }
 
 /** A socket that keeps what it is sent. `log` connects to the project's log, else to the room's frames. */
