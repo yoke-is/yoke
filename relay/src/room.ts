@@ -4,6 +4,7 @@ import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
 import { EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch, readEpochs, readKeyRows, writeKeyRows } from "./roomKeys";
+import { ProjectLog, Refused, authored, type Answer, type Event, type LogEnv } from "./projectLog";
 import { cleanName } from "./text";
 export { cleanName };
 import {
@@ -151,9 +152,12 @@ interface Attachment {
    *  whose leaving puts them under the cap. While it is still there, another is refused without
    *  counting the backlog again. */
   heldFull?: { ask?: number; other?: number };
+  /** A client of the project's log, which gets its events and none of the room's frames: still being
+   *  sent what it missed, up to `since`, or up to date and sent each event as it happens. */
+  log?: "behind" | "live";
 }
 
-interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv {
+interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv {
   AUTH_TIMEOUT_MS?: string;
   DEPLOY_LOGIN_ORIGIN?: string;
   DIRECTORY: DurableObjectNamespace<Directory>;
@@ -199,6 +203,7 @@ export class Room extends DurableObject<RoomEnv> {
   private seq: number;
   /** The room's tables are known to exist: only destroy() removes them. */
   private made = false;
+  private projectLog?: ProjectLog;
 
   constructor(ctx: DurableObjectState, env: RoomEnv) {
     super(ctx, env);
@@ -612,7 +617,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!this.meta("owner")) {
       // A client that was away when the room was deleted reconnects here: close its socket the
       // way a delete closes open ones, so it stops retrying. Nothing is stored for the socket.
-      if (pathname === "/ws" && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      if ((pathname === "/ws" || pathname === "/project/ws") && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
         const [client, server] = Object.values(new WebSocketPair());
         server.accept();
         server.close(CLOSE_DELETED, "room deleted");
@@ -625,6 +630,11 @@ export class Room extends DurableObject<RoomEnv> {
     if (pathname === "/ws") {
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return error("upgrade_required", 426);
       return this.accept();
+    }
+    if (pathname.startsWith("/project/")) {
+      const response = await this.project(request, pathname.slice("/project".length));
+      if (response.status !== 101) response.headers.set("cache-control", "no-store");
+      return response;
     }
     if (pathname === "/redeem" && method === "POST") return this.redeem(request);
     if (pathname === "/leave" && method === "POST") return this.leave(request);
@@ -756,6 +766,105 @@ export class Room extends DurableObject<RoomEnv> {
     return error("not_found", 404);
   }
 
+  /** The project's log, made when the project first uses it. */
+  private get log(): ProjectLog {
+    return (this.projectLog ??= new ProjectLog(this.ctx.storage, this.env, (event) => this.tell(event)));
+  }
+
+  /** What `user` may do in the project now: the creator and invited Owners everything, undefined for
+   *  anyone not let in. */
+  private access(user: string): RoomRole | undefined {
+    const owner = this.meta("owner");
+    if (!owner) return undefined;
+    if (user === owner) return "owner";
+    return this.sql.exec<{ role: RoomRole }>("SELECT role FROM members WHERE id = ? AND admitted = 1", user).toArray()[0]?.role;
+  }
+
+  /** The project API (`/api/projects/<id>/…`): every client reads and writes the log here. */
+  private async project(request: Request, path: string): Promise<Response> {
+    if (this.meta("kind") !== "project") return error("not_found", 404);
+    const method = request.method;
+    if (path === "/ws") {
+      if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return error("upgrade_required", 426);
+      return this.accept("behind");
+    }
+    const caller = await this.caller(request);
+    if (caller instanceof Response) return caller;
+    const read = method === "GET" ? null : await jsonWithin<unknown>(request, MAX_BODY);
+    if (read instanceof Response) return read;
+    // No await from here on, so a Remove or a new role that landed meanwhile counts.
+    const role = this.access(caller.user);
+    if (!role) return error("not_member", 403);
+    try {
+      const { status, body } = method === "GET"
+        ? this.readProject(path, new URL(request.url).searchParams)
+        : this.writeProject(method, path, caller.user, role, read?.body);
+      return json(body, status);
+    } catch (e) {
+      if (e instanceof Refused) return error(e.code, e.status);
+      throw e;
+    }
+  }
+
+  private readProject(path: string, query: URLSearchParams): Answer {
+    if (path === "/events") {
+      const since = Number(query.get("since") ?? 0);
+      if (!Number.isSafeInteger(since) || since < 0) throw new Refused("bad_since", 400);
+      return { status: 200, body: this.log.since(since) };
+    }
+    if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), seq: this.log.head() } };
+    const task = /^\/tasks\/([\w.-]+)$/.exec(path);
+    if (task) return { status: 200, body: this.log.task(task[1]) };
+    throw new Refused("not_found", 404);
+  }
+
+  private writeProject(method: string, path: string, user: string, role: RoomRole, body: unknown): Answer {
+    if (role === "viewer") throw new Refused("viewer", 403);
+    const { author, id, fields } = authored(user, body);
+    const route = `${method} ${path}`;
+    if (route === "POST /import") {
+      if (user !== this.meta("owner")) throw new Refused("host_only", 403);
+      return this.log.once(author, id, () => {
+        const answer = this.log.importTasks(author, fields.tasks);
+        // From here the log holds the project's tasks, so the sealed copy the host's app sent goes
+        // and no other is taken.
+        this.setMeta("tasks_on_server", "1");
+        this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.type') = 'beads'");
+        return answer;
+      });
+    }
+    const task = /^(POST|PATCH) \/tasks(?:\/([\w.-]+?)(\/comments)?)?$/.exec(route);
+    if (!task) throw new Refused("not_found", 404);
+    const [, verb, ref, comments] = task;
+    const run = verb === "POST" && !ref ? () => this.log.createTask(author, fields)
+      : verb === "POST" && comments ? () => this.log.comment(author, ref, fields)
+      : verb === "PATCH" && ref && !comments ? () => this.log.changeTask(author, ref, fields)
+      : null;
+    if (!run) throw new Refused("not_found", 404);
+    if (!this.meta("tasks_on_server")) throw new Refused("tasks_not_here", 409);
+    return this.log.once(author, id, run);
+  }
+
+  /** Passes an event to every client of the log that is up to date; the others get it as they catch up. */
+  private tell(event: Event) {
+    const text = JSON.stringify({ type: "event", ...event });
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as Attachment;
+      if (att.log === "live" && att.admitted) post(ws, text);
+    }
+  }
+
+  /** Sends a client of the log a page of what it missed. It asks for the next one when there is more,
+   *  so a long history never piles up in memory; after the last it is live. */
+  private catchUp(ws: WebSocket, att: Attachment) {
+    const { events, seq, more } = this.log.since(att.since ?? 0);
+    for (const event of events) post(ws, JSON.stringify({ type: "event", ...event }));
+    att.since = seq;
+    att.log = more ? "behind" : "live";
+    ws.serializeAttachment(att);
+    post(ws, JSON.stringify({ type: att.log === "live" ? "live" : "more", seq }));
+  }
+
   /** Key rows (`/keys`) and epoch announcements (`/epochs`, `/epochs/:epoch`) of a project room, for
    *  its host and admitted members. Who may write what is in `roomKeys.ts`. */
   private async keys(request: Request, pathname: string): Promise<Response> {
@@ -861,6 +970,7 @@ export class Room extends DurableObject<RoomEnv> {
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     this.made = false;
+    this.projectLog = undefined;
     this.seq = 0;
     return new Response(null, { status: 204 });
   }
@@ -939,7 +1049,8 @@ export class Room extends DurableObject<RoomEnv> {
         if (raised && att.admitted) {
           att.admitted = false;
           // On the next Admit, replay only what they didn't get while admitted.
-          att.since = this.seq;
+          if (!att.log) att.since = this.seq;
+          else if (att.log === "live") att.since = this.log.head();
         }
         ws.serializeAttachment(att);
         if (told) this.hello(ws, att);
@@ -1043,11 +1154,11 @@ export class Room extends DurableObject<RoomEnv> {
     return new Response(null, { status: 204 });
   }
 
-  private async accept(): Promise<Response> {
+  private async accept(log?: "behind"): Promise<Response> {
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
     const deadline = Date.now() + (Number(this.env.AUTH_TIMEOUT_MS) || AUTH_TIMEOUT_MS);
-    server.serializeAttachment({ deadline } satisfies Attachment);
+    server.serializeAttachment({ deadline, ...(log && { log }) } satisfies Attachment);
     await this.schedule();
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -1127,6 +1238,10 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private hello(ws: WebSocket, att: Attachment) {
+    if (att.log) {
+      post(ws, JSON.stringify({ type: "hello", member: att.member, host: this.meta("owner"), role: att.access ?? "owner", admitted: att.admitted }));
+      return;
+    }
     // `host` names the room's creator, so a guest can tell the host's frames from another guest's.
     post(ws, JSON.stringify({ v: 1, type: "hello", member: att.member, role: att.role, admitted: att.admitted, ...(att.access && { access: att.access }), ...(att.role === "host" && { libraryUnicast: true, channels: true, registry: this.meta("kind") === "project" }), ...(att.role !== "remote" && { dm: true }), host: this.meta("owner"), seq: this.seq }));
   }
@@ -1137,6 +1252,10 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private replay(ws: WebSocket, att: Attachment) {
+    if (att.log) {
+      if (att.admitted) this.catchUp(ws, att);
+      return;
+    }
     // A new member may join after all the chat has expired. Replay the current
     // sealed directory independently of the chat cursor, including after Admit.
     if (att.role === "guest" && att.admitted) {
@@ -1207,12 +1326,20 @@ export class Room extends DurableObject<RoomEnv> {
       return;
     }
 
+    if (att.log) {
+      if (msg.type !== "attach") return this.reject(ws, "bad_type");
+      if (!att.admitted) return this.reject(ws, "not_admitted");
+      if (att.log === "behind") this.catchUp(ws, att);
+      return;
+    }
+
     const type = msg.type as FrameType;
     if (!FRAME_TYPES.includes(type)) return this.reject(ws, "bad_type");
     if (typeof msg.body !== "string" || msg.body.length > MAX_BODY) return this.reject(ws, "bad_body");
     if (type === SHARE_REPLY) return this.reject(ws, "relay_only");
     if (att.role === "guest" && !GUEST_TYPES.has(type)) return this.reject(ws, "host_only");
     if (type === "registry" && (att.role !== "host" || this.meta("kind") !== "project")) return this.reject(ws, "host_only");
+    if (type === "beads" && this.meta("tasks_on_server")) return this.reject(ws, "tasks_on_server");
     const keyAsk = type === "send" && KEY_ASK.test(msg.body);
     // A Viewer may still ask for the room key, which a single-use invite's link doesn't carry, and send
     // `yjs`, to ask for a canvas; the host, which can read it, refuses any change.
@@ -1360,7 +1487,7 @@ function post(ws: WebSocket, text: string) {
  * member, told apart by device.
  */
 export function deliverable(frame: Frame, to: Attachment): boolean {
-  if (!to.member) return false;
+  if (!to.member || to.log) return false;
   if (to.member === frame.from && (frame.device ?? "guest") === to.role) return false;
   if (frame.type === "registry") return to.role === "guest" && !!to.admitted;
   if (frame.type === DM) return to.role !== "remote" && !!to.admitted && to.member === frame.to;

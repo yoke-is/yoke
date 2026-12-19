@@ -11,13 +11,15 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct StandInKitchen {
     suspended: Mutex<Vec<String>>,
+    /// While set, `suspend` waits: a `stop` keeps running.
+    hold: AtomicBool,
 }
 
 impl Kitchen for StandInKitchen {
@@ -33,6 +35,9 @@ impl Kitchen for StandInKitchen {
         Ok(r#"{"kitchen_id":"k1","agents":[{"name":"eng1","role":"eng","state":"busy"}]}"#.into())
     }
     fn suspend(&self, id: &str) -> Result<(), String> {
+        while self.hold.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         self.suspended.lock().unwrap().push(id.into());
         Ok(())
     }
@@ -203,12 +208,46 @@ fn a_reply_reaches_an_attached_client_within_a_second_and_moves_only_after_ack()
 }
 
 #[test]
+fn a_reply_written_in_two_parts_is_one_event_with_the_whole_text() {
+    use std::io::Write;
+    let d = tempfile::tempdir().unwrap();
+    let y = d.path();
+    fs::create_dir_all(y.join("replies")).unwrap();
+    let n = node(y, Arc::default(), Timing::default());
+    let mut c = Client::connected(&n);
+    c.ask("a1", "attach", json!({"since": 0}));
+
+    // The file exists, empty and then half written, before its writer is done with it.
+    let mut f = fs::File::create(y.join("replies/m2.1.md")).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    f.write_all(b"done, ").unwrap();
+    f.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    f.write_all(b"see PR").unwrap();
+    drop(f);
+
+    let ev = body(&c.next(&event));
+    assert_eq!(ev["text"].as_str(), Some("done, see PR"));
+    assert!(c.next_within(&event, Duration::from_millis(600)).is_none());
+    assert_eq!(n.shared.lock().last(), 1);
+}
+
+/// Mark `path` as written a while ago, as a file left before the node started would be.
+fn aged(path: &Path) {
+    let f = fs::File::options().write(true).open(path).unwrap();
+    f.set_modified(std::time::SystemTime::now() - Duration::from_secs(5))
+        .unwrap();
+}
+
+#[test]
 fn a_restart_loses_no_event_and_attach_replays_from_since() {
     let d = tempfile::tempdir().unwrap();
     let y = d.path();
     fs::create_dir_all(y.join("replies")).unwrap();
     fs::write(y.join("replies/a.md"), "a").unwrap();
     fs::write(y.join("replies/b.md"), "b").unwrap();
+    aged(&y.join("replies/a.md"));
+    aged(&y.join("replies/b.md"));
     let mut s = Server::open(y, None).unwrap();
     assert_eq!(s.scan().unwrap(), 2);
     drop(s);
@@ -299,6 +338,71 @@ fn a_request_id_sent_twice_runs_once_on_the_socket_and_through_yoked_call() {
         k.suspended.lock().unwrap().len(),
         1,
         "req-7 ran more than once"
+    );
+}
+
+#[test]
+fn a_request_id_sent_again_while_it_runs_gets_the_final_result_too() {
+    let d = tempfile::tempdir().unwrap();
+    let k = Arc::new(StandInKitchen::default());
+    k.hold.store(true, Ordering::SeqCst);
+    let n = node(d.path(), k.clone(), Timing::default());
+    let (mut a, mut b) = (Client::connected(&n), Client::connected(&n));
+    a.send(&Message::request("req-8", "stop", json!({})));
+    wait_for("req-8 to start", &|| {
+        fs::read_to_string(d.path().join("yoked/done.jsonl")).is_ok_and(|s| s.contains("req-8"))
+    });
+    b.send(&Message::request("req-8", "stop", json!({})));
+    let resp = |m: &Message| matches!(m, Message::Response { id, .. } if id == "req-8");
+    // Nothing for the resend until the request ends: never a bare "running".
+    assert_eq!(b.next_within(&resp, Duration::from_millis(300)), None);
+    k.hold.store(false, Ordering::SeqCst);
+    let (first, again) = (a.next(&resp), b.next(&resp));
+    assert_eq!(body(&first)["state"], "done", "{first:?}");
+    assert_eq!(again, first);
+    assert_eq!(
+        k.suspended.lock().unwrap().len(),
+        1,
+        "req-8 ran more than once"
+    );
+}
+
+#[test]
+fn a_client_that_stops_reading_is_dropped_after_the_timeout() {
+    let d = tempfile::tempdir().unwrap();
+    let y = d.path();
+    fs::create_dir_all(y.join("replies")).unwrap();
+    // Far more than a socket's buffers hold, so the node's send blocks on a client not reading.
+    let reply = "x".repeat(2 * 1024 * 1024);
+    fs::write(y.join("replies/big.md"), &reply).unwrap();
+    let t = Timing {
+        ping: Duration::from_millis(100),
+        offline: Duration::from_millis(500),
+    };
+    let n = node(y, Arc::default(), t.clone());
+    let mut c = Client::connected(&n);
+    c.input
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    c.send(&Message::request("a1", "attach", json!({"since": 0})));
+    // The client keeps talking but reads nothing for well past the timeout.
+    let until = Instant::now() + t.offline * 4;
+    while Instant::now() < until {
+        let _ = writeln!(c.out, "{}", Message::Ping.to_line());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // What the node sent before it gave up, then the end: never the whole event.
+    let mut got = Vec::new();
+    let read = std::io::Read::read_to_end(&mut c.input, &mut got);
+    assert!(read.is_ok(), "the node kept the connection: {read:?}");
+    let text = String::from_utf8_lossy(&got);
+    let whole = text
+        .lines()
+        .any(|l| Message::parse(l).is_ok_and(|m| event(&m)));
+    assert!(
+        !whole,
+        "the whole event went out, so the node waited for the client"
     );
 }
 
@@ -443,6 +547,10 @@ fn connect_settles_a_version_and_comes_first() {
         (Some(true), Some(1))
     );
     assert!(ok["methods"].as_array().unwrap().contains(&json!("attach")));
+    assert!(ok.get("key").is_none(), "no key shown until it is read");
+    n.shared.lock().set_key("a2V5".into());
+    let keyed = body(&c.ask("c3", "connect", json!({"versions": [1, 1]})));
+    assert_eq!(keyed["key"], "a2V5");
     assert_eq!(body(&c.ask("x2", "node.status", json!({})))["ok"], true);
 }
 

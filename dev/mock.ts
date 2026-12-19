@@ -33,6 +33,9 @@
 //   credits=N           the person's credit balance (default 100)
 //   credits-unavailable the relay can't say the credit balance
 //   cutoff              the guest (mode=guest), or the host's first room, is out of the organization
+//   channelagents       with demochannels, a fourth channel, build, that holds only the agent mock
+//   demochannels        three channels with messages: one for everyone, one private with the guest Sam,
+//                       and one private without Sam
 //   deploy=1            mounts the deploy-tab mock instead of the app
 //   dms                 with people: Priya wrote in the chat and sent you two direct messages you
 //                       haven't read; a message you send with OFFLINE in it stays not delivered.
@@ -46,7 +49,8 @@
 //   folder              a Claude login in its own folder, not yet asked about your projects
 //   grok                a Plow alias for Grok is configured
 //   hands               the Inbox lists two things only you can do
-//   held                with members: an admitted member's message to @AD waits for the host's Approve
+//   held                with members: an admitted member's message to @AD waits for the host's Approve.
+//                       With mode=guest, the messages Sam sends wait for it instead
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
@@ -64,6 +68,8 @@
 //   limitpause          every agent but the Concierge is paused on a spend limit
 //   links=two|fail      a room's reusable links: two used ones, or the read fails
 //   live=real           agent screens come from dev/peek.local.json (a real yoke-live peek)
+//   machines=STATE      Settings → Macs: imac's pairing with Yoke's node is pairing, paired,
+//                       needs_update, key_changed or failed; =unavailable offers no pairing
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
 //   members=N           the first room is open with N admitted people and one waiting; the Share
@@ -86,11 +92,14 @@
 //   nosignin            Yoke isn't signed in
 //   noteam              the person has no organization
 //   notpickedup         a message and an agent's request that nobody has picked up
+//   oldhost             with mode=guest: the host's Yoke is too old to share its channels
 //   oldyoke             with members=N: the second admitted person's Yoke can't read private channels
 //   one-mac             agent capacity comes from this Mac alone
 //   onereading          two people's asks for task-7k2.6 wait for one reading (red), and a card whose
 //                       second ask isn't in the chat
 //   op=missing|off|one|two|slow|odd  Settings > 1Password (default two accounts)
+//   notletin            the relay isn't letting the guest (mode=guest or joined) in, and doesn't say
+//                       the host removed them
 //   orphans             Settings: a removed project left a preview up
 //   othermemory         Memory files from two other accounts are on this Mac
 //   ownphoto            the signed-in person has a photo
@@ -131,6 +140,7 @@
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
 //   silent              STOPS every canned chat reply and progress note: no agent ever answers
 //   site=live|paused|several|unlisted  the local project's preview site
+//   slowswarm           each Mac takes 4 s to get its projects' swarms ready
 //   slow                kitchen_status takes 1.5 s and add_project 4 s
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
@@ -183,6 +193,8 @@ const KEY = "yoke-mock-projects";
 /** The project's deployment note once one is saved in the Deploy tab. */
 let mockDeployNote: string | null = null;
 const params = new URLSearchParams(location.search);
+/** Settings → Macs' pairings, by host, once the page has read or changed one. */
+let mockMachines: Map<string, Record<string, unknown>> | null = null;
 // `?nobatch`: background reads redraw at the next frame, without the batch window (benchmarks).
 if (params.has("nobatch")) SOON_BATCH.ms = 0;
 // Declared before anything can draw: the project header reads its room at first paint.
@@ -589,6 +601,12 @@ const channelsView = (project: string) => {
   const saved = mockChannels(project);
   return { channels: [{ id: "general", name: "General", at: 0 }, ...saved.channels], placed: { ...saved.placed } };
 };
+/** The channels the host's app shares with an invited person (`shared_with` in channels.rs): never one they aren't in. */
+const channelsForGuest = (project: string) => {
+  const { channels, placed } = channelsView(project);
+  const open = channels.filter((c) => !(c as MockChannel).people || (c as MockChannel).people!.includes("user_sam"));
+  return { channels: open, placed: Object.fromEntries(Object.entries(placed).filter(([, c]) => open.some((o) => o.id === c))), names: { user_sam: "Sam", m2: "Bo Chen" } };
+};
 const placeInChannel = (project: string, message: string, channel: string | undefined) => {
   if (!channel || channel === "general") return;
   const saved = mockChannels(project);
@@ -719,16 +737,19 @@ const withLastComments = (list: Record<string, unknown>[]) => {
 const guestIn = (id: unknown) => (params.get("mode") === "guest" && !(hostsToo && added(id))) || (joined && id === INVITED);
 /** Set when a `?mode=guest` Mac chooses to host, as from a joined guest's Add project. */
 let hostsToo = false;
+/** Sam's messages the host hasn't approved yet (`held`). */
+const guestOutbox: { id: string; text: string; context?: string; channel?: string; at: number; ack: { status: "held" } }[] = [];
 const repoHistory = new Map<string, string[][]>();
 const mockRegistry = (id: string) => {
   const edits = repoHistory.get(id) ?? [];
   return { project_id: id, revision: edits.length, repositories: edits.at(-1) ?? ["team/app", "team/api"],
     storage: find(id)?.storage ?? { tasks: "beads", memories: "markdown", chat: "webdav" } };
 };
-const guestView = () => ({ registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, problem: null, omitted_beads: 0, outbox: [], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me" });
+let rejoined = false;
+const guestView = () => ({ registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(joined && !firstRun ? INVITED : load()[0].id) });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
-  !guestIn(id) ? events : events.map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
+  !guestIn(id) ? events : events.filter((e) => !(mockChannels(id).placed[e.id] && !params.has("oldhost") && !channelsForGuest(id).placed[e.id])).map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
 const SHARED = "01SEEDSHARED";
 const sharedBeads = (): unknown[] => {
   const mode = params.get("drodio");
@@ -827,6 +848,25 @@ const record = (id: string, e: ChatEvent) => {
   else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
 };
 // ?dms: Priya's line in the chat, so her name is a pill whose card offers Message.
+// Launch is everyone's, Design is for Sam and Bo, and Hiring for Bo alone, so Sam isn't told of it.
+if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) {
+  const [sam, bo] = params.get("mode") === "guest" ? ["user_sam", "m2"] : ["m0", "m2"];
+  mockChannels("01SEEDLOCAL").channels.push(
+    { id: "c-launch", name: "launch", at: 1 },
+    { id: "c-design", name: "design", at: 2, people: [sam, bo] },
+    { id: "c-hiring", name: "hiring", at: 3, people: [bo] },
+    ...(params.has("channelagents") ? [{ id: "c-build", name: "build", at: 4, agents: ["mock"] }] : []),
+  );
+  const said = (id: string, text: string, channel: string, minutes: number, guest?: string) => {
+    if (!thread("01SEEDLOCAL").some((e) => e.id === id))
+      record("01SEEDLOCAL", { type: "sent", id, at: Date.now() - minutes * 60_000, text, to: "01SEEDLOCAL", label: "AD", ...(guest ? { author: { id: guest, name: guest === sam ? "Sam" : "Bo Chen", role: "guest" } } : {}) } as ChatEvent);
+    placeInChannel("01SEEDLOCAL", id, channel);
+  };
+  said("01MSGLAUNCH1", "Launch is Thursday. Draft the announcement and the checklist.", "c-launch", 24);
+  said("01MSGLAUNCH2", "Can the checklist include the pricing page?", "c-launch", 18, sam);
+  said("01MSGDESIGN1", "Let's settle the icon before anyone else sees it.", "c-design", 12);
+  said("01MSGHIRING1", "Bo, two candidates for the support role are in.", "c-hiring", 8);
+}
 if (params.has("dms") && !thread("01SEEDLOCAL").some((e) => e.id === "01MSGDMPRIYA"))
   record("01SEEDLOCAL", { type: "sent", id: "01MSGDMPRIYA", at: Date.now() - 30 * 60_000, text: "I'll take the onboarding copy pass this afternoon.", to: "AP", label: "AP", author: { id: "m0", name: "Priya Nair", role: "guest" } } as ChatEvent);
 /** `value` as it arrives over Tauri's IPC, as JSON, so its size costs what it would; each
@@ -1476,6 +1516,7 @@ mockIPC(async (cmd, args) => {
       const code = params.get("joinerror");
       if (code) throw { kind: "failed", message: JOIN_ERRORS[code] ?? "Yoke couldn't join this project just now. Try again, or ask the host for a new link." };
       joined = true;
+      rejoined = true;
       fillInvited();
       // A first run that joins sees the host's projects.
       if (firstRun) firstRun = [...seed];
@@ -1494,6 +1535,7 @@ mockIPC(async (cmd, args) => {
     case "relay_up":
       return params.get("relay") === "up";
     case "ensure_project_swarms": {
+      if (params.has("slowswarm")) await new Promise((r) => setTimeout(r, 4000));
       const projects = load().map(p => ({ ...p, kitchen: { host: p.kitchen.host, name: p.folder.split("/").filter(Boolean).pop() || p.id } }));
       save(projects); return projects;
     }
@@ -1589,6 +1631,33 @@ mockIPC(async (cmd, args) => {
       const repo = a.repo ? String(a.repo).includes("/") ? String(a.repo) : `yoke-is/${a.repo}` : "yoke-is/yoke";
       const state = params.get("prs") === "unavailable" ? null : number % 3 === 0 ? "merged" : number % 3 === 1 ? "open" : "closed";
       return { repo, url: `https://github.com/${repo}/pull/${number}`, state, live: state === "merged" && number < 300 ? "release v0.1.12" : null };
+    }
+    // Settings → Macs: each other Mac's pairing with Yoke's node (`?machines=`).
+    case "machine_state": {
+      const flag = params.get("machines");
+      if (!mockMachines && flag && flag !== "unavailable") {
+        const at = { host: "imac", key: "imac-node-key", done: [], started: 0 };
+        mockMachines = new Map([["imac", {
+          pairing: { ...at, state: "pairing", step: "copy" },
+          paired: { ...at, state: "paired", version: "0.1.28" },
+          needs_update: { ...at, state: "needs_update", version: "0.2.0" },
+          key_changed: { ...at, state: "key_changed" },
+          failed: { ...at, state: "failed", step: "agent", reason: "imac didn't answer over SSH" },
+        }[flag] ?? { ...at, state: "unpaired" }]]);
+      }
+      return { available: flag !== "unavailable", machines: [...(mockMachines ?? new Map()).values()].filter((m) => m.state !== "unpaired") };
+    }
+    case "machine_pair":
+    case "machine_update": {
+      const host = String(a.host);
+      mockMachines ??= new Map();
+      mockMachines.set(host, { host, key: null, done: [], started: 0, state: "pairing", step: "copy" });
+      setTimeout(() => mockMachines!.set(host, { host, key: "imac-node-key", done: [], started: 0, state: "paired", version: "0.1.28" }), 3000);
+      return null;
+    }
+    case "machine_unpair": {
+      mockMachines?.delete(String(a.host));
+      return { host: a.host, state: "unpaired", key: null, done: [], started: 0 };
     }
     case "kitchens_overview": {
       // One card per kitchen the mock projects use, plus a running kitchen no project uses.
@@ -1722,9 +1791,9 @@ mockIPC(async (cmd, args) => {
     case "chat_image":
       return wire("chat_image", referredImage((args as { reference: string }).reference));
     case "chat_send": {
-      if (!guestIn(a.id) && a.channel && a.channel !== "general" && !mockChannels(a.id).channels.some((c) => c.id === a.channel)) throw { kind: "invalid", message: "That channel is gone. Choose another one." };
+      if (a.channel && a.channel !== "general" && !(guestIn(a.id) ? channelsForGuest(a.id) : channelsView(a.id)).channels.some((c) => c.id === a.channel)) throw { kind: "invalid", message: "That channel is gone. Choose another one." };
       // As channels.rs's refusal: a channel holding only some agents takes a message only to one of them.
-      const only = !guestIn(a.id) && a.channel ? mockChannels(a.id).channels.find((c) => c.id === a.channel && c.agents) : undefined;
+      const only = a.channel ? mockChannels(a.id).channels.find((c) => c.id === a.channel && c.agents) : undefined;
       if (only?.agents && !(a.cook && a.cook !== "sous" && only.agents.includes(a.cook as string))) throw { kind: "invalid", message: `Only ${only.agents.map((x) => `@${x}`).join(", ")} can be asked in ${only.name}. Write to one of them, or send this in General.` };
       const to = find(a.to);
       const context = a.context?.trim() || undefined;
@@ -1757,6 +1826,10 @@ mockIPC(async (cmd, args) => {
       // In a joined project the host's app records it as Sam's.
       const guest = guestIn(a.id);
       if (guest && cutOff) throw CUT_OFF;
+      if (guest && params.has("held")) {
+        guestOutbox.push({ id: `held-${Date.now()}`, text: a.text, ...(context ? { context } : {}), ...(a.channel && a.channel !== "general" ? { channel: a.channel } : {}), at: Date.now(), ack: { status: "held" } });
+        return null;
+      }
       const author = guest ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
       const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}${++sentMessageCount}`, at: Date.now(), text: a.text, to: a.to, label: desk ? (to?.chief || "Concierge") : cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(!guest && a.groupId ? { group_id: a.groupId } : {}), ...author };
       // As preamble::with_context places it after the preamble.
@@ -1792,6 +1865,18 @@ mockIPC(async (cmd, args) => {
       else delete c.people;
       return { view: channelsView(a.id), before };
     }
+    // As channels.rs's set_agents: the agents the channel holds, and those it held before (for Undo).
+    case "channel_agents": {
+      const { channel: id, agents } = args as { channel: string; agents?: string[] };
+      if (id === "general") throw { kind: "invalid", message: "General holds every agent." };
+      if (agents && !agents.length) throw { kind: "invalid", message: "Choose at least one agent, or let every agent in." };
+      const c = mockChannels(a.id).channels.find((x) => x.id === id);
+      if (!c) throw { kind: "invalid", message: "That channel is gone." };
+      const before = c.agents ?? null;
+      if (agents) c.agents = [...new Set(agents)];
+      else delete c.agents;
+      return { view: channelsView(a.id), before };
+    }
     case "channel_remove": {
       const saved = mockChannels(a.id);
       const id = (args as { channel: string }).channel;
@@ -1818,7 +1903,18 @@ mockIPC(async (cmd, args) => {
     case "chat_cancel": {
       // As Threads::delete: deleting a message removes every send of it to the agents.
       const { message, delete: remove } = args as { message: string; delete?: boolean };
+      // In a joined project the host's app cancels only the asker's own message, for an Owner or Collaborator.
+      if (guestIn(a.id)) {
+        if (cutOff) throw CUT_OFF;
+        if (params.get("access") === "viewer") throw { kind: "invalid", message: "Only an Owner or Collaborator can cancel a message." };
+        const waiting = guestOutbox.findIndex((x) => x.id === message);
+        if (waiting >= 0) {
+          guestOutbox.splice(waiting, 1);
+          return referImages(a.id, thread(a.id));
+        }
+      }
       const sent = thread(a.id).find((e) => e.type === "sent" && e.id === message);
+      if (guestIn(a.id) && (sent?.type !== "sent" || sent.author?.id !== "user_sam")) throw { kind: "invalid", message: "you can cancel only your own messages" };
       const group = remove && sent?.type === "sent" && sent.group_id ? sent.group_id : undefined;
       const ids = group ? thread(a.id).flatMap((e) => (e.type === "sent" && e.group_id === group ? [e.id] : [])) : [message];
       for (const id of ids) record(a.id, { type: "cancelled", id, at: Date.now(), ...(remove ? { deleted: true } : {}) });

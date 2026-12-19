@@ -8,10 +8,13 @@ import { firstLine } from "../attention";
 import { APPROVED, UNBLOCK, beadLabel, commentTicket, unblockPlan, type BeadDetail } from "../boardLogic";
 import { cardLines, cardTurns, encodeCardChat, movedKeys, movedMessage, unmovedLines, type CardChat } from "../cardChatLogic";
 import { chat, sendMessage, sendToLead, tellConcierge, threadTurns } from "../chat";
+import { channelOfMessage, choose, forChosenPeople } from "./channelsPanel";
+import { GENERAL } from "../channelsLogic";
+import { isGuestIn } from "../role";
 import { chiefLabel } from "../thread";
 import { button, h } from "../dom";
 import { askCard, approvalMessage, mergePrs, taskCard, type InboxCard } from "../inboxCardLogic";
-import { kitchenLabel, type UiError } from "../logic";
+import { kitchenLabel, type Project, type UiError } from "../logic";
 import type { InboxItem } from "../inboxLogic";
 import type { TaskNews } from "../taskNews";
 import { closeX } from "./closeX";
@@ -183,6 +186,16 @@ export function closeInboxCard() {
   queueMicrotask(() => focus?.isConnected && focus.focus({ preventScroll: true }));
 }
 
+/** Where a send from the card goes: a question's own channel, since its words may be for the people
+ *  chosen there alone; a task's, General. Null when the question's channel can't be read. One to
+ *  the lead stays there only for chosen people: a channel of chosen agents would refuse the lead,
+ *  and what is said in it is everyone's anyway. */
+async function cardChannel(p: Project, source: CardSource, toLead = false): Promise<string | false | null> {
+  if (source.kind !== "ask" || isGuestIn(p.id)) return false;
+  const channel = await channelOfMessage(p.id, source.item.key);
+  return toLead && channel && !forChosenPeople(p.id, channel) ? false : channel;
+}
+
 /** Record the approval: in the chat for a question, as a task comment for a blocked task. */
 export async function approve(source: CardSource): Promise<boolean> {
   if (posting !== null) return false;
@@ -198,7 +211,8 @@ export async function approve(source: CardSource): Promise<boolean> {
   let note = "";
   try {
     if (source.kind === "ask") {
-      reached = ok = await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), undefined, false);
+      const channel = await cardChannel(p, source);
+      reached = ok = channel !== null && await sendMessage(p, approvalMessage(source.item.asker, askCard(source.item.text)), undefined, false, undefined, [], channel);
       if (!ok) note = "The approval wasn't sent. Try again, or Discuss it in the chat.";
     } else if (bead) {
       const comments = task && typeof task !== "string" ? task.detail.comments : [];
@@ -236,10 +250,13 @@ export async function sendInCard(source: CardSource, text: string): Promise<bool
   t.sending = true;
   t.problem = "";
   render();
-  const ok = await sendToLead(p, text.trim(), encodeCardChat({ card: cardKey(source), about: cardAbout(source) })).catch(() => false);
+  const channel = await cardChannel(p, source, true).catch(() => null);
+  const ok = channel !== null && await sendToLead(p, text.trim(), encodeCardChat({ card: cardKey(source), about: cardAbout(source) }), channel).catch(() => false);
   t.sending = false;
   if (ok) {
     if (t.box.value.trim() === text.trim()) t.box.value = "";
+  } else if (channel === null) {
+    t.problem = "Couldn't tell which channel this question is in, so nothing was sent. Try again.";
   } else {
     t.problem = chat.sendError.get(p.id) ?? "The message wasn't sent. Try again.";
     chat.sendError.delete(p.id);
@@ -261,12 +278,13 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   t.problem = "";
   moving.add(key);
   render();
-  const ok = await sendToLead(p, movedMessage(cardTitle(source), lines), encodeCardChat({ card: key, about: cardAbout(source), moved: lines.map((l) => l.key) }))
-    .catch(() => false)
-    .finally(() => moving.delete(key));
+  const channel = await cardChannel(p, source, true).catch(() => null);
+  const ok = channel !== null && await sendToLead(p, movedMessage(cardTitle(source), lines), encodeCardChat({ card: key, about: cardAbout(source), moved: lines.map((l) => l.key) }), channel)
+    .catch(() => false);
+  moving.delete(key);
   t.sending = false;
   if (!ok) {
-    t.problem = chat.sendError.get(p.id) ?? "It wasn't posted to the main chat. Try again.";
+    t.problem = channel === null ? "Couldn't tell which channel this question is in, so nothing was posted. Try again." : chat.sendError.get(p.id) ?? "It wasn't posted to the main chat. Try again.";
     chat.sendError.delete(p.id);
     render();
     return false;
@@ -279,6 +297,7 @@ export async function takeToChat(source: CardSource): Promise<boolean> {
   closeInboxCard();
   setMode({ kind: "view" });
   select(p.id);
+  choose(p.id, channel || GENERAL);
   setView("chat");
   return true;
 }

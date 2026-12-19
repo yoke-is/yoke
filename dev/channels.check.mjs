@@ -44,8 +44,10 @@ try {
   await panel.getByRole("alert").filter({ hasText: "There's already a channel named General." }).waitFor();
   await name.press("Escape");
 
-  // A channel holding one agent: a message to the Concierge there is refused with the reason, and
-  // one to that agent goes.
+  // A channel holding one agent: the list on the right shows that agent alone, a message naming no
+  // one goes to it, and one to the Concierge is refused with the reason.
+  const agents = page.locator("aside.panel .agent .name");
+  const all = await agents.allTextContents();
   await panel.getByRole("button", { name: "Add a channel" }).click();
   await name.fill("Mark's room");
   await panel.locator(".channel-every").uncheck();
@@ -57,14 +59,38 @@ try {
   const marks = panel.locator(".channel-row.current");
   await marks.locator(".channel-agents").filter({ hasText: label }).waitFor();
   assert.equal(await marks.locator(".channel-name").textContent(), "Mark's room");
+  await page.getByRole("heading", { name: "Agents in #Mark's room" }).waitFor();
+  assert.deepEqual(await agents.allTextContents(), [label]);
+  assert.match(await composer.getAttribute("data-placeholder"), new RegExp(`^Message ${label} `));
   await composer.fill("Who's on this?");
+  await page.getByText(`Goes to ${label}`).waitFor();
+  await composer.press("Enter");
+  await page.locator(".thread .msg", { hasText: "Who's on this?" }).first().waitFor();
+  await composer.fill("@AD who's on this?");
   await composer.press("Enter");
   await page.getByText(/can be asked in Mark's room\. Write to one of them, or send this in General\./).first().waitFor();
   await composer.fill(`@${label} take the room's first task`);
   await composer.press("Enter");
   await page.locator(".thread .msg", { hasText: "take the room's first task" }).first().waitFor();
   if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channel-agents-row.png` });
-  console.log(`Channels: General to start, + added launch, and its message showed only in launch; Mark's room holds only ${label}, refused a message to the Concierge and took one to ${label}.`);
+
+  // A second channel with another agent has that one in the list, and General has them all again.
+  await composer.fill("");
+  await panel.getByRole("button", { name: "Add a channel" }).click();
+  await name.fill("Reviews");
+  await panel.locator(".channel-every").uncheck();
+  const second = panel.locator(".channel-pick", { has: page.locator(".channel-agent") }).nth(1);
+  const other = (await second.textContent()).trim();
+  await second.locator(".channel-agent").check();
+  await panel.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("heading", { name: "Agents in #Reviews" }).waitFor();
+  assert.notEqual(other, label);
+  assert.deepEqual(await agents.allTextContents(), [other]);
+  if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/channel-agents-second.png` });
+  await panel.locator(".channel-row", { hasText: "General" }).click();
+  await page.getByRole("heading", { name: "Agents in Yoke" }).waitFor();
+  assert.deepEqual(await agents.allTextContents(), all);
+  console.log(`Channels: General to start, + added launch, and its message showed only in launch; Mark's room holds only ${label}, listed it alone on the right, took a message naming no one and refused one to the Concierge; Reviews listed only ${other}.`);
 } finally {
   await browser.close();
 }

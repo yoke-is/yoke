@@ -27,6 +27,7 @@ import { keepImproving } from "./keepImproving";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
+import { limitedChannel } from "./channelsPanel";
 import { openAutonomy, openInstructions, openSessionSetup } from "./dialogs";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
@@ -45,8 +46,10 @@ function detailsNote(details: string): HTMLElement {
 const beadsReadFor = new Map<string, { key: string; at: number }>();
 const BEADS_MS = 60_000;
 
-/** Right panel in the chat view: the project's agents, from `kitchen status`. */
+/** Right panel in the chat view: the project's agents, from `kitchen status`. In a channel that
+ *  holds only some of them, those alone. */
 export function agentsPanel(p: Project): HTMLElement {
+  const only = limitedChannel(p.id);
   const st = state.status.get(p.id);
   const problem = remoteProblem(p, st);
   let body: Node;
@@ -79,14 +82,15 @@ export function agentsPanel(p: Project): HTMLElement {
         void loadBeadIds(p.id);
       }
     }
-    const ordered = orderAgents(st.agents);
+    const ordered = orderAgents(only ? st.agents.filter((a) => only.agents.includes(a.name)) : st.agents);
     const everyone = () => {
       const ul = h("ul", { class: "agents" });
       // With more than one person's agents here, or the person's other Macs, each person gets a header
       // with their agents under it. The person's own come first: each of their Macs, this one first,
       // with its lead and that lead's agents nested under it.
       const groups = ownerGroups(ordered, signedInPerson()?.user_id ?? null, isGuestIn(p.id));
-      const macs = otherMacs(p);
+      // Another Mac's agents, and the jobs below, are the project's, never a channel's.
+      const macs = only ? [] : otherMacs(p);
       if (macs.length && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
       for (const g of groups) {
         if (groups.length > 1 || macs.length) ul.append(personHead(g, isGuestIn(p.id)));
@@ -99,7 +103,7 @@ export function agentsPanel(p: Project): HTMLElement {
           if (onMacs) agent.classList.add("on-mac");
           ul.append(withContext(agent, agentContext(p, a)));
         }
-        if (g.you) ul.append(...macRows(p, (r, a) => remoteAgentRow(r, a, p.id)));
+        if (g.you && !only) ul.append(...macRows(p, (r, a) => remoteAgentRow(r, a, p.id)));
       }
       return ul;
     };
@@ -109,16 +113,16 @@ export function agentsPanel(p: Project): HTMLElement {
       if (led && a.role !== "sous") agent.classList.add("agent-child");
       return withContext(agent, agentContext(p, a));
     };
-    const ul = leadsList(p, ordered, leadsRow, everyone, () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id))) ?? everyone();
+    const ul = only ? (ordered.length ? everyone() : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, everyone, () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id))) ?? everyone();
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
     listed = true;
   }
   // While this project's own agents can't be listed, the person's other Macs still are.
-  const macsAlone = listed ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id));
+  const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id));
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`), log), makeRemoteAgent(p), keepImproving(p), frontDesk, body, sessionGroup(p, (name) => openSessionSetup(p.id, name)));
+  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`), log), makeRemoteAgent(p), keepImproving(p), frontDesk, body, only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)));
 }
 
 /** A person's header: their avatar and name. The viewer's own shows their sign-in's name and photo,

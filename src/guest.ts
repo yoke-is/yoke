@@ -7,17 +7,19 @@ import logoUrl from "./assets/yoke-logo.svg";
 import { call, loadProjects, render, select, setMode, state, type GuestView, type Pending } from "./app";
 import { tellGuest } from "./arciTell";
 import { forgetList } from "./beadLists";
-import { chat, forgetThread, replaceThread } from "./chat";
+import { cancelMessage, chat, forgetThread, isCancelling, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
+import { channelTurns } from "./components/channelsPanel";
 import { dropScrollers, showInChat } from "./components/chatView";
 import { dropComposers } from "./components/composer";
 import { openJobs } from "./components/dialogs";
 import { admittedOwner, isGuestIn, shutOut, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
+import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from "./signin";
 import { toast } from "./components/toast";
@@ -94,6 +96,18 @@ export async function takeJoinLink() {
     log("already joined, so opened the project");
     // Opening it alone looks like nothing happened to someone expecting a new project.
     select(joined);
+    const v = state.joined;
+    // On a Mac an invite to a project that shut this guest out can let them back in at once.
+    if (!browserGuest && v && !v.deleted && (shutOut(v) || v.other_account || v.not_let_in)) {
+      confirmDialog({
+        title: `Rejoin ${joinedName()}?`,
+        detail: "It isn't letting you in right now. This invite asks to join it again.",
+        yes: "Rejoin",
+        from: null,
+        act: () => void joinRoom(link, () => {}, (error) => toast(error.message)),
+      });
+      return;
+    }
     const gone = state.joined?.deleted || state.joined?.left_org;
     // The relay lets a removed person back in through a reusable link (it carries the room key,
     // `k=`) the host hasn't revoked; a single-use invite (`w=`) is spent once used.
@@ -269,6 +283,10 @@ export function welcome(start: () => void): HTMLElement {
       person && state.projects.length ? h("section", { class: "add-form" },
         h("h2", {}, "Your projects"),
         h("ul", { class: "web-room-list" }, ...state.projects.map(p => h("li", {}, button(p.name, () => void openBrowserRoom(p.id, enter), "btn"))))) : null,
+      person && !state.projects.length ? h("section", { class: "add-form web-no-projects" },
+        h("h2", {}, "No projects in this browser yet"),
+        h("p", { class: "note" }, `You're signed in as ${shownName(person)}. This page shows projects other people invited you to, once you join them here.`),
+        h("p", { class: "note" }, "Projects on your own Mac don't show here. Open Yoke on that Mac to see them.")) : null,
       joinForm(enter),
       person
         ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))
@@ -443,6 +461,8 @@ export function guestBanner(p?: Project): HTMLElement | null {
       ? "The host removed you from this project. Leave it to join another."
       : v.other_account
       ? "You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another."
+      : v.not_let_in
+      ? "This project isn't letting your Yoke account in. Yoke keeps trying. Ask the host for a new invite, or leave it to join another."
       : v.problem
       ? v.problem
       : !v.connected
@@ -658,6 +678,7 @@ function forgetBrowserRoom(room: string) {
     openingRoom = null;
   }
   const active = state.joined?.room === room;
+  void import("./components/libraryView").then((m) => m.forgetLibrary(room));
   forgetGuestRoom(room);
   if (state.selected === room) state.selected = null;
   if (active) {
@@ -692,12 +713,21 @@ function ackLine(p: Pending, v: GuestView): string {
   }
 }
 
+/** The host's app said this message didn't go: it stays until the person dismisses it. */
+export const notSent = (m: Pending) => m.ack?.status === "refused" || m.ack?.status === "failed";
+
 /** Messages still in the outbox, drawn as the guest's own with where each stands. */
 export function pendingTurns(p: Project): HTMLElement[] {
   const v = state.joined;
   if (!v || !isGuestIn(p.id)) return [];
-  return v.outbox.map((m) => {
-    const done = m.ack?.status === "refused" || m.ack?.status === "failed";
+  // One that didn't go shows in its channel, which the Channels panel marks.
+  return channelTurns(p.id, v.outbox).map((m) => {
+    const done = notSent(m);
+    // Waiting for the host's Approve, it can still be taken back.
+    const cancel = m.ack?.status === "held" && mayCancel("guest", v, browserGuest)
+      ? withContext(button("Cancel this message", () => void cancelMessage(p, m).then(refreshGuest), "link"), controlContext("Cancel this message", p))
+      : null;
+    if (cancel && isCancelling(m.id)) (cancel as HTMLButtonElement).disabled = true;
     return h(
       "div",
       { class: "msg me pending" },
@@ -709,7 +739,8 @@ export function pendingTurns(p: Project): HTMLElement[] {
         "div",
         { class: "working note" },
         ackLine(m, v),
-        done ? " · " : null,
+        done || cancel ? " · " : null,
+        cancel,
         done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: UiError) => toast(error.message)), "link") : null,
       ),
     );

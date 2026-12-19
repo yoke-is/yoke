@@ -7,11 +7,12 @@ use super::kitchen::Kitchen;
 use super::log::{now_secs, Log};
 use super::watch;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant, SystemTime};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Requests that change something: each runs once by id.
@@ -30,10 +31,15 @@ pub struct Server {
     stopped: bool,
     /// Files already in the log and not yet settled.
     seen: HashSet<String>,
+    /// Whether the last scan left a file for later because it was still being written.
+    unsettled: bool,
     acked: u64,
     started: Instant,
     status: Option<Value>,
     kitchen_version: Option<String>,
+    key: Option<String>,
+    /// Connections that sent a request id again while it ran: each gets its final response.
+    waiting: HashMap<String, Vec<Sender<Message>>>,
 }
 
 /// What a request needs.
@@ -51,6 +57,22 @@ pub enum Step {
     /// A request with an effect, taken and saved as running: run it without the server held,
     /// then [`Server::finish`] it.
     Run { id: String, method: String },
+    /// A request id sent again while it still runs: [`Server::wait`] for its final response.
+    Wait { id: String },
+}
+
+/// How long a file must go unchanged before it is read: its writer may not be done sooner.
+pub const SETTLE: Duration = Duration::from_millis(250);
+
+/// Whether `path` changed within [`SETTLE`]. A change time ahead of the clock counts as done,
+/// so a clock set back can't hold a file forever.
+fn still_written(path: &Path) -> bool {
+    let Ok(changed) = fs::metadata(path).and_then(|m| m.modified()) else {
+        return false;
+    };
+    SystemTime::now()
+        .duration_since(changed)
+        .is_ok_and(|age| age < SETTLE)
 }
 
 fn response(e: &Entry) -> Message {
@@ -86,10 +108,13 @@ impl Server {
             done,
             stopped,
             seen: HashSet::new(),
+            unsettled: false,
             acked: 0,
             started: Instant::now(),
             status: None,
             kitchen_version,
+            key: None,
+            waiting: HashMap::new(),
         };
         let present: HashSet<String> = watch::scan(yoke)?.iter().map(|f| f.key()).collect();
         for (_, ev) in s.log.since(0)? {
@@ -106,6 +131,11 @@ impl Server {
         &self.yoke
     }
 
+    /// The node's public key, shown to each client that connects.
+    pub fn set_key(&mut self, key: String) {
+        self.key = Some(key);
+    }
+
     pub fn last(&self) -> u64 {
         self.log.last()
     }
@@ -115,14 +145,20 @@ impl Server {
     }
 
     /// Log every new reply and outbox file; how many there were. Old log days and request ids
-    /// go first, so a node that runs for weeks keeps 7 days of log and 14 of ids.
+    /// go first, so a node that runs for weeks keeps 7 days of log and 14 of ids. A file
+    /// changed in the last [`SETTLE`] may still be being written, so it waits for a later scan.
     pub fn scan(&mut self) -> io::Result<usize> {
         self.log.rotate(now_secs() / 86_400)?;
         self.done.prune(now_secs())?;
+        self.unsettled = false;
         let mut n = 0;
         for f in watch::scan(&self.yoke)? {
             let k = f.key();
             if self.seen.contains(&k) {
+                continue;
+            }
+            if still_written(&f.path) {
+                self.unsettled = true;
                 continue;
             }
             let Ok(bytes) = fs::read(&f.path) else {
@@ -138,6 +174,12 @@ impl Server {
             n += 1;
         }
         Ok(n)
+    }
+
+    /// Whether the last scan left a file that was still being written, so another should
+    /// follow soon rather than wait for the next change in the folders.
+    pub fn unsettled(&self) -> bool {
+        self.unsettled
     }
 
     /// Events after `cursor`, oldest first.
@@ -200,6 +242,7 @@ impl Server {
                     node: VERSION.into(),
                     mac: mac_name(),
                     methods: Self::methods(),
+                    key: self.key.clone(),
                 };
                 (
                     Message::ok(id, serde_json::to_value(c).expect("serializable")),
@@ -299,6 +342,9 @@ impl Server {
         // A seen id gets what it got, stopped or not: resending never runs it twice.
         if EFFECTS.contains(&method) {
             if let Some(e) = self.done.get(id) {
+                if e.state == State::Running {
+                    return Ok(Step::Wait { id: id.into() });
+                }
                 return reply(response(e));
             }
         }
@@ -338,9 +384,30 @@ impl Server {
         }
     }
 
-    /// Record how a request ended; its response.
+    /// Record how a request ended; its response, which also goes to each connection waiting
+    /// on its id.
     pub fn finish(&mut self, id: &str, state: State, text: String) -> io::Result<Message> {
-        Ok(response(&self.done.finish(id, state, text)?))
+        let m = response(&self.done.finish(id, state, text)?);
+        for tx in self.waiting.remove(id).unwrap_or_default() {
+            let _ = tx.send(m.clone());
+        }
+        Ok(m)
+    }
+
+    /// After [`Step::Wait`]: `None` while `id` still runs, and its final response goes to `tx`
+    /// when it ends; else its response now.
+    pub fn wait(&mut self, id: &str, tx: Sender<Message>) -> Option<Message> {
+        match self.done.get(id) {
+            Some(e) if e.state == State::Running => {
+                self.waiting.entry(id.to_string()).or_default().push(tx);
+                None
+            }
+            Some(e) => Some(response(e)),
+            None => Some(Message::error(
+                id,
+                "This Mac's Yoke node has no request by that id.",
+            )),
+        }
     }
 }
 

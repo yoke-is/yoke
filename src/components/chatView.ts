@@ -18,7 +18,8 @@ import { markIcon } from "./beadMark";
 import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
-import { channelTurns, channelsPanel, revealChannel } from "./channelsPanel";
+import { channelTurns, channelsOf, channelsPanel, choose as openChannel, hasChannels, revealChannel } from "./channelsPanel";
+import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, type Child } from "../dom";
 import { personKey } from "../directoryLogic";
 import { openPerson } from "./directoryOpen";
@@ -27,7 +28,7 @@ import { agentName, conciergeName } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
-import { guestBanner, guestFacts, pendingTurns } from "../guest";
+import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
 import { isPersonMention, type PersonMention } from "../peopleMentionLogic";
@@ -84,6 +85,7 @@ import type { AgentState } from "../logic";
 import { readAloudVoice } from "../voices";
 import { browserGuest } from "../platform";
 import { admittedOwner, isGuestIn, ownProjects, roleIn, viewerIn } from "../role";
+import { mayCancel } from "../steerLogic";
 
 /** Which board column's colour each work state's mark takes. */
 const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: "backlog", working: "in_progress", blocked: "blocked", done: "done" };
@@ -233,8 +235,8 @@ function groupTurns(turns: Turn[]) {
 /** The thread the chat shows: everything but what was said inside an Inbox card and not moved here. */
 const chatTurns = (id: string) => threadTurns(id).filter((t) => !inCardOnly(t));
 
-/** What the chat shows: the host's channel on screen, or an invited person's whole thread. */
-const mainTurns = (id: string) => isGuestIn(id) ? chatTurns(id) : channelTurns(id, chatTurns(id));
+/** What the chat shows: the channel on screen. */
+const mainTurns = (id: string) => channelTurns(id, chatTurns(id));
 
 /** Mockup A's centred column: the thread, then the composer. */
 export function chatView(p: Project): HTMLElement {
@@ -250,7 +252,7 @@ export function chatView(p: Project): HTMLElement {
   const anchor = s.win.atBottom || s.top <= AT_END_PX ? null : pendingRestore ? pendingRestore.anchor : steadyAnchor(s);
   const known = knownMentions(p, "host");
   // A message asked for from elsewhere opens the channel it is in.
-  const channelsRead = jump?.project !== p.id || isGuestIn(p.id) || revealChannel(p.id, jump.key, jump);
+  const channelsRead = jump?.project !== p.id || revealChannel(p.id, jump.key, jump);
   const turns = mainTurns(p.id);
   const { groups, firstId } = groupTurns(turns);
   const viewer = viewerIn(p.id);
@@ -373,8 +375,9 @@ export function chatView(p: Project): HTMLElement {
     rail.layout();
   });
   // What waits on the person, by message id, so a channel not on screen still says it has some.
-  const waitingIds = guest ? null : new Set([...answerIds, ...mentionMarks(chatTurns(p.id), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id), ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
-  const body = h("div", { class: "thread-box" }, waitingIds ? channelsPanel(p, chatTurns(p.id), waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) }))) : null, s.el, rail.el);
+  const unsent = guest ? state.joined?.outbox ?? [] : [];
+  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...mentionMarks(chatTurns(p.id), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id), ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
+  const body = h("div", { class: "thread-box" }, hasChannels(p.id) ? channelsPanel(p, [...chatTurns(p.id), ...unsent], waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) }))) : null, s.el, rail.el);
   return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p));
 }
 
@@ -467,6 +470,7 @@ function worldKey(p: Project, known: Mentionable[], roster: AgentState[]): strin
     state.projects.map((x) => beadMaps.map((m) => identity(m.get(x.id)))),
     [...chat.beadReadPending].sort(),
     identity(savedMemoryList(p.id)),
+    channelsOf(p.id).channels.map((c) => [c.id, c.name]),
     readAloudOffered(aiStatusNow()),
     connectionsRunning(),
     readingsVersion(),
@@ -1009,8 +1013,8 @@ function interruptedNote(p: Project, t: Turn): HTMLElement {
 function working(p: Project, t: Turn, target: Project | undefined, mine: boolean, name: string, grouped: boolean): HTMLElement {
   const st = target ? state.status.get(target.id) : undefined;
   const all = st && st !== "loading" && !("kind" in st) ? (st as KitchenStatus).agents : undefined;
-  // Only the host's own messages: the host's kitchen is the one told to drop it.
-  const cancel = mine && roleIn(p.id) === "host" ? withContext(iconButton(Trash2, grouped ? `Cancel message to ${name}` : "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
+  // Only this person's own messages; in a joined project the project owner's app drops it for them.
+  const cancel = mine && mayCancel(roleIn(p.id), isGuestIn(p.id) ? state.joined : null, browserGuest) ? withContext(iconButton(Trash2, grouped ? `Cancel message to ${name}` : "Cancel this message", () => void cancelMessage(p, t), "cancel"), controlContext(`Cancel this message to ${name}`, p)) : null;
   if (cancel && isCancelling(t.id)) (cancel as HTMLButtonElement).disabled = true;
   if (t.cook) {
     // A cook works its tickets in turn: busy may be on something else, so this says only that.
@@ -1064,9 +1068,7 @@ function waitingLine(lead: string, since: number, problem: string | null, cancel
 
 /** The project's bead ids in `text` as chips that open the card; the rest stays text. */
 function beadRuns(p: Project, text: string): (Node | string)[] {
-  // A guest has no Library to open, so a reference stays text for them.
-  if (!isGuestIn(p.id)) return splitLibraryRefs(text).flatMap((r) => (r.item ? [libraryPill(p.id, r.item)] : beadRunsOnly(p, r.text)));
-  return beadRunsOnly(p, text);
+  return splitLibraryRefs(text).flatMap((r) => (r.item ? [libraryPill(p.id, r.item)] : beadRunsOnly(p, r.text)));
 }
 
 function beadRunsOnly(p: Project, text: string): (Node | string)[] {
@@ -1074,11 +1076,24 @@ function beadRunsOnly(p: Project, text: string): (Node | string)[] {
   return splitMemoryKeys(text, (key) => !!savedMemory(p.id, key)).flatMap((m) => m.key ? [memoryChip(m.key, p.id)] : messageReferences(m.text, (id) => showInChat(p.id, id), (t) => splitBeadIds(t, known).map((r) => (r.bead ? beadChip(r.text, p.id) : r.text))));
 }
 
+/** `text` with each of the project's channels named in it as a pill that shows that channel. One
+ *  an invited person can't read stays text for them, as do all from a host who shares none. */
+function channelRuns(p: Project, text: string): (Node | string)[] {
+  if (!hasChannels(p.id) || !text.includes("#")) return [text];
+  return splitChannelTags(text, channelsOf(p.id).channels).map(({ text: t, channel }) => {
+    if (!channel) return t;
+    const pill = button(t, () => openChannel(p.id, channel), "mention channel-mention");
+    pill.title = "Show this channel";
+    return pill;
+  });
+}
+
 /** Decorate only prose left over after task, memory and message references. */
 function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
   const status = state.status.get(p.id);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
-  return runs.flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openLive) : [run]);
+  return runs.flatMap((run) => (typeof run === "string" ? channelRuns(p, run) : [run]))
+    .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openLive) : [run]);
 }
 
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and

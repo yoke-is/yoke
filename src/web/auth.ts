@@ -12,7 +12,7 @@ const SIGNED_OUT = "signed out; sign in again";
 const ACCOUNT_CHANGED = "A different account is signed in now. Close this and try again.";
 /** sessionStorage keys: the sign-in in flight, and the refresh token. */
 const PENDING = "yoke.pkce";
-const REFRESH = "yoke.refresh";
+export const REFRESH = "yoke.refresh";
 const SUB = "yoke.sub";
 
 export interface WebAuthConfig {
