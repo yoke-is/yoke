@@ -50,7 +50,9 @@
 //   grok                a Plow alias for Grok is configured
 //   hands               the Inbox lists two things only you can do
 //   held                with members: an admitted member's message to @AD waits for the host's Approve.
-//                       With mode=guest, the messages Sam sends wait for it instead
+//                       With mode=guest, the messages Sam sends wait for it instead, and with
+//                       access=owner so do the agents Sam adds
+//   heldhire            with members: an admitted Owner's new Codex agent Finch waits for the host's Approve
 //   hire=signedout|missing|error  Add agents → Claude and Codex tiles; default: the agent is hired
 //   hooli               Hooli's tasks and moments replace the sample tasks
 //   instructions=old    app, mock and reviewer can't take changed instructions
@@ -255,6 +257,9 @@ if (params.has("members"))
 // `&held`: an admitted member's message to a named agent waits for the host's Approve too.
 if (params.has("members") && params.has("held"))
   (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-sam-1", text: "@AD can you draft the release notes for v0.2 from the merged PRs?", cook: "AD" });
+// `&heldhire`: an admitted Owner's new agent waits for the host's Approve.
+if (params.has("members") && params.has("heldhire"))
+  (rooms.get("01SEEDLOCAL") as { held: unknown[] }).held.unshift({ member: "m0", id: "held-hire-1", text: "Add a Codex agent called Finch", hire: { name: "Finch", backend: "codex" } });
 if (params.has("members") && params.has("requests"))
   (rooms.get("01SEEDLOCAL") as { requests?: unknown[] }).requests = [
     { member: "user_lena", name: "Lena Fischer", email: "lena@example.com", photo: params.has("photos") ? "https://img.clerk.com/mock-4" : null, status: "open", item: { kind: "task", id: "yoke-7k2.4" } },
@@ -765,7 +770,9 @@ const mockRegistry = (id: string) => {
     storage: find(id)?.storage ?? { tasks: "beads", memories: "markdown", chat: "webdav" } };
 };
 let rejoined = false;
-const guestView = () => ({ registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(joined && !firstRun ? INVITED : load()[0].id) });
+/** An Owner guest's new agents the mock host keeps for its Approve (`mode=guest&access=owner&held`). */
+const guestHires: { id: string; name: string; state: "waiting" }[] = [];
+const guestView = () => ({ hires: [...guestHires], registry: mockRegistry("01MOCKHOSTPROJECT"), room: joined && !firstRun ? INVITED : load()[0].id, member: "user_sam", name: "Sam", connected: !cutOff, host_online: true, admitted: true, access: params.get("access") ?? "collaborator", removed: cutOff || params.has("removed") || removedBy !== null, revoked: removedBy !== null && removedBy !== "deleted", deleted: removedBy === "deleted", left_org: cutOff, not_let_in: params.has("notletin") && !rejoined, problem: null, omitted_beads: 0, outbox: [...guestOutbox], host: { name: "DROdio", ...photoOf(4) }, host_id: "host-me", channels: params.has("oldhost") ? null : channelsForGuest(joined && !firstRun ? INVITED : load()[0].id) });
 /** A guest reads the host's own messages under the name the host shares, as guest.rs `thread` gives them. */
 const asRead = (id: string, events: ChatEvent[]): ChatEvent[] =>
   !guestIn(id) ? events : events.filter((e) => !(mockChannels(id).placed[e.id] && !params.has("oldhost") && !channelsForGuest(id).placed[e.id])).map((e) => (e.type === "sent" && e.author?.role !== "guest" ? { ...e, author: { name: guestView().host.name, role: "host" as const } } : e));
@@ -2472,9 +2479,18 @@ mockIPC(async (cmd, args) => {
       const swarm = swarmOf(project);
       const occupied = [...status.agents.map((x) => x.name), ...hiredCooks.filter((c) => c.swarm === swarm).map((c) => c.name), "sous", "Concierge"];
       if (occupied.some((n) => n.toLowerCase() === a.name.toLowerCase())) throw { kind: "invalid", message: `${a.name} is already used or reserved here: choose another name.` };
+      if (params.has("held")) {
+        guestHires.push({ id: `hire-${guestHires.length + 1}`, name: a.name, state: "waiting" });
+        return { state: "waiting", name: a.name };
+      }
       hiredCooks.push({ name: a.name, backend: a.backend, swarm });
       registerMockAgent(a.id, a.name, a.backend);
-      return a.name;
+      return { state: "added", name: a.name };
+    }
+    case "guest_dismiss": {
+      const at = guestHires.findIndex((x) => x.id === a.msg);
+      if (at >= 0) guestHires.splice(at, 1);
+      return null;
     }
     case "guest_members": {
       await new Promise((r) => setTimeout(r, 300));
@@ -2534,6 +2550,9 @@ mockIPC(async (cmd, args) => {
       const r = rooms.get(a.id) as { members: { id: string; admitted: boolean }[] } | undefined;
       if (r && a.act === "admit") r.members = r.members.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));
       if (r && a.act === "revoke") r.members = r.members.filter((m) => m.id !== a.member);
+      // Approve and Deny answer a held request, which then stops waiting.
+      const held = r as { held?: { member: string; id: string }[] } | undefined;
+      if (held?.held && (a.act === "approve" || a.act === "discard")) held.held = held.held.filter((m) => !(m.member === a.member && m.id === a.msg));
       return rooms.get(a.id) ?? null;
     }
     case "voices_get":

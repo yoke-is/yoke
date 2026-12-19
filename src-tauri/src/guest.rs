@@ -455,6 +455,9 @@ pub struct GuestView {
     /// The channels this person can read, and where each message is; `None` when the host's app
     /// hasn't shared any, as an older Yoke never does.
     pub channels: Option<GuestChannels>,
+    /// This Owner's new agents the host kept for their Approve, with how each went. Kept in
+    /// memory only, so a quit forgets them.
+    pub hires: Vec<HeldHire>,
 }
 
 /// A joined project's channels as the window draws them.
@@ -540,6 +543,37 @@ struct Asking {
     /// What the host seals its answer with; other guests hold the room key, never this.
     reply: RoomKey,
     answer: Option<Result<Answer, String>>,
+    /// The host keeps it for their Approve, as only an Owner's new agent is kept.
+    held: bool,
+    /// The new agent's name, for an Owner's ask to add one.
+    hire: Option<String>,
+}
+
+/// What an Owner's ask to add an agent came to.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum Hired {
+    /// Started on the host's Mac, under this name.
+    Added { name: String },
+    /// Waiting for the host's Approve: `GuestView::hires` says how it went.
+    Waiting { name: String },
+}
+
+/// An Owner's new agent the host kept for their Approve, as the window shows it until dismissed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HeldHire {
+    pub id: String,
+    pub name: String,
+    #[serde(flatten)]
+    pub state: HireState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum HireState {
+    Waiting,
+    Added,
+    Refused { error: String },
 }
 
 /// `s` ending in a full stop, as the window shows errors.
@@ -943,6 +977,10 @@ impl GuestRoom {
             .into());
         }
         self.may_send()?;
+        let hire = match &ask {
+            OwnerAsk::Hire { name, .. } => Some(name.clone()),
+            _ => None,
+        };
         let (id, reply) = (new_id(), RoomKey::random());
         let body = GuestAsk {
             ask,
@@ -966,8 +1004,15 @@ impl GuestRoom {
             frame,
             reply,
             answer: None,
+            held: false,
+            hire,
         });
         Ok(id)
+    }
+
+    /// The host keeps ask `id` for their Approve, and hasn't answered it yet.
+    fn is_held(&self, id: &str) -> bool {
+        (self.asks.iter()).any(|a| a.id == id && a.held && a.answer.is_none())
     }
 
     /// The host's answer to ask `id`, once: it is forgotten as it is taken.
@@ -1012,7 +1057,12 @@ impl GuestRoom {
                 Some(Err(HOST_TOO_OLD.into()))
             }
             Ack::Refused { error } | Ack::Failed { error } => Some(Err(sentence(error))),
-            Ack::Sent { .. } | Ack::Waiting | Ack::Held => return,
+            // Kept for the host's Approve: the answer comes when they give it.
+            Ack::Held => {
+                a.held = true;
+                return;
+            }
+            Ack::Sent { .. } | Ack::Waiting => return,
         };
         // The host records a steer under its own project id; the guest's window knows it by the room.
         if let Some(Ok(Answer::Steered(e))) = &mut a.answer {
@@ -1027,6 +1077,9 @@ impl GuestRoom {
         self.j
             .outbox
             .retain(|p| p.id != id || matches!(p.ack, None | Some(Ack::Waiting) | Some(Ack::Held)));
+        // A held new agent the host has answered, once its outcome has been seen.
+        self.asks
+            .retain(|a| a.id != id || !a.held || a.answer.is_none());
         self.persist();
     }
 
@@ -2058,6 +2111,22 @@ impl GuestRoom {
                 view: crate::channels::view_from(&s.channels, self.placed()),
                 names: s.names.clone(),
             }),
+            hires: (self.asks.iter())
+                .filter(|a| a.held)
+                .filter_map(|a| {
+                    Some(HeldHire {
+                        id: a.id.clone(),
+                        name: a.hire.clone()?,
+                        state: match &a.answer {
+                            None => HireState::Waiting,
+                            Some(Ok(_)) => HireState::Added,
+                            Some(Err(error)) => HireState::Refused {
+                                error: error.clone(),
+                            },
+                        },
+                    })
+                })
+                .collect(),
         }
     }
 
@@ -2899,6 +2968,23 @@ impl Guest {
     }
 
     fn wait_for(&self, room: &str, ask: OwnerAsk, wait: Duration) -> Result<Answer, AskFailed> {
+        match self.wait_or_held(room, ask, wait)? {
+            (_, Some(a)) => Ok(a),
+            // Only a new agent is kept for the host's Approve; any other ask isn't waited on.
+            (id, None) => {
+                let _ = self.with(room, |r| r.forget_ask(&id));
+                Err(AskFailed::NoAnswer)
+            }
+        }
+    }
+
+    /// `ask`'s id, and the host's answer, or None once the host keeps it for their Approve.
+    fn wait_or_held(
+        &self,
+        room: &str,
+        ask: OwnerAsk,
+        wait: Duration,
+    ) -> Result<(String, Option<Answer>), AskFailed> {
         let id = self
             .with(room, |r| r.ask(ask))
             .and_then(|r| r)
@@ -2910,7 +2996,10 @@ impl Guest {
                 .with(room, |r| r.answer(&id))
                 .map_err(|_| AskFailed::NoAnswer)?
             {
-                return a.map_err(AskFailed::Said);
+                return a.map(|a| (id, Some(a))).map_err(AskFailed::Said);
+            }
+            if self.with(room, |r| r.is_held(&id)).unwrap_or(false) {
+                return Ok((id, None));
             }
             // Stop ends the wait; the host may still have done it, as when it doesn't answer. An
             // answer already here is read first, above.
@@ -2997,7 +3086,8 @@ impl Guest {
 
     /// A new `backend` agent called `name`, started by the host's app on the host's Mac for this
     /// Owner: the host checks their role and records them as who asked. Its name.
-    pub fn hire(&self, room: &str, name: &str, backend: &str) -> Result<String, String> {
+    /// While the host approves invited people's requests first, it waits for their Approve.
+    pub fn hire(&self, room: &str, name: &str, backend: &str) -> Result<Hired, String> {
         self.hire_within(room, name, backend, HIRE_WAIT)
     }
 
@@ -3007,17 +3097,18 @@ impl Guest {
         name: &str,
         backend: &str,
         wait: Duration,
-    ) -> Result<String, String> {
+    ) -> Result<Hired, String> {
         let ask = OwnerAsk::Hire {
             name: name.into(),
             backend: backend.into(),
         };
         // An unanswered one may still have started the agent.
         let answer = self
-            .wait_for(room, ask, wait)
+            .wait_or_held(room, ask, wait)
             .map_err(|e| e.into_text(HIRE_UNANSWERED))?;
         match answer {
-            Answer::Hired(n) => Ok(n),
+            (_, Some(Answer::Hired(name))) => Ok(Hired::Added { name }),
+            (_, None) => Ok(Hired::Waiting { name: name.into() }),
             _ => Err(OTHER_ANSWER.into()),
         }
     }
@@ -7958,23 +8049,6 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             assert_eq!(g.answer(&id), Some(Err(format!("{why}."))));
         }
         assert_eq!(sous.hired.borrow().len(), 1);
-        // While the host approves guests' messages first, a new agent waits for that too: it
-        // would take ready work under the host's login.
-        h.room.auto_approve = false;
-        let (id, _) = ask_with(
-            &mut h,
-            &mut g,
-            &relay,
-            hire("eng5", "claude"),
-            &mut seq,
-            &sous,
-        );
-        assert_eq!(
-            g.answer(&id),
-            Some(Err(format!("{}.", crate::room::HIRE_HELD)))
-        );
-        assert_eq!(sous.hired.borrow().len(), 1);
-        h.room.auto_approve = true;
         // A Collaborator, as the host knows them, can't, whatever their window thinks.
         let relay = people(Collaborator, Collaborator);
         h.refresh(&relay).unwrap();
@@ -7996,6 +8070,124 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             log.matches("undo").count(),
             1,
             "only a started agent has an undo: {log}"
+        );
+    }
+
+    #[test]
+    fn an_owners_new_agent_waits_for_the_hosts_approve_and_deny_declines_it() {
+        use crate::room::RoomRole::{Collaborator, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let relay = people(Owner, Collaborator);
+        let sous = FakeSous::default();
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        h.room.auto_approve = false;
+        let mut seq = 0;
+        let hire = |name: &str| OwnerAsk::Hire {
+            name: name.into(),
+            backend: "codex".into(),
+        };
+        // Kept for the host's answer: nothing starts, and the guest hears it waits.
+        let (id, back) = ask_with(&mut h, &mut g, &relay, hire("eng5"), &mut seq, &sous);
+        assert!(!back.is_empty());
+        assert!(g.is_held(&id) && g.answer(&id).is_none());
+        // The same ask again (after a reconnect, say) is told it still waits, and kept once.
+        let again = relayed(
+            g.outgoing(&HashSet::new())
+                .into_iter()
+                .filter(|(i, _)| i.as_deref() == Some(id.as_str()))
+                .map(|(_, f)| f)
+                .collect(),
+            "m1",
+            &mut seq,
+        );
+        assert_eq!(again.len(), 1);
+        let back = relayed(h.on_frame(again[0].clone(), &sous, &relay), HOST, &mut seq);
+        assert_eq!(back.len(), 1);
+        g.on_frame(back[0].clone(), Instant::now());
+        assert!(g.is_held(&id) && g.answer(&id).is_none());
+        assert_eq!(h.room.held.len(), 1);
+        // Another under the same name couldn't start too, so it is turned down now.
+        let (twin, _) = ask_with(&mut h, &mut g, &relay, hire("ENG5"), &mut seq, &sous);
+        let waiting_text = format!("{}.", crate::room::HIRE_NAME_WAITING);
+        assert_eq!(g.answer(&twin), Some(Err(waiting_text)));
+        assert_eq!(h.room.held.len(), 1);
+        let waiting = HeldHire {
+            id: id.clone(),
+            name: "eng5".into(),
+            state: HireState::Waiting,
+        };
+        assert_eq!(g.view(Instant::now()).hires, [waiting]);
+        assert!(sous.hired.borrow().is_empty());
+        let held = &h.room.held[0];
+        assert_eq!(held.text, "Add a Codex agent called eng5");
+        assert_eq!(held.for_window().hire.unwrap().reply, "");
+        // Only the host's own Approve lets it go, not a rule that lets messages through.
+        h.room.auto_approve = true;
+        assert!(h.release_passing(&sous).is_empty());
+        h.room.auto_approve = false;
+        assert_eq!(h.room.held.len(), 1);
+        // It waits through a restart of the host's Yoke, with what it needs to answer.
+        let project = h.room.project.clone();
+        let mut h = HostRoom::load(&d.path().join("host"), &project)
+            .unwrap()
+            .unwrap();
+        assert_eq!(h.room.held.len(), 1);
+        // Live again: what the relay sends from here isn't a backlog.
+        h.on_frame(host_hello(Some(seq)), &sous, &relay);
+        // Approve starts it as the host's own Add agents would, logged with Retire to undo it.
+        let (out, done) = h.approve("m1", &id, &sous);
+        done.unwrap();
+        for f in relayed(out, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(
+            sous.hired.borrow().clone(),
+            vec![("eng5".to_string(), "codex".to_string())]
+        );
+        assert_eq!(g.view(Instant::now()).hires[0].state, HireState::Added);
+        assert_eq!(g.answer(&id), Some(Ok(Answer::Hired("eng5".into()))));
+        let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
+        assert!(log.contains(r#""undo":"retire eng5""#), "{log}");
+        // Deny starts nothing and tells the Owner the host declined it, until they dismiss it.
+        let (id, _) = ask_with(&mut h, &mut g, &relay, hire("eng6"), &mut seq, &sous);
+        assert!(g.is_held(&id));
+        let (out, done) = h.discard("m1", &id, &sous);
+        done.unwrap();
+        for f in relayed(out, HOST, &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(sous.hired.borrow().len(), 1);
+        let error = format!("{}.", crate::room::DECLINED);
+        let declined = HireState::Refused {
+            error: error.clone(),
+        };
+        assert_eq!(g.view(Instant::now()).hires.last().unwrap().state, declined);
+        g.dismiss(&id);
+        assert!(g.view(Instant::now()).hires.iter().all(|x| x.id != id));
+        let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
+        let line = log.lines().find(|l| l.contains(r#""name":"eng6""#));
+        let line = line.unwrap_or_else(|| panic!("eng6 not logged: {log}"));
+        assert!(
+            line.contains(crate::room::DECLINED) && !line.contains("undo"),
+            "{line}"
+        );
+        // Both answers are in the project's audit log with the request they settle.
+        let audit = crate::audit::read(&d.path().join("host"), &project).unwrap();
+        let said: Vec<String> = audit.entries.into_iter().map(|e| e.action).collect();
+        assert!(
+            said.iter().any(|a| a.ends_with("asked to add eng5")),
+            "{said:?}"
+        );
+        assert!(
+            said.iter().any(|a| a.contains("approved adding eng5")),
+            "{said:?}"
+        );
+        assert!(
+            said.iter().any(|a| a.contains("denied adding eng6")),
+            "{said:?}"
         );
     }
 
