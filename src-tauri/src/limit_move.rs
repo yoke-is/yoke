@@ -19,6 +19,9 @@ use std::io::Write;
 
 const LOG: &str = "limit-moves.jsonl";
 const TICKET_ROUTES: &str = "limit-move-tickets.json";
+/// The agents the person keeps paused on a limit: neither the watcher nor Move paused agents
+/// moves them.
+const KEPT: &str = "limit-keep-paused.json";
 const HANDOFF_PROBLEM: &str = "Yoke couldn't move the agent: The ticket handover needs attention. ";
 /// Opens the `detail` of a failed handover whose old agent is gone for certain.
 /// [`held_agents`] reads it back from the log.
@@ -70,6 +73,9 @@ pub struct Cook {
     /// A lead paused on a limit that can't be switched now ([`lead_stays`]): never moved, only
     /// accounted for.
     pub lead_stays: bool,
+    /// Never moved by this pass, though its account still counts as paused on a limit: the
+    /// person keeps it paused, or the watcher doesn't move paused agents.
+    pub kept: bool,
 }
 
 /// A move [`pick`] chose.
@@ -233,7 +239,8 @@ pub fn pick_at(
     targets.sort_by(|x, y| x.1.total_cmp(&y.1));
     let to = targets.first()?.0;
     let movable = |c: &Cook| {
-        c.backend.as_deref().unwrap_or("claude") == "claude"
+        !c.kept
+            && c.backend.as_deref().unwrap_or("claude") == "claude"
             && c.owner.as_ref().is_some_and(|o| same_person(o, me))
             && accts.iter().any(|a| a.view.account.id == account_of(c))
     };
@@ -405,6 +412,15 @@ pub trait Mover {
     fn switch_at(&self) -> Option<f64> {
         None
     }
+    /// Whether the watcher moves agents paused on a limit (Settings; off unless the host turns
+    /// it on).
+    fn move_paused(&self) -> bool {
+        true
+    }
+    /// Agents (project, name) the person keeps paused on a limit ([`kept_agents`]).
+    fn kept(&self) -> Result<BTreeSet<(String, String)>> {
+        Ok(BTreeSet::new())
+    }
     /// Move one agent through Kitchen, or rehire an ordinary cook when needed.
     fn apply(&self, m: &Move, how: &str) -> Result<Applied>;
     /// Record the move.
@@ -444,14 +460,23 @@ pub enum Outcome {
 
 /// Move at most one agent. Stop is checked before reading and again just before
 /// acting, so a Stop pressed meanwhile still prevents the move. Only the watcher
-/// (`auto`) moves running agents at the switch threshold; the Move paused agents
-/// button moves paused ones only. The watcher also records why each agent paused on a limit stays
-/// where it is, except one that waits only for its turn.
+/// (`auto`) moves running agents at the switch threshold, and paused ones only when the host
+/// turned that on; the Move paused agents button moves paused ones only. An agent the person
+/// keeps paused never moves. The watcher also records why each agent paused on a limit stays
+/// where it is, except one that waits only for its turn or that it was told to leave.
 pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     if m.stopped() {
         return Ok(Outcome::Stopped);
     }
     let (mut cooks, accts, me) = m.read()?;
+    let kept = m.kept()?;
+    let leave_paused = how == "auto" && !m.move_paused();
+    for c in &mut cooks {
+        let limit_paused = c.paused.as_deref().is_some_and(is_limit_pause);
+        if kept.contains(&(c.project.clone(), c.name.clone())) || (leave_paused && limit_paused) {
+            c.kept = true;
+        }
+    }
     let paused: Vec<Cook> = cooks
         .iter()
         .filter(|c| how == "auto" && c.paused.as_deref().is_some_and(is_limit_pause))
@@ -496,7 +521,9 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     for c in &paused {
         let saved = accts.iter().any(|a| a.view.account.id == account_of(c));
         let mine = matches!((&c.owner, &me), (Some(o), Some(me)) if same_person(o, me));
-        let why = if c.backend.as_deref().unwrap_or("claude") != "claude" {
+        let why = if c.kept {
+            continue;
+        } else if c.backend.as_deref().unwrap_or("claude") != "claude" {
             StayWhy::Runtime
         } else if !mine {
             StayWhy::NotYours
@@ -779,8 +806,48 @@ pub struct MoveState {
     pub held: Vec<Held>,
     /// The effective threshold for moving running agents, or 0 when that is off.
     pub switch_at: u8,
+    /// Whether the watcher moves agents paused on a limit.
+    pub move_paused: bool,
+    /// The agents the person keeps paused on a limit.
+    pub kept: Vec<KeptAgent>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<HandoffFailure>,
+}
+
+/// An agent of [`kept_agents`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct KeptAgent {
+    pub project: String,
+    pub cook: String,
+}
+
+/// The agents the person keeps paused on a limit, by project and name.
+pub fn kept_agents(store: &Store) -> Result<BTreeSet<(String, String)>> {
+    let kept: Vec<KeptAgent> = read_json(&store.dir().join(KEPT))?.unwrap_or_default();
+    Ok(kept.into_iter().map(|k| (k.project, k.cook)).collect())
+}
+
+/// Keep `cook` of `project` paused on a limit, or let it move again: what it is now.
+pub fn set_kept(store: &Store, project: &str, cook: &str, keep: bool) -> Result<bool> {
+    let _g = store.lock();
+    let path = store.dir().join(KEPT);
+    let mut kept: BTreeSet<KeptAgent> = read_json::<Vec<KeptAgent>>(&path)?
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let agent = KeptAgent {
+        project: project.into(),
+        cook: cook.into(),
+    };
+    let changed = if keep {
+        kept.insert(agent)
+    } else {
+        kept.remove(&agent)
+    };
+    if changed {
+        write_json(&path, &kept.into_iter().collect::<Vec<_>>())?;
+    }
+    Ok(keep)
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Serialize)]
@@ -803,7 +870,7 @@ pub struct Held {
     pub retry_at: Option<i64>,
 }
 
-pub fn move_state(store: &Store, switch_at: u8, now: i64) -> Result<MoveState> {
+pub fn move_state(store: &Store, switch_at: u8, move_paused: bool, now: i64) -> Result<MoveState> {
     Ok(MoveState {
         last: last_move(store)?,
         held: held_until(store, now)?
@@ -815,6 +882,11 @@ pub fn move_state(store: &Store, switch_at: u8, now: i64) -> Result<MoveState> {
             })
             .collect(),
         switch_at,
+        move_paused,
+        kept: kept_agents(store)?
+            .into_iter()
+            .map(|(project, cook)| KeptAgent { project, cook })
+            .collect(),
         failures: handoff_failures(store)?,
     })
 }
@@ -1452,6 +1524,7 @@ fn cook_of(project: &str, a: crate::bridge::AgentState) -> Cook {
         paused: a.paused,
         active: a.active,
         lead_stays: false,
+        kept: false,
         owner: a.owner.map(|o| Who {
             name: o.name,
             user_id: o.user_id,
@@ -1470,6 +1543,8 @@ pub enum PlanHow {
     /// A failed move or a Move back: the watcher leaves it until the person presses Move paused
     /// agents once it has paused on its limit, or, after a move that couldn't start, for an hour.
     Held,
+    /// The person keeps it paused on its limit: nothing moves it.
+    Kept,
     Concierge,
     /// A lead its Kitchen can cut over that can't move yet: it is blocked, already moving, or an
     /// earlier lead move hasn't settled.
@@ -1514,6 +1589,7 @@ pub fn classify(
     saved: &BTreeSet<String>,
     me: Option<&Who>,
     held: &BTreeSet<(String, String)>,
+    kept: &BTreeSet<(String, String)>,
     proactive: bool,
 ) -> Vec<Planned> {
     agents
@@ -1536,6 +1612,8 @@ pub fn classify(
                 PlanHow::Unsaved
             } else if !c.running && !limit_paused {
                 PlanHow::NotRunning
+            } else if kept.contains(&(c.project.clone(), c.name.clone())) {
+                PlanHow::Kept
             } else if held.contains(&(c.project.clone(), c.name.clone())) {
                 PlanHow::Held
             } else if p.lead_waits {
@@ -1590,6 +1668,7 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
         &saved,
         crate::owners::current(b).as_ref(),
         &held_agents(store, now_secs())?,
+        &kept_agents(store)?,
         b.config().switch_at().is_some(),
     ))
 }
@@ -1646,6 +1725,14 @@ impl Mover for Live<'_> {
 
     fn switch_at(&self) -> Option<f64> {
         self.b.config().switch_at().map(f64::from)
+    }
+
+    fn move_paused(&self) -> bool {
+        self.b.config().move_paused
+    }
+
+    fn kept(&self) -> Result<BTreeSet<(String, String)>> {
+        kept_agents(self.b.store())
     }
 
     /// Agents of this Mac's projects (saved accounts are for agents on this Mac), with the
@@ -2210,6 +2297,7 @@ mod tests {
             running: true,
             owner,
             lead_stays: false,
+            kept: false,
         }
     }
 
@@ -2266,7 +2354,7 @@ mod tests {
         ];
         let saved = ["claude-default".to_string(), "w".to_string()].into();
         let held = [("p".to_string(), "back".to_string())].into();
-        let plan = classify(&agents, &saved, Some(&me()), &held, true);
+        let plan = classify(&agents, &saved, Some(&me()), &held, &BTreeSet::new(), true);
         let got: Vec<_> = plan.iter().map(|p| (p.cook.as_str(), p.how)).collect();
         use PlanHow::*;
         assert_eq!(
@@ -2303,15 +2391,32 @@ mod tests {
         // Neither the watcher nor the button moves an agent that isn't running, held or not.
         let gone_held = [("p".to_string(), "gone".to_string())].into();
         assert_eq!(
-            classify(&named(&["gone"]), &saved, Some(&me()), &gone_held, true)[0].how,
+            classify(
+                &named(&["gone"]),
+                &saved,
+                Some(&me()),
+                &gone_held,
+                &BTreeSet::new(),
+                true
+            )[0]
+            .how,
             NotRunning
         );
-        let off = classify(&named(&["busy", "old"]), &saved, Some(&me()), &held, false);
+        let off = classify(
+            &named(&["busy", "old"]),
+            &saved,
+            Some(&me()),
+            &held,
+            &BTreeSet::new(),
+            false,
+        );
         let got: Vec<_> = off.iter().map(|p| (p.cook.as_str(), p.how)).collect();
         assert_eq!(got, [("busy", InPlace), ("old", Replaced)]);
-        assert!(classify(&agents[7..8], &saved, None, &held, true)
-            .iter()
-            .all(|p| p.how == NotYours));
+        assert!(
+            classify(&agents[7..8], &saved, None, &held, &BTreeSet::new(), true)
+                .iter()
+                .all(|p| p.how == NotYours)
+        );
     }
 
     #[test]
@@ -2520,7 +2625,7 @@ mod tests {
             });
             let input = plan_input("p", a, false, lead_free);
             let saved = ["team".to_string(), "claude-default".to_string()].into();
-            classify(&[input], &saved, Some(&me()), held, true)[0].how
+            classify(&[input], &saved, Some(&me()), held, &BTreeSet::new(), true)[0].how
         };
         let plan_by = |lead: &str, lead_free, owner: &Who| {
             plan_held(lead, lead_free, owner, &BTreeSet::new())
@@ -2636,9 +2741,17 @@ mod tests {
         stays: RefCell<Vec<Stay>>,
         /// Agents it reports besides its two.
         others: Vec<Cook>,
+        move_paused: bool,
+        kept: BTreeSet<(String, String)>,
     }
 
     impl Mover for Fake {
+        fn move_paused(&self) -> bool {
+            self.move_paused
+        }
+        fn kept(&self) -> Result<BTreeSet<(String, String)>> {
+            Ok(self.kept.clone())
+        }
         fn log_stay(&self, stay: &Stay) -> Result<()> {
             self.stays.borrow_mut().push(stay.clone());
             Ok(())
@@ -2700,7 +2813,64 @@ mod tests {
             logged: RefCell::default(),
             stays: RefCell::default(),
             others: Vec::new(),
+            move_paused: true,
+            kept: BTreeSet::new(),
         }
+    }
+
+    #[test]
+    fn an_agent_kept_paused_never_moves() {
+        let mut f = fake(false, false);
+        f.kept = [("p".to_string(), "eng".to_string())].into();
+        let Outcome::Moved { moved } = move_next(&f, NOW, "auto").unwrap() else {
+            panic!("the agent not kept paused didn't move");
+        };
+        assert_eq!(moved.cook, "qa");
+        f.kept.insert(("p".to_string(), "qa".to_string()));
+        assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
+        assert_eq!(move_next(&f, NOW, "button").unwrap(), Outcome::Nothing);
+        assert!(f.applied.borrow().iter().all(|m| m.cook != "eng"));
+        // Kept on purpose: no hourly line about why it stays.
+        assert!(f.stays.borrow().is_empty(), "{:?}", f.stays.borrow());
+    }
+
+    #[test]
+    fn with_moving_paused_agents_off_the_watcher_moves_none() {
+        let mut f = fake(false, false);
+        f.move_paused = false;
+        assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
+        assert!(f.applied.borrow().is_empty());
+        assert!(f.logged.borrow().is_empty());
+        assert!(f.stays.borrow().is_empty(), "{:?}", f.stays.borrow());
+        // The person's own press of Move paused agents still moves them.
+        assert!(matches!(
+            move_next(&f, NOW, "button").unwrap(),
+            Outcome::Moved { .. }
+        ));
+    }
+
+    #[test]
+    fn an_agent_kept_paused_is_saved_and_let_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        assert!(kept_agents(&store).unwrap().is_empty());
+        assert!(set_kept(&store, "p", "eng", true).unwrap());
+        assert!(set_kept(&store, "p", "eng", true).unwrap());
+        assert_eq!(
+            kept_agents(&store).unwrap(),
+            [("p".to_string(), "eng".to_string())].into()
+        );
+        let state = move_state(&store, 90, false, NOW).unwrap();
+        assert!(!state.move_paused);
+        assert_eq!(
+            state.kept,
+            [KeptAgent {
+                project: "p".into(),
+                cook: "eng".into()
+            }]
+        );
+        assert!(!set_kept(&store, "p", "eng", false).unwrap());
+        assert!(kept_agents(&store).unwrap().is_empty());
     }
 
     #[test]
@@ -2833,7 +3003,7 @@ mod tests {
         };
         log_move(&store, &qa, "auto", NOW - 9).unwrap();
         log_move(&store, &m, "failed", NOW).unwrap();
-        let before = move_state(&store, 90, NOW).unwrap();
+        let before = move_state(&store, 90, true, NOW).unwrap();
         let held = Stay {
             project: "p".into(),
             cook: "eng".into(),
@@ -2868,7 +3038,7 @@ mod tests {
         assert_eq!(lines(&room, NOW + 120).0, 4);
         assert_eq!(lines(&held, NOW + 60 + 3600).0, 5);
         // The hold, the last move and what the banner says are as they were.
-        assert_eq!(move_state(&store, 90, NOW).unwrap(), before);
+        assert_eq!(move_state(&store, 90, true, NOW).unwrap(), before);
 
         // A move that didn't start says when the watcher tries again.
         let api = Move {
@@ -3809,16 +3979,21 @@ mod tests {
             .contains(&("p".into(), "eng".into())));
         log_move_detail(&store, &m, "failed", NOW, Some(detail)).unwrap();
         assert_eq!(
-            serde_json::to_value(move_state(&store, 0, NOW).unwrap()).unwrap(),
+            serde_json::to_value(move_state(&store, 0, true, NOW).unwrap()).unwrap(),
             serde_json::json!({
                 "last": null,
                 "held": [],
                 "switch_at": 0,
+                "move_paused": true,
+                "kept": [],
                 "failures": [{"at": NOW, "detail": detail, "project": "p", "cook": "eng"}]
             })
         );
         log_move(&store, &m, "auto", NOW + 1).unwrap();
-        assert!(move_state(&store, 0, NOW).unwrap().failures.is_empty());
+        assert!(move_state(&store, 0, true, NOW)
+            .unwrap()
+            .failures
+            .is_empty());
     }
 
     /// Kitchen marks the ticket a limit stopped `paused`, not `interrupted`, and leaves it so when
@@ -4166,8 +4341,9 @@ mod tests {
         assert_eq!(last_move(&store).unwrap(), None);
         // The banner is told, so it doesn't say Yoke is moving that agent.
         assert_eq!(
-            serde_json::to_value(move_state(&store, 85, NOW).unwrap()).unwrap(),
-            serde_json::json!({"last": null, "held": [{"project": "p", "cook": "eng"}], "switch_at": 85})
+            serde_json::to_value(move_state(&store, 85, true, NOW).unwrap()).unwrap(),
+            serde_json::json!({"last": null, "held": [{"project": "p", "cook": "eng"}], "switch_at": 85,
+                "move_paused": true, "kept": []})
         );
         let f = Failing {
             logged: RefCell::default(),
@@ -4220,7 +4396,7 @@ mod tests {
         assert_eq!(held(NOW + RETRY_AFTER - 1), names(&all));
         assert_eq!(held(NOW + RETRY_AFTER), names(&for_good));
         assert_eq!(held(NOW + 24 * RETRY_AFTER), names(&for_good));
-        let state = move_state(&store, 90, NOW + 60).unwrap();
+        let state = move_state(&store, 90, true, NOW + 60).unwrap();
         let retry: Vec<_> = state
             .held
             .iter()
@@ -4246,7 +4422,7 @@ mod tests {
         assert!(started.steps.borrow().is_empty());
         log_failed(&store, &move_of("api"), &error, None, NOW + 30).unwrap();
         assert!(held(NOW + 24 * RETRY_AFTER).contains(&("p".into(), "api".into())));
-        let detail = &move_state(&store, 90, NOW + 60).unwrap().failures;
+        let detail = &move_state(&store, 90, true, NOW + 60).unwrap().failures;
         assert!(detail.iter().any(|f| f.cook == "api"
             && f.detail
                 .starts_with("A new agent from Yoke's earlier try may be running.")));

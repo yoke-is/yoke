@@ -2,6 +2,7 @@ import { BrowserStore, RoomChangedError, sameJoin, type RoomRecord } from './sto
 import { GuestRoom, parseLink, type GuestEnv } from './guest';
 import { newSecret } from './keywrap';
 import { itemContent, listedItems } from './library';
+import { readableEvents } from './channels';
 /** The transport boundary; the shell injects sign-in and confirmation UI. */
 export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () => string, relay: string, trusted: string[],
   channel = typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('yoke-room-forgotten') : undefined) {
@@ -35,9 +36,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       recoveries.delete(source.record.room); source.stop(); emit('guest-changed');
     },
   });
-  const thread = (record: RoomRecord | undefined) => Object.entries(record?.events ?? {})
-    .sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)))
-    .map(([, value]) => {
+  const thread = (record: RoomRecord | undefined) => readableEvents(record)
+    .map(value => {
       const event = value as { type?: string; to?: string; author?: { role?: string; name?: string } };
       const name = (record?.agents as { host?: { name?: unknown } } | undefined)?.host?.name;
       const named = event.author?.role === 'host' && typeof name === 'string' && name.trim() ? { ...event, author: { ...event.author, name } } : event;
@@ -165,7 +165,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         if (args.steer) throw { kind: 'not_in_browser', message: "A steer can't go from the browser. Press Enter to send it as a message." };
         const destination = commandRoom(args.id);
         if (!destination) throw new Error('Open a project first.');
-        await destination.send(args.text, args.context, args.cook);
+        await destination.send(args.text, args.context, args.cook, args.channel);
         result = null;
         break;
       }

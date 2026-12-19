@@ -688,6 +688,21 @@ impl KitchenBridge {
         Ok(on)
     }
 
+    /// Let the watcher move agents paused on a limit, or not (from Settings).
+    pub fn set_move_paused(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Moving paused agents wasn't changed.".into(),
+            ));
+        }
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.move_paused = on;
+        self.save_config(&next)?;
+        *config = next;
+        Ok(on)
+    }
+
     pub fn set_backlog_sweep(&self, enabled: bool) -> Result<bool> {
         if !self.persist {
             return Err(BridgeError::Invalid(
@@ -6003,6 +6018,17 @@ esac
         assert!(!kept.exists());
         assert!(bridge.set_agent_sessions(true).unwrap());
         assert!(!bridge.store().load_config().unwrap().no_agent_sessions);
+    }
+
+    #[test]
+    fn moving_paused_agents_defaults_off_and_is_saved() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().move_paused);
+        assert!(bridge.set_move_paused(true).unwrap());
+        assert!(bridge.store().load_config().unwrap().move_paused);
+        assert!(!bridge.set_move_paused(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().move_paused);
     }
 
     #[test]
