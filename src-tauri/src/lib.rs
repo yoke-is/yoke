@@ -64,6 +64,7 @@ pub mod memory_store;
 pub mod moment_noise;
 pub mod nearby;
 pub mod node_local;
+pub mod node_server;
 pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
@@ -177,6 +178,8 @@ const HOST_ONLY: &[&str] = &[
     "nearby_macs",
     "node_agent_start",
     "node_agent_stop",
+    "node_macs",
+    "node_pair",
     "orphan_previews",
     "orphan_take_down",
     "page_preview_share",
@@ -6690,6 +6693,43 @@ async fn node_agent_start(
     .await
 }
 
+/// Pair this Mac's node with the signed-in person on Yoke's server, after they confirm with
+/// Touch ID or their password at the node's prompt: the server's id for it.
+#[tauri::command]
+async fn node_pair(b: State<'_, Bridge>) -> R<String> {
+    blocking(&b, move |b| {
+        let person = auth::person()
+            .map_err(|e| BridgeError::Failed(e.to_string()))?
+            .ok_or_else(|| BridgeError::Invalid("Sign in to pair this Mac.".into()))?;
+        let token = auth::access_token().map_err(|e| BridgeError::Failed(e.to_string()))?;
+        let (base, home) = (relay::base(), store::home());
+        let ends = node_server::Live {
+            base: &base,
+            token: &token,
+            home: &home,
+        };
+        let node = node_server::pair(&ends, &person.user_id).map_err(BridgeError::Failed)?;
+        if let Err(e) = node_server::record(b.store().dir(), &person.user_id, &node) {
+            applog::write(&format!("pairing not noted in node-pairing.jsonl: {e}"));
+        }
+        Ok(node)
+    })
+    .await
+}
+
+/// The signed-in person's Macs on Yoke's server, each online or not; this Mac's marked.
+#[tauri::command]
+async fn node_macs(b: State<'_, Bridge>) -> R<Vec<node_server::Mac>> {
+    blocking(&b, move |_| {
+        let token = auth::access_token().map_err(|e| BridgeError::Failed(e.to_string()))?;
+        let dir = yoked::contract::dir(&store::home());
+        let this = yoked::pairing::Paired::read(&dir).map(|p| p.node);
+        node_server::macs(&relay::base(), &token, this.as_deref())
+            .map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
+}
+
 /// Undo of [`node_agent_start`]: end that agent's whole process tree on this Mac's node. The
 /// node's outcome: cancelled, already_finished, not_found or unconfirmed.
 #[tauri::command]
@@ -7919,6 +7959,8 @@ pub fn run() {
             agent_retire,
             agent_hire,
             node_agent_start,
+            node_macs,
+            node_pair,
             node_agent_stop,
             agent_models,
             agent_move_paused,
