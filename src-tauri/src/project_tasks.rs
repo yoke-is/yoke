@@ -723,6 +723,7 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
         .filter(|t| !now.get(&t.id).is_some_and(|n| n.same(t)))
         .map(|t| t.id.clone())
         .collect();
+    // A task bd refused differs on every later run with no change since: that isn't a bd edit.
     done.put_back.retain(|id| !done.not_taken.contains(id));
     Ok(done)
 }
