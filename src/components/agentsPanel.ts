@@ -2,7 +2,7 @@ import "../agents.css";
 import { render, select, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
-import { agents, autoRetire, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
+import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
 import { agentName, agentTone, guestWorkingLine, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds } from "../chat";
@@ -123,7 +123,7 @@ export function agentsPanel(p: Project): HTMLElement {
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`), log), makeRemoteAgent(p), keepImproving(p), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)));
+  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`), log), makeRemoteAgent(p), keepImproving(p), only ? null : savedFrontDesk(p), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)));
 }
 
 /** The agents of a project on the server: those that have written in its chat, and whose each is. The
@@ -147,6 +147,16 @@ function personHead(g: OwnerGroup<AgentState>, guest: boolean): HTMLElement {
   const name = signedIn || (/^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded) || (g.you ? "You" : "Owner unknown");
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
   return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, h("span", { class: "owner-name" }, name));
+}
+
+/** A Front desk an earlier version saved still takes the project's chat first: say so, with the way back
+ *  to the Concierge, since the panel no longer offers the choice. */
+function savedFrontDesk(p: Project): HTMLElement | null {
+  const desk = agents.frontDesks[p.id];
+  if (!desk || isGuestIn(p.id)) return null;
+  const back = button("Send them to the Concierge", () => void clearFrontDesk(p.id), "front-desk-clear");
+  if (agents.clearingFrontDesk.has(p.id)) back.setAttribute("disabled", "");
+  return h("p", { class: "note front-desk-saved" }, `Messages that name no agent go to ${agentName(p, { name: desk }, agents.aliases[p.id])} first. `, back);
 }
 
 /** A row for an agent on another Mac, under that Mac: a local row, live screen and ⋯ actions included.

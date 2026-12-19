@@ -693,6 +693,19 @@ describe("agents panel", () => {
     expect(el.querySelector("select[aria-label='Front desk']")).toBeNull();
     expect(el.textContent).not.toMatch(/Front desk|Project lead/);
     expect(row(el, "Concierge").querySelector(".role")!.textContent).toBe("concierge");
+    expect(el.querySelector(".front-desk-saved")).toBeNull();
+  });
+
+  it("says where a Front desk an earlier version saved sends the chat, and sends it back to the Concierge", async () => {
+    const { agents } = await import("../agents");
+    agents.frontDesks = { p: "app" };
+    const note = (await panel()).querySelector<HTMLElement>(".front-desk-saved")!;
+    expect(note.textContent).toBe("Messages that name no agent go to app first. Send them to the Concierge");
+    call.mockClear();
+    click(note.querySelector(".front-desk-clear"));
+    await vi.waitFor(() => expect(agents.frontDesks).toEqual({}));
+    expect(call).toHaveBeenCalledWith("set_front_desk", { id: "p", cook: null });
+    expect((await panel()).querySelector(".front-desk-saved")).toBeNull();
   });
 });
 
