@@ -27,6 +27,7 @@ describe("share logic", () => {
     it("names the kind of invite and its role", () => {
       expect(inviteTitle(base)).toBe("Viewer secret link");
       expect(inviteTitle({ ...base, role: "owner", reusable: false })).toBe("Owner single-use invite");
+      expect(inviteTitle({ ...base, role: "lead", reusable: false })).toBe("Team lead single-use invite");
     });
     it("says who made it, and when, claiming no one when it isn't known", () => {
       expect(inviteMade({ ...base, by: "host" }, nameOf)).toBe("Made by you · Dec 14");

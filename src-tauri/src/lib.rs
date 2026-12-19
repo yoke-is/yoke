@@ -6668,7 +6668,7 @@ fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
     match role {
         None => Ok(room::RoomRole::default()),
         Some(r) => room::RoomRole::parse(r).ok_or_else(|| {
-            BridgeError::Invalid("pick Owner, Collaborator or Viewer".into()).into()
+            BridgeError::Invalid("pick Owner, Team lead, Collaborator or Viewer".into()).into()
         }),
     }
 }
