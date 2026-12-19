@@ -240,6 +240,14 @@ impl Agents {
             .collect()
     }
 
+    /// Every agent starting or running.
+    pub fn live(&self) -> Vec<&Agent> {
+        self.by_id
+            .values()
+            .filter(|a| matches!(a.life, Life::Starting | Life::Running))
+            .collect()
+    }
+
     pub fn output(&self, id: &str) -> PathBuf {
         self.dir.join(id).join("output.log")
     }
@@ -408,7 +416,8 @@ pub fn spawn(
 pub trait Tools {
     /// Add `event` to the node's log.
     fn report(&self, event: Value);
-    /// Start an agent in `by`'s own project and folder as request `id`: the new agent's id.
+    /// Start an agent in `by`'s own project and folder as request `id`, within the node's start
+    /// budget: the new agent's id.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String>;
 }
 
@@ -465,13 +474,21 @@ pub fn answer(
     }
 }
 
-/// Serve `agent`'s per-agent connection until the agent closes it.
-pub fn serve_agent(conn: UnixStream, agent: Agent, tools: &dyn Tools) {
-    let Ok(mut out) = conn.try_clone() else {
+/// Starts one agent's connection may have under way at once; each runs on a thread of its own.
+pub const STARTS_AT_ONCE: usize = 2;
+
+/// Serve `agent`'s per-agent connection until the agent closes it. A start, which checks the
+/// runtime's sign-in first, is answered on a thread of its own, so the connection goes on
+/// answering meanwhile.
+pub fn serve_agent(conn: UnixStream, agent: Agent, tools: Arc<dyn Tools + Send + Sync>) {
+    let Ok(out) = conn.try_clone() else {
         return;
     };
     let _ = conn.set_read_timeout(None);
     let _ = out.set_write_timeout(Some(contract::OFFLINE_AFTER));
+    let out = Arc::new(Mutex::new(out));
+    let starting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let agent = Arc::new(agent);
     let mut reader = BufReader::new(conn);
     let mut line = String::new();
     loop {
@@ -482,18 +499,55 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: &dyn Tools) {
             Ok(_) => {}
         }
         let reply = match Message::parse(line.trim()) {
+            Ok(Message::Request { id, method, params }) if method == "start_agent" => {
+                use std::sync::atomic::Ordering;
+                if starting.fetch_add(1, Ordering::SeqCst) >= STARTS_AT_ONCE {
+                    starting.fetch_sub(1, Ordering::SeqCst);
+                    Message::error(
+                        &id,
+                        "The Concierge is already starting agents; ask again once one has started.",
+                    )
+                } else {
+                    let (agent, tools, out, starting) =
+                        (agent.clone(), tools.clone(), out.clone(), starting.clone());
+                    // one-shot: answers one start, then ends.
+                    std::thread::spawn(move || {
+                        let reply = {
+                            let _under_way = UnderWay(starting);
+                            answer(&agent, &id, &method, &params, tools.as_ref())
+                        };
+                        let _ = send(&out, &reply);
+                    });
+                    continue;
+                }
+            }
             Ok(Message::Request { id, method, params }) => {
-                answer(&agent, &id, &method, &params, tools)
+                answer(&agent, &id, &method, &params, tools.as_ref())
             }
             Ok(_) => continue,
             Err(e) => Message::error("-", &e),
         };
-        let mut l = reply.to_line();
-        l.push('\n');
-        if out.write_all(l.as_bytes()).is_err() {
+        if send(&out, &reply).is_err() {
             return;
         }
     }
+}
+
+/// One start under way on a connection, counted until it ends, however it ends.
+struct UnderWay(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn send(out: &Mutex<UnixStream>, reply: &Message) -> io::Result<()> {
+    let mut l = reply.to_line();
+    l.push('\n');
+    out.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .write_all(l.as_bytes())
 }
 
 /// End `a`'s whole process tree: its four-way outcome, and whether nothing of it runs after.
