@@ -451,6 +451,8 @@ impl agents::Tools for NodeTools {
             "folder": by.folder,
             "runtime": by.runtime,
             "prompt": prompt,
+            // At the Concierge's own level, so its agent can do no more than it.
+            "autonomy": by.autonomy,
         });
         let Value::Object(params) = params else {
             unreachable!()

@@ -166,6 +166,7 @@ fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Res
 }
 
 /// Start a Claude Code agent `name` in `folder` through this Mac's node: its agent id.
+#[allow(clippy::too_many_arguments)]
 pub fn start_agent(
     home: &Path,
     project: &str,
@@ -174,6 +175,7 @@ pub fn start_agent(
     prompt: &str,
     model: Option<&str>,
     effort: Option<&str>,
+    autonomy: crate::risk::Autonomy,
 ) -> Result<String, String> {
     ensure(home)?;
     let mut params = json!({
@@ -182,6 +184,7 @@ pub fn start_agent(
         "folder": folder,
         "runtime": "claude",
         "prompt": prompt,
+        "autonomy": autonomy,
     });
     if let Some(m) = model {
         params["model"] = m.into();
