@@ -1822,28 +1822,36 @@ fn an_agent_from_an_earlier_boot_is_still_told_and_stopped_by_its_tag() {
     let mut a = saved["a1"].take();
     a["boot"] = json!("an-earlier-boot");
     a["id"] = json!("t-earlier-boot-tagged");
+    // A tag of its own spawn, not the bare id.
+    a["tag"] = json!("t-earlier-boot-tagged.t2");
     saved = json!({"t-earlier-boot-tagged": a});
     fs::write(&file, saved.to_string()).unwrap();
-    let mut cmd = std::process::Command::new(own_sleep(home.path()));
-    cmd.arg("60")
-        .env(super::tree::AGENT_VAR, "t-earlier-boot-tagged");
-    // SAFETY: setsid is async-signal-safe.
-    unsafe {
-        cmd.pre_exec(|| match libc::setsid() {
-            -1 => Err(std::io::Error::last_os_error()),
-            _ => Ok(()),
-        })
+    // Something that left its session, started with `tag`.
+    let spawn_tagged = |tag: &str| {
+        let mut cmd = std::process::Command::new(own_sleep(home.path()));
+        cmd.arg("60").env(super::tree::AGENT_VAR, tag);
+        // SAFETY: setsid is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            })
+        };
+        let child = cmd.spawn().unwrap();
+        let p = child.id() as i32;
+        let until = Instant::now() + Duration::from_secs(10);
+        while super::tree::tag_of(p).is_none() {
+            assert!(
+                Instant::now() < until,
+                "the tagged sleep never showed its YOKE_AGENT"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (child, p)
     };
-    let mut tagged = cmd.spawn().unwrap();
-    let theirs = tagged.id() as i32;
-    let until = Instant::now() + Duration::from_secs(10);
-    while super::tree::tag_of(theirs).is_none() {
-        assert!(
-            Instant::now() < until,
-            "the tagged sleep never showed its YOKE_AGENT"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    // Another spawn of an agent with the same id, here or on another node.
+    let (mut bare, bare_pid) = spawn_tagged("t-earlier-boot-tagged");
+    let (mut tagged, theirs) = spawn_tagged("t-earlier-boot-tagged.t2");
 
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     let life = after.list()[0].life.clone();
@@ -1851,13 +1859,20 @@ fn an_agent_from_an_earlier_boot_is_still_told_and_stopped_by_its_tag() {
         after.get("t-earlier-boot-tagged"),
         Duration::from_millis(500),
     );
-    let (other, started_for_it) = (super::tree::running(pid), super::tree::running(theirs));
+    let (other, started_for_it, bare_left) = (
+        super::tree::running(pid),
+        super::tree::running(theirs),
+        super::tree::running(bare_pid),
+    );
     super::tree::end(pid, None, Duration::ZERO);
-    let _ = tagged.kill();
-    let _ = tagged.wait();
+    for c in [&mut tagged, &mut bare] {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
     assert_eq!(life, Life::Running, "a tagged process still counts");
     assert!(ended);
     assert!(!started_for_it, "Stop left a process started for the agent");
+    assert!(bare_left, "Stop ended a process with only the bare id");
     assert!(other, "Stop ended a session from another boot");
 }
 

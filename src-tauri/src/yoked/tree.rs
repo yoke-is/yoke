@@ -408,14 +408,8 @@ pub fn session_runs(procs: &[Proc], sid: i32, leader_start: Option<u64>) -> bool
     procs.iter().any(|p| p.sid == sid && !zombie(p.pid))
 }
 
-/// Whether anything of an agent spawn runs in `procs`: a process of session `sid`, as
-/// [`session_runs`] counts them, or one started with `tag` wherever it went. Environments are
-/// read only once nothing in the session runs.
-pub fn runs(procs: &[Proc], sid: i32, leader_start: Option<u64>, tag: Option<&str>) -> bool {
-    session_runs(procs, sid, leader_start) || tag.is_some_and(|t| tagged_runs(procs, t))
-}
-
-/// Whether a process started with `tag` runs in `procs`, wherever it went.
+/// Whether a process started with `tag` runs in `procs`, wherever it went. It reads
+/// environments, so ask it only once nothing in the session runs.
 pub fn tagged_runs(procs: &[Proc], tag: &str) -> bool {
     procs.iter().any(|p| p.tag() == Some(tag) && !zombie(p.pid))
 }
@@ -469,7 +463,7 @@ mod tests {
         assert_eq!(tree, BTreeSet::from([10, 11, 12, 13, 14, 15, 16]));
         let untagged = walk(&procs, 10, None, &BTreeSet::from([10]));
         assert_eq!(untagged, BTreeSet::from([10, 11, 12, 13, 14]));
-        assert!(runs(&procs, 99, None, Some("a1.t3")) && !runs(&procs, 99, None, Some("a1")));
+        assert!(tagged_runs(&procs, "a1.t3") && !tagged_runs(&procs, "a1"));
     }
 
     #[test]
