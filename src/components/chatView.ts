@@ -920,8 +920,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     );
     if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
-    // A second bot line with the same event key is numbered `key#n` in its turn.
-    const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key.replace(/#\d+$/, "")) : undefined;
+    const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
     if (settledBy !== undefined) f.append(settledNote(p, settledBy));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), readAloudVoice));
   }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
+import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -868,6 +868,19 @@ describe("messages that wait on the person's answer", () => {
     // An edit that takes the question out leaves nothing to mark settled.
     const plain = edit("_Reviewer edit: no question_\n\nBilled the team.\n\n<!-- yoke:reviews m.md -->");
     expect(settledAsks([sent("m", 1), reply("m", 2, `${NEEDS_ANSWER_MARKER}\n_Shown before review._\n\nWhich account should I bill?`), plain, post("o2", 4, done)]).size).toBe(0);
+    // An edit that takes out the mark that settled it leaves the question open.
+    const kept: ChatEvent = { type: "reply", id: "n", at: 5, file: "n.2.md", seq: null, is_final: true, text: "_Reviewer edit: still open_\n\nStill deciding.\n\n<!-- yoke:reviews n.md -->" };
+    expect(settledAsks([sent("m", 1), sent("n", 2), reply("m", 3, ask), reply("n", 4, `_Shown before review._\n\n${done}`), kept]).size).toBe(0);
+    // An edit that makes a post a question, settled later: it no longer waits on anyone either.
+    const edited = [post("t", 1, "_Shown before review._\n\nDeploying now."), post("e", 2, `${NEEDS_ANSWER_MARKER}\n_Reviewer edit: asks first_\n\nProd or staging?\n\nReply check for msg-t.`), post("r", 3, "<!-- yoke:resolved msg-t -->\nWent with staging.")];
+    expect(settledAsks(edited)).toEqual(new Map([["posted|t", "r"]]));
+    expect(waitingAsks(edited, HOST, new Set())).toEqual([]);
+  });
+
+  it("marks a question in the second of two bot lines sent the same moment", () => {
+    const bot = (id: string, role: "me" | "bot", text: string, at = 2): ChatEvent => ({ type: "bot", id, at, alias: "grok", role, from: role === "me" ? "me" : "Grok", text });
+    const events = [bot("b", "me", "hi", 1), bot("b", "bot", "first"), bot("b", "bot", ask), bot("c", "me", "next", 3), bot("c", "bot", "<!-- yoke:resolved msg-b -->\nSorted.", 4)];
+    expect(settledAsks(events)).toEqual(new Map([["bot|b|bot|2#1", "c#0"]]));
   });
 
   it("drops a question only once the agent that asked it marks it resolved", () => {

@@ -722,6 +722,7 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
   const movedOn = new Set<string>();
   const resolved = new Set<string>();
   const recipients = recipientsOf(events);
+  const drawn = drawnReplies(events);
   let wrote = false;
   let wroteToNoAgent = false;
   for (let i = events.length - 1; i >= 0; i--) {
@@ -743,9 +744,11 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
     const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
     const asker = finalWordBy(recipients, e);
     const asked = "text" in e && needsAnswer(e.text);
-    if (open && asked && !moot() && !(asker !== undefined && resolved.has(`${asker}\0${e.id}`))) asks.push(e);
+    // Settled as settledAsks reads it: by the reply as drawn, a reviewer's edit as what it corrects.
+    const at = drawn[i];
+    if (open && asked && !moot() && !(asker !== undefined && resolved.has(`${asker}\0${at?.id ?? e.id}`))) asks.push(e);
     if (asker !== undefined && "text" in e) {
-      for (const line of markerLines(e.text)) {
+      for (const line of markerLines(at?.text ?? e.text)) {
         const id = RESOLVED.exec(line)?.[1];
         if (id) resolved.add(`${asker}\0${id}`);
       }
@@ -772,8 +775,10 @@ const settledCache = new WeakMap<ChatEvent[], ReadonlyMap<string, string>>();
 /**
  * The questions their own agent later marked settled (`<!-- yoke:resolved msg-<id> -->`), by
  * their `eventKey`, each with the chat key of the message that did (`id#n` for a turn's reply), so
- * the question can say so where it stands. Unlike waitingAsks it doesn't depend on who reads or
- * whether they wrote since: a settled question stays settled.
+ * the question can say so where it stands. A reviewer's edit settles as the reply it corrects,
+ * since that is where its words are drawn, even when that reply stands above the question. Unlike
+ * waitingAsks it doesn't depend on who reads or whether they wrote since: a settled question stays
+ * settled.
  */
 export function settledAsks(events: ChatEvent[]): ReadonlyMap<string, string> {
   const cached = settledCache.get(events);
@@ -786,13 +791,14 @@ export function settledAsks(events: ChatEvent[]): ReadonlyMap<string, string> {
     const e = events[i];
     const asker = finalWordBy(recipients, e);
     if (asker === undefined || !("text" in e)) continue;
-    const at = drawn.get(eventKey(e)) ?? { key: eventKey(e), id: e.id, show: e.id, text: e.text };
+    const at = drawn[i] ?? { key: eventKey(e), id: e.id, show: e.id, text: e.text };
     const resolver = by.get(`${asker}\0${at.id}`);
     // Keyed by the reply as drawn: the replies of one turn share its id, and a later question there
     // isn't settled by a marker that named an earlier one. A later reply to the same message can't
     // point at itself as what settled it.
     if (resolver !== undefined && resolver.id !== at.id && needsAnswer(at.text)) settled.set(at.key, resolver.show);
-    for (const line of markerLines(e.text)) {
+    // The marks of the reply as drawn: a reviewer's edit can take one out.
+    for (const line of markerLines(at.text)) {
       const id = RESOLVED.exec(line)?.[1];
       // Walking back, the last one set is the first to settle it.
       if (id) by.set(`${asker}\0${id}`, at);
@@ -802,28 +808,35 @@ export function settledAsks(events: ChatEvent[]): ReadonlyMap<string, string> {
   return settled;
 }
 
-/** A reply as the chat draws it: its `eventKey`, its message id, the key that shows it (a posted
- *  message's id, else `id#n`) and its text after any reviewer's edit. */
+/** A reply as the chat draws it: its key in its turn (`eventKey`, numbered `#n` like a second bot
+ *  line of the same moment), its message id, the key that shows it (a posted message's id, else
+ *  `id#n`) and its text after any reviewer's edit. */
 type Drawn = { key: string; id: string; show: string; text: string };
 
-/** Each event that `turns` draws as a reply, by its `eventKey`. A reviewer's edit folded into the
- *  reply it corrects stands for that reply. */
-function drawnReplies(events: ChatEvent[]): Map<string, Drawn> {
-  const drawn = new Map<string, Drawn>();
+const drawnCache = new WeakMap<ChatEvent[], (Drawn | undefined)[]>();
+
+/** For each event, the reply `turns` draws it as, if any. A reviewer's edit folded into the reply
+ *  it corrects stands for that reply. */
+function drawnReplies(events: ChatEvent[]): (Drawn | undefined)[] {
+  const cached = drawnCache.get(events);
+  if (cached) return cached;
+  const byKey = new Map<string, Drawn>();
   for (const t of turns(events)) {
-    t.replies.forEach((r, n) => {
-      const key = r.key.replace(/#\d+$/, "");
-      if (!drawn.has(key)) drawn.set(key, { key, id: t.id, show: t.posted ? t.id : `${t.id}#${n}`, text: r.text });
-    });
+    t.replies.forEach((r, n) => byKey.set(r.key, { key: r.key, id: t.id, show: t.posted ? t.id : `${t.id}#${n}`, text: r.text }));
   }
-  for (const e of events) {
-    if (drawn.has(eventKey(e)) || !("text" in e)) continue;
+  const seen = new Map<string, number>();
+  const drawn = events.map((e) => {
+    const key = eventKey(e);
+    const n = seen.get(key) ?? 0;
+    seen.set(key, n + 1);
+    // A second copy of the same reply file is drawn once, as the first.
+    const own = (n ? byKey.get(`${key}#${n}`) : undefined) ?? byKey.get(key);
+    if (own || !("text" in e)) return own;
     const posted = e.type === "posted" ? POSTED_EDIT.exec(e.text) : null;
     const reviews = e.type === "reply" ? REVIEWS.exec(e.text) : null;
-    const target = posted ? `posted|${posted[2]}` : reviews ? `reply|${e.id}|${reviews[1]}` : undefined;
-    const into = target === undefined ? undefined : drawn.get(target);
-    if (into) drawn.set(eventKey(e), into);
-  }
+    return posted ? byKey.get(`posted|${posted[2]}`) : reviews ? byKey.get(`reply|${e.id}|${reviews[1]}`) : undefined;
+  });
+  drawnCache.set(events, drawn);
   return drawn;
 }
 
