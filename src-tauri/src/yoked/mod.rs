@@ -9,6 +9,7 @@
 //! app's SSH scripts do today, for agents still run by kitchen.
 
 pub mod agents;
+pub mod budget;
 pub mod call;
 pub mod contract;
 pub mod done;
@@ -47,6 +48,8 @@ pub struct Shared {
     pub path: String,
     /// How long a stopped agent's processes get to exit before they are killed.
     pub grace: Duration,
+    /// What a Concierge may still start.
+    pub budget: Mutex<budget::Budget>,
 }
 
 impl Shared {
@@ -243,7 +246,7 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     let conn = sp.conn;
     let who = agent.clone();
     // one-shot: serves one agent's connection until the agent closes it.
-    std::thread::spawn(move || agents::serve_agent(conn, who, &NodeTools(sh)));
+    std::thread::spawn(move || agents::serve_agent(conn, who, Arc::new(NodeTools(sh))));
     let sh = shared.clone();
     let id2 = id.to_string();
     // one-shot: waits for one agent's exit.
@@ -288,9 +291,26 @@ impl agents::Tools for NodeTools {
     }
 
     /// A Concierge's start runs as `agent.start` does, once by its id, refused while everything
-    /// is stopped, in the Concierge's own project and folder as a plain agent.
+    /// is stopped, in the Concierge's own project and folder as a plain agent; only within the
+    /// start budget.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String> {
         let id = format!("{}-{id}", by.id);
+        let _taken = {
+            let s = self.0.lock();
+            if s.agents.get(&id).is_some() {
+                // Sent again: answered as before, below, without spending the budget again.
+                None
+            } else {
+                let live = s.agents.live();
+                let here = live.iter().filter(|a| a.project == by.project).count();
+                Some(budget::Taken::take(
+                    &self.0.budget,
+                    &by.project,
+                    here,
+                    live.len(),
+                )?)
+            }
+        };
         let params = json!({
             "name": name,
             "project": by.project,
