@@ -127,7 +127,7 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
 }
 
 /** How the core's `agent_move_plan` says a move would treat an agent, or why it stays. */
-export type PlanHow = "in_place" | "replaced" | "held" | "concierge" | "lead_not_ready" | "codex" | "not_yours" | "unsaved" | "not_running";
+export type PlanHow = "in_place" | "replaced" | "held" | "kept" | "concierge" | "lead_not_ready" | "codex" | "not_yours" | "unsaved" | "not_running";
 
 export interface PlannedAgent {
   project: string;
@@ -137,6 +137,7 @@ export interface PlannedAgent {
 }
 
 const STAYS: Partial<Record<PlanHow, string>> = {
+  kept: "you keep it paused",
   concierge: "the Concierge",
   lead_not_ready: "until it’s ready to switch",
   codex: "Codex",
@@ -253,6 +254,12 @@ export interface PausedCook {
   name?: string;
 }
 
+/** An agent the person keeps paused on its limit, from its ⋯ menu: nothing moves it. */
+export interface KeptCook {
+  project: string;
+  cook: string;
+}
+
 /** An agent Yoke's watcher won't move on its own: its last move failed, or a person moved it back. */
 export interface HeldCook {
   project: string;
@@ -301,7 +308,7 @@ export function pausedStillClosed(closed: string | undefined, key: string): bool
 
 /** The red banner when kitchen has paused cooks on a limit; it outranks the usage banner, since
  * a spend limit shows nowhere else. Null when no cook is paused on one. */
-export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec: number, held: HeldCook[] = [], switchAt: number | null = 90, stopped = false): LimitBanner | null {
+export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec: number, held: HeldCook[] = [], switchAt: number | null = 90, stopped = false, kept: KeptCook[] = [], movePaused = true): LimitBanner | null {
   const hit = cooks.filter(isLimit);
   if (!hit.length) return null;
   const c = hit[0];
@@ -323,10 +330,17 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   if (stopped) return { level: "danger", text: `${head}${others} Resume Yoke to move paused agents.`, key };
 
   const heldAs = (x: PausedCook) => held.find((h) => h.project === x.project && h.cook === x.name);
-  const claude = hit.filter((x) => providerOf(x) === "claude");
+  const keptAs = (x: PausedCook) => kept.some((k) => k.project === x.project && k.cook === x.name);
+  const allClaude = hit.filter((x) => providerOf(x) === "claude");
+  // Neither the watcher nor the button moves an agent the person keeps paused.
+  const claude = allClaude.filter((x) => !keptAs(x));
+  const keptCount = allClaude.length - claude.length;
+  const keptLine = keptCount === 1 ? " You keep 1 of them paused." : keptCount ? ` You keep ${keptCount} of them paused.` : "";
+  if (allClaude.length && !claude.length) return { level: "danger", text: `${head}${others}${keptLine} Yoke won't move ${keptCount === 1 ? "it" : "them"}.`, key };
   const waits = claude.every(heldAs);
-  // The button ignores the proactive threshold. Off still lets the watcher move paused agents.
-  const automaticTargets = !waits && switchAt !== null
+  // The button ignores the proactive threshold, and moves paused agents whatever Settings says
+  // about the watcher moving them.
+  const automaticTargets = !waits && movePaused && switchAt !== null
     ? moveTargets(accounts, a, nowSec, full, Math.min(switchAt || 80, 80))
     : undefined;
   const automatic = automaticTargets?.known[0] ?? automaticTargets?.unread;
@@ -340,8 +354,9 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   else if (automatic) {
     next = `Yoke is moving its agents to “${automatic.label}”, one at a time.`;
     if (automatic.id !== manual.id) next += ` ${press}`;
-  } else if (switchAt !== null) next = `Yoke needs more room to move them automatically. ${press}`;
-  return { level: "danger", text: `${head}${others} ${next}`, moveTo: manual.label, key };
+  } else if (!movePaused) next = `${press} Yoke moves paused agents on its own only if you turn that on in Settings → Usage limits.`;
+  else if (switchAt !== null) next = `Yoke needs more room to move them automatically. ${press}`;
+  return { level: "danger", text: `${head}${others}${keptLine} ${next}`, moveTo: manual.label, key };
 }
 
 /** The latest move of a limit-paused agent, as the core's `agent_last_move` gives it. */
