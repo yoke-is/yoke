@@ -642,6 +642,7 @@ const ACCOUNTABLE_UNDO_OLD_HOST: &str =
 /// Why a guest's change of who is Accountable isn't sent while everything is stopped.
 const ACCOUNTABLE_STOPPED: &str = "Everything is stopped. Resume to change who is Accountable.";
 const CANCEL_STOPPED: &str = "Everything is stopped. Resume to cancel it.";
+const READING_STOPPED: &str = "Everything is stopped. Resume to answer which reading to build.";
 const JOBS_STOPPED: &str = "Everything is stopped. Resume to change the project's jobs.";
 
 /// What the guest says when the host's Yoke predates asking an agent by name and refuses one.
@@ -922,7 +923,7 @@ impl GuestRoom {
         }
         use crate::room::RoomRole::{Collaborator, Owner};
         let may = match ask {
-            OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } => {
+            OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } | OwnerAsk::Reading { .. } => {
                 matches!(self.j.access, Owner | Collaborator)
             }
             _ => self.j.access == Owner,
@@ -936,6 +937,9 @@ impl GuestRoom {
                     "Only an Owner or Collaborator can change who is Accountable."
                 }
                 OwnerAsk::Cancel { .. } => "Only an Owner or Collaborator can cancel a message.",
+                OwnerAsk::Reading { .. } => {
+                    "Only an Owner or Collaborator can answer which reading to build."
+                }
                 OwnerAsk::Jobs { .. } => "Only an Owner can change the project's jobs.",
                 OwnerAsk::Hire { .. } => "Only an Owner can add agents.",
                 _ => "Only an Owner can invite or admit people.",
@@ -2971,6 +2975,25 @@ impl Guest {
             .map_err(|e| e.into_text(STEER_UNANSWERED))?;
         match answer {
             Answer::Steered(e) => Ok(*e),
+            _ => Err(OTHER_ANSWER.into()),
+        }
+    }
+
+    /// Answer one-reading `card` with `choice` through the host's app, which checks who may.
+    /// None: settled. Some(name): kept as this asker's pick until `name`, the other asker, picks
+    /// the same. Asking again picks again, so an unanswered ask just says to try again.
+    pub fn answer_reading(
+        &self,
+        room: &str,
+        card: crate::readings::Card,
+        choice: crate::readings::Choice,
+    ) -> Result<Option<String>, String> {
+        if self.halted.load(Ordering::SeqCst) {
+            return Err(READING_STOPPED.into());
+        }
+        match self.ask_host(room, OwnerAsk::Reading { card, choice }, ASK_WAIT)? {
+            Answer::Reading { settled: true, .. } => Ok(None),
+            Answer::Reading { waits_for, .. } => Ok(Some(waits_for.unwrap_or_default())),
             _ => Err(OTHER_ANSWER.into()),
         }
     }

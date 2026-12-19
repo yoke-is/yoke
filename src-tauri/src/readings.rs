@@ -258,6 +258,20 @@ impl Desk<'_> {
         choice: Choice,
         proposal: &str,
     ) -> Result<Vec<View>> {
+        let host = self.bridge.host_author().name;
+        self.answer_by(project, card, choice, proposal, &host)
+    }
+
+    /// `answer`, given by `by`: the host, or room members the host's app let settle it, named
+    /// as the host knows them. The bead's comment, the message and the log all name `by`.
+    pub fn answer_by(
+        &self,
+        project: &Project,
+        card: Card,
+        choice: Choice,
+        proposal: &str,
+        by: &str,
+    ) -> Result<Vec<View>> {
         let _working = working();
         require_beads(self.bridge, project)?;
         let dir = self.dir();
@@ -289,7 +303,6 @@ impl Desk<'_> {
             return refused("That task is closed, so there's nothing left to settle.");
         }
         let events = self.threads.load(&project.id)?;
-        let host = self.bridge.host_author().name;
         let reading = match choice {
             Choice::Agree => proposal.trim(),
             Choice::PickA => ask(&events, &card.a),
@@ -307,10 +320,10 @@ impl Desk<'_> {
             id: crate::store::new_id(),
             project: project.id.clone(),
             choice,
-            by: host.clone(),
+            by: by.to_string(),
             at: crate::chat::now_ms(),
-            comment: comment(choice, reading, &host, &card),
-            tell: tell(choice, &shown, &host, &card, !held.is_empty()),
+            comment: comment(choice, reading, by, &card),
+            tell: tell(choice, &shown, by, &card, !held.is_empty()),
             shown,
             held,
             card,
@@ -581,6 +594,62 @@ fn held(bead: &Bead, all: &[Bead], events: &[Event]) -> Vec<String> {
     out
 }
 
+/// The Concierge's proposed reading on `card`, as its final word in `events` gives it: that word
+/// without Yoke's markers. None when the thread holds no such word: none for that message at that
+/// time, or one whose marker doesn't name the card's two asks and bead.
+pub fn proposal_of(events: &[Event], card: &Card) -> Option<String> {
+    let text = events.iter().find_map(|e| match e {
+        Event::Posted { id, at, text, .. }
+        | Event::Reply {
+            id,
+            at,
+            text,
+            is_final: true,
+            ..
+        } if *id == card.message && *at == card.card_at => Some(text.as_str()),
+        _ => None,
+    })?;
+    let suffix = card.bead.rsplit('-').next().unwrap_or(&card.bead);
+    let marks = text
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("<!-- yoke:one-reading "))
+        .any(|m| {
+            let fields: Vec<&str> = m.trim_end_matches("-->").split_whitespace().collect();
+            let bead = fields.iter().find_map(|f| f.strip_prefix("bead="));
+            fields.contains(&format!("a=msg-{}", card.a).as_str())
+                && fields.contains(&format!("b=msg-{}", card.b).as_str())
+                && bead.is_some_and(|b| {
+                    b == card.bead || b == format!("task-{suffix}") || b == format!("epic-{suffix}")
+                })
+        });
+    if !marks {
+        return None;
+    }
+    let mut shown = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<!--") {
+        shown.push_str(&rest[..start]);
+        let marker = &rest[start + 4..];
+        if !marker.trim_start().starts_with("yoke:") {
+            shown.push_str("<!--");
+            rest = marker;
+            continue;
+        }
+        // An unended ticket block runs to the end, as the window shows it.
+        rest = marker.find("-->").map_or("", |end| &marker[end + 3..]);
+    }
+    shown.push_str(rest);
+    let mut out = String::new();
+    for line in shown.trim().lines() {
+        if line.trim().is_empty() && out.ends_with("\n\n") {
+            continue;
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    Some(out.trim().to_string()).filter(|p| !p.is_empty())
+}
+
 /// The beads the one-reading markers of an agent's final word name, as it wrote them.
 fn named(e: &Event) -> Vec<&str> {
     let text = match e {
@@ -617,7 +686,8 @@ fn comment(choice: Choice, reading: &str, host: &str, card: &Card) -> String {
 }
 
 /// What the Concierge is told of an answer. It names the asks by id and points at the comment:
-/// this goes out as the host's message, so nothing an invited person wrote is in it.
+/// this goes out as the host's message, so nothing an invited person wrote is in it but the names
+/// of who answered, as the host knows them.
 fn tell(choice: Choice, shown: &str, host: &str, card: &Card, held: bool) -> String {
     let (a, b) = (&card.a, &card.b);
     let recorded = format!("It's the latest \"Reading: \" comment on {shown}.");
@@ -813,6 +883,75 @@ mod tests {
             a: A.into(),
             b: B.into(),
         }
+    }
+
+    #[test]
+    fn an_answer_given_for_room_members_names_them_on_the_task_and_to_the_concierge() {
+        let t = Table::new();
+        let card = card("p-x");
+        let given = t.on(|d| d.answer_by(&t.project, card, Choice::PickA, "", "Ana and Ben"));
+        assert_eq!(given.unwrap()[0].by, "Ana and Ben");
+        let comment = format!(
+            "comment p-x: Reading: Make the export a CSV. Agreed by Ana and Ben (Pick A), from msg-{A} and msg-{B}."
+        );
+        assert_eq!(t.done(), [comment, "ticket".into(), OFF.into()]);
+        assert!(
+            t.told()[0].starts_with("Ana and Ben picked the ask in msg-"),
+            "{:?}",
+            t.told()
+        );
+    }
+
+    #[test]
+    fn the_proposal_is_the_concierges_marked_word_without_yokes_markers() {
+        let word = |id: &str, at: u64, text: &str| Event::Reply {
+            id: id.into(),
+            at,
+            file: "f".into(),
+            seq: None,
+            is_final: true,
+            text: text.into(),
+            from: None,
+        };
+        let card = card("p-x");
+        let marker = format!("<!-- yoke:one-reading bead=task-x a=msg-{A} b=msg-{B} -->");
+        let text = format!(
+            "{marker}\nOne export: the CSV.\n\n\n\nWith a PDF <!-- yoke:mention ana --> on top.\n<!-- note -->\n<!-- yoke:ticket\nsubject: x"
+        );
+        let found = proposal_of(&[word(B, 2, &text)], &card);
+        assert_eq!(
+            found.as_deref(),
+            Some("One export: the CSV.\n\nWith a PDF  on top.\n<!-- note -->")
+        );
+        // By id too, and from a post.
+        let posted = Event::Posted {
+            id: B.into(),
+            at: 2,
+            file: "f".into(),
+            text: format!("<!-- yoke:one-reading bead=p-x a=msg-{A} b=msg-{B} -->\nKeep both."),
+        };
+        assert_eq!(proposal_of(&[posted], &card).as_deref(), Some("Keep both."));
+        for (id, at, text) in [
+            (B, 3, text.clone()),
+            (A, 2, text.clone()),
+            (B, 2, text.replace(&format!("b=msg-{B}"), "b=msg-C")),
+            (B, 2, text.replace("task-x", "task-y")),
+            (B, 2, text.replace(&marker, "")),
+            (B, 2, marker.clone()),
+        ] {
+            let found = proposal_of(&[word(id, at, &text)], &card);
+            assert_eq!(found, None, "{id} {at} {text}");
+        }
+        let progress = Event::Reply {
+            id: B.into(),
+            at: 2,
+            file: "f".into(),
+            seq: Some(1),
+            is_final: false,
+            text: text.clone(),
+            from: None,
+        };
+        assert_eq!(proposal_of(&[progress], &card), None, "only a final word");
     }
 
     const OFF: &str = "update p-x --remove-label one-reading";
