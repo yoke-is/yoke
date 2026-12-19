@@ -5,11 +5,12 @@ import { describe, expect, it } from "vitest";
 
 const sheet = readFileSync(new URL("./styles.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
-/** The declarations of the rule whose selector is exactly `selector`. */
+/** The declarations of the one rule whose selector is exactly `selector`: a second would override what this reads. */
 function rule(selector: string): Record<string, string> {
-  const body = [...sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((m) => m[1].trim() === selector)?.[2];
-  expect(body, selector).toBeDefined();
-  return Object.fromEntries(body!.split(";").map((d) => d.split(/:(.*)/s).map((s) => s.trim())).filter(([k]) => k));
+  const found = [...sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1].trim() === selector);
+  expect(found.length, selector).toBe(1);
+  const body = found[0][2];
+  return Object.fromEntries(body.split(";").map((d) => d.split(/:(.*)/s).map((s) => s.trim())).filter(([k]) => k));
 }
 
 describe("chat rail marks", () => {
@@ -20,6 +21,7 @@ describe("chat rail marks", () => {
     expect(red.background).toBe("var(--bad)");
     expect(red["border-radius"]).toBe("50%");
     expect(red["box-shadow"]).toBeUndefined();
+    expect(red["margin-right"], "the dot stays inside its button").toBeUndefined();
   });
 
   it("makes that dot the size of the current prompt's amber dot", () => {

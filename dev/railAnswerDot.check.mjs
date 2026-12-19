@@ -28,8 +28,8 @@ try {
     const a = amberEl.getBoundingClientRect();
     const r = redEl.getBoundingClientRect();
     const red = box(redEl, '::before');
-    // The dot sits at the button's right end, pulled out by its negative right margin.
-    const redCentre = r.right - parseFloat(getComputedStyle(redEl, '::before').marginRight) - red.w / 2;
+    // The dot sits at the button's right end, inside it.
+    const redCentre = r.right - red.w / 2;
     const probe = document.createElement('i');
     probe.style.background = 'var(--bad)';
     document.body.append(probe);
