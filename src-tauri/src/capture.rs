@@ -1129,12 +1129,19 @@ mod tests {
             png_size(a.image.as_deref().expect("the picture itself")),
             (1, 1)
         );
-        // Anything else stays off a joined project's messages.
+    }
+
+    #[test]
+    fn a_joined_project_takes_only_a_picture_that_is_there() {
+        let d = tempfile::tempdir().unwrap();
         let pdf = d.path().join("Report.pdf");
         fs::write(&pdf, TWO_PAGES).unwrap();
         let refused = local_picture(&pdf).unwrap_err().to_string();
         assert!(refused.contains("Only pictures"), "{refused}");
-        assert!(local_picture(&d.path().join("gone.png")).is_err());
+        let gone = local_picture(&d.path().join("gone.png"))
+            .unwrap_err()
+            .to_string();
+        assert!(gone.contains("isn't there any more"), "{gone}");
     }
 
     #[cfg(target_os = "macos")]

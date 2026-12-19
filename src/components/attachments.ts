@@ -63,18 +63,20 @@ export function dropAttachments(keep: Set<string>) {
  *  the picture goes inside the message, as a pasted one does. */
 async function attach(p: Project, path: string, name?: string) {
   const a = await call<Attachment>("chat_attach", { id: p.id, path });
-  if (isGuestIn(p.id)) return keepAttachment(p, await inRoom(p, a, name ?? a.name));
+  if (isGuestIn(p.id)) return keepInRoom(p, a, name ?? a.name);
   keepAttachment(p, name ? { ...a, name } : a);
 }
 
-/** `a`'s picture as it travels in a joined project's room: inside the message, within one
- *  room message's room for pictures. */
-async function inRoom(p: Project, a: Pick<Attachment, "image">, name: string): Promise<DraftAttachment> {
+/** Attach `a`'s picture as it travels in a joined project's room: inside the message, within one
+ *  room message's room for pictures. Nothing is attached once `still` says the project changed. */
+async function keepInRoom(p: Project, a: Pick<Attachment, "image">, name: string, still = () => true) {
   if (!a.image) throw new Error("Only pictures can be attached in a project you joined.");
   const image = await fitRoomImage(a.image);
+  if (!still()) return;
+  // Measured and kept in one step, so two pictures finishing together can't both fit the same room.
   const used = attached(p.id).reduce((size, f) => size + (f.path === undefined ? f.image.length : 0), 0);
   if (used + image.length > ROOM_IMAGE_LIMIT) throw new Error("The images are too large for one room message. Send them separately.");
-  return { name, thumb: image, image };
+  keepAttachment(p, { name, thumb: image, image });
 }
 
 function keepAttachment(p: Project, attachment: DraftAttachment) {
@@ -115,9 +117,8 @@ export async function attachPngFiles(p: Project, picked: File[]) {
       const png = toBase64(bytes);
       const name = file.name || "Screenshot.png";
       if (guest) {
-        const picture = await inRoom(p, { image: PNG_URL + png }, name);
+        await keepInRoom(p, { image: PNG_URL + png }, name, stillInProject);
         if (!stillInProject()) return;
-        keepAttachment(p, picture);
       } else {
         const path = await call<string>("drawing_save", { png });
         if (!stillInProject()) return;

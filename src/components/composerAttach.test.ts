@@ -242,6 +242,20 @@ it("refuses a Viewer's sketch without describing them as stopped",async()=>{
  }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
 });
 
+it("tells an invited person when a picked file isn't a picture or the pictures outgrow one room message",async()=>{
+ const at=await import("./attachments");const big=(c:string)=>`data:image/png;base64,${c.repeat(100*1024)}`;
+ const pictures:Record<string,string|undefined>={"/a.png":big("A"),"/b.png":big("B"),"/c.tiff":undefined};
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>cmd==="chat_attach"?{path:args?.path,name:String(args?.path).slice(1),image:pictures[String(args?.path)]}:null);
+ Object.assign(app.state,{role:"guest",joined:{room:"p",name:"Sam",access:"owner"}});
+ try{
+  open.mockResolvedValue(["/c.tiff"]);await at.attachFile(p as never);
+  expect(at.attachmentNote(p as never)?.textContent).toBe("Couldn't attach that: Only pictures can be attached in a project you joined.");
+  open.mockResolvedValue(["/a.png","/b.png"]);await at.attachFile(p as never);
+  expect(at.messageFor(p.id,"").sent.map(f=>f.name)).toEqual(["a.png"]);
+  expect(at.attachmentNote(p as never)?.textContent).toBe("Couldn't attach that: The images are too large for one room message. Send them separately.");
+ }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
+});
+
 it("attaches an invited person's sketch as its picture alone, inside the message",async()=>{
  const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
  const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
