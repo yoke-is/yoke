@@ -476,8 +476,11 @@ const GUEST_SAFE: &[&str] = &[
     "auth_delete_account",
     "auth_person",
     "auth_photo",
+    "auth_project_read",
+    "auth_projects",
     "auth_remove_mac",
     "auth_remove_photo",
+    "auth_save_export",
     "auth_set_name",
     "auth_set_photo",
     "auth_sign_in",
@@ -1085,14 +1088,59 @@ async fn auth_remove_mac(b: State<'_, Bridge>, expected_user: String) -> R<()> {
 /// Delete `expected_user`'s Yoke account for good, through the relay, then clear their Memory
 /// cache here and sign out. A failed deletion leaves everything as it was, to retry.
 #[tauri::command]
-async fn auth_delete_account(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+async fn auth_delete_account(
+    b: State<'_, Bridge>,
+    expected_user: String,
+    erases: Vec<String>,
+) -> R<()> {
     let store = b.store().dir().to_path_buf();
     on_auth(move || {
         auth::delete_account(
             &expected_user,
-            |token| yoke_account::delete(&relay::base(), token),
+            |token| yoke_account::delete(&relay::base(), token, &erases),
             |user| memory_store::clear_deleted(&store, user),
         )
+    })
+    .await
+}
+
+/// The projects on the server that deleting `expected_user`'s account erases for everyone in them.
+#[tauri::command]
+async fn auth_projects(expected_user: String) -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::token_of(&expected_user)?;
+        yoke_account::projects(&relay::base(), &token).map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// One part of a project on the server, read as `expected_user` for the copy they keep of it.
+#[tauri::command]
+async fn auth_project_read(
+    expected_user: String,
+    project: String,
+    part: String,
+    since: u64,
+) -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::token_of(&expected_user)?;
+        yoke_account::project_part(&relay::base(), &token, &project, &part, since)
+            .map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// Save a project's copy in ~/Downloads and show it in Finder. Returns the file's name.
+#[tauri::command]
+async fn auth_save_export(b: State<'_, Bridge>, name: String, text: String) -> R<String> {
+    blocking(&b, move |_| {
+        let to = library::save_json(&store::home().join("Downloads"), &name, &text)?;
+        // The copy is made either way; Finder not coming forward isn't worth an error.
+        let _ = links::reveal(&to);
+        Ok(to
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default())
     })
     .await
 }
@@ -8124,6 +8172,9 @@ pub fn run() {
             auth_sign_out,
             auth_remove_mac,
             auth_delete_account,
+            auth_projects,
+            auth_project_read,
+            auth_save_export,
             auth_photo,
             auth_set_name,
             auth_set_photo,
