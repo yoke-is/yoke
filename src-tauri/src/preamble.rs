@@ -419,17 +419,18 @@ pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigne
 
 /// The labels a cook's own pull never takes: only a person can move those, they wait on one,
 /// (needs-access) they need a credential, dashboard, deploy or release a cook may not have,
-/// (one-reading) two people's asks wait for one agreed reading, or (blocked, stalled) the Board
+/// (one-reading) two people's asks wait for one agreed reading, (discussion) an open design question
+/// waits for a person's decision, or (blocked, stalled) the Board
 /// shows the task in Blocked, which `bd ready` doesn't know.
 pub(crate) const PULL_SKIPS: &str =
-    "retro,needs-you,needs-access,risk:very-high,one-reading,blocked,stalled";
+    "retro,needs-you,needs-access,risk:very-high,one-reading,discussion,blocked,stalled";
 
 /// What a cook runs when its ticket is done: claim the first task in the work order it can take
 /// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
 /// (ROOM_OK). A busy reading is often a passing spike (a screen recording, a call), so on "No
 /// room:" it checks again up to twice, `YOKE_ROOM_WAIT_S` (60) seconds apart, before giving up;
 /// a reading it couldn't get (a sandbox refusing sysctl or top) won't change, so that gives up
-/// at once. It never claims a needs-you, needs-access, very-high, one-reading, blocked or stalled
+/// at once. It never claims a needs-you, needs-access, very-high, one-reading, discussion, blocked or stalled
 /// task, and skips a task another agent claimed first.
 /// bd's claim is atomic; a refused claim counts as lost only when the task now names another
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
@@ -1990,7 +1991,7 @@ kitchen() {{ {ticket}; }}",
         // Only tasks a cook may take on its own: never needs-you, needs-access or very high risk.
         assert!(
             out.contains(
-                "--exclude-label retro,needs-you,needs-access,risk:very-high,one-reading,blocked,stalled"
+                "--exclude-label retro,needs-you,needs-access,risk:very-high,one-reading,discussion,blocked,stalled"
             ),
             "{out}"
         );
@@ -2104,6 +2105,19 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
     #[test]
     fn a_task_held_for_one_reading_is_skipped() {
         let ready = r#"[{"id":"x-1","priority":1,"title":"Held","labels":["risk:low","one-reading"]},{"id":"x-2","priority":2,"title":"Free","labels":["risk:low"]}]"#;
+        let (code, out) = pull(ready, "", "", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("<ticket><nova><x-2: Free (claimed from the work order)>"),
+            "{out}"
+        );
+        assert!(!out.contains("update x-1"), "{out}");
+    }
+
+    /// A task with an open design question waits for a person's decision, not a cook.
+    #[test]
+    fn a_task_labelled_discussion_is_skipped() {
+        let ready = r#"[{"id":"x-1","priority":1,"title":"Open question","labels":["risk:high","discussion"]},{"id":"x-2","priority":2,"title":"Free","labels":["risk:low"]}]"#;
         let (code, out) = pull(ready, "", "", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(
@@ -2246,7 +2260,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         // Work a cook can't do is labeled when filed, so no cook claims it and hands it back.
         assert!(t.contains("bd update ID --add-label needs-access"));
         assert!(t.contains(
-            "(never needs-you, needs-access, risk:very-high, one-reading, blocked or stalled;"
+            "(never needs-you, needs-access, risk:very-high, one-reading, discussion, blocked or stalled;"
         ));
         assert!(
             t.contains(&format!("`{}`", pull_next())),
