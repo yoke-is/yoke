@@ -3128,6 +3128,20 @@ mod tests {
             "This Mac's Claude login"
         );
         assert_eq!(shown_label(&lapsed, "personal"), "Personal");
+        // A signed-out account also marked as this Mac's login, listed first, never names it.
+        let mut stale = acct("old", "Old", None);
+        stale.view.mac_login = true;
+        stale.view.logged_in = false;
+        let mut with_stale = vec![stale];
+        with_stale.extend(accts.iter().cloned());
+        assert_eq!(shown_label(&with_stale, "claude-default"), "Personal");
+        // No saved account named: its own label.
+        let mut unnamed = accts.clone();
+        unnamed[0].view.same_login_as = Some(String::new());
+        assert_eq!(
+            shown_label(&unnamed, "claude-default"),
+            "This Mac's Claude login"
+        );
     }
 
     #[test]

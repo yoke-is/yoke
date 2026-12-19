@@ -304,7 +304,7 @@ export function preselect(choices: AccountChoice[], accounts: PickableAccount[],
     // An account whose sign-in couldn't be checked is the person's to pick.
     const u = a && a.sign_in !== "unchecked" ? usedPercent(a, nowSec) : null;
     // This Mac's login offered as its saved account carries that account's agents too.
-    const twin = a ? savedTwin(a, accounts) : undefined;
+    const twin = a ? savedTwin(a, accounts.filter((x) => x !== a && x.provider === a.provider)) : undefined;
     const agents = (busy[id] ?? 0) + (twin ? (busy[twin.id] ?? 0) : 0);
     return u === null ? null : u + agents * BUSY_AGENT_POINTS;
   };
