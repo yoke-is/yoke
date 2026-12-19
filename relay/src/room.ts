@@ -752,6 +752,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (!n) return json({ error: "no_member", removed: true }, 404);
       this.sql.exec("DELETE FROM people WHERE id = ?", m[1]);
       forgetMemberKeys(this.sql, m[1]);
+      this.log.leaveChannels(m[1]);
       this.sql.exec(
         "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1",
         m[1],
@@ -768,7 +769,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** The project's log, made when the project first uses it. */
   private get log(): ProjectLog {
-    return (this.projectLog ??= new ProjectLog(this.ctx.storage, this.env, (event) => this.tell(event)));
+    return (this.projectLog ??= new ProjectLog(this.ctx.storage, this.env, this.meta("owner")!, (event) => this.tell(event)));
   }
 
   /** What `user` may do in the project now: the creator and invited Owners everything, undefined for
@@ -797,7 +798,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!role) return error("not_member", 403);
     try {
       const { status, body } = method === "GET"
-        ? this.readProject(path, new URL(request.url).searchParams)
+        ? this.readProject(path, caller.user, new URL(request.url).searchParams)
         : this.writeProject(method, path, caller.user, role, read?.body);
       return json(body, status);
     } catch (e) {
@@ -806,12 +807,16 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
-  private readProject(path: string, query: URLSearchParams): Answer {
-    if (path === "/events") {
-      const since = Number(query.get("since") ?? 0);
-      if (!Number.isSafeInteger(since) || since < 0) throw new Refused("bad_since", 400);
-      return { status: 200, body: this.log.since(since) };
-    }
+  private readProject(path: string, user: string, query: URLSearchParams): Answer {
+    const seq = (name: string, fallback: number) => {
+      const n = Number(query.get(name) ?? fallback);
+      if (!Number.isSafeInteger(n) || n < 0) throw new Refused(`bad_${name}`, 400);
+      return n;
+    };
+    if (path === "/events") return { status: 200, body: this.log.since(user, seq("since", 0)) };
+    if (path === "/channels") return { status: 200, body: { channels: this.log.channels(user), seq: this.log.head() } };
+    const channel = /^\/channels\/([\w-]+)\/messages$/.exec(path);
+    if (channel) return { status: 200, body: this.log.messages(user, channel[1], seq("before", Number.MAX_SAFE_INTEGER)) };
     if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), seq: this.log.head() } };
     const task = /^\/tasks\/([\w.-]+)$/.exec(path);
     if (task) return { status: 200, body: this.log.task(task[1]) };
@@ -833,6 +838,13 @@ export class Room extends DurableObject<RoomEnv> {
         return answer;
       });
     }
+    if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields));
+    const channel = /^POST \/channels$|^PATCH \/channels\/([\w-]+)$/.exec(route);
+    if (channel) {
+      if (role !== "owner") throw new Refused("owner_only", 403);
+      const members = this.sql.exec<{ id: string }>("SELECT id FROM members").toArray().map((m) => m.id);
+      return this.log.once(author, id, () => this.log.setChannel(author, channel[1] ?? null, fields, members));
+    }
     const task = /^(POST|PATCH) \/tasks(?:\/([\w.-]+?)(\/comments)?)?$/.exec(route);
     if (!task) throw new Refused("not_found", 404);
     const [, verb, ref, comments] = task;
@@ -850,14 +862,14 @@ export class Room extends DurableObject<RoomEnv> {
     const text = JSON.stringify({ type: "event", ...event });
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as Attachment;
-      if (att.log === "live" && att.admitted) post(ws, text);
+      if (att.log === "live" && att.admitted && this.log.reader(att.member!)(event)) post(ws, text);
     }
   }
 
   /** Sends a client of the log a page of what it missed. It asks for the next one when there is more,
    *  so a long history never piles up in memory; after the last it is live. */
   private catchUp(ws: WebSocket, att: Attachment) {
-    const { events, seq, more } = this.log.since(att.since ?? 0);
+    const { events, seq, more } = this.log.since(att.member!, att.since ?? 0);
     for (const event of events) post(ws, JSON.stringify({ type: "event", ...event }));
     att.since = seq;
     att.log = more ? "behind" : "live";
@@ -1079,6 +1091,7 @@ export class Room extends DurableObject<RoomEnv> {
     const member = token.user;
     if (!this.sql.exec("DELETE FROM members WHERE id = ? AND admitted = 0", member).rowsWritten) return new Response(null, { status: 204 });
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
+    if (this.meta("kind") === "project") this.log.leaveChannels(member);
     this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1", member);
     for (const ws of this.ctx.getWebSockets()) {
       if ((ws.deserializeAttachment() as Attachment).member === member) shut(ws, 4001, "unauthorized");
