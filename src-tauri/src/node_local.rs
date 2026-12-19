@@ -247,21 +247,30 @@ fn shown(agents: &Value, project: &str) -> Vec<Value> {
 type Want = std::sync::Arc<(std::sync::Mutex<Option<bool>>, std::sync::Condvar)>;
 
 /// Carries the app's Stop and Resume to this Mac's node, in order, one at a time: only the latest
-/// state is sent, and one the node didn't confirm is sent again. A Stop also goes again while the
-/// node isn't running, since its agents can outlive it.
+/// state is sent, and one the node didn't confirm is sent again. A Stop also goes again while a
+/// node that ran here isn't running, since its agents can outlive it.
 pub struct Follower {
     want: Want,
 }
 
 impl Follower {
     /// Start the follower's thread for the node in `dir`. It calls `missed` with `true` when it
-    /// sends a new Stop and, after each try, with whether the node failed to take a Stop, so Stop's
-    /// status can say its agents may still run.
+    /// sends a new Stop and, after each try, with whether the node failed to take a Stop or a node that
+    /// ran here isn't running to take it, so Stop's status can say its agents may still run.
     pub fn new(dir: std::path::PathBuf, missed: impl Fn(bool) + Send + 'static) -> Follower {
+        Follower::logging(dir, missed, crate::applog::write)
+    }
+
+    /// [`Follower::new`] writing its log lines with `log`.
+    fn logging(
+        dir: std::path::PathBuf,
+        missed: impl Fn(bool) + Send + 'static,
+        log: impl Fn(&str) + Send + 'static,
+    ) -> Follower {
         let want: Want = Default::default();
         let w = want.clone();
         // process-lifetime: the one thread that tells the node about Stop and Resume.
-        std::thread::spawn(move || follow(&dir, &w, &missed));
+        std::thread::spawn(move || follow(&dir, &w, &missed, &log));
         Follower { want }
     }
 
@@ -273,9 +282,11 @@ impl Follower {
     }
 }
 
-fn follow(dir: &Path, want: &Want, missed: &dyn Fn(bool)) {
+fn follow(dir: &Path, want: &Want, missed: &dyn Fn(bool), log: &dyn Fn(&str)) {
     let (m, wake) = &**want;
     let mut last = false;
+    // A Stop being sent again to a node that isn't running, logged once until it is taken.
+    let mut waiting = false;
     loop {
         let stopped = {
             let mut w = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -293,27 +304,46 @@ fn follow(dir: &Path, want: &Want, missed: &dyn Fn(bool)) {
         } else {
             json!({})
         };
+        // A node that ran here leaves its socket behind: yoked serves until it dies, so it never
+        // removes it. Agents can outlive one that crashed. With no socket no node ever ran here,
+        // so there are no agents of its own to stop.
+        let ran = dir.join(contract::CALL_SOCKET).exists();
         // The node answers a Stop only once its agents have ended, so until then they may run.
-        if stopped && !last {
+        if stopped && !last && ran {
             missed(true);
+        }
+        if !stopped {
+            waiting = false;
         }
         last = stopped;
         match ask(dir, method, params) {
             Ok(_) => {
                 missed(false);
+                if std::mem::take(&mut waiting) {
+                    log("this Mac's node is back and took stop");
+                }
                 continue;
             }
-            // A missed Resume leaves the agents stopped. Agents can outlive a node that crashed,
-            // so a Stop goes again until the node is back to take it, without naming it meanwhile.
-            Err(e) if e == NOT_RUNNING => {
+            // A missed Resume leaves the agents stopped.
+            Err(e) if e == NOT_RUNNING && !stopped => {
                 missed(false);
-                if !stopped {
-                    continue;
+                continue;
+            }
+            // Until a node that ran here is back to take the Stop, its agents may run.
+            Err(e) if e == NOT_RUNNING => {
+                missed(ran);
+                if !ran {
+                    waiting = false;
+                } else if !std::mem::replace(&mut waiting, true) {
+                    log(&format!(
+                        "this Mac's node isn't running; stop goes again every {} s until it is",
+                        RETRY.as_secs()
+                    ));
                 }
             }
             Err(e) => {
                 missed(stopped);
-                crate::applog::write(&format!("this Mac's node didn't take {method}: {e}"));
+                log(&format!("this Mac's node didn't take {method}: {e}"));
             }
         }
         let mut w = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -422,20 +452,26 @@ mod tests {
         assert!(!inside(&p.join("missing"), &p));
     }
 
+    type Seen = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
     /// A stand-in node for any number of connections, recording each request's method. It refuses
     /// the first stop.
-    fn recording(dir: &Path) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
-        node(dir, true, Duration::ZERO)
+    fn recording(dir: &Path) -> Seen {
+        node(dir, |method, before| method == "stop" && before == 0, None)
     }
 
-    /// A stand-in node recording each request's method, which answers each after `slow`.
+    /// A stand-in node recording each request's method. `refuse` says whether it refuses a request,
+    /// from its method and how many came before it; with a `gate`, each answer waits for a send on
+    /// it. It takes the socket a node that crashed left behind.
     fn node(
         dir: &Path,
-        refuse_first: bool,
-        slow: Duration,
-    ) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
-        let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
-        let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
+        refuse: fn(&str, usize) -> bool,
+        gate: Option<std::sync::mpsc::Receiver<()>>,
+    ) -> Seen {
+        let seen: Seen = Default::default();
+        let sock = dir.join(contract::CALL_SOCKET);
+        let _ = std::fs::remove_file(&sock);
+        let l = UnixListener::bind(sock).unwrap();
         let s = seen.clone();
         // one-shot: a test's stand-in node, which ends with the test process.
         std::thread::spawn(move || {
@@ -445,18 +481,24 @@ mod tests {
                     let Ok(Message::Request { id, method, params }) = Message::parse(&line) else {
                         continue;
                     };
-                    if method != "connect" {
+                    let refused = if method == "connect" {
+                        false
+                    } else {
                         let only = params.get("agents_only") == Some(&Value::Bool(true));
                         let seen = if only {
                             format!("{method} agents")
                         } else {
                             method.clone()
                         };
-                        s.lock().unwrap().push(seen);
-                    }
-                    std::thread::sleep(slow);
-                    // The first stop isn't confirmed, so the follower sends it again.
-                    let refused = refuse_first && method == "stop" && s.lock().unwrap().len() == 1;
+                        let mut s = s.lock().unwrap();
+                        let refused = refuse(&method, s.len());
+                        s.push(seen);
+                        drop(s);
+                        if let Some(g) = &gate {
+                            let _ = g.recv();
+                        }
+                        refused
+                    };
                     let m = if refused {
                         Message::error(&id, "busy")
                     } else {
@@ -469,21 +511,24 @@ mod tests {
         seen
     }
 
+    /// Wait up to 20 s, four retries, for `done`.
+    fn until(done: impl Fn() -> bool) {
+        let end = Instant::now() + 4 * RETRY;
+        while !done() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn the_follower_sends_the_latest_state_again_until_the_node_takes_it() {
         let d = tempfile::tempdir().unwrap();
         let seen = recording(d.path());
         let f = Follower::new(d.path().to_path_buf(), |_| {});
         f.set(true);
-        let until = Instant::now() + Duration::from_secs(10);
-        while seen.lock().unwrap().len() < 2 && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        until(|| seen.lock().unwrap().len() >= 2);
         assert_eq!(*seen.lock().unwrap(), ["stop agents", "stop agents"]);
         f.set(false);
-        while seen.lock().unwrap().len() < 3 && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        until(|| seen.lock().unwrap().len() >= 3);
         assert_eq!(
             *seen.lock().unwrap(),
             ["stop agents", "stop agents", "resume"]
@@ -494,17 +539,15 @@ mod tests {
     fn stops_status_names_the_node_until_it_takes_the_stop() {
         use std::sync::Arc;
         let d = tempfile::tempdir().unwrap();
-        let seen = recording(d.path());
+        let (open, gate) = std::sync::mpsc::channel();
+        let seen = node(
+            d.path(),
+            |method, before| method == "stop" && before == 0,
+            Some(gate),
+        );
         let home = tempfile::tempdir().unwrap();
         let stop = Arc::new(crate::stop::Stop::load(home.path()));
-        // Wired as the app wires it.
-        let told = Arc::downgrade(&stop);
-        let f = Follower::new(d.path().to_path_buf(), move |missed| {
-            if let Some(stop) = told.upgrade() {
-                stop.set_node_unconfirmed(missed);
-            }
-        });
-        stop.subscribe(move |stopped| f.set(stopped));
+        wired(d.path(), &stop);
         let shown: Arc<std::sync::Mutex<Vec<bool>>> = Default::default();
         let (w, s) = (shown.clone(), Arc::downgrade(&stop));
         stop.watch(move || {
@@ -513,17 +556,17 @@ mod tests {
             }
         });
         stop.stop("key");
-        let until = Instant::now() + Duration::from_secs(10);
-        // The stand-in refuses the first stop: the bar is told the node's agents may still run.
-        while seen.lock().unwrap().is_empty() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(stop.state().node_unconfirmed);
-        assert_eq!(*seen.lock().unwrap(), ["stop agents"]);
-        // It takes the next one, sent again by the follower, and the bar clears.
-        while stop.state().node_unconfirmed && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        until(|| !seen.lock().unwrap().is_empty());
+        // The stand-in refuses the first stop; the second, sent again, waits at the gate, so the
+        // bar is read after the refusal and before anything was taken.
+        open.send(()).unwrap();
+        until(|| seen.lock().unwrap().len() >= 2);
+        assert!(
+            stop.state().node_unconfirmed,
+            "a refused stop keeps the bar naming the node"
+        );
+        open.send(()).unwrap();
+        until(|| !stop.state().node_unconfirmed);
         assert!(!stop.state().node_unconfirmed);
         assert_eq!(*seen.lock().unwrap(), ["stop agents", "stop agents"]);
         assert!(stop.state().stopped);
@@ -545,40 +588,107 @@ mod tests {
     #[test]
     fn stops_status_names_the_node_while_it_is_still_ending_its_agents() {
         let d = tempfile::tempdir().unwrap();
-        let seen = node(d.path(), false, Duration::from_millis(1500));
+        let (open, gate) = std::sync::mpsc::channel();
+        let seen = node(d.path(), |_, _| false, Some(gate));
         let home = tempfile::tempdir().unwrap();
         let stop = std::sync::Arc::new(crate::stop::Stop::load(home.path()));
         wired(d.path(), &stop);
         stop.stop("key");
-        let until = Instant::now() + Duration::from_secs(10);
-        while seen.lock().unwrap().is_empty() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        until(|| !seen.lock().unwrap().is_empty());
         // The node has the Stop but hasn't answered: its agents may still run.
         assert!(stop.state().node_unconfirmed);
-        while stop.state().node_unconfirmed && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        open.send(()).unwrap();
+        until(|| !stop.state().node_unconfirmed);
         assert!(!stop.state().node_unconfirmed);
         assert_eq!(*seen.lock().unwrap(), ["stop agents"]);
     }
 
     #[test]
-    fn a_stop_reaches_a_node_that_comes_back_after_a_crash() {
+    fn a_failed_resume_names_no_node() {
+        let d = tempfile::tempdir().unwrap();
+        let seen = node(d.path(), |method, _| method == "resume", None);
+        let told: Seen = Default::default();
+        let t = told.clone();
+        let f = Follower::new(d.path().to_path_buf(), move |missed| {
+            t.lock().unwrap().push(missed.to_string())
+        });
+        f.set(true);
+        until(|| told.lock().unwrap().len() >= 2);
+        f.set(false);
+        until(|| told.lock().unwrap().len() >= 3);
+        assert_eq!(*seen.lock().unwrap(), ["stop agents", "resume"]);
+        assert_eq!(*told.lock().unwrap(), ["true", "false", "false"]);
+    }
+
+    #[test]
+    fn a_stop_names_a_node_that_crashed_logs_once_and_reaches_it_when_it_is_back() {
+        let d = tempfile::tempdir().unwrap();
+        // A node that crashed: its socket is left, and nothing listens on it.
+        drop(UnixListener::bind(d.path().join(contract::CALL_SOCKET)).unwrap());
+        let home = tempfile::tempdir().unwrap();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(home.path()));
+        let logged: Seen = Default::default();
+        let (l, told) = (logged.clone(), std::sync::Arc::downgrade(&stop));
+        let f = Follower::logging(
+            d.path().to_path_buf(),
+            move |missed| {
+                if let Some(stop) = told.upgrade() {
+                    stop.set_node_unconfirmed(missed);
+                }
+            },
+            move |line| l.lock().unwrap().push(line.to_string()),
+        );
+        stop.subscribe(move |stopped| f.set(stopped));
+        stop.stop("key");
+        until(|| !logged.lock().unwrap().is_empty());
+        std::thread::sleep(Duration::from_millis(200));
+        // While the node is down, the bar names it: its agents may have outlived it.
+        assert!(stop.state().node_unconfirmed);
+        let seen = node(d.path(), |_, _| false, None);
+        until(|| !stop.state().node_unconfirmed);
+        assert!(!stop.state().node_unconfirmed);
+        assert_eq!(*seen.lock().unwrap(), ["stop agents"]);
+        assert_eq!(
+            *logged.lock().unwrap(),
+            [
+                format!(
+                    "this Mac's node isn't running; stop goes again every {} s until it is",
+                    RETRY.as_secs()
+                ),
+                "this Mac's node is back and took stop".to_string()
+            ],
+            "one line while it retries, one when it is taken"
+        );
+    }
+
+    #[test]
+    fn a_stop_names_no_node_where_none_ever_ran() {
         let d = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
         let stop = std::sync::Arc::new(crate::stop::Stop::load(home.path()));
-        wired(d.path(), &stop);
+        let (told, logged): (Seen, Seen) = Default::default();
+        let (t, l, s) = (
+            told.clone(),
+            logged.clone(),
+            std::sync::Arc::downgrade(&stop),
+        );
+        let f = Follower::logging(
+            d.path().to_path_buf(),
+            move |missed| {
+                t.lock().unwrap().push(missed.to_string());
+                if let Some(stop) = s.upgrade() {
+                    stop.set_node_unconfirmed(missed);
+                }
+            },
+            move |line| l.lock().unwrap().push(line.to_string()),
+        );
+        stop.subscribe(move |stopped| f.set(stopped));
         stop.stop("key");
-        std::thread::sleep(Duration::from_millis(300));
-        // While the node is down, the bar doesn't name it.
+        // The first try, then the one RETRY later: neither names the node, even for a moment.
+        until(|| told.lock().unwrap().len() >= 2);
+        assert_eq!(*told.lock().unwrap(), ["false", "false"]);
         assert!(!stop.state().node_unconfirmed);
-        let seen = node(d.path(), false, Duration::ZERO);
-        let until = Instant::now() + RETRY + Duration::from_secs(5);
-        while seen.lock().unwrap().is_empty() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert_eq!(*seen.lock().unwrap(), ["stop agents"]);
+        assert!(logged.lock().unwrap().is_empty());
     }
 
     #[test]
