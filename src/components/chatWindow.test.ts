@@ -139,13 +139,17 @@ it("grows a window around an old message downward, and offers the newest when th
   app.render.mockImplementationOnce(() => { view = chatView(p as never); });
   view.querySelector<HTMLButtonElement>(".chat-later")!.click();
   expect(turnIds(view).at(-1)).toBe(`t${195 + 2 * CHAT_PAGE - 1}`);
+  // Paging down or jumping shows older messages, not new ones.
+  const pill = () => view.querySelector<HTMLButtonElement>(".chat-new-messages")!;
+  expect(pill().hidden).toBe(true);
   chat.threads.set("w", [...thread(500), { type: "sent" as const, id: "mine", at: 99_999, to: "w", label: "AD", text: "New one" }]);
-  // Their own message leaves them reading where they are.
+  // Their own message, beyond the window, leaves them reading where they are, and says it's there.
   view = chatView(p as never);
   expect(turnIds(view).at(-1)).toBe(`t${195 + 2 * CHAT_PAGE - 1}`);
+  expect(pill().hidden).toBe(false);
   // New messages goes to the newest.
   app.render.mockImplementationOnce(() => { view = chatView(p as never); });
-  view.querySelector<HTMLButtonElement>(".chat-new-messages")!.click();
+  pill().click();
   expect(turnIds(view).at(-1)).toBe("mine");
   expect(view.querySelector(".chat-later")).toBeNull();
 });

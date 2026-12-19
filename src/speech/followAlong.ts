@@ -60,27 +60,35 @@ function blockOf(range: Range | null): Element | null {
 const UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 const DOWN_KEYS = new Set(["ArrowDown", "PageDown", "End"]);
 
-/** The person's scrolls by wheel, trackpad or key, counted: `up()` is the count at their latest
- *  scroll up, or -1 once a scroll down came after it. */
-function scrolls(input: EventTarget): { count: () => number; up: () => number } {
-  let count = 0;
-  let up = -1;
-  const went = (isUp: boolean) => {
-    count++;
-    up = isUp ? count : -1;
+/** The person's scrolls by wheel, trackpad or key, counted, with where the latest scroll up was and
+ *  its count (-1 once a scroll down came after it). */
+type Scrolls = { count: number; up: number; where: EventTarget | null };
+
+/** One count for each place listened to, however many readers follow along there. */
+const heard = new WeakMap<EventTarget, Scrolls>();
+
+function scrolls(input: EventTarget): Scrolls {
+  const known = heard.get(input);
+  if (known) return known;
+  const s: Scrolls = { count: 0, up: -1, where: null };
+  const went = (isUp: boolean, where: EventTarget | null) => {
+    s.count++;
+    s.up = isUp ? s.count : -1;
+    s.where = isUp ? where : null;
   };
   input.addEventListener("wheel", (e) => {
     const dy = (e as WheelEvent).deltaY;
-    if (dy) went(dy < 0);
+    if (dy) went(dy < 0, e.target);
   }, { capture: true, passive: true });
   input.addEventListener("keydown", (e) => {
     const { key, target } = e as KeyboardEvent;
     // Keys in a text box move its caret, not the page.
     if (target instanceof Element && target.closest("input, textarea, [contenteditable]")) return;
-    if (UP_KEYS.has(key)) went(true);
-    else if (DOWN_KEYS.has(key)) went(false);
+    if (UP_KEYS.has(key)) went(true, null);
+    else if (DOWN_KEYS.has(key)) went(false, null);
   }, { capture: true });
-  return { count: () => count, up: () => up };
+  heard.set(input, s);
+  return s;
 }
 
 /** A player listener that paints the reading. `bodyOf(key)` finds the reply's body on the page
@@ -96,6 +104,12 @@ export function followAlong(bodyOf: (key: string) => Element | null, painter: Pa
   // The scroll count when this reading began: a scroll up after it, not yet undone by one down,
   // means the person is reading something else.
   let began = 0;
+  /** A scroll up since the reading began, by key or over the box the reading scrolls in. */
+  const scrolledAway = (reading: Element) => {
+    if (scrolled.up <= began) return false;
+    const box = scrollerOf(reading);
+    return !(scrolled.where instanceof Node) || !box || box.contains(scrolled.where);
+  };
 
   const reset = () => {
     key = null;
@@ -125,7 +139,7 @@ export function followAlong(bodyOf: (key: string) => Element | null, painter: Pa
     if (s.key !== key) {
       reset();
       key = s.key;
-      began = scrolled.count();
+      began = scrolled.count;
     }
     const newParagraph = s.paragraph !== paragraph;
     if (newParagraph) {
@@ -152,7 +166,7 @@ export function followAlong(bodyOf: (key: string) => Element | null, painter: Pa
       const before = paragraph > 0 ? blockOf(spokenRange(ps[paragraph - 1], 0, ps[paragraph - 1].text.length)) : null;
       const reading = before ?? block.closest(".reply-body") ?? block;
       // Someone scrolling up, away from the reading, keeps their place even while it's in view.
-      if (scrolled.up() <= began && followsReading(reading.getBoundingClientRect(), viewOf(reading))) block.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+      if (!scrolledAway(reading) && followsReading(reading.getBoundingClientRect(), viewOf(reading))) block.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
     }
   };
 }
@@ -161,8 +175,13 @@ export function followAlong(bodyOf: (key: string) => Element | null, painter: Pa
  *  window. One that only scrolls sideways (a code block or a wide table) computes overflow-y as
  *  auto too, but holds no more than it shows. */
 function viewOf(el: Element): Span {
+  return scrollerOf(el)?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
+}
+
+/** The nearest ancestor of `el` that scrolls up and down, if any. */
+function scrollerOf(el: Element): Element | null {
   for (let a = el.parentElement; a; a = a.parentElement) {
-    if (/(auto|scroll)/.test(getComputedStyle(a).overflowY) && a.scrollHeight > a.clientHeight) return a.getBoundingClientRect();
+    if (/(auto|scroll)/.test(getComputedStyle(a).overflowY) && a.scrollHeight > a.clientHeight) return a;
   }
-  return { top: 0, bottom: window.innerHeight };
+  return null;
 }

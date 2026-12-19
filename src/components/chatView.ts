@@ -19,7 +19,7 @@ import { markIcon } from "./beadMark";
 import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
-import { channelTurns, channelsOf, channelsPanel, choose as openChannel, hasChannels, revealChannel } from "./channelsPanel";
+import { channelTurns, channelsOf, channelsPanel, choose as openChannel, currentChannel, hasChannels, revealChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, mount, type Child } from "../dom";
 import { personKey } from "../directoryLogic";
@@ -100,10 +100,11 @@ const WORK_COLUMN: Record<WorkState, Column> = { received: "backlog", assigned: 
  *  the reader scrolls elsewhere or the view is put somewhere else). `anchor`: the reader's place
  *  further up, until they scroll. `grown` watches the drawn thread's size, so the view follows
  *  growth the redraw didn't cause (an image's size arriving), at the end or at the anchor. */
-/** `drawn`: the messages the last draw showed, so one new at the end is told apart; `unseen`: one
- *  came while the reader was further up, which the `pill` offers to go to. `main` and `box` hold
+/** `messages`: how many the channel on screen held at the last draw, so one that arrives is told
+ *  apart, drawn or beyond the window; `unseen`: one came while the reader wasn't at the end, which the
+ *  `pill` offers to go to. `main` and `box` hold
  *  the thread on the page across redraws (see `mount`). */
-interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; drawn?: Set<string>; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
+interface Scroller { el: HTMLElement; rail: Rail; top: number; win: ListWindow; fromBottom: number | null; factsOpen: boolean; pinned: number | null; anchor: Anchor | null; restore: ScrollRestore | null; back: Back | null; unseen: boolean; messages?: { channel: string; count: number }; pill?: HTMLButtonElement; main?: HTMLElement; box?: HTMLElement; grown?: ResizeObserver; earlier?: HTMLButtonElement; later?: HTMLButtonElement }
 /** `kept`: the thread was on the page when the redraw began, so a redraw leaves it mounted, and
  *  `at` its scroll when `anchor` was read: a scroll under way (a trackpad's glide) moves it on. */
 interface ScrollRestore { anchor: Anchor | null; target: string | null; refocus: boolean; kept: boolean; at: number }
@@ -285,7 +286,7 @@ export function chatView(p: Project): HTMLElement {
   // So is each unopened message that @-mentions the viewer, so its blue mark can be drawn.
   const mentioned = mentionMarks(turns, viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p));
   for (const t of mentioned) wanted.push(firstId.get(t.id) ?? t.id);
-  // The place a send left stays drawn while its mark can take the reader back there.
+  // The place New messages left stays drawn while its mark can take the reader back there.
   const backId = s.back?.anchor.key.split("#")[0];
   if (backId) wanted.push(firstId.get(backId) ?? backId);
   const ids = groups.map(([first]) => first.id);
@@ -310,10 +311,11 @@ export function chatView(p: Project): HTMLElement {
   s.grown?.disconnect();
   s.grown?.observe(s.el.firstElementChild!);
   // Whatever arrives, the person's own message too, leaves a reader further up where they are.
-  const drawn = [...s.el.querySelectorAll<HTMLElement>("[data-msg]")].map(anchorId);
-  const newest = drawn.at(-1);
-  if (s.drawn && newest !== undefined && !s.drawn.has(newest) && !s.win.atBottom) s.unseen = true;
-  s.drawn = new Set(drawn);
+  const messages = { channel: currentChannel(p.id), count: turns.reduce((n, t) => n + 1 + t.replies.length, 0) };
+  // Another channel's messages aren't new to the reader.
+  if (s.messages && s.messages.channel !== messages.channel) s.unseen = false;
+  else if (s.messages && messages.count > s.messages.count && !s.win.atBottom) s.unseen = true;
+  s.messages = messages;
   s.pill ??= newMessagesPill(p.id, s);
   s.pill.hidden = !s.unseen || s.win.atBottom;
   const rail = s.rail;

@@ -145,6 +145,26 @@ describe("followAlong", () => {
     expect(scrolled).toHaveBeenCalledTimes(2);
   });
 
+  it("counts only a scroll up over the box the reading scrolls in, not one in a panel beside it", () => {
+    const thread = document.body.appendChild(document.createElement("div"));
+    thread.style.overflowY = "auto";
+    Object.defineProperty(thread, "scrollHeight", { value: 5000 });
+    Object.defineProperty(thread, "clientHeight", { value: 800 });
+    const panel = document.body.appendChild(document.createElement("aside"));
+    const root = reply("<p>One.</p><p>Two.</p><p>Three.</p>");
+    thread.append(root);
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    const follow = followAlong(() => root, recorder().painter);
+    follow(playing(root, 0, [0, 3]));
+    panel.dispatchEvent(new WheelEvent("wheel", { deltaY: -30, bubbles: true }));
+    follow(playing(root, 1, [0, 3]));
+    expect(scrolled).toHaveBeenCalledTimes(2);
+    root.querySelector("p")!.dispatchEvent(new WheelEvent("wheel", { deltaY: -30, bubbles: true }));
+    follow(playing(root, 2, [0, 5]));
+    expect(scrolled).toHaveBeenCalledTimes(2);
+  });
+
   it("follows the reply onto the page a chat redraw put up, and clears when reading ends", () => {
     const first = reply(HTML);
     const s = playing(first, 0, at(first, 0, "pass"));
