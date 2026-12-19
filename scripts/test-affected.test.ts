@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -197,6 +197,29 @@ describe("on a real checkout", () => {
     expect(bad.stdout).toContain("run `npm ci` in relay/");
     expect(bad.stdout).toContain("\nFailed: scripts/tests/notary.test.sh, relay tests, Rust tests, voice build's tests\n");
     expect(bad.status).toBe(1);
+  }, 60_000);
+
+  it("says to link a twin worktree's relay packages, by the folder a link there leads to", () => {
+    const lock = '{"lockfileVersion":3}';
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "relay/package-lock.json": lock });
+    mkdirSync(join(dir, "node_modules"));
+    const run = () => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    write(dir, { "relay/src/room.ts": "export const room = 2;" });
+    const twin = `${dir}-twin`, dangling = `${dir}-dangling`, shared = `${dir}-shared`;
+    made.push(twin, dangling, shared);
+    git(dir, "worktree", "add", "-q", "--detach", dangling, "main");
+    symlinkSync(`${dir}-gone`, join(dangling, "relay/node_modules"));
+    const bare = run();
+    expect(bare.stdout).toContain("run `npm ci` in relay/, then this again");
+    expect(bare.stdout).not.toContain("ln -s");
+
+    git(dir, "worktree", "add", "-q", "--detach", twin, "main");
+    mkdirSync(shared);
+    symlinkSync(shared, join(twin, "relay/node_modules"));
+    const linked = run();
+    expect(linked.stdout).toContain(`ln -s '${realpathSync(shared)}' relay/node_modules`);
+    expect(linked.stdout).toContain("\nFailed: relay tests\n");
+    expect(linked.status).toBe(1);
   }, 60_000);
 
   it("says to install the packages, or link a twin worktree's, instead of running UI tests without them", () => {

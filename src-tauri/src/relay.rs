@@ -541,9 +541,14 @@ impl Api {
         id: &str,
         visibility: crate::item_shares::Visibility,
         sealed: &str,
+        preview: Option<&crate::item_share_preview::Preview>,
         may_send: &dyn Fn() -> bool,
     ) -> Result<ItemShareCreated, String> {
-        let body = serde_json::json!({ "visibility": visibility, "sealed": sealed });
+        let mut body = serde_json::json!({ "visibility": visibility, "sealed": sealed });
+        if let Some(preview) = preview {
+            // The one part of a link the relay can read: its card's name and excerpt.
+            body["preview"] = serde_json::json!(preview);
+        }
         match self.item_request("POST", id, may_send)?.send_json(body) {
             Ok(response) if response.status() == 201 => Ok(ItemShareCreated::Created),
             Err(ureq::Error::Status(409, response)) => {
@@ -1256,6 +1261,11 @@ fn session(
             if let Some(found) = news.filter(running) {
                 out.queue.extend(lock().apply(found));
                 if lock().retry_host_replies(sous) {
+                    changed();
+                }
+                let released = lock().release_passing(sous);
+                if !released.is_empty() {
+                    out.queue.extend(released);
                     changed();
                 }
                 ticked = Instant::now();
@@ -2430,11 +2440,12 @@ mod tests {
         let sous = FakeSous::default();
         let relay = FakeLinks::default();
         let mut h = host_room(d.path());
-        h.link(crate::room::RoomRole::Collaborator, &relay).unwrap();
+        let (link, _) = h.link(crate::room::RoomRole::Collaborator, &relay).unwrap();
         let member = |seq: u64, admitted: bool| {
             serde_json::from_value::<Frame>(serde_json::json!({
                 "v": 1, "seq": seq, "from": crate::room::RELAY, "type": "member", "body": "",
                 "member": "m1", "name": "Ada", "role": "collaborator", "admitted": admitted,
+                "invite": link.id,
             }))
             .unwrap()
         };

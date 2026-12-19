@@ -14,7 +14,7 @@ import { previewAccess, previewLogin } from "./deployAccess";
 import { verifyHostingCheck } from "./hostingCheck";
 import { DeployMeter, type MeterEnv } from "./deployMeter";
 import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type ClerkEnv } from "./clerk";
-import { Room, randomHex } from "./room";
+import { Room, randomHex, type SharePreview } from "./room";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
 import { jsonWithin } from "./body";
 import { myProjects } from "./projects";
@@ -146,11 +146,24 @@ async function toRoom(env: Env, id: string, request: Request): Promise<Response>
   }
 }
 
+/** The card preview the host turned on for link `id` in `room`, if any. Without one, or when the
+ *  room can't answer, the page draws the card that says the item is sealed. */
+async function sharePreview(env: Env, room: string, id: string): Promise<SharePreview | null> {
+  try {
+    return await env.ROOMS.get(env.ROOMS.idFromName(room)).itemSharePreview(id);
+  } catch (e) {
+    console.error("share preview failed:", e);
+    return null;
+  }
+}
+
 const handler = {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const { origin, pathname, search } = new URL(request.url);
     const sharedItem = pathname.match(/^\/s\/([0-9a-f]{32})\/([0-9a-f]{32})\/?$/);
-    if (sharedItem && request.method === "GET") return sharedItemPage(sharedItem[1], sharedItem[2], webAppForRelay(env.WEB_JOIN_RELAY));
+    if (sharedItem && request.method === "GET") {
+      return sharedItemPage(sharedItem[1], sharedItem[2], webAppForRelay(env.WEB_JOIN_RELAY), await sharePreview(env, sharedItem[1], sharedItem[2]));
+    }
     const sharedSignIn = pathname.match(/^\/s\/auth\/([0-9a-f]{32})(\/token)?$/);
     if (sharedSignIn && request.method === "GET") return sharedItemSignIn(env, sharedSignIn[1], !!sharedSignIn[2], webAppForRelay(env.WEB_JOIN_RELAY));
     const login = pathname.match(/^\/preview(-open)?\/(ydp-[0-9a-f]{20})$/);

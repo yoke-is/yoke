@@ -2,7 +2,7 @@ import { installPressHold } from "./pressHold";
 import { startHandsPolling } from "./components/hands";
 import { allocationOverlay } from "./components/allocation";
 import { notePlace } from "./nav";
-import { limitBar, setLimitAccountsFromSettings, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
+import { limitBar, setLimitAccountsFromSettings, setLimitMovePaused, setLimitSwitchAt, watchLimits } from "./components/limitBanner";
 import { installCommandPalette } from "./commandPalette";
 import { watchRelay, watchRooms } from "./room";
 import { call, loadProjects, onRender, refreshProject, selectedProject, setMode, state, type GuestView } from "./app";
@@ -166,7 +166,7 @@ function draw(top: HTMLElement[]) {
   if (!taskRequest) clearChatTask();
   let main: HTMLElement;
   if (state.mode.kind === "settings") {
-    main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings));
+    main = settingsMain ??= h("main", { class: "form-view" }, settingsView(call, setLimitSwitchAt, setLimitAccountsFromSettings, setLimitMovePaused));
   } else if (state.mode.kind === "add") main = state.role === "guest"
     ? h("main", { class: "form-view" }, guestAddProject(() => startHosting(loadProjects())))
     : h("main", { class: "form-view" }, ...addOrJoin(cachedForm("add", addForm)));
