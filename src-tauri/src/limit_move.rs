@@ -191,27 +191,40 @@ fn no_room(a: &Listed, full: &BTreeSet<String>, room: f64, now: i64) -> Option<N
 /// balance, which no window's reset clears; every window of the account at its limit resets by
 /// then; and its spend cap isn't read as full. `None` when it is later, or Yoke can't tell.
 fn resets_in(c: &Cook, accts: &[Listed], now: i64) -> Option<i64> {
-    let reason = c.paused.as_deref().filter(|r| is_limit_pause(r))?;
-    if reason.contains("billing_error") || reason.to_ascii_lowercase().contains("spend") {
-        return None;
-    }
-    let a = accts.iter().find(|a| a.view.account.id == account_of(c))?;
-    if a.spend
-        .and_then(|s| s.used_percent)
-        .is_some_and(|p| p >= 100.0)
-    {
-        return None;
-    }
-    let last = a
-        .view
-        .meter
-        .as_ref()?
+    let last = window_paused(c, accts)?
         .windows
         .iter()
         .filter(|w| w.resets_at > now && w.used_percent >= 100.0)
         .map(|w| w.resets_at)
         .max()?;
     Some(last - now).filter(|s| *s <= RESETS_SOON)
+}
+
+/// The meter of the account `c` paused on, when it paused on a window's limit and the spend cap
+/// isn't read as full.
+fn window_paused<'a>(c: &Cook, accts: &'a [Listed]) -> Option<&'a crate::accounts::Meter> {
+    let reason = c.paused.as_deref().filter(|r| is_limit_pause(r))?;
+    if reason.contains("billing_error") || reason.to_ascii_lowercase().contains("spend") {
+        return None;
+    }
+    let a = accts.iter().find(|a| a.view.account.id == account_of(c))?;
+    let full = a
+        .spend
+        .and_then(|s| s.used_percent)
+        .is_some_and(|p| p >= 100.0);
+    a.view
+        .meter
+        .as_ref()
+        .filter(|m| !full && !m.windows.is_empty())
+}
+
+/// Whether the window limit `c` paused on has reset: no window of its account is still full.
+fn has_reset(c: &Cook, accts: &[Listed], now: i64) -> bool {
+    window_paused(c, accts).is_some_and(|m| {
+        !m.windows
+            .iter()
+            .any(|w| w.used_percent >= 100.0 && w.resets_at > now)
+    })
 }
 
 fn room_below(switch_at: Option<f64>) -> f64 {
@@ -486,6 +499,10 @@ pub trait Mover {
     fn log_stay(&self, _stay: &Stay) -> Result<()> {
         Ok(())
     }
+    /// Resume `c` where it is, on its own account, whose limit has reset ([`has_reset`]), and log it.
+    fn release(&self, _c: &Cook) -> Result<()> {
+        Err(failed("this swarm can't resume an agent"))
+    }
 }
 
 pub enum Applied {
@@ -497,7 +514,14 @@ pub enum Applied {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Outcome {
-    Moved { moved: Move },
+    Moved {
+        moved: Move,
+    },
+    /// Its limit reset, so it was resumed on its own account instead.
+    Released {
+        project: String,
+        cook: String,
+    },
     LeadPending,
     Nothing,
     Stopped,
@@ -520,10 +544,16 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     // The watcher lets an agent whose limit is about to reset wait; a press of Move paused agents
     // moves it anyway.
     let mut soon = BTreeMap::new();
+    let mut reset = Vec::new();
+    let mine = |c: &Cook| matches!((&c.owner, &me), (Some(o), Some(me)) if same_person(o, me));
     for c in &mut cooks {
         let limit_paused = c.paused.as_deref().is_some_and(is_limit_pause);
         if kept.contains(&(c.project.clone(), c.name.clone())) || (leave_paused && limit_paused) {
             c.kept = true;
+        } else if how == "auto" && !c.lead_stays && mine(c) && has_reset(c, &accts, now) {
+            // Its own account has room again: resumed there, it keeps its conversation.
+            c.kept = true;
+            reset.push(c.clone());
         } else if let Some(secs) = resets_in(c, &accts, now).filter(|_| how == "auto") {
             soon.insert((c.project.clone(), c.name.clone()), secs);
             c.kept = true;
@@ -540,6 +570,19 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     if how == "auto" {
         held = m.held()?;
         cooks.retain(|c| !held.contains(&(c.project.clone(), c.name.clone())));
+    }
+    if let Some(c) = reset
+        .iter()
+        .find(|c| !held.contains(&(c.project.clone(), c.name.clone())))
+    {
+        if m.stopped() {
+            return Ok(Outcome::Stopped);
+        }
+        m.release(c)?;
+        return Ok(Outcome::Released {
+            project: c.project.clone(),
+            cook: c.name.clone(),
+        });
     }
     let switch_at = if how == "auto" { m.switch_at() } else { None };
     // An account whose sign-in has expired takes no agent: one started there stops at once
@@ -572,7 +615,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     let room = room_below(switch_at);
     for c in &paused {
         let saved = accts.iter().any(|a| a.view.account.id == account_of(c));
-        let mine = matches!((&c.owner, &me), (Some(o), Some(me)) if same_person(o, me));
+        let mine = mine(c);
         let waits = soon.get(&(c.project.clone(), c.name.clone()));
         let why = if c.kept && waits.is_none() {
             continue;
@@ -2000,6 +2043,26 @@ impl Mover for Live<'_> {
         log_stay(self.b.store(), stay, now_secs(), &mut logged)
     }
 
+    /// Kitchen keeps a limit pause until it is released, which reports the ticket the agent held
+    /// as interrupted. Logged as a stay, which no move, Move back or retry counts.
+    fn release(&self, c: &Cook) -> Result<()> {
+        let store = self.b.store();
+        let k = self.b.kitchen_of(&store.get_project(&c.project)?)?;
+        self.b
+            .kitchen_call(&k.host, &k.name, &["release", "--", &c.name])?;
+        let outcome = format!(
+            "{}'s limit reset, so Yoke resumed it on the same account.",
+            c.name
+        );
+        append(
+            store,
+            &serde_json::json!({
+                "at": now_secs(), "how": REFUSED, "project": c.project, "cook": c.name,
+                "from": account_of(c), "why": "released", "outcome": outcome,
+            }),
+        )
+    }
+
     /// One line per account and reason an hour: the watcher looks every few minutes.
     fn log_refused(&self, m: &Move, why: SignIn) -> Result<()> {
         static LOGGED: std::sync::Mutex<BTreeMap<String, i64>> =
@@ -2266,7 +2329,11 @@ pub fn move_all(m: &dyn Mover, now: i64, most: usize) -> Result<Vec<Move>> {
     for _ in 0..most {
         match move_next(m, now, "button")? {
             Outcome::Moved { moved } => done.push(moved),
-            Outcome::LeadPending | Outcome::Nothing | Outcome::Stopped => break,
+            // Only the watcher releases; a press moves.
+            Outcome::Released { .. }
+            | Outcome::LeadPending
+            | Outcome::Nothing
+            | Outcome::Stopped => break,
         }
     }
     Ok(done)
@@ -2795,6 +2862,7 @@ mod tests {
         applied: RefCell<Vec<Move>>,
         logged: RefCell<Vec<String>>,
         stays: RefCell<Vec<Stay>>,
+        released: RefCell<Vec<String>>,
         /// Agents it reports besides its two.
         others: Vec<Cook>,
         move_paused: bool,
@@ -2812,6 +2880,10 @@ mod tests {
         }
         fn log_stay(&self, stay: &Stay) -> Result<()> {
             self.stays.borrow_mut().push(stay.clone());
+            Ok(())
+        }
+        fn release(&self, c: &Cook) -> Result<()> {
+            self.released.borrow_mut().push(c.name.clone());
             Ok(())
         }
         fn stopped(&self) -> bool {
@@ -2870,6 +2942,7 @@ mod tests {
             applied: RefCell::default(),
             logged: RefCell::default(),
             stays: RefCell::default(),
+            released: RefCell::default(),
             others: Vec::new(),
             move_paused: true,
             kept: BTreeSet::new(),
@@ -2941,20 +3014,35 @@ mod tests {
                 "{reason} {windows:?} {spend:?}"
             );
         }
-        // A window that isn't full doesn't hold the agent, nor does one that already reset.
+        // Once the limit it waited for has reset, kitchen still holds the pause: the watcher
+        // resumes it on its own account rather than moving it.
         let mut f = paused_on(WINDOW);
         resets(&mut f, &[(99.0, NOW + 60), (100.0, NOW)]);
+        let released = Outcome::Released {
+            project: "p".into(),
+            cook: "eng".into(),
+        };
+        assert_eq!(move_next(&f, NOW, "auto").unwrap(), released);
+        assert_eq!(*f.released.borrow(), ["eng"]);
+        assert!(f.applied.borrow().is_empty());
+        // Stop, the person's press, or paused agents left alone: no release.
+        f.stop.set(true);
+        assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Stopped);
+        f.stop.set(false);
         assert!(matches!(
-            move_next(&f, NOW, "auto").unwrap(),
+            move_next(&f, NOW, "button").unwrap(),
             Outcome::Moved { .. }
         ));
+        f.move_paused = false;
+        assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
+        assert_eq!(f.released.borrow().len(), 1);
     }
 
     #[test]
-    fn settings_and_agents_md_name_the_wait_the_watcher_keeps() {
+    fn agents_md_names_the_wait_the_watcher_keeps() {
+        // Settings' copy is checked in src/settingsLimitWait.test.ts: embedding it here would
+        // make every Settings change run the macOS legs.
         let wait = format!("resets within {} minutes", RESETS_SOON / 60);
-        let settings = include_str!("../../src/settings.ts");
-        assert_eq!(settings.matches(&wait).count(), 2, "{wait}");
         assert!(include_str!("../../AGENTS.md").contains(&wait), "{wait}");
     }
 
