@@ -1,8 +1,8 @@
-import { SELF, env, runInDurableObject } from "cloudflare:test";
+import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { beforeEach, expect, it, vi } from "vitest";
 import { BASE, call, mockClerk, person, project, type Msg, type Someone } from "./projectFixture";
 import { connect, nodeKey, pair, upgrade, type Key } from "./nodeFixture";
-import { dataConnecting, dataName, PART_BYTES, type NodeDataEnv } from "../src/nodeData";
+import { dataConnecting, dataName, PART_BYTES, RECHECK_MS, type NodeData, type NodeDataEnv } from "../src/nodeData";
 
 beforeEach(mockClerk);
 
@@ -24,6 +24,17 @@ async function data(user: string, node: string, k: Key, server = BASE) {
   ws.send(JSON.stringify({ type: "auth", sig: await k.sign(dataConnecting(server, user, node, nonce)) }));
   return { ws, got, closed, until, acks: () => got.filter((m) => m.type === "ack").length };
 }
+
+/** A data connection that has its challenge and hasn't answered it. */
+async function unanswered(user: string, node: string) {
+  const res = await SELF.fetch(`${BASE}/api/nodes/data?user=${user}&node=${node}`, { headers: upgrade() });
+  expect(res.status).toBe(101);
+  const ws = res.webSocket!;
+  ws.accept();
+  return { ws, closed: new Promise<number>((r) => ws.addEventListener("close", (e) => r(e.code))) };
+}
+
+const dataObject = (user: string, node: string) => env.NODE_DATA.get(env.NODE_DATA.idFromName(dataName(env, user, node)));
 
 async function paired(who: Someone) {
   const k = await nodeKey();
@@ -84,16 +95,93 @@ it("doesn't hold up a Stop on the control connection while a large transfer is u
   const transfer = await data(p.host.user, node, k);
   await transfer.until("hello");
 
+  // The data connection is held up on purpose: it acknowledges nothing until the Stop has arrived.
+  const held = { open: false };
+  await runInDurableObject(dataObject(p.host.user, node), (it: NodeData) => {
+    const take = it.webSocketMessage.bind(it);
+    it.webSocketMessage = async (ws, message) => {
+      while (!held.open) await scheduler.wait(5);
+      return take(ws, message);
+    };
+  });
   const parts = 64;
   const part = new Uint8Array(PART_BYTES);
   for (let i = 0; i < parts; i++) transfer.ws.send(part);
-  const asked = Date.now();
   expect((await p.api(p.host, "POST", "/requests/stop", {})).body.expired).toEqual([id]);
   const stop = await control.until("event", (m) => m.kind === "request" && m.data.state === "expired");
-  const took = Date.now() - asked;
-  const acked = transfer.acks();
   expect(stop.data).toEqual({ id, state: "expired", reason: "stopped" });
-  // The Stop arrived while most of the transfer was still on its way.
-  expect(acked, `${acked} of ${parts} parts acknowledged when the Stop arrived after ${took} ms`).toBeLessThan(parts);
+  expect(transfer.acks()).toBe(0);
+  held.open = true;
   await vi.waitFor(() => expect(transfer.acks()).toBe(parts), { timeout: 20_000, interval: 20 });
 }, 30_000);
+
+it("closes the node's earlier data connection when another signs in", async () => {
+  const ana = await person("ana");
+  const { k, node } = await paired(ana);
+  const first = await data(ana.user, node, k);
+  await first.until("hello");
+  const second = await data(ana.user, node, k);
+  await second.until("hello");
+  expect(await first.closed).toBe(4009);
+  second.ws.send(new Uint8Array(10));
+  expect(await second.until("ack")).toEqual({ type: "ack", bytes: 10 });
+});
+
+it("ends a data connection whose key was revoked even when the revoke never told it", async () => {
+  const ana = await person("ana");
+  const { k, node } = await paired(ana);
+  const conn = await data(ana.user, node, k);
+  await conn.until("hello");
+  // Revoked in the person's NodeHub alone, as when its call to the data connection fails.
+  await runInDurableObject(env.NODES.get(env.NODES.idFromName(ana.user)), (_, state) => {
+    state.storage.sql.exec("UPDATE nodes SET revoked = ?, reason = 'revoked' WHERE id = ?", Date.now(), node);
+  });
+  expect(await runDurableObjectAlarm(dataObject(ana.user, node))).toBe(true);
+  expect(await conn.closed).toBe(4003);
+});
+
+it("keeps a data connection whose key is still accepted when it checks again", async () => {
+  const ana = await person("ana");
+  const { k, node } = await paired(ana);
+  const conn = await data(ana.user, node, k);
+  await conn.until("hello");
+  const checked = Date.now();
+  expect(await runDurableObjectAlarm(dataObject(ana.user, node))).toBe(true);
+  // And checks again a minute on, not at once.
+  const next = await runInDurableObject(dataObject(ana.user, node), (_, state) => state.storage.getAlarm());
+  expect(next! - checked).toBeGreaterThanOrEqual(RECHECK_MS);
+  conn.ws.send(new Uint8Array(10));
+  expect(await conn.until("ack")).toEqual({ type: "ack", bytes: 10 });
+});
+
+it("wakes for the earliest sign-in deadline, not the latest", async () => {
+  const ana = await person("ana");
+  const { node } = await paired(ana);
+  const alarm = () => runInDurableObject(dataObject(ana.user, node), (_, state) => state.storage.getAlarm());
+  await unanswered(ana.user, node);
+  const first = await alarm();
+  expect(first).not.toBeNull();
+  await scheduler.wait(20);
+  await unanswered(ana.user, node);
+  expect(await alarm()).toBe(first);
+});
+
+it("refuses a user id too long to be one before it reaches a Durable Object", async () => {
+  const ana = await person("ana");
+  const { node } = await paired(ana);
+  const long = `user_${"a".repeat(2000)}`;
+  const res = await SELF.fetch(`${BASE}/api/nodes/data?user=${long}&node=${node}`, { headers: upgrade() });
+  expect(res.status).toBe(400);
+  expect((await SELF.fetch(`${BASE}/api/nodes/connect?user=${long}`, { headers: upgrade() })).status).toBe(400);
+});
+
+it("refuses a large frame before signing in without reading it", async () => {
+  const ana = await person("ana");
+  const { node } = await paired(ana);
+  const text = await unanswered(ana.user, node);
+  text.ws.send(JSON.stringify({ type: "auth", sig: "x".repeat(100_000) }));
+  expect(await text.closed).toBe(1009);
+  const binary = await unanswered(ana.user, node);
+  binary.ws.send(new Uint8Array(100_000));
+  expect(await binary.closed).toBe(1009);
+});
