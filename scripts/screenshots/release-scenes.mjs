@@ -946,7 +946,7 @@ export const SCENES = {
     query: 'people=1',
     steps: [
       { text: 'Each person is listed with what they can do in each project.', at: 'main.directory .dir-roles li' },
-      { text: 'Their agents are under them. Click one to open it in its project.', at: 'main.directory .dir-agent-name' },
+      { text: 'Each has an inbox, and their agents are a click away on their page.', at: 'main.directory .dir-inbox' },
     ],
     run: async ({ page }) => {
       await hostNamed(page, 'Ana Lee');

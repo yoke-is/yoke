@@ -11,7 +11,8 @@ import { directory, roleLabel, type DirMember, type Person, type PersonAgent } f
 import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
-import { openAgent, openPerson } from "./directoryOpen";
+import { openAgent, openPerson, openPersonInbox } from "./directoryOpen";
+import { inboxView } from "./inboxView";
 import { personDetails } from "./personPanel";
 import { authorOf } from "../personPanelLogic";
 import { shippingSection } from "./shippingStats";
@@ -127,8 +128,49 @@ function personFacts(p: Person): HTMLElement[] {
   ];
 }
 
+/** The way to a person's inbox; a Mac's account has none. */
+function inboxLink(p: Person, project: string): HTMLButtonElement | null {
+  if (p.mac) return null;
+  const b = button("Inbox", () => openPersonInbox(project, p.key), "dir-inbox");
+  b.title = p.you ? "Open your inbox" : `Open ${p.name}'s inbox`;
+  return b;
+}
+
+/** On the list, only the person: their roles, their inbox, and their agents in a line. An agent that
+ *  needs a person keeps its row there, so nothing to act on is folded away. */
 function personCard(p: Person, project: string): HTMLElement {
-  return h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, project), ...personFacts(p));
+  const needing = p.agents.filter((a) => NEEDS.has(a.status));
+  const rest = p.agents.length - needing.length;
+  const count = !p.agents.length
+    ? h("span", { class: "muted dir-agent-count" }, "No agents")
+    : rest
+      ? button(`${rest} ${needing.length ? "more " : ""}agent${rest === 1 ? "" : "s"}`, () => openPerson(project, p.key), "link dir-agent-count")
+      : null;
+  if (count instanceof HTMLButtonElement) count.title = `See ${p.you ? "your" : `${p.name}'s`} agents`;
+  return h(
+    "section",
+    { class: "dir-person", "aria-label": p.name },
+    personHeading(p, project),
+    personFacts(p)[0],
+    needing.length ? h("ul", { class: "dir-agents", "aria-label": `${p.name}'s agents that need a person` }, ...needing.map(agentLine)) : null,
+    h("p", { class: "dir-links" }, inboxLink(p, project), count),
+  );
+}
+
+/** A person's inbox: the Inbox itself for the person at this window, and for anyone else what their
+ *  side panel shows (what needs them, what only they can do, their messages and Library items). */
+function inboxPage(project: Project, p: Person, people: readonly Person[]): HTMLElement {
+  const guest = isGuestIn(project.id);
+  if (p.you && !guest) return inboxView();
+  const who = authorOf(p, p === people[0], guest && state.joined ? { member: state.joined.member } : null);
+  return h(
+    "main",
+    { class: "form-view directory person-inbox", "aria-label": `${p.you ? "Your" : `${p.name}'s`} inbox in ${project.name}` },
+    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null)),
+    who
+      ? h("section", { class: "person-details", "aria-label": `${p.name}'s inbox` }, ...personDetails(project, who))
+      : h("p", { class: "muted" }, "A Mac's account has no inbox: nothing in the chat is its own."),
+  );
 }
 
 /** One person's page: what People shows of them, then what they shipped in this project. Shipped
@@ -139,7 +181,7 @@ function personPage(project: Project, p: Person, people: readonly Person[]): HTM
   return h(
     "main",
     { class: "form-view directory person-page", "aria-label": `${p.name} in ${project.name}` },
-    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null), ...personFacts(p)),
+    h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null), ...personFacts(p), p.mac ? null : h("p", { class: "dir-links" }, inboxLink(p, project.id))),
     // What needs them, what only they can do, their messages and Library items, as their side panel shows.
     who ? h("section", { class: "person-details", "aria-label": `About ${p.name}` }, ...personDetails(project, who)) : null,
     // A Mac's account isn't a person anyone makes Accountable.
@@ -172,7 +214,7 @@ export function directoryView(): HTMLElement {
   const key = state.mode.kind === "people" ? state.mode.person : undefined;
   if (key !== undefined) {
     const person = people.find((x) => x.key === key);
-    if (person) return personPage(p, person, people);
+    if (person) return state.mode.kind === "people" && state.mode.inbox ? inboxPage(p, person, people) : personPage(p, person, people);
     // Still reading the room, couldn't read it, or they left it.
     return h("main", { class: "form-view directory person-page", "aria-label": `People in ${p.name}` },
       unread(p.id) ?? h("p", { class: "muted" }, members.has(p.id) ? `This person isn't in ${p.name} now.` : "Reading who's in this project…"),

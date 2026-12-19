@@ -417,12 +417,14 @@ function dmSection(all: DmInboxItem[], now: number, f: InboxFilter): HTMLElement
 
 /** The project on screen in Chat has been seen up to its newest message. */
 export function noteInboxSeen() {
-  // A search ends when the Inbox is left, so coming back never hides an item that needs you.
-  if (state.mode.kind !== "inbox" && query) {
+  // A search ends when the Inbox is left, so coming back never hides an item that needs you. Your
+  // inbox under People (Yoke › People › you › Inbox) is the Inbox too.
+  const inInbox = state.mode.kind === "inbox" || (state.mode.kind === "people" && !!state.mode.inbox);
+  if (!inInbox && query) {
     query = "";
     if (field) field.value = "";
   }
-  if (state.mode.kind !== "inbox") visit = null;
+  if (!inInbox) visit = null;
   if (state.role === "guest" || state.mode.kind !== "view" || !state.selected) return;
   // Seen means looked at, as attention counts it: the window visible and in front.
   if (typeof document !== "undefined" && (document.visibilityState !== "visible" || !document.hasFocus())) return;

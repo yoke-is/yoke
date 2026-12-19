@@ -119,9 +119,11 @@ function pageCrumbs(): Crumb[] | null {
       const at = p ? of(p, "People", everyone) : top("People", everyone);
       const person = shownPerson();
       const mode = state.mode;
-      if (person === null) return at;
-      // On a person's page, People goes back to everyone.
-      return [...at, { label: person, go: () => setMode(mode), says: `Show ${person}` }];
+      if (person === null || mode.kind !== "people" || mode.person === undefined) return at;
+      // On a person's page, People goes back to everyone; in their inbox, their name goes back to their page.
+      const page = { kind: "people" as const, person: mode.person };
+      const crumbs = [...at, { label: person, go: () => setMode(page), says: `Show ${person}` }];
+      return mode.inbox ? [...crumbs, { label: "Inbox", go: () => setMode(mode), says: `Show ${person}'s inbox` }] : crumbs;
     }
   }
   if (!p) return null;

@@ -102,6 +102,17 @@ it("goes back to Settings in the project it was opened from", () => {
   expect(app.state).toMatchObject({ selected: "a", mode: { kind: "settings" } });
 });
 
+it("goes back from a person's inbox to their page", () => {
+  go(() => { app.state.selected = "a"; app.state.view = "chat"; board.task = null; chatPanel.task = null; app.state.mode = { kind: "people", person: "id:ana" } as { kind: string }; });
+  go(() => { app.state.mode = { kind: "people", person: "id:ana", inbox: true } as { kind: string }; });
+  go(() => { app.state.mode = { kind: "people" }; });
+  expect(goBack()).toBe(true);
+  expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "id:ana", inbox: true });
+  notePlace();
+  expect(goBack()).toBe(true);
+  expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "id:ana" });
+});
+
 it("goes back from a person's page to the one before, then to People", () => {
   go(() => { app.state.selected = "a"; app.state.view = "chat"; board.task = null; chatPanel.task = null; app.state.mode = { kind: "people" }; });
   go(() => { app.state.mode = { kind: "people", person: "id:ana" } as { kind: string }; });

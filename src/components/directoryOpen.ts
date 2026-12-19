@@ -14,3 +14,9 @@ export function openPerson(project: string, key: string) {
   if (state.selected !== project) select(project);
   setMode({ kind: "people", person: key });
 }
+
+/** Go to a person's inbox in a project's People: Yoke › People › Name › Inbox. */
+export function openPersonInbox(project: string, key: string) {
+  if (state.selected !== project) select(project);
+  setMode({ kind: "people", person: key, inbox: true });
+}

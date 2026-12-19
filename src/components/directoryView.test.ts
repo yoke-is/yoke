@@ -42,11 +42,14 @@ const personDetails = vi.hoisted(() => vi.fn((_p: unknown, who: { name: string; 
 vi.mock("./personPanel", () => ({ personDetails }));
 const openAgent = vi.hoisted(() => vi.fn());
 const openPerson = vi.hoisted(() => vi.fn());
-vi.mock("./directoryOpen", () => ({ openAgent, openPerson }));
+const openPersonInbox = vi.hoisted(() => vi.fn());
+vi.mock("./directoryOpen", () => ({ openAgent, openPerson, openPersonInbox }));
+const inboxView = vi.hoisted(() => vi.fn(() => Object.assign(document.createElement("main"), { className: "form-view inbox", textContent: "The Inbox" })));
+vi.mock("./inboxView", () => ({ inboxView }));
 const shippingSection = vi.hoisted(() => vi.fn((_p: unknown, name: string) => { const s = document.createElement("section"); s.className = "ship-stats"; s.textContent = `Shipped by ${name}`; return s; }));
 vi.mock("./shippingStats", () => ({ shippingSection }));
 
-it("reads the selected project's room once, then lists each person with their roles and agents; an agent row opens it", async () => {
+it("reads the selected project's room once, then lists each person with their roles, inbox and agents in a line; an agent row opens it", async () => {
   const { directoryView } = await import("./directoryView");
   directoryView();
   await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
@@ -63,22 +66,35 @@ it("reads the selected project's room once, then lists each person with their ro
   expect(people[0].querySelector(".dir-roles")!.textContent).toBe("Owner in Yoke: runs the project from this Mac and approves what ships");
   expect(people[1].textContent).toContain("Owner in Yoke: invites people, sets the project's jobs and edits the Library");
   expect(people[2].textContent).toContain("Viewer in Yoke: can look, not act");
-  expect(people[2].querySelector(".dir-agent")).toBeNull();
-  const fern = people[1].querySelector<HTMLButtonElement>(".dir-agent")!;
-  expect(fern.textContent).toContain("Working");
-  expect(fern.textContent).toContain("Yoke: Tidy the map");
-  // The Concierge goes by its project's name for it, under the host.
-  expect(people[0].querySelector(".dir-agent")!.textContent).toContain("AD");
-  expect(people[0].querySelector(".dir-agent")!.textContent).toContain("Concierge");
-  fern.click();
-  expect(openAgent).toHaveBeenCalledWith("p", "fern");
-  expect(app.call.mock.calls.filter(([c]) => c === "room_view")).toHaveLength(1);
-  // The Concierge opens by its runtime name, which the agents panel keys its rows by.
+  // The list shows the person: an agent keeps its row only when it needs a person; the rest are a count
+  // that opens their page.
+  expect(people.map((s) => s.querySelector(".dir-agent-count")?.textContent)).toEqual(["2 more agents", "1 agent", "No agents", "1 agent"]);
+  expect([...people[0].querySelectorAll(".dir-agent")].map((r) => [r.querySelector(".dir-agent-name")!.textContent, r.querySelector(".dir-status")!.textContent, r.querySelector(".dir-status")!.classList.contains("dir-needs")])).toEqual([["lark", "Not taking tickets", true]]);
+  expect(people[1].querySelector(".dir-agent")).toBeNull();
   people[0].querySelector<HTMLButtonElement>(".dir-agent")!.click();
-  expect(openAgent).toHaveBeenLastCalledWith("p", "sous");
-  // Only idle reads as Free; a stopped agent says so, and one needing a person stands out.
-  const rows = [...people[0].querySelectorAll(".dir-agent")].map((r) => [r.querySelector(".dir-agent-name")!.textContent, r.querySelector(".dir-status")!.textContent, r.querySelector(".dir-status")!.classList.contains("dir-needs")]);
-  expect(rows).toEqual([["AD", "Free", false], ["wren", "Stopped", false], ["lark", "Not taking tickets", true]]);
+  expect(openAgent).toHaveBeenCalledWith("p", "lark");
+  people[1].querySelector<HTMLButtonElement>(".dir-agent-count")!.click();
+  expect(openPerson).toHaveBeenLastCalledWith("p", "id:ana");
+  expect(app.call.mock.calls.filter(([c]) => c === "room_view")).toHaveLength(1);
+  // Each person has an inbox; a Mac's account doesn't.
+  expect(people.map((s) => s.querySelector(".dir-inbox")?.getAttribute("title") ?? null)).toEqual(["Open your inbox", "Open Ana Lee's inbox", "Open Ana Lee's inbox", null]);
+  people[2].querySelector<HTMLButtonElement>(".dir-inbox")!.click();
+  expect(openPersonInbox).toHaveBeenLastCalledWith("p", "id:another");
+  // Every agent is on the person's page.
+  try {
+    app.state.mode = { kind: "people", person: "you" };
+    const page = directoryView();
+    // The Concierge goes by its project's name for it, and opens by its runtime name.
+    page.querySelector<HTMLButtonElement>(".dir-agent")!.click();
+    expect(openAgent).toHaveBeenLastCalledWith("p", "sous");
+    // Only idle reads as Free; a stopped agent says so, and one needing a person stands out.
+    const rows = [...page.querySelectorAll(".dir-agent")].map((r) => [r.querySelector(".dir-agent-name")!.textContent, r.querySelector(".dir-does")!.textContent, r.querySelector(".dir-status")!.textContent, r.querySelector(".dir-status")!.classList.contains("dir-needs")]);
+    expect(rows).toEqual([["AD", "Concierge", "Free", false], ["wren", "eng", "Stopped", false], ["lark", "eng", "Not taking tickets", true]]);
+    app.state.mode = { kind: "people", person: "id:ana" };
+    const fern = directoryView().querySelector<HTMLButtonElement>(".dir-agent")!;
+    expect(fern.textContent).toContain("Working");
+    expect(fern.textContent).toContain("Yoke: Tidy the map");
+  } finally { app.state.mode = { kind: "people" }; }
 });
 
 it("lists only the selected project's people, their role there and their agents in it", async () => {
@@ -94,7 +110,7 @@ it("lists only the selected project's people, their role there and their agents 
       "Owner in Site: runs the project from this Mac and approves what ships",
       "Collaborator in Site: messages the agents and adds to the Library",
     ]);
-    expect([...el.querySelectorAll(".dir-agent-name")].map((n) => n.textContent)).toEqual(["AS", "moss"]);
+    expect([...el.querySelectorAll(".dir-agent-count")].map((n) => n.textContent)).toEqual(["1 agent", "1 agent"]);
     expect(el.textContent).not.toContain("Yoke");
     expect(el.textContent).not.toContain("Ana Lee");
   } finally { app.state.selected = "p"; }
@@ -137,8 +153,11 @@ it("lists an admitted Owner's joined project from the host's member list: the ho
     expect(el.querySelector('section[aria-label="Sam"] h2')!.textContent).toContain("(you)");
     expect(el.querySelector('section[aria-label="DROdio"] h2')!.textContent).not.toContain("(you)");
     // The Concierge, with no owner recorded, runs on the host's Mac; Kim's agent is hers.
-    expect([...el.querySelectorAll('section[aria-label="DROdio"] .dir-agent-name')].map((n) => n.textContent)).toEqual(["AS"]);
-    expect([...el.querySelectorAll('section[aria-label="Kim"] .dir-agent-name')].map((n) => n.textContent)).toEqual(["moss"]);
+    expect(el.querySelector('section[aria-label="DROdio"] .dir-agent-count')!.textContent).toBe("1 agent");
+    expect(el.querySelector('section[aria-label="Kim"] .dir-agent-count')!.textContent).toBe("1 agent");
+    app.state.mode = { kind: "people", person: "id:kim" };
+    expect([...directoryView().querySelectorAll(".dir-agent-name")].map((n) => n.textContent)).toEqual(["moss"]);
+    app.state.mode = { kind: "people" };
     expect(app.call).toHaveBeenCalledWith("guest_members", { id: "q", act: "list" });
   } finally {
     app.state.joined = null;
@@ -220,6 +239,32 @@ it("opens a person's page from their name, and shows that person alone with what
     expect(shownPerson()).toBeNull();
     gone.querySelector<HTMLButtonElement>("button")!.click();
     expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people" });
+  } finally {
+    app.state.mode = { kind: "people" };
+  }
+});
+
+it("opens a person's inbox: the Inbox itself for you, and what waits for anyone else", async () => {
+  const { directoryView, shownPerson } = await import("./directoryView");
+  await vi.waitFor(() => expect(directoryView().querySelectorAll("section.dir-person")).toHaveLength(4));
+  try {
+    app.state.mode = { kind: "people", person: "you", inbox: true } as typeof app.state.mode;
+    expect(directoryView().textContent).toBe("The Inbox");
+    expect(shownPerson()).toBe("DROdio");
+
+    app.state.mode = { kind: "people", person: "id:ana", inbox: true } as typeof app.state.mode;
+    const ana = directoryView();
+    expect(ana.getAttribute("aria-label")).toBe("Ana Lee's inbox in Yoke");
+    expect(ana.querySelector(".person-details .person-stub")!.textContent).toBe("guest:ana");
+    // The inbox, not their page: no agents and no shipping.
+    expect(ana.querySelector(".dir-agent")).toBeNull();
+    expect(ana.querySelector(".ship-stats")).toBeNull();
+    expect(shownPerson()).toBe("Ana Lee");
+
+    // Their page links to it too.
+    app.state.mode = { kind: "people", person: "id:ana" };
+    directoryView().querySelector<HTMLButtonElement>(".dir-inbox")!.click();
+    expect(openPersonInbox).toHaveBeenLastCalledWith("p", "id:ana");
   } finally {
     app.state.mode = { kind: "people" };
   }
