@@ -62,6 +62,13 @@ describe("DELETE /api/account", () => {
     expect(await account.reserveDeploy("site-c", "2026-12-15"), "deploys stay blocked after deletion").toEqual({ ok: false, error: "blocked" });
   });
 
+  it("revokes the person's node keys before deleting their Clerk user", async () => {
+    const hub = env.NODES.get(env.NODES.idFromName("user_me"));
+    await runInDurableObject(hub, (_, state) => void state.storage.sql.exec("INSERT INTO nodes (id, key, machine, name, paired) VALUES ('n-0000000000000001', 'k', 'mac-000000000001', 'Mac', 1)"));
+    expect((await call()).status).toBe(204);
+    expect((await hub.list()).map((n) => n.revoked?.reason)).toEqual(["account_deleted"]);
+  });
+
   it("keeps the Clerk user when previews are live but deploys aren't configured", async () => {
     await withPreviews();
     settings = { ...settings, CLOUDFLARE_DEPLOY_TOKEN: undefined } as Env;

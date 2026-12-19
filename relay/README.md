@@ -30,7 +30,7 @@ npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
-npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/projects/*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
+npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/projects/*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/account/photo, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
@@ -512,8 +512,41 @@ reads; writes go through the routes above.
 
 `npm run test:workerd` (`scripts/workerd-local.mjs`) runs the same Worker on the open-source `workerd` binary, with no
 Wrangler, Miniflare or Cloudflare account at run time, and its data in a folder that outlives a restart. The config it writes is
-the starting point for someone hosting their own: five Durable Object classes, the Clerk settings above as bindings,
+the starting point for someone hosting their own: six Durable Object classes, the Clerk settings above as bindings,
 and a disk service. The rate limits (`ROOMS_RL`, `SPEECH_RL`) are Cloudflare's, so a workerd server has none.
+
+## Nodes
+
+A node is the background process on a Mac that runs a person's agents. Each one makes an Ed25519 key that never
+leaves that Mac's Keychain. Pairing ties the key's public half to the person's Clerk identity, and from then on
+the node signs in with that key alone: the server knows a Mac by its key, never by its name or address. One
+Durable Object per person (`NodeHub`) keeps their nodes and every node's connection. No released app pairs a
+node yet.
+
+These routes take the person's Clerk access token and act on their own nodes only. 401 `unauthorized`.
+
+| Route | Result |
+|---|---|
+| `POST /api/nodes/challenge` | 201 `{nonce, expires}`: for the node to sign, once, within 5 minutes. 429 with 20 outstanding |
+| `POST /api/nodes` | Pairs. Takes `key` (32 bytes, base64url), `machine` (an opaque id the node keeps for its Mac, 16 to 64 of `A-Za-z0-9_-`), `name`, `nonce` and `sig`, the node's signature over `yoke-node-pair/1\n<user>\n<nonce>\n<machine>\n<key>`. 201 `{node, ping_ms, offline_ms}`. A key already paired to that Mac answers the same. Any other key of that Mac is revoked as `replaced`, so a reinstall or a lost Keychain leaves one key per Mac. 403 `bad_signature`; 400 `bad_nonce` for one unknown, expired or already tried; 409 `key_revoked`, `key_on_another_machine`, `too_many_nodes` (50) |
+| `GET /api/nodes` | `{nodes, ping_ms, offline_ms}`: each `{id, key, machine, name, paired, online, seen, revoked?}`, newest first. `revoked` is `{at, reason}`, `reason` `revoked`, `replaced` or `account_deleted` |
+| `DELETE /api/nodes/<id>` | Revokes it and closes its connection. `{node}`; 404 `no_node` |
+| `GET /api/nodes/changes` | `{changes}`: each pairing and revocation, `{at, kind, node, data}`, oldest first |
+
+A revoked key never pairs or connects again. Deleting the account revokes every node of the person's.
+
+### WebSocket `GET /api/nodes/connect?user=<user id>`
+
+1. The server sends `{"type":"challenge","nonce"}`.
+2. Within 5 s, send `{"type":"auth","node":"<id>","sig"}`, `sig` the node's signature over
+   `yoke-node-connect/1\n<user>\n<node>\n<nonce>`. 4001 for a key that isn't the node's, 4003 for a revoked one.
+3. The server answers `{"type":"hello","node","ping_ms","offline_ms"}`.
+4. Send `{"type":"ping"}` every `ping_ms` (default 15 s, `NODE_PING_SECONDS`); each is answered
+   `{"type":"pong","at"}`. After `offline_ms` (default 45 s, `NODE_OFFLINE_SECONDS`, never under two pings) with
+   nothing from the node, it is offline and its socket closes with 4008.
+
+One connection per node: a new one closes the one before with 4009. Revoking closes it with 4003; a node
+told 4003 pairs again with a new key rather than reconnecting. Connecting is limited per address (`ROOMS_RL`).
 
 ## Agent mail (not deployed)
 

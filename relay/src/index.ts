@@ -17,15 +17,17 @@ import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type Cle
 import { Room, randomHex } from "./room";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
 import { jsonWithin } from "./body";
+import { NodeHub, nodes, type NodeEnv } from "./nodes";
 
-export { Room, CreditAccount, Directory, Mailbox, DeployMeter };
+export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub };
 
 interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
-export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv {
+export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv, NodeEnv {
   ROOMS: DurableObjectNamespace<Room>;
+  NODES: DurableObjectNamespace<NodeHub>;
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
   WEB_JOIN_RELAY?: string;
@@ -191,6 +193,8 @@ const handler = {
 
     if (pathname === "/api/account" && request.method === "DELETE") return deleteAccount(request, env);
     if (pathname === "/api/account" || pathname === "/api/account/photo") return ownProfile(request, env);
+
+    if (pathname === "/api/nodes" || pathname.startsWith("/api/nodes/")) return nodes(request, env, pathname.slice("/api/nodes".length));
 
     if (pathname.startsWith("/api/mail/")) return mail(request, env, pathname.slice("/api/mail".length));
 
