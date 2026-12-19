@@ -1532,11 +1532,30 @@ impl KitchenBridge {
         agent: &str,
         text: &str,
     ) -> Result<Option<String>> {
+        self.ticket_from_yoke(project, agent, &notice_body(text))
+    }
+
+    /// A one-line ask from Yoke, not a person, that `agent` is expected to act on, with the same
+    /// delivery and errors as [`Self::send_notice`].
+    pub(crate) fn send_yoke_ask(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+    ) -> Result<Option<String>> {
+        self.ticket_from_yoke(project, agent, &format!("Yoke, not a person, asks: {text}"))
+    }
+
+    fn ticket_from_yoke(
+        &self,
+        project: &Project,
+        agent: &str,
+        body: &str,
+    ) -> Result<Option<String>> {
         crate::agents::check_cook(agent)?;
         let k = self.kitchen_of(project)?;
-        let body = notice_body(text);
         let out = self
-            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, &body])
+            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, body])
             .map_err(|error| match error {
                 BridgeError::Failed(detail) if refused_before_queueing(&detail) => {
                     BridgeError::NotDelivered(detail)
