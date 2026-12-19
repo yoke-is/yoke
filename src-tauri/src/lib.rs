@@ -1603,9 +1603,7 @@ async fn remove_project(
         // unfinished close is finished at the next launch.
         // one-shot: finishes closing a removed project's room
         std::thread::spawn(move || {
-            end_streams(&live_streams, &stop_streams, |s, api| {
-                s.end_project(&id, api)
-            });
+            end_streams(&live_streams, &stop_streams, live_streams.end_project(&id));
             if let Err(e) = r.close(&id, true) {
                 eprintln!("yoke: closing the removed project's room: {e}");
             }
@@ -6104,8 +6102,8 @@ async fn room_delete(
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     on_rooms(r, move |r| {
         r.delete(&room)?;
-        // The relay deleted the room's streams with it; this forgets their keys here.
-        end_streams(&streams, &stop, |s, api| s.end_in_room(&room, api));
+        // The relay deleted the room's streams with it; ending them here forgets their keys.
+        end_streams(&streams, &stop, streams.end_in_room(&room));
         Ok(())
     })
     .await
@@ -6218,21 +6216,34 @@ fn stream_api(streams: &streams::Streams, project: &str, id: &str) -> Result<rel
     Ok(relay::Api::at(&relay, &room, relay::clerk_token()))
 }
 
-/// Ends the live streams `ended` picks (a project's, or a room's), each through the relay and room
-/// it was made in; any end the relay doesn't confirm is retried in the background, and an error
-/// only logged, so sharing still stops.
+/// Ends the live streams `marked` picks (a project's, or a room's): they are marked in one save,
+/// so each is only ever ended from then on, then tried once at once, off the window's wait,
+/// through the relay and room each was made in. Like revoking a forgotten project's links, that
+/// try runs while everything is stopped: the person asked for it, and it only ends exposure. One
+/// the relay doesn't confirm is left to the background retry, which waits for Resume. An error
+/// is only logged, so sharing still stops.
 fn end_streams(
     streams: &Arc<streams::Streams>,
     stop: &Arc<stop::Stop>,
-    ended: impl FnOnce(
-        &streams::Streams,
-        &dyn Fn(&str, &str) -> Box<relay::Api>,
-    ) -> Result<Vec<String>, String>,
+    marked: Result<usize, String>,
 ) {
-    let api = |relay: &str, room: &str| Box::new(relay::Api::at(relay, room, relay::clerk_token()));
-    match ended(streams, &api) {
-        Ok(left) if left.is_empty() => {}
-        Ok(_) => retry_stream_stops(Arc::clone(streams), Arc::clone(stop)),
+    match marked {
+        Ok(0) => {}
+        Ok(_) => {
+            let (streams, stop) = (Arc::clone(streams), Arc::clone(stop));
+            // one-shot: one try at each marked stream's end
+            std::thread::spawn(move || {
+                let mut left = false;
+                for (project, id) in streams.unfinished().unwrap_or_default() {
+                    let ended = stream_api(&streams, &project, &id)
+                        .and_then(|api| streams.stop(&project, &id, &api));
+                    left |= !matches!(ended, Ok(None));
+                }
+                if left {
+                    retry_stream_stops(streams, stop);
+                }
+            });
+        }
         Err(e) => eprintln!("yoke: ending live streams: {e}"),
     }
 }
@@ -6843,8 +6854,7 @@ async fn room_act(
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
         if act == "close" {
-            // First, while the room that holds them is still there to confirm each end.
-            end_streams(&streams, &stop, |s, api| s.end_project(&id, api));
+            end_streams(&streams, &stop, streams.end_project(&id));
             r.close(&id, false)?;
             return Ok(None);
         }
