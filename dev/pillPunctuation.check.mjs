@@ -43,9 +43,10 @@ try {
   console.log({ sent });
   await bubble.screenshot({ path: `${out}/pill-punctuation-sent${tag}.png` });
   assert.deepEqual(sent.map((s) => s.after), [',', '.', ';']);
-  // The composer's pill shades 2px past the name; a sent pill's rim may sit a pixel or so further.
+  // In the composer the punctuation touches the name; its shade spills 2px over it.
   assert.deepEqual(drafted.map((d) => d.after), [',', '.', ';']);
   for (const d of drafted) assert.ok(d.gap <= 1, `drafted ${d.after} sits ${d.gap}px after its pill's name`);
+  // A sent pill's rim sits 3px past the name: about the composer's 2px shade, never the old 7px.
   for (const s of sent) assert.ok(s.gap <= 4, `sent ${s.after} sits ${s.gap}px after its pill's name; the composer's: ${drafted.map((d) => d.gap).join(', ')}px`);
   assert.deepEqual(errors, []);
   console.log('ok', { out });
