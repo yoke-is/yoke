@@ -262,3 +262,74 @@ fn the_library_uses_nothing_else_of_yokes() {
         }
     }
 }
+
+#[test]
+fn claude_code_and_codex_are_driven_through_the_one_interface() {
+    let names: Vec<&str> = ADAPTERS.iter().map(|a| a.name()).collect();
+    assert_eq!(names, ["claude", "codex"]);
+    let d = tempfile::tempdir().unwrap();
+    let want = Want {
+        folder: d.path(),
+        ..want()
+    };
+    for name in names {
+        let a = adapter(name).unwrap();
+        let launch = a.launch(d.path(), &want).unwrap();
+        assert_eq!(launch.program, name);
+        // The first message goes on stdin like any other, so none is on the command line.
+        assert!(!launch.args.iter().any(|x| x == "hi"), "{name}: {launch:?}");
+        let mut s = Session::new(a.protocol(&want));
+        assert!(!s.open().is_empty(), "{name} opens its conversation");
+        assert!(s.send("hi").is_empty(), "{name} waits until it is ready");
+    }
+}
+
+#[test]
+fn a_claude_code_turn_runs_from_message_to_answer() {
+    let mut s = Session::new(adapter("claude").unwrap().protocol(&want()));
+    let open: Value = serde_json::from_str(&s.open()[0]).unwrap();
+    assert_eq!(open["request"]["subtype"], "initialize");
+    assert!(s.send("hi").is_empty(), "nothing goes before it's ready");
+    let step = s.read(
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"open"}}"#,
+    );
+    assert_eq!(step.events, [Event::Ready]);
+    let sent: Value = serde_json::from_str(&step.write[0]).unwrap();
+    assert_eq!(sent["message"]["content"], "hi");
+    let step = s.read(r#"{"type":"system","subtype":"init","session_id":"s1"}"#);
+    assert_eq!(
+        step.events,
+        [Event::Session("s1".into()), Event::TurnStarted]
+    );
+    let sub = r#"{"type":"assistant","parent_tool_use_id":"t9","message":{"content":[{"type":"text","text":"sub"}]}}"#;
+    assert_eq!(s.read(sub), Step::default());
+    let step = s.read(
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"done",
+            "permission_denials":[{"tool_name":"Bash"}]}"#
+            .replace('\n', "")
+            .as_str(),
+    );
+    assert_eq!(
+        step.events,
+        [
+            Event::Refused("Bash".into()),
+            ended(Outcome::Completed, "done")
+        ]
+    );
+    let broken = Session::new(adapter("claude").unwrap().protocol(&want())).read(
+        r#"{"type":"control_response","response":{"subtype":"error","request_id":"open","error":"no"}}"#,
+    );
+    assert_eq!(broken.events, [Event::Broken("no".into())]);
+}
+
+#[test]
+fn a_resumed_claude_code_agent_goes_on_with_its_conversation() {
+    let d = tempfile::tempdir().unwrap();
+    let want = Want {
+        resume: Some("s1"),
+        ..want()
+    };
+    let l = adapter("claude").unwrap().launch(d.path(), &want).unwrap();
+    assert!(l.args.windows(2).any(|w| w == ["--resume", "s1"]));
+    assert!(!l.args.iter().any(|a| a == "--session-id"));
+}

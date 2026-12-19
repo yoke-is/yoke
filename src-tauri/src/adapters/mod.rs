@@ -8,6 +8,7 @@
 //! This folder is a library in waiting: it uses nothing else of Yoke's (a test checks), so it can
 //! move to Kitchen as it is.
 
+mod claude;
 mod codex;
 mod live;
 mod session;
@@ -22,7 +23,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Every runtime there is an adapter for.
-pub const ADAPTERS: &[&dyn Adapter] = &[&codex::Codex];
+pub const ADAPTERS: &[&dyn Adapter] = &[&claude::Claude, &codex::Codex];
 
 /// The adapter for `runtime`, as `agent.start` names it.
 pub fn adapter(runtime: &str) -> Option<&'static dyn Adapter> {
