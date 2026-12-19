@@ -14,10 +14,10 @@ const jump = vi.hoisted(() => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() 
 vi.mock("./chatView", () => ({ ...jump, knownMentions: () => [{ handle: "Mark", label: "Mark Ku", project: "p", person: { name: "Mark Ku" } }] }));
 const hands = vi.hoisted(() => ({ rows: [] as HTMLElement[] }));
 vi.mock("./hands", () => ({ handsIn: () => hands.rows, handsTaskIds: () => new Set(["t2"]) }));
-const library = vi.hoisted(() => ({ items: [] as unknown, openLibraryItem: vi.fn() }));
+const library = vi.hoisted(() => ({ items: [] as unknown, fresh: [] as boolean[] }));
 vi.mock("./libraryView", async () => {
   const { h } = await import("../dom");
-  return { libraryItemsIn: () => library.items, libraryTile: (_p: unknown, i: { id: string; title: string }) => h("button", { class: "lib-tile", "data-item": i.id }, i.title) };
+  return { libraryItemsIn: (_p: unknown, fresh?: boolean) => (library.fresh.push(!!fresh), library.items), libraryTile: (_p: unknown, i: { id: string; title: string }) => h("button", { class: "lib-tile", "data-item": i.id }, i.title) };
 });
 vi.mock("./beadChip", async () => {
   const { h } = await import("../dom");
@@ -31,6 +31,9 @@ const host = { name: "DROdio", role: "host" as const };
 const sent = (id: string, at: number, author: unknown, text = id) => ({ id, at, text, to: "p", label: "AP", replies: [], answered: false, author });
 
 beforeEach(() => {
+  // A fresh module each test: which sections are open is kept in it.
+  vi.resetModules();
+  library.fresh = [];
   chat.events = [];
   chat.turns = [];
   library.items = [];
@@ -84,10 +87,6 @@ describe("person panel", () => {
     const [again, onlyAgain] = personDetails(p as never, mark) as HTMLDetailsElement[];
     expect(again.open).toBe(false);
     expect(onlyAgain.open).toBe(true);
-    again.open = true;
-    again.dispatchEvent(new Event("toggle"));
-    onlyAgain.open = false;
-    onlyAgain.dispatchEvent(new Event("toggle"));
   });
 
   it("under Needs, lists the questions waiting on their answer, each opening it in the chat", async () => {
@@ -130,6 +129,9 @@ describe("person panel", () => {
     expect(items.textContent).toContain("Mark Ku hasn't added anything to the Library.");
     library.items = "loading";
     expect(personDetails(p as never, mark)[3].textContent).toContain("Reading the Library…");
+    // An invited person's Yoke reads the Library only while it is open.
+    library.items = "unread";
+    expect(personDetails(p as never, mark)[3].textContent).toContain("Open the Library to see what Mark Ku added.");
     library.items = "disk full";
     expect(personDetails(p as never, mark)[3].textContent).toContain("Couldn't read the Library: disk full");
   });
@@ -141,8 +143,9 @@ describe("person panel", () => {
     const panel = personPanel(p as never)!;
     expect(panel.querySelector(".side-panel-head h3")!.textContent).toBe("Mark Ku");
     expect(panel.querySelector(".person-head")!.textContent).toContain("Collaborator, invited");
-    // A redraw keeps the same panel, so its scroll stays put.
+    // A redraw keeps the same panel, so its scroll stays put; only opening it reads the Library again.
     expect(personPanel(p as never)).toBe(panel);
+    expect(library.fresh).toEqual([true, false]);
     panel.querySelector<HTMLButtonElement>(".side-panel-close")!.click();
     expect(personPanel(p as never)).toBeNull();
   });

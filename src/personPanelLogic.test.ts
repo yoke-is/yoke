@@ -59,9 +59,13 @@ describe("asksFor", () => {
     { type: "posted", id: "m3", at: 5, text: ask("@Sam, can you check the copy?") },
   ] as unknown as ChatEvent[];
   it("gives an invited person the answers to their own messages and the lines that name them", () => {
-    expect(asksFor(events, sam, new Set(["ap"]), ["Sam"]).map((e) => e.at)).toEqual([5, 3]);
+    expect(asksFor(events, sam, new Set(["ap"]), ["Sam"], false).map((e) => e.at)).toEqual([5, 3]);
   });
-  it("gives the owner every question the Inbox says waits on their answer", () => {
-    expect(asksFor(events, host, new Set(["ap"]), []).map((e) => e.at)).toEqual([5, 4, 3]);
+  it("gives the owner in their own window every question the Inbox says waits on their answer", () => {
+    expect(asksFor(events, host, new Set(["ap"]), [], true).map((e) => e.at)).toEqual([5, 4, 3]);
+  });
+  it("in an invited person's window, gives the owner only what answers or names them", () => {
+    // The answer to Sam's message waits on Sam, not on the owner.
+    expect(asksFor(events, host, new Set(["ap"]), ["DROdio"], false).map((e) => e.at)).toEqual([4]);
   });
 });

@@ -69,7 +69,7 @@ function asker(p: Project, e: ChatEvent): string {
  *  labelled needs-you (those not already a checklist item under Only you can do). */
 function needs(p: Project, who: Author, you: boolean, name: string): HTMLElement {
   const handles = knownMentions(p).filter(isPersonMention).filter((m) => m.person.name.trim().toLowerCase() === name.trim().toLowerCase()).map((m) => m.handle);
-  const asks = asksFor(chat.threads.get(p.id) ?? [], who, writableAgents(p), handles);
+  const asks = asksFor(chat.threads.get(p.id) ?? [], who, writableAgents(p), handles, you && who.role === "host");
   const rows = asks.map((e) => {
     const by = asker(p, e);
     const item = { project: p.id, projectName: p.name, key: e.id, at: e.at, who: by, text: e.text } as InboxItem;
@@ -107,11 +107,12 @@ function messages(p: Project, who: Author, name: string): HTMLElement {
     sent.length > MESSAGES_SHOWN ? h("p", { class: "muted" }, `The latest ${MESSAGES_SHOWN} of ${sent.length}.`) : null);
 }
 
-function library(p: Project, name: string): HTMLElement | null {
+function library(p: Project, name: string, fresh: boolean): HTMLElement | null {
   if (!featuresIn(p.id).library) return null;
-  const items = libraryItemsIn(p);
+  const items = libraryItemsIn(p, fresh);
   const theirs = Array.isArray(items) ? addedBy(items, name) : [];
-  const body = items === "loading" ? h("p", { class: "muted" }, "Reading the Library…")
+  const body = items === "unread" ? h("p", { class: "muted" }, `Open the Library to see what ${name} added.`)
+    : items === "loading" ? h("p", { class: "muted" }, "Reading the Library…")
     : typeof items === "string" ? h("p", { class: "muted" }, `Couldn't read the Library: ${items}`)
     : theirs.length ? h("div", { class: "person-tiles" }, ...theirs.slice(0, ITEMS_SHOWN).map((i) => libraryTile(p, i)))
     : h("p", { class: "muted" }, `${name} hasn't added anything to the Library.`);
@@ -135,14 +136,15 @@ function messageButton(p: Project, who: Author, facts: PersonFacts): HTMLElement
 
 /** What the panel and People show of `who` in `p`, from the top: what needs them, what only they
  *  can do, their messages, their Library items, and Message. */
-export function personDetails(p: Project, who: Author): HTMLElement[] {
+/** `fresh`: read the Library again, as when the panel opens. */
+export function personDetails(p: Project, who: Author, fresh = false): HTMLElement[] {
   const facts = factsIn(p, who);
   const you = isViewer(p, who);
   return [
     needs(p, who, you, facts.name),
     only(p, who, you, facts.name),
     messages(p, who, facts.name),
-    ...[library(p, facts.name)].filter((x): x is HTMLElement => x !== null),
+    ...[library(p, facts.name, fresh)].filter((x): x is HTMLElement => x !== null),
     ...[you ? null : messageButton(p, who, facts)].filter((x): x is HTMLElement => x !== null),
   ];
 }
@@ -178,7 +180,8 @@ export function personPanel(p: Project): HTMLElement | null {
   const facts = factsIn(p, open.who);
   const key = `${p.id}|${open.key}`;
   // Kept across redraws, so the panel's scroll and its edge's width stay where the person left them.
-  if (drawn?.key !== key) {
+  const opening = !drawn || drawn.key !== key;
+  if (!drawn || opening) {
     const body = h("div", { class: "person-details" });
     drawn = { key, body, panel: sidePanel({ name: "person", label: `About ${facts.name}`, kicker: "Person", icon: UserRound, title: facts.name, onClose: closePersonPanel }, body) };
     drawn.panel.classList.add("person-panel");
@@ -188,6 +191,6 @@ export function personPanel(p: Project): HTMLElement | null {
   drawn.body.replaceChildren(
     h("div", { class: "person-head" }, memberAvatar(initials(facts.name), facts.name, photoAt(facts.photo), null),
       h("div", {}, h("span", {}, facts.role), facts.note ? h("span", { class: "muted" }, facts.note) : null)),
-    ...personDetails(p, open.who));
+    ...personDetails(p, open.who, opening));
   return drawn.panel;
 }

@@ -37,12 +37,12 @@ export function authorOf(person: { key: string; name: string; you: boolean; mac:
   return person.key.startsWith("id:") ? { id: person.key.slice(3), name: person.name, role: "guest" } : null;
 }
 
-/** The agents' questions in the chat that wait on `who`'s answer. The project's owner answers what
- *  the Inbox calls Needs your answer; anyone else, the answers to their own messages and the lines
- *  that @-name them (`handles`). */
-export function asksFor(events: ChatEvent[], who: Author, reachable: ReadonlySet<string>, handles: readonly string[]): (ChatEvent & { text: string })[] {
+/** The agents' questions in the chat that wait on `who`'s answer: the answers to their own messages
+ *  and the lines that @-name them (`handles`). `inbox`: `who` is the project's owner in their own
+ *  window, where it is all the Inbox calls Needs your answer, which is relative to that viewer. */
+export function asksFor(events: ChatEvent[], who: Author, reachable: ReadonlySet<string>, handles: readonly string[], inbox: boolean): (ChatEvent & { text: string })[] {
   const asks = waitingAsks(events, who, reachable).flatMap((e) => ("text" in e && typeof e.text === "string" ? [e as ChatEvent & { text: string }] : []));
-  if (who.role === "host") return asks;
+  if (inbox) return asks;
   const theirs = new Set(turns(events).filter((t) => isMine(t, who)).map((t) => t.id));
   return asks.filter((e) => (e.type === "reply" && theirs.has(e.id)) || mentionsAny(e.text, handles));
 }

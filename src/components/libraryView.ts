@@ -994,11 +994,16 @@ function card(p: Project, i: LibraryItem): HTMLElement {
   return li;
 }
 
-/** The project's Library items as last read, read once if they weren't: "loading" until then, or
- *  why they couldn't be read. */
-export function libraryItemsIn(p: Project): LibraryItem[] | "loading" | string {
+/** The project's Library items as last read, for a view other than the Library: "loading" until
+ *  read, or why they couldn't be. On the host's Mac they are read from its files, once, and again
+ *  when `fresh`. An invited person's Yoke asks the host's app only while the Library is open, so
+ *  there an unread list is "unread". */
+export function libraryItemsIn(p: Project, fresh = false): LibraryItem[] | "loading" | "unread" | string {
   const s = shelf(p.id);
-  if (s.items === "loading") loadOnce(p);
+  if (roleIn(p.id) === "host") {
+    if (fresh && s.items !== "loading") void load(p, true);
+    else if (s.items === "loading") loadOnce(p);
+  } else if (s.items === "loading") return "unread";
   return Array.isArray(s.items) || s.items === "loading" ? s.items : s.items.message;
 }
 
