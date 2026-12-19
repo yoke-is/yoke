@@ -6,10 +6,11 @@
 // sign-in check (`launch`, `check_login`, `login_status`); the agent runs headless (`-p` with
 // stream-json in and out) instead of in a terminal UI, so kitchen's plugins, status line, remote
 // control, role prompt, mailbox and folder rules are left out; its messages go on stdin, read
-// by `Talk`; and the permission mode is always `default`, so no `defaultMode` in the person's or
-// the folder's settings applies. Only the mode is fixed: the person's allow rules, hooks and
-// subagent files still load and can still let a tool run without asking (kitchen's `auto` and
-// `yolo` are for an agent a person approved, which needs Touch ID on a node).
+// by `Talk`; the permission mode always comes from the agent's access (`default`, `acceptEdits`,
+// or `bypassPermissions` for YOLO); and no user, project or local settings file loads
+// (`--setting-sources ""`), so neither the person's nor the folder's mode, allow rules or hooks
+// apply. A sign-in kept in a settings file (an `apiKeyHelper`, a provider's `env`) doesn't
+// carry over: the agent uses Claude Code's own sign-in.
 
 //! Claude Code, as `claude -p` with a JSON message per line each way.
 
@@ -74,7 +75,12 @@ impl Adapter for Claude {
             Some(id) => args.extend(["--resume".into(), id.into()]),
             None => args.extend(["--session-id".into(), session_id(want.id)]),
         }
+        // No user, project or local settings file loads, so neither the person's nor the
+        // folder's allow rules, hooks or settings-file MCP servers can let a tool run unasked.
+        // Claude Code still reads `--settings`, the sign-in (OAuth in the Keychain) and CLAUDE.md.
         args.extend([
+            "--setting-sources".into(),
+            String::new(),
             "--name".into(),
             want.name.into(),
             "--settings".into(),
@@ -292,6 +298,34 @@ mod tests {
             mode_args(Access::Bypass),
             ["bypassPermissions", "--dangerously-skip-permissions"]
         );
+    }
+
+    #[test]
+    fn no_access_loads_the_persons_or_the_folders_own_settings() {
+        for access in [Access::Ask, Access::Edit, Access::Bypass] {
+            let d = tempfile::tempdir().unwrap();
+            let want = Want {
+                id: "a1",
+                name: "Atlas",
+                folder: d.path(),
+                model: None,
+                effort: None,
+                resume: None,
+                access,
+            };
+            let l = Claude.launch(d.path(), &want).unwrap();
+            assert!(
+                l.args.windows(2).any(|w| w == ["--setting-sources", ""]),
+                "{access:?}: {:?}",
+                l.args
+            );
+            // Yoke's own file still applies: Claude Code reads --settings whatever the sources.
+            let file = d.path().join("settings.json").display().to_string();
+            assert!(l
+                .args
+                .windows(2)
+                .any(|w| w == ["--settings", file.as_str()]));
+        }
     }
 
     #[test]
