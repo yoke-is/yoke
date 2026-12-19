@@ -17,6 +17,7 @@ pub mod log;
 pub mod server;
 pub mod tree;
 pub mod watch;
+pub mod wip;
 
 use agents::{Agent, Life, Outcome, Start};
 use contract::Message;
