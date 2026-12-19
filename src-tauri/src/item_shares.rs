@@ -203,6 +203,10 @@ struct Saved {
     /// existed reads false: what the relay holds of it was never redacted.
     #[serde(default)]
     redacted: bool,
+    /// The refresh read the project's tracker and didn't find this task or epic, so it can't be
+    /// sealed again from it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    gone: bool,
 }
 
 impl Saved {
@@ -239,10 +243,12 @@ impl Saved {
         }
     }
 
-    /// Open to anyone with the link while the relay still holds its unredacted snapshot: a
-    /// message's link, which is never sealed again, or an item that can't be read to reseal.
+    /// Open to anyone with the link while the relay still holds its unredacted snapshot, and no
+    /// refresh will seal it again: a message's link, or a task or epic the tracker no longer has.
+    /// Another older task or epic link is sealed at the floor on the next refresh.
     fn made_before(&self) -> bool {
         !self.redacted
+            && (self.target.kind == Kind::Message || self.gone)
             && self.visibility == Visibility::Anyone
             && matches!(self.publication, Publication::Live)
     }
@@ -521,6 +527,7 @@ impl Shares {
             },
             who: snapshot.who.clone(),
             redacted: true,
+            gone: false,
         });
         // Keep the only copy of the link key and the exact POST before contacting the relay.
         self.save(shares)?;
@@ -611,6 +618,7 @@ impl Shares {
             shares[at].digest = fingerprint(&plain);
             shares[at].refresh_pending = false;
             shares[at].redacted = true;
+            shares[at].gone = false;
             Ok(())
         };
         if new > old {
@@ -785,8 +793,30 @@ impl Shares {
         shares[at].digest = digest;
         shares[at].refresh_pending = false;
         shares[at].redacted = true;
+        shares[at].gone = false;
         self.save(&shares)?;
         Ok(true)
+    }
+
+    /// Mark the live links of `project` whose items its tracker, read whole, no longer has: a
+    /// refresh can't seal them again. One that turns up again is resealed and unmarked.
+    pub fn mark_gone(&self, project: &str, missing: &[Target]) -> Result<(), String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shares = self.load()?;
+        let mut changed = false;
+        for share in shares
+            .iter_mut()
+            .filter(|s| s.project == project && !s.gone)
+        {
+            if missing.contains(&share.target) {
+                share.gone = true;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save(&shares)?;
+        }
+        Ok(())
     }
 
     /// The links for anyone made before Hide sensitive data that still show their original text.
@@ -982,6 +1012,7 @@ pub(crate) fn live_link(dir: &std::path::Path, room: &str, share: &str, target: 
         publication: Publication::Live,
         who: Vec::new(),
         redacted: false,
+        gone: false,
     });
     fs::write(dir.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
     key.to_vec()
@@ -2261,7 +2292,18 @@ mod tests {
             .into_iter()
             .map(|l| (l.project, l.target))
             .collect();
-        assert!(listed == [(PROJECT.into(), message.clone()), (PROJECT.into(), task)]);
+        // The task's link is sealed again on its next refresh: only the message's can't be.
+        assert!(listed == [(PROJECT.into(), message.clone())]);
+        store
+            .mark_gone(PROJECT, std::slice::from_ref(&task))
+            .unwrap();
+        let listed: Vec<_> = store
+            .made_before()
+            .unwrap()
+            .into_iter()
+            .map(|l| l.target)
+            .collect();
+        assert!(listed == [message.clone(), task]);
         assert!(
             store
                 .get(PROJECT, &message, &room)
@@ -2279,6 +2321,37 @@ mod tests {
         // Listing and reading send nothing and keep every link.
         assert!(requests.recv_timeout(Duration::from_millis(200)).is_err());
         assert_eq!(store.made_before().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_gone_task_that_turns_up_again_is_sealed_and_leaves_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(1, |_, _| reply("204 No Content", ""));
+        let (target, snapshot) = item(Kind::Task, CONTENT);
+        older_links(dir.path(), &room, &[(target.clone(), Visibility::Anyone)]);
+        let store = Shares::new(dir.path().into());
+        store
+            .mark_gone(PROJECT, std::slice::from_ref(&target))
+            .unwrap();
+        assert!(
+            store
+                .get(PROJECT, &target, &room)
+                .unwrap()
+                .unwrap()
+                .made_before
+        );
+        assert!(store
+            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .unwrap());
+        assert_eq!(body(&incoming(&requests))["level"], "floor");
+        assert!(store.made_before().unwrap().is_empty());
+        assert!(
+            !store
+                .get(PROJECT, &target, &room)
+                .unwrap()
+                .unwrap()
+                .made_before
+        );
     }
 
     #[test]

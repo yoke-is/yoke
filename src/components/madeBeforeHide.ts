@@ -1,5 +1,5 @@
 // Links for anyone made before Hide sensitive data still show their item's original text: a
-// message's link is never sealed again, nor one whose item is gone. One notice above the window
+// message's link is never sealed again, nor one whose task or epic the tracker no longer has. One notice above the window
 // lists them, each with Revoke; nothing is revoked until the host presses it. The core lists them
 // (`Shares::made_before` in item_shares.rs).
 
@@ -19,6 +19,11 @@ const SLOT = "made-before-hide";
 /** What the Mac listed; undefined until read, null after a read failed. */
 let list: MadeBefore[] | null | undefined;
 let reading = false;
+/** A read asked for while one was under way, run when it ends. */
+let again = false;
+let readAt = 0;
+/** How old the list may get before a render reads it again: the refresh marks gone items. */
+export const MADE_BEFORE_REREAD_MS = 60_000;
 const revoking = new Set<string>();
 let note: string | null = null;
 
@@ -27,8 +32,12 @@ const said = (e: unknown, otherwise: string) => (e as UiError | null)?.message |
 
 /** Read the list again: after a revoke, or a link changed in the Share dialog. */
 export async function rereadMadeBefore() {
-  if (reading) return;
+  if (reading) {
+    again = true;
+    return;
+  }
   reading = true;
+  readAt = Date.now();
   try {
     list = (await call<MadeBefore[]>("item_shares_made_before")) ?? [];
     if (!list.length) forgetBanner(SLOT);
@@ -39,6 +48,10 @@ export async function rereadMadeBefore() {
     reading = false;
   }
   render();
+  if (again) {
+    again = false;
+    void rereadMadeBefore();
+  }
 }
 
 async function revoke(l: MadeBefore) {
@@ -62,16 +75,18 @@ async function revoke(l: MadeBefore) {
 export function madeBeforeLabel(l: MadeBefore, projectName: string | undefined): string {
   const { kind, id } = l.target;
   const item = kind === "message" ? `message msg-${id.split("#")[0].slice(-7)}` : beadLabel(id, kind === "epic");
-  return `${projectName ?? "A removed project"}: ${item}`;
+  return projectName ? `${projectName}: ${item}` : item;
 }
 
 /** The notice, while any such link is left and the host hasn't closed it for this list. */
 export function madeBeforeBar(): HTMLElement | null {
-  if (list === undefined && !reading) void rereadMadeBefore();
-  if (!list?.length) return note ? h("div", { class: "made-before-bar", role: "status" }, h("p", {}, note), closeNote()) : null;
-  const message = list.map(keyOf).sort().join("\n");
+  if (!reading && (list === undefined || Date.now() - readAt >= MADE_BEFORE_REREAD_MS)) void rereadMadeBefore();
+  // A removed project's links are revoked at launch (`Shares::forget_removed`), not from here.
+  const shown = list?.filter((l) => state.projects.some((p) => p.id === l.project));
+  if (!shown?.length) return note ? h("div", { class: "made-before-bar", role: "status" }, h("p", {}, note), closeNote()) : null;
+  const message = shown.map(keyOf).sort().join("\n");
   if (isClosed(SLOT, message)) return null;
-  const n = list.length;
+  const n = shown.length;
   const lead = n === 1
     ? "This link was made before Hide sensitive data and still shows its original text to anyone who has it."
     : `These ${n} links were made before Hide sensitive data and still show their original text to anyone who has them.`;
@@ -79,7 +94,7 @@ export function madeBeforeBar(): HTMLElement | null {
     "div",
     { class: "made-before-bar", role: "region", "aria-label": "Links made before Hide sensitive data" },
     h("div", { class: "made-before-head" }, h("p", {}, lead, " Revoke any you no longer want open."), closeControl(SLOT, message, "Close this notice")),
-    ...list.map((l) => {
+    ...shown.map((l) => {
       const name = state.projects.find((p) => p.id === l.project)?.name;
       const label = madeBeforeLabel(l, name);
       const busy = revoking.has(keyOf(l));
@@ -99,6 +114,8 @@ function closeNote() {
 export function forgetMadeBefore() {
   list = undefined;
   reading = false;
+  again = false;
+  readAt = 0;
   revoking.clear();
   note = null;
 }

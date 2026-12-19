@@ -79,3 +79,41 @@ it("shows nothing when there is none, or the list can't be read", async () => {
   await settle();
   expect(madeBeforeBar()).toBeNull();
 });
+
+it("reads the list again once it is a minute old, which also retries a failed read", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    call.mockRejectedValueOnce({ kind: "failed", message: "The links couldn't be read." });
+    madeBeforeBar();
+    await settle();
+    expect(madeBeforeBar()).toBeNull();
+    vi.setSystemTime(Date.now() + 60_000);
+    madeBeforeBar();
+    await settle();
+    expect(rows()).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("runs a read asked for while one is under way once it ends", async () => {
+  let answer!: (v: Listed[]) => void;
+  call.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+  const { rereadMadeBefore } = await import("./madeBeforeHide");
+  const first = rereadMadeBefore();
+  void rereadMadeBefore();
+  // The second read finds what the Mac holds after the first answered.
+  held = [task];
+  answer([message, task]);
+  await first;
+  await settle();
+  expect(rows()).toEqual(["Garden: task-mb1Revoke"]);
+});
+
+it("leaves out links of a project no longer on the list", async () => {
+  held = [message, { project: "gone", target: { kind: "task", id: "yoke-mb9" } }];
+  madeBeforeBar();
+  await settle();
+  expect(madeBeforeBar()!.textContent).toContain("This link was made before");
+  expect(rows()).toEqual(["Garden: message msg-000HIDERevoke"]);
+});
