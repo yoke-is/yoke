@@ -999,6 +999,19 @@ mod tests {
         assert_eq!(sum_for(&sums, "kitchen-darwin"), None, "whole names only");
     }
 
+    #[test]
+    fn ci_tests_the_bd_setup_installs() {
+        let ci =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/ci.yml");
+        let ci = std::fs::read_to_string(ci).unwrap();
+        let pins: Vec<&str> = ci
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("BD_VERSION:"))
+            .map(str::trim)
+            .collect();
+        assert_eq!(pins, [BD_VERSION]);
+    }
+
     /// Live: the real releases, verified and run. `cargo test -- --ignored setup::`
     #[test]
     #[ignore]
