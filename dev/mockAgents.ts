@@ -5,6 +5,8 @@
 // Instructions: the default and each agent's own (localStorage); `?instructions=old` is a kitchen
 // that predates per-agent instructions, where only agents Yoke added can change theirs.
 
+import type { Level } from "../src/agentAutonomyLogic";
+
 const params = new URLSearchParams(location.search);
 // app's and ops's tickets start with their bead (the task pill); mock's doesn't, so its pill is the bead claimed under its name.
 export const MOCK_TICKETS: Record<string, string> = { "424d9c61": "yoke-7k2.4: Detect when speech starts and stops", a0ec9e61: "Write the mock data for the board", b17c0d2e: "yoke-7k2.5: Ask for microphone access on first use" };
@@ -15,6 +17,16 @@ const mockBackends = new Map<string, string>();
 type AutonomySetting = { level?: string; approves?: { id: string; name: string }[] };
 /** `agent_autonomy*`: each agent's changes, oldest first. */
 const mockAutonomy: Record<string, { before: AutonomySetting; after: AutonomySetting }[]> = {};
+/** The level an agent without its own follows: the one saved in the mock's Settings, YOLO only when picked. */
+const followed = (): Level => {
+  const saved = JSON.parse(localStorage.getItem("yoke-mock-risk-levels") ?? "null") as { autonomy?: Level } | null;
+  return saved?.autonomy ?? "teammate";
+};
+/** Each agent's level for its row, as `agent_autonomy::stamp` adds it. */
+export const rowAutonomy = (project: string, cook: string): { level: Level; inherited: boolean } => {
+  const own = mockAutonomy[`${project}:${cook}`]?.at(-1)?.after.level as Level | undefined;
+  return { level: own ?? followed(), inherited: !own };
+};
 export function registerMockAgent(project: string, name: string, backend: string) {
   mockBackends.set(JSON.stringify([project, name]), backend);
 }
@@ -189,7 +201,7 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
       return null;
     }
     // An agent's own autonomy, as agent_autonomy.rs keeps it: nothing of its own follows
-    // Settings below YOLO, and YOLO needs the owner's tick.
+    // Settings, and its own YOLO needs the owner's tick.
     case "agent_autonomy":
     case "agent_autonomy_set":
     case "agent_autonomy_undo": {
@@ -210,7 +222,7 @@ export async function agentMock(cmd: string, a: Record<string, string>): Promise
         log.push({ before: now(), after: last.before });
       }
       const s = now();
-      return { level: s.level ?? "senior", chosen: s.level ?? null, follows: "senior", approves: s.approves ?? [], version: log.length };
+      return { level: s.level ?? followed(), chosen: s.level ?? null, follows: followed(), approves: s.approves ?? [], version: log.length };
     }
     case "agent_attach_command":
       return `/Users/me/.local/bin/kitchen attach --kitchen yoke -- ${a.cook}`;

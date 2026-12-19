@@ -77,7 +77,9 @@ it("shares the selected chat row in toolbar order without including neighboring 
     expect(reply.previousElementSibling!.getAttribute("aria-label")).toBe("Copy message");
     expect(share.nextElementSibling!.className).toBe("msg-menu");
     share.click();
-    expect(open).toHaveBeenLastCalledWith({ project: project.id, kind: "message", id, title, text }, share);
+    // The sender goes along too, for the link's card if the host turns its preview on.
+    const author = title.replace(/^Message from /, "");
+    expect(open).toHaveBeenLastCalledWith({ project: project.id, kind: "message", id, title, author, text }, share);
   }
   expect(open).toHaveBeenCalledTimes(9);
 

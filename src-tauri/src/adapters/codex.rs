@@ -1,0 +1,258 @@
+// Adapted from kitchen's `src/codex.rs` (https://github.com/plow-pbc/kitchen, commit
+// c57def181a3c5e33d30e038e96dfc87331bd80d1), Copyright 2026 The Plow Collective, Inc.
+// Licensed under the Apache License, Version 2.0: see LICENSES/Apache-2.0.txt and NOTICE-kitchen.
+//
+// Changes from upstream: kept the sign-in check, the requests that open a thread and run a turn,
+// and how a turn's answer is read; one server per agent over stdio instead of Codex's shared
+// daemon, so everything an agent starts is in its own process tree; and every thread runs under a
+// permission profile limited to its folder.
+
+//! Codex, as `codex app-server`: JSON-RPC, a message per line each way.
+
+use super::{status, Adapter, Event, Launch, Outcome, Protocol, Step, Want};
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+const INITIALIZE: u64 = 1;
+const CONFIG: u64 = 2;
+const THREAD: u64 = 3;
+const TURN: u64 = 4;
+const INTERRUPT: u64 = 5;
+
+/// The permission profile every agent runs under. Codex's read-only sandbox reads the whole home
+/// folder; a profile reads only what it names. `:minimal` is the system's own files, and takes in
+/// the temp folders, which hold other agents' files.
+const PROFILE: &str = "yoke-folder";
+
+pub struct Codex;
+
+impl Adapter for Codex {
+    fn name(&self) -> &'static str {
+        "codex"
+    }
+
+    /// Refuses only what is certain: Codex missing, or its own word that it isn't signed in.
+    fn check(&self, path: &str) -> Result<(), String> {
+        let mut command = Command::new("codex");
+        command.env("PATH", path).args(["login", "status"]);
+        match status(command, Duration::from_secs(30)) {
+            Ok((false, said)) if said.contains("Not logged in") => {
+                Err("Codex isn't signed in on this Mac.".into())
+            }
+            Err(e) if e.starts_with("can't run it") => {
+                Err("Codex isn't installed on this Mac's PATH.".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn launch(&self, _: &Path, _: &Want) -> Result<Launch, String> {
+        Ok(Launch {
+            program: "codex".into(),
+            args: vec!["app-server".into()],
+            ..Launch::default()
+        })
+    }
+
+    fn protocol(&self, want: &Want) -> Box<dyn Protocol> {
+        Box::new(Talk {
+            folder: want.folder.into(),
+            model: want.model.map(String::from),
+            effort: want.effort.map(String::from),
+            resume: want.resume.map(String::from),
+            thread: None,
+            turn: None,
+            said: Default::default(),
+        })
+    }
+}
+
+struct Talk {
+    folder: PathBuf,
+    model: Option<String>,
+    effort: Option<String>,
+    resume: Option<String>,
+    thread: Option<String>,
+    turn: Option<String>,
+    /// The last thing it said this turn, and whether that was marked as its answer.
+    said: (String, bool),
+}
+
+impl Talk {
+    /// Open the thread, limited to its folder. `config` is the person's own: the sandbox covers
+    /// commands only, so each tool server in it is turned off, with apps and plugins, which add
+    /// more, and hooks, which an agent could write into its folder for a later one to run.
+    fn open_thread(&self, config: &Value) -> String {
+        let servers = config["mcp_servers"].as_object().into_iter().flatten();
+        let off: Map<String, Value> = servers
+            .map(|(name, _)| (name.clone(), json!({"enabled": false})))
+            .collect();
+        let mut params = json!({
+            "cwd": self.folder,
+            "approvalPolicy": "never",
+            "permissions": PROFILE,
+            "config": {
+                "default_permissions": PROFILE,
+                format!("permissions.{PROFILE}.filesystem"): {
+                    ":minimal": "read",
+                    ":slash_tmp": "deny",
+                    ":tmpdir": "deny",
+                    ":project_roots": {".": "write"},
+                },
+                format!("permissions.{PROFILE}.network"): {"enabled": false},
+                "mcp_servers": off,
+                "features.apps": false,
+                "features.plugins": false,
+                "features.hooks": false,
+            },
+        });
+        if let Some(model) = &self.model {
+            params["model"] = json!(model);
+        }
+        match &self.resume {
+            Some(id) => {
+                params["threadId"] = json!(id);
+                params["excludeTurns"] = json!(true);
+                request(THREAD, "thread/resume", params)
+            }
+            None => request(THREAD, "thread/start", params),
+        }
+    }
+
+    fn answered(&mut self, id: u64, v: &Value) -> Step {
+        let error = v.get("error");
+        let mut step = Step::default();
+        match (id, error) {
+            (INITIALIZE, None) => {
+                step.write = vec![
+                    json!({"method": "initialized", "params": {}}).to_string(),
+                    request(CONFIG, "config/read", json!({"cwd": self.folder})),
+                ];
+            }
+            (CONFIG, None) if v["result"]["config"].is_object() => {
+                step.write = vec![self.open_thread(&v["result"]["config"])];
+            }
+            // Without it there is no telling which tool servers to turn off.
+            (CONFIG, None) => {
+                step.events = vec![Event::Broken("Codex didn't give its settings".into())];
+            }
+            (THREAD, None) => match v["result"]["thread"]["id"].as_str() {
+                Some(id) => {
+                    self.thread = Some(id.into());
+                    step.events = vec![Event::Session(id.into()), Event::Ready];
+                }
+                None => step.events = vec![Event::Broken("Codex gave no thread id".into())],
+            },
+            // Codex's message here can quote config values, which may be secrets.
+            (INITIALIZE | CONFIG | THREAD, Some(e)) => {
+                let text = format!("Codex refused to start (error {})", e["code"]);
+                step.events = vec![Event::Broken(text)];
+            }
+            (TURN, Some(e)) => step.events = vec![ended(Outcome::Failed, message(e))],
+            // A refused interrupt means the turn just ended, which Codex reports by itself.
+            _ => {}
+        }
+        step
+    }
+
+    /// Codex asks its client what to allow. No person is here to ask, so the answer is no.
+    fn asked(&self, id: &Value, method: &str, params: &Value) -> Step {
+        let answer = match method {
+            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                json!({"id": id, "result": {"decision": "decline"}})
+            }
+            _ => json!({"id": id, "error": {"code": -32601, "message": "not supported"}}),
+        };
+        let what = params["command"].as_str().unwrap_or(method);
+        Step {
+            events: vec![Event::Refused(what.into())],
+            write: vec![answer.to_string()],
+        }
+    }
+
+    fn told(&mut self, method: &str, params: &Value) -> Vec<Event> {
+        // A subagent has a thread of its own on the same connection.
+        if self.thread.is_none() || params["threadId"].as_str() != self.thread.as_deref() {
+            return Vec::new();
+        }
+        match method {
+            "turn/started" => {
+                self.turn = params["turn"]["id"].as_str().map(String::from);
+                self.said = Default::default();
+                vec![Event::TurnStarted]
+            }
+            "item/completed" if params["item"]["type"] == "agentMessage" => {
+                let item = &params["item"];
+                let text = item["text"].as_str().unwrap_or("").to_string();
+                let answer = item["phase"] == "final_answer";
+                if answer || !self.said.1 {
+                    self.said = (text.clone(), answer);
+                }
+                vec![Event::Text(text)]
+            }
+            "turn/completed" => {
+                self.turn = None;
+                let (said, _) = std::mem::take(&mut self.said);
+                let turn = &params["turn"];
+                vec![match turn["status"].as_str() {
+                    Some("completed") => ended(Outcome::Completed, said),
+                    Some("interrupted") => ended(Outcome::Interrupted, said),
+                    _ => ended(Outcome::Failed, message(&turn["error"])),
+                }]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+impl Protocol for Talk {
+    fn open(&mut self) -> Vec<String> {
+        let params = json!({
+            "clientInfo": {"name": "yoke", "version": env!("CARGO_PKG_VERSION")},
+            "capabilities": {"experimentalApi": true},
+        });
+        vec![request(INITIALIZE, "initialize", params)]
+    }
+
+    fn turn(&mut self, text: &str) -> Vec<String> {
+        let params = json!({
+            "threadId": self.thread,
+            "input": [{"type": "text", "text": text}],
+            "effort": self.effort,
+        });
+        vec![request(TURN, "turn/start", params)]
+    }
+
+    fn interrupt(&mut self) -> Vec<String> {
+        let params = json!({"threadId": self.thread, "turnId": self.turn});
+        vec![request(INTERRUPT, "turn/interrupt", params)]
+    }
+
+    fn read(&mut self, line: &str) -> Step {
+        let v: Value = serde_json::from_str(line).unwrap_or_default();
+        match (v.get("id"), v["method"].as_str()) {
+            (Some(id), Some(method)) => self.asked(id, method, &v["params"]),
+            (Some(id), None) => self.answered(id.as_u64().unwrap_or(0), &v),
+            (None, Some(method)) => Step {
+                events: self.told(method, &v["params"]),
+                write: Vec::new(),
+            },
+            (None, None) => Step::default(),
+        }
+    }
+}
+
+fn request(id: u64, method: &str, params: Value) -> String {
+    json!({"id": id, "method": method, "params": params}).to_string()
+}
+
+fn message(error: &Value) -> String {
+    let text = error["message"].as_str();
+    text.unwrap_or("Codex gave no reason").into()
+}
+
+fn ended(outcome: Outcome, text: String) -> Event {
+    Event::TurnEnded { outcome, text }
+}
