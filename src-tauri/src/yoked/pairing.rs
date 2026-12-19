@@ -154,7 +154,9 @@ fn host_port(server: &str) -> Option<&str> {
                 && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         });
     let port_ok = port.is_none_or(|p| {
-        p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0)
+        p.len() <= 5
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().is_ok_and(|n| n > 0)
     });
     (host_ok && port_ok).then_some(rest)
 }
@@ -248,17 +250,18 @@ pub fn paired(
     pending: Option<&Pending>,
     params: &Map<String, Value>,
 ) -> Result<Paired, String> {
-    let p: Paired = serde_json::from_value(Value::Object(params.clone()))
+    let mut p: Paired = serde_json::from_value(Value::Object(params.clone()))
         .map_err(|_| "node.paired sends server, user and node".to_string())?;
     p.check()?;
-    let confirmed = pending.is_some_and(|c| {
+    let Some(c) = pending.filter(|c| {
         c.server.eq_ignore_ascii_case(&p.server)
             && c.user == p.user
             && std::time::Instant::now() < c.until
-    });
-    if !confirmed {
+    }) else {
         return Err("node.paired comes only after node.pair, for the server and account the person confirmed".into());
-    }
+    };
+    // Saved as the person confirmed it.
+    p.server = c.server.clone();
     if p.node != key.id() {
         return Err("that node id isn't this node's key".into());
     }
@@ -348,6 +351,7 @@ mod tests {
             ok("user_abc", NONCE, "https://yoke.is:65536"),
             ok("user_abc", NONCE, "https://yoke.is:99999"),
             ok("user_abc", NONCE, "https://yoke.is:+443"),
+            ok("user_abc", NONCE, "https://yoke.is:000080"),
             ok("user_abc", NONCE, "https://.yoke.is"),
             ok("user_abc", NONCE, "https://yoke.is."),
             ok("user_abc", NONCE, "https://yoke..is"),
@@ -401,7 +405,11 @@ mod tests {
             until: std::time::Instant::now() + PENDING_FOR,
         };
         let p = json!({"server": "https://yoke.is", "user": "user_abc", "node": key.id()});
-        assert!(paired(&key, dir.path(), Some(&confirmed), &params(p)).is_ok());
+        let saved = paired(&key, dir.path(), Some(&confirmed), &params(p)).unwrap();
+        assert_eq!(
+            saved.server, "https://Yoke.IS",
+            "as the person confirmed it"
+        );
         // The account id is not a host: its case counts.
         let p = json!({"server": "https://yoke.is", "user": "user_ABC", "node": key.id()});
         assert!(paired(&key, dir.path(), Some(&confirmed), &params(p)).is_err());

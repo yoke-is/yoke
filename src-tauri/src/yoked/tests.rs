@@ -1327,18 +1327,18 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
     );
     // A refused node.paired, or one whose save fails, leaves the person's confirm for the right one.
     let saved = json!({"server": "https://yoke.is", "user": "user_abc", "node": key.id()});
-    let mode = |m: u32| {
-        fs::set_permissions(&n.dir, std::os::unix::fs::PermissionsExt::from_mode(m)).unwrap()
-    };
-    mode(0o500);
+    // The save fails: a folder with something in it sits where server.json goes.
+    let blocker = super::pairing::Paired::path(&n.dir);
+    fs::create_dir(&blocker).unwrap();
+    fs::write(blocker.join("x"), "x").unwrap();
     let r = c.ask("p5b", "node.paired", saved.clone());
-    mode(0o700);
+    fs::remove_dir_all(&blocker).unwrap();
     assert!(
         body(&r)["error"]
             .as_str()
             .unwrap()
-            .contains("couldn't save"),
-        "{r:?}"
+            .starts_with("couldn't save the pairing"),
+        "the refused p5a left the confirm in place: {r:?}"
     );
     let r = c.ask("p5", "node.paired", saved.clone());
     assert_eq!(body(&r)["result"], key.id(), "{r:?}");
@@ -1365,11 +1365,12 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
             .contains("after node.pair"),
         "{r:?}"
     );
-    // A server named in another case is the same server.
-    let upper = json!({"server": "https://Yoke.IS", "user": "user_abc", "nonce": "E".repeat(43)});
-    let r = c.ask("p4c", "node.pair", upper);
+    // A server named in another case is the same server, saved as the person confirmed it.
+    let lower = json!({"server": "https://yoke.is", "user": "user_abc", "nonce": "E".repeat(43)});
+    let r = c.ask("p4c", "node.pair", lower);
     assert_eq!(body(&r)["ok"], true, "{r:?}");
-    let r = c.ask("p5e", "node.paired", saved);
+    let upper = json!({"server": "https://Yoke.IS", "user": "user_abc", "node": key.id()});
+    let r = c.ask("p5e", "node.paired", upper);
     assert_eq!(body(&r)["result"], key.id(), "{r:?}");
     let r = c.ask("s1", "node.status", json!({}));
     assert_eq!(body(&r)["paired"]["node"], key.id());
