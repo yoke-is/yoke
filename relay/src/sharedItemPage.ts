@@ -25,6 +25,8 @@ article code{padding:.05em .3em;border-radius:4px;font:.88em/1.4 ui-monospace,"S
 article pre{margin:0 0 .75rem;padding:.75rem 1rem;border-radius:8px;background:#f1f0ec;overflow-x:auto;white-space:pre}
 article pre code{padding:0;background:none}
 .redacted{display:inline-block;min-width:1em;border-radius:4px;background:rgba(33,32,28,.25);filter:blur(1.5px);white-space:pre;vertical-align:-.1em;line-height:1}
+article .md-quote{margin:0 0 .75rem;padding:1px 0 1px .75rem;border-left:3px solid #ffb200;color:#55534b}
+article .md-quote>:last-child{margin-bottom:0}
 article hr{margin:1rem 0;border:0;border-top:1px solid #e1ded6}
 article .markdown-table{max-width:100%;margin:0 0 .75rem;overflow-x:auto}
 article .markdown-table table{border-collapse:collapse;width:max-content;min-width:100%}
@@ -105,7 +107,7 @@ dialog h2{margin:0 0 .5rem;font-size:1.25rem}
 .lanes h3{margin:0;font-size:.9rem}
 .lanes .count{font-weight:400}
 .lanes .more{margin:0;font-size:.85rem;color:#6b6860}
-@media(prefers-color-scheme:dark){:root{--done:#efece4;color:#efece4;background:#181715}.pill,.label{color:#efece4;background:#2e2b26;box-shadow:inset 0 0 0 1px #48443d}.pill:hover{background:#3a362f}.details dt,.lanes .more{color:#b3aea3}.prio.outline,.size{border-color:#6b6860;color:inherit}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}.sent li{background:#3a3222}.mention{background:rgb(255 255 255/.1);box-shadow:0 0 0 2px rgb(255 255 255/.1)}.agent-pill{background:#302d28;box-shadow:inset 0 0 0 1px #48443d}.agent-pill .kind{color:#a8a49b}.member-avatar{background:#efece4;color:#181715}article code,article pre{background:#2e2b26}article .markdown-table th{background:#2e2b26}article .markdown-table th,article .markdown-table td{border-color:#48443d}}
+@media(prefers-color-scheme:dark){:root{--done:#efece4;color:#efece4;background:#181715}.pill,.label{color:#efece4;background:#2e2b26;box-shadow:inset 0 0 0 1px #48443d}.pill:hover{background:#3a362f}.details dt,.lanes .more{color:#b3aea3}.prio.outline,.size{border-color:#6b6860;color:inherit}main,dialog{border-color:#48443d;background:#23211d}a{color:#ffd185}textarea{border-color:#5a554c}.sent li{background:#3a3222}.mention{background:rgb(255 255 255/.1);box-shadow:0 0 0 2px rgb(255 255 255/.1)}.agent-pill{background:#302d28;box-shadow:inset 0 0 0 1px #48443d}.agent-pill .kind{color:#a8a49b}.member-avatar{background:#efece4;color:#181715}article code,article pre{background:#2e2b26}article .md-quote{color:#b3aea3}article .markdown-table th{background:#2e2b26}article .markdown-table th,article .markdown-table td{border-color:#48443d}}
 `;
 
 /** Each agent kind's mark, as the app draws it in a mention (`src/components/kindIcon.ts`), with

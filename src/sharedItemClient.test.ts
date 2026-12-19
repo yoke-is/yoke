@@ -1057,6 +1057,36 @@ it("links a bare https address without the punctuation after it, and leaves http
   expect(document.querySelector("article p")!.textContent).toContain("(intro). Not http://yoke.is");
 });
 
+it("draws > lines as one quote, a quote in a quote inside it, and leaves other > text and code as written", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: "Above\n> first\n>\n> - one\n> > deeper\nBelow\n\n>= 5 passed\n\n```\n> not a quote\n```" };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article blockquote.md-quote")).not.toBeNull());
+  const article = document.querySelector("article")!;
+  expect([...article.children].map((b) => b.tagName.toLowerCase())).toEqual(["p", "blockquote", "p", "p", "pre"]);
+  const quote = article.querySelector("blockquote")!;
+  expect([...quote.children].map((b) => [b.tagName.toLowerCase(), b.textContent])).toEqual([
+    ["p", "first"],
+    ["ul", "one"],
+    ["blockquote", "deeper"],
+  ]);
+  expect(article.children[3].textContent).toBe(">= 5 passed");
+  expect(article.querySelector("pre")!.textContent).toBe("> not a quote");
+});
+
+it("stops reading quotes in quotes past eight deep, as the app does", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: `${"> ".repeat(12)}deep` };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article blockquote")).not.toBeNull());
+  let node = document.querySelector("article")!.firstElementChild!;
+  let depth = 0;
+  while (node.tagName === "BLOCKQUOTE") {
+    node = node.firstElementChild!;
+    depth++;
+  }
+  expect(depth).toBe(8);
+  expect(node.textContent).toBe("> > > > deep");
+});
+
 it("draws a table's header, rows and alignment, its cells' Markdown inline", async () => {
   snapshot = { ...item, kind: "message", id: "turn-1", text: "| Name | Count |\n|:---|---:|\n| **a** \\| b | 2 |\n| c |\nafter" };
   await open();
