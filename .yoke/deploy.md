@@ -1,13 +1,13 @@
 # How Yoke ships
 
-Checked 2026-12-14 against main; the desktop upload steps were added 2026-12-16. Each claim names the file it comes from. This is guidance, not proof of what is live.
+Checked 2026-12-19 against main. Each claim names the file it comes from. This is guidance, not proof of what is live.
 
 ## Production targets
 
 | Target | Where it runs | Defined in |
 |---|---|---|
 | Desktop app (macOS, Apple silicon only) | Signed, notarized DMG plus auto-update files on this repo's GitHub Releases | `scripts/release-local.sh`, `.github/workflows/release.yml`, `src-tauri/tauri.conf.json` |
-| Relay | Cloudflare Worker: `relay-staging.yoke.is` (default env) and, in `env.production`, routes on `yoke.is` (`/api/rooms*`, `/api/orgs/*`, `/api/health`, `/join/*`) | `relay/wrangler.toml`, `relay/README.md` |
+| Relay | Cloudflare Worker: `relay-staging.yoke.is` (default env) and, in `env.production`, the routes on `yoke.is` that the file lists. Released Mac apps use `https://yoke.is` (`DEFAULT_RELAY` in `src-tauri/src/relay.rs`) | `relay/wrangler.toml`, `relay/README.md` |
 | yoke.is site | Cloudflare Worker serving static files, in the private repo yoke-is/yoke-site | that repo's `README.md` ("Deploy") and `.github/workflows/test.yml` |
 | iPhone app | Not shipped. CI builds it unsigned for the simulator; "Signing and TestFlight upload come later" | `.github/workflows/ios.yml` |
 
@@ -17,7 +17,7 @@ Checked 2026-12-14 against main; the desktop upload steps were added 2026-12-16.
 1. Merge a version-bump PR (version in `src-tauri/tauri.conf.json`). Release notes go in `docs/releases/vX.Y.Z.md`.
 2. In a fresh clone of main, on a person's Mac: `APPLE_SIGNING_IDENTITY="Developer ID Application: …" scripts/release-local.sh --notes FILE`. This runs the release gate (`scripts/ci/release-gate.mjs`: docs, yoke.is Features page and changelog must cover the user-visible changes, or each gap gets `--waive KEY=REASON`). Then it builds, signs, notarizes and staples the app and DMG, and writes the update files.
    A release cut by an agent often runs with the Mac's screen locked, and the notarytool keychain profile can't be read then. With no terminal attached, the script stops before building unless `NOTARY_PROFILE` names a profile. Notarize with an App Store Connect API key instead: leave `NOTARY_PROFILE` unset and set `APPLE_API_KEY`, `APPLE_API_ISSUER` and `APPLE_API_KEY_PATH` (a mode-600 `.p8` file) for that one run, as the `scripts/release-local.sh` header describes. Where the key is kept is in the release owner's notes, not in this repo.
-3. When it finishes, the script prints the publish steps with the version, the commit and the files filled in. Run them from the same clone: create a draft release with the notes as its body, upload the DMG (also as `Yoke.dmg`) and the update files (`latest.json`, the `.app.tar.gz` and its `.sig`), check the assets, then publish. The draft's `--target` is the commit that was built (`git rev-parse HEAD` in that clone), even when main has moved past the version bump, so the tag matches the build and the next release's gate counts from the right place. Before publishing, check that the uploaded `latest.json` names the new version and its archive: `gh release download vX.Y.Z -R yoke-is/yoke -p latest.json -O - | jq '.version, .platforms["darwin-aarch64"].url'`. Publishing can't be undone, so a person approves it first. Publishing makes the tag, which starts a `release.yml` build the release doesn't need: cancel it as the script says. `…/releases/latest/download/latest.json` then serves the new version.
+3. When it finishes, the script prints the publish steps with the version, the commit and the files filled in. Run them from the same clone: create a draft release with the notes as its body, upload the DMG (also as `Yoke.dmg`) and the update files (`latest.json`, the `.app.tar.gz` and its `.sig`), check the assets, then publish. The draft's `--target` is the commit that was built (`git rev-parse HEAD` in that clone), even when main has moved past the version bump, so the tag matches the build and the next release's gate counts from the right place. Before publishing, check that the uploaded `latest.json` names the new version and its archive: `gh release download vX.Y.Z -R yoke-is/yoke -p latest.json -O - | jq '.version, .platforms["darwin-aarch64"].url'`. Publishing can't be undone. It needs no person's approval once the release gate and review pass, unless any task in it is `risk:very-high` (`AGENTS.md` "Releasing"). Publishing makes the tag, which starts a `release.yml` build the release doesn't need: cancel it as the script says. `…/releases/latest/download/latest.json` then serves the new version.
    Then free the work that waited on the release. Close its tracker task (`bd search "v$V"` finds it, titled like "Release vX.Y.Z"): every task with a `bd dep` on it becomes ready. A wait written only in words (a comment saying it waits for the release) frees nothing, so list the open tasks that name the version or a next, Mac, desktop or app release anywhere in their text or comments. Each is a candidate: read its wait and unblock it only if this release met it. The list can miss a wait worded another way, so an empty list isn't proof. From the tracker's folder:
    ```sh
    V=X.Y.Z  # the version just published
@@ -26,9 +26,9 @@ Checked 2026-12-14 against main; the desktop upload steps were added 2026-12-16.
        | test("(^|[^0-9.])v?" + ($v | gsub("[.]"; "[.]")) + "($|[^0-9.]|[.]($|[^0-9]))|(next|Mac|desktop|app) release"; "i"))
      | "\(.id) [\(.status)] \(.title)"'
    ```
-4. `.github/workflows/release.yml` can do the same build in CI on a `v*` tag or a manual run, and attaches it to a *draft* release. The last three tag-triggered runs show `cancelled` or no result (`gh run list -w release.yml`). The local build is the path in use (`AGENTS.md`): v0.1.23 and v0.1.24 were published from it, and the run each tag started was cancelled.
+4. `.github/workflows/release.yml` can do the same build in CI on a `v*` tag or a manual run, and attaches it to a *draft* release. The local build is the path in use (`AGENTS.md`), and the run each published tag starts is cancelled (`gh run list -w release.yml`).
 
-**Relay** (`relay/README.md`, `relay/package.json`): `cd relay && npm ci && npm test && npm run typecheck`, then `npm run deploy:staging` (staging only) or `npx wrangler deploy --env production`. Several relay sections are marked "not deployed" in `relay/README.md` (agent mail, Memory provisioning, credit accounts). Which of those are live in production: **unknown**. Account deletion is routed in production (`yoke.is/api/account`, 401 without a token) but refuses with 503 until the production Worker has `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY`; on 2026-12-14 it had no secrets at all.
+**Relay** (`relay/README.md`, `relay/package.json`): `cd relay && npm ci && npm test && npm run typecheck`, then `npm run deploy:staging` (staging only) or `npx wrangler deploy --env production`. Before a production deploy, `npm run check:production-access` says whether this Mac and folder can reach the production Worker. Deploy the relay before an app release that needs a new route. Agent mail is marked "not deployed" in `relay/README.md` and has no production route. Account deletion is routed, but answers 503 until the production Worker has both `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY`. `npx wrangler secret list --env production`, run in `relay/`, names the secrets that are set, never their values.
 
 **yoke.is site** (yoke-site `.github/workflows/test.yml`): merging to that repo's main deploys it. The `Test` workflow runs the tests, then `wrangler deploy` (skipped if a newer main exists), then `ops/verify-live.mjs`. No build step. A manual `npx wrangler@4 deploy` with a Cloudflare API token also works (yoke-site `README.md`).
 
@@ -41,7 +41,7 @@ Checked 2026-12-14 against main; the desktop upload steps were added 2026-12-16.
 ## Human actions required
 
 - **Signing and notarization** (desktop): a Developer ID Application identity in the releaser's keychain, a notarization credential, and the updater signing key with its password (`scripts/release-local.sh` header). In CI these are secrets in the `release` environment (`release.yml` header).
-- **Publishing a release** is irreversible and asks a person first (`AGENTS.md` "Releasing").
+- **Publishing a very-high-risk release** asks a person first; any other goes out once the release gate and review pass (`AGENTS.md` "Releasing").
 - **Relay production deploy**: Cloudflare credentials. The Clerk and APNs settings live in the Cloudflare dashboard, and `keep_vars = true` keeps them through a deploy (`relay/README.md`). The credits Durable Object migration is to be applied "only through the normal reviewed deployment" (`relay/README.md`).
 - **Site deploy**: none beyond merging. The workflow holds the Cloudflare token as a repository secret (yoke-site `.github/workflows/test.yml`).
 - **iPhone**: Apple team signing keys and TestFlight setup, not done yet (`ios.yml`).
