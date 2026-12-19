@@ -21,7 +21,7 @@ try {
   await page.locator('.settings-content > section h2', { hasText: 'Autonomy' }).waitFor();
   await page.waitForTimeout(300);
   const headings = await page.locator('.settings-content > section h2').allTextContents();
-  await page.locator('.settings').screenshot({ path: `${out}/keep-improving${tag}-settings.png` });
+  await page.screenshot({ path: `${out}/keep-improving${tag}-settings.png` });
   console.log(JSON.stringify({ inPanel, headings: headings.slice(0, 3) }));
 
   assert.equal(inPanel, 0, 'the agents panel has no Keep improving switch');
