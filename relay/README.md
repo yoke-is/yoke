@@ -372,7 +372,10 @@ room key, so this frame is plain, and the details sit beside an empty body:
 ```
 
 `name` and `email` are Clerk's, from the membership lookup; `role` is the invite's.
-Someone with a photo also has `photo`, its address. When a recheck of a connected
+A frame for someone who just redeemed an invite also names it (`invite`, its id) and says how
+they came in (`by`): `link` for a single-use invite, `reusable` for a reusable link, or `address`
+for an email invite to a project on the server, which lets its address's owner in with no Admit.
+A recheck's frame has neither. Someone with a photo also has `photo`, its address. When a recheck of a connected
 member finds another name or photo in Clerk, the host gets the frame again, with the
 role they have and no `admitted`, so a change reaches it within about 5 minutes.
 It is sent again when a member redeems another invite with a different role, and
@@ -448,7 +451,7 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 |---|---|
 | `GET /events?since=<seq>` | `{events, seq, more}`: what happened after `since`, at most 500 events or about 1 MB. Ask again from `seq` while `more` |
 | `GET /tasks`, `GET /tasks/<id>` | `{tasks, seq}`: every task, and the number of the newest event they include. `{task, comments}`: one task, with its comments as events |
-| `POST /tasks` | 201 `{id, seq}`. Takes `title` and any of `description`, `status`, `issue_type`, `priority`, `assignee`, `labels`, `parent`, `dependencies`, `close_reason`, `defer_until`, `rank` |
+| `POST /tasks` | 201 `{id, seq}`. Takes `title` and any of `description`, `status`, `issue_type`, `priority`, `assignee`, `labels`, `parent`, `dependencies` (each `{depends_on_id, type}`; `parent` alone says which epic it is in), `close_reason`, `defer_until`, `due_at`, `design`, `notes`, `acceptance_criteria`, `external_ref`, `metadata`. Times are UTC to the second, `2027-01-05T09:00:00Z` |
 | `PATCH /tasks/<id>` | `{id, seq}`. The same fields. With `if_seq`, 409 `changed` unless that is the task's newest change, so two agents can't both claim it |
 | `POST /tasks/<id>/comments` | 201. Takes `text` |
 | `GET /members` | `{host, members, seq}`: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit |
@@ -464,12 +467,16 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 | `PATCH /requests/<id>` | Takes `state`: `taken` or `done` from the agent's owner, or `cancelled`, while it waits, from them or whoever sent it. 403 `not_yours`; 409 `request_<state>` when it is past that |
 | `POST /requests/stop` | `{expired}`: the ids of the caller's agents' waiting requests, which now never run; with `name`, that agent's alone |
 | `POST /channels`, `PATCH /channels/<id>` | An Owner only (403 `owner_only`). Takes `name`, `agents` (null for every agent) and `people` (null for everyone, else member ids; 409 `private` to open a private one to everyone). At most 50 |
-| `POST /import` | The creator only. Takes `tasks`, at most 200, each with its own `id` and `comments` and, besides the fields above, `created_at`, `created_by`, `updated_at`, `closed_at`. `{imported, skipped}`: a task already here is skipped |
+| `POST /import` | The creator only. Holds a batch, out of everyone's sight: `tasks`, at most 200 and 2 MB, each with its own `id` and `comments` (`{author, text, created_at}`, the text up to 1 MiB) and, besides the fields above, `created_at`, `created_by`, `updated_at`, `started_at`, `closed_at`. With `first`, drops what an earlier try left. `{tasks, comments}`: how many it holds now. A refusal names the `task` |
+| `GET /import?after=<n>` | The creator only. `{tasks, next}`: what it holds, as it will be kept. Ask again from `next` until it is null |
+| `POST /import/finish` | The creator only. Takes the `tasks` and `comments` counts that were compared; 409 `import_differs` if it holds anything else. Makes them the project's tasks and answers the counts with `seq`, the last event of theirs |
 
-**Moving a project here.** Task writes are 409 `tasks_not_here` until the creator's first import (an empty
-one will do for a new project). That import deletes the sealed `beads` frames the room held, and the room
-refuses new ones (`tasks_on_server`), so there is never a second copy. A project nobody imports stays as
-it was. Nothing moves a project back.
+**Moving a project here.** The tasks come from bd on the creator's Mac, not from the sealed `beads` frames the room
+holds. The Mac sends them in batches, reads all of them back, compares each with bd, and only then
+finishes. Until then task writes are 409 `tasks_not_here` and nothing is
+deleted, so a try that fails can be run again. Finishing deletes the sealed `beads` frames and the room
+refuses new ones (`tasks_on_server`), so there is never a second copy here. It happens once, and nothing moves a
+project back. An empty import will do for a new project.
 
 **Writes run once.** Each write's JSON body has an `id` (16 to 64 of `A-Za-z0-9_-`) the client makes up.
 Sent again by the same person it answers as it first did and does nothing; from anyone else it is 409
@@ -511,12 +518,14 @@ everyone who can read the channel gets:
   from the project.
 - `expired`: it never ran and never will. `reason` `time`: it waited `PROJECT_REQUEST_DAYS` (default 7); `stopped`:
   the owner stopped the agent; `removed`: the owner was removed from the project.
-- `unconfirmed`: its owner took it and was then removed, so nobody can say whether it ran. Don't send it again by itself.
+- `unconfirmed`: nobody can say whether it ran. `reason` `time`: its owner's Mac took it `PROJECT_REQUEST_DAYS` ago and
+  never said it was done, as when the Mac stopped first; `removed`: its owner took it and was then removed. Don't send it
+  again by itself.
 
 A client shows the last two as they are, never as done. `to` must name the creator or an admitted member who isn't a Viewer
 and can read the channel (409 `no_agent`), and an agent the channel holds (409 `agent_not_in_channel`); the server
-doesn't know which agents exist. Ids are always remembered longer than a request waits: `PROJECT_ID_DAYS` set no longer
-than that counts as twice the wait. A settled request is forgotten with its id; its message and events stay in the log.
+doesn't know which agents exist. Ids are always remembered as long as a request can last, waiting then taken: `PROJECT_ID_DAYS` set
+under twice the wait counts as twice the wait. A settled request is forgotten with its id; its message and events stay in the log.
 
 **Private channels.** A channel with `people` is read by them and the project's creator, and by no one else:
 its events, messages and name are left out of every read, replay and live event of anyone else's, and
@@ -875,6 +884,10 @@ without either the route answers 503 `account_deletion_unavailable` and calls no
    deletion stopped after freeing its slot) checks the mark before it serves or takes a
    shared item, a reply to one or a request to join from one, and closes its items the first time it finds it. From then on no room of
    theirs takes a new item, as a token can outlive the account.
+   The [project log](#project-server) of each project they created is erased at the same time: its tasks, comments,
+   channels, messages and requests, which everyone let in loses. Such a room checks the mark on every project route
+   too, erases its log the first time it finds it, and from then on answers 404 `not_found`, so no log is made there
+   again. What the person wrote in projects others created stays in those projects' logs, under their user id.
    If that fails the answer is 502 `item_shares_revoke_failed` and Clerk is not
    touched; a retry finishes the rest.
 4. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
