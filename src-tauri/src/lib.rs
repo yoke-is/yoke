@@ -2,6 +2,7 @@ pub mod account_launch;
 pub mod account_signin;
 pub mod accountable;
 pub mod accounts;
+pub mod adapters;
 pub mod agent_autonomy;
 pub mod agent_models;
 pub mod agent_sessions;
@@ -2329,7 +2330,10 @@ async fn kitchen_status(
         if let Err(e) = hired_on::stamp(b.store(), &project, &mut st) {
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
-        Ok(serde_json::to_value(st).map_err(std::io::Error::other)?)
+        let mut st = serde_json::to_value(st).map_err(std::io::Error::other)?;
+        let dir = b.store().dir();
+        agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
+        Ok(st)
     })
     .await
 }
@@ -6522,7 +6526,7 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
         if let Err(e) = hired_on::retired(b.store(), &id, &cook) {
             eprintln!("yoke: couldn't forget {cook}'s account: {e}");
         }
-        // Its autonomy goes with it: a later agent of its name starts below YOLO.
+        // Its autonomy goes with it: a later agent of its name follows Settings.
         if let Err(e) = agent_autonomy::forget(b.store().dir(), &id, &cook) {
             eprintln!("yoke: couldn't clear {cook}'s autonomy: {e}");
         }

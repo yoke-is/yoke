@@ -1,0 +1,56 @@
+name: Adapter health
+
+# Daily: runs the agent adapters (src-tauri/src/adapters) against the newest Claude Code and Codex,
+# so a release of either that breaks them shows up here before it reaches people's Macs. The model
+# is a stand-in on the runner, so it needs no sign-in or secret and makes no model call.
+# A red run opens one issue here (or adds to the open one), and the next green run closes it.
+on:
+  schedule:
+    - cron: "47 15 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  TITLE: "Adapter health: Yoke can't run the newest Claude Code or Codex"
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+jobs:
+  check:
+    name: The adapters work with the newest Claude Code and Codex
+    # Nodes run on Macs, and each CLI's sandbox differs by system.
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the check
+        working-directory: src-tauri
+        run: cargo build --locked --features dev-tools --bin yoke-adapter-check
+      - name: Install the newest Claude Code and Codex
+        run: npm install --global @anthropic-ai/claude-code@latest @openai/codex@latest
+      - name: Check
+        run: src-tauri/target/debug/yoke-adapter-check
+      - name: Tell someone it is red
+        if: failure()
+        env:
+          BODY: >-
+            The daily check of the agent adapters (src-tauri/src/adapters) failed. Its Check step names
+            the vendor, the version and what stopped working. To repeat it on a Mac, install that
+            version, then in src-tauri run `cargo build --features dev-tools --bin yoke-adapter-check`
+            and `target/debug/yoke-adapter-check`. The next daily check that passes closes this issue.
+        run: bash scripts/ci/health-notice.sh red
+      - name: Close the issue once it passes
+        if: success()
+        run: bash scripts/ci/health-notice.sh green
