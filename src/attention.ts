@@ -48,12 +48,13 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
     if (e.type === "agent_chat" && (needsAnswer(e.text) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text });
     const t = byId.get(e.id);
     if (!t || t.posted) continue;
-    // An agent's answer counts when it answers the viewer, or when it @-mentions them whoever it answers.
+    // An agent's answer counts when it answers the viewer, or when it @-mentions them whoever it
+    // answers. A mention names the agent that wrote it; any other answer, the one it was sent to.
     const ours = mine.has(e.id);
     if (e.type === "reply" && e.is_final) {
       const at = replyAt(t, e);
       const named = mention(e.text, at);
-      if (named.mentionsYou || (ours && (isUrgent(e.text) || needsAnswer(e.text) || !isRoomConversation(e.text)))) out.push({ key: `reply|${e.id}|${e.file}`, who: ours ? t.label : e.from || t.label, text: e.text, ...named });
+      if (named.mentionsYou || (ours && (isUrgent(e.text) || needsAnswer(e.text) || !isRoomConversation(e.text)))) out.push({ key: `reply|${e.id}|${e.file}`, who: ours && !named.mentionsYou ? t.label : e.from || t.label, text: e.text, ...named });
     }
     if (e.type === "bot" && e.role === "bot") {
       const named = mention(e.text, replyAt(t, e));

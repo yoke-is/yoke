@@ -22,23 +22,23 @@ try {
   await text.pressSequentially('Anyone free to review the launch copy?');
   await page.keyboard.press('Enter');
   await page.waitForTimeout(1000);
-  const project = await page.evaluate(() => window.__agentMentions('01SEEDLOCAL', 'The copy is drafted.\n\n@Me can you check the launch copy before noon?'));
+  const messageId = await page.evaluate(() => window.__agentMentions('01SEEDLOCAL', 'The copy is drafted.\n\n@Me can you check the launch copy before noon?'));
   // A poll brings the reply in.
   await page.waitForFunction(() => (window.__banners ?? []).some((b) => /mentioned you/.test(b.title)), null, { timeout: 20000 });
   const banners = await page.evaluate(() => window.__banners);
   const banner = banners.find((b) => /mentioned you/.test(b.title));
   console.log('banner:', JSON.stringify(banner));
   assert.match(banner.title, /^Dragon mentioned you/);
-  assert.equal(banner.message, `${project}#0`);
+  assert.equal(banner.message, `${messageId}#0`);
   // A mention of someone else raises no mention banner.
   await page.evaluate(() => window.__agentMentions('01SEEDLOCAL', '@Priya can you check the launch copy?'));
-  // Once that reply is drawn, its poll has come and gone.
+  // The window takes a poll's events in (noteThread, which raises banners) before it draws them,
+  // so once that reply is drawn its banner, had there been one, was already raised.
   await page.locator('.msg', { hasText: '@Priya can you check the launch copy?' }).waitFor({ timeout: 20000 });
   assert.equal((await page.evaluate(() => window.__banners)).filter((b) => /mentioned you/.test(b.title)).length, 1, 'only the mention of the viewer has a banner');
   // The click opens the message: it is drawn, highlighted.
   await page.evaluate(() => { window.__front(true); window.__clickBanner(window.__banners.findIndex((b) => /mentioned you/.test(b.title))); });
-  const hit = page.locator('.msg.shown, .msg:has(.shown)', { hasText: 'can you check the launch copy before noon' });
-  await hit.first().waitFor({ timeout: 5000 });
+  await page.locator(`[data-msg="${banner.message}"].shown`).waitFor({ timeout: 5000 });
   await page.screenshot({ path: `${out}/mention-banner-opened.png` });
   // The banner as Notification Center would show it, drawn over the window for the record.
   await page.evaluate((b) => {

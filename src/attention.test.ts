@@ -162,6 +162,9 @@ describe("Attention", () => {
   it("names an answer to the viewer's own message by the agent it went to, as before", () => {
     const answer = { ...reply("a", "Done."), from: "Dragon" } as ChatEvent;
     expect(itemsIn([sent("a"), answer], HOST).at(-1)?.who).toBe("AD");
+    // A mention in it names the agent that wrote it.
+    const named = { ...reply("a", "@Me look."), from: "Dragon" } as ChatEvent;
+    expect(itemsIn([sent("a"), named], HOST, "AD", ["Me"]).at(-1)).toMatchObject({ who: "Dragon", mentionsYou: true });
   });
 
   it("gives a thread one banner per quiet spell, naming how many more came", () => {
