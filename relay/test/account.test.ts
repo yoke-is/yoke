@@ -299,10 +299,52 @@ describe("DELETE /api/account", () => {
         method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ id: crypto.randomUUID(), text: "hi" }),
       })).status).toBe(201);
       expect((await directory().rooms()).some((x) => x.room === r.room)).toBe(false);
+      const projects = async () => (await (await listed()).json<{ projects: { project: string }[] }>()).projects.map((p) => p.project);
+      expect(await projects()).not.toContain(r.room);
+      // Someone signed in who isn't let in reads nothing, and their read lists nothing.
+      const stranger = await new SignJWT({ client_id: env.CLERK_AUDIENCE })
+        .setProtectedHeader({ alg: "RS256", typ: "at+jwt" })
+        .setSubject("user_stranger").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
+        .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
+      const theirs = await worker.fetch(new Request(`https://relay.test/api/projects/${r.room}/channels`, { headers: { authorization: `Bearer ${stranger}` } }), settings);
+      expect(theirs.status).toBe(403);
+      expect(await projects()).not.toContain(r.room);
       const read = await worker.fetch(new Request(`https://relay.test/api/projects/${r.room}/channels`, { headers: { authorization: `Bearer ${bearer}` } }), settings);
       expect(read.status).toBe(200);
-      expect((await (await listed()).json<{ projects: { project: string }[] }>()).projects.map((p) => p.project)).toContain(r.room);
+      expect(await projects()).toContain(r.room);
       expect((await call(bearer, "DELETE", [])).status).toBe(409);
+    });
+
+    it("serve a read of a room made before quotas while the list of rooms is down, and list it on a later read", async () => {
+      const r = await owned({ claim: false });
+      expect((await r.stub.fetch("https://relay.test/project/messages", {
+        method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ id: crypto.randomUUID(), text: "hi" }),
+      })).status).toBe(201);
+      const read = () => worker.fetch(new Request(`https://relay.test/api/projects/${r.room}/channels`, { headers: { authorization: `Bearer ${bearer}` } }), settings);
+      const real = await runInDurableObject(r.stub, (room) => (room as unknown as { env: Env }).env.DIRECTORY);
+      await runInDurableObject(r.stub, (room) => {
+        (room as unknown as { env: Env }).env = { ...(room as unknown as { env: Env }).env, DIRECTORY: {
+          idFromName: (n: string) => real.idFromName(n),
+          // The directory answers as ever, but can't take a room into its list.
+          get: (id: DurableObjectId) => {
+            const directory = real.get(id);
+            return new Proxy(directory, {
+              get: (stub, key) => {
+                if (key === "noteRoom") return async () => { throw new Error("down"); };
+                // Every other call goes on to the real directory, made on its own stub.
+                return (...args: unknown[]) => (stub as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>)[key](...args);
+              },
+            });
+          },
+        } as unknown as Env["DIRECTORY"] };
+      });
+      expect((await read()).status).toBe(200);
+      expect((await directory().rooms()).some((x) => x.room === r.room)).toBe(false);
+      await runInDurableObject(r.stub, (room) => {
+        (room as unknown as { env: Env }).env = { ...(room as unknown as { env: Env }).env, DIRECTORY: real };
+      });
+      expect((await read()).status).toBe(200);
+      expect((await directory().rooms()).some((x) => x.room === r.room)).toBe(true);
     });
 
     it("never list a room again once its creator deleted their account, even one whose listing was under way", async () => {

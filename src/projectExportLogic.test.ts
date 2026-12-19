@@ -44,7 +44,7 @@ it("counts the people who lose a project, and puts the projects in what is agree
 it("never writes an email address as someone's name, lists only who was let in, and names who made a task", () => {
   const copy = buildExport(garden, {
     tasks: [{ id: "t1", title: "Plant", created_by: "u2", assignee: "ana@example.com", seq: 3 }],
-    channels: [{ id: "general", name: "General", people: null }],
+    channels: [{ id: "general", name: "General", people: null }, { id: "crew", name: "Crew", people: ["u2", "u3"] }],
     members: [{ id: "u1", name: "Hana", role: "owner", admitted: true }, { id: "u2", name: "vera@example.com", role: "viewer", admitted: true }, { id: "u4", name: "Wes", role: "viewer", admitted: false }],
     events: [
       event(1, "member", "u3", { role: "collaborator", name: "gus@example.com" }, "relay"),
@@ -52,10 +52,19 @@ it("never writes an email address as someone's name, lists only who was let in, 
       event(3, "comment", "t1", { author: "old@example.com", text: "From before", created_at: "2025-01-01T00:00:00Z", imported: true }),
     ],
   }, new Date(at));
-  expect(copy).not.toMatch(/@example\.com"/);
   const parsed = JSON.parse(copy);
-  expect(parsed.people).toEqual([{ name: "Hana", role: "owner" }, { name: "Someone with no name", role: "viewer" }]);
-  expect(parsed.tasks[0]).toMatchObject({ created_by: "Someone with no name", assignee: "Someone with no name", comments: [{ by: "Someone with no name" }] });
+  // Every value that names someone, wherever the copy names people.
+  const named = [
+    ...parsed.people.map((p: { name: string }) => p.name),
+    ...parsed.tasks.flatMap((t: { created_by?: string; assignee?: string; comments: { by: string | null }[] }) => [t.created_by, t.assignee, ...t.comments.map((c) => c.by)]),
+    ...parsed.channels.flatMap((c: { only_for: string[] | null; messages: { by: string; to?: { of: string } }[] }) => [...(c.only_for ?? []), ...c.messages.flatMap((m) => [m.by, m.to?.of])]),
+  ].filter((n) => n != null);
+  expect(named.length).toBeGreaterThan(0);
+  expect(named.filter((n: string) => n.includes("@"))).toEqual([]);
+  expect(parsed.people).toEqual([{ name: "Hana", role: "owner" }, { name: "Someone with no name (1)", role: "viewer" }]);
+  // Each person with no name keeps one number through the copy, and no two share one.
+  expect(parsed.tasks[0]).toMatchObject({ created_by: "Someone with no name (1)", assignee: "Someone with no name (2)", comments: [{ by: "Someone with no name (3)" }] });
   // Words people wrote stay as they wrote them.
-  expect(parsed.channels[0].messages[0]).toMatchObject({ by: "Someone with no name", text: "mail gus@example.com today" });
+  expect(parsed.channels[0].messages[0]).toMatchObject({ by: "Someone with no name (4)", text: "mail gus@example.com today" });
+  expect(parsed.channels[1].only_for).toEqual(["Someone with no name (1)", "Someone with no name (4)"]);
 });
