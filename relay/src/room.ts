@@ -935,8 +935,8 @@ export class Room extends DurableObject<RoomEnv> {
       if (caller.user === this.meta("owner")) return error("is_host", 409);
       const ended = this.takeOut(caller.user, 4001, "unauthorized");
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member: caller.user, left: true });
-      await this.schedule();
       await this.unnote(ended ?? []);
+      await this.schedule();
       return new Response(null, { status: 204 });
     }
     try {
@@ -1577,6 +1577,9 @@ export class Room extends DurableObject<RoomEnv> {
       // A socket that kept its issuer wins over one that didn't (undefined: not kept).
       } else if (att.exp && !recheck.get(att.member)) recheck.set(att.member, att.issuer);
     }
+    // After the sockets, so a slow directory never holds them up; before anything below can throw,
+    // as a retried alarm finds the invites already gone.
+    await this.unnote(ranOut);
     for (const [user, issuer] of recheck) {
       try {
         if (await this.person(user, issuer)) continue;
@@ -1588,8 +1591,6 @@ export class Room extends DurableObject<RoomEnv> {
       for (const ws of this.sockets(user)) shut(ws, 4004, "not a member");
     }
     await this.schedule();
-    // Last, so a slow directory never holds up closing sockets.
-    await this.unnote(ranOut);
   }
 
   private sockets(member: string): WebSocket[] {
