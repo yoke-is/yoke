@@ -6148,6 +6148,7 @@ async fn item_share_create(
     visibility: item_shares::Visibility,
     who: Option<Vec<item_shares::Mention>>,
     author: Option<String>,
+    people: Option<Vec<String>>,
 ) -> R<item_shares::LinkView> {
     let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
@@ -6157,7 +6158,9 @@ async fn item_share_create(
             return Err("Resume Yoke on the host Mac to share this item.".into());
         }
         let preview = match target.kind {
-            item_shares::Kind::Message => message_preview(&bridge, author, &text, &who),
+            item_shares::Kind::Message => {
+                message_preview(&bridge, author, &text, &who, people.unwrap_or_default())
+            }
             _ => None,
         };
         let mut snapshot = match target.kind {
@@ -6185,25 +6188,14 @@ fn message_preview(
     author: Option<String>,
     text: &str,
     who: &Option<Vec<item_shares::Mention>>,
+    people: Vec<String>,
 ) -> Option<item_share_preview::Preview> {
     let who = who.as_deref().unwrap_or_default();
     // The chat calls a host with no name "Owner" (`authorName` in src/thread.ts).
     let host = Some(bridge.host_author().name)
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "Owner".into());
-    let people = redact::People {
-        host: Some(host),
-        agents: who
-            .iter()
-            .filter(|m| m.agent.is_some())
-            .map(|m| m.name.clone())
-            .collect(),
-        names: who
-            .iter()
-            .filter(|m| m.agent.is_none())
-            .map(|m| m.name.clone())
-            .collect(),
-    };
+    let people = item_share_preview::people(host, who, people);
     item_share_preview::build(author.as_deref().unwrap_or_default(), text, people)
 }
 

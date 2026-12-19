@@ -25,7 +25,12 @@ vi.mock("./app", () => ({
 }));
 vi.mock("./chat", () => ({ chat: {} }));
 vi.mock("./agents", () => ({ agents: { aliases: { project: { "dragon-7": "Dragon" } } } }));
-vi.mock("./people", () => ({ peopleMentions: () => [{ handle: "Mary", person: { name: "Mary Major", photo: "https://img.clerk.com/mary" } }] }));
+vi.mock("./people", () => ({
+  peopleMentions: () => [
+    { handle: "Mary", person: { name: "Mary Major", photo: "https://img.clerk.com/mary" } },
+    { handle: "Dragon-Host", person: { name: "Dragon Host", self: true } },
+  ],
+}));
 vi.mock("./components/secretShare", () => ({ openSecretShare: showDialog }));
 vi.mock("./signin", () => ({
   signedIn,
@@ -77,7 +82,12 @@ it("loads the selected item before opening and dispatches narrow native requests
     // With who the project's names are, so the link's page draws its @-mentions as pills.
     ["item_share_create", {
       ...request, title: selected.title, text: selected.text, visibility: "members", author: "",
-      who: [{ name: "dragon-7", agent: "claude" }, { name: "Dragon", agent: "claude" }, { name: "Mary", photo: "https://img.clerk.com/mary" }],
+      who: [
+        { name: "dragon-7", agent: "claude" }, { name: "Dragon", agent: "claude" },
+        { name: "Mary", photo: "https://img.clerk.com/mary" }, { name: "Dragon-Host" },
+      ],
+      // People's full names, not only their handles, so the card hides a surname too; never the host's.
+      people: ["Mary Major"],
     }],
     ["item_share_visibility", { ...request, visibility: "anyone" }],
     ["item_share_revoke", request],
@@ -113,6 +123,7 @@ it.each(["task", "epic"] as const)("offers the %s kind only its link, without te
   expect(showDialog.mock.calls[0][0]).toEqual({ title: selected.title, link, membersApart: false });
   await showDialog.mock.calls[0][1].createLink("anyone", new AbortController().signal);
   expect(call.mock.calls[1][1], "only a message's link has a card preview").not.toHaveProperty("author");
+  expect(call.mock.calls[1][1]).not.toHaveProperty("people");
 });
 
 it.each(["project", "role", "joined room", "opener", "account"] as const)("discards an open when its %s changes before the load returns", async (changed) => {

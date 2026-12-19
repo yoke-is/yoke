@@ -3,6 +3,7 @@
 //! pastes or opens the link, so it is built here, on the Mac, with every sensitive kind hidden
 //! (Hide sensitive data at its fullest, whatever the link's audience) and then cut short.
 
+use crate::item_shares::Mention;
 use crate::redact::{self, People};
 use crate::share_privacy::{Audience, Redaction};
 use regex::Regex;
@@ -23,14 +24,41 @@ pub struct Preview {
     pub text: String,
 }
 
+/// Who the text names, from what the window sends: the project's mention table `who` (agents'
+/// names and people's handles) and its members' full names, from which the redactor also finds
+/// their first names and handles.
+pub fn people(host: String, who: &[Mention], names: Vec<String>) -> People {
+    let (agents, handles): (Vec<&Mention>, Vec<&Mention>) =
+        who.iter().partition(|m| m.agent.is_some());
+    People {
+        host: Some(host),
+        agents: agents.into_iter().map(|m| m.name.clone()).collect(),
+        names: names
+            .into_iter()
+            .chain(handles.into_iter().map(|m| m.name.clone()))
+            .collect(),
+    }
+}
+
 /// The preview of a message by `author` that reads `text`, or None when either comes out empty.
-/// `people` names the host, the project's agents (both shown) and its people (hidden).
+/// The sender is named whoever they are; in the text, `people` names the host and the project's
+/// agents (both shown) and its people (hidden).
 pub fn build(author: &str, text: &str, people: People) -> Option<Preview> {
-    let redaction = Redaction::for_link(&Audience::Anyone, true).with_people(people);
+    let redaction = Redaction::for_link(&Audience::Anyone, true);
+    // Only a key, address or the like is hidden in the name, never the name itself.
+    let name = cut(&plain(&redaction.text(&unseen(author))), NAME_MAX);
     // The whole text is redacted before it is cut, so a key that straddles the cut is still caught.
-    let name = cut(&plain(&redaction.name(author)), NAME_MAX);
-    let text = cut(&plain(&redaction.text(text)), TEXT_MAX);
+    let redaction = redaction.with_people(people);
+    let text = cut(&plain(&redaction.text(&unseen(text))), TEXT_MAX);
     (!name.is_empty() && !text.is_empty()).then_some(Preview { name, text })
+}
+
+/// `text` without the characters `plain` drops, other than whitespace, so none can split a key or
+/// an address where the redactor wouldn't see it whole.
+fn unseen(text: &str) -> String {
+    static HIDING: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[[\p{Cc}\p{Cf}\p{Co}]--\s]").unwrap());
+    HIDING.replace_all(text, "").into_owned()
 }
 
 /// One line of readable text: each placeholder as `[hidden]`, each run of whitespace one space,
@@ -117,11 +145,52 @@ mod tests {
     }
 
     #[test]
-    fn shows_the_host_and_agents_by_name_and_hides_anyone_else() {
+    fn names_the_sender_whoever_sent_it() {
         assert_eq!(build("AP", "Done.", people()).unwrap().name, "AP");
         assert_eq!(build("Dragon", "Done.", people()).unwrap().name, "Dragon");
+        // An invited person, an agent that has since retired, and one shown with its handle.
         let invited = build("Dana Whitfield", "Done.", people()).unwrap();
-        assert_eq!(invited.name, HIDDEN);
+        assert_eq!(invited.name, "Dana Whitfield");
+        assert_eq!(build("Lark", "Done.", people()).unwrap().name, "Lark");
+        assert_eq!(
+            build("AP (@ap)", "Done.", people()).unwrap().name,
+            "AP (@ap)"
+        );
+        // A key or address in a name is still hidden.
+        let mailed = build("dana@example.com", "Done.", people()).unwrap();
+        assert_eq!(mailed.name, HIDDEN);
+    }
+
+    #[test]
+    fn hides_a_members_full_name_from_the_table_the_window_sends() {
+        // The window's mention table holds handles; its names hold each member's full name.
+        let who: Vec<Mention> = serde_json::from_value(serde_json::json!([
+            {"name": "AP", "agent": "claude"},
+            {"name": "Dana"},
+            {"name": "Dana-Whitfield"},
+        ]))
+        .unwrap();
+        let people = super::people("Dragon".into(), &who, vec!["Dana Whitfield".into()]);
+        let preview = build("Dragon", "Ask Dana Whitfield about her offer.", people).unwrap();
+        assert_eq!(preview.text, "Ask [hidden] about her offer.");
+    }
+
+    #[test]
+    fn a_key_split_by_a_control_character_is_still_hidden() {
+        for split in ['\u{1}', '\u{7f}', '\u{F8FF}', '\u{600}'] {
+            let key = format!("ghp_ABCD{split}EFGHIJKLMNOPQRSTUVWXYZ0123");
+            let preview = build("AP", &format!("key {key} here"), people()).unwrap();
+            assert!(
+                !preview.text.contains("ghp_"),
+                "{split:?}: {}",
+                preview.text
+            );
+            assert!(
+                !preview.text.contains("EFGH"),
+                "{split:?}: {}",
+                preview.text
+            );
+        }
     }
 
     #[test]
