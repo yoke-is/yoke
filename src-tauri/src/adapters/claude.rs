@@ -54,6 +54,8 @@ impl Adapter for Claude {
             match want.access {
                 Access::Ask => vec!["--permission-mode", "default"],
                 Access::Edit => vec!["--permission-mode", "acceptEdits"],
+                // Both, as Claude Code 2.1 takes them together: the mode, and the flag that lets
+                // a session start in it.
                 Access::Bypass => vec![
                     "--permission-mode",
                     "bypassPermissions",
@@ -346,7 +348,7 @@ mod tests {
     /// Run with `cargo-slot.sh test --lib -- --ignored the_agent_runs_in`.
     #[test]
     #[ignore = "runs this Mac's real Claude Code, pointed at an address that refuses, so no model is called"]
-    fn the_agent_runs_in_its_accesss_mode_whatever_the_persons_settings_say() {
+    fn the_agent_runs_in_its_access_mode_whatever_the_persons_settings_say() {
         // Each time the person's and the folder's settings name another mode.
         for (access, theirs, expected) in [
             (Access::Ask, "bypassPermissions", "default"),

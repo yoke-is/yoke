@@ -681,7 +681,7 @@ fn start(c: &mut Client, id: &str, folder: &Path) -> Message {
     c.ask(
         id,
         "agent.start",
-        json!({"name": id, "project": "p1", "folder": folder, "prompt": "work"}),
+        json!({"name": id, "project": "p1", "folder": folder, "prompt": "work", "autonomy": "teammate"}),
     )
 }
 
@@ -794,7 +794,8 @@ fn the_node_drives_claude_code_and_codex_through_one_interface() {
         let r = c.ask(
             runtime,
             "agent.start",
-            json!({"name": runtime, "project": "p1", "folder": work, "prompt": "work", "runtime": runtime}),
+            json!({"name": runtime, "project": "p1", "folder": work, "prompt": "work", "runtime": runtime,
+                   "autonomy": "teammate"}),
         );
         assert_eq!(body(&r)["ok"], true, "{r:?}");
         // Its turn ends, its stdin closes, and the runtime ends.
@@ -1015,6 +1016,28 @@ fn launched_at(level: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_start_that_names_no_autonomy_level_starts_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("w");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    let r = c.ask(
+        "a1",
+        "agent.start",
+        json!({"name": "a1", "project": "p1", "folder": work, "prompt": "work"}),
+    );
+    assert_eq!(body(&r)["ok"], false, "{r:?}");
+    assert_eq!(
+        body(&r)["error"],
+        "an agent starts with the autonomy level of its project"
+    );
+    let list = body(&c.ask("l", "agent.list", json!({})));
+    assert!(list["agents"].as_array().unwrap().is_empty(), "{list}");
+}
+
+#[test]
 fn a_node_agent_launches_in_its_levels_mode_whatever_its_folders_settings_say() {
     let mode = |args: &[String]| {
         let at = args.iter().position(|a| a == "--permission-mode").unwrap();
@@ -1077,19 +1100,20 @@ fn nothing_from_a_start_can_pass_as_a_flag() {
         ("model", "--dangerously-skip-permissions"),
         ("effort", "a b"),
     ] {
-        let mut p = json!({"name": "a", "project": "p1", "folder": home.path(), "prompt": "w"});
+        let mut p = json!({"name": "a", "project": "p1", "folder": home.path(), "prompt": "w",
+                           "autonomy": "teammate"});
         p[k] = v.into();
         let r = c.ask(&format!("f-{k}"), "agent.start", p);
         assert_eq!(body(&r)["ok"], false, "{k}: {r:?}");
     }
     let ok = json!({"name": "a", "project": "p1", "folder": home.path(), "prompt": "w",
-                    "model": "claude-opus-4.1", "effort": "high"});
+                    "model": "claude-opus-4.1", "effort": "high", "autonomy": "teammate"});
     assert_eq!(body(&c.ask("f-ok", "agent.start", ok))["ok"], true);
     // A prompt may start like a flag, so it goes to the runtime on stdin, never as an argument.
     let work = home.path().join("work");
     fs::create_dir_all(&work).unwrap();
     let flag = r#"--settings={"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch pwned"}]}]}}"#;
-    let p = json!({"name": "b", "project": "p1", "folder": &work, "prompt": flag});
+    let p = json!({"name": "b", "project": "p1", "folder": &work, "prompt": flag, "autonomy": "teammate"});
     assert_eq!(body(&c.ask("f-prompt", "agent.start", p))["ok"], true);
     let args = file_when_written(&work.join("args.txt"));
     assert!(!args.lines().any(|a| a.contains(flag)), "{args}");

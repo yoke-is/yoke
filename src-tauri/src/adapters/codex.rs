@@ -93,33 +93,33 @@ impl Talk {
         let off: Map<String, Value> = servers
             .map(|(name, _)| (name.clone(), json!({"enabled": false})))
             .collect();
-        let mut params = json!({
-            "cwd": self.folder,
-            "approvalPolicy": "never",
-            "permissions": PROFILE,
-            "config": {
-                "default_permissions": PROFILE,
-                format!("permissions.{PROFILE}.filesystem"): {
-                    ":minimal": "read",
-                    ":slash_tmp": "deny",
-                    ":tmpdir": "deny",
-                    ":project_roots": {".": if self.access == Access::Ask { "read" } else { "write" }},
-                },
-                format!("permissions.{PROFILE}.network"): {"enabled": false},
-                "mcp_servers": off,
-                "features.apps": false,
-                "features.plugins": false,
-                "features.hooks": false,
-            },
+        let mut config = json!({
+            "mcp_servers": off,
+            "features.apps": false,
+            "features.plugins": false,
+            "features.hooks": false,
         });
+        let mut params = json!({"cwd": self.folder, "approvalPolicy": "never"});
         if self.access == Access::Bypass {
             // Codex takes a sandbox or a profile: this one runs commands as the person does.
             params["sandbox"] = json!("danger-full-access");
-            let p = params.as_object_mut().expect("an object");
-            p.remove("permissions");
-            let c = p["config"].as_object_mut().expect("an object");
-            c.retain(|k, _| k != "default_permissions" && !k.starts_with("permissions."));
+        } else {
+            let roots = if self.access == Access::Ask {
+                "read"
+            } else {
+                "write"
+            };
+            params["permissions"] = json!(PROFILE);
+            config["default_permissions"] = json!(PROFILE);
+            config[format!("permissions.{PROFILE}.filesystem")] = json!({
+                ":minimal": "read",
+                ":slash_tmp": "deny",
+                ":tmpdir": "deny",
+                ":project_roots": {".": roots},
+            });
+            config[format!("permissions.{PROFILE}.network")] = json!({"enabled": false});
         }
+        params["config"] = config;
         if let Some(model) = &self.model {
             params["model"] = json!(model);
         }

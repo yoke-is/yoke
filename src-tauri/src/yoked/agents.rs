@@ -161,8 +161,14 @@ impl Start {
                 self.runtime
             ));
         }
-        if self.role == Role::Concierge && self.autonomy.is_none() {
-            return Err("a Concierge starts with the autonomy its person chose".into());
+        // Its level chooses what it may do without asking, so a start that names none is
+        // refused rather than given one nobody chose.
+        if self.autonomy.is_none() {
+            return Err(match self.role {
+                Role::Concierge => "a Concierge starts with the autonomy its person chose",
+                Role::Agent => "an agent starts with the autonomy level of its project",
+            }
+            .into());
         }
         Ok(())
     }
