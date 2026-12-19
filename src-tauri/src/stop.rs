@@ -472,8 +472,9 @@ impl Stop {
         }
     }
 
-    /// Record whether this Mac's node failed to take the last Stop (`true`) or took it, isn't
-    /// running, or was sent a Resume since (`false`). The bar is told when that changes.
+    /// Record whether this Mac's node failed to take the last Stop, or one that ran here isn't
+    /// running to take it (`true`), or took it, never ran here, or was sent a Resume since
+    /// (`false`). The bar is told when that changes.
     pub fn set_node_unconfirmed(&self, unconfirmed: bool) {
         if self.node_unconfirmed.swap(unconfirmed, Ordering::SeqCst) != unconfirmed {
             self.changed();
