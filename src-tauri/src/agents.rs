@@ -349,7 +349,7 @@ pub fn hire(
         &account_launch::kitchen_root(),
         account_launch::has_token,
     )?;
-    // A new agent starts below YOLO, whatever an earlier agent of its name was set to. Not for
+    // A new agent follows Settings, whatever an earlier agent of its name was set to. Not for
     // `hire_as`: a replacement on another account is the same agent, and keeps its setting.
     if hire == Hire::Hired {
         if let Err(e) = crate::agent_autonomy::forget(b.store().dir(), &project.id, name) {

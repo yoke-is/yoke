@@ -14,6 +14,7 @@ type SelectedItem = {
   id: string;
   title: string;
   text: string;
+  author?: string;
 };
 
 function canShare(project: string): boolean {
@@ -35,15 +36,18 @@ function headersIn(text: string): string {
   return headers.join("\n");
 }
 
-/** The names the project answers to now, for the link's page to draw its @-mentions as pills. */
-function mentionTable(project: string): ShareMention[] {
+/** The names the project answers to now, for the link's page to draw its @-mentions as pills, and
+ *  the full names of its people other than this Mac's, for a message's card to hide. */
+function mentionTable(project: string): { who: ShareMention[]; names: string[] } {
   const p = state.projects.find((x) => x.id === project);
-  if (!p) return [];
+  if (!p) return { who: [], names: [] };
   const status = state.status.get(project);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
   const named = roster.map((a) => ({ names: [a.name, agentName(p, a, agents.aliases[project])], backend: a.backend }));
-  const people = peopleMentions(p, named.flatMap((a) => a.names)).map((m) => ({ handle: m.handle, photo: m.person.photo }));
-  return shareMentionTable(named, people);
+  const mentions = peopleMentions(p, named.flatMap((a) => a.names));
+  const people = mentions.map((m) => ({ handle: m.handle, photo: m.person.photo }));
+  const names = mentions.filter((m) => !m.person.self).map((m) => m.person.name);
+  return { who: shareMentionTable(named, people), names };
 }
 
 let latestOpen = 0;
@@ -60,7 +64,7 @@ function copyWhenMade(): { give: (url: string | null) => void; copied: Promise<b
 
 export const itemSharePublisher = {
   canShare,
-  open({ project, kind, id, title, text }: SelectedItem, opener: HTMLButtonElement): Promise<boolean> {
+  open({ project, kind, id, title, text, author }: SelectedItem, opener: HTMLButtonElement): Promise<boolean> {
     if (!canShare(project) || !opener.isConnected) return Promise.resolve(false);
     const opening = ++latestOpen;
     const selectionIsCurrent = () => latestOpen === opening && canShare(project);
@@ -99,9 +103,15 @@ export const itemSharePublisher = {
           // Once invoked, the Mac owns the operation and keeps its result even if the dialog closes.
           return call<T>(command, { ...item, ...extra });
         };
-        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text) } : {};
+        // A message's link is made with a card preview of its sender and first words; the Mac redacts and cuts them.
+        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text), cardPreview: true } : {};
         openSecretShare({ title, ...copies, link: link ?? undefined, membersApart }, {
-          createLink: (visibility, signal) => change<SecretShareLink>("item_share_create", signal, { title, text, visibility, who: mentionTable(project) }),
+          createLink: (visibility, signal) => {
+            const { who, names } = mentionTable(project);
+            return change<SecretShareLink>("item_share_create", signal, {
+              title, text, visibility, who, ...(kind === "message" ? { author: author ?? "", people: names } : {}),
+            });
+          },
           setVisibility: (_link, visibility, signal) => change<SecretShareLink>("item_share_visibility", signal, { visibility }),
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
         // Only the click's own attempt, while its clipboard write is live, makes a link. After a sign-in

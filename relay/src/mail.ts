@@ -78,6 +78,7 @@ export class Directory extends DurableObject<MailEnv> {
       CREATE TABLE IF NOT EXISTS grants (grantee TEXT PRIMARY KEY, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, org TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS invite_emails (at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS listed (room TEXT PRIMARY KEY, at INTEGER NOT NULL);
     `);
   }
 
@@ -151,6 +152,7 @@ export class Directory extends DurableObject<MailEnv> {
    * shared item, so it holds in rooms this directory doesn't list. */
   async markDeleted(): Promise<void> {
     await this.ctx.storage.put("account_deleted", true);
+    this.sql.exec("DELETE FROM listed");
   }
 
   async accountDeleted(): Promise<boolean> {
@@ -159,6 +161,21 @@ export class Directory extends DurableObject<MailEnv> {
 
   async releaseRoom(room: string): Promise<void> {
     this.sql.exec("DELETE FROM rooms WHERE id = ?", room);
+  }
+
+  /** Notes a project to ask when listing: one this person joined or, in an invited address's object
+   *  (`invitedAt`), one that address is invited to. It grants nothing: the room says who is let in. */
+  async noteProject(room: string): Promise<void> {
+    this.sql.exec("INSERT INTO listed (room, at) VALUES (?1, ?2) ON CONFLICT (room) DO UPDATE SET at = ?2", room, Date.now());
+  }
+
+  /** Drops a project whose room said no, unless it was noted again since it was read. */
+  async dropProject(room: string, at: number): Promise<void> {
+    this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at);
+  }
+
+  async notedProjects(): Promise<{ room: string; at: number }[]> {
+    return this.sql.exec<{ room: string; at: number }>("SELECT room, at FROM listed ORDER BY at, rowid").toArray();
   }
 
   async rooms(): Promise<{ room: string; org: string; kind: string; created: number }[]> {
