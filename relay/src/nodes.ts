@@ -170,7 +170,10 @@ export class NodeHub extends DurableObject<NodeEnv> {
       try {
         do {
           this.dirty.delete(project);
-          for (const f of this.followers(project)) await this.send(project, f.node);
+          for (const f of this.followers(project)) {
+            // One node's failed read mustn't starve the rest; it catches up at the next change.
+            await this.send(project, f.node).catch((e) => console.error("node read failed:", e));
+          }
         } while (this.dirty.has(project));
       } finally {
         this.pulling.delete(project);
