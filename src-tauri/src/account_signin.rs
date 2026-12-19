@@ -9,6 +9,10 @@
 //!   ([`crate::account_launch`]); Yoke keeps only the account's id, label and folder.
 //! - Codex: `codex login --device-auth` in a fresh `CODEX_HOME`: a link and a one-time code.
 //!
+//! Settings → Accounts runs the same Claude sign-in for an account already saved ([`start`]'s
+//! `account`): its token goes into the Keychain under that account, which then runs its agents
+//! on it, and the sign-in's own folder is deleted.
+//!
 //! One sign-in at a time. A sign-in left open for [`LIMIT`] is stopped.
 
 use crate::account_launch;
@@ -53,6 +57,9 @@ pub enum Signin {
     /// Saved: hire on `account`.
     Saved {
         account: Account,
+        /// The email the sign-in was made as, when Yoke could read it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        signed_in_as: Option<String>,
     },
     Failed {
         provider: String,
@@ -72,6 +79,8 @@ struct Session {
     token: Option<String>,
     /// Signed in (Codex) and waiting for a name.
     named: bool,
+    /// The saved account this sign-in files a token for, instead of saving a new one.
+    target: Option<Account>,
     end: Option<Signin>,
 }
 
@@ -304,14 +313,29 @@ pub(crate) fn signin_env(
     env
 }
 
-/// Begin signing in to a new `provider` account, replacing any sign-in still running. `path`
-/// is the PATH Yoke gives the CLIs.
-pub fn start(store: &Store, provider: &str, path: &str) -> io::Result<Signin> {
+/// Begin signing in to a new `provider` account, or with `account` to a one-year token for that
+/// saved Claude account, replacing any sign-in still running. `path` is the PATH Yoke gives the
+/// CLIs.
+pub fn start(
+    store: &Store,
+    provider: &str,
+    path: &str,
+    account: Option<&str>,
+) -> io::Result<Signin> {
     if provider != "claude" && provider != "codex" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("unknown provider {provider}"),
         ));
+    }
+    let target = account.map(|id| accounts::find(store, id)).transpose()?;
+    if let Some(t) = &target {
+        if t.provider != "claude" || provider != "claude" || t.dir.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} can't take a token", t.label),
+            ));
+        }
     }
     let (name, program) = if provider == "claude" {
         ("Claude Code", "claude")
@@ -413,6 +437,7 @@ pub fn start(store: &Store, provider: &str, path: &str) -> io::Result<Signin> {
         started: Instant::now(),
         token: None,
         named: false,
+        target,
         end: None,
     });
     Ok(Signin::Starting {
@@ -423,7 +448,8 @@ pub fn start(store: &Store, provider: &str, path: &str) -> io::Result<Signin> {
 /// Stop a sign-in that didn't finish and delete its half-made folder.
 fn forget_folder(s: Session) {
     let dir = s.dir.clone();
-    let saved = matches!(s.end, Some(Signin::Saved { .. }));
+    // A token for a saved account leaves nothing in its own folder worth keeping.
+    let saved = matches!(s.end, Some(Signin::Saved { .. })) && s.target.is_none();
     drop(s);
     if !saved {
         let _ = std::fs::remove_dir_all(dir);
@@ -469,6 +495,11 @@ pub fn poll(store: &Store) -> io::Result<Signin> {
             s.out.lock().unwrap_or_else(|e| e.into_inner()).fill(0);
             wipe(&mut screen);
             let mut tok = tok;
+            if s.target.is_some() {
+                let end = finish_target(store, s, &tok);
+                wipe(&mut tok);
+                return Ok(end);
+            }
             return Ok(match folder_email(&s.dir) {
                 Some(email) => {
                     let end = finish(store, s, &email, Some(&tok), Some(email.clone()));
@@ -539,6 +570,7 @@ fn finish(
     token: Option<&str>,
     email: Option<String>,
 ) -> Signin {
+    let email_seen = email.clone();
     let saved = (|| -> io::Result<Account> {
         if let Some(tok) = token {
             account_launch::store_token(&s.id, label, tok)?;
@@ -561,7 +593,10 @@ fn finish(
         Ok(account) => {
             let _ = std::fs::remove_dir_all(s.dir.join(BIN));
             let _ = std::fs::remove_file(s.dir.join(URL_FILE));
-            Signin::Saved { account }
+            Signin::Saved {
+                account,
+                signed_in_as: email_seen,
+            }
         }
         Err(e) => Signin::Failed {
             provider: s.provider.clone(),
@@ -571,6 +606,82 @@ fn finish(
     s.token = None;
     s.end = Some(end.clone());
     end
+}
+
+/// File the token for the saved account the sign-in was for, after checking the browser signed
+/// in to the same login, and run that account's agents on it.
+fn finish_target(store: &Store, s: &mut Session, token: &str) -> Signin {
+    let Some(target) = s.target.clone() else {
+        return Signin::Idle;
+    };
+    let end = file_for(
+        &target,
+        &s.provider,
+        folder_email(&s.dir),
+        token,
+        |id, label, token| {
+            account_launch::store_token(id, label, token)?;
+            // A renewal whose switch then fails still has this token, so its date counts now.
+            if let Err(e) = accounts::note_token_filed(store, id) {
+                eprintln!("account sign-in: recording when {id}'s token was filed: {e}");
+            }
+            Ok(())
+        },
+        |id| accounts::use_token(store, id),
+        account_launch::delete_token,
+    );
+    let _ = std::fs::remove_dir_all(&s.dir);
+    s.end = Some(end.clone());
+    end
+}
+
+/// File `token`, signed in as `got`, for `target` with `keep` and switch the account onto it with
+/// `switch`. When switching fails, `delete` takes back a token filed for a folder login, which
+/// keeps running on its folder; a renewal keeps the new token, which works as the old one did.
+fn file_for(
+    target: &Account,
+    provider: &str,
+    got: Option<String>,
+    token: &str,
+    keep: impl FnOnce(&str, &str, &str) -> io::Result<()>,
+    switch: impl FnOnce(&str) -> io::Result<Account>,
+    delete: impl FnOnce(&str),
+) -> Signin {
+    let failed = |message: String| Signin::Failed {
+        provider: provider.into(),
+        message,
+    };
+    if let Some(message) = target_mismatch(target, got.as_deref()) {
+        return failed(message);
+    }
+    if let Err(e) = keep(&target.id, &target.label, token) {
+        return failed(e.to_string());
+    }
+    match switch(&target.id) {
+        Ok(account) => Signin::Saved {
+            account,
+            signed_in_as: got,
+        },
+        Err(e) => {
+            if !target.keychain {
+                delete(&target.id);
+            }
+            failed(e.to_string())
+        }
+    }
+}
+
+/// Why a token signed in as `got` can't be `target`'s: a different email than the one the
+/// account has signed in as. An unreadable email on either side isn't held against it.
+fn target_mismatch(target: &Account, got: Option<&str>) -> Option<String> {
+    let want = target.expected_email.as_deref()?;
+    let got = got?;
+    (!want.eq_ignore_ascii_case(got)).then(|| {
+        format!(
+            "That sign-in was {got}, but {} is {want}. Start again and sign in as {want}.",
+            target.label
+        )
+    })
 }
 
 /// Name the signed-in account (when its email wasn't readable) and save it.
@@ -619,6 +730,22 @@ pub fn code(code: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Stop a token sign-in running for saved account `id`, so it can't finish after the account
+/// stopped using a token.
+pub fn cancel_for(id: &str) {
+    let mut g = lock();
+    if is_for(g.as_ref().and_then(|s| s.target.as_ref()), id) {
+        if let Some(s) = g.take() {
+            forget_folder(s);
+        }
+    }
+}
+
+/// Whether a sign-in for `target` is one for saved account `id`: a new account's isn't.
+fn is_for(target: Option<&Account>, id: &str) -> bool {
+    target.is_some_and(|t| t.id == id)
+}
+
 /// Stop the sign-in, if one is running, and forget what it made.
 pub fn cancel() {
     if let Some(s) = lock().take() {
@@ -642,6 +769,159 @@ mod tests {
         stop_child(&mut child);
         stop_child(&mut child);
         assert_eq!(child.wait().unwrap().code(), Some(3));
+    }
+
+    #[test]
+    fn a_token_for_a_saved_account_must_be_the_same_login() {
+        let acc = Account {
+            id: "01w".into(),
+            provider: "claude".into(),
+            label: "AmForge".into(),
+            dir: "/acc/w".into(),
+            expected_email: Some("Am@Example.com".into()),
+            keychain: false,
+            keeps_folder: false,
+            token_filed_at: None,
+            keep_duplicate: false,
+            trust_projects: None,
+            trusted: Vec::new(),
+        };
+        assert_eq!(target_mismatch(&acc, Some("am@example.com")), None);
+        assert_eq!(
+            target_mismatch(&acc, Some("me@other.com")).as_deref(),
+            Some("That sign-in was me@other.com, but AmForge is Am@Example.com. Start again and sign in as Am@Example.com.")
+        );
+        assert_eq!(target_mismatch(&acc, None), None);
+        let unknown = Account {
+            expected_email: None,
+            ..acc
+        };
+        assert_eq!(target_mismatch(&unknown, Some("me@other.com")), None);
+    }
+
+    #[test]
+    fn a_token_for_a_saved_account_is_filed_then_switched_and_taken_back_only_for_a_folder_login() {
+        use std::cell::RefCell;
+        let folder = Account {
+            id: "01w".into(),
+            provider: "claude".into(),
+            label: "AmForge".into(),
+            dir: "/acc/w".into(),
+            expected_email: Some("am@example.com".into()),
+            keychain: false,
+            keeps_folder: false,
+            token_filed_at: None,
+            keep_duplicate: false,
+            trust_projects: None,
+            trusted: Vec::new(),
+        };
+        let renewing = Account {
+            keychain: true,
+            keeps_folder: true,
+            ..folder.clone()
+        };
+        let tok = "fake_token_0123456789abcdef";
+        let calls = RefCell::new(Vec::<String>::new());
+        let run = |target: &Account, got: Option<&str>, keep_ok: bool, switch_ok: bool| {
+            calls.borrow_mut().clear();
+            let end = file_for(
+                target,
+                "claude",
+                got.map(str::to_string),
+                tok,
+                |id, _, t| {
+                    assert_eq!(t, tok);
+                    calls.borrow_mut().push(format!("keep {id}"));
+                    if keep_ok {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other("Keychain refused"))
+                    }
+                },
+                |id| {
+                    calls.borrow_mut().push(format!("switch {id}"));
+                    if switch_ok {
+                        Ok(target.clone())
+                    } else {
+                        Err(io::Error::other("kitchen.json is read-only"))
+                    }
+                },
+                |id| calls.borrow_mut().push(format!("delete {id}")),
+            );
+            (end, calls.borrow().clone())
+        };
+        let (end, done) = run(&folder, Some("am@example.com"), true, true);
+        assert_eq!(done, ["keep 01w", "switch 01w"]);
+        assert!(
+            matches!(end, Signin::Saved { signed_in_as: Some(ref e), .. } if e == "am@example.com")
+        );
+        // An unreadable email is saved, and says so by naming none.
+        let (end, _) = run(&folder, None, true, true);
+        assert!(matches!(
+            end,
+            Signin::Saved {
+                signed_in_as: None,
+                ..
+            }
+        ));
+        // Another login: nothing filed.
+        let (end, done) = run(&folder, Some("me@other.com"), true, true);
+        assert!(matches!(end, Signin::Failed { .. }));
+        assert!(done.is_empty());
+        // The Keychain refused: nothing switched.
+        let (end, done) = run(&folder, Some("am@example.com"), false, true);
+        assert!(matches!(end, Signin::Failed { ref message, .. } if message == "Keychain refused"));
+        assert_eq!(done, ["keep 01w"]);
+        // The switch failed: a folder login's token is taken back; a renewal's new one stays.
+        let (_, done) = run(&folder, Some("am@example.com"), true, false);
+        assert_eq!(done, ["keep 01w", "switch 01w", "delete 01w"]);
+        let (end, done) = run(&renewing, Some("am@example.com"), true, false);
+        assert_eq!(done, ["keep 01w", "switch 01w"]);
+        assert!(
+            matches!(end, Signin::Failed { ref message, .. } if message == "kitchen.json is read-only")
+        );
+    }
+
+    #[test]
+    fn stopping_a_token_cancels_only_a_sign_in_for_that_account() {
+        let acc = |id: &str| Account {
+            id: id.into(),
+            provider: "claude".into(),
+            label: id.into(),
+            dir: format!("/acc/{id}"),
+            expected_email: None,
+            keychain: true,
+            keeps_folder: true,
+            token_filed_at: None,
+            keep_duplicate: false,
+            trust_projects: None,
+            trusted: Vec::new(),
+        };
+        assert!(is_for(Some(&acc("01w")), "01w"));
+        assert!(!is_for(Some(&acc("01x")), "01w"));
+        // Signing in to a new account is never one for a saved account.
+        assert!(!is_for(None, "01w"));
+    }
+
+    #[test]
+    fn only_a_saved_claude_folder_account_takes_a_token() {
+        let t = tempfile::tempdir().unwrap();
+        let store = Store::new(t.path().join("yoke"));
+        let path = std::env::var("PATH").unwrap_or_default();
+        for (id, provider) in [
+            ("claude-default", "claude"),
+            ("codex-default", "claude"),
+            ("codex-default", "codex"),
+        ] {
+            let e = start(&store, provider, &path, Some(id)).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{id}");
+        }
+        assert_eq!(
+            start(&store, "claude", &path, Some("nope"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]
@@ -740,7 +1020,7 @@ mod tests {
         );
         let path = format!("{}:/usr/bin:/bin", bin.display());
 
-        start(&store, "claude", &path).unwrap();
+        start(&store, "claude", &path, None).unwrap();
         let open = wait_for(&store, |s| matches!(s, Signin::Open { .. }));
         assert_eq!(
             open,
@@ -766,7 +1046,7 @@ mod tests {
         assert!(!dir.exists());
         assert_eq!(poll(&store).unwrap(), Signin::Idle);
 
-        start(&store, "codex", &path).unwrap();
+        start(&store, "codex", &path, None).unwrap();
         let open = wait_for(&store, |s| matches!(s, Signin::Open { .. }));
         assert_eq!(
             open,
@@ -783,7 +1063,7 @@ mod tests {
                 provider: "codex".into()
             }
         );
-        let Signin::Saved { account } = name(&store, "Codex work").unwrap() else {
+        let Signin::Saved { account, .. } = name(&store, "Codex work").unwrap() else {
             panic!("not saved");
         };
         assert_eq!(

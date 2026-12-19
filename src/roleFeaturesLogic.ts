@@ -26,4 +26,7 @@ const FEATURES: Record<Access, Features> = {
   viewer: { deploy: false, shipped: false, people: false, library: true, memory: false, invite: false, addAgents: false },
 };
 
+/** A project on the server has its chat, channels and Board there; the rest is kept on a Mac so far. */
+export const ON_SERVER: Features = { deploy: false, shipped: false, people: false, library: false, memory: false, invite: false, addAgents: false };
+
 export const featuresFor = (access: Access): Features => FEATURES[access];
