@@ -5,9 +5,10 @@
 // Changes from upstream: kept only the launch's arguments, settings and environment and the
 // sign-in check (`launch`, `check_login`, `login_status`); the agent runs headless (`-p` with
 // stream-json output) instead of in a terminal UI, so kitchen's plugins, status line, remote
-// control, role prompt, mailbox and folder rules are left out; and no permission mode is passed,
-// so an agent gets nothing beyond Claude Code's defaults (kitchen's `auto` and `yolo` are for an
-// agent a person approved, which needs Touch ID on a node).
+// control, role prompt, mailbox and folder rules are left out; and the permission mode is always
+// `default`, so an agent gets nothing beyond Claude Code's defaults whatever the person's settings
+// say (kitchen's `auto` and `yolo` are for an agent a person approved, which needs Touch ID on a
+// node).
 
 use super::{Adapter, Launch, Want};
 use serde_json::{json, Value};
@@ -42,6 +43,9 @@ impl Adapter for Claude {
             "--output-format".into(),
             "stream-json".into(),
             "--verbose".into(),
+            // Explicit, so no defaultMode in the person's or the folder's settings applies.
+            "--permission-mode".into(),
+            "default".into(),
             // No one is at a terminal to answer it.
             "--disallowedTools".into(),
             "AskUserQuestion".into(),
@@ -147,11 +151,12 @@ mod tests {
         assert_eq!(l.args[0], "-p");
         assert_eq!(&l.args[l.args.len() - 2..], ["--", "work"]);
         assert!(l.args.windows(2).any(|w| w == ["--model", "opus"]));
-        for risky in [
-            "--permission-mode",
-            "--dangerously-skip-permissions",
-            "--add-dir",
-        ] {
+        // Never the person's own default mode, whatever their settings say.
+        assert!(l
+            .args
+            .windows(2)
+            .any(|w| w == ["--permission-mode", "default"]));
+        for risky in ["--dangerously-skip-permissions", "--add-dir"] {
             assert!(!l.args.iter().any(|a| a == risky), "{risky}");
         }
         assert!(d.path().join("settings.json").is_file());
@@ -176,5 +181,68 @@ mod tests {
         assert!(login_status(fake(r#"{"loggedIn": true}"#), Duration::from_secs(5)).is_ok());
         let e = login_status(fake(r#"{"loggedIn": false}"#), Duration::from_secs(5));
         assert_eq!(e.unwrap_err(), "Claude Code isn't signed in on this Mac.");
+    }
+
+    /// Run with `cargo-slot.sh test --lib -- --ignored the_agent_runs_in`.
+    #[test]
+    #[ignore = "runs this Mac's real Claude Code, pointed at an address that refuses, so no model is called"]
+    fn the_agent_runs_in_the_default_mode_whatever_the_persons_settings_say() {
+        use std::io::BufRead;
+        let home = tempfile::tempdir().unwrap();
+        let work = home.path().join("work");
+        std::fs::create_dir_all(work.join(".claude")).unwrap();
+        std::fs::create_dir_all(home.path().join(".claude")).unwrap();
+        let mode = |m: &str| format!(r#"{{"permissions":{{"defaultMode":"{m}"}}}}"#);
+        std::fs::write(
+            home.path().join(".claude/settings.json"),
+            mode("bypassPermissions"),
+        )
+        .unwrap();
+        std::fs::write(
+            work.join(".claude/settings.local.json"),
+            mode("acceptEdits"),
+        )
+        .unwrap();
+        let trusted = json!({"projects": {work.canonicalize().unwrap().display().to_string():
+            {"hasTrustDialogAccepted": true}}});
+        std::fs::write(home.path().join(".claude.json"), trusted.to_string()).unwrap();
+        let want = Want {
+            id: "a1",
+            name: "Atlas",
+            prompt: "hi",
+            model: None,
+            effort: None,
+        };
+        let l = Claude.launch(&home.path().join("agent"), &want).unwrap();
+        let mut child = Command::new(&l.program)
+            .env_clear()
+            .args(&l.args)
+            .envs(&l.env)
+            .env("PATH", std::env::var("PATH").unwrap())
+            .env("HOME", home.path())
+            .env("ANTHROPIC_API_KEY", "x")
+            .env("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
+            .current_dir(&work)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        // one-shot: ends with the child's stdout.
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                let v: Value = serde_json::from_str(&line).unwrap_or_default();
+                if v["type"] == "system" && v["subtype"] == "init" {
+                    let _ = tx.send(v["permissionMode"].clone());
+                    return;
+                }
+            }
+        });
+        let got = rx.recv_timeout(Duration::from_secs(60));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(got.expect("no init line from claude"), "default");
     }
 }
