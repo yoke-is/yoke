@@ -1,6 +1,7 @@
-import { runInDurableObject } from "cloudflare:test";
+import { SELF, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { call, mockClerk, named, person, project, socket, type Msg } from "./projectFixture";
+import { Directory } from "../src/mail";
+import { BASE, call, clerk, mockClerk, named, person, project, socket, type Msg } from "./projectFixture";
 
 beforeEach(mockClerk);
 afterEach(() => {
@@ -114,6 +115,41 @@ it("doesn't tell anyone when the host removes someone who was only waiting", asy
   const wim = await p.member("wim", "collaborator", false);
   await p.rooms("DELETE", `/members/${wim.user}`);
   expect((await p.api(p.host, "GET", "/events")).body.events).toEqual([]);
+});
+
+it("doesn't make the log again for a write under way when the creator deletes their account", async () => {
+  const p = await project();
+  const ada = await p.member("ada");
+  // The room asks Clerk about her again, and the deletion lands while it waits.
+  await runInDurableObject(p.stub, (_, state) => void state.storage.sql.exec("UPDATE people SET checked = 0 WHERE id = ?", ada.user));
+  let answer!: () => void;
+  clerk.gate = new Promise((r) => (answer = r));
+  const asked = clerk.asked;
+  const write = p.api(ada, "POST", "/messages", { text: "between us" });
+  await vi.waitFor(() => expect(clerk.asked).toBeGreaterThan(asked));
+  await p.stub.closeItemShares(p.host.user);
+  answer();
+  expect(await write).toEqual({ status: 404, body: { error: "not_found" } });
+  const tables = await runInDurableObject(p.stub, (_, state) =>
+    state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name IN ('events', 'requests')").toArray());
+  expect(tables).toEqual([]);
+});
+
+it("refuses a socket opened while the creator deletes their account", async () => {
+  const p = await project();
+  let answer!: () => void;
+  const gate = new Promise<void>((r) => (answer = r));
+  // The directory answers "not deleted", and the deletion lands before the room hears it.
+  const asked = vi.spyOn(Directory.prototype, "accountDeleted").mockImplementationOnce(async () => {
+    await gate;
+    return false;
+  });
+  const opening = SELF.fetch(`${BASE}/api/projects/${p.room}/ws`, { headers: { upgrade: "websocket" } });
+  await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+  await p.stub.closeItemShares(p.host.user);
+  answer();
+  const res = await opening;
+  expect(res.status).toBe(404);
 });
 
 it("takes someone removed out of a log made before it had every table", async () => {

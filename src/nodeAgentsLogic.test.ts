@@ -11,9 +11,10 @@ describe("nodeLife", () => {
 });
 
 describe("stoppable", () => {
-  it("offers Stop only while the agent runs", () => {
+  it("offers Stop while the agent runs or is starting", () => {
     const a = { id: "a1", name: "Atlas", at: 1 };
     expect(stoppable({ ...a, life: "running" })).toBe(true);
-    expect(stoppable({ ...a, life: "exited" })).toBe(false);
+    expect(stoppable({ ...a, life: "starting" })).toBe(true);
+    for (const life of ["exited", "stopped", "unconfirmed"]) expect(stoppable({ ...a, life })).toBe(false);
   });
 });
