@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
+    "test:workerd": "node scripts/workerd-local.mjs",
     "test:preview-access": "node scripts/preview-access-local.mjs",
     "test:hosting": "node scripts/hosting-local.mjs",
     "test:hosting-setup": "node --test ../hosting/scripts/namespace.node-test.mjs",

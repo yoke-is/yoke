@@ -6,6 +6,7 @@ import { SECRET_MARKER } from "../secretRedaction";
 import { render, state } from "../app";
 import { sentAttachments } from "../attachLogic";
 import { chat, sendMessage, threadTurns } from "../chat";
+import { currentChannel } from "../components/channelsPanel";
 import { sentAttachmentStrip } from "../components/attachmentTile";
 import { parkComposer, unparkComposer } from "../components/composer";
 import { h } from "../dom";
@@ -38,6 +39,8 @@ export interface Popover {
 export function openPopover(p: Project, sel: Rect, block: string, onClosed: () => void, prepareOpening?: (text: string) => Promise<string>, subject: "selection" | "screenshot" = "selection"): Popover {
   const label = chiefLabel(p);
   const openedAt = Date.now();
+  // Opened over the chat, it asks in the channel on screen then, whose words the selection may hold.
+  const channel = state.view === "chat" ? currentChannel(p.id) : false;
   const thread = h("div", { class: "yk-pop-thread" });
   const slot = h("div", { class: "yk-pop-composer" }, h("p", { class: "muted" }, "Getting the microphone…"));
   const closeBtn = h("button", { type: "button", class: "yk-pop-close", "aria-label": "Close" }, "×");
@@ -83,7 +86,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 
   async function ask(text: string) {
     if (!state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
-    if (await sendMessage(p, text, block)) {
+    if (await sendMessage(p, text, block, true, undefined, [], channel)) {
       refresh();
       return;
     }

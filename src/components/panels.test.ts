@@ -48,6 +48,31 @@ describe("agents panel", () => {
     const { agentsPanel } = await import("./agentsPanel");
     return agentsPanel(p as never);
   }
+
+  it("lists only the agents of the channel on screen, and every agent in General", async () => {
+    const channels = [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["app"] }, { id: "c2", name: "review", at: 2, agents: ["rev", "ops"] }, { id: "c3", name: "old", at: 3, agents: ["gone"] }, { id: "c4", name: "all", at: 4 }];
+    call.mockImplementation(async (...a: unknown[]) => (a[0] === "channels_list" ? { channels, placed: {} } : null));
+    try {
+      const { channelsOf, choose } = await import("./channelsPanel");
+      channelsOf("p");
+      await vi.waitFor(() => expect(channelsOf("p").channels).toHaveLength(5));
+      const shown = async (channel: string) => {
+        choose("p", channel);
+        const el = await panel();
+        return [el.querySelector("h2")!.textContent, ...[...el.querySelectorAll(".agent .name")].map((n) => n.textContent)];
+      };
+      const everyone = await shown("general");
+      expect(everyone[0]).toBe("Agents in Yoke");
+      expect(everyone).toHaveLength(5);
+      expect(await shown("c1")).toEqual(["Agents in #build", "app"]);
+      expect((await shown("c2")).sort()).toEqual(["Agents in #review", "ops", "rev"]);
+      expect(await shown("c3")).toEqual(["Agents in #old"]);
+      expect((await panel()).textContent).toContain("None of this channel's agents are in the project now.");
+      expect(await shown("c4")).toEqual(everyone);
+    } finally {
+      call.mockImplementation(async () => null);
+    }
+  });
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name)!;
   it("groups two people's agents under a header per person, for the host and for a guest", async () => {
     const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
@@ -475,7 +500,7 @@ describe("agents panel", () => {
     expect(el.querySelector(".hover-acts")).toBeNull();
     expect(css).not.toContain("hover-acts");
     expect(row(el, "Concierge").querySelector(".more-btn")).toBeNull();
-    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Instructions", "Reset instructions", "Autonomy", "Retire"]);
+    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
     click(row(await panel(), "rev").querySelector("button.name"));
     expect((await panel()).querySelector<HTMLInputElement>("form.agent-rename input")!.value).toBe("rev");
   });
@@ -568,7 +593,7 @@ describe("agents panel", () => {
     await pick("rev", "Keep");
     el = await panel();
     expect(row(el, "rev").querySelector(".ring, .now")).toBeNull();
-    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
+    expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
     expect(JSON.parse(saved.get("yoke.kept")!)).toEqual(["p:rev"]);
     vi.unstubAllGlobals();
   });
@@ -583,13 +608,13 @@ describe("agents panel", () => {
     try {
       let el = await panel();
       expect(row(el, "rev").querySelector(".ring, .retire-line, .menu-note")).toBeNull();
-      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Keep", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
+      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Keep", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
       // A staffed agent at work has nothing to keep it from yet.
       expect((await menuOf("app")).map((b) => b.textContent)).not.toContain("Keep");
       await pick("rev", "Keep");
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("autoscale_kept", { kept: ["p:rev"] }));
       el = await panel();
-      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
+      expect((await menuOf("rev")).map((b) => b.textContent)).toEqual(["Auto-retire", "Keep paused on its limit", "Instructions", "Reset instructions", "Autonomy", "Retire"]);
       await pick("rev", "Auto-retire");
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("autoscale_kept", { kept: [] }));
       expect((await menuOf("rev")).map((b) => b.textContent)).toContain("Keep");

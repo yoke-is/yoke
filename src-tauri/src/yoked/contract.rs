@@ -57,8 +57,8 @@ pub fn program_arguments(home: &Path) -> Vec<String> {
     vec![binary(home).to_string_lossy().into_owned(), "run".into()]
 }
 
-/// The launchd agent: started at login and restarted whenever it exits, except after a clean
-/// exit (an unpaired `yoked` exits 0 and stays down).
+/// The launchd agent, one per account (in `gui/<uid>`): started at login and restarted whenever
+/// it exits, except after a clean exit (a second `yoked` that finds the lock held exits 0).
 pub fn launchd_plist(home: &Path) -> String {
     let args: String = program_arguments(home)
         .iter()
@@ -90,16 +90,25 @@ fn xml_escape(s: &str) -> String {
 pub const MACHINE_FILE: &str = "machine.json";
 pub const CALL_SOCKET: &str = "call.sock";
 
-/// `machine.json`, written by pairing, read by `yoked` at each start. With none, this Mac isn't
-/// paired and `yoked` exits 0.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `machine.json`, written by pairing over SSH, read by `yoked` at each start. With none, `yoked`
+/// runs this Mac's own agents with the defaults.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
-    /// Who paired this Mac: the owner's Clerk user id.
+    /// Who paired this Mac: the public key of their own Mac's node, as `Connected::key` writes it;
+    /// empty for a node no other Mac paired.
+    #[serde(default)]
     pub owner: String,
     /// The folders of the projects paired with this Mac, absolute paths.
     #[serde(default)]
     pub projects: Vec<String>,
+    /// How long a stopped agent's processes get to exit before they are killed;
+    /// [`STOP_GRACE_SECS`] when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_grace_secs: Option<u64>,
 }
+
+/// The default of [`Machine::stop_grace_secs`].
+pub const STOP_GRACE_SECS: u64 = 5;
 
 impl Machine {
     /// `Ok(None)` when there is no `machine.json`.
@@ -276,6 +285,10 @@ pub struct Connected {
     pub mac: String,
     /// The methods this node takes; a client sends no others.
     pub methods: Vec<String>,
+    /// The node's own Ed25519 public key, in unpadded base64url; none when the node can't read
+    /// it from its Mac's Keychain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// The version both sides use: the newest in common, if any.
@@ -356,7 +369,7 @@ mod tests {
     #[test]
     fn machine_json_and_launchd_are_fixed() {
         let m: Machine =
-            serde_json::from_value(json!({"owner": "user_1", "projects": ["/p"]})).unwrap();
+            serde_json::from_value(json!({"owner": "a2V5", "projects": ["/p"]})).unwrap();
         assert_eq!(m.projects, vec!["/p"]);
         let home = Path::new("/Users/a");
         assert_eq!(

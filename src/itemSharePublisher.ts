@@ -2,6 +2,7 @@ import { agentName } from "./agentLogic";
 import { agents } from "./agents";
 import { call, showNotice, state } from "./app";
 import { writeClipboard } from "./components/copyButton";
+import { rereadMadeBefore } from "./components/madeBeforeHide";
 import { openSecretShare, type SecretShareLink } from "./components/secretShare";
 import { shareMentionTable, type ShareMention } from "./itemShareMentionsLogic";
 import { peopleMentions } from "./people";
@@ -14,6 +15,7 @@ type SelectedItem = {
   id: string;
   title: string;
   text: string;
+  author?: string;
 };
 
 function canShare(project: string): boolean {
@@ -35,15 +37,18 @@ function headersIn(text: string): string {
   return headers.join("\n");
 }
 
-/** The names the project answers to now, for the link's page to draw its @-mentions as pills. */
-function mentionTable(project: string): ShareMention[] {
+/** The names the project answers to now, for the link's page to draw its @-mentions as pills, and
+ *  the full names of its people other than this Mac's, for a message's card to hide. */
+function mentionTable(project: string): { who: ShareMention[]; names: string[] } {
   const p = state.projects.find((x) => x.id === project);
-  if (!p) return [];
+  if (!p) return { who: [], names: [] };
   const status = state.status.get(project);
   const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
   const named = roster.map((a) => ({ names: [a.name, agentName(p, a, agents.aliases[project])], backend: a.backend }));
-  const people = peopleMentions(p, named.flatMap((a) => a.names)).map((m) => ({ handle: m.handle, photo: m.person.photo }));
-  return shareMentionTable(named, people);
+  const mentions = peopleMentions(p, named.flatMap((a) => a.names));
+  const people = mentions.map((m) => ({ handle: m.handle, photo: m.person.photo }));
+  const names = mentions.filter((m) => !m.person.self).map((m) => m.person.name);
+  return { who: shareMentionTable(named, people), names };
 }
 
 let latestOpen = 0;
@@ -60,7 +65,7 @@ function copyWhenMade(): { give: (url: string | null) => void; copied: Promise<b
 
 export const itemSharePublisher = {
   canShare,
-  open({ project, kind, id, title, text }: SelectedItem, opener: HTMLButtonElement): Promise<boolean> {
+  open({ project, kind, id, title, text, author }: SelectedItem, opener: HTMLButtonElement): Promise<boolean> {
     if (!canShare(project) || !opener.isConnected) return Promise.resolve(false);
     const opening = ++latestOpen;
     const selectionIsCurrent = () => latestOpen === opening && canShare(project);
@@ -97,12 +102,23 @@ export const itemSharePublisher = {
           signal.throwIfAborted();
           if (!selectionIsCurrent() || !sameAccount()) throw new Error("The shared item is no longer selected.");
           // Once invoked, the Mac owns the operation and keeps its result even if the dialog closes.
-          return call<T>(command, { ...item, ...extra });
+          // The notice of links made before Hide sensitive data reads what the Mac holds after it.
+          return call<T>(command, { ...item, ...extra }).finally(() => void rereadMadeBefore());
         };
-        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text) } : {};
+        // A message's link is made with a card preview of its sender and first words; the Mac redacts and cuts them.
+        const copies = kind === "message" ? { textBlock: text, headers: headersIn(text), cardPreview: true } : {};
+        // What the Mac seals the item from: a message's own words and sender, and the names the project
+        // answers to, so Hide sensitive data shows the host and agents and hides the project's people.
+        const words = () => {
+          const { who, names } = mentionTable(project);
+          return { title, text, who, people: names, ...(kind === "message" ? { author: author ?? "" } : {}) };
+        };
         openSecretShare({ title, ...copies, link: link ?? undefined, membersApart }, {
-          createLink: (visibility, signal) => change<SecretShareLink>("item_share_create", signal, { title, text, visibility, who: mentionTable(project) }),
-          setVisibility: (_link, visibility, signal) => change<SecretShareLink>("item_share_visibility", signal, { visibility }),
+          createLink: (visibility, hide, signal) =>
+            change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide }),
+          // A message's link may be made again from its words, sealed for its new audience.
+          setVisibility: (_link, visibility, hide, signal) =>
+            change<SecretShareLink>("item_share_visibility", signal, { ...words(), visibility, hide }),
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
         // Only the click's own attempt, while its clipboard write is live, makes a link. After a sign-in
         // the person may have moved on, so the dialog waits for them to press Create link.

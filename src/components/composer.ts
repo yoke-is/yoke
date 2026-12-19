@@ -6,7 +6,7 @@ import { beadLabel } from "../boardLogic";
 import { call, render, setMode, setView, state } from "../app";
 import { botSuggestions } from "../bots";
 import { andList } from "../addAgent";
-import { chat, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
+import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
 import { codeRanges } from "../markdown";
@@ -34,13 +34,14 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
-import { ONLY_GENERAL, channelTag, readChannels, type Channel } from "../channelsLogic";
+import { channelsOf } from "./channelsPanel";
+import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
 import { pastedPill } from "./pastedPill";
-import { guestShutOut, isGuestIn, ownProjects, roleIn } from "../role";
+import { guestShutOut, isGuestIn, onServer, ownProjects, roleIn } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 
@@ -77,8 +78,8 @@ function menuDataFor(p: Project, then: () => void): MenuData {
     menuReads.add(p.id);
     const quiet = <T,>(cmd: string, fallback: T) => call<T>(cmd, { id: p.id }).catch(() => fallback);
     void Promise.all([
-      // An invited person's project has General alone, and channels_list is the host's.
-      isGuestIn(p.id) ? Promise.resolve<unknown>(ONLY_GENERAL) : quiet<unknown>("channels_list", null),
+      // channels_list is the host's.
+      isGuestIn(p.id) ? Promise.resolve<unknown>(null) : quiet<unknown>("channels_list", null),
       quiet<LibraryItem[]>("library_list", []),
       isGuestIn(p.id) ? Promise.resolve([] as SavedMemory[]) : quiet<SavedMemory[]>("memories_list", []),
     ]).then(([channels, library, memories]) => {
@@ -93,8 +94,9 @@ function menuDataFor(p: Project, then: () => void): MenuData {
       then();
     });
   }
-  // A guest's one chat needs no reading, so it doesn't wait for the host's Library.
-  return had ?? { at: 0, chats: isGuestIn(p.id) ? ONLY_GENERAL.channels : [], library: [], memories: [] };
+  const data = had ?? { at: 0, chats: [], library: [], memories: [] };
+  // An invited person's channels need no reading: the ones shared with them now.
+  return isGuestIn(p.id) ? { ...data, chats: channelsOf(p.id).channels } : data;
 }
 
 /** A memory's row name: its first words, on one line. */
@@ -258,7 +260,8 @@ export function composer(p: Project): HTMLElement {
   built.vc.refresh();
   if (!current) take(built, p);
   else if (current.id !== p.id && !switching) void switchTo(built);
-  else if (current.id === p.id && current !== p) label(built, (current = p));
+  // Each draw: switching channels can change who the box writes to.
+  else if (current.id === p.id) label(built, (current = p));
   return built.wrap;
 }
 
@@ -381,14 +384,16 @@ function withRef(id: string | undefined, text: string): string {
   return id ? [`re: ${id}`, text].filter(Boolean).join(" ") : text;
 }
 
-/** Who the box writes to, by the Concierge's name as it is now. */
+/** Who the box writes to: the Concierge, by its name as it is now, or the agent a channel has instead. */
 function label(b: Built, p: Project) {
   const guest = isGuestIn(p.id);
   // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
   const canSteer = roleIn(p.id) === "host";
   const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
-  b.text.placeholder = `Message ${conciergeName(p)}${hint}`;
-  withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${conciergeName(p)}`, p));
+  // With no agent named, a message in a project on the server is to its people: it has no Concierge.
+  const to = composerAgent(p)?.label ?? (onServer(p.id) ? p.name : conciergeName(p));
+  b.text.placeholder = `Message ${to}${hint}`;
+  withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }
 
 /**
@@ -603,7 +608,7 @@ function build(): Built {
       if (steer && (references.length || pasted.length || reply || outgoing.sent.length)) throw { kind: "send", message: "Steer sends words only. Remove what's attached, or press Enter to queue the message." };
       try {
         const sketches = outgoing.sent.flatMap((f) => f.path !== undefined && f.sketch ? [f.sketch] : []);
-        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches);
+        ok = steer ? await steerMessage(p, text) : await sendMessage(p, outgoing.message, reply ? encodeReply(reply) : undefined, true, text, sketches, true);
       } catch (error) {
         failed = { error };
       }
@@ -694,8 +699,8 @@ function build(): Built {
     menuFor = p.id;
     const data = menuDataFor(p, () => {
       // Draw again with what the read brought while the same mention is being typed, even if
-      // nothing matched before it came.
-      if (built === b && current === p && openAt === at.start) suggest(rowKey(rows[selected]));
+      // nothing matched before it came. By id: reading the project list again replaces the object.
+      if (built === b && current?.id === p.id && openAt === at.start) suggest(rowKey(rows[selected]));
     });
     const groups = menuGroups(choicesFor(at.query, !text.value.slice(0, at.start).trim(), data), opened);
     rows = menuRows(groups);
@@ -806,8 +811,11 @@ function build(): Built {
     if (attachImages(e.dataTransfer)) e.preventDefault();
   });
   text.addEventListener("blur", () => {
-    hide();
     steerNext = false;
+    // The window lost focus, not the box.
+    if (document.activeElement === text) hide();
+    // Chrome also blurs the box when a draw moves it. keepingFocus has focused it again once that's done.
+    else queueMicrotask(() => document.activeElement !== text && hide());
   });
   // The Send button queues, whatever ⌥↩ was pressed before it.
   vc.el.addEventListener("click", (e) => {

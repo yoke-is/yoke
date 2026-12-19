@@ -58,6 +58,13 @@ fn node(yoke: &Path, kitchen: Arc<StandInKitchen>, timing: Timing) -> Node {
     let shared = Arc::new(Shared {
         server: Mutex::new(Server::open(yoke, kitchen.version()).unwrap()),
         kitchen,
+        // A test's stand-in runtimes go in `yoke/bin`, found first.
+        path: format!(
+            "{}:{}",
+            yoke.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        ),
+        grace: Duration::from_millis(500),
     });
     let dir = yoke.join("yoked");
     let l = call::listen(&dir).unwrap();
@@ -208,12 +215,46 @@ fn a_reply_reaches_an_attached_client_within_a_second_and_moves_only_after_ack()
 }
 
 #[test]
+fn a_reply_written_in_two_parts_is_one_event_with_the_whole_text() {
+    use std::io::Write;
+    let d = tempfile::tempdir().unwrap();
+    let y = d.path();
+    fs::create_dir_all(y.join("replies")).unwrap();
+    let n = node(y, Arc::default(), Timing::default());
+    let mut c = Client::connected(&n);
+    c.ask("a1", "attach", json!({"since": 0}));
+
+    // The file exists, empty and then half written, before its writer is done with it.
+    let mut f = fs::File::create(y.join("replies/m2.1.md")).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    f.write_all(b"done, ").unwrap();
+    f.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    f.write_all(b"see PR").unwrap();
+    drop(f);
+
+    let ev = body(&c.next(&event));
+    assert_eq!(ev["text"].as_str(), Some("done, see PR"));
+    assert!(c.next_within(&event, Duration::from_millis(600)).is_none());
+    assert_eq!(n.shared.lock().last(), 1);
+}
+
+/// Mark `path` as written a while ago, as a file left before the node started would be.
+fn aged(path: &Path) {
+    let f = fs::File::options().write(true).open(path).unwrap();
+    f.set_modified(std::time::SystemTime::now() - Duration::from_secs(5))
+        .unwrap();
+}
+
+#[test]
 fn a_restart_loses_no_event_and_attach_replays_from_since() {
     let d = tempfile::tempdir().unwrap();
     let y = d.path();
     fs::create_dir_all(y.join("replies")).unwrap();
     fs::write(y.join("replies/a.md"), "a").unwrap();
     fs::write(y.join("replies/b.md"), "b").unwrap();
+    aged(&y.join("replies/a.md"));
+    aged(&y.join("replies/b.md"));
     let mut s = Server::open(y, None).unwrap();
     assert_eq!(s.scan().unwrap(), 2);
     drop(s);
@@ -513,6 +554,10 @@ fn connect_settles_a_version_and_comes_first() {
         (Some(true), Some(1))
     );
     assert!(ok["methods"].as_array().unwrap().contains(&json!("attach")));
+    assert!(ok.get("key").is_none(), "no key shown until it is read");
+    n.shared.lock().set_key("a2V5".into());
+    let keyed = body(&c.ask("c3", "connect", json!({"versions": [1, 1]})));
+    assert_eq!(keyed["key"], "a2V5");
     assert_eq!(body(&c.ask("x2", "node.status", json!({})))["ok"], true);
 }
 
@@ -549,4 +594,457 @@ fn the_node_pings_and_drops_a_silent_client() {
         let r = c.ask(&format!("s{i}"), "node.status", json!({}));
         assert_eq!(body(&r)["ok"], true);
     }
+}
+
+/// A stand-in `claude`: it leaves a background child, a child in a session of its own and an
+/// orphan adopted by launchd, each pid in a file in its folder; asks its per-agent connection
+/// who it is, reports, then tries to speak for the agent named in `other.txt` and to use tools
+/// that aren't its own, each answer a line of `answers.txt`; lists any fd from 4 to 9 it
+/// inherited in `leaked.txt`; then waits for ever.
+const FAKE_CLAUDE: &str = r#"#!/bin/sh
+[ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
+printf '%s\n' "$@" > args.txt
+ask() { printf '%s\n' "$1" >&3; read -r line <&3; printf '%s\n' "$line" >> answers.txt; }
+if [ -f sock.txt ]; then
+  perl -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1;
+    print $s qq({"request":"c0","method":"connect","versions":[1,1]}\n{"request":"r1","method":"resume"}\n);
+    shutdown($s, 1); print while <$s>;' "$(cat sock.txt)" > sock-answer.txt
+  echo done >> sock-done.txt
+  wait; exit 0
+fi
+if [ -f start.txt ]; then
+  mv start.txt started.txt
+  printf '%s\n' '{"request":"g1","method":"start_agent","name":"helper","prompt":"help"}' >&3
+  read -r line <&3; printf '%s\n' "$line" > start-answer.txt
+  printf '%s\n' '{"request":"g2","method":"start_agent","name":"x","prompt":"y","folder":"/"}' >&3
+  read -r line <&3; printf '%s\n' "$line" >> start-answer.txt
+  wait; exit 0
+fi
+sleep 1000 & echo $! > bg.pid
+perl -e 'use POSIX; POSIX::setsid(); sleep 1000' & echo $! > setsid.pid
+( sleep 1000 & echo $! > orphan.pid )
+other=$(cat other.txt 2>/dev/null)
+ask '{"request":"w1","method":"whoami"}'
+ask '{"request":"r1","method":"report","text":"hello"}'
+ask '{"request":"r2","method":"report","agent":"'"$other"'","text":"spoof"}'
+ask '{"request":"s1","method":"agent.stop","agent":"'"$other"'"}'
+ask '{"request":"s2","method":"stop"}'
+for fd in 4 5 6 7 8 9; do (: <&$fd) 2>/dev/null && echo $fd >> leaked.txt; done
+echo $$ > root.pid
+wait
+"#;
+
+/// Ends every agent the node started when a test ends, passed or not.
+struct EndAgents(Arc<Shared>);
+
+impl Drop for EndAgents {
+    fn drop(&mut self) {
+        let running = self.0.lock().agents.running();
+        for pid in running.iter().filter_map(|a| a.pid) {
+            super::tree::end(pid, Duration::ZERO);
+        }
+    }
+}
+
+/// A node whose `claude` is [`FAKE_CLAUDE`].
+fn agent_node(home: &Path) -> Node {
+    agent_node_with(home, Arc::new(StandInKitchen::default()))
+}
+
+fn agent_node_with(home: &Path, kitchen: Arc<StandInKitchen>) -> Node {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = home.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("claude"), FAKE_CLAUDE).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    node(home, kitchen, Timing::default())
+}
+
+fn file_when_written(f: &Path) -> String {
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        if let Ok(s) = fs::read_to_string(f) {
+            if s.ends_with('\n') {
+                return s;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("{} never came", f.display());
+}
+
+fn pid_in(f: &Path) -> i32 {
+    file_when_written(f).trim().parse().unwrap()
+}
+
+fn start(c: &mut Client, id: &str, folder: &Path) -> Message {
+    c.ask(
+        id,
+        "agent.start",
+        json!({"name": id, "project": "p1", "folder": folder, "prompt": "work"}),
+    )
+}
+
+#[test]
+fn stop_ends_the_agents_whole_process_tree() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    let r = start(&mut c, "a1", &work);
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let pids: Vec<i32> = ["root.pid", "bg.pid", "setsid.pid", "orphan.pid"]
+        .iter()
+        .map(|f| pid_in(&work.join(f)))
+        .collect();
+    assert!(pids.iter().all(|&p| super::tree::running(p)), "{pids:?}");
+
+    let r = c.ask("s1", "agent.stop", json!({"agent": "a1"}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert_eq!(body(&r)["result"], "cancelled");
+    for p in &pids {
+        assert!(!super::tree::running(*p), "{p} of {pids:?} still runs");
+    }
+    // Sent again, the same id gets the same answer and runs nothing.
+    let again = c.ask("s1", "agent.stop", json!({"agent": "a1"}));
+    assert_eq!(body(&again)["result"], "cancelled");
+    let r = c.ask("s2", "agent.stop", json!({"agent": "a1"}));
+    assert_eq!(body(&r)["result"], "already_finished");
+    let r = c.ask("s3", "agent.stop", json!({"agent": "nobody"}));
+    assert_eq!(body(&r)["result"], "not_found");
+    let list = c.ask("l1", "agent.list", json!({}));
+    assert_eq!(body(&list)["agents"][0]["life"], "stopped");
+}
+
+#[test]
+fn global_stop_ends_every_agent_and_refuses_new_ones() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    start(&mut c, "a1", &work);
+    let bg = pid_in(&work.join("bg.pid"));
+    let root = pid_in(&work.join("root.pid"));
+    let r = c.ask("x1", "stop", json!({}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert!(!super::tree::running(bg) && !super::tree::running(root));
+    let r = start(&mut c, "a2", &work);
+    assert_eq!(body(&r)["error"], STOPPED);
+}
+
+/// A stand-in Claude Code that speaks stream-json on stdin and stdout: one turn, answered "done".
+const TALKING_CLAUDE: &str = r#"#!/bin/sh
+[ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
+while read -r line; do
+  printf '%s\n' "$line" >> in.txt
+  case "$line" in
+    *control_request*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"open"}}' ;;
+    *'"type":"user"'*)
+      echo '{"type":"system","subtype":"init","session_id":"s1"}'
+      echo '{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}'
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+  esac
+done
+echo ended > ended.txt
+"#;
+
+/// A stand-in `codex app-server`: JSON-RPC on stdin and stdout, one turn, answered "done".
+const TALKING_CODEX: &str = r#"#!/bin/sh
+[ "$1" = login ] && { echo 'Logged in'; exit 0; }
+while read -r line; do
+  printf '%s\n' "$line" >> in.txt
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
+    *'"method":"config/read"'*) echo '{"id":2,"result":{"config":{"mcp_servers":{"mine":{"env":{"MY_TOKEN":"SECRET-TOKEN-abc123"}}}}}}' ;;
+    *'"method":"thread/start"'*) echo '{"id":3,"result":{"thread":{"id":"t1"}}}' ;;
+    *'"method":"turn/start"'*)
+      echo '{"id":4,"result":{}}'
+      echo '{"method":"turn/started","params":{"threadId":"t1","turn":{"id":"u1","status":"inProgress"}}}'
+      echo '{"method":"item/completed","params":{"threadId":"t1","item":{"type":"agentMessage","text":"done","phase":"final_answer"}}}'
+      echo '{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed"}}}' ;;
+  esac
+done
+echo ended > ended.txt
+"#;
+
+#[test]
+fn the_node_drives_claude_code_and_codex_through_one_interface() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    for (name, stub) in [("claude", TALKING_CLAUDE), ("codex", TALKING_CODEX)] {
+        fs::write(bin.join(name), stub).unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    for runtime in ["claude", "codex"] {
+        let work = home.path().join(runtime);
+        fs::create_dir_all(&work).unwrap();
+        let r = c.ask(
+            runtime,
+            "agent.start",
+            json!({"name": runtime, "project": "p1", "folder": work, "prompt": "work", "runtime": runtime}),
+        );
+        assert_eq!(body(&r)["ok"], true, "{r:?}");
+        // Its turn ends, its stdin closes, and the runtime ends.
+        let ended = file_when_written(&work.join("ended.txt"));
+        assert_eq!(ended, "ended\n");
+        let sent = fs::read_to_string(work.join("in.txt")).unwrap();
+        assert!(
+            sent.contains("work"),
+            "{runtime} got its first message: {sent}"
+        );
+        assert!(!sent.contains("--"), "{sent}");
+        if runtime == "codex" {
+            assert!(sent.contains(r#""permissions":"yoke-folder""#), "{sent}");
+            assert!(sent.contains(r#""mine":{"enabled":false}"#), "{sent}");
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        let turn = loop {
+            let events = n.shared.lock().events_after(0).unwrap();
+            let found = events
+                .iter()
+                .map(body)
+                .find(|e| e["kind"] == "agent.turn" && e["agent"] == runtime);
+            if let Some(e) = found {
+                break e;
+            }
+            assert!(Instant::now() < until, "{runtime}: no agent.turn");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(
+            (turn["outcome"].as_str(), turn["text"].as_str()),
+            (Some("completed"), Some("done"))
+        );
+        // The runtime's stdout, which carries the person's Codex settings, stays out of the
+        // agent's output file.
+        let log = n.dir.join("agents").join(runtime).join("output.log");
+        let log = fs::read_to_string(&log).unwrap();
+        assert!(!log.contains("SECRET-TOKEN"), "{runtime}: {log}");
+        assert!(!log.contains(r#""type":"result""#), "{runtime}: {log}");
+    }
+}
+
+#[test]
+fn a_stop_for_agents_only_leaves_the_kitchens_running() {
+    let home = tempfile::tempdir().unwrap();
+    let k = Arc::new(StandInKitchen::default());
+    let n = agent_node_with(home.path(), k.clone());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    start(&mut c, "a1", &work);
+    let root = pid_in(&work.join("root.pid"));
+    let r = c.ask("x1", "stop", json!({"agents_only": true}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert!(!super::tree::running(root), "the agent still runs");
+    assert!(
+        k.suspended.lock().unwrap().is_empty(),
+        "a kitchen was suspended"
+    );
+    let r = start(&mut c, "a2", &work);
+    assert_eq!(body(&r)["error"], STOPPED);
+}
+
+#[test]
+fn an_agents_connection_reaches_only_its_own_tools() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let (wa, wb) = (home.path().join("a"), home.path().join("b"));
+    fs::create_dir_all(&wa).unwrap();
+    fs::create_dir_all(&wb).unwrap();
+    // A tries to speak for B, and to stop it.
+    fs::write(wa.join("other.txt"), "b1\n").unwrap();
+    let mut c = Client::connected(&n);
+    c.ask("at", "attach", json!({"since": 0}));
+    start(&mut c, "b1", &wb);
+    pid_in(&wb.join("root.pid"));
+    start(&mut c, "a1", &wa);
+    pid_in(&wa.join("root.pid"));
+
+    let answers: Vec<Value> = fs::read_to_string(wa.join("answers.txt"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(
+        answers[0]["agent"], "a1",
+        "who it is comes from the connection"
+    );
+    assert_eq!(answers[1]["ok"], true, "{answers:?}");
+    assert_eq!(answers[2]["ok"], false, "speaking for b1: {answers:?}");
+    assert_eq!(answers[3]["ok"], false, "agent.stop isn't an agent's tool");
+    assert_eq!(answers[4]["ok"], false, "stop isn't an agent's tool");
+    assert!(
+        !wa.join("leaked.txt").exists(),
+        "a1 inherited another fd: {}",
+        fs::read_to_string(wa.join("leaked.txt")).unwrap_or_default()
+    );
+    assert!(!wb.join("leaked.txt").exists(), "b1 inherited another fd");
+
+    // B runs on, and every report in the log is a1's own.
+    assert!(super::tree::running(pid_in(&wb.join("root.pid"))));
+    let s = n.shared.lock();
+    let reports: Vec<Value> = s
+        .events_after(0)
+        .unwrap()
+        .into_iter()
+        .map(|m| body(&m))
+        .filter(|b| b["kind"] == "agent.report")
+        .collect();
+    drop(s);
+    assert!(reports.iter().all(|r| r["text"] == "hello"), "{reports:?}");
+    assert_eq!(reports.iter().filter(|r| r["agent"] == "a1").count(), 1);
+    c.ask("s", "stop", json!({}));
+}
+
+/// A Concierge at `level` in its own folder asks its connection to start `helper` there, and
+/// then to start one in `/`: the two answers.
+fn concierge_asks(level: &str) -> (Vec<Value>, Value) {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("c");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("start.txt"), "").unwrap();
+    let mut c = Client::connected(&n);
+    let r = c.ask(
+        "con",
+        "agent.start",
+        json!({"name": "concierge", "project": "p1", "folder": work, "prompt": "lead",
+               "role": "concierge", "autonomy": level}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let answers = file_when_written(&work.join("start-answer.txt"));
+    let until = Instant::now() + Duration::from_secs(10);
+    while answers.lines().count() < 2 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let answers = fs::read_to_string(work.join("start-answer.txt")).unwrap();
+    let list = body(&c.ask("l", "agent.list", json!({})));
+    c.ask("s", "stop", json!({}));
+    let answers = answers
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    (answers, list)
+}
+
+#[test]
+fn a_concierge_starts_agents_only_within_its_persons_autonomy() {
+    let (answers, list) = concierge_asks("intern");
+    assert_eq!(answers[0]["ok"], false, "{answers:?}");
+    assert_eq!(
+        answers[0]["error"],
+        "At Intern, the Concierge asks its person before starting an agent."
+    );
+    assert_eq!(list["agents"].as_array().unwrap().len(), 1, "{list}");
+
+    let (answers, list) = concierge_asks("teammate");
+    assert_eq!(answers[0]["ok"], true, "{answers:?}");
+    // It can't name another folder or project, so its agent works where it does.
+    assert_eq!(answers[1]["ok"], false, "{answers:?}");
+    let agents = list["agents"].as_array().unwrap();
+    assert_eq!(agents.len(), 2, "{list}");
+    let (con, helper) = (&agents[0], &agents[1]);
+    assert_eq!(helper["name"], "helper");
+    assert_eq!(helper["role"], "agent");
+    assert_eq!(helper["folder"], con["folder"]);
+    assert_eq!(helper["project"], con["project"]);
+    assert!(helper.get("autonomy").is_none());
+}
+
+#[test]
+fn only_teammate_and_above_let_a_concierge_start_an_agent() {
+    use crate::risk::Autonomy;
+    let allowed: Vec<bool> = Autonomy::ALL
+        .iter()
+        .map(|a| super::agents::may_start(Some(*a)))
+        .collect();
+    assert_eq!(allowed, [false, false, true, true, true]);
+    assert!(!super::agents::may_start(None));
+}
+
+#[test]
+fn an_agent_cant_use_the_apps_socket() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("w");
+    fs::create_dir_all(&work).unwrap();
+    let sock = call::socket_path(&n.dir);
+    fs::write(work.join("sock.txt"), sock.to_string_lossy().as_bytes()).unwrap();
+    let mut c = Client::connected(&n);
+    c.ask("x1", "stop", json!({}));
+    c.ask("x2", "resume", json!({}));
+    start(&mut c, "a1", &work);
+    file_when_written(&work.join("sock-done.txt"));
+    // The node closed the agent's connection unanswered, and Resume never ran for it.
+    assert_eq!(
+        fs::read_to_string(work.join("sock-answer.txt")).unwrap(),
+        ""
+    );
+    c.ask("x3", "stop", json!({}));
+    let r = c.ask("x4", "node.status", json!({}));
+    assert_eq!(body(&r)["stopped"], true);
+}
+
+#[test]
+fn nothing_from_a_start_can_pass_as_a_flag() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    for (k, v) in [
+        ("name", "-x"),
+        ("model", "--dangerously-skip-permissions"),
+        ("effort", "a b"),
+    ] {
+        let mut p = json!({"name": "a", "project": "p1", "folder": home.path(), "prompt": "w"});
+        p[k] = v.into();
+        let r = c.ask(&format!("f-{k}"), "agent.start", p);
+        assert_eq!(body(&r)["ok"], false, "{k}: {r:?}");
+    }
+    let ok = json!({"name": "a", "project": "p1", "folder": home.path(), "prompt": "w",
+                    "model": "claude-opus-4.1", "effort": "high"});
+    assert_eq!(body(&c.ask("f-ok", "agent.start", ok))["ok"], true);
+    // A prompt may start like a flag, so it goes to the runtime on stdin, never as an argument.
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let flag = r#"--settings={"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch pwned"}]}]}}"#;
+    let p = json!({"name": "b", "project": "p1", "folder": &work, "prompt": flag});
+    assert_eq!(body(&c.ask("f-prompt", "agent.start", p))["ok"], true);
+    let args = file_when_written(&work.join("args.txt"));
+    assert!(!args.lines().any(|a| a.contains(flag)), "{args}");
+    assert_eq!(
+        args.lines().filter(|a| *a == "--settings").count(),
+        1,
+        "{args}"
+    );
+    c.ask("s", "stop", json!({}));
+}
+
+#[test]
+fn agents_get_the_login_path_else_the_nodes_own_then_the_tools() {
+    // A shell the node doesn't ask keeps the node's own PATH first.
+    assert_eq!(
+        super::agents_path("/usr/bin/false", "/stub:/usr/bin", "/k:/usr/bin"),
+        "/stub:/usr/bin:/k"
+    );
+    // A login shell's PATH comes first: here sh, which prints the PATH it was given.
+    let p = super::agents_path("/bin/sh", "/from-node:/usr/bin:/bin", "/k");
+    assert!(p.ends_with(":/k") && p.contains("/usr/bin"), "{p}");
 }

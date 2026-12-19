@@ -126,11 +126,25 @@ it("the notice names the change and why the host hears it, and several changes s
 describe("informedNote", () => {
   it("says the host is told only when they are Accountable or Informed", () => {
     expect(informedNote("DROdio", [], "DROdio", [])).toBe("You're told here when it's blocked or done.");
-    expect(informedNote("DROdio", ["Ana"], "Ana", ["drodio", "fern"])).toBe("You're told here when it's blocked or done. fern isn't told yet: Yoke tells only the project's people for now.");
+    expect(informedNote("DROdio", ["Ana"], "Ana", ["drodio", "fern"], undefined, ["fern"])).toBe("You're told here when it's blocked or done. Yoke tells fern in chat when it's blocked or done.");
   });
 
-  it("names once each the agents, and people no longer in the project, who should be told and aren't", () => {
-    expect(informedNote("DROdio", ["Ana"], "Ana", ["cl-106", "ana", "Ben", "CL-106"])).toBe("cl-106 and Ben aren't told yet: Yoke tells only the project's people for now.");
+  it("says Yoke tells the project's agents, once each, under the name the list has", () => {
+    expect(informedNote("DROdio", ["Ana"], "Ana", ["cl-106", "ana", "Wren", "CL-106"], undefined, ["CL-106", "Wren"])).toBe("Yoke tells cl-106 and Wren in chat when it's blocked or done.");
+  });
+
+  it("names once each the agents no longer in the project, and people who left, as not told", () => {
+    expect(informedNote("DROdio", ["Ana"], "Ana", ["cl-106", "ana", "Ben", "CL-106"], undefined, ["fern"])).toBe("cl-106 and Ben aren't told.");
+    expect(informedNote("DROdio", ["Ana"], "Ana", ["cl-106", "fern"], undefined, ["fern"])).toBe("Yoke tells fern in chat when it's blocked or done. cl-106 isn't told.");
+  });
+
+  it("knows an agent by its handle as well as its display name, and claims nothing of agents not yet read", () => {
+    expect(informedNote("DROdio", [], "DROdio", ["cl-106"], undefined, ["cl-106", "Wren"])).toBe("You're told here when it's blocked or done. Yoke tells cl-106 in chat when it's blocked or done.");
+    expect(informedNote("DROdio", [], "DROdio", ["cl-106", "Ben"], undefined, null)).toBe("You're told here when it's blocked or done.");
+  });
+
+  it("never counts a member picked by id, or an Accountable name, as an agent who is told", () => {
+    expect(informedNote("DROdio", [], "fern", [{ id: "m9", name: "fern" }], undefined, ["fern"])).toBe("fern isn't told.");
   });
 
   it("says nothing when the guests it concerns are told, or there is no one", () => {

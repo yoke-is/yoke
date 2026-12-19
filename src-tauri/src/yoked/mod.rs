@@ -1,18 +1,33 @@
 //! `yoked`: the seed of a Yoke node (Alex's "Yoke nodes" design), one per account on a Mac, run
 //! by launchd. It keeps a numbered log of what agents leave for the app, runs requests once each
 //! by id, remembers Stop, and is reached through its local socket, or over SSH through
-//! `yoked call` ([`call`]). Its kitchen and file-watch handlers are interim: they do what the
-//! app's SSH scripts do today, until the node runs agents itself.
+//! `yoked call` ([`call`]). It starts and stops agents itself ([`agents`]): `agent.start`,
+//! `agent.stop` (the agent's whole process tree, [`tree`]) and `agent.list`, and global `stop`
+//! ends every agent it runs. Claude Code and Codex are both driven through one interface
+//! ([`crate::adapters`]): each agent is given its first message, and once that turn ends its stdin
+//! is closed, so the runtime ends. Its kitchen and file-watch handlers are interim: they do what the
+//! app's SSH scripts do today, for agents still run by kitchen.
 
+pub mod agents;
 pub mod call;
 pub mod contract;
 pub mod done;
+pub mod key;
 pub mod kitchen;
 pub mod log;
 pub mod server;
+pub mod tree;
 pub mod watch;
+pub mod wip;
 
+use crate::adapters::{self, Event, Live, Session};
+use agents::{Agent, Life, Outcome, Start};
+use contract::Message;
+use done::State;
+use serde_json::{json, Map, Value};
 use server::Server;
+use server::Step;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -28,11 +43,285 @@ pub use contract::Machine;
 pub struct Shared {
     pub server: Mutex<Server>,
     pub kitchen: Arc<dyn kitchen::Kitchen>,
+    /// The PATH agents start with: where `claude` and the tools it runs are found.
+    pub path: String,
+    /// How long a stopped agent's processes get to exit before they are killed.
+    pub grace: Duration,
 }
 
 impl Shared {
     pub fn lock(&self) -> MutexGuard<'_, Server> {
         self.server.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The PATH agents start with: the person's login shell's PATH, as Kitchen's agents get it, so
+/// the runtime and the tools its commands run are found where the person installed them; else
+/// `inherited`. Either way followed by `tools`' folders it doesn't already have. A shell other
+/// than sh, bash, zsh or ksh isn't asked.
+pub fn agents_path(shell: &str, inherited: &str, tools: &str) -> String {
+    let known = matches!(
+        Path::new(shell).file_name().and_then(|n| n.to_str()),
+        Some("sh" | "bash" | "zsh" | "ksh")
+    );
+    let login = known
+        .then(|| {
+            let args = ["-lc".to_string(), r#"printf '%s' "$PATH""#.to_string()];
+            crate::exec::run(crate::exec::Spec {
+                program: shell,
+                args: &args,
+                cwd: Path::new("/"),
+                path: inherited,
+                stdin: None,
+                timeout: Duration::from_secs(10),
+            })
+            .ok()
+            .filter(|o| o.success() && !o.stdout.trim().is_empty())
+            .map(|o| o.stdout.trim().to_string())
+        })
+        .flatten();
+    let mut dirs: Vec<&str> = Vec::new();
+    for d in login
+        .as_deref()
+        .unwrap_or(inherited)
+        .split(':')
+        .chain(tools.split(':'))
+    {
+        if !d.is_empty() && !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs.join(":")
+}
+
+/// Run a request [`Server::handle`] took, without the server held: how it ended.
+pub fn run(
+    shared: &Arc<Shared>,
+    id: &str,
+    method: &str,
+    params: &Map<String, Value>,
+) -> (State, String) {
+    match method {
+        "agent.start" => start_agent(shared, id, params),
+        "agent.stop" => {
+            let agent = params.get("agent").and_then(Value::as_str).unwrap_or("");
+            stop_agent(shared, agent)
+        }
+        "stop" => {
+            // The node's own agents first, all at once, so one slow to exit holds up no other.
+            let running = shared.lock().agents.running();
+            // one-shot: one scoped thread per agent, all joined before the scope ends.
+            let left: Vec<String> = std::thread::scope(|scope| {
+                let ending: Vec<_> = running
+                    .iter()
+                    .map(|a| (a, scope.spawn(|| stop_agent(shared, &a.id).0)))
+                    .collect();
+                ending
+                    .into_iter()
+                    .filter_map(|(a, h)| {
+                        (!matches!(h.join(), Ok(State::Done))).then(|| a.name.clone())
+                    })
+                    .collect()
+            });
+            // The Mac app suspends and reopens its own kitchens, so its Stop asks for agents only.
+            let (state, text) = if params.get("agents_only") == Some(&Value::Bool(true)) {
+                (State::Done, String::new())
+            } else {
+                server::run("stop", shared.kitchen.as_ref())
+            };
+            if left.is_empty() {
+                let text = format!("{text} Stopped {} agents.", running.len())
+                    .trim_start()
+                    .to_string();
+                (state, text)
+            } else {
+                (
+                    State::Failed,
+                    format!("{text} Still running: {}.", left.join(", ")),
+                )
+            }
+        }
+        other => server::run(other, shared.kitchen.as_ref()),
+    }
+}
+
+/// `agent.stop`: end the agent's whole process tree. The outcome is the response's result; it
+/// fails only when some process of the agent still runs.
+fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
+    let found = shared.lock().agents.get(id).cloned();
+    let (outcome, ended) = agents::stop(found.as_ref(), shared.grace);
+    let name = serde_json::to_value(outcome).expect("serializable");
+    let name = name.as_str().unwrap_or("");
+    if let Some(a) = found.filter(|_| outcome == Outcome::Cancelled) {
+        let mut s = shared.lock();
+        let _ = s.agents.set(id, Life::Stopped, None, None);
+        let _ = s.record(json!({"kind": "agent.stopped", "agent": id, "name": a.name, "project": a.project, "ended": ended}));
+    }
+    if ended {
+        (State::Done, name.to_string())
+    } else {
+        (
+            State::Failed,
+            format!("{name}: some of its processes didn't end"),
+        )
+    }
+}
+
+/// `agent.start`: spawn the agent as its request `id`, with its per-agent connection served on a
+/// thread of its own and its exit recorded when it comes.
+fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (State, String) {
+    let start: Start = match serde_json::from_value(Value::Object(params.clone())) {
+        Ok(s) => s,
+        Err(_) => {
+            return (
+                State::Failed,
+                "agent.start sends name, project, folder and prompt".into(),
+            )
+        }
+    };
+    let Some(adapter) = adapters::adapter(&start.runtime) else {
+        return (
+            State::Failed,
+            format!("no adapter runs {:?}", start.runtime),
+        );
+    };
+    if let Err(e) = adapter.check(&shared.path) {
+        return (State::Failed, e);
+    }
+    let output = {
+        let mut s = shared.lock();
+        if let Err(e) = s.agents.begin(id, &start) {
+            return (State::Failed, format!("couldn't save the agent: {e}"));
+        }
+        s.agents.output(id)
+    };
+    let want = start.want(id);
+    let launch = match adapter.launch(output.parent().expect("in a folder"), &want) {
+        Ok(l) => l,
+        Err(e) => {
+            let _ = shared.lock().agents.set(id, Life::Exited, None, None);
+            return (State::Failed, e);
+        }
+    };
+    let spawned = agents::spawn(&launch, Path::new(&start.folder), &output, &shared.path, id);
+    let mut s = shared.lock();
+    let mut sp = match spawned {
+        Ok(sp) => sp,
+        Err(e) => {
+            let _ = s.agents.set(id, Life::Exited, None, None);
+            return (
+                State::Failed,
+                format!("couldn't start {}: {e}", launch.program),
+            );
+        }
+    };
+    let pid = sp.child.id() as i32;
+    if let Err(e) = s.agents.set(id, Life::Running, Some(pid), None) {
+        eprintln!("yoked: couldn't save agent {id}: {e}");
+    }
+    let agent = s.agents.get(id).cloned().expect("just saved");
+    let _ = s.record(
+        json!({"kind": "agent.started", "agent": id, "name": agent.name, "project": agent.project}),
+    );
+    // A Stop that came while it was being spawned didn't see it running: it ends now.
+    let late = s.stopped();
+    drop(s);
+    if late {
+        stop_agent(shared, id);
+        return (State::Failed, server::STOPPED.into());
+    }
+    // An agent already gone fails this write; its exit is recorded below all the same.
+    if let Ok(live) = Live::open(Session::new(adapter.protocol(&want)), sp.stdin.clone()) {
+        let _ = live.send(&start.prompt);
+        let (sh, who, stdin, stdout) = (shared.clone(), agent.clone(), sp.stdin, sp.stdout);
+        // one-shot: reads one agent's output until its last process closes it.
+        std::thread::spawn(move || {
+            let _ = live.pump(stdout, |event| heard(&sh, &who, &stdin, event));
+        });
+    }
+    let sh = shared.clone();
+    let conn = sp.conn;
+    let who = agent.clone();
+    // one-shot: serves one agent's connection until the agent closes it.
+    std::thread::spawn(move || agents::serve_agent(conn, who, &NodeTools(sh)));
+    let sh = shared.clone();
+    let id2 = id.to_string();
+    // one-shot: waits for one agent's exit.
+    std::thread::spawn(move || {
+        let code = sp.child.wait().ok().and_then(|st| st.code());
+        let mut s = sh.lock();
+        let _ = s.agents.set(&id2, Life::Exited, None, code);
+        let _ = s.record(json!({"kind": "agent.exited", "agent": id2, "name": agent.name, "project": agent.project, "code": code}));
+    });
+    (State::Done, id.to_string())
+}
+
+/// Record what an agent's runtime said, for every attached client. Once its turn has ended, or
+/// it can't take one, its stdin closes and the runtime ends.
+fn heard(shared: &Shared, a: &Agent, stdin: &agents::Stdin, event: Event) {
+    let (kind, mut body) = match event {
+        Event::TurnEnded { outcome, text } => {
+            stdin.close();
+            let outcome = format!("{outcome:?}").to_lowercase();
+            ("agent.turn", json!({"outcome": outcome, "text": text}))
+        }
+        Event::Broken(why) => {
+            stdin.close();
+            ("agent.broken", json!({"text": why}))
+        }
+        Event::Refused(what) => ("agent.refused", json!({"text": what})),
+        Event::Session(_) | Event::Ready | Event::TurnStarted | Event::Text(_) => return,
+    };
+    body["kind"] = kind.into();
+    body["agent"] = a.id.clone().into();
+    body["name"] = a.name.clone().into();
+    body["project"] = a.project.clone().into();
+    let _ = shared.lock().record(body);
+}
+
+/// An agent's tools, done by the node that started it.
+struct NodeTools(Arc<Shared>);
+
+impl agents::Tools for NodeTools {
+    fn report(&self, event: Value) {
+        let _ = self.0.lock().record(event);
+    }
+
+    /// A Concierge's start runs as `agent.start` does, once by its id, refused while everything
+    /// is stopped, in the Concierge's own project and folder as a plain agent.
+    fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String> {
+        let id = format!("{}-{id}", by.id);
+        let params = json!({
+            "name": name,
+            "project": by.project,
+            "folder": by.folder,
+            "runtime": by.runtime,
+            "prompt": prompt,
+        });
+        let Value::Object(params) = params else {
+            unreachable!()
+        };
+        let step = self.0.lock().handle(&id, "agent.start", &params);
+        let answer = match step.map_err(|e| e.to_string())? {
+            Step::Run { id, method, params } => {
+                let (state, text) = run(&self.0, &id, &method, &params);
+                self.0
+                    .lock()
+                    .finish(&id, state, text)
+                    .map_err(|e| e.to_string())?
+            }
+            Step::Reply(m) => m,
+            _ => return Err("That start is still running.".into()),
+        };
+        match answer {
+            Message::Response { ok: true, .. } => Ok(id),
+            Message::Response { body, .. } => Err(body
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("The agent didn't start.")
+                .to_string()),
+            _ => Err("The agent didn't start.".into()),
+        }
     }
 }
 
@@ -42,10 +331,19 @@ pub fn watch_loop(shared: &Shared, every: Duration, quit: &AtomicBool) {
         let folders = watch::folders(shared.lock().yoke());
         // Watch first, then scan, so a file written during the scan still wakes the wait.
         let w = watch::Watcher::new(&folders);
-        if let Err(e) = shared.lock().scan() {
+        let mut server = shared.lock();
+        if let Err(e) = server.scan() {
             eprintln!("yoked: reading ~/.yoke: {e}");
         }
-        w.wait(every);
+        // Writing into a file already there doesn't wake the wait, so one still being written
+        // is looked at again once it has had time to settle.
+        let wait = if server.unsettled() {
+            server::SETTLE.min(every)
+        } else {
+            every
+        };
+        drop(server);
+        w.wait(wait);
     }
 }
 

@@ -18,6 +18,7 @@
   --danger: #8a1c12;
   /* Green for text, such as Copied: the status green --ok is too light for it. */
   --ok-text: #20733f;
+  --warn-text: #8a5a00;
   --display: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, sans-serif;
   --text: system-ui, -apple-system, "Helvetica Neue", sans-serif;
   /* Names the board and settings sheets use. */
@@ -94,7 +95,7 @@ input, select { font: inherit; color: inherit; }
   /* 12px of gap plus this margin is the 14px the badge's reach takes, so it never covers the Board tab. */
   .compact-guest .build-bar button.badge.needs-step { position: relative; margin-left: 2px; }
   .compact-guest .build-bar button.badge.needs-step::after { content: ""; position: absolute; inset: -14px; }
-  .compact-guest :is(dd button.link, .agent .caret.agent-pill) { min-height: 44px; }
+  .compact-guest :is(dd button.link, .agent .caret.agent-pill, .channel-row) { min-height: 44px; }
   /* A card's id pill: the row under it moves down by the pill's extra reach, so nothing covers it. */
   .compact-guest .card .task-id-pill .pill-open { border-block: 15px solid transparent; margin-block: -15px; background-clip: padding-box; }
   .compact-guest .card .task-id-pill { margin-bottom: 15px; }
@@ -353,14 +354,17 @@ input, select { font: inherit; color: inherit; }
 .dialog .start-chat .notice { margin: 0; }
 .dialog .hire label { display: grid; gap: 4px; }
 .dialog .hire label > span:first-child { font-size: 12px; font-weight: 600; color: var(--muted); }
+.dialog .hire label.hire-node { display: flex; align-items: center; gap: 8px; }
+.dialog .hire .hire-node input { flex: none; margin: 0; padding: 0; }
+.dialog form.hire [hidden] { display: none; }
 .dialog .hire .row { display: flex; gap: 6px; }
 .dialog .hire input { flex: 1; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; }
 .dialog .hire .actions { justify-content: flex-end; }
 .dialog .hire .account-pick { display: grid; gap: 8px; }
 .dialog .hire select { width: 100%; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
-.dialog .hire .signin { display: grid; gap: 8px; }
-.dialog .hire .signin:empty { display: none; }
-.dialog .hire .signin p { margin: 0; }
+.dialog .hire .signin, .accounts .account .signin { display: grid; gap: 8px; }
+.dialog .hire .signin:empty, .accounts .account .signin:empty { display: none; }
+.dialog .hire .signin p, .accounts .account .signin p { margin: 0; }
 .dialog .hire .device-code { font: 600 20px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; }
 .dialog .hire-status .notice { margin: 0; }
 .dialog .hire-status .code-chip code { font-size: 12px; }
@@ -414,6 +418,12 @@ input, select { font: inherit; color: inherit; }
 .thread-box { flex: 1; min-height: 0; display: flex; }
 /* Channels: General and the ones the host added, left of the thread. */
 .channels { flex: 0 0 168px; min-height: 0; overflow: auto; padding: 20px 8px 12px; border-right: 1px solid var(--rule); }
+/* An invited person's narrow window has no room beside the thread: the channels run above it. */
+.compact-guest .thread-box:has(> .channels) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }
+.compact-guest .thread-box > .channels { grid-column: 1 / -1; padding: 6px 12px; border-right: 0; border-bottom: 1px solid var(--rule); }
+.compact-guest .channels-head { display: none; }
+.compact-guest .channels ul { display: flex; gap: 4px; }
+.compact-guest .channels li { flex: 0 0 auto; max-width: 220px; }
 .channels-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 8px; margin-bottom: 4px; color: var(--muted); font-weight: 600; font-size: 12px; }
 .channel-add { width: 22px; height: 22px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); font: 500 16px/1 var(--text); cursor: pointer; }
 .channel-add:hover, .channel-add[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
@@ -435,9 +445,11 @@ input, select { font: inherit; color: inherit; }
 .channel-agents-choice legend, .channel-people-choice legend { padding: 0; color: var(--faint); }
 .channel-note { margin: 2px 0 0; color: var(--faint); font-size: 11px; }
 .channel-old { color: var(--danger); font-size: 11px; }
-.channel-row + .channel-old { flex: 1 1 100%; padding: 0 4px 2px 22px; }
+.channel-gone, .channel-pick-gone { color: var(--faint); font-size: 11px; }
+.channel-row ~ .channel-gone { flex: 1 1 100%; padding: 0 4px 2px 22px; }
+.channel-row ~ .channel-old { flex: 1 1 100%; padding: 0 4px 2px 22px; }
 .channel-people { flex: 0 0 auto; color: var(--faint); font-size: 11px; font-weight: 400; white-space: nowrap; }
-.channel-people-edit, .channel-people-undo { font-size: 12px; padding: 0 4px; }
+.channel-agents-edit, .channel-agents-undo, .channel-people-edit, .channel-people-undo { font-size: 12px; padding: 0 4px; }
 .channel-pick { display: flex; align-items: center; gap: 6px; }
 .channel-error { margin: 6px 4px 0; color: var(--danger); font-size: 12px; }
 /* The prompt rail stands in for the scrollbar. */
@@ -721,6 +733,10 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .macs { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
 .macs .error { margin: 2px 0 0; overflow-wrap: anywhere; }
 .macs .muted { color: var(--muted); }
+.macs .mac-pairing { margin: 2px 0 6px; overflow-wrap: anywhere; }
+.macs .mac-pairing.ok { color: var(--ok-text); }
+.macs .mac-pairing.warn { color: var(--warn-text); }
+.macs .mac-pairing.error { color: var(--danger); }
 #mac-setup { margin-top: 12px; }
 .team-line { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 9px 20px; background: var(--side); font-size: 12.5px; border-bottom: 1px solid var(--rule); }
 .team-line > p { margin: 0; flex: 1 1 320px; }
@@ -953,6 +969,13 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .stop-bar .stop-error { font-weight: 600; }
 /* Plan-limit banner: blue from 80%, yellow from 90%, red from 95% (src/limitBannerLogic.ts). */
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Links for anyone made before Hide sensitive data (src/components/madeBeforeHide.ts). */
+.made-before-bar { padding: 8px 16px; font-size: 13px; line-height: 1.4; display: flex; flex-direction: column; gap: 4px; border-bottom: 1px solid var(--rule); background: #fff4d6; color: #5c4300; }
+.made-before-bar p { margin: 0; overflow-wrap: anywhere; }
+.made-before-head { display: flex; align-items: center; gap: 12px; font-weight: 600; }
+.made-before-row { display: flex; align-items: center; gap: 12px; }
+.made-before-row > span { min-width: 0; overflow-wrap: anywhere; }
+.made-before-bar button.link { color: inherit; font-weight: 600; }
 .limit-bar { padding: 8px 16px; font-size: 13px; line-height: 1.4; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--rule); }
 .limit-main, .limit-moved { display: flex; align-items: center; gap: 12px; }
 .limit-bar .limit-move { margin-left: auto; flex: none; }

@@ -168,6 +168,46 @@ describe("the composer's @ menu", () => {
     expect(reads()).toBe(before + 2);
   });
 
+  it("shows what a read brings when the project list is read again meanwhile", async () => {
+    const usual = app.call.getMockImplementation()!;
+    const { type, groups } = await load();
+    const { composer } = await import("./composer");
+    let answer = () => {};
+    app.call.mockImplementation((cmd, a) => cmd === "library_list" ? new Promise((r) => { answer = () => r(library); }) : usual(cmd, a));
+    try {
+      await type("@");
+      expect(groups()).not.toContain("Library");
+      // The same project, as a fresh read of the list gives it.
+      composer({ ...p } as never);
+      answer();
+      await flush();
+      expect(groups()).toContain("Library");
+    } finally { app.call.mockImplementation(usual); }
+  });
+
+  it("stays open through a redraw, which blurs the box and focuses it again, and closes when focus leaves", async () => {
+    const { box, type } = await load();
+    const hidden = () => document.querySelector<HTMLElement>(".mentions")!.hidden;
+    box.focus();
+    await type("@");
+    expect(hidden()).toBe(false);
+    // What Chrome does when a draw moves the focused box and keepingFocus gives focus back.
+    box.blur();
+    box.focus();
+    await flush();
+    expect(hidden()).toBe(false);
+    box.blur();
+    await flush();
+    expect(hidden()).toBe(true);
+    // Another window or tab took over: the box is still the page's focused element.
+    box.focus();
+    await type("@r");
+    expect(hidden()).toBe(false);
+    box.dispatchEvent(new FocusEvent("blur"));
+    await flush();
+    expect(hidden()).toBe(true);
+  });
+
   it("closes on Esc, and Esc does nothing else while it is open", async () => {
     const { type, key } = await load();
     await type("@road");

@@ -1,3 +1,4 @@
+import { startsOnArrival, staySignedOut } from "./arrival";
 import { browserEnv, type WebAuthConfig } from "./auth";
 import { createWebClient, takeSignInInvite } from "./client";
 import { parseSharedItem, sharedItemFragment, SHARED_ITEM_AFTER_SIGN_IN, takeStartupLinks } from "./sharedItemLink";
@@ -7,12 +8,13 @@ import "./shell.css";
 const callbackPath = "/oauth/callback";
 const callback = location.pathname === callbackPath ? new URL(location.href) : null;
 const { invite: initialInvite, sharedItem: initialSharedItem } = takeStartupLinks(location, history);
+const path = location.pathname;
 if (callback) history.replaceState(null, "", "/");
 
-function notice(message: string) {
+function notice(message: string, role = "alert") {
   const p = document.createElement("p");
   p.className = "web-start-notice";
-  p.setAttribute("role", "alert");
+  p.setAttribute("role", role);
   p.textContent = message;
   document.getElementById("app")!.before(p);
 }
@@ -51,10 +53,17 @@ async function bootWeb() {
     env.session.removeItem(SHARED_ITEM_AFTER_SIGN_IN);
     return parseSharedItem(pending);
   };
-  client.auth.onSignedOut(() => {
+  const arrival = { path, sharedItem: !!initialSharedItem, cookie: document.cookie, issuer, host: location.hostname, session: env.session, local: () => localStorage };
+  client.auth.onSignedOut((_sub, here) => {
+    staySignedOut({ ...arrival, cookie: document.cookie }, here);
     takePendingSharedItem();
     location.replace("/");
   });
+
+  if (startsOnArrival(arrival)) {
+    notice("Signing you in…", "status");
+    return client.auth.beginSignIn();
+  }
 
   let resumeJoin: string | null = null;
   if (callback) {
@@ -88,6 +97,7 @@ async function bootWeb() {
         takePendingSharedItem();
         return client.invoke<T>(cmd, args);
       }
+      case "app_mode": return client.invoke<T>(cmd, { ...args, ...((resumeJoin || sharedItem) && { stay: true }) });
       case "web_resume_join": {
         const resume = resumeJoin;
         resumeJoin = null;
@@ -108,7 +118,10 @@ async function bootWeb() {
       case "web_forget": {
         const signedIn = !!env.session.getItem("yoke.sub");
         const forgotten = await client.invoke<boolean>(cmd, args);
-        if (forgotten && !signedIn) location.replace("/");
+        if (forgotten && !signedIn) {
+          staySignedOut(arrival, false);
+          location.replace("/");
+        }
         return forgotten as T;
       }
       default: return client.invoke<T>(cmd, args);

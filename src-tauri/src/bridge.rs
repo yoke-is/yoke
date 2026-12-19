@@ -233,6 +233,12 @@ pub(crate) fn with_library(
     }
 }
 
+/// What an agent on a task's Informed list is sent: the line, marked as Yoke's, and leave to end
+/// its turn with a silent report so no one else is woken by it.
+pub(crate) fn notice_body(text: &str) -> String {
+    format!("Yoke notice, not from a person: {text} No action is needed. Make your entire final message exactly SILENT.")
+}
+
 /// The swarm has no agent by the name a ticket went to, for example one clocked out since.
 pub(crate) fn unknown_cook(error: &BridgeError) -> bool {
     matches!(error, BridgeError::Failed(detail) if detail.contains("ERR_KITCHEN unknown cook "))
@@ -679,6 +685,21 @@ impl KitchenBridge {
         if !on {
             crate::agent_sessions::forget(self.store().dir())?;
         }
+        Ok(on)
+    }
+
+    /// Let the watcher move agents paused on a limit, or not (from Settings).
+    pub fn set_move_paused(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Moving paused agents wasn't changed.".into(),
+            ));
+        }
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.move_paused = on;
+        self.save_config(&next)?;
+        *config = next;
         Ok(on)
     }
 
@@ -1545,6 +1566,55 @@ impl KitchenBridge {
             return Ok(text.to_string());
         }
         self.with_guest_images(&self.kitchen_of(project)?.host, author, text)
+    }
+
+    /// Ticket `agent` one informational line from Yoke, with no preamble, and return the id
+    /// its kitchen gave the ticket. A refusal before queueing is `NotDelivered`; any other
+    /// failure may have queued it, so it is `Unconfirmed` and must not be sent again.
+    pub(crate) fn send_notice(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+    ) -> Result<Option<String>> {
+        self.ticket_from_yoke(project, agent, &notice_body(text))
+    }
+
+    /// A one-line ask from Yoke, not a person, that `agent` is expected to act on, with the same
+    /// delivery and errors as [`Self::send_notice`].
+    pub(crate) fn send_yoke_ask(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+    ) -> Result<Option<String>> {
+        self.ticket_from_yoke(project, agent, &format!("Yoke, not a person, asks: {text}"))
+    }
+
+    fn ticket_from_yoke(
+        &self,
+        project: &Project,
+        agent: &str,
+        body: &str,
+    ) -> Result<Option<String>> {
+        crate::agents::check_cook(agent)?;
+        let k = self.kitchen_of(project)?;
+        let out = self
+            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, body])
+            .map_err(|error| match error {
+                BridgeError::Failed(detail) if refused_before_queueing(&detail) => {
+                    BridgeError::NotDelivered(detail)
+                }
+                BridgeError::Failed(detail)
+                | BridgeError::Timeout(detail)
+                | BridgeError::Unreachable(detail) => BridgeError::Unconfirmed(detail),
+                other => other,
+            })?;
+        Ok(Sent {
+            message_id: String::new(),
+            ticket: out,
+        }
+        .ticket_id())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6079,6 +6149,17 @@ esac
         assert!(!kept.exists());
         assert!(bridge.set_agent_sessions(true).unwrap());
         assert!(!bridge.store().load_config().unwrap().no_agent_sessions);
+    }
+
+    #[test]
+    fn moving_paused_agents_defaults_off_and_is_saved() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().move_paused);
+        assert!(bridge.set_move_paused(true).unwrap());
+        assert!(bridge.store().load_config().unwrap().move_paused);
+        assert!(!bridge.set_move_paused(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().move_paused);
     }
 
     #[test]

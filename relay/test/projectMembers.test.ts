@@ -1,0 +1,129 @@
+import { runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { call, mockClerk, named, person, project, socket, type Msg } from "./projectFixture";
+
+beforeEach(mockClerk);
+afterEach(() => {
+  vi.restoreAllMocks();
+  named.clear();
+});
+
+it("lists who is in the project, with emails and who is waiting for Owners alone", async () => {
+  const p = await project();
+  const [vic, olive, wim] = [await p.member("vic", "viewer"), await p.member("olive", "owner"), await p.member("wim", "collaborator", false)];
+  const c = await socket(p.room, vic);
+  await c.until((m) => m.type === "live");
+  const people = async (who: typeof vic) => (await p.api(who, "GET", "/members")).body;
+  const seen = await people(vic);
+  expect(seen.host).toBe(p.host.user);
+  expect(seen.members.map((m: Msg) => [m.id, m.role, m.online])).toEqual([[p.host.user, "owner", false], [vic.user, "viewer", true], [olive.user, "owner", false]]);
+  expect(JSON.stringify(seen)).not.toMatch(/@|wim/);
+  for (const who of [p.host, olive]) {
+    const { members } = await people(who);
+    expect(members.map((m: Msg) => [m.id, m.admitted, m.email])).toEqual([p.host, vic, olive, wim].map((x) => [x.user, x !== wim, `${x.user}@example.com`]));
+  }
+  for (const who of [wim, await person("eve")]) expect((await p.api(who, "GET", "/members")).body).toEqual({ error: "not_member" });
+});
+
+it("never gives anyone an email address for a name, even someone Clerk has no name for", async () => {
+  const p = await project();
+  const vic = await p.member("vic", "viewer");
+  const nora = await person("nora");
+  named.set(nora.user, { first_name: null, last_name: null, username: null });
+  // Someone who typed their address where Clerk asks for a name.
+  const ed = await person("ed");
+  named.set(ed.user, { first_name: "ed@example.org", last_name: null });
+  for (const who of [nora, ed]) await p.join(who, "collaborator");
+  // A name stored before the relay stopped falling back to the email, of someone Clerk still has no name for.
+  const lee = await p.member("lee", "collaborator");
+  named.set(lee.user, { first_name: null });
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET name = email WHERE id = ?", lee.user));
+  await p.join(lee, "viewer");
+  const emailShaped = /[^\s@]+@[^\s@]+/;
+  const names = (members: Msg[]) => Object.fromEntries(members.map((m) => [m.id, m.name]));
+  for (const who of [vic, nora, p.host]) {
+    const { members } = (await p.api(who, "GET", "/members")).body;
+    expect(names(members)).toMatchObject({ [nora.user]: "", [ed.user]: "", [lee.user]: "" });
+    expect(members.map((m: Msg) => m.name).join(" ")).not.toMatch(emailShaped);
+  }
+  expect(JSON.stringify((await p.api(vic, "GET", "/members")).body)).not.toMatch(emailShaped);
+  const { events } = (await p.api(vic, "GET", "/events")).body;
+  expect(events.filter((e: Msg) => e.kind === "member").map((e: Msg) => e.ref)).toEqual(expect.arrayContaining([vic.user, nora.user, ed.user, lee.user]));
+  expect(JSON.stringify(events)).not.toMatch(emailShaped);
+  // What the host's app reads, and passes on to everyone it shares the project with, names them
+  // with a label: released apps leave someone with an empty name out of who can be Accountable.
+  const labelled = { [nora.user]: "Someone with no name", [ed.user]: "Someone with no name", [lee.user]: "Someone with no name" };
+  const { members } = (await p.rooms("GET", "/members")).body;
+  expect(names(members)).toMatchObject(labelled);
+  expect(members.find((m: Msg) => m.id === nora.user).email).toBe(`${nora.user}@example.com`);
+  const host = await socket(p.room, p.host, 0, false);
+  await host.until((m) => m.type === "member" && m.member === lee.user && m.role === "viewer");
+  const told = host.got.filter((m) => m.type === "member" && m.name !== undefined);
+  expect(told.map((m) => m.member)).toEqual(expect.arrayContaining([nora.user, ed.user, lee.user]));
+  for (const m of told) expect(m.name, m.member).not.toMatch(emailShaped);
+  const latest = Object.fromEntries(told.map((m) => [m.member, m.name]));
+  expect(latest).toMatchObject(labelled);
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec(
+    "INSERT INTO join_requests (id, name, email, photo, share, created) VALUES ('user_asker1', 'asker@example.com', 'asker@example.com', NULL, 's1', 1)",
+  ));
+  const { requests } = (await p.rooms("GET", "/join-requests")).body;
+  expect(requests).toMatchObject([{ member: "user_asker1", name: "Someone with no name", email: "asker@example.com" }]);
+});
+
+it("tells the host's app the label for a stored email-shaped name when a profile is checked again", async () => {
+  const p = await project();
+  const lee = await p.member("lee", "collaborator");
+  named.set(lee.user, { first_name: null });
+  // Stored before the relay stopped using the email for a name, and due to be asked of Clerk again.
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET name = email, checked = 0 WHERE id = ?", lee.user));
+  const host = await socket(p.room, p.host, 0, false);
+  await p.api(lee, "GET", "/members");
+  // A recheck's frame names no invite; one from joining does.
+  const told = await host.until((m) => m.type === "member" && m.member === lee.user && m.invite === undefined && m.left === undefined);
+  expect(told).toMatchObject({ name: "Someone with no name", role: "collaborator" });
+});
+
+it("tells the log's clients each time someone's place changes, once", async () => {
+  const p = await project();
+  const c = await socket(p.room, p.host);
+  await c.until((m) => m.type === "live");
+  const ada = await p.member("ada", "viewer", false);
+  // Someone only waiting isn't anyone else's to know.
+  expect(c.got.filter((m) => m.type === "event")).toEqual([]);
+  const admit = () => p.rooms("POST", `/members/${ada.user}/admit`);
+  await admit();
+  await admit();
+  await p.join(ada, "collaborator", false);
+  await admit();
+  await p.join(ada, "viewer", false);
+  await p.rooms("DELETE", `/members/${ada.user}`);
+  await c.until((m) => m.seq === 5 && m.type === "event");
+  expect(c.got.filter((m) => m.type === "event").map((e) => [e.kind, e.ref, e.by, e.data.role])).toEqual(["viewer", null, "collaborator", "viewer", null].map((role) => ["member", ada.user, "server", role]));
+});
+
+it("tells them once about someone let in at once by a reusable link", async () => {
+  const p = await project();
+  const ada = await person("ada");
+  const { body } = await p.rooms("POST", "/invites", { role: "collaborator", reusable: true });
+  expect((await call(ada, "POST", `/api/rooms/${p.room}/redeem`, { invite: body.secret })).body.admitted).toBe(true);
+  expect((await p.api(ada, "GET", "/events")).body.events).toMatchObject([{ kind: "member", ref: ada.user, data: { role: "collaborator" } }]);
+});
+
+it("doesn't tell anyone when the host removes someone who was only waiting", async () => {
+  const p = await project();
+  const wim = await p.member("wim", "collaborator", false);
+  await p.rooms("DELETE", `/members/${wim.user}`);
+  expect((await p.api(p.host, "GET", "/events")).body.events).toEqual([]);
+});
+
+it("takes someone removed out of a log made before it had every table", async () => {
+  const p = await project();
+  const ada = await p.member("ada");
+  const { id } = (await p.api(p.host, "POST", "/channels", { name: "Two", people: [ada.user] })).body;
+  await runInDurableObject(p.stub, (room, ctx) => {
+    ctx.storage.sql.exec("DROP TABLE requests");
+    (room as unknown as { projectLog: unknown }).projectLog = undefined;
+  });
+  expect((await p.rooms("DELETE", `/members/${ada.user}`)).status).toBe(204);
+  expect((await p.api(p.host, "GET", "/channels")).body.channels.find((c: { id: string }) => c.id === id).people).toEqual([]);
+});

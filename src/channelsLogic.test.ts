@@ -1,5 +1,6 @@
+import { channelGoneLine } from "./channelsLogic";
 import { describe, expect, it } from "vitest";
-import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
+import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgent, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const design = { id: "c-design", name: "design", at: 3 };
@@ -68,6 +69,16 @@ describe("channels", () => {
     expect(channelAgentsLine(v.channels[0], [])).toBe("");
   });
 
+  it("gives a message naming no one to one of the channel's agents still in the project", () => {
+    const cooks = [{ name: "app" }, { name: "rev" }, { name: "ops" }];
+    expect(channelAgent(["rev", "ops"], cooks)?.name).toBe("rev");
+    expect(channelAgent(["rev", "ops"], cooks, "ops")?.name).toBe("ops");
+    // One that asked its question outside the channel doesn't catch what is said in it.
+    expect(channelAgent(["rev", "ops"], cooks, "app")?.name).toBe("rev");
+    expect(channelAgent(["gone", "ops"], cooks)?.name).toBe("ops");
+    expect(channelAgent(["gone"], cooks)).toBeUndefined();
+  });
+
   it("says who a channel is for: nothing for everyone, else you and the people chosen", () => {
     const v = readChannels({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "plans", at: 1, people: ["m1", 4, "gone"] }, { id: "c2", name: "me", at: 2, people: [] }], placed: {} })!;
     expect(v.channels[1].people).toEqual(["m1", "gone"]);
@@ -93,5 +104,15 @@ describe("channels", () => {
     expect(of("m1", "m2")).toBe("Bo and Cy can't read this until they open this project in the newest Yoke for Mac.");
     expect(of("m3")).toBeNull();
     expect(channelOldLine({ id: "c", name: "all", at: 1 }, people)).toBeNull();
+  });
+
+  it("names the agents a channel holds that have left the project", () => {
+    const cooks = [{ name: "app" }];
+    const of = (agents?: string[]) => channelGoneLine({ id: "c", name: "room", at: 1, ...(agents ? { agents } : {}) }, cooks);
+    expect(of()).toBeNull();
+    expect(of(["app"])).toBeNull();
+    expect(of(["app", "dev"])).toBe("dev isn't in this project any more.");
+    expect(of(["dev", "app", "rev"])).toBe("dev and rev aren't in this project any more.");
+    expect(of(["dev", "rev", "ops"])).toBe("dev, rev and ops aren't in this project any more.");
   });
 });

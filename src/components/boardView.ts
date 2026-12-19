@@ -12,7 +12,7 @@ import { openLinear } from "./dialogs";
 import { button, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project, UiError } from "../logic";
-import { accessIn, isGuestIn, roleIn } from "../role";
+import { accessIn, isGuestIn, onServer, roleIn } from "../role";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
 import { showInChat } from "./chatView";
@@ -48,12 +48,25 @@ function roster(p: Project): string[] {
   return list.map((a) => agentName(p, a, agents.aliases[p.id]));
 }
 
+/** The agents Yoke tells of a task on whose Informed list they are, by handle and by the name
+ *  the agents panel shows; null until the project's agents are read. */
+function informedAgents(p: Project): string[] | null {
+  const st = state.status.get(p.id);
+  if (!st || typeof st !== "object" || !("agents" in st)) return null;
+  return st.agents.filter((a) => a.role !== "sous").flatMap((a) => [a.name, agentName(p, a, agents.aliases[p.id])]);
+}
+
 export function taskDetailsView(p: Project, close: () => void, showLabel: (label: string) => void): HTMLElement {
   return content(p, {close, showLabel});
 }
 
 function content(p: Project, presentation?: DetailPresentation) {
-  return beadsBoard(p, call, isGuestIn(p.id), (text) => tellConcierge(p, text), (beads, read) => onBeads(p.id, beads, read), {
+  // A project on the server has no Concierge to tell: its people and agents see the change itself.
+  return beadsBoard(p, call, isGuestIn(p.id), async (text) => !!onServer(p.id) || tellConcierge(p, text), (beads, read) => onBeads(p.id, beads, read), {
+    server: () => {
+      const s = onServer(p.id);
+      return s && { write: !!state.joined?.admitted && accessIn(p.id) !== "viewer", people: s.people.filter((x) => x.admitted && x.role !== "viewer").map((x) => x.name) };
+    },
     pageAccess: () => pageDeployAccess(p.id, roleIn(p.id) !== "host"),
     mentions: (id) => beadMentions(threadTurns(p.id), id),
     discussion: (id) => discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? [])),
@@ -73,7 +86,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
     omittedBeads: () => (isGuestIn(p.id) ? (state.joined?.omitted_open_beads ?? state.joined?.omitted_beads ?? 0) : 0),
-  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p));
+  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p), () => informedAgents(p));
 }
 
 const syncing = new Set<string>();

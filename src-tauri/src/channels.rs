@@ -4,11 +4,13 @@
 //! A project keeps one thread (`chat.rs`). A channel is a view of it: `channels/<project>.json`
 //! lists the channels the host added and the channel each message was sent in. A message the
 //! file doesn't place, and everything Yoke or an agent posts unasked, is in General; a reply is
-//! in the channel of the message it answers. The file is the host's, on the host's Mac: the file
-//! itself never goes to the room.
+//! in the channel of the message it answers. The file is the host's, on the host's Mac: each
+//! person let in to the project's room is sent only the channels they can read (`shared_with`),
+//! sealed and routed to them alone.
 //!
 //! A channel the host adds can hold only some of the project's agents: a message the host sends
-//! there goes only to one of them, never to the Concierge or another agent (`refusal`).
+//! there goes only to one of them, never to the Concierge or another agent (`refusal`). Which ones
+//! can change later (`set_agents`, whose Undo sets the earlier list back).
 //!
 //! A channel can also be for chosen people of the project's room, by member id, instead of
 //! everyone in it (`set_people`, whose Undo sets the earlier list back). The room seals such a
@@ -17,7 +19,7 @@
 //! open them.
 //!
 //! Adding a channel, its undo (removing it while nothing was sent in it), and each change of its
-//! people are lines in `channels/<project>.jsonl`, deleted with the project.
+//! agents or people are lines in `channels/<project>.jsonl`, deleted with the project.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -84,12 +86,14 @@ struct Logged<'a> {
     channel: &'a str,
     name: &'a str,
     by: &'a str,
+    /// The agents it holds after the change (`null` for every agent), on a change of them, and on
+    /// an add or a remove of a channel of chosen agents.
     #[serde(skip_serializing_if = "Option::is_none")]
-    agents: Option<&'a [String]>,
+    agents: Option<Option<&'a [String]>>,
     /// Who it is for after the change (`null` for everyone), on an add and a change of people.
     #[serde(skip_serializing_if = "Option::is_none")]
     people: Option<Option<&'a [String]>>,
-    /// Who it was for before a change of people, which its Undo sets back.
+    /// The agents or people it had before a change of them, which its Undo sets back.
     #[serde(skip_serializing_if = "Option::is_none")]
     before: Option<Option<&'a [String]>>,
     undo: &'a str,
@@ -284,7 +288,7 @@ pub fn add(
             channel: &channel.id,
             name: &channel.name,
             by,
-            agents: channel.agents.as_deref(),
+            agents: channel.agents.as_deref().map(Some),
             people: Some(channel.people.as_deref()),
             before: None,
             undo: "remove the channel while nothing was sent in it",
@@ -317,7 +321,7 @@ pub fn remove(dir: &Path, project: &str, id: &str, by: &str) -> Result<View> {
             channel: &channel.id,
             name: &channel.name,
             by,
-            agents: channel.agents.as_deref(),
+            agents: channel.agents.as_deref().map(Some),
             people: None,
             before: None,
             undo: "add a channel of the same name again",
@@ -368,13 +372,101 @@ pub fn set_people(
     Ok((view_of(saved), before))
 }
 
+/// Make channel `id` of `project` hold `agents` (every agent when `None`), as `by`. The channels
+/// after it, and the agents it held before, which the Undo sets back. General always holds every
+/// agent. What was already sent in the channel stays there.
+pub fn set_agents(
+    dir: &Path,
+    project: &str,
+    id: &str,
+    agents: Option<Vec<String>>,
+    by: &str,
+) -> Result<(View, Option<Vec<String>>)> {
+    if id == GENERAL {
+        return Err(BridgeError::Invalid("General holds every agent.".into()));
+    }
+    let agents = chosen_agents(agents)?;
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = load(dir, project)?;
+    let Some(channel) = saved.channels.iter_mut().find(|c| c.id == id) else {
+        return Err(BridgeError::Invalid("That channel is gone.".into()));
+    };
+    let before = std::mem::replace(&mut channel.agents, agents);
+    let channel = channel.clone();
+    save(dir, project, &saved)?;
+    logged(
+        dir,
+        &Logged {
+            at: crate::chat::now_ms(),
+            project,
+            action: "channel_agents",
+            channel: &channel.id,
+            name: &channel.name,
+            by,
+            agents: Some(channel.agents.as_deref()),
+            people: None,
+            before: Some(before.as_deref()),
+            undo: "set the agents the channel holds back to before",
+        },
+    );
+    Ok((view_of(saved), before))
+}
+
 /// Whether `channel` is one `project` has, General included.
 pub fn has(dir: &Path, project: &str, channel: &str) -> Result<bool> {
     Ok(channel == GENERAL || load(dir, project)?.channels.iter().any(|c| c.id == channel))
 }
 
-/// Why a message to `cook` (the Concierge when `None` or `sous`) can't be sent in `channel`: the
-/// channel holds only some agents and `cook` isn't one of them. `None` when it can go.
+impl Channel {
+    /// Whether the room member `member` can read it.
+    pub fn open_to(&self, member: &str) -> bool {
+        (self.people.as_ref()).is_none_or(|p| p.iter().any(|x| x == member))
+    }
+
+    /// Why a message to `cook` (the Concierge when `None` or `sous`) can't be sent in it: it
+    /// holds only some agents and `cook` isn't one of them. `None` when it can go.
+    pub fn refusal(&self, cook: Option<&str>) -> Option<String> {
+        let agents = self.agents.as_deref()?;
+        let cook = cook.filter(|c| *c != "sous");
+        if cook.is_some_and(|cook| agents.iter().any(|a| a == cook)) {
+            return None;
+        }
+        let names = agents
+            .iter()
+            .map(|a| format!("@{a}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "Only {names} can be asked in {}. Write to one of them, or send this in General.",
+            self.name
+        ))
+    }
+}
+
+/// The added channels of `view` that the room member `member` can read, each with only those of
+/// its people who are still `let_in`.
+pub fn shared_with(view: &View, member: &str, let_in: impl Fn(&str) -> bool) -> Vec<Channel> {
+    (view.channels.iter())
+        .filter(|c| c.id != GENERAL && c.open_to(member))
+        .cloned()
+        .map(|mut c| {
+            if let Some(people) = &mut c.people {
+                people.retain(|p| let_in(p));
+            }
+            c
+        })
+        .collect()
+}
+
+/// What an invited person's window draws: General, then the channels shared with them.
+pub fn view_from(channels: &[Channel], placed: BTreeMap<String, String>) -> View {
+    view_of(Saved {
+        channels: channels.to_vec(),
+        placed,
+    })
+}
+
+/// Why a message to `cook` can't be sent in `channel` (`Channel::refusal`).
 pub fn refusal(
     dir: &Path,
     project: &str,
@@ -385,25 +477,8 @@ pub fn refusal(
         return Ok(None);
     }
     let saved = load(dir, project)?;
-    let Some(c) = saved.channels.iter().find(|c| c.id == channel) else {
-        return Ok(None);
-    };
-    let Some(agents) = c.agents.as_deref() else {
-        return Ok(None);
-    };
-    let cook = cook.filter(|c| *c != "sous");
-    if cook.is_some_and(|cook| agents.iter().any(|a| a == cook)) {
-        return Ok(None);
-    }
-    let names = agents
-        .iter()
-        .map(|a| format!("@{a}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Ok(Some(format!(
-        "Only {names} can be asked in {}. Write to one of them, or send this in General.",
-        c.name
-    )))
+    let channel = saved.channels.iter().find(|c| c.id == channel);
+    Ok(channel.and_then(|c| c.refusal(cook)))
 }
 
 /// Record that message `message` is sent in `channel`, before it is (`send_placed`). General
@@ -427,8 +502,13 @@ pub fn place(dir: &Path, project: &str, message: &str, channel: &str) -> Result<
 /// it belongs to, as `channelOf` in `src/channelsLogic.ts` places it. What was posted unasked is
 /// in General.
 pub fn private_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Channel> {
+    added_of(view, e).filter(|c| c.people.is_some())
+}
+
+/// The added channel thread event `e` is in; none for General.
+pub fn added_of<'a>(view: &'a View, e: &crate::chat::Event) -> Option<&'a Channel> {
     let placed = view.placed.get(message_of(e)?)?;
-    (view.channels.iter()).find(|c| &c.id == placed && c.people.is_some())
+    (view.channels.iter()).find(|c| &c.id == placed)
 }
 
 /// The message thread event `e` belongs to; none for something posted unasked.
@@ -459,12 +539,18 @@ pub fn send_placed<T>(
     channel: Option<&str>,
     send: impl FnOnce(Option<String>) -> Result<T>,
 ) -> Result<T> {
+    send(place_new(dir, project, channel)?)
+}
+
+/// The id to send a new message in `channel` under, recorded there; none for General, which
+/// needs no record.
+pub fn place_new(dir: &Path, project: &str, channel: Option<&str>) -> Result<Option<String>> {
     let Some(channel) = channel.filter(|c| *c != GENERAL) else {
-        return send(None);
+        return Ok(None);
     };
     let message = crate::store::new_id();
     place(dir, project, &message, channel)?;
-    send(Some(message))
+    Ok(Some(message))
 }
 
 /// Forget the project's channels, and their log, with the project.
@@ -603,6 +689,66 @@ mod tests {
             assert!(add(d.path(), "p1", "Room", Some(agents), None, "Ana").is_err());
         }
         assert_eq!(view(d.path(), "p1").unwrap().channels.len(), 1);
+    }
+
+    #[test]
+    fn changing_a_channels_agents_is_logged_and_undo_sets_the_earlier_list_back() {
+        let d = tempfile::tempdir().unwrap();
+        let names = |l: &[&str]| Some(l.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        let (c, _) = add(
+            d.path(),
+            "p1",
+            "Room",
+            names(&["app", "rev"]),
+            Some(vec!["m1".into()]),
+            "Ana",
+        )
+        .unwrap();
+        let asks = |cook| refusal(d.path(), "p1", &c.id, cook).unwrap().is_none();
+        let (v, before) = set_agents(d.path(), "p1", &c.id, names(&["ops"]), "Bo").unwrap();
+        assert_eq!(v.channels[1].agents, names(&["ops"]));
+        assert_eq!(v.channels[1].people, c.people, "who it is for stays");
+        assert_eq!(before, names(&["app", "rev"]));
+        assert!(asks(Some("ops")) && !asks(Some("app")), "used from now on");
+        // Undo sets the earlier list back, and is a change of its own.
+        let (v, undone) = set_agents(d.path(), "p1", &c.id, before, "Bo").unwrap();
+        assert_eq!(v.channels[1], c);
+        assert_eq!(view(d.path(), "p1").unwrap().channels[1], c, "kept");
+        assert_eq!(undone, names(&["ops"]));
+        assert!(asks(Some("app")) && !asks(Some("ops")));
+        // Every agent lets a message go to the Concierge too.
+        let (v, _) = set_agents(d.path(), "p1", &c.id, None, "Bo").unwrap();
+        assert_eq!(v.channels[1].agents, None);
+        assert!(asks(None));
+        let log = std::fs::read_to_string(d.path().join("channels/p1.jsonl")).unwrap();
+        let changes: Vec<serde_json::Value> = log
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .filter(|l: &serde_json::Value| l["action"] == "channel_agents")
+            .collect();
+        assert_eq!(changes.len(), 3, "{log}");
+        assert_eq!(changes[0]["agents"], serde_json::json!(["ops"]));
+        assert_eq!(changes[0]["before"], serde_json::json!(["app", "rev"]));
+        assert_eq!(changes[0]["by"], "Bo");
+        assert_eq!(changes[1]["agents"], serde_json::json!(["app", "rev"]));
+        assert_eq!(changes[2].get("agents"), Some(&serde_json::Value::Null));
+    }
+
+    #[test]
+    fn set_agents_refuses_general_a_gone_channel_no_agents_or_the_concierge() {
+        let d = tempfile::tempdir().unwrap();
+        let (c, _) = add(d.path(), "p1", "Room", None, None, "Ana").unwrap();
+        let set = |id: &str, agents: &[&str]| {
+            let agents = agents.iter().map(|a| a.to_string()).collect();
+            set_agents(d.path(), "p1", id, Some(agents), "Ana")
+        };
+        assert!(set(GENERAL, &["app"]).is_err());
+        assert!(set("nope", &["app"]).is_err());
+        assert!(set(&c.id, &[]).is_err());
+        assert!(set(&c.id, &["sous"]).is_err());
+        assert_eq!(view(d.path(), "p1").unwrap().channels[1].agents, None);
+        let log = std::fs::read_to_string(d.path().join("channels/p1.jsonl")).unwrap();
+        assert!(!log.contains("channel_agents"), "{log}");
     }
 
     #[test]

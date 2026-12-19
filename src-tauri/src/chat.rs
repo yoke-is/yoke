@@ -61,6 +61,8 @@ pub enum Role {
     Host,
     Guest,
     Agent,
+    /// Yoke's own one-line notice to an agent, which asks for no reply.
+    Notice,
     /// Internal only: serialization and deserialization intentionally fail for this role.
     #[serde(skip)]
     Automatic,
@@ -87,6 +89,14 @@ impl Author {
             role: Role::Guest,
         }
     }
+}
+
+/// Whether `e` stays on this Mac, sent neither to the room nor to a paired phone: agents'
+/// coordination, reactions, and Yoke's notices to agents. Readers built before these can't
+/// decode them either.
+pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
+    matches!(e, Event::AgentChat { .. } | Event::Reaction { .. })
+        || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
 }
 
 /// Longest display name, in characters.
@@ -1019,32 +1029,34 @@ impl Threads {
         )
     }
 
-    /// Ticket `cook` in `to`'s kitchen from `author`, such as a guest in the project's room, and
-    /// record the message in `thread` under the cook's name as the human sees it.
+    /// Send to `to` from a person in the project's room, `author`: to its agent `cook` when given,
+    /// else its Concierge. `intake` and `id` as in `send_from_host`.
     #[allow(clippy::too_many_arguments)]
-    pub fn send_to_cook_as(
+    pub(crate) fn send_from_room(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         to: &Project,
-        cook: &str,
+        cook: Option<&str>,
         text: &str,
         context: Option<&str>,
         author: &Author,
+        intake: bool,
+        id: Option<String>,
     ) -> Result<Event> {
         self.send_ticket(
             bridge,
             thread,
             to,
-            Some(cook),
+            cook,
             text,
             context,
             author,
             None,
             &[],
-            true,
+            intake,
             false,
-            None,
+            id,
         )
     }
 
@@ -1081,6 +1093,37 @@ impl Threads {
             false,
             id,
         )
+    }
+
+    /// Record a notice Yoke sent `cook` on its own, as kitchen ticket `ticket`, under the author
+    /// Yoke; without a cook, a line about one that didn't go. It is for the host's eyes: no reply
+    /// is waited for and it isn't anyone's ask.
+    pub(crate) fn record_notice(
+        &self,
+        project: &Project,
+        cook: Option<&str>,
+        ticket: Option<String>,
+        text: &str,
+    ) -> io::Result<()> {
+        let event = Event::Sent {
+            id: crate::store::new_id(),
+            at: now_ms(),
+            text: cook.map_or_else(|| text.to_string(), |cook| format!("@{cook} {text}")),
+            to: project.id.clone(),
+            label: cook.unwrap_or_default().into(),
+            cook: cook.map(str::to_owned),
+            context: None,
+            author: Author {
+                role: Role::Notice,
+                name: "Yoke".into(),
+                ..Author::default()
+            },
+            ticket,
+            group_id: None,
+            unwatched: true,
+        };
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append(&project.id, &[event])
     }
 
     /// Yoke's own setup message to `to`'s Concierge for the host, after they turned a switch:
@@ -1122,7 +1165,7 @@ impl Threads {
         cook: &str,
         text: &str,
     ) -> Result<Event> {
-        self.steer_cook_as(bridge, thread, to, cook, text, &bridge.host_author())
+        self.steer_cook_as(bridge, thread, to, cook, text, &bridge.host_author(), None)
     }
 
     /// `steer_cook`, recorded under `id`, chosen beforehand.
@@ -1139,7 +1182,8 @@ impl Threads {
     }
 
     /// `steer_cook` for `author`: the host, or an Owner guest whose steer the host's app runs
-    /// with every one of the host's checks.
+    /// with every one of the host's checks. `id` as in `send_from_host`.
+    #[allow(clippy::too_many_arguments)]
     pub fn steer_cook_as(
         &self,
         bridge: &KitchenBridge,
@@ -1148,8 +1192,9 @@ impl Threads {
         cook: &str,
         text: &str,
         author: &Author,
+        id: Option<String>,
     ) -> Result<Event> {
-        let id = crate::store::new_id();
+        let id = id.unwrap_or_else(crate::store::new_id);
         self.steer(bridge, thread, to, cook, text, author, id)
     }
 
@@ -1470,8 +1515,20 @@ impl Threads {
         thread: &str,
         message: &str,
     ) -> Result<Vec<Event>> {
-        self.cancel_one(bridge, thread, message, None)?;
+        self.cancel_one(bridge, thread, message, None, None)?;
         Ok(self.history(thread)?)
+    }
+
+    /// Cancel `message` as `cancel` does, for room member `member` (an id) who sent it. One already
+    /// cancelled is not an error, so a member whose ask went unanswered can ask again.
+    pub fn cancel_by(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        message: &str,
+        member: &str,
+    ) -> Result<()> {
+        self.cancel_one(bridge, thread, message, None, Some(member))
     }
 
     /// Delete the host's message `message`, and every other send of it when it went to several
@@ -1527,20 +1584,22 @@ impl Threads {
         // A send that fails leaves the ones before it cancelled: the window and Memory hide a
         // message only once every send of it is deleted, so the rest still shows, open.
         for send in left {
-            self.cancel_one(bridge, thread, send, Some(&sends))?;
+            self.cancel_one(bridge, thread, send, Some(&sends), None)?;
         }
         Ok(self.history(thread)?)
     }
 
-    /// Cancel one send, `message`, after checking it is the host's and still open. With
-    /// `deleting`, the sends of the message the host is deleting: none may have a reply, checked
-    /// again under this send's lock, and the line records that it was deleted.
+    /// Cancel one send, `message`, after checking it is still open and the host's, or `member`'s
+    /// when a room member asks. With `deleting`, the sends of the message the host is deleting: none
+    /// may have a reply, checked again under this send's lock, and the line records that it was
+    /// deleted.
     fn cancel_one(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         message: &str,
         deleting: Option<&[String]>,
+        member: Option<&str>,
     ) -> Result<()> {
         let _active = self
             .agent_enter(thread, message)
@@ -1550,7 +1609,7 @@ impl Threads {
         if deleting.is_some_and(|sends| replied(&events, sends)) {
             return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
         }
-        let Some((to, text, at, role, to_cook, ticket)) = events.iter().find_map(|e| match e {
+        let Some((to, text, at, sender, to_cook, ticket)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id,
                 to,
@@ -1560,24 +1619,32 @@ impl Threads {
                 cook,
                 ticket,
                 ..
-            } if id == message => Some((
-                to,
-                text,
-                *at,
-                author.role,
-                cook.as_deref(),
-                ticket.as_deref(),
-            )),
+            } if id == message => Some((to, text, *at, author, cook.as_deref(), ticket.as_deref())),
             _ => None,
         }) else {
             return Err(BridgeError::Invalid(
                 "no such message in this thread".into(),
             ));
         };
-        if role != Role::Host {
-            return Err(BridgeError::Invalid(
-                "only the host's own messages can be cancelled".into(),
-            ));
+        match member {
+            None if sender.role != Role::Host => {
+                return Err(BridgeError::Invalid(
+                    "only the host's own messages can be cancelled".into(),
+                ));
+            }
+            Some(m) if sender.role != Role::Guest || sender.id != m => {
+                return Err(BridgeError::Invalid(
+                    "you can cancel only your own messages".into(),
+                ));
+            }
+            Some(_)
+                if events
+                    .iter()
+                    .any(|e| matches!(e, Event::Cancelled { id, .. } if id == message)) =>
+            {
+                return Ok(());
+            }
+            _ => {}
         }
         if !open_messages(&events, now_ms())
             .iter()
@@ -2324,8 +2391,9 @@ impl OpenIndex {
                 to,
                 ticket,
                 unwatched,
+                author,
                 ..
-            } => self.asked.push(Asked {
+            } if author.role != Role::Notice => self.asked.push(Asked {
                 id: id.clone(),
                 at: *at,
                 to: to.clone(),
@@ -3250,7 +3318,7 @@ mod tests {
                 name: "Sam".into(),
                 ..Author::default()
             };
-            t.steer_cook_as(&rig.bridge, &p.id, &p, "eng1", &text, &guest)
+            t.steer_cook_as(&rig.bridge, &p.id, &p, "eng1", &text, &guest, None)
                 .unwrap();
             let calls = rig.calls();
             let typed = calls.iter().rfind(|c| c[0] == "type").unwrap();
@@ -4605,7 +4673,7 @@ exit 5
         // A delete that stopped after the first send is finished by deleting again.
         let (first, second) = (ask(None), ask(Some("builder")));
         let sends = [first.clone(), second.clone()];
-        t.cancel_one(&rig.bridge, &p.id, &first, Some(&sends))
+        t.cancel_one(&rig.bridge, &p.id, &first, Some(&sends), None)
             .unwrap();
         let before = rig.calls().len();
         let events = t.delete(&rig.bridge, &p.id, &first).unwrap();
@@ -4670,8 +4738,14 @@ exit 5
         let late = send("Tidy the docs");
         t.append(&p.id, &[reply(&late, "Looking.".into())]).unwrap();
         let before = rig.calls().len();
-        let err = (t.cancel_one(&rig.bridge, &p.id, &late, Some(std::slice::from_ref(&late))))
-            .unwrap_err();
+        let err = (t.cancel_one(
+            &rig.bridge,
+            &p.id,
+            &late,
+            Some(std::slice::from_ref(&late)),
+            None,
+        ))
+        .unwrap_err();
         assert!(err.to_string().contains("already replied"), "{err}");
         assert_eq!(rig.calls().len(), before);
         assert!(!(t.load(&p.id).unwrap().iter())

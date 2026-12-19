@@ -1,6 +1,7 @@
 //! What `yoked` does with a request, whichever connection it came on: the local socket and
 //! `yoked call` both hand requests here, so the two give the same answer.
 
+use super::agents::Agents;
 use super::contract::{self, Attach, Attached, Connect, Connected, Message};
 use super::done::{Done, Entry, State};
 use super::kitchen::Kitchen;
@@ -12,15 +13,24 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Requests that change something: each runs once by id.
-const EFFECTS: &[&str] = &["stop", "resume"];
+const EFFECTS: &[&str] = &["stop", "resume", "agent.start", "agent.stop"];
 /// Everything else this node takes.
-const OTHERS: &[&str] = &["connect", "attach", "ack", "node.status"];
+const OTHERS: &[&str] = &["connect", "attach", "ack", "node.status", "agent.list"];
 /// What a stopped node still takes.
-const WHILE_STOPPED: &[&str] = &["stop", "resume", "connect", "attach", "ack", "node.status"];
+const WHILE_STOPPED: &[&str] = &[
+    "stop",
+    "resume",
+    "connect",
+    "attach",
+    "ack",
+    "node.status",
+    "agent.stop",
+    "agent.list",
+];
 pub const STOPPED: &str = "Everything is stopped on this Mac. Resume to send again.";
 
 pub struct Server {
@@ -31,12 +41,17 @@ pub struct Server {
     stopped: bool,
     /// Files already in the log and not yet settled.
     seen: HashSet<String>,
+    /// Whether the last scan left a file for later because it was still being written.
+    unsettled: bool,
     acked: u64,
     started: Instant,
     status: Option<Value>,
     kitchen_version: Option<String>,
+    key: Option<String>,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
+    /// The agents this node started.
+    pub agents: Agents,
 }
 
 /// What a request needs.
@@ -53,9 +68,27 @@ pub enum Step {
     },
     /// A request with an effect, taken and saved as running: run it without the server held,
     /// then [`Server::finish`] it.
-    Run { id: String, method: String },
+    Run {
+        id: String,
+        method: String,
+        params: Map<String, Value>,
+    },
     /// A request id sent again while it still runs: [`Server::wait`] for its final response.
     Wait { id: String },
+}
+
+/// How long a file must go unchanged before it is read: its writer may not be done sooner.
+pub const SETTLE: Duration = Duration::from_millis(250);
+
+/// Whether `path` changed within [`SETTLE`]. A change time ahead of the clock counts as done,
+/// so a clock set back can't hold a file forever.
+fn still_written(path: &Path) -> bool {
+    let Ok(changed) = fs::metadata(path).and_then(|m| m.modified()) else {
+        return false;
+    };
+    SystemTime::now()
+        .duration_since(changed)
+        .is_ok_and(|age| age < SETTLE)
 }
 
 fn response(e: &Entry) -> Message {
@@ -84,6 +117,7 @@ impl Server {
         log.rotate(now_secs() / 86_400)?;
         let done = Done::open(&dir.join("done.jsonl"))?;
         let stopped = dir.join("stopped.json").exists();
+        let agents = Agents::open(&dir)?;
         let mut s = Server {
             yoke: yoke.to_path_buf(),
             dir,
@@ -91,11 +125,14 @@ impl Server {
             done,
             stopped,
             seen: HashSet::new(),
+            unsettled: false,
             acked: 0,
             started: Instant::now(),
             status: None,
             kitchen_version,
+            key: None,
             waiting: HashMap::new(),
+            agents,
         };
         let present: HashSet<String> = watch::scan(yoke)?.iter().map(|f| f.key()).collect();
         for (_, ev) in s.log.since(0)? {
@@ -112,6 +149,16 @@ impl Server {
         &self.yoke
     }
 
+    /// The node's public key, shown to each client that connects.
+    pub fn set_key(&mut self, key: String) {
+        self.key = Some(key);
+    }
+
+    /// Add `event` to the log, for every attached client.
+    pub fn record(&mut self, event: Value) -> io::Result<u64> {
+        self.log.append(event)
+    }
+
     pub fn last(&self) -> u64 {
         self.log.last()
     }
@@ -121,14 +168,20 @@ impl Server {
     }
 
     /// Log every new reply and outbox file; how many there were. Old log days and request ids
-    /// go first, so a node that runs for weeks keeps 7 days of log and 14 of ids.
+    /// go first, so a node that runs for weeks keeps 7 days of log and 14 of ids. A file
+    /// changed in the last [`SETTLE`] may still be being written, so it waits for a later scan.
     pub fn scan(&mut self) -> io::Result<usize> {
         self.log.rotate(now_secs() / 86_400)?;
         self.done.prune(now_secs())?;
+        self.unsettled = false;
         let mut n = 0;
         for f in watch::scan(&self.yoke)? {
             let k = f.key();
             if self.seen.contains(&k) {
+                continue;
+            }
+            if still_written(&f.path) {
+                self.unsettled = true;
                 continue;
             }
             let Ok(bytes) = fs::read(&f.path) else {
@@ -144,6 +197,12 @@ impl Server {
             n += 1;
         }
         Ok(n)
+    }
+
+    /// Whether the last scan left a file that was still being written, so another should
+    /// follow soon rather than wait for the next change in the folders.
+    pub fn unsettled(&self) -> bool {
+        self.unsettled
     }
 
     /// Events after `cursor`, oldest first.
@@ -206,6 +265,7 @@ impl Server {
                     node: VERSION.into(),
                     mac: mac_name(),
                     methods: Self::methods(),
+                    key: self.key.clone(),
                 };
                 (
                     Message::ok(id, serde_json::to_value(c).expect("serializable")),
@@ -330,14 +390,31 @@ impl Server {
                 b["uptime"] = self.started.elapsed().as_secs().into();
                 reply(Message::ok(id, b))
             }
-            "stop" | "resume" => {
+            "agent.list" => reply(Message::ok(id, json!({"agents": self.agents.list()}))),
+            "stop" | "resume" | "agent.start" | "agent.stop" => {
+                if method == "agent.start" {
+                    let start = serde_json::from_value::<super::agents::Start>(Value::Object(
+                        params.clone(),
+                    ))
+                    .map_err(|_| "agent.start sends name, project, folder and prompt".to_string())
+                    .and_then(|s| s.check());
+                    if let Err(e) = start {
+                        return reply(Message::error(id, &e));
+                    }
+                }
+                if method == "agent.stop" && !params.get("agent").is_some_and(Value::is_string) {
+                    return reply(Message::error(id, "agent.stop names the agent"));
+                }
                 if let Some(e) = self.done.begin(id)? {
                     return reply(response(&e));
                 }
-                self.set_stopped(method == "stop")?;
+                if matches!(method, "stop" | "resume") {
+                    self.set_stopped(method == "stop")?;
+                }
                 Ok(Step::Run {
                     id: id.into(),
                     method: method.into(),
+                    params: params.clone(),
                 })
             }
             other => reply(Message::error(
@@ -394,7 +471,7 @@ fn event_key(ev: &Value) -> String {
     )
 }
 
-/// Run a request [`Server::handle`] took, without the server held: how it ended.
+/// Run a kitchen request [`Server::handle`] took, without the server held: how it ended.
 pub fn run(method: &str, kitchen: &dyn Kitchen) -> (State, String) {
     match method {
         "stop" => match kitchen.list() {
