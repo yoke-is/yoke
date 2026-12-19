@@ -690,3 +690,43 @@ fn a_whole_tracker_moves_to_a_live_server() {
     let refused = bd.run(&["create", "x"], None).unwrap_err();
     assert!(refused.contains("read-only"), "{refused}");
 }
+
+#[test]
+fn a_comment_held_by_another_task_gets_an_id_of_its_own() {
+    let c = |text: &str| json!({ "author": "fern", "text": text, "created_at": "2026-12-05T00:00:00Z" });
+    let task = |id: &str, comments: Vec<Value>| Task {
+        id: id.into(),
+        fields: Row::new(),
+        comments,
+    };
+    let ids = |here: &[Task]| {
+        let here: BTreeMap<String, Task> = here
+            .iter()
+            .map(|t| (t.id.clone(), task(&t.id, t.comments.clone())))
+            .collect();
+        let mut said = vec![c("moved"), c("new")];
+        own_ids("tt-2", &mut said, &here);
+        said.iter()
+            .map(|c| c["id"].as_str().map(str::to_string))
+            .collect::<Vec<_>>()
+    };
+    // Held by no other task (or only by its own): bd picks the id.
+    assert_eq!(ids(&[task("tt-2", vec![c("moved")])]), [None, None]);
+    // Held by a task it was renamed to: an id of its own, the same each time, shaped as a UUID.
+    let once = ids(&[task("tt-22", vec![c("moved")])]);
+    assert_eq!(once, ids(&[task("tt-22", vec![c("moved")])]));
+    let id = once[0].clone().expect("an id");
+    assert_eq!(once[1], None);
+    let parts: Vec<usize> = id.split('-').map(str::len).collect();
+    assert_eq!(parts, [8, 4, 4, 4, 12], "{id}");
+    assert!(
+        id.chars().all(|c| c == '-' || c.is_ascii_hexdigit()),
+        "{id}"
+    );
+    // Renamed twice: a different id again.
+    let twice = ids(&[
+        task("tt-22", vec![c("moved")]),
+        task("tt-23", vec![c("moved")]),
+    ]);
+    assert!(twice[0].is_some() && twice[0] != once[0]);
+}

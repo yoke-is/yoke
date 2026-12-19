@@ -1003,13 +1003,17 @@ mod tests {
     fn ci_tests_the_bd_setup_installs() {
         let ci =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/ci.yml");
-        let ci = std::fs::read_to_string(ci).unwrap();
+        let ci = std::fs::read_to_string(ci).expect("read .github/workflows/ci.yml");
         let pins: Vec<&str> = ci
             .lines()
             .filter_map(|l| l.trim().strip_prefix("BD_VERSION:"))
             .map(str::trim)
             .collect();
-        assert_eq!(pins, [BD_VERSION]);
+        assert_eq!(
+            pins,
+            [BD_VERSION],
+            "ci.yml pins BD_VERSION once, unquoted, to setup.rs's BD_VERSION"
+        );
     }
 
     /// Live: the real releases, verified and run. `cargo test -- --ignored setup::`
