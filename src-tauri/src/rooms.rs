@@ -1321,7 +1321,9 @@ impl Rooms {
                                 // Its item links name the room being forgotten, so no later
                                 // share finds them to revoke: turn them off first, keeping the
                                 // record to retry. An unreadable room refuses new shares, so
-                                // every link of the project here is one of its own.
+                                // every link of the project here was made before it broke.
+                                // `forget_project` covers the links room too, which `close`
+                                // has already deleted: its relay's 404 no_room counts as gone.
                                 shares.forget_project(
                                     project,
                                     &self.relay,

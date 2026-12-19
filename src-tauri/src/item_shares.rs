@@ -46,6 +46,9 @@ pub enum Visibility {
     Members,
 }
 
+/// The undo logged for a link turned off because its project was removed.
+pub const PROJECT_REMOVED: &str = "none: the project was removed";
+
 #[derive(Clone, Serialize)]
 pub struct Snapshot {
     pub kind: Kind,
@@ -739,7 +742,7 @@ impl Shares {
             return Ok(());
         };
         let gone = |id: &str| !projects.iter().any(|p| p == id);
-        self.forget(shares, &gone, base, token, "none: the project was removed")
+        self.forget(shares, &gone, base, token, PROJECT_REMOVED)
     }
 
     /// Revoke on the relay every link of the project `project`, in whichever room each was made:

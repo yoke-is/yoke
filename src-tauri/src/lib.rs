@@ -1658,7 +1658,7 @@ async fn remove_project(
             }
             // Its shared links stop working too; one the relay didn't confirm is retried at launch.
             // Like the room's close, this runs while everything is stopped: the person asked for it.
-            let removed = "none: the project was removed";
+            let removed = item_shares::PROJECT_REMOVED;
             if let Err(e) =
                 shares.forget_project(&id, &relay::base(), &relay::clerk_token(), removed)
             {
