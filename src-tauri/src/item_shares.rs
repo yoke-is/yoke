@@ -2391,7 +2391,10 @@ mod tests {
     #[test]
     fn an_older_link_whose_revoke_failed_stays_listed_to_try_again() {
         let dir = tempfile::tempdir().unwrap();
-        let (room, api, requests) = serve(1, |_, _| reply("500 Internal Server Error", ""));
+        let (room, api, requests) = serve(2, |at, _| match at {
+            0 => reply("500 Internal Server Error", ""),
+            _ => reply("204 No Content", ""),
+        });
         let message = item(Kind::Message, CONTENT).0;
         older_links(dir.path(), &room, &[(message.clone(), Visibility::Anyone)]);
         let store = Shares::new(dir.path().into());
@@ -2403,7 +2406,10 @@ mod tests {
             .into_iter()
             .map(|l| l.target)
             .collect();
-        assert!(listed == [message]);
+        assert!(listed == [message.clone()]);
+        store.revoke(PROJECT, &message, &room, &api).unwrap();
+        let _ = incoming(&requests);
+        assert!(store.made_before().unwrap().is_empty());
     }
 
     #[test]
