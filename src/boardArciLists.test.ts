@@ -177,3 +177,12 @@ it("draws the Informed list as the same pills, whose x removes that person", asy
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("arci_list_set", { id: "p", bead: "demo-1", list: "informed", names: ["DROdio"] }));
   await vi.waitFor(() => expect(informedNames()).toEqual(["DROdio"]));
 });
+
+it("offers no + once everyone who could be added is listed", async () => {
+  const { list, informedNames } = await setup(false, false, ["DROdio", "Ana", "Cy", "fern", "cl-106"]);
+  await vi.waitFor(() => expect(informedNames()).toHaveLength(5));
+  expect(list("informed")!.querySelector(".task-people-add")).toBeNull();
+  expect(list("informed")!.querySelector("input")).toBeNull();
+  // Consult, with others left to add, offers it.
+  expect(list("consulted")!.querySelector(".task-people-add")).not.toBeNull();
+});

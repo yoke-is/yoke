@@ -498,6 +498,7 @@ class Board {
     if (this.canvas && this.canvas.bead !== id && !(await this.closeCanvas())) return;
     if (this.canvas?.bead !== id) this.opening = null;
     if (this.detail?.id !== id) {
+      this.peopleOpen = null;
       this.mentionsOpen = false;
       this.auditOpen = false;
       this.expandedMentions.clear();
@@ -678,8 +679,9 @@ class Board {
     return pick;
   }
 
-  /** People fields whose name box was opened, by the box's key: by removing the one shown, or by +. */
-  private readonly peopleOpen = new Set<string>();
+  /** The people field whose name box was opened, by the box's key: by removing the one shown, or
+   *  by +. One at a time, and only on the task that is open. */
+  private peopleOpen: string | null = null;
 
   /** The four ARCI rows of `b`'s panel, each with its letter: who is Accountable, who is
    *  Responsible, whom to Consult and whom to Inform. A row the window can't show (a guest's board
@@ -689,8 +691,11 @@ class Board {
       const l = letter.toLowerCase();
       return h("div", { class: `arci-row arci-row-${l} ${field}` },
         h("span", { class: `arci arci-${l}`, title: ARCI[letter], "aria-hidden": "true" }, letter),
-        key ? h("label", { for: key, class: "arci-row-label" }, label) : h("span", { class: "arci-row-label" }, label),
-        h("div", { class: "arci-row-value" }, ...value));
+        // A label names the box only while there is one; otherwise it labels the row's people.
+        key && value.some((v) => v instanceof HTMLElement && v.querySelector(`input[id="${CSS.escape(key)}"]`))
+          ? h("label", { for: key, class: "arci-row-label", id: `${field}-label:${b.id}` }, label)
+          : h("span", { class: "arci-row-label", id: `${field}-label:${b.id}` }, label),
+        h("div", { class: "arci-row-value", role: "group", "aria-labelledby": `${field}-label:${b.id}` }, ...value));
     };
     const a = this.accountableRow(b, byId);
     const lists = this.arciRows(b, byId);
@@ -738,11 +743,12 @@ class Board {
     const key = `accountable-pick:${b.id}`;
     // Accountable is always a person: removing who is shown opens the box to pick another, and
     // changes nothing until someone is picked. A manual choice can go back to the default there.
-    const open = !readOnly && this.peopleOpen.has(key);
+    const open = !readOnly && this.peopleOpen === key;
+    // The save draws the pick at once; the same pick saves nothing, so close the box here too.
     const pickAndClose = (entry: ArciEntry) => {
-      this.peopleOpen.delete(key);
-      this.render();
+      this.peopleOpen = null;
       void this.makeAccountable(b, entry);
+      this.render();
     };
     const pick = taskPeoplePicker({
       key, label: "Accountable", inputClass: "accountable-pick",
@@ -754,12 +760,12 @@ class Board {
         ...choices.map((entry) => ({ name: label(entry), face: this.faceOf(entry, label(entry)), pick: () => pickAndClose(entry) })),
       ],
       remove: () => {
-        this.peopleOpen.add(key);
+        this.peopleOpen = key;
         this.render();
       },
       muted: selected === undefined, open,
       close: open ? () => {
-        this.peopleOpen.delete(key);
+        this.peopleOpen = null;
         this.render();
       } : undefined,
       busy: this.accounting.has(b.id), readOnly,
@@ -2706,22 +2712,22 @@ class Board {
       const left = everyone.filter((entry) => !selected.includes(entry));
       const labels = names.map((entry, i) => label(selected[i] ?? entry));
       const key = `${which}-pick:${b.id}`;
-      const open = this.peopleOpen.has(key);
+      const open = this.peopleOpen === key;
       const shut = () => {
-        this.peopleOpen.delete(key);
+        this.peopleOpen = null;
         this.render();
       };
       return taskPeoplePicker({
         key, label: title, inputClass: `${which}-pick`, names: labels, busy,
         faces: names.map((entry, i) => this.faceOf(selected[i] ?? entry, labels[i])),
         choices: left.map((entry) => ({ name: label(entry), face: this.faceOf(entry, label(entry)), pick: () => {
-          this.peopleOpen.delete(key);
+          this.peopleOpen = null;
           void this.setList(b, which, [...names, entry]);
         } })),
         remove: (_, index) => void this.setList(b, which, names.filter((_, i) => i !== index)),
         open,
         add: left.length ? () => {
-          this.peopleOpen.add(key);
+          this.peopleOpen = key;
           this.render();
         } : undefined,
         close: open ? shut : undefined,

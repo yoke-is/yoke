@@ -110,9 +110,14 @@ export function taskPeoplePicker({ key, label, inputClass, names, faces, choices
   if (names.length && !open) {
     if (add) {
       const said = `Add to ${label}`;
-      const more = focusKeyed(h("button", { type: "button", class: "task-people-add", "aria-label": said, title: said }, "+"), `${key}:add`, key);
-      more.disabled = !!busy;
-      more.addEventListener("click", () => add());
+      // The box and + never show together, so + takes the box's key: focus left by a removed
+      // pill comes here, and a redraw after + hands it to the box.
+      const more = focusKeyed(h("button", { type: "button", class: "task-people-add", "aria-label": said, title: said }, "+"), key);
+      // WebKit doesn't focus a button on click: focus it, so the redraw hands focus to the box.
+      more.addEventListener("click", () => {
+        more.focus({ preventScroll: true });
+        add();
+      });
       root.append(more);
     }
     return root;

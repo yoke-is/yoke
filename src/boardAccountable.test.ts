@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { boardView, openBead, stopBoard } from "./board";
+import { boardView, closeBoardTask, openBead, stopBoard } from "./board";
 import { choicesBehindX, optionTexts, peopleBox, peoplePicker, removePerson, selectPerson, selectedPerson, shownPeople } from "./boardPeopleTestHelpers";
 
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
@@ -184,4 +184,23 @@ it.each([
   const acc = () => el.querySelector<HTMLElement>(".drawer .arci-row-a");
   await vi.waitFor(() => expect(choicesBehindX(acc)).toEqual(["DROdio", "Anika"]));
   expect(selectedPerson(acc())).toBe(`Anika (${why})`);
+});
+
+it("closes Accountable's opened box when focus leaves it empty, and when the task's panel closes", async () => {
+  const { acc } = await setup();
+  removePerson(acc());
+  expect(peopleBox(acc())).not.toBeNull();
+  // Focus leaves the empty box: the person shown before comes back, and nothing was saved.
+  peopleBox(acc())!.focus();
+  peopleBox(acc())!.blur();
+  await vi.waitFor(() => expect(selectedPerson(acc())).toBe("DROdio (project owner)"));
+  expect(peopleBox(acc())).toBeNull();
+  // Opened again, then the panel closes and the task opens anew: it names someone again.
+  removePerson(acc());
+  expect(selectedPerson(acc())).toBeUndefined();
+  closeBoardTask();
+  await vi.waitFor(() => expect(acc()).toBeNull());
+  await openBead("demo-1");
+  await vi.waitFor(() => expect(selectedPerson(acc())).toBe("DROdio (project owner)"));
+  expect(peopleBox(acc())).toBeNull();
 });

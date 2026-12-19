@@ -146,7 +146,20 @@ it("the host can pick an assignee for a task already in progress", async () => {
   await vi.waitFor(() => expect(optionTexts(pick())).toContain("DROdio"));
 });
 
-it("+ Invite people keeps showing an assignee whose name differs only in case", async () => {
+it("shows an assignee whose name differs only in case as the person it is", async () => {
   const { pick } = await setup({ assignee: "drodio" });
   await vi.waitFor(() => expect(selectedPerson(pick())).toBe("DROdio"));
+});
+
+it("an epic can be given someone Responsible, and has them taken off again, with no Start now", async () => {
+  const { pick, call, el } = await setup({ issue_type: "epic" });
+  await vi.waitFor(() => expect(optionTexts(pick())).toContain("DROdio"));
+  expect(el.querySelector(".drawer .start-task")).toBeNull();
+  selectPerson(pick(), "DROdio");
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "demo-1", write: { kind: "assignee", assignee: "DROdio" } }));
+  await vi.waitFor(() => expect(selectedPerson(pick())).toBe("DROdio"));
+  removePerson(pick(), "DROdio");
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "demo-1", write: { kind: "assignee", assignee: "" } }));
+  await vi.waitFor(() => expect(peopleBox(pick())).not.toBeNull());
+  expect(el.querySelector(".drawer .start-task")).toBeNull();
 });

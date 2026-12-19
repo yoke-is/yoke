@@ -19,7 +19,7 @@ try {
   const drawer = page.locator('.drawer');
   // Accountable always names someone: the x on who it is opens the box.
   await drawer.locator('.accountable-label .arci-remove').click();
-  const accountable = drawer.getByLabel('Accountable', { exact: true });
+  const accountable = drawer.getByRole('combobox', { name: 'Accountable', exact: true });
   await accountable.click();
   const options = drawer.getByRole('listbox', { name: 'Accountable suggestions' }).getByRole('option');
   await options.first().waitFor();
