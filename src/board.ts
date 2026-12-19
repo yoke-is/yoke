@@ -145,7 +145,7 @@ export interface ChatLinks {
   /** A task's or epic's discussion: the chat's messages about it, oldest first. */
   discussion?: (id: string) => DiscussionLine[];
   /** Post words to a task's or epic's discussion, as a chat message about it: null once sent, else why not. */
-  discuss?: (id: string, words: string, epic: boolean) => Promise<string | null>;
+  discuss?: (id: string, words: string, epic: boolean, holder: string | null) => Promise<string | null>;
   /** Whether this person may post there now: a Viewer only reads. */
   mayDiscuss?: () => boolean;
 }
@@ -968,6 +968,8 @@ class Board {
   /** False when the canvas couldn't save, so the panel stays open. */
   private async close(): Promise<boolean> {
     if (!(await this.closeCanvas())) return false;
+    // An unsent post goes with its card: nothing else would show it, or keep it through a restart.
+    if (this.detail) this.discussionDrafts.delete(this.detail.id);
     this.detail = null;
     this.render();
     this.presentation?.close();
@@ -2425,7 +2427,7 @@ class Board {
 
         this.mediaSection(data),
         // The card's comments sit in its discussion with the chat's messages about it, by time.
-        this.discussionSection(known, byId, this.server ? this.withPosted(b.id, data.comments) : this.room ? [] : fromList ? null : splitComments(this.withPosted(b.id, data.comments)).comments),
+        this.discussionSection(assignee, byId, this.server ? this.withPosted(b.id, data.comments) : this.room ? [] : fromList ? null : splitComments(this.withPosted(b.id, data.comments)).comments),
         // Each child as its task ID pill, under its status column.
         isEpic(known) ? epicBoard(summarizeEpic(known, this.beads ?? [], byId).strip, (task) => void this.open(task), (id, open) => {
           const child = byId.get(id)!;
@@ -2810,11 +2812,11 @@ class Board {
     }));
     const empty = lines.length || !comments ? null : h("p", { class: "muted" }, `No messages about this ${kind} yet.`);
     return h("section", { class: `task-section card-discussion${isEpic(b) ? " epic-discussion" : ""}`, "data-task-section": "discussion" },
-      h("h3", {}, comments ? `Discussion (${lines.length})` : "Discussion"), empty, lines.length ? list : null, this.discussionBox(id, isEpic(b)));
+      h("h3", {}, comments ? `Discussion (${lines.length})` : "Discussion"), empty, lines.length ? list : null, this.discussionBox(id, isEpic(b), b.assignee));
   }
 
   /** Posts to the project chat about the card: a person or an agent answers as in the chat. */
-  private discussionBox(id: string, epic: boolean): HTMLElement | null {
+  private discussionBox(id: string, epic: boolean, holder: string | null): HTMLElement | null {
     const discuss = this.links.discuss;
     if (!discuss || this.links.mayDiscuss?.() === false) return null;
     const about = `Message about this ${epic ? "epic" : "task"}`;
@@ -2836,7 +2838,7 @@ class Board {
       this.render();
       let failure: string | null;
       try {
-        failure = await discuss(id, words, epic);
+        failure = await discuss(id, words, epic, holder);
       } catch {
         failure = "Not sent.";
       } finally {

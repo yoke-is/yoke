@@ -8,7 +8,7 @@ afterEach(() => stopBoard());
 const MSG = "01MA2R7PVQZH4EQDN36ZJBBQ8H";
 const epic = { ...beads[0], id: "demo-ep", title: "Epic panel", issue_type: "epic" };
 const filed = { ...beads[0], id: "demo-ep.1", title: "Split the panel", parent: "demo-ep", description: `From msg-${MSG}.` };
-const other = { ...beads[0], id: "demo-2", title: "Not from it", parent: "demo-ep" };
+const other = { ...beads[0], id: "demo-2", title: "Not from it", parent: "demo-ep", assignee: "otter" };
 const list = [epic, filed, other];
 const lines: DiscussionLine[] = [
   { key: MSG, turn: MSG, who: "Owner", at: Date.parse("2026-12-17T10:00:00Z"), text: "re: demo-ep what goes first?", reply: false },
@@ -51,7 +51,7 @@ it("posts the words to the epic's discussion and clears the box once sent", asyn
   box.value = "@otter what's left?";
   box.dispatchEvent(new Event("input"));
   el.querySelector<HTMLFormElement>(".drawer .discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
-  await vi.waitFor(() => expect(discuss).toHaveBeenCalledWith("demo-ep", "@otter what's left?", true));
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalledWith("demo-ep", "@otter what's left?", true, null));
   await vi.waitFor(() => expect(el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!.value).toBe(""));
 });
 
@@ -93,7 +93,7 @@ it("gives a task the same discussion, its comments placed by time, and keeps log
   box.value = "is this done?";
   box.dispatchEvent(new Event("input"));
   section.querySelector<HTMLFormElement>(".discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
-  await vi.waitFor(() => expect(discuss).toHaveBeenCalledWith("demo-2", "is this done?", false));
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalledWith("demo-2", "is this done?", false, "otter"));
 });
 
 it("draws a new message about the epic when the chat brings one", async () => {
@@ -179,4 +179,19 @@ it("draws a line's Markdown, not its markers, with the board's ids as pills", as
   expect(text.querySelector("code")?.textContent).toBe("npm test");
   expect([...text.querySelectorAll(".pill-id")].map((p) => p.textContent)).toEqual(["task-2"]);
   expect(text.textContent).not.toContain("**");
+});
+
+it("drops a card's unsent post when the card closes, and keeps it while the card stays open", async () => {
+  const { el, ready } = open({ discussion: () => [], discuss: async () => null }, "demo-2");
+  await ready;
+  const box = () => el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
+  box().value = "unsent";
+  box().dispatchEvent(new Event("input"));
+  window.dispatchEvent(new Event("focus"));
+  await vi.waitFor(() => expect(box().value).toBe("unsent"));
+  el.querySelector<HTMLButtonElement>(".drawer button.close")!.click();
+  await vi.waitFor(() => expect(el.querySelector(".drawer")).toBeNull());
+  await openBead("demo-2");
+  await vi.waitFor(() => expect(box()).not.toBeNull());
+  expect(box().value).toBe("");
 });

@@ -135,7 +135,7 @@ describe("the host's card panel and moves", () => {
     box.value = "Make the box sticky.";
     box.dispatchEvent(new Event("input"));
     drawer(el)!.querySelector("form.discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
-    await vi.waitFor(() => expect(discuss).toHaveBeenCalledWith("yoke-5si.6", "Make the box sticky.", false));
+    await vi.waitFor(() => expect(discuss).toHaveBeenCalledWith("yoke-5si.6", "Make the box sticky.", false, null));
     // The chat carries it to the agents: nothing is written to bd, and no ticket goes beside it.
     expect(writes).toEqual([]);
     expect(tell).not.toHaveBeenCalled();

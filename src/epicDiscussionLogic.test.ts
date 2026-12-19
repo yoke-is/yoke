@@ -102,6 +102,15 @@ describe("discussionMessage", () => {
     expect(discussionMessage("yoke-7k2", "done yet?", [], false).message).toBe("re: task-7k2 done yet?");
   });
 
+  it("sends words that name no agent to the agent that has the card", () => {
+    const cooks = [{ name: "otter" }, { name: "ash" }];
+    expect(discussionMessage("yoke-7k2", "done yet?", cooks, false, "Otter")).toEqual({ message: "@otter re: task-7k2 done yet?", recipient: "@otter done yet?" });
+    // Naming an agent first still picks it; a holder who isn't one of the project's agents adds nothing.
+    expect(discussionMessage("yoke-7k2", "@ash done yet?", cooks, false, "otter").message).toBe("@ash re: task-7k2 done yet?");
+    expect(discussionMessage("yoke-7k2", "done yet?", cooks, false, "Dana").message).toBe("re: task-7k2 done yet?");
+    expect(discussionMessage("yoke-7k2", "done yet?", cooks, false, null).message).toBe("re: task-7k2 done yet?");
+  });
+
   const cooks = [{ name: "otter" }];
   it("puts the epic ahead of the words, after a leading agent so it still gets it", () => {
     expect(discussionMessage("yoke-ep1", " what next? ", cooks)).toEqual({ message: "re: epic-ep1 what next?", recipient: "what next?" });
