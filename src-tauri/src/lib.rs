@@ -176,6 +176,7 @@ const HOST_ONLY: &[&str] = &[
     "knightwatch_setup",
     "nearby_macs",
     "node_agent_start",
+    "node_agent_stop",
     "orphan_previews",
     "orphan_take_down",
     "page_preview_share",
@@ -6641,25 +6642,77 @@ async fn node_agent_start(
     name: String,
     folder: String,
     model: Option<String>,
+    effort: Option<String>,
 ) -> R<String> {
     blocking(&b, move |b| {
         let project = b.store().get_project(&id)?;
+        let invalid = |m: &str| -> R<String> { Err(BridgeError::Invalid(m.into()).into()) };
         if !project.is_local() {
-            return Err(BridgeError::Invalid(
-                "Only a project on this Mac runs agents on this Mac's node.".into(),
-            )
-            .into());
+            return invalid("Only a project on this Mac runs agents on this Mac's node.");
+        }
+        let folder = folder.trim();
+        if !node_local::inside(
+            std::path::Path::new(folder),
+            std::path::Path::new(&project.folder),
+        ) {
+            return invalid("Choose the project's folder or a folder inside it.");
         }
         let prompt = instructions::default_text(b.store())?;
         let started = node_local::start_agent(
             &store::home(),
             &id,
             &name,
-            folder.trim(),
+            folder,
             &prompt,
             model.as_deref(),
+            effort.as_deref(),
+        )
+        .map_err(BridgeError::Failed)?;
+        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
+        let mut fact = audit::Fact::new(
+            yoked::log::now_secs(),
+            "start",
+            format!("Started {name} on this Mac's node; Stop it ends it"),
+            audit::Actor {
+                name: host,
+                kind: "person".into(),
+                id: None,
+            },
         );
-        Ok(started.map_err(BridgeError::Failed)?)
+        fact.agent = Some(name.clone());
+        fact.workspace = Some(folder.to_string());
+        fact.link = Some(format!("node-agent:{started}"));
+        if let Err(e) = audit::record(b.store().dir(), &id, &[fact]) {
+            applog::write(&format!("audit log for {id} not written: {e}"));
+        }
+        Ok(started)
+    })
+    .await
+}
+
+/// Undo of [`node_agent_start`]: end that agent's whole process tree on this Mac's node. The
+/// node's outcome: cancelled, already_finished, not_found or unconfirmed.
+#[tauri::command]
+async fn node_agent_stop(b: State<'_, Bridge>, id: String, agent: String) -> R<String> {
+    blocking(&b, move |b| {
+        let outcome =
+            node_local::stop_agent(&store::home(), &agent).map_err(BridgeError::Failed)?;
+        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
+        let mut fact = audit::Fact::new(
+            yoked::log::now_secs(),
+            "stop",
+            format!("Stopped an agent on this Mac's node ({outcome})"),
+            audit::Actor {
+                name: host,
+                kind: "person".into(),
+                id: None,
+            },
+        );
+        fact.link = Some(format!("node-agent:{agent}"));
+        if let Err(e) = audit::record(b.store().dir(), &id, &[fact]) {
+            applog::write(&format!("audit log for {id} not written: {e}"));
+        }
+        Ok(outcome)
     })
     .await
 }
@@ -7262,11 +7315,12 @@ pub fn run() {
         )
     };
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
-    // This Mac's node runs agents of its own: one key stops them too.
-    stop.subscribe(|stopped| {
-        // one-shot: tells the node once; a Stop may wait out its agents' grace.
-        std::thread::spawn(move || node_local::follow_stop(&store::home(), stopped));
-    });
+    // This Mac's node runs agents of its own: one key stops them too, from launch on.
+    let follower = node_local::Follower::new(yoked::contract::dir(&store::home()));
+    if stop.is_stopped() {
+        follower.set(true);
+    }
+    stop.subscribe(move |stopped| follower.set(stopped));
     let cleanup_bridge = Arc::clone(&bridge);
     let cleanup_stop = Arc::downgrade(&stop);
     stop.subscribe(move |stopped| {
@@ -7865,6 +7919,7 @@ pub fn run() {
             agent_retire,
             agent_hire,
             node_agent_start,
+            node_agent_stop,
             agent_models,
             agent_move_paused,
             agent_last_move,

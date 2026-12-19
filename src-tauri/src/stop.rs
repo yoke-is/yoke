@@ -1213,6 +1213,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "deploy_merged_count",
     "deploy_note_read",
     "nearby_macs",
+    "node_agent_stop",
     "site_deploy_state",
     // Reads deploys.jsonl and the thumbnails beside it.
     "product_thumbnail",

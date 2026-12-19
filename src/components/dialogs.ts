@@ -441,6 +441,10 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
   const model = modelPicker(p, backend);
   // A Claude agent in a project on this Mac can run under this Mac's own node.
   const onNode = backend === "claude" && p.kitchen.host === "local" ? h("input", { type: "checkbox", name: "node" }) : null;
+  // The node runs agents on this Mac's own Claude login, so no other account is offered with it.
+  onNode?.addEventListener("change", () => {
+    if (account) account.el.hidden = onNode.checked;
+  });
   const form = h(
     "form",
     { class: "hire", "aria-label": `New ${label} agent` },
@@ -467,10 +471,19 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     try {
       const chosen = model.chosen();
       if (onNode?.checked) {
-        await call<string>("node_agent_start", { id: p.id, name: n, folder: folder.value.trim(), ...(chosen.model ? { model: chosen.model } : {}) });
+        const agent = await call<string>("node_agent_start", { id: p.id, name: n, folder: folder.value.trim(), ...chosen });
         taken.add(n);
         name.value = nextCookName(taken);
-        say(`Started ${n} on this Mac's node with the default instructions, on this Mac's own Claude login. It isn't listed under Agents yet; Stop ends it.`);
+        const end = button("Stop it", async () => {
+          end.disabled = true;
+          try {
+            const outcome = await call<string>("node_agent_stop", { id: p.id, agent });
+            say(outcome === "cancelled" ? `Stopped ${n} and everything it started.` : `${n} had already finished.`);
+          } catch (e) {
+            say(`${n} didn't stop: ${(e as UiError).message}`);
+          }
+        }, "btn node-agent-stop");
+        say(`Started ${n} on this Mac's node with the default instructions, on this Mac's own Claude login. It isn't listed under Agents yet. `, end);
         return;
       }
       const on = account?.chosen() ?? null;

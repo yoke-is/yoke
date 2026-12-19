@@ -26,9 +26,12 @@ try {
   await page.screenshot({ path: `${out}/1-offered.png` });
 
   await node.check();
+  assert.equal(await dialog.getByLabel('Account', { exact: true }).isVisible(), false, 'the node runs on this Mac\'s own login');
   await dialog.getByRole('button', { name: 'Add', exact: true }).click();
   await dialog.locator('.hire-status', { hasText: "on this Mac's node" }).waitFor();
   await dialog.locator('form.hire').screenshot({ path: `${out}/2-started.png` });
+  await dialog.locator('.node-agent-stop').click();
+  await dialog.locator('.hire-status', { hasText: 'Stopped' }).waitFor();
 
   assert.deepEqual(errors, []);
   console.log('node agent check: ok');

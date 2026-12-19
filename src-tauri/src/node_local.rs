@@ -11,6 +11,10 @@ use std::time::{Duration, Instant};
 
 /// How long one request to the node may take: a Stop waits out each agent's grace period.
 const ASK_TIMEOUT: Duration = Duration::from_secs(60);
+/// What [`ask`] says when nothing listens on the node's socket: the one case [`ensure`] installs.
+pub const NOT_RUNNING: &str = "This Mac's Yoke node isn't running.";
+/// How long the Stop follower waits before sending a state the node didn't confirm again.
+const RETRY: Duration = Duration::from_secs(5);
 /// How long a node just loaded under launchd gets to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -33,10 +37,16 @@ fn new_id(what: &str) -> String {
 /// Ask the node listening in `dir` one request: its response body when it answers `ok`, else its
 /// error in the node's words.
 pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>, String> {
-    let not_running = |_| "This Mac's Yoke node isn't running.".to_string();
-    let conn = UnixStream::connect(dir.join(contract::CALL_SOCKET)).map_err(not_running)?;
-    conn.set_read_timeout(Some(ASK_TIMEOUT))
-        .map_err(|e| e.to_string())?;
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    let conn = UnixStream::connect(dir.join(contract::CALL_SOCKET)).map_err(|e| {
+        if matches!(e.kind(), NotFound | ConnectionRefused) {
+            NOT_RUNNING.to_string()
+        } else {
+            format!("Can't reach this Mac's Yoke node: {e}")
+        }
+    })?;
+    // One deadline for the whole answer: the node's pings don't extend it.
+    let until = Instant::now() + ASK_TIMEOUT;
     let mut out = conn.try_clone().map_err(|e| e.to_string())?;
     let id = new_id(method.split('.').next_back().unwrap_or("ask"));
     let lines = [
@@ -54,6 +64,11 @@ pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>
     let mut line = String::new();
     loop {
         line.clear();
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("This Mac's Yoke node didn't answer in time.".into());
+        }
+        let _ = input.get_ref().set_read_timeout(Some(left));
         match input.read_line(&mut line) {
             Ok(0) => return Err("This Mac's Yoke node closed the connection.".into()),
             Ok(_) => {}
@@ -86,9 +101,15 @@ pub fn ensure(home: &Path) -> Result<(), String> {
 
 /// [`ensure`] with the bundled binary, `launchctl` and the wait passed in.
 fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Result<(), String> {
+    // Two starts at once must not each install, the second unloading the node the first started.
+    static INSTALLING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = INSTALLING.lock().unwrap_or_else(|e| e.into_inner());
     let dir = contract::dir(home);
-    if ask(&dir, "node.status", json!({})).is_ok() {
-        return Ok(());
+    // Only a node that isn't there is installed: a busy or refusing one is left running.
+    match ask(&dir, "node.status", json!({})) {
+        Ok(_) => return Ok(()),
+        Err(e) if e != NOT_RUNNING => return Err(e),
+        Err(_) => {}
     }
     if !bundled.is_file() {
         return Err("This build of Yoke has no node to run agents with.".into());
@@ -97,7 +118,7 @@ fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Res
     let bin = contract::binary(home);
     std::fs::create_dir_all(bin.parent().expect("in a folder"))
         .map_err(|e| fail("make the node's folder", e))?;
-    let tmp = bin.with_extension("new");
+    let tmp = bin.with_extension(format!("new-{}", std::process::id()));
     std::fs::copy(bundled, &tmp).map_err(|e| fail("copy the node", e))?;
     {
         use std::os::unix::fs::PermissionsExt;
@@ -147,6 +168,7 @@ pub fn start_agent(
     folder: &str,
     prompt: &str,
     model: Option<&str>,
+    effort: Option<&str>,
 ) -> Result<String, String> {
     ensure(home)?;
     let mut params = json!({
@@ -159,6 +181,9 @@ pub fn start_agent(
     if let Some(m) = model {
         params["model"] = m.into();
     }
+    if let Some(e) = effort {
+        params["effort"] = e.into();
+    }
     let body = ask(&contract::dir(home), "agent.start", params)?;
     body.get("result")
         .and_then(Value::as_str)
@@ -166,17 +191,78 @@ pub fn start_agent(
         .ok_or_else(|| "This Mac's Yoke node didn't say which agent it started.".into())
 }
 
-/// Tell this Mac's node about the app's Stop or Resume, when it runs. A node that isn't running
-/// runs no agents, so there's nothing to tell it.
-pub fn follow_stop(home: &Path, stopped: bool) {
-    let dir = contract::dir(home);
-    if !dir.join(contract::CALL_SOCKET).exists() {
-        return;
+/// Whether `folder` is `project` or inside it, by their real paths: an agent started for a
+/// project works there, never elsewhere.
+pub fn inside(folder: &Path, project: &Path) -> bool {
+    match (
+        std::fs::canonicalize(folder),
+        std::fs::canonicalize(project),
+    ) {
+        (Ok(f), Ok(p)) => f.starts_with(p),
+        _ => false,
     }
-    let method = if stopped { "stop" } else { "resume" };
-    if let Err(e) = ask(&dir, method, json!({})) {
-        if !e.contains("isn't running") {
-            eprintln!("yoke: this Mac's node didn't take {method}: {e}");
+}
+
+/// End the node agent `agent`'s whole process tree: the node's outcome.
+pub fn stop_agent(home: &Path, agent: &str) -> Result<String, String> {
+    let body = ask(&contract::dir(home), "agent.stop", json!({"agent": agent}))?;
+    Ok(body
+        .get("result")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string())
+}
+
+type Want = std::sync::Arc<(std::sync::Mutex<Option<bool>>, std::sync::Condvar)>;
+
+/// Carries the app's Stop and Resume to this Mac's node, in order, one at a time: only the latest
+/// state is sent, and one the node didn't confirm is sent again. A node that isn't running runs
+/// no agents, so it is told nothing.
+pub struct Follower {
+    want: Want,
+}
+
+impl Follower {
+    /// Start the follower's thread for the node in `dir`.
+    pub fn new(dir: std::path::PathBuf) -> Follower {
+        let want: Want = Default::default();
+        let w = want.clone();
+        // process-lifetime: the one thread that tells the node about Stop and Resume.
+        std::thread::spawn(move || follow(&dir, &w));
+        Follower { want }
+    }
+
+    /// The app is now stopped (`true`) or resumed.
+    pub fn set(&self, stopped: bool) {
+        let (m, wake) = &*self.want;
+        *m.lock().unwrap_or_else(|e| e.into_inner()) = Some(stopped);
+        wake.notify_one();
+    }
+}
+
+fn follow(dir: &Path, want: &Want) {
+    let (m, wake) = &**want;
+    loop {
+        let stopped = {
+            let mut w = m.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if let Some(s) = w.take() {
+                    break s;
+                }
+                w = wake.wait(w).unwrap_or_else(|e| e.into_inner());
+            }
+        };
+        let method = if stopped { "stop" } else { "resume" };
+        match ask(dir, method, json!({})) {
+            Ok(_) => {}
+            Err(e) if e == NOT_RUNNING => {}
+            Err(e) => {
+                crate::applog::write(&format!("this Mac's node didn't take {method}: {e}"));
+                let mut w = m.lock().unwrap_or_else(|e| e.into_inner());
+                // Unless a newer state came meanwhile, this one goes again.
+                w.get_or_insert(stopped);
+                let _ = wake.wait_timeout(w, RETRY);
+            }
         }
     }
 }
@@ -265,6 +351,67 @@ mod tests {
             )
         );
         assert!(!contract::dir(h).join(contract::MACHINE_FILE).exists());
+    }
+
+    #[test]
+    fn an_agents_folder_is_the_projects_or_inside_it() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("p");
+        std::fs::create_dir_all(p.join("sub")).unwrap();
+        std::fs::create_dir_all(d.path().join("other")).unwrap();
+        assert!(inside(&p, &p));
+        assert!(inside(&p.join("sub"), &p));
+        assert!(!inside(&p.join("sub/../.."), &p));
+        assert!(!inside(&d.path().join("other"), &p));
+        assert!(!inside(&p.join("missing"), &p));
+    }
+
+    /// A stand-in node for any number of connections, recording each request's method.
+    fn recording(dir: &Path) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
+        let s = seen.clone();
+        // one-shot: a test's stand-in node, which ends with the test process.
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let mut out = c.try_clone().unwrap();
+                for line in BufReader::new(c).lines().map_while(Result::ok) {
+                    let Ok(Message::Request { id, method, .. }) = Message::parse(&line) else {
+                        continue;
+                    };
+                    if method != "connect" {
+                        s.lock().unwrap().push(method.clone());
+                    }
+                    // The first stop isn't confirmed, so the follower sends it again.
+                    let refused = method == "stop" && s.lock().unwrap().len() == 1;
+                    let m = if refused {
+                        Message::error(&id, "busy")
+                    } else {
+                        Message::ok(&id, json!({}))
+                    };
+                    writeln!(out, "{}", m.to_line()).unwrap();
+                }
+            }
+        });
+        seen
+    }
+
+    #[test]
+    fn the_follower_sends_the_latest_state_again_until_the_node_takes_it() {
+        let d = tempfile::tempdir().unwrap();
+        let seen = recording(d.path());
+        let f = Follower::new(d.path().to_path_buf());
+        f.set(true);
+        let until = Instant::now() + Duration::from_secs(10);
+        while seen.lock().unwrap().len() < 2 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(*seen.lock().unwrap(), ["stop", "stop"]);
+        f.set(false);
+        while seen.lock().unwrap().len() < 3 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(*seen.lock().unwrap(), ["stop", "stop", "resume"]);
     }
 
     #[test]
