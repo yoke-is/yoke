@@ -3,7 +3,7 @@ import { CreditAccount, credits, type CreditEnv } from "./credits";
 import { memory, type SparkleEnv } from "./sparkle";
 import { speech, type SpeechEnv } from "./speech";
 import { browserAccess } from "./browser";
-import { deleteAccount } from "./account";
+import { accountProjects, deleteAccount } from "./account";
 import { ownProfile } from "./profile";
 import { joinResponse, webAppForRelay } from "./join";
 import { inviteRoom } from "../../src/invitePath";
@@ -208,6 +208,7 @@ const handler = {
     if (pathname === "/api/credits") return credits(request, env);
 
     if (pathname === "/api/account" && request.method === "DELETE") return deleteAccount(request, env);
+    if (pathname === "/api/account/projects") return accountProjects(request, env);
     if (pathname === "/api/account" || pathname === "/api/account/photo") return ownProfile(request, env);
 
     if (pathname === "/api/nodes" || pathname.startsWith("/api/nodes/")) return nodes(request, env, pathname.slice("/api/nodes".length));
@@ -227,7 +228,9 @@ const handler = {
     if (project) {
       const url = new URL(request.url);
       url.pathname = `/project${project[2]}`;
-      return toRoom(env, project[1], new Request(url, request));
+      const inner = new Request(url, request);
+      inner.headers.set("x-yoke-room", project[1]);
+      return toRoom(env, project[1], inner);
     }
 
     // Every other room route belongs to that room's Durable Object, which checks its own tokens.
@@ -236,6 +239,11 @@ const handler = {
       // Asking to join needs no invite, so each address gets a budget of asks across every room.
       if (env.ROOMS_RL && request.method === "POST" && /^\/shares\/[0-9a-f]{32}\/join$/.test(m[2])) {
         const key = `join:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
+        if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
+      }
+      // Each one asks Clerk, so each address gets a budget of them too.
+      if (env.ROOMS_RL && request.method === "POST" && m[2] === "/profile-changed") {
+        const key = `profile-changed:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
         if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
       }
       const url = new URL(request.url);

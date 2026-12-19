@@ -70,3 +70,18 @@ it("doesn't keep saying Running once the node stops answering", async () => {
   document.body.replaceChildren(nodeAgents(p)!);
   expect(document.querySelector(".node-agent-state")!.textContent).toBe("Running");
 });
+
+it("leaves its next read alone once the page is gone, as after a test file's environment is torn down", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  document.body.append(nodeAgents(p)!);
+  await settle();
+  expect(reads()).toBe(1);
+
+  vi.stubGlobal("document", undefined);
+  try {
+    await expect(vi.advanceTimersByTimeAsync(5_000)).resolves.not.toThrow();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(reads()).toBe(1);
+});

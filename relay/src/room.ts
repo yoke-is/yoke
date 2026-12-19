@@ -172,6 +172,7 @@ interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv {
   NODES?: DurableObjectNamespace<NodeHub>;
   DEPLOY_LOGIN_ORIGIN?: string;
   DIRECTORY: DurableObjectNamespace<Directory>;
+  ROOMS: DurableObjectNamespace<Room>;
 }
 
 /** Invites to an address, one each, until someone Clerk says owns it joins. No link lets anyone use one. */
@@ -241,6 +242,9 @@ const JOIN_REQUESTS_TABLE =
 function sealedItem(value: unknown): value is string {
   return typeof value === "string" && value.length >= 38 && value.length % 4 !== 1 && !/[^A-Za-z0-9_-]/.test(value);
 }
+
+/** A project erased with its creator's account. */
+export interface ErasedProject { project: string; name: string | null; people: number }
 
 export class Room extends DurableObject<RoomEnv> {
   private sql: SqlStorage;
@@ -429,6 +433,15 @@ export class Room extends DurableObject<RoomEnv> {
     return member?.admitted === 1 && !!await this.person(user, undefined);
   }
 
+  /** This project as deleting its creator's account would erase it, or null when the server's log
+   *  holds nothing but who joined. `people`: how many others are let in. */
+  async erasedWith(owner: string, room: string): Promise<ErasedProject | null> {
+    if (!this.exists() || this.meta("owner") !== owner || this.meta("kind") !== "project" || this.meta("shares_closed")) return null;
+    if (!this.has("SELECT 1 FROM events LIMIT 0") || !this.sql.exec("SELECT 1 FROM events WHERE kind != 'member' LIMIT 1").toArray().length) return null;
+    const { n } = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM members WHERE admitted = 1 AND id != ?", owner).one();
+    return { project: room, name: this.meta("name") ?? null, people: n };
+  }
+
   /** Account deletion: every item `owner` shared from this room stops being readable, and none can
    *  be shared again, as their access token may outlive the account. */
   async closeItemShares(owner: string): Promise<void> {
@@ -452,7 +465,10 @@ export class Room extends DurableObject<RoomEnv> {
     const owner = this.meta("owner");
     if (!owner) return false;
     if (this.meta("shares_closed")) return true;
-    if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) return false;
+    if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) {
+      // Read again: a deletion that landed while the directory answered counts.
+      return !!this.meta("shares_closed");
+    }
     await this.closeItemShares(owner);
     return true;
   }
@@ -463,15 +479,15 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Every file
    *  of a Permissioned preview is checked here, too often to ask each time. Cached per Clerk instance,
-   *  whose user ids are its own. Throws ClerkUnavailable. */
-  private async person(user: string, issuer: string | undefined): Promise<Person | null> {
+   *  whose user ids are its own. `fresh` asks Clerk whatever the cache holds. Throws ClerkUnavailable. */
+  private async person(user: string, issuer: string | undefined, fresh = false): Promise<Person | null> {
     const guest = user !== this.meta("owner") && this.meta("guest_scope") === "project";
     const gone = () => guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length;
     if (gone()) return null;
     const row = this.sql
       .exec<{ role: string; name: string; email: string; photo: string | null; checked: number; issuer: string }>("SELECT role, name, email, photo, checked, issuer FROM people WHERE id = ?", user)
       .toArray()[0];
-    if (row?.role && row.issuer === askedOf(this.env, issuer) && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
+    if (!fresh && row?.role && row.issuer === askedOf(this.env, issuer) && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
     // Read again: a guest who left or was removed while Clerk answered must not be written back.
     if (gone()) return null;
@@ -766,6 +782,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/redeem" && method === "POST") return this.redeem(request);
     if (pathname === "/leave" && method === "POST") return this.leave(request);
+    if (pathname === "/profile-changed" && method === "POST") return this.profileChanged(request);
     if (pathname === "/keys" || pathname === "/epochs" || pathname.startsWith("/epochs/")) return this.keys(request, pathname);
 
     // Everything below is the host's alone: the room's creator, not any org admin.
@@ -971,7 +988,22 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     const read = method === "GET" ? null : await jsonWithin<unknown>(request, path === "/import" ? IMPORT_BODY : MAX_BODY);
     if (read instanceof Response) return read;
-    // No await from here on, so a Remove or a new role that landed meanwhile counts.
+    const room = request.headers.get("x-yoke-room");
+    // The header could be anyone's; only this room's own name gives its id.
+    if (room && !this.meta("listed") && !this.meta("shares_closed") && this.access(caller.user) && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) {
+      // Its creator is told what deleting their account erases from their list of rooms, which a
+      // room older than that list isn't in. Nothing is written if it can't be listed; a read still
+      // goes ahead, unlisted, and the next call tries the list again.
+      try {
+        await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(this.meta("owner")!)).noteRoom(room, this.meta("org")!);
+        this.setMeta("listed", "1");
+      } catch (e) {
+        if (method !== "GET") throw e;
+        console.error("listing a room failed; its read went ahead unlisted:", e);
+      }
+    }
+    // No await from here on, so a Remove, a new role or the creator's account deletion that landed meanwhile counts.
+    if (this.meta("shares_closed")) return error("not_found", 404);
     const role = this.access(caller.user);
     if (!role) return error("not_member", 403);
     const people = /^\/(invites)(?:\/([0-9a-f]{16}))?$|^\/(members)\/(user_\w+)(\/admit)?$/.exec(path);
@@ -1034,6 +1066,7 @@ export class Room extends DurableObject<RoomEnv> {
       return { status: 200, body: this.log.readImport(seq("after", 0)) };
     }
     if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), comments: this.log.commentCounts(), seq: this.log.head() } };
+    if (path === "/memories") return { status: 200, body: { memories: this.log.memories(), seq: this.log.head() } };
     const task = /^\/tasks\/([\w.-]+)$/.exec(path);
     if (task) return { status: 200, body: this.log.task(task[1]) };
     throw new Refused("not_found", 404);
@@ -1045,7 +1078,7 @@ export class Room extends DurableObject<RoomEnv> {
     const route = `${method} ${path}`;
     if (route === "POST /import") {
       this.mayImport(user);
-      return this.log.once(author, id, () => this.log.stageImport(fields.tasks, fields.first));
+      return this.log.once(author, id, () => this.log.stageImport(fields));
     }
     if (route === "POST /import/finish") return this.finishImport(author, id, fields);
     if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields, (member) => (this.access(member) ?? "viewer") !== "viewer"));
@@ -1068,9 +1101,9 @@ export class Room extends DurableObject<RoomEnv> {
       return this.log.once(author, id, () => this.log.setChannel(author, channel[1] ?? null, fields, members));
     }
     const task = /^(POST|PATCH) \/tasks(?:\/([\w.-]+?)(\/comments)?)?$/.exec(route);
-    if (!task) throw new Refused("not_found", 404);
-    const [, verb, ref, comments] = task;
-    const run = verb === "POST" && !ref ? () => this.log.createTask(author, fields)
+    const [, verb, ref, comments] = task ?? [];
+    const run = route === "POST /memories" ? () => this.log.remember(author, fields)
+      : verb === "POST" && !ref ? () => this.log.createTask(author, fields)
       : verb === "POST" && comments ? () => this.log.comment(author, ref, fields)
       : verb === "PATCH" && ref && !comments ? () => this.log.changeTask(author, ref, fields)
       : null;
@@ -1551,6 +1584,19 @@ export class Room extends DurableObject<RoomEnv> {
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
     await this.schedule();
     return new Response(null, { status: 204 });
+  }
+
+  /** The caller changed their own name or photo: ask Clerk now instead of when the cache runs out,
+   *  so the host hears of it before anything the caller sends after this answers. */
+  private async profileChanged(request: Request): Promise<Response> {
+    const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
+    if (!token) return error("unauthorized", 401);
+    try {
+      return (await this.person(token.user, token.issuer, true)) ? new Response(null, { status: 204 }) : error("not_member", 403);
+    } catch (e) {
+      if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
+      throw e;
+    }
   }
 
   /** The owner's push devices: register (or re-register) an APNs token, list them, remove one. */

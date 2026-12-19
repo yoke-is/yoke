@@ -66,6 +66,7 @@ pub mod memory_store;
 pub mod moment_noise;
 pub mod nearby;
 pub mod node_local;
+pub mod node_server;
 pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
@@ -183,6 +184,9 @@ const HOST_ONLY: &[&str] = &[
     "node_agent_start",
     "node_agent_stop",
     "node_agents",
+    "node_macs",
+    "node_pair",
+    "node_unpair",
     "orphan_previews",
     "orphan_take_down",
     "page_preview_share",
@@ -476,8 +480,11 @@ const GUEST_SAFE: &[&str] = &[
     "auth_delete_account",
     "auth_person",
     "auth_photo",
+    "auth_project_read",
+    "auth_projects",
     "auth_remove_mac",
     "auth_remove_photo",
+    "auth_save_export",
     "auth_set_name",
     "auth_set_photo",
     "auth_sign_in",
@@ -1085,14 +1092,59 @@ async fn auth_remove_mac(b: State<'_, Bridge>, expected_user: String) -> R<()> {
 /// Delete `expected_user`'s Yoke account for good, through the relay, then clear their Memory
 /// cache here and sign out. A failed deletion leaves everything as it was, to retry.
 #[tauri::command]
-async fn auth_delete_account(b: State<'_, Bridge>, expected_user: String) -> R<()> {
+async fn auth_delete_account(
+    b: State<'_, Bridge>,
+    expected_user: String,
+    erases: Vec<String>,
+) -> R<()> {
     let store = b.store().dir().to_path_buf();
     on_auth(move || {
         auth::delete_account(
             &expected_user,
-            |token| yoke_account::delete(&relay::base(), token),
+            |token| yoke_account::delete(&relay::base(), token, &erases),
             |user| memory_store::clear_deleted(&store, user),
         )
+    })
+    .await
+}
+
+/// The projects on the server that deleting `expected_user`'s account erases for everyone in them.
+#[tauri::command]
+async fn auth_projects(expected_user: String) -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::token_of(&expected_user)?;
+        yoke_account::projects(&relay::base(), &token).map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// One part of a project on the server, read as `expected_user` for the copy they keep of it.
+#[tauri::command]
+async fn auth_project_read(
+    expected_user: String,
+    project: String,
+    part: String,
+    since: u64,
+) -> R<serde_json::Value> {
+    on_auth(move || {
+        let token = auth::token_of(&expected_user)?;
+        yoke_account::project_part(&relay::base(), &token, &project, &part, since)
+            .map_err(auth::AuthError::Account)
+    })
+    .await
+}
+
+/// Save a project's copy in ~/Downloads and show it in Finder. Returns the file's name.
+#[tauri::command]
+async fn auth_save_export(b: State<'_, Bridge>, name: String, text: String) -> R<String> {
+    blocking(&b, move |_| {
+        let to = library::save_json(&store::home().join("Downloads"), &name, &text)?;
+        // The copy is made either way; Finder not coming forward isn't worth an error.
+        let _ = links::reveal(&to);
+        Ok(to
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default())
     })
     .await
 }
@@ -1117,36 +1169,46 @@ async fn auth_photo(expected_user: String) -> R<Option<String>> {
 
 /// Change `expected_user`'s own name in their Yoke account; who they are now.
 #[tauri::command]
-async fn auth_set_name(expected_user: String, name: String) -> R<auth::Person> {
+async fn auth_set_name(g: GuestState<'_>, expected_user: String, name: String) -> R<auth::Person> {
+    let g = g.inner().clone();
     on_auth(move || {
-        auth::edit_profile(&expected_user, |token| {
+        let person = auth::edit_profile(&expected_user, |token| {
             yoke_account::set_name(&relay::base(), token, &name)
-        })
+        })?;
+        // The room they joined hears of it now, not when it next asks Clerk.
+        g.profile_changed();
+        Ok(person)
     })
     .await
 }
 
 /// Put `jpeg` (base64) in place of `expected_user`'s own photo.
 #[tauri::command]
-async fn auth_set_photo(expected_user: String, jpeg: String) -> R<auth::Person> {
+async fn auth_set_photo(g: GuestState<'_>, expected_user: String, jpeg: String) -> R<auth::Person> {
     use base64::Engine;
+    let g = g.inner().clone();
     on_auth(move || {
         // Unreadable base64 reads as no picture, which is refused like any other non-JPEG.
         let jpeg = base64::engine::general_purpose::STANDARD.decode(jpeg);
         let jpeg = jpeg.unwrap_or_default();
-        auth::edit_profile(&expected_user, |token| {
+        let person = auth::edit_profile(&expected_user, |token| {
             yoke_account::set_photo(&relay::base(), token, &jpeg)
-        })
+        })?;
+        g.profile_changed();
+        Ok(person)
     })
     .await
 }
 
 #[tauri::command]
-async fn auth_remove_photo(expected_user: String) -> R<auth::Person> {
+async fn auth_remove_photo(g: GuestState<'_>, expected_user: String) -> R<auth::Person> {
+    let g = g.inner().clone();
     on_auth(move || {
-        auth::edit_profile(&expected_user, |token| {
+        let person = auth::edit_profile(&expected_user, |token| {
             yoke_account::remove_photo(&relay::base(), token)
-        })
+        })?;
+        g.profile_changed();
+        Ok(person)
     })
     .await
 }
@@ -1605,12 +1667,15 @@ async fn remove_project(
         // one-shot: finishes closing a removed project's room
         std::thread::spawn(move || {
             end_streams(&live_streams, &stop_streams, live_streams.end_project(&id));
-            if let Err(e) = r.close(&id, true) {
+            if let Err(e) = r.close(&id, true, &shares) {
                 eprintln!("yoke: closing the removed project's room: {e}");
             }
             // Its shared links stop working too; one the relay didn't confirm is retried at launch.
             // Like the room's close, this runs while everything is stopped: the person asked for it.
-            if let Err(e) = shares.forget_project(&id, &relay::base(), &relay::clerk_token()) {
+            let removed = item_shares::PROJECT_REMOVED;
+            if let Err(e) =
+                shares.forget_project(&id, &relay::base(), &relay::clerk_token(), removed)
+            {
                 eprintln!("yoke: revoking the removed project's shared links: {e}");
             }
         });
@@ -6836,8 +6901,10 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
 /// `approve`/`discard` (deny) a held message, or `close` the room.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn room_act(
     r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
     streams: StreamsState<'_>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
@@ -6846,11 +6913,12 @@ async fn room_act(
     msg: Option<String>,
 ) -> R<Option<rooms::RoomView>> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
+    let shares = Arc::clone(shares.inner());
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
         if act == "close" {
             end_streams(&streams, &stop, streams.end_project(&id));
-            r.close(&id, false)?;
+            r.close(&id, false, &shares)?;
             return Ok(None);
         }
         r.with(&id, |h, sous, api| match act.as_str() {
@@ -6927,7 +6995,25 @@ async fn agent_move_paused(
     let s = Arc::clone(&s);
     blocking(&b, move |b| {
         let live = limit_move::Live { b, stop: &s };
-        Ok(limit_move::move_all(&live, limit_move::now_secs(), 50)?)
+        let mut moved = limit_move::move_all(&live, limit_move::now_secs(), 50)?;
+        // Then each other Mac's kitchens, among their own accounts.
+        let me = owners::current(b);
+        let hosts = limit_move::remote_hosts(b).unwrap_or_else(|e| {
+            applog::write(&format!(
+                "Listing the other Macs for moving agents failed: {e}"
+            ));
+            Default::default()
+        });
+        for host in hosts {
+            let remote = limit_move::Remote::new(b, &s, &host, me.clone());
+            match limit_move::move_all(&remote, limit_move::now_secs(), 50) {
+                Ok(more) => moved.extend(more),
+                Err(e) => {
+                    applog::write(&format!("Moving limit-paused agents on {host} failed: {e}"))
+                }
+            }
+        }
+        Ok(moved)
     })
     .await
 }
@@ -7057,6 +7143,10 @@ async fn node_agent_start(
             return invalid("Choose the project's folder or a folder inside it.");
         }
         let prompt = instructions::default_text(b.store())?;
+        // What the agent may do without asking follows its level here, never its runtime's
+        // own settings; risk levels that can't be read start nothing.
+        let defs = risk::for_ticket(b.store().dir()).map_err(BridgeError::Failed)?;
+        let level = agent_autonomy::node_level(b.store().dir(), &defs, &id, &name)?;
         let started = node_local::start_agent(
             &store::home(),
             &id,
@@ -7065,6 +7155,7 @@ async fn node_agent_start(
             &prompt,
             model.as_deref(),
             effort.as_deref(),
+            level,
         )
         .map_err(BridgeError::Failed)?;
         let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
@@ -7085,6 +7176,91 @@ async fn node_agent_start(
             applog::write(&format!("audit log for {id} not written: {e}"));
         }
         Ok(started)
+    })
+    .await
+}
+
+/// Held while this Mac pairs or unpairs its node: one at a time, so a second press can't raise a
+/// second prompt or revoke a key a pairing is using.
+static NODE_PAIRING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// [`NODE_PAIRING`], or why it can't be had now. A pairing that panicked holds nothing.
+fn node_pairing_held() -> Result<std::sync::MutexGuard<'static, ()>, BridgeError> {
+    match NODE_PAIRING.try_lock() {
+        Ok(held) => Ok(held),
+        Err(std::sync::TryLockError::Poisoned(e)) => Ok(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            Err(BridgeError::Invalid("This Mac is already pairing.".into()))
+        }
+    }
+}
+
+/// Pair this Mac's node with the signed-in person on Yoke's server, after they confirm with
+/// Touch ID or their password at the node's prompt: the server's id for it. Undo is
+/// [`node_unpair`].
+#[tauri::command]
+async fn node_pair(b: State<'_, Bridge>) -> R<String> {
+    blocking(&b, move |b| {
+        let _held = node_pairing_held()?;
+        let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
+        let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
+        let token = auth::access_token().map_err(|_| signed_in())?;
+        let (base, home) = (relay::base(), store::home());
+        let ends = node_server::Live {
+            base: &base,
+            token: &token,
+            home: &home,
+        };
+        let node = node_server::pair(&ends, &person.user_id).map_err(BridgeError::Failed)?;
+        if let Err(e) = node_server::record(b.store().dir(), "paired", &person.user_id, &node) {
+            applog::write(&format!("pairing not noted in node-pairing.jsonl: {e}"));
+        }
+        Ok(node)
+    })
+    .await
+}
+
+/// Undo of [`node_pair`]: the server revokes this Mac's node key, and the node forgets the
+/// server and makes a new key, so it can be paired again.
+#[tauri::command]
+async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
+    blocking(&b, move |b| {
+        let _held = node_pairing_held()?;
+        let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
+        let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
+        let token = auth::access_token().map_err(|_| signed_in())?;
+        let home = store::home();
+        // The node's own pairing, which it read with its signature check: server.json alone
+        // could name another of the person's Macs, and Unpair would revoke that one.
+        let (server, node) = node_local::paired(&yoked::contract::dir(&home))
+            .map_err(BridgeError::Failed)?
+            .ok_or_else(|| BridgeError::Invalid("This Mac isn't paired.".into()))?;
+        // The person's sign-in goes only to a relay the app trusts, never to one a file names.
+        if !relay::trusted(&server, &relay::base()) {
+            return Err(BridgeError::Invalid(
+                "This Mac is paired with a server Yoke doesn't use.".into(),
+            )
+            .into());
+        }
+        node_server::unpair(&server, &token, &home, &node).map_err(BridgeError::Failed)?;
+        if let Err(e) = node_server::record(b.store().dir(), "unpaired", &person.user_id, &node) {
+            applog::write(&format!("unpairing not noted in node-pairing.jsonl: {e}"));
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The signed-in person's Macs on Yoke's server, each online or not; this Mac's marked.
+#[tauri::command]
+async fn node_macs(b: State<'_, Bridge>) -> R<Vec<node_server::Mac>> {
+    blocking(&b, move |_| {
+        let token = auth::access_token()
+            .map_err(|_| BridgeError::Invalid(node_server::SIGN_IN_FIRST.into()))?;
+        let dir = yoked::contract::dir(&store::home());
+        let this = yoked::pairing::Paired::unverified(&dir).map(|p| p.node);
+        node_server::macs(&relay::base(), &token, this.as_deref())
+            .map_err(|e| BridgeError::Failed(e).into())
     })
     .await
 }
@@ -7730,7 +7906,13 @@ pub fn run() {
     };
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
     // This Mac's node runs agents of its own: one key stops them too, from launch on.
-    let follower = node_local::Follower::new(yoked::contract::dir(&store::home()));
+    // A Stop the node didn't take shows on Stop's own bar until it does.
+    let told = Arc::downgrade(&stop);
+    let follower = node_local::Follower::new(yoked::contract::dir(&store::home()), move |missed| {
+        if let Some(stop) = told.upgrade() {
+            stop.set_node_unconfirmed(missed);
+        }
+    });
     if stop.is_stopped() {
         follower.set(true);
     }
@@ -7778,6 +7960,16 @@ pub fn run() {
             let live = limit_move::Live { b: &b, stop: &s };
             if let Err(e) = limit_move::move_next(&live, limit_move::now_secs(), "auto") {
                 applog::write(&format!("Moving a limit-paused agent failed: {e}"));
+            }
+            // Each other Mac's kitchens move among that Mac's own accounts.
+            let me = owners::current(&b);
+            for host in limit_move::remote_hosts(&b).unwrap_or_default() {
+                let remote = limit_move::Remote::new(&b, &s, &host, me.clone());
+                if let Err(e) = limit_move::move_next(&remote, limit_move::now_secs(), "auto") {
+                    applog::write(&format!(
+                        "Moving a limit-paused agent on {host} failed: {e}"
+                    ));
+                }
             }
         })
     };
@@ -8118,6 +8310,9 @@ pub fn run() {
             auth_sign_out,
             auth_remove_mac,
             auth_delete_account,
+            auth_projects,
+            auth_project_read,
+            auth_save_export,
             auth_photo,
             auth_set_name,
             auth_set_photo,
@@ -8336,6 +8531,9 @@ pub fn run() {
             agent_retire,
             agent_hire,
             node_agent_start,
+            node_macs,
+            node_pair,
+            node_unpair,
             node_agent_stop,
             node_agents,
             agent_models,

@@ -100,6 +100,56 @@ describe("@-mentioning the project's people", () => {
     expect(call).toHaveBeenLastCalledWith("chat_send", { id: "p", to: "p", text: "@Mark can you check the launch copy?" });
   });
 
+  it("draws the mentions in an agent's reply as pills too: a person's name written out, and an agent's", async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [
+      { type: "sent", id: "s1", at: 1, text: "who can check the copy?", to: "p", label: "AD" },
+      { type: "reply", id: "s1", at: 2, file: "s1.md", seq: null, is_final: true, text: "@Ana, I asked @Mark Smith and @marble. `@Mary` is in code. **@Mary** can help." },
+    ] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const reply = document.querySelector(".reply-body")!;
+    const pills = [...reply.querySelectorAll(":is(.mention, .agent-pill)")];
+    expect(pills.map((m) => [m.textContent, m.classList.contains("person-mention"), m.classList.contains("agent-pill")])).toEqual([
+      ["AL@Ana", true, false],
+      ["MS@Mark Smith", true, false],
+      ["@marble", false, true],
+      ["M@Mary", true, false],
+    ]);
+    expect(reply.textContent).toContain("@Mark Smith and");
+    expect(reply.querySelector("code")!.textContent).toBe("@Mary");
+    // Each one opens: the person's page in People, the agent's live view.
+    (pills[1] as HTMLElement).click();
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "id:m1" });
+    (pills[0] as HTMLElement).click();
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "you" });
+    (pills[2] as HTMLElement).click();
+    expect(openLive).toHaveBeenLastCalledWith(p, "marble");
+  });
+
+  it("leaves addresses and link words as written in a reply, and draws a group by its name", async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [
+      { type: "sent", id: "s1", at: 1, text: "who?", to: "p", label: "AD" },
+      { type: "reply", id: "s1", at: 2, file: "s1.md", seq: null, is_final: true, text: "Mail ana@mary.com, see [@Mary's notes](https://example.com/n), and @all please." },
+    ] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const reply = document.querySelector(".reply-body")!;
+    expect(reply.querySelectorAll(".person-mention")).toHaveLength(0);
+    expect(reply.querySelector("a")!.querySelector("button")).toBeNull();
+    expect([...reply.querySelectorAll(".mention")].map((m) => m.textContent)).toEqual(["@all"]);
+    expect(reply.textContent).toContain("ana@mary.com");
+  });
+
   it("shows a person's mention as a person pill with their face, and an agent's as its agent pill", async () => {
     const { chat } = await import("../chat");
     const view = await import("./chatView");
