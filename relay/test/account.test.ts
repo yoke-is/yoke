@@ -3,6 +3,7 @@ import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
 import { LOG_SCHEMA, eraseLog, logTables } from "../src/projectLog";
+import logSource from "../src/projectLog.ts?raw";
 
 const partner = "spk_test_fake_partner";
 const secret = "sk_test_fake_clerk_secret";
@@ -228,6 +229,11 @@ describe("DELETE /api/account", () => {
       expect((await call()).status).toBe(204);
       expect(await read()).toBe(404);
       expect(await tables(r)).toEqual([]);
+    });
+
+    it("make every log table in the schema that erasing reads", () => {
+      const made = (sql: string) => sql.match(/CREATE\s+(TEMP\s+)?TABLE\s+(IF\s+NOT\s+EXISTS\s+)?["\w]/gi)?.length ?? 0;
+      expect(made(logSource)).toBe(made(LOG_SCHEMA));
     });
 
     it("leave another person's project log as it is", async () => {

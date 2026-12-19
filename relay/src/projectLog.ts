@@ -146,7 +146,7 @@ export const logTables = (schema = LOG_SCHEMA) => [...schema.matchAll(/CREATE TA
 
 /** Erases a project's log: every table its schema makes goes, and the room's own tables stay. */
 export function eraseLog(sql: SqlStorage, schema = LOG_SCHEMA) {
-  for (const table of logTables(schema)) sql.exec(`DROP TABLE IF EXISTS ${table}`);
+  for (const table of logTables(schema)) sql.exec(`DROP TABLE IF EXISTS "${table}"`);
 }
 
 export class ProjectLog {
