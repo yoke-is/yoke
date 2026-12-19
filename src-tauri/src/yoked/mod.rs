@@ -10,6 +10,7 @@ pub mod done;
 pub mod key;
 pub mod kitchen;
 pub mod log;
+pub mod mirror;
 pub mod server;
 pub mod watch;
 pub mod wip;
