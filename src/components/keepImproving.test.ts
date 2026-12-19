@@ -53,6 +53,16 @@ describe("Keep improving switch", () => {
     expect(tellConcierge.mock.calls[0][2]).toBe(true);
   });
 
+  it("after a save, its context names the next click, not the last", async () => {
+    const { readContext } = await import("../context");
+    const b = (await box(p))!;
+    const label = b.parentElement!;
+    expect((readContext(label) as { purpose: string }).purpose).toBe("Turn Keep improving on for Site");
+    toggle(b);
+    await vi.waitFor(() => expect(b.disabled).toBe(false));
+    expect((readContext(label) as { purpose: string }).purpose).toBe("Turn Keep improving off for Site");
+  });
+
   it("asks the Concierge to take it down when turned off", async () => {
     toggle((await box({ ...p, improving: true }))!);
     await vi.waitFor(() => expect(tellConcierge).toHaveBeenCalled());
