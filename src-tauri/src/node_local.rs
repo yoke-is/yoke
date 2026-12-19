@@ -13,8 +13,11 @@ use std::time::{Duration, Instant};
 const ASK_TIMEOUT: Duration = Duration::from_secs(60);
 /// What [`ask`] says when nothing listens on the node's socket: the one case [`ensure`] installs.
 pub const NOT_RUNNING: &str = "This Mac's Yoke node isn't running.";
-/// How long the Stop follower waits before sending a state the node didn't confirm again.
+/// How long the Stop follower waits before it first sends a state the node didn't confirm again.
+/// Each further try waits twice as long, up to [`RETRY_CAP`].
 const RETRY: Duration = Duration::from_secs(5);
+/// The longest the Stop follower waits between tries of one state.
+const RETRY_CAP: Duration = Duration::from_secs(60);
 /// How long a node just loaded under launchd gets to answer.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -267,10 +270,20 @@ impl Follower {
         missed: impl Fn(bool) + Send + 'static,
         log: impl Fn(&str) + Send + 'static,
     ) -> Follower {
+        Follower::retrying(dir, missed, log, (RETRY, RETRY_CAP))
+    }
+
+    /// [`Follower::logging`] waiting `retry.0` before its first retry and `retry.1` at most.
+    fn retrying(
+        dir: std::path::PathBuf,
+        missed: impl Fn(bool) + Send + 'static,
+        log: impl Fn(&str) + Send + 'static,
+        retry: (Duration, Duration),
+    ) -> Follower {
         let want: Want = Default::default();
         let w = want.clone();
         // process-lifetime: the one thread that tells the node about Stop and Resume.
-        std::thread::spawn(move || follow(&dir, &w, &missed, &log));
+        std::thread::spawn(move || follow(&dir, &w, &missed, &log, retry));
         Follower { want }
     }
 
@@ -282,21 +295,63 @@ impl Follower {
     }
 }
 
-fn follow(dir: &Path, want: &Want, missed: &dyn Fn(bool), log: &dyn Fn(&str)) {
+/// What the follower logs once when a Stop goes again to a node that isn't running.
+fn stop_retry_line((first, cap): (Duration, Duration)) -> String {
+    format!(
+        "this Mac's node isn't running; stop goes again until it is, after {} s and then less often, every {} s at most",
+        first.as_secs(),
+        cap.as_secs()
+    )
+}
+
+/// How long the follower waits after the `tries`th failed try of one state: `first`, doubling
+/// each time, never more than `cap`.
+fn retry_after(tries: u32, (first, cap): (Duration, Duration)) -> Duration {
+    first
+        .checked_mul(
+            1u32.checked_shl(tries.saturating_sub(1))
+                .unwrap_or(u32::MAX),
+        )
+        .map_or(cap, |d| d.min(cap))
+}
+
+fn follow(
+    dir: &Path,
+    want: &Want,
+    missed: &dyn Fn(bool),
+    log: &dyn Fn(&str),
+    retry: (Duration, Duration),
+) {
     let (m, wake) = &**want;
     let mut last = false;
     // A Stop being sent again to a node that isn't running, logged once until it is taken.
     let mut waiting = false;
+    // The state the node didn't confirm, how many times it was tried, and when it goes again.
+    let mut again: Option<(bool, u32, Instant)> = None;
     loop {
-        let stopped = {
+        let (stopped, tries) = {
             let mut w = m.lock().unwrap_or_else(|e| e.into_inner());
             loop {
+                // A state the app set since is sent at once, and starts its own backoff.
                 if let Some(s) = w.take() {
-                    break s;
+                    break (s, 1);
                 }
-                w = wake.wait(w).unwrap_or_else(|e| e.into_inner());
+                match again {
+                    Some((s, n, at)) => {
+                        let now = Instant::now();
+                        if now >= at {
+                            break (s, n + 1);
+                        }
+                        w = wake
+                            .wait_timeout(w, at - now)
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0;
+                    }
+                    None => w = wake.wait(w).unwrap_or_else(|e| e.into_inner()),
+                }
             }
         };
+        again = None;
         let method = if stopped { "stop" } else { "resume" };
         // Kitchens stay the app's to suspend and reopen: the node ends only its own agents.
         let params = if stopped {
@@ -335,10 +390,7 @@ fn follow(dir: &Path, want: &Want, missed: &dyn Fn(bool), log: &dyn Fn(&str)) {
                 if !ran {
                     waiting = false;
                 } else if !std::mem::replace(&mut waiting, true) {
-                    log(&format!(
-                        "this Mac's node isn't running; stop goes again every {} s until it is",
-                        RETRY.as_secs()
-                    ));
+                    log(&stop_retry_line(retry));
                 }
             }
             Err(e) => {
@@ -346,10 +398,8 @@ fn follow(dir: &Path, want: &Want, missed: &dyn Fn(bool), log: &dyn Fn(&str)) {
                 log(&format!("this Mac's node didn't take {method}: {e}"));
             }
         }
-        let mut w = m.lock().unwrap_or_else(|e| e.into_inner());
-        // Unless a newer state came meanwhile, this one goes again.
-        w.get_or_insert(stopped);
-        let _ = wake.wait_timeout(w, RETRY);
+        // Unless a newer state comes meanwhile, this one goes again, each wait twice the last.
+        again = Some((stopped, tries, Instant::now() + retry_after(tries, retry)));
     }
 }
 
@@ -651,10 +701,7 @@ mod tests {
         assert_eq!(
             *logged.lock().unwrap(),
             [
-                format!(
-                    "this Mac's node isn't running; stop goes again every {} s until it is",
-                    RETRY.as_secs()
-                ),
+                stop_retry_line((RETRY, RETRY_CAP)),
                 "this Mac's node is back and took stop".to_string()
             ],
             "one line while it retries, one when it is taken"
@@ -689,6 +736,136 @@ mod tests {
         assert_eq!(*told.lock().unwrap(), ["false", "false"]);
         assert!(!stop.state().node_unconfirmed);
         assert!(logged.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_retry_waits_twice_as_long_as_the_last_up_to_a_minute() {
+        let waits: Vec<u64> = (1..=8)
+            .map(|n| retry_after(n, (RETRY, RETRY_CAP)).as_secs())
+            .collect();
+        assert_eq!(waits, [5, 10, 20, 40, 60, 60, 60, 60]);
+        assert_eq!(retry_after(u32::MAX, (RETRY, RETRY_CAP)), RETRY_CAP);
+    }
+
+    /// A stand-in node that refuses every stop and takes everything else, recording each request's
+    /// method and when it came.
+    fn refusing_stops(dir: &Path) -> std::sync::Arc<std::sync::Mutex<Vec<(String, Instant)>>> {
+        let at: std::sync::Arc<std::sync::Mutex<Vec<(String, Instant)>>> = Default::default();
+        let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
+        let a = at.clone();
+        // one-shot: a test's stand-in node, which ends with the test process.
+        std::thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let mut out = c.try_clone().unwrap();
+                for line in BufReader::new(c).lines().map_while(Result::ok) {
+                    let Ok(Message::Request { id, method, .. }) = Message::parse(&line) else {
+                        continue;
+                    };
+                    let m = if method == "connect" {
+                        Message::ok(&id, json!({"version": 1}))
+                    } else {
+                        a.lock().unwrap().push((method.clone(), Instant::now()));
+                        if method == "stop" {
+                            Message::error(&id, "busy")
+                        } else {
+                            Message::ok(&id, json!({}))
+                        }
+                    };
+                    writeln!(out, "{}", m.to_line()).unwrap();
+                }
+            }
+        });
+        at
+    }
+
+    fn sent(
+        at: &std::sync::Arc<std::sync::Mutex<Vec<(String, Instant)>>>,
+        method: &str,
+    ) -> Vec<Instant> {
+        let at = at.lock().unwrap();
+        at.iter()
+            .filter(|(m, _)| m == method)
+            .map(|(_, t)| *t)
+            .collect()
+    }
+
+    fn wait_for(done: impl Fn() -> bool, within: Duration) {
+        let end = Instant::now() + within;
+        while !done() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_stop_the_node_keeps_refusing_goes_again_less_and_less_often() {
+        let d = tempfile::tempdir().unwrap();
+        let at = refusing_stops(d.path());
+        let retry = (Duration::from_millis(40), Duration::from_millis(160));
+        let f = Follower::retrying(d.path().to_path_buf(), |_| {}, |_| {}, retry);
+        f.set(true);
+        wait_for(|| sent(&at, "stop").len() >= 6, Duration::from_secs(10));
+        let tries = sent(&at, "stop");
+        assert!(tries.len() >= 6, "{} tries", tries.len());
+        // Each wait is at least the backoff's: 40, 80, 160 ms, then the 160 ms cap.
+        let least = [40, 80, 160, 160, 160].map(Duration::from_millis);
+        for (n, pair) in tries.windows(2).take(5).enumerate() {
+            let waited = pair[1] - pair[0];
+            assert!(
+                waited >= least[n],
+                "try {}: waited {waited:?}, under {:?}",
+                n + 2,
+                least[n]
+            );
+        }
+        // And no wait is far past the cap.
+        let longest = tries.windows(2).map(|p| p[1] - p[0]).max().unwrap();
+        assert!(longest < Duration::from_secs(3), "waited {longest:?}");
+    }
+
+    #[test]
+    fn a_stop_waiting_to_go_again_leaves_nothing_queued() {
+        let d = tempfile::tempdir().unwrap();
+        let at = refusing_stops(d.path());
+        let retry = (Duration::from_secs(30), Duration::from_secs(60));
+        let f = Follower::retrying(d.path().to_path_buf(), |_| {}, |_| {}, retry);
+        f.set(true);
+        wait_for(|| !sent(&at, "stop").is_empty(), Duration::from_secs(10));
+        // The follower is between tries: whatever runs while nothing is queued (a node update)
+        // isn't held back by a Stop the node hasn't taken.
+        let queued = || *f.want.0.lock().unwrap();
+        wait_for(|| queued().is_none(), Duration::from_secs(2));
+        assert_eq!(queued(), None, "the Stop still sits in the queue");
+        assert_eq!(sent(&at, "stop").len(), 1);
+    }
+
+    #[test]
+    fn a_new_state_goes_at_once_and_starts_its_own_backoff() {
+        let d = tempfile::tempdir().unwrap();
+        let at = refusing_stops(d.path());
+        let retry = (Duration::from_millis(50), Duration::from_secs(60));
+        let f = Follower::retrying(d.path().to_path_buf(), |_| {}, |_| {}, retry);
+        f.set(true);
+        // Tries after 50, 100, 200 and 400 ms: the next would wait 800 ms.
+        wait_for(|| sent(&at, "stop").len() >= 5, Duration::from_secs(10));
+        assert_eq!(sent(&at, "stop").len(), 5);
+        let asked = Instant::now();
+        f.set(false);
+        wait_for(|| !sent(&at, "resume").is_empty(), Duration::from_secs(10));
+        let resumed = sent(&at, "resume")[0];
+        assert!(
+            resumed - asked < Duration::from_millis(400),
+            "the Resume waited out the Stop's backoff: {:?}",
+            resumed - asked
+        );
+        // A Stop after it starts again from the first wait, not from the last one's 800 ms.
+        f.set(true);
+        wait_for(|| sent(&at, "stop").len() >= 7, Duration::from_secs(10));
+        let stops = sent(&at, "stop");
+        assert!(
+            stops[6] - stops[5] < Duration::from_millis(400),
+            "the new Stop's first retry waited {:?}",
+            stops[6] - stops[5]
+        );
     }
 
     #[test]
