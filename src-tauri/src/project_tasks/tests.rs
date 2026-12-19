@@ -254,7 +254,8 @@ fn a_time_reads_as_bd_writes_it() {
     assert_eq!(utc(1_709_251_199_900), "2024-02-29T23:59:59Z");
 }
 
-/// A tracker of its own in a temporary folder, or none on a machine without bd (CI's are).
+/// A tracker of its own in a temporary folder, or none on a machine without bd. CI installs bd
+/// and sets `CI`, so there a missing bd fails the test rather than skipping what it checks.
 fn tracker() -> Option<(tempfile::TempDir, Bd)> {
     tracker_with(&[
         &["create", "Epic", "--id", "tt-1", "-t", "epic"],
@@ -284,6 +285,10 @@ fn tracker_with(made: &[&[&str]]) -> Option<(tempfile::TempDir, Bd)> {
             .map(|d| d.join("bd"))
             .find(|f| f.is_file())
     }) else {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI must have bd on PATH: these tests would otherwise pass without checking anything"
+        );
         eprintln!("skipped: this machine has no bd");
         return None;
     };
