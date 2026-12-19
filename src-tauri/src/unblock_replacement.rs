@@ -39,14 +39,19 @@ fn author<'a>(comments: &[Comment], agents: &'a [String]) -> Option<&'a str> {
         .filter(|a| crate::agents::check_cook(a).is_ok())
 }
 
-/// The sweep only reads tasks, never epics, so the id is a task's.
+/// The ask, as the project's chat shows it: the task by its display id. The sweep only reads
+/// tasks, never epics, so the id is a task's.
 fn text(task: &str, replacement: &str) -> String {
     let id = task.rsplit('-').next().unwrap_or(task);
     format!(
-        "The review of task-{id} (bd id {task}) rejected its latest Unblock. Post this as a new \
-         comment on it, saying it supersedes the earlier Unblock (a comment can't be edited):\n\n\
-         {replacement}"
+        "The review of task-{id} rejected its latest Unblock. Post this as a new comment on it, \
+         saying it supersedes the earlier Unblock (a comment can't be edited):\n\n{replacement}"
     )
+}
+
+/// The ask as the agent gets it: the chat's words, and the id to run bd with.
+fn ticket_text(task: &str, replacement: &str) -> String {
+    format!("(bd id {task}) {}", text(task, replacement))
 }
 
 /// Pass on a rejected review's `replacement` for `task`, once per review `hash`: to the author of
@@ -72,7 +77,9 @@ pub(crate) fn pass_on(
         .map(|a| a.name)
         .collect();
     let mut cooks = vec![CHIEF_OF_STAFF];
-    if let Some(author) = author(comments, &agents).filter(|a| *a != CHIEF_OF_STAFF) {
+    if let Some(author) =
+        author(comments, &agents).filter(|a| !a.eq_ignore_ascii_case(CHIEF_OF_STAFF))
+    {
         cooks.insert(0, author);
     }
     passed.hashes.push_back(hash.to_string());
@@ -86,7 +93,7 @@ pub(crate) fn pass_on(
         if stopped() {
             break;
         }
-        match bridge.send_yoke_ask(project, cook, &line) {
+        match bridge.send_yoke_ask(project, cook, &ticket_text(task, replacement)) {
             Ok(ticket) => {
                 if let Err(e) = threads.record_notice(project, Some(cook), ticket, &line) {
                     crate::applog::write(&format!(
@@ -95,18 +102,23 @@ pub(crate) fn pass_on(
                 }
                 return Ok(());
             }
-            // It may have gone, so it is never sent again.
-            Err(BridgeError::Unconfirmed(detail)) => {
-                let said = format!("Yoke may not have told {cook}: {line}");
-                threads.record_notice(project, None, None, &said)?;
-                return Err(BridgeError::Unconfirmed(detail));
-            }
-            // Certainly not sent: the next one in line is tried.
-            Err(error) => {
+            // Refused before anything was queued: the next one in line is tried.
+            Err(
+                error @ (BridgeError::NotDelivered(_)
+                | BridgeError::Invalid(_)
+                | BridgeError::MissingTool(_)),
+            ) => {
                 crate::applog::write(&format!(
                     "Unblock replacement for {task} to {cook}: {error}"
                 ));
                 refused = Some(error);
+            }
+            // Anything else (Unconfirmed above all) may have come after the ticket was queued,
+            // so it counts as sent and is never sent again.
+            Err(error) => {
+                let said = format!("Yoke may not have told {cook}: {line}");
+                threads.record_notice(project, None, None, &said)?;
+                return Err(error);
             }
         }
     }
@@ -126,6 +138,20 @@ mod tests {
             text: text.into(),
             created_at: None,
         }
+    }
+
+    #[test]
+    fn the_chat_shows_the_task_by_its_display_id_and_only_the_agent_gets_the_bd_id() {
+        let chat = text("yoke-ab12", "Unblock: new.");
+        assert!(
+            chat.contains("task-ab12") && !chat.contains("yoke-"),
+            "{chat}"
+        );
+        let ticket = ticket_text("yoke-ab12", "Unblock: new.");
+        assert!(
+            ticket.starts_with("(bd id yoke-ab12) ") && ticket.ends_with(&chat),
+            "{ticket}"
+        );
     }
 
     #[test]
