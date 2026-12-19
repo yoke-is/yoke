@@ -66,8 +66,11 @@ impl Ends for Live<'_> {
     fn sign(&self, user: &str, nonce: &str) -> Result<Value, String> {
         crate::node_local::ensure(self.home)?;
         let dir = crate::yoked::contract::dir(self.home);
-        let body =
-            crate::node_local::ask(&dir, "node.pair", json!({"user": user, "nonce": nonce}))?;
+        let body = crate::node_local::ask(
+            &dir,
+            "node.pair",
+            json!({"server": self.base.trim_end_matches('/'), "user": user, "nonce": nonce}),
+        )?;
         let text = body.get("result").and_then(Value::as_str).unwrap_or("");
         serde_json::from_str::<Value>(text)
             .ok()

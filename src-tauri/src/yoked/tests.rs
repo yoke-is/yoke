@@ -50,11 +50,14 @@ impl Kitchen for StandInKitchen {
 struct Node {
     shared: Arc<Shared>,
     dir: PathBuf,
+    /// The person's confirm, which always says yes and counts.
+    confirm: Arc<super::confirm::StandIn>,
 }
 
 static NEVER: AtomicBool = AtomicBool::new(false);
 
 fn node(yoke: &Path, kitchen: Arc<StandInKitchen>, timing: Timing) -> Node {
+    let confirm = Arc::new(super::confirm::StandIn::new(true));
     let shared = Arc::new(Shared {
         server: Mutex::new(Server::open(yoke, kitchen.version()).unwrap()),
         kitchen,
@@ -65,7 +68,7 @@ fn node(yoke: &Path, kitchen: Arc<StandInKitchen>, timing: Timing) -> Node {
             std::env::var("PATH").unwrap_or_default()
         ),
         grace: Duration::from_millis(500),
-        confirm: Arc::new(super::confirm::StandIn::new(true)),
+        confirm: confirm.clone(),
         // Never the Keychain in a test.
         new_key: || Ok(super::key::for_test()),
     });
@@ -77,7 +80,11 @@ fn node(yoke: &Path, kitchen: Arc<StandInKitchen>, timing: Timing) -> Node {
     let s = shared.clone();
     // one-shot: a test's watch, which ends with the test process.
     std::thread::spawn(move || super::watch_loop(&s, Duration::from_secs(60), &NEVER));
-    Node { shared, dir }
+    Node {
+        shared,
+        dir,
+        confirm,
+    }
 }
 
 struct Client {
@@ -948,7 +955,7 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
     );
     let mut c = Client::connected(&n);
     let nonce = "B".repeat(43);
-    let pair = json!({"user": "user_abc", "nonce": nonce});
+    let pair = json!({"server": "https://yoke.is", "user": "user_abc", "nonce": nonce});
     let r = c.ask("p1", "node.pair", pair.clone());
     assert!(
         body(&r)["error"]
@@ -979,8 +986,33 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
     // The same id again gets what it got, and never asks the person twice.
     let again = c.ask("p4", "node.pair", pair);
     assert_eq!(body(&again)["result"], body(&r)["result"]);
+    assert_eq!(n.confirm.asked(), 1);
 
+    // Only the server and account the person confirmed, and only once.
+    let elsewhere = json!({"server": "https://evil.example", "user": "user_abc", "node": key.id()});
+    let r = c.ask("p5a", "node.paired", elsewhere);
+    assert!(
+        body(&r)["error"]
+            .as_str()
+            .unwrap()
+            .contains("after node.pair"),
+        "{r:?}"
+    );
     let saved = json!({"server": "https://yoke.is", "user": "user_abc", "node": key.id()});
+    let r = c.ask("p5b", "node.paired", saved.clone());
+    assert!(
+        body(&r)["error"]
+            .as_str()
+            .unwrap()
+            .contains("after node.pair"),
+        "spent by the refusal: {r:?}"
+    );
+    let r = c.ask(
+        "p4b",
+        "node.pair",
+        json!({"server": "https://yoke.is", "user": "user_abc", "nonce": "D".repeat(43)}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
     let r = c.ask("p5", "node.paired", saved);
     assert_eq!(body(&r)["result"], key.id());
     let r = c.ask("s1", "node.status", json!({}));
@@ -993,8 +1025,20 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
     let r = c.ask(
         "p7",
         "node.pair",
-        json!({"user": "user_abc", "nonce": "C".repeat(43)}),
+        json!({"server": "https://yoke.is", "user": "user_abc", "nonce": "C".repeat(43)}),
     );
     let signed: Value = serde_json::from_str(body(&r)["result"].as_str().unwrap()).unwrap();
     assert_ne!(signed["key"], key.public(), "a new key after unpairing");
+    let new = n.shared.lock().signer().unwrap();
+    assert_eq!(
+        signed["key"],
+        new.public(),
+        "signed with the new key it now holds"
+    );
+    let r = c.ask(
+        "p8",
+        "node.paired",
+        json!({"server": "https://yoke.is", "user": "user_abc", "node": new.id()}),
+    );
+    assert_eq!(body(&r)["result"], new.id());
 }

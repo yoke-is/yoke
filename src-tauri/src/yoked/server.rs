@@ -83,6 +83,8 @@ pub struct Server {
     key: Option<String>,
     /// The node's own key, once the Keychain gave it.
     pub node_key: KeyState,
+    /// The server and account the person last confirmed pairing for, until `node.paired`.
+    pub pending_pair: Option<super::pairing::Pending>,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
     /// The agents this node started.
@@ -167,6 +169,7 @@ impl Server {
             kitchen_version,
             key: None,
             node_key: KeyState::Waiting,
+            pending_pair: None,
             waiting: HashMap::new(),
             agents,
         };
