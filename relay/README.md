@@ -425,7 +425,7 @@ says the person has left the org.
 
 ## Project server
 
-A project's log: the one copy of its tasks and chat, which only the server writes. It lives in the
+A project's log: the one copy of its tasks, chat and requests to agents, which only the server writes. It lives in the
 project's room, so who is let in and what they may do are the room's, checked again after every wait
 on Clerk. Unlike room frames it is plain text the server can read, because people without a Mac read
 it and no Mac need be online to hand them a key. It holds no code. The Mac, iPhone and web apps don't
@@ -444,7 +444,10 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 | `POST /tasks/<id>/comments` | 201. Takes `text` |
 | `GET /channels` | `{channels, seq}`: the channels the caller can read, each `{id, name, agents, people}`. `general` is always first and for everyone |
 | `GET /channels/<id>/messages?before=<seq>` | `{messages, more}`: the newest 100 before `before`, as events, oldest first |
-| `POST /messages` | 201 `{id, seq}`. Takes `text`, `channel` (default `general`) and `re`, the id of the message it answers. The message's id is the request's |
+| `POST /messages` | 201 `{id, seq}`. Takes `text`, `channel` (default `general`), `re`, the id of the message it answers, and `to`, `{member, agent}`, to ask an agent of that member's ([Mailbox](#mailbox)). The message's id is the request's |
+| `GET /requests` | `{requests, seq}`: those the caller sent or whose agent is theirs, each `{id, seq, channel, by, to, at, state, text}`, with `expires` while it waits and `reason` when it has one |
+| `PATCH /requests/<id>` | Takes `state`: `taken` or `done` from the agent's owner, or `cancelled`, while it waits, from them or whoever sent it. 403 `not_yours`; 409 `request_<state>` when it is past that |
+| `POST /requests/stop` | `{expired}`: the ids of the caller's agents' waiting requests, which now never run; with `name`, that agent's alone |
 | `POST /channels`, `PATCH /channels/<id>` | An Owner only (403 `owner_only`). Takes `name`, `agents` (null for every agent) and `people` (null for everyone, else member ids; 409 `private` to open a private one to everyone). At most 50 |
 | `POST /import` | The creator only. Takes `tasks`, at most 200, each with its own `id` and `comments` and, besides the fields above, `created_at`, `created_by`, `updated_at`, `closed_at`. `{imported, skipped}`: a task already here is skipped |
 
@@ -459,8 +462,26 @@ Sent again by the same person it answers as it first did and does nothing; from 
 `agent` names which of the person's own agents wrote; the event's `by` is always the signed-in person.
 
 **An event** is `{seq, at, by, agent?, kind, ref, data}`. `seq` only goes up, and a client may see gaps in it. `task`: `ref` is the task
-and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `message`
-and `channel`: `ref` is the channel.
+and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `message`,
+`channel` and `request`: `ref` is the channel.
+
+### Mailbox
+
+A message with `to` is also a request that waits here until the agent's owner's Mac takes it, so it can be sent while that Mac is
+off. Its state starts at `waiting` and each change is a `request` event, `data` `{id, state, reason?}`, that
+everyone who can read the channel gets:
+
+- `taken`, then `done`: from the agent's owner. Only one take succeeds, so two Macs never both run it.
+- `cancelled`: by whoever sent it or the agent's owner, or (`reason` `removed`) because whoever sent it was removed
+  from the project.
+- `expired`: it never ran and never will. `reason` `time`: it waited `PROJECT_REQUEST_DAYS` (default 7); `stopped`:
+  the owner stopped the agent; `removed`: the owner was removed from the project.
+- `unconfirmed`: its owner took it and was then removed, so nobody can say whether it ran. Don't send it again by itself.
+
+A client shows the last two as they are, never as done. `to` must name the creator or an admitted member who isn't a Viewer
+and can read the channel (409 `no_agent`), and an agent the channel holds (409 `agent_not_in_channel`); the server
+doesn't know which agents exist. Ids are always remembered longer than a request waits: `PROJECT_ID_DAYS` set no longer
+than that counts as twice the wait. A settled request is forgotten with its id; its message and events stay in the log.
 
 **Private channels.** A channel with `people` is read by them and the project's creator, and by no one else:
 its events, messages and name are left out of every read, replay and live event of anyone else's, and
