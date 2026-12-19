@@ -537,7 +537,7 @@ fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
         .values()
         .map(|t| t["comments"].as_array().map_or(0, Vec::len))
         .sum();
-    if held != json!({ "tasks": here.len(), "comments": comments }) {
+    if held["tasks"] != json!(here.len()) || held["comments"] != json!(comments) {
         return Err("The project server's count doesn't match bd's. Nothing was moved.".into());
     }
     Ok(held)

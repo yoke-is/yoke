@@ -5,6 +5,9 @@ use std::cell::{Cell, RefCell};
 #[derive(Default)]
 struct Fake {
     staged: RefCell<Vec<Value>>,
+    /// The id of the import the batches started, which its finish must name.
+    run: RefCell<Option<String>>,
+    runs: Cell<u32>,
     tasks: RefCell<Vec<Value>>,
     events: RefCell<Vec<Value>>,
     moved: Cell<bool>,
@@ -80,11 +83,18 @@ impl Server for Fake {
                 let body = body.unwrap();
                 if body["first"] == true {
                     self.staged.borrow_mut().clear();
+                    self.run.take();
+                }
+                if self.run.borrow().is_none() {
+                    self.runs.set(self.runs.get() + 1);
+                    *self.run.borrow_mut() = Some(format!("run-{}", self.runs.get()));
                 }
                 self.staged
                     .borrow_mut()
                     .extend(body["tasks"].as_array().unwrap().clone());
-                Ok(count())
+                let mut held = count();
+                held["import"] = json!(*self.run.borrow());
+                Ok(held)
             }
             ("GET", "/import") if self.staged.borrow().is_empty() => {
                 Ok(json!({ "tasks": [], "next": null }))
@@ -110,7 +120,13 @@ impl Server for Fake {
                 Ok(json!({ "tasks": page, "next": next }))
             }
             ("POST", "/import/finish") => {
-                assert_eq!(body.unwrap(), count());
+                let body = body.unwrap();
+                let run = self.run.take();
+                if run.is_none() || body["import"] != json!(run) {
+                    return refuse("import_unknown");
+                }
+                assert_eq!(body["tasks"], count()["tasks"]);
+                assert_eq!(body["comments"], count()["comments"]);
                 for mut t in self.staged.take() {
                     let id = t["id"].as_str().unwrap().to_string();
                     let comments = t.as_object_mut().unwrap().remove("comments").unwrap();
