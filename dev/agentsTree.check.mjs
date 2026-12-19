@@ -33,7 +33,8 @@ try {
     // Under the first person: its Macs one step in, their leads two, the leads' agents three.
     const person = all[0].x;
     const steps = { person: 0, mac: 1, lead: 2, agent: 3 };
-    const mine = all.slice(0, all.findIndex((l, i) => i > 0 && l.kind === 'person'));
+    const next = all.findIndex((l, i) => i > 0 && l.kind === 'person');
+    const mine = all.slice(0, next < 0 ? all.length : next);
     for (const l of mine) assert.equal(l.x - person, steps[l.kind] * 8, `${l.kind} ${l.name} sits ${l.x - person}px in, not ${steps[l.kind] * 8}`);
     for (const label of [`${all[0].name}'s agents`, 'Agents on This Mac', 'Agents on Pool House iMac']) {
       assert.equal(await panel.locator(`button.tree-caret[aria-label="${label}"]`).getAttribute('aria-expanded'), 'true', `${label} doesn't start open`);

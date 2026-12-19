@@ -35,12 +35,14 @@ export function otherMacs(here: Project): Project[] {
 }
 
 /** Each other Mac's row, then its lead with its agents nested under it. A folded Mac, or every Mac
- *  when the person's agents are folded (`personFolded`, and then no Mac's row either), lists only
- *  the agents held on something a person must act on. */
+ *  when the person's agents are folded (`personFolded`), lists only what a person must act on: the
+ *  agents held on something, and a Mac whose connection or agents can't be read, with its row. */
 export function macRows(here: Project, agentRow: AgentRowOf, personFolded = false): HTMLElement[] {
   return otherMacs(here).flatMap((r) => {
     const folded = personFolded || isFolded(macLevel(r.id));
-    return [personFolded ? null : remoteRow(r, here), remoteCooks(r, agentRow, folded)].filter((x): x is HTMLElement => !!x);
+    const st = state.status.get(r.id);
+    const trouble = !!remoteProblem(r, st) || (!!st && st !== "loading" && "kind" in st);
+    return [personFolded && !trouble ? null : remoteRow(r, here), remoteCooks(r, agentRow, folded)].filter((x): x is HTMLElement => !!x);
   });
 }
 
@@ -51,12 +53,12 @@ export function thisMacHead(p: Project): HTMLElement {
 }
 
 /** Status is already polled for every project; read task facts without opening its chat. Folded,
- *  only its held agents are listed, and nothing when it has none. */
+ *  only its held agents, or why its agents can't be read, are listed, and nothing otherwise. */
 function remoteCooks(r: Project, agentRow: AgentRowOf, folded = false): HTMLElement | null {
   const st = state.status.get(r.id);
   const wrap = (...children: HTMLElement[]) => atDepth(h("li", { class: "remote-cooks" }, ...children), 2);
   if (!st || st === "loading") return folded ? null : wrap(h("p", { class: "note remote-cook-state" }, "Checking agents…"));
-  if ("kind" in st) return folded ? null : wrap(h("p", { class: "note remote-cook-state" }, isUnreachable(st) ? `Can't reach ${r.kitchen.host}.` : `Couldn't read agents on ${r.kitchen.host}.`));
+  if ("kind" in st) return wrap(h("p", { class: "note remote-cook-state" }, isUnreachable(st) ? `Can't reach ${r.kitchen.host}.` : `Couldn't read agents on ${r.kitchen.host}.`));
   if (state.role !== "guest") {
     ensureBrief(r.id, st.agents);
     ensureBeadIds(r.id);

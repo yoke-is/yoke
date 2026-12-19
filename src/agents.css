@@ -117,9 +117,9 @@
 .agents > .mac-head:not(.agent) { display: flex; align-items: center; gap: 6px; margin-block: 8px 2px; font-size: 12px; color: var(--muted); list-style: none; }
 .mac-head .kind svg { width: 14px; height: 14px; }
 /* Each level of the tree (a person, their Macs, each Mac's lead, its agents) sits one even step in
-   from the one above it; every row sets its own --depth. */
+   from the one above it. Each row sets its own --depth; one that doesn't sits at 0, not at its parent's. */
 .agents { --tree-step: 8px; }
-.agents > li { margin-inline-start: calc(var(--depth, 0) * var(--tree-step)); }
+.agents > li { --depth: 0; margin-inline-start: calc(var(--depth) * var(--tree-step)); }
 /* A person's or a Mac's arrow folds it: mark, arrow and name, as on an agent's row. */
 .tree-caret { flex: none; display: inline-flex; align-items: center; gap: 2px; min-width: 0; padding: 0; border-radius: 5px; background: transparent; color: inherit; font: inherit; text-align: left; }
 .owner-head .tree-caret { flex: 0 1 auto; gap: 7px; }

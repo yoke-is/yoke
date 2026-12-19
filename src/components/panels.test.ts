@@ -805,6 +805,17 @@ describe("remote agents", () => {
       expect([...folded.querySelectorAll(".agent .now")].map((n) => n.textContent)).toEqual(["Blocked: permission prompt", "Blocked: permission prompt"]);
     });
 
+    it("keeps a Mac that can't be reached shown under a folded person, and its note under its own fold", async () => {
+      app.state.status.set("ph", { kind: "unreachable", message: "ssh: No route to host" });
+      const { agentsPanel } = await import("./agentsPanel");
+      click(toggle(agentsPanel(p as never), "Agents on Pool House iMac"));
+      expect(agentsPanel(p as never).querySelector(".remote-cook-state")?.textContent).toBe("Can't reach imac.");
+      click(toggle(agentsPanel(p as never), "DROdio's agents"));
+      const folded = agentsPanel(p as never);
+      expect(lines(folded)).toEqual(["# DROdio", "@ Pool House iMac"]);
+      expect(folded.querySelector(".remote-mac")!.classList.contains("disconnected")).toBe(true);
+    });
+
     it("indents each level one even step under the one above it", async () => {
       const { agentsPanel } = await import("./agentsPanel");
       const panel = agentsPanel(p as never);
