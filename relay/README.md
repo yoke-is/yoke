@@ -617,8 +617,9 @@ Agent output and file transfers go on a connection of their own, served by a Dur
 (`NodeData`), so a large transfer can't hold up a message or a Stop on the control connection. It signs in the same
 way, signing `yoke-node-data/1\n<server>\n<user>\n<node>\n<nonce>`, `<server>` as there; then `{"type":"hello","node","part_bytes"}`. Send a
 transfer in parts of at most `part_bytes` (1 MiB); each is answered `{"type":"ack","bytes"}`, and a larger one
-closes the socket with 1009. Nothing on the server reads the parts yet. Revoking the node closes it with 4003;
-a new one closes the one before with 4009.
+closes the socket with 1009, as does a frame over 1 KB, or a binary one, before it signs in. Nothing on the server
+reads the parts yet. Revoking the node closes it with 4003, and so does the check of the node's key it makes every
+minute; a new one closes the one before with 4009.
 
 ## Agent mail (not deployed)
 

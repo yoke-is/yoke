@@ -32,7 +32,8 @@ const CHALLENGES_MAX = 20;
 const NODES_MAX = 50;
 /** Projects one node may follow at once. */
 const ATTACHED_MAX = 200;
-const AUTH_TIMEOUT_MS = 5000;
+/** How long a new connection, control or data, has to sign in. */
+export const AUTH_TIMEOUT_MS = 5000;
 
 /** Close codes a node acts on: a revoked key pairs again; the others reconnect. */
 export const CLOSE_REVOKED = 4003;
@@ -76,6 +77,8 @@ async function refusable<T>(run: () => T | Promise<T>): Promise<Refusable<T>> {
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const MACHINE = /^[A-Za-z0-9_-]{16,64}$/;
 const NONCE = /^[A-Za-z0-9_-]{43}$/;
+/** A Clerk user id, bounded so a Durable Object name made from it stays short. */
+const USER = /^user_\w{1,64}$/;
 
 function bytes(b64url: string): Uint8Array | null {
   if (!B64URL.test(b64url)) return null;
@@ -86,7 +89,7 @@ function bytes(b64url: string): Uint8Array | null {
   }
 }
 
-function b64url(b: Uint8Array): string {
+export function b64url(b: Uint8Array): string {
   return btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
@@ -307,8 +310,28 @@ export class NodeHub extends DurableObject<NodeEnv> {
     this.sql.exec("UPDATE nodes SET revoked = ?, reason = ? WHERE id = ?", Date.now(), reason, r.id);
     this.note(reason, r.id, { machine: r.machine, name: r.name });
     for (const ws of this.sockets(r.id)) shut(ws, CLOSE_REVOKED, "revoked");
+    void this.endData(r.id);
+  }
+
+  /** Tells `node`'s data connection that its key was revoked, trying again a few times. A call that
+   *  never lands is caught by the data connection's own check of its key (`NodeData.alarm`). */
+  private async endData(node: string, tries = 3) {
     const data = this.env.NODE_DATA;
-    data?.get(data.idFromName(`${this.ctx.id}/${r.id}`)).revoked().catch((e) => console.error("closing a revoked node's data connection failed:", e));
+    if (!data) return;
+    for (let i = 1; ; i++) {
+      try {
+        return await data.get(data.idFromName(`${this.ctx.id}/${node}`)).revoked();
+      } catch (e) {
+        if (i >= tries) return console.error("closing a revoked node's data connection failed:", e);
+        await scheduler.wait(1000 * i);
+      }
+    }
+  }
+
+  /** Whether `node` is paired and its key still accepted. */
+  accepts(node: string): boolean {
+    const r = this.row(node);
+    return !!r && !r.revoked;
   }
 
   /** Whether `sig` is `node`'s signature over `message` and its key is still accepted: how a data
@@ -435,8 +458,8 @@ export class NodeHub extends DurableObject<NodeEnv> {
 }
 
 /** Closes a socket from the server's side; what its client sends from then on is ignored. */
-function shut(ws: WebSocket, code: number, reason: string) {
-  const att = ws.deserializeAttachment() as Attachment;
+export function shut(ws: WebSocket, code: number, reason: string) {
+  const att = ws.deserializeAttachment() as object;
   ws.serializeAttachment({ ...att, closed: true });
   try {
     ws.close(code, reason);
@@ -445,7 +468,7 @@ function shut(ws: WebSocket, code: number, reason: string) {
   }
 }
 
-function post(ws: WebSocket, msg: unknown) {
+export function post(ws: WebSocket, msg: unknown) {
   if (ws.readyState !== WebSocket.OPEN) return;
   try {
     ws.send(JSON.stringify(msg));
@@ -469,13 +492,13 @@ export async function nodes(request: Request, env: NodeRoutesEnv, path: string):
   if (path === "/data") {
     const params = new URL(request.url).searchParams;
     const [user, node] = [params.get("user") ?? "", params.get("node") ?? ""];
-    if (!/^user_\w+$/.test(user) || !/^n-[0-9a-f]{16}$/.test(node) || !env.NODE_DATA) return json({ error: "bad_node" }, 400);
+    if (!USER.test(user) || !/^n-[0-9a-f]{16}$/.test(node) || !env.NODE_DATA) return json({ error: "bad_node" }, 400);
     if (await limited(`node-connect:${request.headers.get("cf-connecting-ip") ?? "unknown"}`)) return json({ error: "rate_limited" }, 429);
     return env.NODE_DATA.get(env.NODE_DATA.idFromName(dataName(env, user, node))).fetch(request);
   }
   if (path === "/connect") {
     const user = new URL(request.url).searchParams.get("user") ?? "";
-    if (!/^user_\w+$/.test(user)) return json({ error: "bad_user" }, 400);
+    if (!USER.test(user)) return json({ error: "bad_user" }, 400);
     if (await limited(`node-connect:${request.headers.get("cf-connecting-ip") ?? "unknown"}`)) return json({ error: "rate_limited" }, 429);
     return env.NODES.get(env.NODES.idFromName(user)).fetch(request);
   }
