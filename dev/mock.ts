@@ -175,7 +175,7 @@ import { version } from "../package.json";
 import { WHATS_NEW_NOTES } from "./whatsNewFixture";
 import releasedNotes from "./whatsNewReleaseFixture.json";
 import { slugAlias } from "../src/addAgent";
-import { AGENT_SESSIONS_KEY, MOCK_TICKETS, mockAgentAliases, registerMockAgent, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
+import { AGENT_SESSIONS_KEY, MOCK_TICKETS, mockAgentAliases, registerMockAgent, rowAutonomy, agentMock, conciergeAtPrompt, defaultInstructions, instructionUpdates, setDefaultInstructions } from "./mockAgents";
 import { terminalMock } from "./mockTerminal";
 import { SOON_BATCH } from "../src/renderSoon";
 import { libraryMock } from "./mockLibrary";
@@ -1772,7 +1772,7 @@ mockIPC(async (cmd, args) => {
         const task = /^\s*([A-Za-z0-9_.-]+)/.exec(MOCK_TICKETS[x.active ?? ""] ?? "")?.[1].replace(/\.+$/, "");
         return task && SAMPLE_BEADS.some((b) => b.id === task) ? { ...x, task } : x;
       };
-      return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused).map(shared) };
+      return { ...(remoteSample(a.id) ? remoteStatus : status), agents: listed.filter((x) => !retired.has(x.name) && calm(x)).map(atPrompt).map(resting).map(limitPaused).map(shared).map((x) => (guestIn(a.id) ? x : { ...x, autonomy: rowAutonomy(a.id, x.name) })) };
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";

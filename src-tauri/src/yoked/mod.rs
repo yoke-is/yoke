@@ -18,6 +18,7 @@ pub mod log;
 pub mod server;
 pub mod tree;
 pub mod watch;
+pub mod wip;
 
 use crate::adapters::{self, Event, Live, Session};
 use agents::{Agent, Life, Outcome, Start};
