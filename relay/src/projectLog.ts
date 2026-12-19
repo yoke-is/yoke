@@ -202,7 +202,8 @@ export class ProjectLog {
     const now = Date.now();
     const forgotten = now - limits(this.env).ids;
     this.sql.exec("DELETE FROM request_ids WHERE at <= ?", forgotten);
-    this.sql.exec("DELETE FROM requests WHERE at <= ? AND state NOT IN ('waiting', 'taken')", forgotten);
+    // A settled request stays listed as long after its take as one never taken does after its send.
+    this.sql.exec("DELETE FROM requests WHERE coalesce(taken, at) <= ? AND state NOT IN ('waiting', 'taken')", forgotten);
     const prior = this.sql.exec<{ by: string; answer: string }>("SELECT by, answer FROM request_ids WHERE id = ?", id as string).toArray()[0];
     if (prior) {
       if (prior.by !== author.user) throw new Refused("id_used", 409);
