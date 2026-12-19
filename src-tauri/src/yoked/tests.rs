@@ -1678,9 +1678,18 @@ fn stop_ends_what_escaped_an_agent_saved_before_tags_had_a_token() {
     use std::os::unix::process::CommandExt;
     let home = tempfile::tempdir().unwrap();
     let pid = survivor(home.path(), "sleep 60\n");
+    // An id of its own: an untagged agent's processes are matched by its bare id, so a
+    // parallel test's `a1` would take this one's process for its own.
+    let id = "t-untagged-escape";
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let mut a = saved["a1"].take();
+    a["id"] = json!(id);
+    saved = json!({ id: a });
+    fs::write(&file, saved.to_string()).unwrap();
     // Started with the bare id, as every spawn was, in a session of its own outside the tree.
     let mut cmd = std::process::Command::new(own_sleep(home.path()));
-    cmd.arg("60").env(super::tree::AGENT_VAR, "a1");
+    cmd.arg("60").env(super::tree::AGENT_VAR, id);
     // SAFETY: setsid is async-signal-safe, the only call between fork and exec.
     unsafe {
         cmd.pre_exec(|| match libc::setsid() {
@@ -1691,8 +1700,8 @@ fn stop_ends_what_escaped_an_agent_saved_before_tags_had_a_token() {
     let mut escaped = cmd.spawn().unwrap();
     let guard = Kill(escaped.id() as i32);
     let after = Agents::open(&home.path().join("yoked")).unwrap();
-    assert_eq!(after.get("a1").unwrap().tag, None);
-    let (_, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    assert_eq!(after.get(id).unwrap().tag, None);
+    let (_, ended) = agents::stop(after.get(id), Duration::from_millis(500));
     let survived = escaped.try_wait().unwrap().is_none();
     let _ = escaped.kill();
     let _ = escaped.wait();
