@@ -57,11 +57,15 @@ try {
   assert.equal(await page.locator('.composer-wrap .vc-text .vc-quote').count(), 1, 'typed: one quote in the composer');
   await page.locator('.composer-wrap').screenshot({ path: `${out}/typed-composer${tag}.png` });
   await page.locator('.vc-send').click();
-  const typedSent = page.locator('.msg.me').filter({ hasText: 'Confirm.' }).last();
+  // Only this message names Mark and Alex, so the wait can't settle on an earlier one.
+  const typedSent = page.locator('.msg.me').filter({ hasText: 'Mark or Alex' });
   await typedSent.waitFor();
-  const typedDrawn = await typedSent.locator('.md-quote').first().locator('xpath=..').evaluate((b) => [...b.children].map((e) => e.tagName.toLowerCase()).filter((t) => t === 'p' || t === 'blockquote'));
-  console.log('typed', typedDrawn);
-  assert.deepEqual(typedDrawn, ['p', 'blockquote', 'p']);
+  const typedDrawn = await typedSent.locator('.md-quote').locator('xpath=..').evaluate((b) => [...b.children].filter((e) => e.matches('p, blockquote')).map((e) => [e.tagName.toLowerCase(), e.textContent.trim()]));
+  console.log('typed', typedDrawn.map(([t]) => t));
+  assert.deepEqual(typedDrawn.map(([t]) => t), ['p', 'blockquote', 'p']);
+  assert.equal(typedDrawn[0][1], 'Hello world.');
+  assert.match(typedDrawn[1][1], /^F\. I can't approve held messages[\s\S]*new ones won't be held\.$/);
+  assert.equal(typedDrawn[2][1], 'Assuming this is fixed now that I’m on 1.28. Confirm.');
   assert.equal(await typedSent.locator('.md-quote').evaluate((q) => getComputedStyle(q).borderLeftColor), 'rgb(255, 178, 0)');
   await typedSent.scrollIntoViewIfNeeded();
   await typedSent.screenshot({ path: `${out}/typed-sent${tag}.png` });
