@@ -116,8 +116,16 @@ fn claude() -> String {
 
 impl Start {
     pub fn check(&self) -> Result<(), String> {
-        if !contract::valid_id(&self.name) {
-            return Err("an agent's name is 1 to 64 of A-Z, a-z, 0-9, _ and -".into());
+        // Each of these goes on the runtime's command line: none may start like a flag.
+        if !contract::valid_id(&self.name) || self.name.starts_with('-') {
+            return Err(
+                "an agent's name is 1 to 64 of A-Z, a-z, 0-9, _ and -, not starting with -".into(),
+            );
+        }
+        for v in [&self.model, &self.effort].into_iter().flatten() {
+            if !contract::valid_id(v.replace('.', "_").as_str()) || v.starts_with('-') {
+                return Err(format!("{v:?} isn't a model or effort the node takes"));
+            }
         }
         if !contract::valid_id(&self.project) {
             return Err("a project id is 1 to 64 of A-Z, a-z, 0-9, _ and -".into());
