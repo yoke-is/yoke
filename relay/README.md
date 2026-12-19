@@ -457,7 +457,7 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 
 **Moving a project here.** The tasks come from bd on the creator's Mac, not from the sealed `beads` frames the room
 holds. The Mac sends them in batches, reads all of them back, compares each with bd, and only then
-finishes. Until then task writes are 409 `tasks_not_here` and nothing is
+finishes (`src-tauri/src/project_tasks.rs`). Until then task writes are 409 `tasks_not_here` and nothing is
 deleted, so a try that fails can be run again. Finishing deletes the sealed `beads` frames and the room
 refuses new ones (`tasks_on_server`), so there is never a second copy here. It happens once, and nothing moves a
 project back. An empty import will do for a new project.

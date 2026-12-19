@@ -1,0 +1,455 @@
+use super::*;
+use std::cell::{Cell, RefCell};
+
+/// The project server's rules for an import, its log and its tasks, in memory.
+#[derive(Default)]
+struct Fake {
+    staged: RefCell<Vec<Value>>,
+    tasks: RefCell<Vec<Value>>,
+    events: RefCell<Vec<Value>>,
+    moved: Cell<bool>,
+    /// Damages what `GET /import` reads back.
+    spoil: Cell<bool>,
+    /// Takes nothing more, as when the network goes half way.
+    offline: Cell<bool>,
+    /// Finishes, and loses the answer.
+    lose_answer: Cell<bool>,
+}
+
+impl Fake {
+    fn change(&self, id: &str, fields: Value) {
+        let mut tasks = self.tasks.borrow_mut();
+        let seq = self.events.borrow().len() as u64 + 1;
+        let at = match tasks.iter().position(|t| t["id"] == id) {
+            Some(at) => at,
+            None => {
+                tasks.push(json!({ "id": id, "created_at": "2026-12-03T00:00:00Z", "created_by": "user_ada", "assignee": null, "labels": [], "parent": null, "dependencies": [] }));
+                tasks.len() - 1
+            }
+        };
+        for (k, v) in fields.as_object().unwrap() {
+            tasks[at][k] = v.clone();
+        }
+        tasks[at]["seq"] = json!(seq);
+        self.events
+            .borrow_mut()
+            .push(json!({ "seq": seq, "kind": "task", "ref": id, "data": fields }));
+    }
+
+    fn comment(&self, id: &str, by: Value, data: Value) {
+        let seq = self.events.borrow().len() + 1;
+        let mut event = json!({ "seq": seq, "at": 1_796_342_400_500_u64, "kind": "comment", "ref": id, "data": data });
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(by.as_object().unwrap().clone());
+        self.events.borrow_mut().push(event);
+    }
+}
+
+impl Server for Fake {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        let refuse = |code: &str| {
+            Err(Refusal {
+                code: Some(code.into()),
+                why: code.into(),
+            })
+        };
+        if path.starts_with("/import") && self.moved.get() {
+            return refuse("tasks_on_server");
+        }
+        let after = |name: &str| {
+            path.split_once(name)
+                .map(|(_, n)| n.parse::<usize>().unwrap())
+        };
+        let count = || {
+            let staged = self.staged.borrow();
+            let comments: usize = staged
+                .iter()
+                .map(|t| t["comments"].as_array().unwrap().len())
+                .sum();
+            json!({ "tasks": staged.len(), "comments": comments })
+        };
+        match (method, path.split('?').next().unwrap()) {
+            ("POST", "/import") => {
+                let body = body.unwrap();
+                if body["first"] == true {
+                    self.staged.borrow_mut().clear();
+                }
+                self.staged
+                    .borrow_mut()
+                    .extend(body["tasks"].as_array().unwrap().clone());
+                Ok(count())
+            }
+            ("GET", "/import") if self.staged.borrow().is_empty() => {
+                Ok(json!({ "tasks": [], "next": null }))
+            }
+            ("GET", "/import") => {
+                if self.offline.get() {
+                    return Err(Refusal {
+                        code: None,
+                        why: "offline".into(),
+                    });
+                }
+                let at = after("after=").unwrap();
+                let staged = self.staged.borrow();
+                let mut page: Vec<Value> = staged.iter().skip(at).take(1).cloned().collect();
+                if self.spoil.get() {
+                    page[0]["title"] = json!("Something else");
+                }
+                let next = if at + 1 < staged.len() {
+                    json!(at + 1)
+                } else {
+                    Value::Null
+                };
+                Ok(json!({ "tasks": page, "next": next }))
+            }
+            ("POST", "/import/finish") => {
+                assert_eq!(body.unwrap(), count());
+                for mut t in self.staged.take() {
+                    let id = t["id"].as_str().unwrap().to_string();
+                    let comments = t.as_object_mut().unwrap().remove("comments").unwrap();
+                    self.change(&id, t);
+                    for mut c in comments.as_array().unwrap().clone() {
+                        c["imported"] = json!(true);
+                        self.comment(&id, json!({ "by": "user_host" }), c);
+                    }
+                }
+                self.moved.set(true);
+                if self.lose_answer.get() {
+                    return Err(Refusal {
+                        code: None,
+                        why: "lost".into(),
+                    });
+                }
+                Ok(json!({ "seq": self.events.borrow().len() }))
+            }
+            ("GET", "/members") => Ok(json!({ "members": [{ "id": "user_ada", "name": "Ada" }] })),
+            ("GET", "/tasks") => Ok(json!({ "tasks": *self.tasks.borrow() })),
+            ("GET", "/events") => {
+                let since = after("since=").unwrap();
+                let events = self.events.borrow();
+                let page: Vec<Value> = events.iter().skip(since).take(2).cloned().collect();
+                let seq = since + page.len();
+                Ok(json!({ "events": page, "seq": seq, "more": seq < events.len() }))
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn row(v: Value) -> Row {
+    v.as_object().unwrap().clone()
+}
+
+#[test]
+fn a_bd_task_is_carried_over_whole_or_refused() {
+    let bd = json!({
+        "_type": "issue", "id": "y-1.2", "title": "T", "description": "", "status": "open", "priority": 0,
+        "owner": "someone@example.com", "labels": ["b", "a"], "comment_count": 1, "dependency_count": 2,
+        "dependencies": [
+            { "issue_id": "y-1.2", "depends_on_id": "y-9", "type": "blocks", "metadata": "{}" },
+            { "issue_id": "y-1.2", "depends_on_id": "y-1", "type": "parent-child", "metadata": "{}" },
+        ],
+        "comments": [{ "id": "c", "issue_id": "y-1.2", "author": "moss", "text": "Hi", "created_at": "2026-12-01T00:00:00Z" }],
+    });
+    let sent = Task::from_bd(row(bd.clone())).unwrap().to_send();
+    assert_eq!(
+        sent,
+        json!({
+            "id": "y-1.2", "title": "T", "status": "open", "priority": 0, "labels": ["a", "b"], "parent": "y-1",
+            "dependencies": [{ "depends_on_id": "y-9", "type": "blocks" }],
+            "comments": [{ "author": "moss", "text": "Hi", "created_at": "2026-12-01T00:00:00Z" }],
+        })
+    );
+    let mut new = bd.clone();
+    new["estimated_minutes"] = json!(5);
+    assert!(Task::from_bd(row(new))
+        .unwrap_err()
+        .contains("estimated_minutes"));
+    let mut two = bd;
+    two["dependencies"][0]["type"] = json!("parent-child");
+    assert!(Task::from_bd(row(two)).unwrap_err().contains("two epics"));
+}
+
+#[test]
+fn only_a_comment_too_long_for_the_server_loses_its_pictures() {
+    let picture = format!("![x](data:image/png;base64,{})", "A".repeat(COMMENT_MAX));
+    let small =
+        json!({ "author": "a", "text": "![x](data:image/png;base64,AAAA)", "created_at": "t" });
+    assert_eq!(with_room(&small), small);
+    let big = with_room(
+        &json!({ "author": "a", "text": format!("before {picture} after"), "created_at": "t" }),
+    );
+    assert_eq!(
+        big["text"],
+        "before ![x]([picture: kept in bd on the Mac this project came from]) after"
+    );
+}
+
+#[test]
+fn batches_stay_within_what_the_server_takes() {
+    let small: Vec<Value> = (0..401).map(|n| json!({ "id": n })).collect();
+    assert_eq!(
+        batches(&small).iter().map(Vec::len).collect::<Vec<_>>(),
+        [200, 200, 1]
+    );
+    let big: Vec<Value> = (0..3).map(|_| json!("x".repeat(BATCH_BYTES / 2))).collect();
+    assert_eq!(
+        batches(&big).iter().map(Vec::len).collect::<Vec<_>>(),
+        [1, 1, 1]
+    );
+    assert_eq!(batches(&[]).len(), 1);
+}
+
+#[test]
+fn the_lock_never_overrides_a_setting_someone_made() {
+    let locked_once = locked("actor: x").unwrap().unwrap();
+    assert_eq!(locked_once, format!("actor: x\n{LOCK}\n"));
+    assert_eq!(locked(&locked_once).unwrap(), None);
+    assert_eq!(
+        locked("# readonly: false\nreadonly: true # mine\n").unwrap(),
+        None
+    );
+    assert!(locked("readonly: false\n").is_err());
+}
+
+#[test]
+fn a_time_reads_as_bd_writes_it() {
+    assert_eq!(utc(1_709_251_199_900), "2024-02-29T23:59:59Z");
+}
+
+/// A tracker of its own in a temporary folder, or none on a machine without bd (CI's are).
+fn tracker() -> Option<(tempfile::TempDir, Bd)> {
+    let Some(tool) = std::env::var("PATH").ok().and_then(|p| {
+        std::env::split_paths(&p)
+            .map(|d| d.join("bd"))
+            .find(|f| f.is_file())
+    }) else {
+        eprintln!("skipped: this machine has no bd");
+        return None;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let bd = Bd {
+        folder: dir.path().into(),
+        path: exec::path_for(&[tool.to_str().unwrap()]),
+    };
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .status();
+    assert!(git.unwrap().success());
+    bd.run(
+        &[
+            "init",
+            "--prefix",
+            "tt",
+            "--non-interactive",
+            "--skip-hooks",
+            "--skip-agents",
+        ],
+        None,
+    )
+    .unwrap();
+    // Never a tracker that isn't this test's.
+    let config = bd.config().unwrap().canonicalize().unwrap();
+    assert!(
+        config.starts_with(dir.path().canonicalize().unwrap()),
+        "{}",
+        config.display()
+    );
+    for args in [
+        &["create", "Epic", "--id", "tt-1", "-t", "epic"][..],
+        &[
+            "create", "Task", "--id", "tt-2", "-l", "a,b", "-d", "body", "-a", "moss",
+        ],
+        &["create", "Other", "--id", "tt-3"],
+        &["dep", "add", "tt-2", "tt-3"],
+        &["dep", "add", "tt-2", "tt-1", "--type", "parent-child"],
+        &[
+            "update",
+            "tt-2",
+            "--due",
+            "2027-02-01",
+            "--notes",
+            "n",
+            "--set-metadata",
+            "rank=2",
+        ],
+        &["comment", "tt-2", "Log: began"],
+    ] {
+        bd.run(args, None).unwrap();
+    }
+    Some((dir, bd))
+}
+
+#[test]
+fn after_the_import_bd_refuses_writes_and_follows_the_server() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let before = bd.tasks().unwrap();
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    assert_eq!((moved.tasks, moved.comments, moved.seq), (3, 1, 4));
+    assert_eq!(bd.tasks().unwrap(), before);
+
+    for write in [
+        &["update", "tt-2", "--claim"][..],
+        &["close", "tt-2"],
+        &["comment", "tt-2", "hi"],
+        &["create", "New"],
+    ] {
+        let refused = bd.run(write, None).unwrap_err();
+        assert!(refused.contains("read-only"), "{write:?}: {refused}");
+    }
+    assert_eq!(bd.tasks().unwrap(), before);
+    assert_eq!(
+        mirror(&bd, &server, moved.seq).unwrap(),
+        Mirrored {
+            seq: 4,
+            ..Default::default()
+        }
+    );
+
+    // Everything a task can lose, a new task and a comment reach bd.
+    server.change("tt-2", json!({ "title": "Renamed", "status": "closed", "closed_at": "2026-12-04T00:00:00Z", "updated_at": "2026-12-04T00:00:00Z", "description": "", "notes": "", "assignee": null, "labels": ["b"], "parent": null, "dependencies": [], "due_at": null, "metadata": {} }));
+    server.change("t-0a1b", json!({ "title": "Made there", "status": "open", "priority": 1, "issue_type": "bug", "updated_at": "2026-12-03T00:00:00Z", "parent": "tt-1" }));
+    server.comment(
+        "tt-3",
+        json!({ "by": "user_ada", "agent": "fern" }),
+        json!({ "text": "By an agent" }),
+    );
+    server.comment(
+        "tt-3",
+        json!({ "by": "user_ada" }),
+        json!({ "text": "By a person" }),
+    );
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    assert_eq!(
+        done,
+        Mirrored {
+            seq: 8,
+            ..Default::default()
+        }
+    );
+    let now = bd.tasks().unwrap();
+    assert_eq!(now["tt-2"].labels(), BTreeSet::from(["b".to_string()]));
+    assert!(now["tt-2"].links().is_empty() && !now["tt-2"].fields.contains_key("due_at"));
+    assert_eq!(now["tt-2"].comments, before["tt-2"].comments);
+    assert_eq!(
+        (
+            &now["t-0a1b"].fields["parent"],
+            &now["t-0a1b"].fields["created_by"]
+        ),
+        (&json!("tt-1"), &json!("Ada"))
+    );
+    let said: BTreeSet<_> = now["tt-3"]
+        .comments
+        .iter()
+        .map(|c| {
+            (
+                c["author"].to_string(),
+                c["text"].to_string(),
+                c["created_at"].to_string(),
+            )
+        })
+        .collect();
+    let at = "\"2026-12-04T00:00:00Z\"".to_string();
+    assert_eq!(
+        said,
+        BTreeSet::from([
+            ("\"fern\"".into(), "\"By an agent\"".into(), at.clone()),
+            ("\"Ada\"".into(), "\"By a person\"".into(), at)
+        ])
+    );
+    // Getting the same events again, as after a crash, adds nothing.
+    mirror(&bd, &server, moved.seq).unwrap();
+    assert_eq!(bd.tasks().unwrap(), now);
+
+    // Someone gets past the refusal: it is put back, and said.
+    bd.write(
+        &["update", "tt-3", "--title", "Forced", "--add-label", "z"],
+        None,
+    )
+    .unwrap();
+    bd.write(&["create", "Stray", "--id", "tt-9"], None)
+        .unwrap();
+    let done = mirror(&bd, &server, done.seq).unwrap();
+    assert_eq!(
+        done,
+        Mirrored {
+            seq: 8,
+            put_back: vec!["tt-3".into()],
+            only_in_bd: vec!["tt-9".into()]
+        }
+    );
+    assert_eq!(bd.tasks().unwrap()["tt-3"], now["tt-3"]);
+}
+
+#[test]
+fn an_import_that_does_not_match_moves_nothing_and_leaves_bd_open() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let config = std::fs::read_to_string(bd.config().unwrap()).unwrap();
+    let server = Fake::default();
+    server.spoil.set(true);
+    let why = import(&bd, &server).unwrap_err();
+    assert!(
+        why.contains("doesn't match bd for tt-1, tt-2, tt-3."),
+        "{why}"
+    );
+    assert!(!server.moved.get());
+    assert_eq!(
+        std::fs::read_to_string(bd.config().unwrap()).unwrap(),
+        config
+    );
+    bd.run(&["update", "tt-3", "--title", "Still mine"], None)
+        .unwrap();
+
+    server.spoil.set(false);
+    server.offline.set(true);
+    server.staged.borrow_mut().clear();
+    assert_eq!(import(&bd, &server).unwrap_err(), "offline");
+    assert_eq!(
+        std::fs::read_to_string(bd.config().unwrap()).unwrap(),
+        config
+    );
+    server.offline.set(false);
+
+    // Run again, it moves. When the answer to that is lost, bd stays shut.
+    server.lose_answer.set(true);
+    assert_eq!(import(&bd, &server).unwrap_err(), "lost");
+    assert!(server.moved.get());
+    assert!(bd
+        .run(&["close", "tt-3"], None)
+        .unwrap_err()
+        .contains("read-only"));
+}
+
+/// Moves a throwaway copy of a tracker to a running project server over HTTP. YOKE_LIVE_TRACKER is the
+/// copy's folder, which is left read-only; YOKE_LIVE_RELAY, YOKE_LIVE_ROOM and YOKE_LIVE_TOKEN are a server's
+/// address, a new project on it and its creator's token.
+#[test]
+#[ignore]
+fn a_whole_tracker_moves_to_a_live_server() {
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+    let token = var("YOKE_LIVE_TOKEN");
+    let server = Project::new(
+        &var("YOKE_LIVE_RELAY"),
+        &var("YOKE_LIVE_ROOM"),
+        std::sync::Arc::new(move || Ok(token.clone())),
+    );
+    let bd = Bd {
+        folder: var("YOKE_LIVE_TRACKER").into(),
+        path: var("PATH"),
+    };
+    let start = std::time::Instant::now();
+    let moved = import(&bd, &server).unwrap();
+    eprintln!("{moved:?} in {:?}", start.elapsed());
+    let start = std::time::Instant::now();
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    eprintln!("{done:?} in {:?}", start.elapsed());
+    assert_eq!(done.put_back, Vec::<String>::new());
+    let again = import(&bd, &server).unwrap_err();
+    assert!(again.contains("tasks_on_server"), "{again}");
+    let refused = bd.run(&["create", "x"], None).unwrap_err();
+    assert!(refused.contains("read-only"), "{refused}");
+}

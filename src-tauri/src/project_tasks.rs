@@ -1,0 +1,695 @@
+//! Moves a project's tasks from bd on its creator's Mac to the project server, once, and from then on
+//! keeps bd there as a read-only copy of the server's log. bd refuses direct writes; what gets into it
+//! some other way is put back to what the server says, and named. Nothing in the app calls this yet.
+
+use crate::exec::{self, Spec};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const BD_TIMEOUT: Duration = Duration::from_secs(180);
+const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
+/// What the server takes in one batch is 200 tasks and 2 MB.
+const BATCH_TASKS: usize = 200;
+const BATCH_BYTES: usize = 1_500_000;
+/// The most UTF-16 units the server keeps of one comment.
+const COMMENT_MAX: usize = 64 * 1024;
+/// The line that makes bd refuse writes, marked so only Yoke's own is ever taken out again.
+const LOCK: &str =
+    "readonly: true # Yoke: the project server holds these tasks, and bd is a copy of it";
+
+type Row = Map<String, Value>;
+
+/// A task's fields as bd exports them and the server keeps them.
+const FIELDS: &[&str] = &[
+    "title",
+    "description",
+    "status",
+    "issue_type",
+    "priority",
+    "assignee",
+    "labels",
+    "design",
+    "notes",
+    "acceptance_criteria",
+    "external_ref",
+    "due_at",
+    "defer_until",
+    "close_reason",
+    "metadata",
+    "created_at",
+    "created_by",
+    "updated_at",
+    "started_at",
+    "closed_at",
+];
+/// What bd exports that isn't kept: `owner` is an email address, and the rest bd works out.
+const LEFT_OUT: &[&str] = &[
+    "_type",
+    "id",
+    "owner",
+    "dependencies",
+    "comments",
+    "dependency_count",
+    "dependent_count",
+    "comment_count",
+];
+/// Set when a task is made. bd never changes them, so a copy isn't compared by them.
+const MADE: &[&str] = &["created_at", "created_by"];
+
+/// The project server's API for one project.
+pub trait Server {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal>;
+}
+
+/// Why the server didn't do something: its own code for it, or none when it couldn't be asked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refusal {
+    pub code: Option<String>,
+    pub why: String,
+}
+
+impl From<Refusal> for String {
+    fn from(r: Refusal) -> String {
+        r.why
+    }
+}
+
+/// One project on the relay at `relay`, asked with the signed-in person's token.
+pub struct Project {
+    url: String,
+    token: crate::relay::Token,
+}
+
+impl Project {
+    pub fn new(relay: &str, room: &str, token: crate::relay::Token) -> Project {
+        Project {
+            url: format!("{}/api/projects/{room}", relay.trim_end_matches('/')),
+            token,
+        }
+    }
+}
+
+impl Server for Project {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        let unasked = |why: String| Refusal { code: None, why };
+        let agent = ureq::AgentBuilder::new().timeout(SERVER_TIMEOUT).build();
+        // A write carries an id the server runs once, so one whose answer was lost can go again.
+        let body = body.map(|mut b| {
+            b["id"] = json!(crate::store::new_id());
+            b
+        });
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let token = (self.token)().map_err(unasked)?;
+            let request = agent
+                .request(method, &format!("{}{path}", self.url))
+                .set("Authorization", &format!("Bearer {token}"));
+            let answer = match &body {
+                Some(b) => request.send_json(b),
+                None => request.call(),
+            };
+            let failed = match answer {
+                Ok(r) => return r.into_json().map_err(|e| unasked(e.to_string())),
+                Err(ureq::Error::Status(code, r)) if code < 500 => {
+                    let said: Value = r.into_json().unwrap_or_default();
+                    let named = said["task"].as_str().map(|t| format!(" for {t}"));
+                    let error = said["error"].as_str().unwrap_or("no reason given");
+                    return Err(Refusal {
+                        code: said["error"].as_str().map(str::to_string),
+                        why: format!(
+                            "The project server refused ({code} {error}){}.",
+                            named.unwrap_or_default()
+                        ),
+                    });
+                }
+                Err(ureq::Error::Status(code, _)) => format!("it answered {code}"),
+                Err(ureq::Error::Transport(t)) => t.kind().to_string(),
+            };
+            if tries == 3 {
+                return Err(unasked(format!(
+                    "Yoke can't reach the project server: {failed}."
+                )));
+            }
+            std::thread::sleep(Duration::from_secs(tries));
+        }
+    }
+}
+
+/// bd for the project in `folder`, run with `path` as its PATH.
+pub struct Bd {
+    pub folder: PathBuf,
+    pub path: String,
+}
+
+impl Bd {
+    fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let out = exec::run(Spec {
+            program: "bd",
+            args: &args,
+            cwd: &self.folder,
+            path: &self.path,
+            stdin,
+            timeout: BD_TIMEOUT,
+        })
+        .map_err(|e| format!("bd: {e}"))?;
+        if out.success() {
+            return Ok(out.stdout);
+        }
+        let said = [&out.stderr, &out.stdout]
+            .into_iter()
+            .find_map(|s| s.lines().find(|l| !l.trim().is_empty()));
+        Err(format!("bd: {}", said.unwrap_or("it failed")))
+    }
+
+    /// Yoke's own write to the copy. It stays on this Mac: every Mac's copy comes from the server.
+    fn write(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+        let mut all = vec!["--readonly=false", "--sandbox", "--actor", "yoke"];
+        all.extend(args);
+        self.run(&all, stdin)
+    }
+
+    /// Every task bd holds, by id.
+    fn tasks(&self) -> Result<BTreeMap<String, Task>, String> {
+        let mut tasks = BTreeMap::new();
+        for line in self.run(&["export"], None)?.lines() {
+            if !line.trim_start().starts_with('{') {
+                continue;
+            }
+            let row = serde_json::from_str(line).map_err(|e| format!("bd export: {e}"))?;
+            let task = Task::from_bd(row)?;
+            tasks.insert(task.id.clone(), task);
+        }
+        Ok(tasks)
+    }
+
+    fn config(&self) -> Result<PathBuf, String> {
+        let said = self.run(&["where", "--json"], None)?;
+        let at: Value = serde_json::from_str(&said).map_err(|e| format!("bd where: {e}"))?;
+        let at = at["path"]
+            .as_str()
+            .ok_or("bd doesn't say where it keeps its files")?;
+        Ok(Path::new(at).join("config.yaml"))
+    }
+
+    /// Makes bd refuse writes, and checks that it does.
+    fn lock(&self) -> Result<(), String> {
+        let config = self.config()?;
+        let now = std::fs::read_to_string(&config).unwrap_or_default();
+        if let Some(locked) = locked(&now)? {
+            std::fs::write(&config, locked).map_err(|e| format!("{}: {e}", config.display()))?;
+        }
+        // No task has this id, so a bd that doesn't refuse still changes nothing.
+        match self.run(&["update", "yoke-no-such-task", "--title", "x"], None) {
+            Err(e) if e.contains("read-only") => Ok(()),
+            _ => Err("This bd can't be made read-only. Update bd, then try again.".into()),
+        }
+    }
+
+    fn unlock(&self) -> Result<(), String> {
+        let config = self.config()?;
+        let now =
+            std::fs::read_to_string(&config).map_err(|e| format!("{}: {e}", config.display()))?;
+        let open: String = now
+            .split_inclusive('\n')
+            .filter(|l| l.trim_end() != LOCK)
+            .collect();
+        if open != now {
+            std::fs::write(&config, open).map_err(|e| format!("{}: {e}", config.display()))?;
+        }
+        Ok(())
+    }
+}
+
+/// bd's settings with writes refused, or none when they already are.
+fn locked(config: &str) -> Result<Option<String>, String> {
+    if let Some(line) = config.lines().find(|l| l.starts_with("readonly:")) {
+        let value = line["readonly:".len()..]
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .trim();
+        return match value {
+            "true" => Ok(None),
+            _ => Err(
+                "bd's config.yaml already sets readonly. Take that line out, then try again."
+                    .into(),
+            ),
+        };
+    }
+    let gap = if config.is_empty() || config.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    Ok(Some(format!("{config}{gap}{LOCK}\n")))
+}
+
+/// A task as the server keeps it, with nothing in it that is empty, and its comments apart.
+#[derive(Debug, Clone, PartialEq)]
+struct Task {
+    id: String,
+    fields: Row,
+    comments: Vec<Value>,
+}
+
+fn empty(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::String(s) => s.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
+        _ => false,
+    }
+}
+
+/// `list` in one order, so two that hold the same read the same.
+fn sort(list: &mut Value) {
+    if let Some(items) = list.as_array_mut() {
+        items.sort_by_key(|v| v.to_string());
+    }
+}
+
+impl Task {
+    /// A line of `bd export`. Anything in it that wouldn't be carried over is an error, never dropped.
+    fn from_bd(row: Row) -> Result<Task, String> {
+        let id = row
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("bd gave a task with no id")?
+            .to_string();
+        let mut fields = Row::new();
+        for (k, v) in &row {
+            if FIELDS.contains(&k.as_str()) {
+                fields.insert(k.clone(), v.clone());
+            } else if !LEFT_OUT.contains(&k.as_str()) && !empty(v) {
+                return Err(format!(
+                    "{id} has a {k} in bd, which the project server doesn't keep."
+                ));
+            }
+        }
+        let listed = |k: &str| {
+            row.get(k)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let mut others = Vec::new();
+        for d in listed("dependencies") {
+            if d["type"] != "parent-child" {
+                others.push(json!({ "depends_on_id": d["depends_on_id"], "type": d["type"] }));
+            } else if fields
+                .insert("parent".into(), d["depends_on_id"].clone())
+                .is_some()
+            {
+                return Err(format!(
+                    "{id} is in two epics in bd. Take it out of one, then try again."
+                ));
+            }
+        }
+        fields.insert("dependencies".into(), others.into());
+        let comments = listed("comments")
+            .into_iter()
+            .map(|c| json!({ "author": c["author"], "text": c["text"], "created_at": c["created_at"] }))
+            .collect();
+        Ok(Task {
+            id,
+            fields,
+            comments,
+        }
+        .tidy())
+    }
+
+    /// A task the server sent. `names` are its members', whose ids it may have for who made a task.
+    fn from_server(row: &Value, names: &BTreeMap<String, String>) -> Result<Task, String> {
+        let mut fields = row
+            .as_object()
+            .cloned()
+            .ok_or("The project server sent a task Yoke can't read.")?;
+        let id = fields
+            .remove("id")
+            .and_then(|v| v.as_str().map(str::to_string));
+        fields.remove("seq");
+        if let Some(name) = fields
+            .get("created_by")
+            .and_then(Value::as_str)
+            .and_then(|by| names.get(by))
+        {
+            let name = json!(name);
+            fields.insert("created_by".into(), name);
+        }
+        Ok(Task {
+            id: id.ok_or("The project server sent a task with no id.")?,
+            fields,
+            comments: Vec::new(),
+        }
+        .tidy())
+    }
+
+    fn tidy(mut self) -> Task {
+        self.fields.retain(|_, v| !empty(v));
+        for k in ["labels", "dependencies"] {
+            if let Some(list) = self.fields.get_mut(k) {
+                sort(list);
+            }
+        }
+        self
+    }
+
+    fn same(&self, other: &Task) -> bool {
+        let seen = |t: &Task| {
+            let mut fields = t.fields.clone();
+            MADE.iter().for_each(|k| drop(fields.remove(*k)));
+            fields
+        };
+        seen(self) == seen(other)
+    }
+
+    /// As the server takes it.
+    fn to_send(&self) -> Value {
+        let mut row = self.fields.clone();
+        row.insert("id".into(), json!(self.id));
+        row.insert(
+            "comments".into(),
+            self.comments.iter().map(with_room).collect(),
+        );
+        Value::Object(row)
+    }
+
+    /// As `bd import` takes it, with `comments` to add.
+    fn to_bd(&self, comments: &[Value]) -> Value {
+        let mut row = self.fields.clone();
+        row.remove("parent");
+        let deps: Vec<Value> = self
+            .links()
+            .into_iter()
+            .map(|(on, kind)| json!({ "issue_id": self.id, "depends_on_id": on, "type": kind }))
+            .collect();
+        row.insert("dependencies".into(), deps.into());
+        row.insert("comments".into(), comments.into());
+        row.insert("id".into(), json!(self.id));
+        row.insert("_type".into(), json!("issue"));
+        Value::Object(row)
+    }
+
+    /// What it is linked to and how, its epic included, as bd holds both.
+    fn links(&self) -> BTreeSet<(String, String)> {
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        let mut links: BTreeSet<_> = self
+            .fields
+            .get("dependencies")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|d| (text(&d["depends_on_id"]), text(&d["type"])))
+            .collect();
+        links.extend(
+            self.fields
+                .get("parent")
+                .map(|p| (text(p), "parent-child".to_string())),
+        );
+        links
+    }
+
+    fn labels(&self) -> BTreeSet<String> {
+        self.fields
+            .get("labels")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l.as_str().map(str::to_string))
+            .collect()
+    }
+}
+
+/// A comment too long for the server only because of the pictures written into it, with a note in each
+/// one's place. The pictures stay in bd, whose copy of a comment is never replaced.
+fn with_room(comment: &Value) -> Value {
+    let text = comment["text"].as_str().unwrap_or_default();
+    if text.encode_utf16().count() <= COMMENT_MAX {
+        return comment.clone();
+    }
+    static PICTURE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"data:image/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+")
+            .expect("a fixed pattern")
+    });
+    let mut comment = comment.clone();
+    comment["text"] = json!(PICTURE.replace_all(
+        text,
+        "[picture: kept in bd on the Mac this project came from]"
+    ));
+    comment
+}
+
+/// What an import brought over.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Moved {
+    pub tasks: u64,
+    pub comments: u64,
+    /// The last event of the import: where `mirror` starts.
+    pub seq: u64,
+}
+
+/// Moves the project's tasks from bd to the server, once. bd is made read-only first, so nothing changes
+/// under it, and stays so. The server's copy is compared with bd before it counts; when anything
+/// fails before that, bd is as it was and the import can be run again.
+pub fn import(bd: &Bd, server: &dyn Server) -> Result<Moved, String> {
+    // Asked before bd is touched: it may have moved already, or the server be out of reach.
+    server.ask("GET", "/import?after=0", None)?;
+    let held = match bd.lock().and_then(|()| bring(bd, server)) {
+        Ok(held) => held,
+        Err(e) => {
+            bd.unlock()?;
+            return Err(e);
+        }
+    };
+    let (tasks, comments) = (held["tasks"].clone(), held["comments"].clone());
+    match server.ask("POST", "/import/finish", Some(held)) {
+        Ok(done) => Ok(Moved {
+            tasks: tasks.as_u64().unwrap_or_default(),
+            comments: comments.as_u64().unwrap_or_default(),
+            seq: done["seq"].as_u64().unwrap_or_default(),
+        }),
+        Err(e) => {
+            // Only the server knows whether it finished. Unless it says the tasks are still bd's, bd stays
+            // shut, since two places that both take writes is what must not happen.
+            if server.ask("GET", "/import?after=0", None).is_ok() {
+                bd.unlock()?;
+            }
+            Err(e.why)
+        }
+    }
+}
+
+/// Sends every task to the server and compares what it holds with bd. Returns its counts of them.
+fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
+    let tasks: Vec<Value> = bd.tasks()?.values().map(Task::to_send).collect();
+    let mut held = json!({});
+    for (n, batch) in batches(&tasks).into_iter().enumerate() {
+        let mut body = json!({ "tasks": batch });
+        if n == 0 {
+            body["first"] = json!(true);
+        }
+        held = server.ask("POST", "/import", Some(body))?;
+    }
+
+    // Read both again, so this compares what the server holds with what bd holds now.
+    let mut there: BTreeMap<String, Value> = BTreeMap::new();
+    let mut after = json!(0);
+    while !after.is_null() {
+        let page = server.ask("GET", &format!("/import?after={after}"), None)?;
+        for t in page["tasks"].as_array().into_iter().flatten() {
+            there.insert(t["id"].as_str().unwrap_or_default().into(), t.clone());
+        }
+        after = page["next"].clone();
+    }
+    let here: BTreeMap<String, Value> = bd
+        .tasks()?
+        .iter()
+        .map(|(id, t)| (id.clone(), t.to_send()))
+        .collect();
+    let ids: BTreeSet<&String> = here.keys().chain(there.keys()).collect();
+    let differ: Vec<&str> = ids
+        .into_iter()
+        .filter(|id| here.get(*id) != there.get(*id))
+        .map(String::as_str)
+        .collect();
+    if !differ.is_empty() {
+        return Err(format!(
+            "The project server's copy doesn't match bd for {}. Nothing was moved.",
+            few(&differ)
+        ));
+    }
+    let comments: usize = here
+        .values()
+        .map(|t| t["comments"].as_array().map_or(0, Vec::len))
+        .sum();
+    if held != json!({ "tasks": here.len(), "comments": comments }) {
+        return Err("The project server's count doesn't match bd's. Nothing was moved.".into());
+    }
+    Ok(held)
+}
+
+fn few(ids: &[&str]) -> String {
+    match ids.len() {
+        0..=5 => ids.join(", "),
+        n => format!("{} and {} more", ids[..5].join(", "), n - 5),
+    }
+}
+
+/// `tasks` in batches the server takes. Always at least one, so a project with no tasks moves too.
+fn batches(tasks: &[Value]) -> Vec<Vec<&Value>> {
+    let mut all = vec![Vec::new()];
+    let mut bytes = 0;
+    for t in tasks {
+        let size = t.to_string().len();
+        let last = all.last().map_or(0, Vec::len);
+        if last == BATCH_TASKS || (last > 0 && bytes + size > BATCH_BYTES) {
+            all.push(Vec::new());
+            bytes = 0;
+        }
+        bytes += size;
+        if let Some(batch) = all.last_mut() {
+            batch.push(t);
+        }
+    }
+    all
+}
+
+/// How bd came to match the server.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Mirrored {
+    /// The newest event bd has: ask from here next time.
+    pub seq: u64,
+    /// Tasks someone changed in bd itself, now back to what the server says.
+    pub put_back: Vec<String>,
+    /// Tasks in bd that the server doesn't have. They are left there for a person to look at.
+    pub only_in_bd: Vec<String>,
+}
+
+/// Makes bd say what the server says. `since` is the newest event bd has from last time.
+pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, String> {
+    bd.lock()?;
+    let mut done = Mirrored {
+        seq: since,
+        ..Default::default()
+    };
+    let members = server.ask("GET", "/members", None)?;
+    let names: BTreeMap<String, String> = members["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some((m["id"].as_str()?.into(), m["name"].as_str()?.into())))
+        .collect();
+
+    let mut comments: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    loop {
+        let page = server.ask("GET", &format!("/events?since={}", done.seq), None)?;
+        for e in page["events"].as_array().into_iter().flatten() {
+            // An imported one came from bd.
+            if e["kind"] != "comment" || e["data"]["imported"] == true {
+                continue;
+            }
+            let by = e["by"].as_str().unwrap_or_default();
+            let author = e["agent"]
+                .as_str()
+                .or(names.get(by).map(String::as_str))
+                .unwrap_or(by);
+            let at = utc(e["at"].as_u64().unwrap_or_default());
+            comments
+                .entry(e["ref"].as_str().unwrap_or_default().into())
+                .or_default()
+                .push(json!({
+                    "author": author, "text": e["data"]["text"], "created_at": at,
+                }));
+        }
+        done.seq = page["seq"]
+            .as_u64()
+            .ok_or("The project server sent events Yoke can't read.")?;
+        if page["more"] != true {
+            break;
+        }
+    }
+
+    let sent = server.ask("GET", "/tasks", None)?;
+    let sent = sent["tasks"]
+        .as_array()
+        .ok_or("The project server sent tasks Yoke can't read.")?;
+    let here = bd.tasks()?;
+    let mut rows = String::new();
+    let mut wanted = Vec::new();
+    let mut known = BTreeSet::new();
+    for row in sent {
+        let task = Task::from_server(row, &names)?;
+        known.insert(task.id.clone());
+        let held = here.get(&task.id);
+        let differs = !held.is_some_and(|h| h.same(&task));
+        let said = comments.remove(&task.id).unwrap_or_default();
+        if !differs && said.is_empty() {
+            continue;
+        }
+        if differs {
+            // bd had this version, so the change was made in bd.
+            if row["seq"].as_u64().is_some_and(|seq| seq <= since) {
+                done.put_back.push(task.id.clone());
+            }
+            if let Some(held) = held {
+                clear(bd, held, &task)?;
+            }
+        }
+        rows += &format!("{}\n", task.to_bd(&said));
+        wanted.push(task);
+    }
+    done.only_in_bd = here.into_keys().filter(|id| !known.contains(id)).collect();
+    if rows.is_empty() {
+        return Ok(done);
+    }
+    bd.write(&["import", "--allow-stale", "-"], Some(&rows))?;
+    let now = bd.tasks()?;
+    let wrong: Vec<&str> = wanted
+        .iter()
+        .filter(|t| !now.get(&t.id).is_some_and(|n| n.same(t)))
+        .map(|t| t.id.as_str())
+        .collect();
+    if !wrong.is_empty() {
+        return Err(format!(
+            "bd didn't take the project server's version of {}.",
+            few(&wrong)
+        ));
+    }
+    Ok(done)
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` for epoch milliseconds, as bd writes a time.
+fn utc(ms: u64) -> String {
+    let (y, mo, d) = crate::said::civil((ms / 86_400_000) as i64);
+    let s = ms / 1000 % 86_400;
+    format!(
+        "{y:04}-{mo:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        s / 3600,
+        s / 60 % 60,
+        s % 60
+    )
+}
+
+/// Takes out of bd what `bd import` leaves there when the new version of a task doesn't have it.
+fn clear(bd: &Bd, held: &Task, next: &Task) -> Result<(), String> {
+    for label in held.labels().difference(&next.labels()) {
+        bd.write(&["label", "remove", "--", &held.id, label], None)?;
+    }
+    for (on, _) in held.links().difference(&next.links()) {
+        bd.write(&["dep", "remove", "--", &held.id, on], None)?;
+    }
+    for (field, flag) in [("due_at", "--due="), ("defer_until", "--defer=")] {
+        if held.fields.contains_key(field) && !next.fields.contains_key(field) {
+            bd.write(&["update", flag, "--", &held.id], None)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
