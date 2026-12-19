@@ -143,6 +143,28 @@ function checked(body: Fields, allowed: typeof TASK_FIELDS): Fields {
   return body;
 }
 
+/** Everything the log keeps. Each table it makes is made here, so erasing the log drops every one. */
+export const LOG_SCHEMA = `
+    CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, agent TEXT, kind TEXT NOT NULL, ref TEXT NOT NULL, data TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS events_by_ref ON events (kind, ref, seq);
+    CREATE TABLE IF NOT EXISTS request_ids (id TEXT PRIMARY KEY, by TEXT NOT NULL, at INTEGER NOT NULL, answer TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS request_ids_by_time ON request_ids (at);
+    CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, task TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS import_tasks (id TEXT PRIMARY KEY, task TEXT NOT NULL, comments INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS import_run (id TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT NOT NULL, agents TEXT, people TEXT);
+    CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT, taken INTEGER);
+    CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
+`;
+
+/** The tables `LOG_SCHEMA` makes. */
+export const logTables = () => [...LOG_SCHEMA.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/gi)].map((m) => m[1]);
+
+/** Erases a project's log: every table its schema makes goes, and the room's own tables stay. */
+export function eraseLog(sql: SqlStorage) {
+  for (const table of logTables()) sql.exec(`DROP TABLE IF EXISTS "${table}"`);
+}
+
 export class ProjectLog {
   private sql: SqlStorage;
   /** Events of the write under way, told to clients once it is stored. */
@@ -151,17 +173,7 @@ export class ProjectLog {
   /** `host` is the project's creator, who reads every channel. */
   constructor(private storage: DurableObjectStorage, private env: LogEnv, private host: string, private publish: (event: Event) => void) {
     this.sql = storage.sql;
-    this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, agent TEXT, kind TEXT NOT NULL, ref TEXT NOT NULL, data TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS events_by_ref ON events (kind, ref, seq);
-      CREATE TABLE IF NOT EXISTS request_ids (id TEXT PRIMARY KEY, by TEXT NOT NULL, at INTEGER NOT NULL, answer TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS request_ids_by_time ON request_ids (at);
-      CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, task TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS import_tasks (id TEXT PRIMARY KEY, task TEXT NOT NULL, comments INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT NOT NULL, agents TEXT, people TEXT);
-      CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT, taken INTEGER);
-      CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
-    `);
+    this.sql.exec(LOG_SCHEMA);
     // When it was taken. A project log made before the column gets it, and what it holds taken has
     // the whole wait from now, since when it was taken wasn't kept.
     // Asked of the column itself, as room.ts does, since this runs on every wake.
@@ -404,10 +416,15 @@ export class ProjectLog {
     return this.sql.exec<{ seq: number; task: string }>("SELECT seq, task FROM tasks ORDER BY rowid").toArray().map(taskOf);
   }
 
-  /** A task with its comments, which live only in the log. */
-  task(id: string): { task: Fields; comments: Event[] } {
-    const comments = this.sql.exec<Row>("SELECT * FROM events WHERE kind = 'comment' AND ref = ? ORDER BY seq", id).toArray().map(eventOf);
-    return { task: this.read(id), comments };
+  /** How many comments each task that has any has. */
+  commentCounts(): Record<string, number> {
+    return Object.fromEntries(this.sql.exec<{ ref: string; n: number }>("SELECT ref, count(*) AS n FROM events WHERE kind = 'comment' GROUP BY ref").toArray().map((r) => [r.ref, r.n]));
+  }
+
+  /** A task with its changes and comments, which live only in the log. */
+  task(id: string): { task: Fields; changes: Event[]; comments: Event[] } {
+    const about = (kind: string) => this.sql.exec<Row>("SELECT * FROM events WHERE kind = ? AND ref = ? ORDER BY seq", kind, id).toArray().map(eventOf);
+    return { task: this.read(id), changes: about("task"), comments: about("comment") };
   }
 
   private read(id: string): Fields & { seq: number } {
@@ -457,10 +474,12 @@ export class ProjectLog {
   }
 
   /** Holds a batch of the tasks a project kept in bd, out of sight until `finishImport`. `first`
-   *  starts over, so an import that failed part way can be run again. */
+   *  starts over, so an import that failed part way can be run again. Each import gets a random id
+   *  at its first batch, which its finish must name: a finish from no import, or an older one, moves nothing. */
   stageImport(tasks: unknown, first: unknown): Answer {
     if (!Array.isArray(tasks) || tasks.length > IMPORT_MAX || (first !== undefined && first !== true)) throw new Refused("bad_tasks", 400);
-    if (first) this.sql.exec("DELETE FROM import_tasks");
+    if (first) this.sql.exec("DELETE FROM import_tasks; DELETE FROM import_run");
+    if (!this.importRun()) this.sql.exec("INSERT INTO import_run (id) VALUES (?)", crypto.randomUUID());
     for (const t of tasks) {
       if (!t || typeof t !== "object" || !TASK_ID(t.id)) throw new Refused("bad_tasks", 400);
       const { id, comments = [], ...fields } = t as Fields & { id: string };
@@ -473,7 +492,11 @@ export class ProjectLog {
       if (this.sql.exec("SELECT 1 FROM import_tasks WHERE id = ?", id).toArray().length) throw new Refused("task_twice", 409, id);
       this.sql.exec("INSERT INTO import_tasks (id, task, comments) VALUES (?, ?, ?)", id, JSON.stringify({ id, ...fields, comments }), (comments as unknown[]).length);
     }
-    return { status: 200, body: this.staged() };
+    return { status: 200, body: { ...this.staged(), import: this.importRun() } };
+  }
+
+  private importRun(): string | null {
+    return this.sql.exec<{ id: string }>("SELECT id FROM import_run").toArray()[0]?.id ?? null;
   }
 
   private staged(): { tasks: number; comments: number } {
@@ -493,9 +516,12 @@ export class ProjectLog {
     return { tasks, next: null };
   }
 
-  /** Makes a compared import the project's tasks. The counts are what the sender compared: were a batch
-   *  lost or added since, nothing moves. Its events aren't told one by one: clients page through them. */
+  /** Makes a compared import the project's tasks. It names the import its batches started, and the counts
+   *  are what the sender compared: were a batch lost or added since, nothing moves. Its
+   *  events aren't told one by one: clients page through them. */
   finishImport(author: Author, body: Fields): Answer {
+    const run = this.importRun();
+    if (!run || body.import !== run) throw new Refused("import_unknown", 409);
     const held = this.staged();
     if (body.tasks !== held.tasks || body.comments !== held.comments) throw new Refused("import_differs", 409);
     for (let at = 0; ;) {
@@ -509,7 +535,7 @@ export class ProjectLog {
       for (const c of comments) this.append(author, "comment", fields.id, { ...c, imported: true });
       this.fresh = [];
     }
-    this.sql.exec("DELETE FROM import_tasks");
+    this.sql.exec("DELETE FROM import_tasks; DELETE FROM import_run");
     return { status: 200, body: { ...held, seq: this.head() } };
   }
 }

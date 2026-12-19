@@ -115,12 +115,79 @@ pub fn store_token(id: &str, label: &str, token: &str) -> io::Result<()> {
 
 /// Whether the Keychain holds a token for `id` (reads attributes only, never the secret).
 pub fn has_token(id: &str) -> bool {
-    Command::new("/usr/bin/security")
+    token_filed(id).is_some()
+}
+
+/// How long a `claude setup-token` token lasts.
+pub const TOKEN_LIFE_SECS: i64 = 365 * 24 * 3600;
+
+/// Whether the Keychain holds a token for `id`, and when it was filed (Unix seconds): the item's
+/// modification date, which `-U` moves on each renewal. `Some(None)` when the item is there but
+/// its date isn't readable. Reads attributes only, never the secret.
+pub fn token_filed(id: &str) -> Option<Option<i64>> {
+    let out = Command::new("/usr/bin/security")
         .args(["find-generic-password", "-s", SERVICE, "-a", id])
-        .stdout(Stdio::null())
+        .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| keychain_mdat(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// When a token filed at `filed` stops working.
+pub fn token_ends(filed: i64) -> i64 {
+    filed + TOKEN_LIFE_SECS
+}
+
+/// Whether account `id`'s token is in the Keychain and, as far as its date says, still works.
+pub fn token_live(id: &str, now: i64) -> bool {
+    live(token_filed(id), now)
+}
+
+/// Whether a token [`token_filed`] reported works at `now`: one whose date can't be read is
+/// taken as working, as before Yoke read dates.
+fn live(filed: Option<Option<i64>>, now: i64) -> bool {
+    filed.is_some_and(|f| f.is_none_or(|f| now < token_ends(f)))
+}
+
+/// [`token_live`] now: the Keychain check a hire makes.
+pub fn has_live_token(id: &str) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    token_live(id, now)
+}
+
+/// The `mdat` attribute of `security find-generic-password`'s listing, as Unix seconds:
+/// `"mdat"<timedate>=0x… "20261219084948Z\000"`.
+fn keychain_mdat(listing: &str) -> Option<i64> {
+    let line = listing
+        .lines()
+        .find(|l| l.trim_start().starts_with("\"mdat\""))?;
+    let stamp = line.rsplit('"').nth(1)?;
+    let d = stamp.get(..14)?;
+    if !d.bytes().all(|b| b.is_ascii_digit()) || stamp.as_bytes().get(14) != Some(&b'Z') {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| d[r].parse::<i64>().ok();
+    let (y, mo, day) = (n(0..4)?, n(4..6)?, n(6..8)?);
+    let (h, mi, s) = (n(8..10)?, n(10..12)?, n(12..14)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&day) || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
+    Some(days_from_civil(y, mo, day) * 86400 + h * 3600 + mi * 60 + s)
+}
+
+/// Days from 1970-01-01 to the given UTC date (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
 }
 
 /// Delete the account's token; one that isn't there is fine.
@@ -166,7 +233,8 @@ pub fn launcher_argv(launcher: &Path, id: &str) -> Vec<String> {
 }
 
 /// The launcher for `acc`: Yoke's, for a token in the Keychain; `env CLAUDE_CONFIG_DIR=…` for
-/// an account that is a folder the CLI logged in once.
+/// an account that is a folder the CLI logged in once. A folder account that took a token runs
+/// Yoke's launcher in its folder, so its conversations, settings and usage tap stay there.
 pub fn launcher_for(store: &Store, acc: &crate::accounts::Account) -> io::Result<Vec<String>> {
     if acc.keychain {
         install_launcher(store)?;
@@ -176,6 +244,14 @@ pub fn launcher_for(store: &Store, acc: &crate::accounts::Account) -> io::Result
 
 /// [`launcher_for`]'s command line, without installing anything.
 pub fn launcher_of(store: &Store, acc: &crate::accounts::Account) -> Vec<String> {
+    if acc.keychain && acc.keeps_folder {
+        let mut argv = vec![
+            "/usr/bin/env".into(),
+            format!("CLAUDE_CONFIG_DIR={}", acc.dir),
+        ];
+        argv.extend(launcher_argv(&launcher_path(store), &acc.id));
+        return argv;
+    }
     if acc.keychain {
         return launcher_argv(&launcher_path(store), &acc.id);
     }
@@ -213,7 +289,7 @@ pub fn set_kitchen_account(
         .as_object_mut()
         .ok_or_else(|| bad(format!("{}: accounts isn't an object", path.display())))?;
     let mut want = json!({ "launcher": launcher });
-    if !acc.keychain {
+    if !acc.keychain || acc.keeps_folder {
         want["config_dir"] = json!(acc.dir);
     }
     if accounts.get(&acc.id) == Some(&want) {
@@ -424,6 +500,36 @@ pub fn forget_launcher(store: &Store, launch: &[String]) -> io::Result<()> {
     first
 }
 
+/// Route the cooks of older kitchens that start through `old` through `new` instead, from their
+/// next start: an account whose login changed kind (a folder that took a token).
+pub fn replace_launcher(store: &Store, old: &[String], new: &[String]) -> io::Result<()> {
+    let _g = store.lock();
+    let file = store.dir().join(COOK_ACCOUNTS);
+    let Some(mut all) = read_json::<CookAccounts>(&file)? else {
+        return Ok(());
+    };
+    let mut first = Ok(());
+    for (instance, cooks) in all.iter_mut() {
+        let mut next = cooks.clone();
+        let mut changed = false;
+        for argv in next.values_mut() {
+            if argv.as_slice() == old {
+                *argv = new.to_vec();
+                changed = true;
+            }
+        }
+        if !changed {
+            continue;
+        }
+        match write_shim(Path::new(instance), &next) {
+            Ok(()) => *cooks = next,
+            Err(e) => first = first.and(Err(e)),
+        }
+    }
+    write_json(&file, &all)?;
+    first
+}
+
 /// Whether `kitchen hire --help` offers `--account` (kitchen's accounts, plow-pbc/kitchen#174).
 pub fn hire_help_has_account(help: &str) -> bool {
     help.lines()
@@ -452,6 +558,82 @@ mod tests {
             String::from_utf8_lossy(&out.stdout).into(),
             String::from_utf8_lossy(&out.stderr).into(),
         )
+    }
+
+    #[test]
+    fn a_tokens_date_is_the_keychain_items_modification_date() {
+        let listing = concat!(
+            "keychain: \"/Users/me/Library/Keychains/login.keychain-db\"\n",
+            "attributes:\n",
+            "    \"acct\"<blob>=\"01abc\"\n",
+            "    \"cdat\"<timedate>=0x32303235303130313030303030305A00  \"20250101000000Z\\000\"\n",
+            "    \"mdat\"<timedate>=0x32303236313231393038343934385A00  \"20261219084948Z\\000\"\n",
+        );
+        // 2026-12-19 08:49:48 UTC.
+        assert_eq!(keychain_mdat(listing), Some(1_797_670_188));
+        assert_eq!(keychain_mdat("    \"mdat\"<timedate>=<NULL>\n"), None);
+        assert_eq!(
+            keychain_mdat("    \"mdat\"<timedate>=0x00  \"2026131908494Z\\000\"\n"),
+            None
+        );
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2000, 3, 1), 11_017);
+    }
+
+    #[test]
+    fn a_token_works_until_a_year_after_it_was_filed() {
+        let filed = 1_797_670_188;
+        let end = token_ends(filed);
+        assert_eq!(end - filed, 365 * 86400);
+        assert!(live(Some(Some(filed)), end - 1));
+        assert!(!live(Some(Some(filed)), end));
+        assert!(
+            live(Some(None), end),
+            "an unreadable date isn't an ended token"
+        );
+        assert!(!live(None, filed));
+    }
+
+    #[test]
+    fn a_folder_account_on_a_token_runs_the_launcher_in_its_folder() {
+        let (t, s) = store();
+        let mut acc = crate::accounts::Account {
+            id: "01dir".into(),
+            provider: "claude".into(),
+            label: "Work".into(),
+            dir: "/acc/work".into(),
+            expected_email: None,
+            keychain: true,
+            keeps_folder: true,
+            token_filed_at: None,
+            keep_duplicate: false,
+            trust_projects: None,
+            trusted: Vec::new(),
+        };
+        let argv = launcher_of(&s, &acc);
+        assert_eq!(
+            argv,
+            [
+                "/usr/bin/env".to_string(),
+                "CLAUDE_CONFIG_DIR=/acc/work".into(),
+                launcher_path(&s).to_string_lossy().into_owned(),
+                SERVICE.into(),
+                "01dir".into(),
+            ]
+        );
+        set_kitchen_account(t.path(), &acc, &argv).unwrap();
+        let kj: Value = read_json(&t.path().join("kitchen.json")).unwrap().unwrap();
+        assert_eq!(kj["accounts"]["01dir"]["config_dir"], "/acc/work");
+        assert_eq!(kitchen_accounts(&s, t.path()).len(), 0, "not saved yet");
+        // An Add agent token runs on this Mac's config, as before.
+        acc.keeps_folder = false;
+        assert_eq!(
+            launcher_of(&s, &acc),
+            launcher_argv(&launcher_path(&s), "01dir")
+        );
+        set_kitchen_account(t.path(), &acc, &launcher_of(&s, &acc)).unwrap();
+        let kj: Value = read_json(&t.path().join("kitchen.json")).unwrap().unwrap();
+        assert!(kj["accounts"]["01dir"].get("config_dir").is_none());
     }
 
     #[test]
