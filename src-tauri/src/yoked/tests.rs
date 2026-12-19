@@ -1017,6 +1017,21 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
     assert_eq!(body(&r)["result"], key.id());
     let r = c.ask("s1", "node.status", json!({}));
     assert_eq!(body(&r)["paired"]["node"], key.id());
+
+    // An agent can write the file, but naming another server there, with nothing confirmed,
+    // leaves the node paired with none.
+    let file = super::pairing::Paired::path(&n.dir);
+    let good = fs::read_to_string(&file).unwrap();
+    fs::write(
+        &file,
+        good.replace("https://yoke.is", "https://evil.example"),
+    )
+    .unwrap();
+    let r = c.ask("s1b", "node.status", json!({}));
+    assert_eq!(body(&r)["paired"], Value::Null, "{r:?}");
+    fs::write(&file, good).unwrap();
+    let r = c.ask("s1c", "node.status", json!({}));
+    assert_eq!(body(&r)["paired"]["server"], "https://yoke.is");
     let r = c.ask("p6", "node.unpaired", json!({}));
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     let r = c.ask("s2", "node.status", json!({}));

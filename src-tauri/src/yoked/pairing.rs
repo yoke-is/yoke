@@ -3,7 +3,8 @@
 //! person to confirm with Touch ID or their password first, every time, and signs only the
 //! server's pairing message, which names the person, the challenge, this Mac and the key. The app
 //! sends that to the server with the person's sign-in, then tells the node which server and node
-//! id it is (`node.paired`), saved in `server.json`. The private key never leaves the node.
+//! id it is (`node.paired`), saved in `server.json`, signed with that key. The private key never
+//! leaves the node.
 
 use super::confirm::Confirm;
 use super::key::NodeKey;
@@ -42,12 +43,21 @@ impl Paired {
         dir.join(SERVER_FILE)
     }
 
-    /// The saved pairing, if any. One that can't be read counts as none: pairing again fixes it.
-    pub fn read(dir: &Path) -> Option<Paired> {
+    /// The saved pairing, if any. One that can't be read, or that `key` didn't sign, counts as
+    /// none: any process of the person's, an agent's too, can write the file, but only the node
+    /// can sign it. Pairing again fixes it.
+    pub fn read(dir: &Path, key: &NodeKey) -> Option<Paired> {
         let text = std::fs::read_to_string(Paired::path(dir)).ok()?;
-        serde_json::from_str::<Paired>(&text)
-            .ok()
-            .filter(|p| p.check().is_ok())
+        let Saved { paired, sig } = serde_json::from_str(&text).ok()?;
+        (paired.check().is_ok() && key.signed(&paired.message(), &sig)).then_some(paired)
+    }
+
+    /// What the node signs to save this pairing. [`Paired::check`] lets no field hold a newline.
+    fn message(&self) -> String {
+        format!(
+            "yoke-node-server/1\n{}\n{}\n{}",
+            self.server, self.user, self.node
+        )
     }
 
     fn check(&self) -> Result<(), String> {
@@ -68,9 +78,21 @@ impl Paired {
         Ok(())
     }
 
-    fn save(&self, dir: &Path) -> std::io::Result<()> {
-        write_atomic(dir, SERVER_FILE, &serde_json::to_vec_pretty(self)?)
+    fn save(&self, dir: &Path, key: &NodeKey) -> std::io::Result<()> {
+        let saved = Saved {
+            paired: self.clone(),
+            sig: key.sign(&self.message()),
+        };
+        write_atomic(dir, SERVER_FILE, &serde_json::to_vec_pretty(&saved)?)
     }
+}
+
+/// `server.json`: the pairing and the node's signature over it.
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    #[serde(flatten)]
+    paired: Paired,
+    sig: String,
 }
 
 /// Write `name` in `dir` whole or not at all: synced to disk before it replaces the old one.
@@ -232,7 +254,7 @@ pub fn paired(
     if p.node != key.id() {
         return Err("that node id isn't this node's key".into());
     }
-    p.save(dir)
+    p.save(dir, key)
         .map_err(|e| format!("couldn't save the pairing: {e}"))?;
     Ok(p)
 }
@@ -378,14 +400,32 @@ mod tests {
                 paired(&key, dir.path(), pending, &params(bad.clone())).is_err(),
                 "{bad}"
             );
-            assert_eq!(Paired::read(dir.path()), None);
+            assert_eq!(Paired::read(dir.path(), &key), None);
         }
         let p = paired(&key, dir.path(), Some(confirmed), &params(ok)).unwrap();
-        assert_eq!(Paired::read(dir.path()), Some(p));
+        assert_eq!(Paired::read(dir.path(), &key), Some(p.clone()));
+        // Another key's file isn't this node's: one kept from before an unpairing is no use.
+        let other = crate::yoked::key::for_test();
+        assert_eq!(Paired::read(dir.path(), &other), None);
+        // Each field is signed, and a file with no signature is none.
+        let file = Paired::path(dir.path());
+        let good = std::fs::read_to_string(&file).unwrap();
+        for (was, now) in [
+            ("https://yoke.is", "https://evil.example"),
+            ("user_abc", "user_other"),
+            (p.node.as_str(), "n-0000000000000000"),
+            ("\"sig\"", "\"unsigned\""),
+        ] {
+            assert!(good.contains(was), "{was}");
+            std::fs::write(&file, good.replace(was, now)).unwrap();
+            assert_eq!(Paired::read(dir.path(), &key), None, "{now}");
+        }
+        std::fs::write(&file, &good).unwrap();
+        assert_eq!(Paired::read(dir.path(), &key), Some(p), "as it was saved");
         assert!(server_ok("http://127.0.0.1:8787"));
         unpaired(dir.path()).unwrap();
         unpaired(dir.path()).unwrap();
-        assert_eq!(Paired::read(dir.path()), None);
+        assert_eq!(Paired::read(dir.path(), &key), None);
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
         assert!(left.is_empty(), "no temp files left: {left:?}");
     }
