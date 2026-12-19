@@ -1028,3 +1028,38 @@ fn agents_get_the_login_path_else_the_nodes_own_then_the_tools() {
     let p = super::agents_path("/bin/sh", "/from-node:/usr/bin:/bin", "/k");
     assert!(p.ends_with(":/k") && p.contains("/usr/bin"), "{p}");
 }
+
+#[test]
+fn an_agent_whose_pipes_went_with_a_restart_isnt_listed_as_running() {
+    use super::agents::{self, Agents, Life, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    // Still running from before the restart, leading its own session.
+    // Not this test's child, as it wasn't the restarted node's: launchd reaps it.
+    let out = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "perl -MPOSIX -e 'POSIX::setsid(); sleep 30' >/dev/null 2>&1 & echo $!",
+        ])
+        .output()
+        .unwrap();
+    let pid: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while unsafe { libc::getsid(pid) } != pid {
+        assert!(Instant::now() < until, "never led its own session");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let dir = home.path().join("agents");
+    fs::create_dir_all(&dir).unwrap();
+    let saved = json!({"a1": {"id": "a1", "name": "a1", "project": "p1", "folder": "/", "runtime": "claude",
+        "life": "running", "pid": pid, "at": 1}});
+    fs::write(dir.join("agents.json"), saved.to_string()).unwrap();
+
+    let after = Agents::open(home.path()).unwrap();
+    let a = after.get("a1").unwrap();
+    assert_eq!(a.life, Life::Exited, "the node holds none of its pipes now");
+    assert!(after.running().is_empty());
+    // What it left in its session still ends on Stop.
+    let (outcome, ended) = agents::stop(Some(a), Duration::from_millis(500));
+    assert_eq!((outcome, ended), (Outcome::AlreadyFinished, true));
+    assert!(!super::tree::running(pid));
+}

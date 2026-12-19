@@ -181,9 +181,10 @@ impl Agents {
         for a in by_id.values_mut() {
             match a.life {
                 Life::Starting => a.life = Life::Unconfirmed,
-                // Still running from before the node restarted: it can still be stopped by pid,
-                // as long as that pid still leads the agent's own session.
-                Life::Running if !a.pid.is_some_and(still_ours) => a.life = Life::Exited,
+                // Its stdin and stdout were the node's before it restarted, so the runtime has
+                // ended or can't be talked to. Its pid stays, so Stop still ends what it left in
+                // its session.
+                Life::Running => a.life = Life::Exited,
                 _ => {}
             }
         }

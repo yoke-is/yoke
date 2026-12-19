@@ -1214,6 +1214,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "deploy_note_read",
     "nearby_macs",
     "node_agent_stop",
+    // Reads the node's list of its agents; it starts nothing, not even the node.
+    "node_agents",
     "site_deploy_state",
     // Reads deploys.jsonl and the thumbnails beside it.
     "product_thumbnail",

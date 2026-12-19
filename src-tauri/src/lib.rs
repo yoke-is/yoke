@@ -178,6 +178,7 @@ const HOST_ONLY: &[&str] = &[
     "nearby_macs",
     "node_agent_start",
     "node_agent_stop",
+    "node_agents",
     "orphan_previews",
     "orphan_take_down",
     "page_preview_share",
@@ -6691,6 +6692,16 @@ async fn node_agent_start(
     .await
 }
 
+/// The project's agents on this Mac's node, for the Agents panel: each that may still run, then
+/// the latest that ended.
+#[tauri::command]
+async fn node_agents(b: State<'_, Bridge>, id: String) -> R<Vec<serde_json::Value>> {
+    blocking(&b, move |_| {
+        node_local::list_agents(&store::home(), &id).map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
+}
+
 /// Undo of [`node_agent_start`]: end that agent's whole process tree on this Mac's node. The
 /// node's outcome: cancelled, already_finished, not_found or unconfirmed.
 #[tauri::command]
@@ -7921,6 +7932,7 @@ pub fn run() {
             agent_hire,
             node_agent_start,
             node_agent_stop,
+            node_agents,
             agent_models,
             agent_move_paused,
             agent_last_move,
