@@ -103,6 +103,13 @@ describe("spacedNameRuns", () => {
     expect(runs("mail me@Mark Ku")).toEqual(["mail me@Mark Ku"]);
     expect(runs("@Mark\nKu")).toEqual(["@Mark\nKu"]);
     expect(runs("@DROdio hi")).toEqual(["@DROdio hi"]);
+    // Punctuation that can be part of an address or path comes before no mention.
+    expect(runs("done.@Mark Ku")).toEqual(["done.@Mark Ku"]);
+  });
+  it("leaves a whole name two people share to their handles", () => {
+    const twin = { person: { name: "mark ku" } };
+    expect(spacedNameRuns("@Mark Ku hi", [mark, twin]).map((r) => (typeof r === "string" ? r : r.text))).toEqual(["@Mark Ku hi"]);
+    expect(spacedNameRuns("@Mark Ku hi", [mark, mark])).toEqual([{ text: "@Mark Ku", mention: mark }, " hi"]);
   });
 });
 

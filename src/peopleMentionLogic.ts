@@ -94,17 +94,25 @@ export function mentionsAny(text: string, handles: readonly string[]): boolean {
 export function spacedNameRuns<T extends { person: Person }>(text: string, people: readonly T[]): (string | { text: string; mention: T })[] {
   const words = (name: string) => name.trim().split(/\s+/);
   const key = (name: string) => words(name).join(" ").toLowerCase();
-  const byName = new Map<string, T>();
-  for (const m of people) if (words(m.person.name).length > 1 && !byName.has(key(m.person.name))) byName.set(key(m.person.name), m);
-  if (!byName.size || !text.includes("@")) return [text];
+  // A whole name two people share is left to their handles, which tell them apart.
+  const byName = new Map<string, T | null>();
+  for (const m of people) {
+    if (words(m.person.name).length < 2) continue;
+    const k = key(m.person.name);
+    const seen = byName.get(k);
+    byName.set(k, seen === undefined || seen?.person === m.person ? m : null);
+  }
+  const named = [...byName].filter((e): e is [string, T] => e[1] !== null).sort((a, b) => b[0].length - a[0].length);
+  if (!named.length || !text.includes("@")) return [text];
   const escape = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const names = [...byName.keys()].sort((a, b) => b.length - a.length).map((n) => words(n).map(escape).join(String.raw`[ \t]+`));
-  const pattern = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}_@/.-])@(?:${names.join("|")})(?![\p{L}\p{M}\p{N}_])`, "giu");
+  // One group per name, so a match names its person without folding case again.
+  const groups = named.map(([n]) => `(${words(n).map(escape).join(String.raw`[ \t]+`)})`);
+  const pattern = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}_@/.-])@(?:${groups.join("|")})(?![\p{L}\p{M}\p{N}_])`, "giu");
   const out: (string | { text: string; mention: T })[] = [];
   let at = 0;
   for (const match of text.matchAll(pattern)) {
     if (match.index! > at) out.push(text.slice(at, match.index));
-    out.push({ text: match[0], mention: byName.get(key(match[0].slice(1)))! });
+    out.push({ text: match[0], mention: named[match.slice(1).findIndex((g) => g !== undefined)][1] });
     at = match.index! + match[0].length;
   }
   if (at < text.length) out.push(text.slice(at));

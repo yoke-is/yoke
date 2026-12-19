@@ -28,7 +28,7 @@ try {
     assert.equal(await reply.locator('.agent-pill').count(), 1, 'the agent is a pill');
     // Pressing a person's pill opens their page in People.
     await reply.locator('.person-mention').first().click();
-    await page.getByText('Tasks Sam Ortiz was Accountable for', { exact: false }).waitFor({ timeout: 5000 });
+    await page.locator('main.person-page section.dir-person', { hasText: 'Sam Ortiz' }).waitFor({ timeout: 5000 });
     await page.screenshot({ path: `${out}/reply-mentions-opened-${tag}.png` });
   }
   assert.deepEqual(errors, []);
