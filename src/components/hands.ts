@@ -11,7 +11,7 @@ import { byPriority, type Priority } from "../inboxPriority";
 import { markdown } from "./markdownView";
 import { tellAboutTask } from "../attention";
 import { beadKind, inboxKindIcon } from "./inboxKind";
-import { ONLY_YOU_TITLE, needsDisclosure } from "./needsDisclosure";
+import { KEEP_SHOWN, ONLY_YOU_TITLE, needsDisclosure } from "./needsDisclosure";
 
 export interface HandsItem { id: string; project: string; source: string; need: { title: string; steps: string[] }; done: boolean; active: boolean }
 interface Snapshot { items: HandsItem[]; problem?: string | null }
@@ -126,7 +126,7 @@ export function handsSection(keep: (project: string, task: string | null) => boo
   const n = active.filter(i => !i.done).length + state.projects.reduce((k, p) => k + (keepLive(p.id) ? prompts.open.get(p.id)?.length ?? 0 : 0), 0);
   return needsDisclosure("inbox", ONLY_YOU_TITLE, { class: "inbox-section hands" },
     h("h2", {}, ONLY_YOU_TITLE, n ? h("span", { class: "inbox-count" }, String(n)) : null),
-    ...(error ? [h("p", { class: "notice", role: "status" }, error)] : []),
+    ...(error ? [h("p", { class: `notice ${KEEP_SHOWN}`, role: "status" }, error)] : []),
     ...(rows.length ? [h("p", { class: "muted" }, "Mark an item handled once you've done its steps; Undo puts it back."), h("ul", { class: "hands-list" }, ...rows)] : []),
     ...(snapshot.items.some(i => i.active && i.source.startsWith("task/")) ? [h("p", { class: "muted" }, "A task you close on the Board, or take the needs-you label off, usually leaves this list within about 2 minutes.")] : []),
     ...live);

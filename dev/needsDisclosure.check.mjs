@@ -14,10 +14,8 @@ const beads = [{ id: task, title: 'Ship the staging build', status: 'open', issu
 const note = 'Unblock:\nThe blocker: Staging still serves yesterday’s build.\nProposed fix: Deploy the build that passed the smoke checks.\nWhat you can do: Approve the staging deploy.';
 const expanded = (section) => section.locator('.needs-toggle').getAttribute('aria-expanded');
 
-const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
-try {
+async function inbox(browser, errors) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
-  const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?asks&hands&signedin=1&silent=1&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
@@ -27,24 +25,30 @@ try {
   await needs.locator('.inbox-item').first().waitFor();
   await hands.locator('h2').waitFor();
   await page.screenshot({ path: `${out}/1-inbox-default${tag}.png`, fullPage: true });
-  if (tag === '-before') process.exit(0);
+  if (tag === '-before') return;
   assert.equal(await expanded(needs), 'true', 'Needs you starts open');
   assert.equal(await expanded(hands), 'false', 'Only you can do starts closed');
-  assert.match(await hands.locator('h2').textContent(), /^Only you can do\d+$/, 'a closed section still shows its count');
+  assert.match(await hands.locator('h2').textContent(), /^Only you can do \d+$/, 'a closed section still shows its count');
   assert.equal(await hands.locator('[data-hands-id]').first().isVisible(), false, 'its items are hidden while closed');
 
   await hands.locator('.needs-toggle').click();
   await hands.locator('[data-hands-id]').first().waitFor();
-  await needs.locator('.needs-toggle').click();
+  await needs.locator('.needs-toggle').press('Enter');
   await needs.locator('.inbox-item').first().waitFor({ state: 'hidden' });
-  // The Inbox redraws on its polls; the sections stay as the person left them.
+  // The Inbox redraws on its polls and after a reload; the sections stay as the person left them,
+  // and a keyboard toggle keeps its focus through the redraw.
   await page.waitForTimeout(2500);
-  await page.evaluate(async () => { const app = await import('/src/app.ts'); app.setMode({ kind: 'view' }); app.setMode({ kind: 'inbox' }); });
+  assert.equal(await needs.locator('.needs-toggle').evaluate((b) => b === document.activeElement), true, 'focus stays on the toggle');
+  await page.reload();
+  await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+  await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
   await hands.locator('[data-hands-id]').first().waitFor();
   assert.equal(await expanded(needs), 'false');
   await page.screenshot({ path: `${out}/2-inbox-toggled${tag}.png`, fullPage: true });
   await page.close();
+}
 
+async function taskPanel(browser, errors) {
   const board = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 });
   board.on('pageerror', (e) => errors.push(e.message));
   const mock = new URL(process.env.YOKE_MOCK_URL);
@@ -64,11 +68,19 @@ try {
   await board.locator(`.card[data-bead-id="${task}"] button.t`).click();
   const unblock = board.locator('.drawer .unblock.needs-you');
   await unblock.locator('.how').waitFor();
-  assert.equal(await expanded(unblock), 'true', "a task's Needs you starts open");
   await board.screenshot({ path: `${out}/3-task-default${tag}.png` });
+  if (tag === '-before') return;
+  assert.equal(await expanded(unblock), 'true', "a task's Needs you starts open");
   await unblock.locator('.needs-toggle').click();
   await unblock.locator('.how').waitFor({ state: 'hidden' });
   await board.screenshot({ path: `${out}/4-task-closed${tag}.png` });
+}
+
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  const errors = [];
+  await inbox(browser, errors);
+  await taskPanel(browser, errors);
   assert.deepEqual(errors, []);
   console.log('ok Needs you starts open, Only you can do starts closed, and each heading toggles its section');
 } finally { await browser.close(); }

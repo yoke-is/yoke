@@ -29,7 +29,7 @@ import { priorityIcon } from "./chiclet";
 import { priorityLabel } from "../boardLogic";
 import { beadReferences } from "../beadReferenceLogic";
 import { NO_FILTER, PRIORITY_CHOICES, byPriority, chatPriority, inView, isFiltered, keeps, readFilter, toggle, type InboxFilter, type Priority, type PriorityChoice } from "../inboxPriority";
-import { NEEDS_YOU_TITLE, needsDisclosure, revealNeedsDisclosure } from "./needsDisclosure";
+import { NEEDS_YOU_TITLE, endNeedsSearch, needsDisclosure, revealNeedsDisclosure } from "./needsDisclosure";
 
 const FILTER_KEY = "yoke.inbox.filter";
 
@@ -612,7 +612,7 @@ function searchField(): HTMLInputElement {
  *  An item is a row of a section's list, or a project's live prompts under Only you can do. */
 function applySearch(sections: (HTMLElement | null)[]): HTMLElement | null {
   const words = searchWords(query);
-  if (!words.length) return null;
+  if (!words.length) { endNeedsSearch(); return null; }
   let shown = 0;
   let total = 0;
   for (const s of sections) {
