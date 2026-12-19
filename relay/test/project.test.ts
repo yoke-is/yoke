@@ -123,6 +123,7 @@ describe("tasks on the server", () => {
     expect(await remember(fact, fact)).toEqual({ error: "memory_twice", task: "fact" });
     expect(await remember(fact, { key: "long", text: "é".repeat(32 * 1024) })).toEqual({ error: "bad_text", task: "long" });
     expect(await remember(fact, { key: "" })).toEqual({ error: "bad_memories" });
+    expect(await remember(fact, { key: "bell\u0007", text: "x" })).toEqual({ error: "bad_memories" });
     expect((await p.api(p.host, "GET", "/import")).body).toEqual({ tasks: [], memories: [], next: null });
   });
 
@@ -156,7 +157,7 @@ describe("tasks on the server", () => {
     expect(now.some((m) => m.key === "memory-001")).toBe(false);
 
     expect((await save(vic, { key: "a", text: "x" })).body).toEqual({ error: "viewer" });
-    for (const [body, code] of [[{ key: "memory-001", text: null }, "no_memory"], [{ key: "a" }, "bad_text"], [{ text: "x" }, "bad_key"], [{ key: "a", text: " " }, "bad_text"], [{ key: "a".repeat(201), text: "x" }, "bad_key"], [{ key: "a", text: "x", more: 1 }, "bad_field"]] as const) {
+    for (const [body, code] of [[{ key: "memory-001", text: null }, "no_memory"], [{ key: "a" }, "bad_text"], [{ text: "x" }, "bad_key"], [{ key: "a", text: " " }, "bad_text"], [{ key: "a".repeat(201), text: "x" }, "bad_key"], [{ key: "a\u0000b", text: "x" }, "bad_key"], [{ key: "line\nbreak", text: "x" }, "bad_key"], [{ key: "a", text: "x", more: 1 }, "bad_field"]] as const) {
       expect((await save(ada, body)).body).toEqual({ error: code });
     }
   });

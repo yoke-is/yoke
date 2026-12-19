@@ -130,7 +130,7 @@ const CHANNEL_FIELDS: typeof TASK_FIELDS = {
 };
 /** What agents are to remember about the project. The limits are within bd's own, whose copy must take every one. */
 const MEMORY_FIELDS: typeof TASK_FIELDS = {
-  key: text(200, 1),
+  key: (v) => text(200, 1)(v) && !/\p{Cc}/u.test(v as string),
   text: (v) => text(TEXT_MAX, 1)(v) && new TextEncoder().encode(v as string).length < TEXT_MAX,
 };
 /** Events that belong to a channel, named in `ref`: only its readers see them. */
