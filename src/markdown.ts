@@ -1,5 +1,5 @@
 // A small, safe Markdown subset for chat messages: paragraphs, bullet and
-// numbered lists, tables, fenced code, headings (shown bold), bold, italic, inline
+// numbered lists, tables, fenced code, `>` quotes, headings (shown bold), bold, italic, inline
 // code, http(s) links and bare domains such as yoke.is. It produces a tree of plain strings, never HTML, so
 // the renderer only ever creates text nodes: markup in a message shows as text.
 
@@ -18,7 +18,9 @@ export type Block =
   | { kind: "ul"; items: Inline[][] }
   | { kind: "ol"; start: number; items: Inline[][] }
   /** `lang`: the fence's language tag (```sh), when it has one. */
-  | { kind: "code"; text: string; lang?: string };
+  | { kind: "code"; text: string; lang?: string }
+  /** Consecutive `>` lines, their markers taken off and read again as blocks of their own. */
+  | { kind: "quote"; blocks: Block[] };
 
 /** The URL if it is a plain http(s) one, else null: the same rules the backend opens by. */
 export function safeHref(href: string): string | null {
@@ -132,6 +134,40 @@ const FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
+/** A quote line: up to three spaces, `>`, then one optional space before its words. */
+const QUOTE = /^ {0,3}> ?/;
+/** Quotes in quotes past this depth stay as their `>` text. */
+const QUOTE_DEPTH = 8;
+
+/**
+ * Where `text`'s quote lines are, by offset: each run of consecutive `>` lines outside fenced code
+ * (`quote`, line breaks between its lines included, so the run draws as one piece), and each
+ * line's `>` marker with the space after it (`marker`).
+ */
+export function quoteRanges(text: string): { start: number; end: number; kind: "quote" | "marker" }[] {
+  const out: { start: number; end: number; kind: "quote" | "marker" }[] = [];
+  let fence: string | undefined;
+  let start = 0;
+  let run: { start: number; end: number } | null = null;
+  for (const line of text.split("\n")) {
+    const end = start + line.length;
+    const marker = !fence && QUOTE.exec(line);
+    if (fence) {
+      if (closesCodeFence(line, fence)) fence = undefined;
+    } else if (!marker) fence = codeFenceMarker(line);
+    if (marker) {
+      if (run) run.end = end;
+      else run = { start, end };
+      out.push({ start, end: start + marker[0].length, kind: "marker" });
+    } else if (run) {
+      out.push({ ...run, kind: "quote" });
+      run = null;
+    }
+    start = end + 1;
+  }
+  if (run) out.push({ ...run, kind: "quote" });
+  return out.sort((a, b) => a.start - b.start || (a.kind === "quote" ? -1 : 1));
+}
 
 /** The marker at the start of a fenced code line. */
 export function codeFenceMarker(line: string): string | undefined {
@@ -223,12 +259,12 @@ export function parseMarkdown(src: string): Block[] {
   const hit = parsed.get(src);
   if (hit) return hit;
   if (parsed.size > 500) parsed.clear();
-  const blocks = parseBlocks(src);
+  const blocks = parseBlocks(src, 0);
   parsed.set(src, blocks);
   return blocks;
 }
 
-function parseBlocks(src: string): Block[] {
+function parseBlocks(src: string, depth: number): Block[] {
   const lines = src.replace(/\r\n?/g, "\n").split("\n");
   const blocks: Block[] = [];
   let para: string[] = [];
@@ -256,6 +292,16 @@ function parseBlocks(src: string): Block[] {
         const next = lines[n];
         if (!(next !== undefined && listItem(next)?.kind === list.kind)) flushList();
       }
+      continue;
+    }
+    // A quote runs over consecutive `>` lines; the line after it, without one, is the person's own.
+    if (depth < QUOTE_DEPTH && QUOTE.test(line)) {
+      flushPara();
+      flushList();
+      const inner: string[] = [];
+      for (; i < lines.length && QUOTE.test(lines[i] ?? ""); i++) inner.push((lines[i] ?? "").replace(QUOTE, ""));
+      i--;
+      blocks.push({ kind: "quote", blocks: parseBlocks(inner.join("\n"), depth + 1) });
       continue;
     }
     // A host's thread names its images by reference (chatImages.ts), with their data URL's length.

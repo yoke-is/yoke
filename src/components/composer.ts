@@ -9,13 +9,13 @@ import { andList } from "../addAgent";
 import { chat, composerAgent, draftRecipients, notedBeads, projectCooks, sendMessage, steerMessage } from "../chat";
 import { controlContext, withContext } from "../context";
 import { h } from "../dom";
-import { codeRanges } from "../markdown";
+import { codeRanges, quoteRanges } from "../markdown";
 import { conciergeName } from "../agentLogic";
 import { isRemoteAgent, type Project } from "../logic";
 import { completions, cookMentionables, leadingMention, mentionables, mentionAt, mentionKey, recipientMentions, splitMentions } from "../thread";
 import { SEND_FAILED, toVoiceError } from "../voice/backend";
 import { createVoiceComposer, type VoiceComposer } from "../voice/composer";
-import type { TextBox } from "../voice/textBox";
+import type { Run, TextBox } from "../voice/textBox";
 import { handover } from "../drag/handover";
 import { inlineSketch, hasSketchDrafts } from "./inlineSketch";
 import { attachIcons, attachPngFiles, attachmentChips, attachmentNote, dropAttachments, messageFor, sentWith, syncAttachIcons } from "./attachments";
@@ -550,8 +550,8 @@ function setDraft(b: Built, text: string) {
   b.text.dispatchEvent(new Event("input"));
 }
 
-/** The draft's runs: its code (from {@link codeRanges}) and, outside it, the mentions in `mentions`. */
-function draftMarks(draft: string, mentions: { text: string; mention: boolean }[]): { text: string; mark?: "pill" | "code" | "tick" }[] {
+/** The draft's runs: its code (from {@link codeRanges}), outside it the mentions in `mentions`, and its quotes. */
+function draftMarks(draft: string, mentions: { text: string; mention: boolean }[]): Run[] {
   const ranges: { start: number; end: number; mark: "pill" | "code" | "tick" }[] = codeRanges(draft).map((r) => ({ start: r.start, end: r.end, mark: r.kind }));
   let at = 0;
   for (const m of mentions) {
@@ -560,7 +560,7 @@ function draftMarks(draft: string, mentions: { text: string; mention: boolean }[
     if (m.mention && !ranges.some((r) => r.mark !== "pill" && r.start < at && start < r.end)) ranges.push({ start, end: at, mark: "pill" });
   }
   ranges.sort((a, b) => a.start - b.start);
-  const out: { text: string; mark?: "pill" | "code" | "tick" }[] = [];
+  const out: Run[] = [];
   let last = 0;
   for (const r of ranges) {
     if (r.start > last) out.push({ text: draft.slice(last, r.start) });
@@ -568,6 +568,30 @@ function draftMarks(draft: string, mentions: { text: string; mention: boolean }[
     last = r.end;
   }
   if (last < draft.length) out.push({ text: draft.slice(last) });
+  return quoted(out, quoteRanges(draft));
+}
+
+/** `runs` cut where a quote or its `>` marker starts or ends: those in a quote say so, and a marker
+ *  nothing else marks is marked as one. */
+export function quoted(runs: Run[], quotes: { start: number; end: number; kind: "quote" | "marker" }[]): Run[] {
+  if (!quotes.length) return runs;
+  const cuts = [...new Set(quotes.flatMap((q) => [q.start, q.end]))].sort((a, b) => a - b);
+  const out: Run[] = [];
+  let at = 0;
+  for (const r of runs) {
+    const end = at + r.text.length;
+    let from = at;
+    for (const cut of [...cuts.filter((c) => c > at && c < end), end]) {
+      const inside = (kind: "quote" | "marker") => quotes.some((q) => q.kind === kind && q.start <= from && cut <= q.end);
+      const piece: Run = { text: r.text.slice(from - at, cut - at) };
+      const mark = r.mark ?? (inside("marker") ? "quote" : undefined);
+      if (mark) piece.mark = mark;
+      if (inside("quote")) piece.quote = true;
+      out.push(piece);
+      from = cut;
+    }
+    at = end;
+  }
   return out;
 }
 

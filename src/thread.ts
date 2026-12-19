@@ -9,7 +9,7 @@ import type { AgentChat } from "./agentChatLogic";
 import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
-import { closesCodeFence, codeFenceMarker, parseMarkdown, type Inline } from "./markdown";
+import { closesCodeFence, codeFenceMarker, parseMarkdown, type Block, type Inline } from "./markdown";
 
 /** Who sent a message. Lines recorded before authors existed are the host's. */
 export interface Author {
@@ -941,9 +941,9 @@ const SNIPPET = 110;
 /** The message's Markdown as one line of inline runs: blocks and list items joined by a space,
  *  a code block as inline code, runs of whitespace as one space. */
 function oneLine(text: string): Inline[] {
-  const runs: Inline[][] = parseMarkdown(text).flatMap((b) =>
-    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.items,
-  );
+  const blockRuns = (b: Block): Inline[][] =>
+    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.kind === "quote" ? b.blocks.flatMap(blockRuns) : b.items;
+  const runs: Inline[][] = parseMarkdown(text).flatMap(blockRuns);
   let space = true;
   const squash = (x: Inline): Inline | null => {
     if (x.kind === "text" || x.kind === "code") {

@@ -8,8 +8,10 @@
 // directly, since an editable element would add blocks and line-break elements of its own. Undo
 // is the box's own: the native history doesn't survive a redraw.
 
-export type Mark = "pill" | "code" | "tick";
-export type Run = { text: string; mark?: Mark };
+export type Mark = "pill" | "code" | "tick" | "quote";
+/** `quote`: the run is in a quote's lines, drawn inside one `.vc-quote` with the runs beside it. A
+ *  `quote` mark is a quote line's `>` marker. */
+export type Run = { text: string; mark?: Mark; quote?: boolean };
 
 export interface TextBox extends HTMLDivElement {
   value: string;
@@ -23,8 +25,30 @@ export interface TextBox extends HTMLDivElement {
   redraw(): void;
 }
 
-/** The nodes that draw `runs`: a code span's backticks and code share one `.vc-code` element. */
+/** The nodes that draw `runs`: a code span's backticks and code share one `.vc-code` element, and
+ *  a quote's runs one `.vc-quote` element. */
 export function runNodes(runs: readonly Run[]): Node[] {
+  const nodes: Node[] = [];
+  for (let i = 0; i < runs.length; ) {
+    if (!runs[i].quote) {
+      let n = i;
+      while (n < runs.length && !runs[n].quote) n++;
+      nodes.push(...plainNodes(runs.slice(i, n)));
+      i = n;
+      continue;
+    }
+    let n = i;
+    while (n < runs.length && runs[n].quote) n++;
+    const quote = document.createElement("span");
+    quote.className = "vc-quote";
+    quote.append(...plainNodes(runs.slice(i, n)));
+    nodes.push(quote);
+    i = n;
+  }
+  return nodes;
+}
+
+function plainNodes(runs: readonly Run[]): Node[] {
   const nodes: Node[] = [];
   let code: HTMLElement | null = null;
   for (const r of runs) {
@@ -43,11 +67,11 @@ export function runNodes(runs: readonly Run[]): Node[] {
       continue;
     }
     code = null;
-    if (r.mark === "pill") {
-      const pill = document.createElement("span");
-      pill.className = "vc-mark";
-      pill.textContent = r.text;
-      nodes.push(pill);
+    if (r.mark === "pill" || r.mark === "quote") {
+      const span = document.createElement("span");
+      span.className = r.mark === "pill" ? "vc-mark" : "vc-quote-mark";
+      span.textContent = r.text;
+      nodes.push(span);
     } else nodes.push(document.createTextNode(r.text));
   }
   return nodes;

@@ -1,0 +1,61 @@
+// Headless check: quoted words show as one amber-barred quote in the composer and in the sent
+// message, with the person's own words above and below it plain: words quoted from a selection,
+// a whole message quoted in full, and the words of a message replied to.
+//   python3 scripts/check-ui.py -- node dev/quoteBlock.check.mjs OUT_DIR
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const out = process.argv[2] ?? '.';
+const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 860 }, deviceScaleFactor: 2 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${process.env.YOKE_MOCK_URL}?silent=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor();
+  await page.evaluate(async () => (await import('/src/app.ts')).setView('chat'));
+  const box = page.locator('.vc-text');
+  await box.waitFor();
+
+  /** Write `above`, quote `quoted` as a selection quote does, then write `below`; shoot the composer and the sent message. */
+  const quoteAndSend = async (name, above, quoted, below) => {
+    await box.click();
+    await page.keyboard.type(above);
+    await page.evaluate(async (words) => {
+      const [{ replyQuoting }, { selectedProject }] = await Promise.all([import('/src/components/composer.ts'), import('/src/app.ts')]);
+      replyQuoting(selectedProject(), words);
+    }, quoted);
+    await page.keyboard.type(below);
+    const quote = page.locator('.composer-wrap .vc-text .vc-quote');
+    assert.equal(await quote.count(), 1, `${name}: one quote in the composer`);
+    await page.locator('.composer-wrap').screenshot({ path: `${out}/${name}-composer${tag}.png` });
+    const sent = page.locator('.msg.me').filter({ hasText: below });
+    await page.locator('.vc-send').click();
+    await sent.last().waitFor();
+    const drawn = await sent.last().evaluate((m) => [...m.querySelectorAll('.md-quote, p')].filter((e) => !e.closest('.md-quote') || e.matches('.md-quote')).map((e) => e.tagName.toLowerCase()));
+    console.log(name, drawn);
+    assert.deepEqual(drawn.filter((t) => t === 'blockquote').length, 1, `${name}: one quote in the sent message`);
+    assert.equal(await sent.last().locator('.md-quote').evaluate((q) => getComputedStyle(q).borderLeftColor), 'rgb(255, 178, 0)');
+    await sent.last().scrollIntoViewIfNeeded();
+    await sent.last().screenshot({ path: `${out}/${name}-sent${tag}.png` });
+  };
+
+  await quoteAndSend('selection', 'Hello world.', "I can't approve held messages for you: only your own click counts.\nOnce you install 0.1.28, new ones won't be held.", 'Assuming this is fixed now that I’m on 1.28. Confirm.');
+  await quoteAndSend('whole-message', 'About your last message:', 'Done: the release is out.\n\n- 0.1.28 is on the download page\n- the update reaches running apps within the hour\n\nNothing else is waiting on you.', 'Thanks, checking now.');
+
+  // A reply to a whole message: its words carry the same bar above the composer.
+  await page.evaluate(async () => {
+    const [{ replyTo }, { selectedProject }] = await Promise.all([import('/src/components/composer.ts'), import('/src/app.ts')]);
+    replyTo(selectedProject(), { id: '01MA79KS6M0HFWMTRPA1TZ2G52', source: 'posted|01MA79KS6M0HFWMTRPA1TZ2G52', from: 'Concierge', text: "I can't approve held messages for you: only your own click counts." });
+  });
+  const replied = page.locator('.composer-wrap .reply-quote-text');
+  await replied.waitFor();
+  assert.equal(await replied.evaluate((q) => getComputedStyle(q).borderLeftColor), 'rgb(255, 178, 0)');
+  await page.locator('.composer-wrap').screenshot({ path: `${out}/reply-composer${tag}.png` });
+
+  assert.deepEqual(errors, []);
+  console.log('ok', { out });
+} finally {
+  await browser.close();
+}

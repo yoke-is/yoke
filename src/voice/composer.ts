@@ -16,7 +16,7 @@ import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } fro
 import { BACKGROUND, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
 import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
-import { runNodes, textBox } from "./textBox";
+import { runNodes, textBox, type Run } from "./textBox";
 
 const activeControllers = new Set<VoiceController>();
 const shortcutRoots = new Set<HTMLElement>();
@@ -48,8 +48,9 @@ export interface VoiceComposerOptions {
   /** Listen only while `el` is on the page, as well as in front; see {@link VoiceComposer.refreshFront}. */
   onlyOnScreen?: boolean;
   /** The draft split into runs, drawn over the words: `pill` ones as pills (the chat's @-mentions),
-   *  `code` and `tick` ones as code and its dimmed backticks. The runs' texts must join back into the draft. */
-  marks?: (draft: string) => { text: string; mark?: "pill" | "code" | "tick" }[];
+   *  `code` and `tick` ones as code and its dimmed backticks, `quote` ones (with their `>` marked)
+   *  as a quote. The runs' texts must join back into the draft. */
+  marks?: (draft: string) => Run[];
 }
 
 export interface VoiceComposer {
