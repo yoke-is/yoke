@@ -1118,7 +1118,7 @@ fn a_client_line_over_the_limit_ends_its_connection_before_it_is_read_whole() {
 
 #[test]
 fn an_agents_reports_are_capped_each_and_in_all() {
-    use super::agents::{REPORTS_MAX, REPORT_MAX};
+    use super::agents::{REPORTS_MAX, REPORT_MAX, REPORT_OVERHEAD};
     let (node_end, agent_end) = UnixStream::pair().unwrap();
     let tools = Arc::new(CountReports::default());
     let t = tools.clone();
@@ -1139,11 +1139,13 @@ fn an_agents_reports_are_capped_each_and_in_all() {
         "one too long"
     );
     let full = "x".repeat(REPORT_MAX);
-    for i in 0..REPORTS_MAX / REPORT_MAX {
+    let fit = REPORTS_MAX / (REPORT_MAX + REPORT_OVERHEAD);
+    for i in 0..fit {
         assert_eq!(ask(&full)["ok"], true, "report {i}");
     }
-    assert_eq!(ask("one more")["ok"], false, "past the agent's total");
-    assert_eq!(*tools.0.lock().unwrap(), REPORTS_MAX / REPORT_MAX);
+    // Each report adds more than its text to the log.
+    assert_eq!(ask("x")["ok"], false, "past the agent's total");
+    assert_eq!(*tools.0.lock().unwrap(), fit);
 }
 
 #[test]
@@ -1154,6 +1156,9 @@ fn an_agents_output_log_keeps_only_its_first_part() {
     assert!(to.starts_with(&[b'x'; 10]), "{to:?}");
     assert!(!to[10..].contains(&b'x'), "past the limit: {to:?}");
     assert_eq!(from.position(), 100, "the rest is still read");
+    let mut to = Vec::new();
+    super::agents::keep_output(&mut std::io::Cursor::new(vec![b'x'; 10]), &mut to, 10);
+    assert_eq!(to, [b'x'; 10], "nothing was dropped");
 }
 
 #[test]

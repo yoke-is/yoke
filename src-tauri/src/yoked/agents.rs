@@ -1,7 +1,7 @@
 //! The agents this node runs itself, each through its runtime's adapter ([`crate::adapters`]).
-//! Each starts as the leader of a session of its own, its stdin and stdout held by the node, which
-//! keeps its stderr in `agents/<id>/output.log`, and one end of a socket pair on fd 3: its per-agent
-//! connection. That socket has no path, so no other process can open it; the node's end is
+//! Each starts as the leader of a session of its own, its stdin, stdout and stderr held by the
+//! node, which keeps the start of its stderr in `agents/<id>/output.log`, and one end of a socket
+//! pair on fd 3: its per-agent connection. That socket has no path, so no other process can open it; the node's end is
 //! close-on-exec, so no agent started later inherits it. What arrives on it is that agent's
 //! alone: the connection says who it is, and nothing an agent sends can name another.
 //!
@@ -36,8 +36,11 @@ pub const CONCIERGE_TOOLS: &[&str] = &["start_agent"];
 pub const OUTPUT_MAX: u64 = 8 * 1024 * 1024;
 /// The most text one report carries into the node's log.
 pub const REPORT_MAX: usize = 16 * 1024;
-/// The most report text one agent sends the node's log, all its reports together.
+/// The most one agent's reports add to the node's log, all together: each one's text and
+/// [`REPORT_OVERHEAD`].
 pub const REPORTS_MAX: usize = 1024 * 1024;
+/// What a report adds to the node's log besides its text, as [`REPORTS_MAX`] counts it.
+pub const REPORT_OVERHEAD: usize = 256;
 
 /// An agent's place in its project.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,7 +188,11 @@ impl Agents {
                 Ok(by_id) => by_id,
                 // Kept aside, so the agents it names can still be found and ended by hand.
                 Err(e) => {
-                    let aside = dir.join(format!("agents.json.bad-{}", now_secs()));
+                    let at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_nanos());
+                    let aside = dir.join(format!("agents.json.bad-{at}"));
+                    // A roster that can't be kept aside isn't saved over: the node doesn't start.
                     fs::rename(&file, &aside)?;
                     eprintln!(
                         "yoked: {} didn't read ({e}); kept as {}",
@@ -407,7 +414,7 @@ pub(super) fn onto(raw: i32, fd: i32) -> io::Result<()> {
 /// blocks on a full pipe.
 pub(super) fn keep_output(from: &mut impl io::Read, mut to: impl Write, max: u64) {
     let kept = io::copy(&mut from.take(max), &mut to).unwrap_or(0);
-    if kept == max {
+    if kept == max && from.read(&mut [0]).is_ok_and(|n| n > 0) {
         let _ = writeln!(to, "\n[yoked: output past {max} bytes isn't kept]");
     }
     let _ = io::copy(from, &mut io::sink());
@@ -494,11 +501,12 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: &dyn Tools) {
         line.clear();
         // A line over the limit is never read whole: the connection ends at its first byte past.
         match (&mut reader)
-            .take(contract::MAX_LINE as u64 + 1)
+            .take(contract::MAX_LINE as u64 + 2)
             .read_line(&mut line)
         {
             Ok(0) | Err(_) => return,
-            Ok(_) if line.len() > contract::MAX_LINE => return,
+            // The newline doesn't count, as on the app's socket.
+            Ok(_) if line.trim_end_matches('\n').len() > contract::MAX_LINE => return,
             Ok(_) => {}
         }
         let reply = match Message::parse(line.trim()) {
@@ -506,7 +514,8 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: &dyn Tools) {
                 let text = params
                     .get("text")
                     .and_then(Value::as_str)
-                    .map_or(0, str::len);
+                    .map_or(0, str::len)
+                    + REPORT_OVERHEAD;
                 if method == "report" && reported + text > REPORTS_MAX {
                     Message::error(&id, "This agent has reported all the node keeps of it.")
                 } else {
