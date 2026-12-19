@@ -1,8 +1,8 @@
 // Headless check of a mention reaching an invited person in the browser: with the tab in the
 // background and notifications allowed, someone's message that @-mentions them raises a browser
 // notification and puts the unread count in the tab's title; a click opens their thread.
-// The mock is the Mac build, so its `notify` and `set_badge` are routed to the web app's handlers,
-// as the web app's bridge (src/web/tauri.ts) routes them.
+// The mock is the Mac build, so its `notify` goes to the web app's handler, as the web app's bridge
+// (src/web/tauri.ts) sends it, and `set_badge` sets the title as the web shell (src/web/main.ts) does.
 //   python3 scripts/check-ui.py -- node dev/webMention.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -37,7 +37,7 @@ try {
     window.__opened = [];
     tauri.invoke = async (cmd, args, ...rest) => {
       if (cmd === 'notify') { web.showBanner(args, (p) => window.__opened.push(p)); return null; }
-      if (cmd === 'set_badge') { web.showCount(args.count); return null; }
+      if (cmd === 'set_badge') { const count = Number(args.count); document.title = count > 0 ? `(${count}) Yoke` : 'Yoke'; web.showAppBadge(count); return null; }
       return invoke(cmd, args, ...rest);
     };
     return { before: web.mayAskForNotifications(), answer: await web.askForNotifications(), after: web.mayAskForNotifications() };

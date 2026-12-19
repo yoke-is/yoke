@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import { IDBFactory } from "fake-indexeddb";
-import { askForNotifications, countedTitle, mayAskForNotifications, showBanner, showCount, type NotifyEnv } from "./attention";
+import { askForNotifications, mayAskForNotifications, showAppBadge, showBanner, type NotifyEnv } from "./attention";
 import { BrowserStore } from "./store";
 import { createGuestBridge } from "./tauri";
 
@@ -30,7 +30,7 @@ describe("a browser notification for the Mac's banner", () => {
     expect(showBanner(banner, open, env)).toBe(true);
     expect(shown).toHaveLength(1);
     expect(shown[0].title).toBe(banner.title);
-    expect(shown[0].options).toMatchObject({ body: banner.body, tag: "yoke-room-1" });
+    expect(shown[0].options).toMatchObject({ body: banner.body, tag: "yoke-room-1", renotify: true });
     shown[0].onclick!(new Event("click"));
     expect(env.focus).toHaveBeenCalled();
     expect(shown[0].close).toHaveBeenCalled();
@@ -56,27 +56,22 @@ describe("a browser notification for the Mac's banner", () => {
     expect(Fake.requestPermission).toHaveBeenCalledOnce();
     expect(mayAskForNotifications(env)).toBe(false);
   });
+
+  it("takes a browser that refuses to ask as a no", async () => {
+    const { env, Fake } = notifications("default");
+    Fake.requestPermission.mockRejectedValueOnce(new Error("blocked"));
+    expect(await askForNotifications(env)).toBe("denied");
+  });
 });
 
-describe("the unread count in the browser", () => {
-  it("puts the count in front of the tab's title and takes it off at none", () => {
-    expect(countedTitle("Yoke", 3)).toBe("(3) Yoke");
-    expect(countedTitle("(3) Yoke", 5)).toBe("(5) Yoke");
-    expect(countedTitle("(5) Yoke", null)).toBe("Yoke");
-    expect(countedTitle("(5) Yoke", 0)).toBe("Yoke");
-  });
-
-  it("badges an installed app's icon too", () => {
+describe("the unread count on an installed web app's icon", () => {
+  it("is set to the count and cleared at none, where the browser has a badge", () => {
     const nav = { setAppBadge: vi.fn(async () => {}), clearAppBadge: vi.fn(async () => {}) };
-    const doc = { title: "Yoke" };
-    showCount(2, { doc, nav });
-    expect(doc.title).toBe("(2) Yoke");
+    showAppBadge(2, nav);
     expect(nav.setAppBadge).toHaveBeenCalledWith(2);
-    showCount(null, { doc, nav });
-    expect(doc.title).toBe("Yoke");
-    expect(nav.clearAppBadge).toHaveBeenCalled();
-    showCount(1, { doc, nav: {} });
-    expect(doc.title).toBe("(1) Yoke");
+    showAppBadge(0, nav);
+    expect(nav.clearAppBadge).toHaveBeenCalledOnce();
+    expect(() => showAppBadge(1, {})).not.toThrow();
   });
 });
 
@@ -103,15 +98,5 @@ describe("the web app's bridge", () => {
     } finally {
       vi.unstubAllGlobals();
     }
-  });
-
-  it("counts unread in the tab's title", async () => {
-    document.title = "Yoke";
-    const b = await bridge();
-    await b.invoke("set_badge", { count: 4 });
-    expect(document.title).toBe("(4) Yoke");
-    await b.invoke("set_badge", { count: null });
-    expect(document.title).toBe("Yoke");
-    b.dispose();
   });
 });

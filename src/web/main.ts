@@ -3,6 +3,7 @@ import { browserEnv, type WebAuthConfig } from "./auth";
 import { createWebClient, takeSignInInvite } from "./client";
 import { parseSharedItem, sharedItemFragment, SHARED_ITEM_AFTER_SIGN_IN, takeStartupLinks } from "./sharedItemLink";
 import { installBridge } from "./tauri";
+import { showAppBadge } from "./attention";
 import "./shell.css";
 
 const callbackPath = "/oauth/callback";
@@ -114,6 +115,7 @@ async function bootWeb() {
       case "set_badge": {
         const count = Number(args.count);
         document.title = count > 0 ? `(${count}) Yoke` : "Yoke";
+        showAppBadge(count);
         return undefined as T;
       }
       case "web_forget": {

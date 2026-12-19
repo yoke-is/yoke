@@ -9,7 +9,7 @@ const LAST = 'yoke.web.project';
 const LIST_FRESH = 30_000;
 const LIST_WAIT = 3_000;
 import { readableEvents } from './channels';
-import { showBanner, showCount, type WebBanner } from './attention';
+import { showBanner, type WebBanner } from './attention';
 /** The transport boundary; the shell injects sign-in and confirmation UI. */
 export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () => string, relay: string, trusted: string[],
   channel = typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('yoke-room-forgotten') : undefined) {
@@ -324,9 +324,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       }
       case 'stop_state': result = { stopped: false, running: [], kitchens: [], settled: true }; break;
       case 'agent_aliases': result = []; break;
-      case 'log_ui': break;
+      case 'log_ui': case 'set_badge': break;
       case 'notify': if (typeof window !== 'undefined') showBanner(args as WebBanner, payload => emit('attention://open', payload)); break;
-      case 'set_badge': if (typeof document !== 'undefined') showCount(args.count); break;
       default: throw { kind: 'not_in_browser', message: 'This is not available in the browser. Use Yoke for Mac.' };
     }
     return result as T;
