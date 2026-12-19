@@ -46,7 +46,7 @@ pub enum Visibility {
     Members,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Snapshot {
     pub kind: Kind,
     pub id: String,
@@ -530,7 +530,7 @@ impl Shares {
         target: &Target,
         visibility: Visibility,
         hide: bool,
-        snapshot: Option<&Snapshot>,
+        snapshot: &dyn Fn() -> Result<Snapshot, String>,
         room: &Room,
         api: &Api,
         may_send: &dyn Fn() -> bool,
@@ -561,10 +561,11 @@ impl Shares {
         )
         .level();
         let reseal = target.kind != Kind::Message && new != old;
-        let snapshot = match snapshot {
-            Some(snapshot) => Some(snapshot),
-            None if reseal => return Err(NO_LINK.into()),
-            None => None,
+        // Hiding more needs the item's words before anything is sent; hiding less reads them only
+        // after the link is narrowed, so a tracker that can't be read never holds a narrowing back.
+        let widened = match reseal && new > old {
+            true => Some(snapshot()?),
+            false => None,
         };
         shares[at].pending_visibility = Some(visibility);
         self.save(&shares)?;
@@ -574,13 +575,17 @@ impl Shares {
             }
             Ok(())
         };
-        let publish = |shares: &mut Vec<Saved>| -> Result<(), String> {
-            let Some(snapshot) = snapshot.filter(|_| reseal) else {
+        let publish = |shares: &mut Vec<Saved>, read: Option<Snapshot>| -> Result<(), String> {
+            if !reseal {
                 return Ok(());
+            }
+            let snapshot = match read {
+                Some(snapshot) => snapshot,
+                None => snapshot()?,
             };
             let share = &shares[at];
             let redaction = redaction(visibility, hide, &share.host, &share.who, &share.names);
-            let (plain, level) = snapshot_bytes(target, snapshot, &share.who, &redaction)?;
+            let (plain, level) = snapshot_bytes(target, &snapshot, &share.who, &redaction)?;
             let key = B64.decode(&share.key).map_err(|_| LOCAL_READ.to_string())?;
             api.replace_item_share(&share.id, &seal(&key, &plain)?, level, may_send)?;
             shares[at].digest = fingerprint(&plain);
@@ -588,11 +593,15 @@ impl Shares {
             Ok(())
         };
         if new > old {
-            publish(&mut shares)?;
+            publish(&mut shares, widened)?;
             patch(&shares)?;
         } else {
             patch(&shares)?;
-            publish(&mut shares)?;
+            // Narrowed, the relay still holds the more hidden text, which is safe to show. The
+            // refresh loop seals the item again for its new readers when this can't yet.
+            if publish(&mut shares, None).is_err() {
+                shares[at].refresh_pending = true;
+            }
         }
         shares[at].visibility = visibility;
         shares[at].hide = hide;
@@ -614,6 +623,39 @@ impl Shares {
             self.log(&shares[at], "item_hide", undo);
         }
         shares[at].view().ok_or_else(|| NO_LINK.into())
+    }
+
+    /// The project's people as the window knows them now. Hide sensitive data goes on hiding everyone
+    /// the link has known (someone who left included) and starts hiding someone who joined since;
+    /// the refresh loop seals the item again when that changes what it shows.
+    pub fn learn_people(
+        &self,
+        project: &str,
+        target: &Target,
+        room: &Room,
+        host: Option<String>,
+        names: &[String],
+    ) -> Result<(), String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shares = self.load()?;
+        let Some(at) = live_at(&shares, project, target, room) else {
+            return Ok(());
+        };
+        let share = &mut shares[at];
+        let mut changed = host.is_some() && host != share.host;
+        if host.is_some() {
+            share.host = host;
+        }
+        for name in names {
+            if !share.names.contains(name) && share.host.as_ref() != Some(name) {
+                share.names.push(name.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.save(&shares)?;
+        }
+        Ok(())
     }
 
     pub fn revoke(
@@ -1189,7 +1231,7 @@ mod tests {
                 &target,
                 Visibility::Anyone,
                 false,
-                Some(&selected),
+                &|| Ok(selected.clone()),
                 &room,
                 &api,
                 active,
@@ -1750,7 +1792,7 @@ mod tests {
                 &target,
                 Visibility::Anyone,
                 false,
-                Some(&snapshot),
+                &|| Ok(snapshot.clone()),
                 &room,
                 &api,
                 &|| true
@@ -1772,7 +1814,7 @@ mod tests {
                 &target,
                 Visibility::Members,
                 false,
-                None,
+                &|| Err("no tracker".into()),
                 &room,
                 &api,
                 &|| true,
@@ -2090,7 +2132,7 @@ mod tests {
                     &target,
                     visibility,
                     hide,
-                    Some(&snapshot),
+                    &|| Ok(snapshot.clone()),
                     &room,
                     &api,
                     &|| true,
@@ -2212,7 +2254,7 @@ mod tests {
                     &target,
                     Visibility::Anyone,
                     false,
-                    None,
+                    &|| Err("no tracker".into()),
                     &room,
                     &api,
                     &|| true
@@ -2227,7 +2269,7 @@ mod tests {
                 &target,
                 Visibility::Members,
                 true,
-                None,
+                &|| Err("no tracker".into()),
                 &room,
                 &api,
                 &|| true,
@@ -2238,5 +2280,125 @@ mod tests {
         assert!(store
             .needs_new_link(PROJECT, &target, Visibility::Anyone, true, &room)
             .unwrap());
+    }
+
+    #[test]
+    fn a_link_narrows_even_when_the_tracker_cant_be_read_and_is_sealed_again_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(4, |at, _| match at {
+            0 => reply("201 Created", ""),
+            _ => reply("204 No Content", ""),
+        });
+        let (target, snapshot) = sensitive(Kind::Task);
+        let store = Shares::new(dir.path().into());
+        let link = store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                false,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let _ = incoming(&requests);
+        let unreadable = || -> Result<Snapshot, String> { Err("tracker unavailable".into()) };
+        // Hiding more can't go ahead without the words: nothing is sent and nothing is pending.
+        let err = store.set_visibility(
+            PROJECT,
+            &target,
+            Visibility::Anyone,
+            true,
+            &unreadable,
+            &room,
+            &api,
+            &|| true,
+        );
+        assert!(err.is_err());
+        assert!(requests.recv_timeout(Duration::from_millis(200)).is_err());
+        assert!(store
+            .get(PROJECT, &target, &room)
+            .unwrap()
+            .unwrap()
+            .pending
+            .is_none());
+        // Narrowing goes through on the PATCH alone; the relay keeps the hidden text meanwhile.
+        let narrowed = store
+            .set_visibility(
+                PROJECT,
+                &target,
+                Visibility::Members,
+                true,
+                &unreadable,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        assert!(narrowed.visibility == Visibility::Members);
+        assert_eq!(
+            incoming(&requests).split(' ').next(),
+            Some("PATCH"),
+            "only the PATCH was sent"
+        );
+        assert!(requests.recv_timeout(Duration::from_millis(200)).is_err());
+        // The next pass of the refresh loop seals it for members, as it is.
+        assert!(store
+            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .unwrap());
+        let put = body(&incoming(&requests));
+        assert_eq!(put["level"], "none");
+        assert!(strings(&decrypt(&link, put["sealed"].as_str().unwrap())).contains("Dana Example"));
+    }
+
+    #[test]
+    fn someone_who_joined_after_the_link_was_made_is_hidden_from_then_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(2, |at, _| match at {
+            0 => reply("201 Created", ""),
+            _ => reply("204 No Content", ""),
+        });
+        let (target, mut snapshot) = item(Kind::Task, "Pair with Quill Latecomer on it");
+        snapshot.host = Some("Hollis Quent".into());
+        let store = Shares::new(dir.path().into());
+        let link = store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let sealed = body(&incoming(&requests));
+        assert!(strings(&decrypt(&link, sealed["sealed"].as_str().unwrap())).contains("Quill"));
+        // Unchanged people change nothing; a new one is hidden at the next pass.
+        store
+            .learn_people(PROJECT, &target, &room, Some("Hollis Quent".into()), &[])
+            .unwrap();
+        assert!(!store
+            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .unwrap());
+        store
+            .learn_people(
+                PROJECT,
+                &target,
+                &room,
+                Some("Hollis Quent".into()),
+                &["Quill Latecomer".into(), "Hollis Quent".into()],
+            )
+            .unwrap();
+        assert!(store
+            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .unwrap());
+        let put = body(&incoming(&requests));
+        let page = strings(&decrypt(&link, put["sealed"].as_str().unwrap()));
+        assert!(!page.contains("Quill"), "{page}");
+        assert!(!page.contains("Latecomer"), "{page}");
     }
 }

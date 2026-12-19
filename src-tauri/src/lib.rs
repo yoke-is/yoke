@@ -6149,6 +6149,7 @@ async fn item_share_members_apart(r: RoomsState<'_>, id: String) -> R<bool> {
 
 /// What the window sends to seal an item for a link: a message's own words and sender, and the
 /// names the project answers to and its people's full names, for its mentions and Hide sensitive data.
+#[derive(Clone)]
 struct ItemShareWords {
     title: String,
     text: String,
@@ -6302,19 +6303,17 @@ async fn item_share_visibility(
                 &id, &target, &snapshot, visibility, hide, &room, &api, &may_send,
             );
         }
-        let snapshot = match target.kind {
-            item_shares::Kind::Message => None,
-            _ => Some(item_share_snapshot(&bridge, &id, &target, words)?),
+        if let Some(people) = &words.people {
+            let host = Some(share_host_name(&bridge));
+            shares.learn_people(&id, &target, &room, host, people)?;
+        }
+        // Read from the tracker only when the link is sealed again for its new readers.
+        let snapshot = || match target.kind {
+            item_shares::Kind::Message => Err(MESSAGE_GONE.to_string()),
+            _ => item_share_snapshot(&bridge, &id, &target, words.clone()),
         };
         shares.set_visibility(
-            &id,
-            &target,
-            visibility,
-            hide,
-            snapshot.as_ref(),
-            &room,
-            &api,
-            &may_send,
+            &id, &target, visibility, hide, &snapshot, &room, &api, &may_send,
         )
     })
     .await
