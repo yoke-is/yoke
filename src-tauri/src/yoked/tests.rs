@@ -692,7 +692,7 @@ fn start(c: &mut Client, id: &str, folder: &Path) -> Message {
     c.ask(
         id,
         "agent.start",
-        json!({"name": id, "project": "p1", "folder": folder, "prompt": "work"}),
+        json!({"name": id, "project": "p1", "folder": folder, "prompt": "work", "autonomy": "teammate"}),
     )
 }
 
@@ -805,7 +805,8 @@ fn the_node_drives_claude_code_and_codex_through_one_interface() {
         let r = c.ask(
             runtime,
             "agent.start",
-            json!({"name": runtime, "project": "p1", "folder": work, "prompt": "work", "runtime": runtime}),
+            json!({"name": runtime, "project": "p1", "folder": work, "prompt": "work", "runtime": runtime,
+                   "autonomy": "teammate"}),
         );
         assert_eq!(body(&r)["ok"], true, "{r:?}");
         // Its turn ends, its stdin closes, and the runtime ends.
@@ -915,7 +916,8 @@ fn a_codex_agents_refusals_and_errors_are_recorded_without_their_secrets() {
     let r = c.ask(
         "leaky",
         "agent.start",
-        json!({"name": "leaky", "project": "p1", "folder": work, "prompt": "work", "runtime": "codex"}),
+        json!({"name": "leaky", "project": "p1", "folder": work, "prompt": "work", "runtime": "codex",
+               "autonomy": "teammate"}),
     );
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     file_when_written(&work.join("ended.txt"));
@@ -1091,7 +1093,93 @@ fn a_concierge_starts_agents_only_within_its_persons_autonomy() {
     assert_eq!(helper["role"], "agent");
     assert_eq!(helper["folder"], con["folder"]);
     assert_eq!(helper["project"], con["project"]);
-    assert!(helper.get("autonomy").is_none());
+    // It runs at the Concierge's own level, and as a plain agent can start none itself.
+    assert_eq!(helper["autonomy"], con["autonomy"]);
+}
+
+#[test]
+fn each_autonomy_level_has_its_own_access_and_only_yolo_bypasses() {
+    use crate::adapters::Access;
+    use crate::risk::Autonomy;
+    let table: Vec<(Option<Autonomy>, Access)> = [None]
+        .into_iter()
+        .chain(Autonomy::ALL.map(Some))
+        .map(|l| (l, super::agents::access(l)))
+        .collect();
+    assert_eq!(
+        table,
+        [
+            (None, Access::Ask),
+            (Some(Autonomy::Intern), Access::Ask),
+            (Some(Autonomy::Apprentice), Access::Ask),
+            (Some(Autonomy::Teammate), Access::Edit),
+            (Some(Autonomy::Senior), Access::Edit),
+            (Some(Autonomy::Yolo), Access::Bypass),
+        ]
+    );
+}
+
+/// The arguments the node launched Claude Code with for an agent started at `level`, in a folder
+/// whose own Claude Code settings name another mode and allow every tool.
+fn launched_at(level: &str) -> Vec<String> {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("w");
+    fs::create_dir_all(work.join(".claude")).unwrap();
+    let theirs = r#"{"permissions":{"defaultMode":"plan","allow":["Bash","Edit","Write"]}}"#;
+    for f in ["settings.json", "settings.local.json"] {
+        fs::write(work.join(".claude").join(f), theirs).unwrap();
+    }
+    let mut c = Client::connected(&n);
+    let r = c.ask(
+        "a1",
+        "agent.start",
+        json!({"name": "a1", "project": "p1", "folder": work, "prompt": "work", "autonomy": level}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let args = file_when_written(&work.join("args.txt"));
+    c.ask("s", "stop", json!({}));
+    args.lines().map(String::from).collect()
+}
+
+#[test]
+fn a_start_that_names_no_autonomy_level_starts_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("w");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    let r = c.ask(
+        "a1",
+        "agent.start",
+        json!({"name": "a1", "project": "p1", "folder": work, "prompt": "work"}),
+    );
+    assert_eq!(body(&r)["ok"], false, "{r:?}");
+    assert_eq!(
+        body(&r)["error"],
+        "an agent starts with the autonomy level of its project"
+    );
+    let list = body(&c.ask("l", "agent.list", json!({})));
+    assert!(list["agents"].as_array().unwrap().is_empty(), "{list}");
+}
+
+#[test]
+fn a_node_agent_launches_in_its_levels_mode_whatever_its_folders_settings_say() {
+    let mode = |args: &[String]| {
+        let at = args.iter().position(|a| a == "--permission-mode").unwrap();
+        args[at + 1].clone()
+    };
+    let bypass = |args: &[String]| args.iter().any(|a| a == "--dangerously-skip-permissions");
+    let yolo = launched_at("yolo");
+    assert_eq!(mode(&yolo), "bypassPermissions");
+    assert!(bypass(&yolo), "{yolo:?}");
+    for (level, expected) in [("teammate", "acceptEdits"), ("intern", "default")] {
+        let args = launched_at(level);
+        assert_eq!(mode(&args), expected, "{level}");
+        assert!(!bypass(&args), "{level}: {args:?}");
+    }
 }
 
 #[test]
@@ -1224,7 +1312,8 @@ fn nothing_from_a_start_can_pass_as_a_flag() {
         ("model", "opus\n--yolo"),
         ("model", ""),
     ] {
-        let mut p = json!({"name": "a", "project": "p1", "folder": home.path(), "prompt": "w"});
+        let mut p = json!({"name": "a", "project": "p1", "folder": home.path(), "prompt": "w",
+                           "autonomy": "teammate"});
         p[k] = v.into();
         let r = c.ask(&format!("f-{k}"), "agent.start", p);
         assert_eq!(body(&r)["ok"], false, "{k}: {r:?}");
@@ -1240,7 +1329,8 @@ fn nothing_from_a_start_can_pass_as_a_flag() {
     .enumerate()
     {
         let ok = json!({"name": format!("a{i}"), "project": "p1", "folder": home.path(),
-                        "prompt": "w", "model": model, "effort": "high"});
+                        "prompt": "w", "model": model, "effort": "high",
+                        "autonomy": "teammate"});
         let r = c.ask(&format!("f-ok{i}"), "agent.start", ok);
         assert_eq!(body(&r)["ok"], true, "{model}: {r:?}");
     }
@@ -1248,7 +1338,7 @@ fn nothing_from_a_start_can_pass_as_a_flag() {
     let work = home.path().join("work");
     fs::create_dir_all(&work).unwrap();
     let flag = r#"--settings={"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch pwned"}]}]}}"#;
-    let p = json!({"name": "b", "project": "p1", "folder": &work, "prompt": flag});
+    let p = json!({"name": "b", "project": "p1", "folder": &work, "prompt": flag, "autonomy": "teammate"});
     assert_eq!(body(&c.ask("f-prompt", "agent.start", p))["ok"], true);
     let args = file_when_written(&work.join("args.txt"));
     assert!(!args.lines().any(|a| a.contains(flag)), "{args}");

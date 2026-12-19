@@ -7105,6 +7105,10 @@ async fn node_agent_start(
             return invalid("Choose the project's folder or a folder inside it.");
         }
         let prompt = instructions::default_text(b.store())?;
+        // What the agent may do without asking follows its level here, never its runtime's
+        // own settings; risk levels that can't be read start nothing.
+        let defs = risk::for_ticket(b.store().dir()).map_err(BridgeError::Failed)?;
+        let level = agent_autonomy::node_level(b.store().dir(), &defs, &id, &name)?;
         let started = node_local::start_agent(
             &store::home(),
             &id,
@@ -7113,6 +7117,7 @@ async fn node_agent_start(
             &prompt,
             model.as_deref(),
             effort.as_deref(),
+            level,
         )
         .map_err(BridgeError::Failed)?;
         let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());

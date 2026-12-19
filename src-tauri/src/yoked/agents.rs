@@ -55,6 +55,18 @@ pub enum Role {
 /// person's model usage on work no person asked for.
 pub const START_RISK: Level = Level::Medium;
 
+/// What an agent at `level` may do without asking: nobody is there to answer, so Intern and
+/// Apprentice (and an agent given no level) only read and propose, Teammate and Senior may also
+/// edit files in their folder, and YOLO runs with every permission prompt bypassed. It comes from
+/// the level the agent was started at, never from the person's own runtime settings.
+pub fn access(level: Option<Autonomy>) -> adapters::Access {
+    match level {
+        None | Some(Autonomy::Intern | Autonomy::Apprentice) => adapters::Access::Ask,
+        Some(Autonomy::Teammate | Autonomy::Senior) => adapters::Access::Edit,
+        Some(Autonomy::Yolo) => adapters::Access::Bypass,
+    }
+}
+
 /// Whether a Concierge at `autonomy` may start an agent without the person: only when its level
 /// asks before acting at a risk above [`START_RISK`]. With no level set it may not.
 pub fn may_start(autonomy: Option<Autonomy>) -> bool {
@@ -81,7 +93,8 @@ pub struct Agent {
     pub runtime: String,
     #[serde(default)]
     pub role: Role,
-    /// A Concierge's autonomy, as the person set it when it started; it never changes after.
+    /// The autonomy it was started at, which chose its [`access`]; a Concierge's also says
+    /// whether it may start agents. It never changes after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
     pub life: Life,
@@ -164,8 +177,14 @@ impl Start {
                 self.runtime
             ));
         }
-        if self.role == Role::Concierge && self.autonomy.is_none() {
-            return Err("a Concierge starts with the autonomy its person chose".into());
+        // Its level chooses what it may do without asking, so a start that names none is
+        // refused rather than given one nobody chose.
+        if self.autonomy.is_none() {
+            return Err(match self.role {
+                Role::Concierge => "a Concierge starts with the autonomy its person chose",
+                Role::Agent => "an agent starts with the autonomy level of its project",
+            }
+            .into());
         }
         Ok(())
     }
@@ -179,6 +198,7 @@ impl Start {
             model: self.model.as_deref(),
             effort: self.effort.as_deref(),
             resume: None,
+            access: access(self.autonomy),
         }
     }
 }
