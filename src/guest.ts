@@ -342,7 +342,7 @@ export function welcome(start: () => void): HTMLElement {
         h("p", { class: "note" }, listFailed
           ? "Yoke couldn't load them from the server just now. Reload in a minute to try again."
           : `You're signed in as ${shownName(person)}. Projects you make or join show here. Someone can invite you by the email address you signed in with.`),
-        listFailed ? null : h("p", { class: "note" }, "A project on your Mac shows here once you share it from Yoke on that Mac. It opens fully here once it moves to Yoke's server.")) : null,
+        listFailed ? null : h("p", { class: "note" }, "A project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.")) : null,
       joinForm(enter),
       person
         ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))

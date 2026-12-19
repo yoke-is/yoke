@@ -384,7 +384,7 @@ describe('projects on the server', () => {
         return Response.json({ seq: 1, host: 'hana', channels: [{ id: 'general', name: 'General', agents: null, people: null }], tasks: [], requests: [], members: [], messages: [{ seq: 1, at: 1, by: 'hana', ref: 'general', data: { id: 'm1', text: 'hi' } }] });
       }) as typeof fetch,
     }, () => person, 'https://yoke.is', ['https://yoke.is']);
-    return { bridge, net, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
+    return { bridge, net, store, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
   }
 
   it('opens a joined project from the answer itself, whatever an older list still says', async () => {
@@ -447,6 +447,21 @@ describe('projects on the server', () => {
       await expect(f.bridge.invoke('guest_open', { room: kept.project })).rejects.toMatchObject({ message: "This project is still on Alice's Mac. It opens fully here once it moves to Yoke's server." });
       expect(await f.bridge.invoke('guest_view', {})).toBeNull();
     } finally { f.end(); }
+  });
+
+  it("shows a project still on a Mac from this browser's key to it, only for a relay it goes to", async () => {
+    for (const [relay, kept] of [['https://yoke.is', true], ['https://elsewhere.example', false]] as const) {
+      const f = await serverBridge();
+      const room = 'm'.repeat(32);
+      await f.store.write('A', { room, relay, key: 'key', name: 'Alice', member: 'mem-a', projectName: 'Garden' });
+      f.net.list = async () => ({ projects: [{ project: room, name: null, role: 'collaborator', admitted: true, host: 'Hana', onServer: false }], invites: [] });
+      try {
+        const listed = await f.bridge.invoke<{ name: string; on_mac?: true }[]>('list_projects', {});
+        expect(listed).toMatchObject([kept ? { id: room, name: 'Garden' } : { id: room, name: "Project on Hana's Mac", on_mac: true }]);
+        if (kept) expect(listed[0].on_mac).toBeUndefined();
+        else await expect(f.bridge.invoke('guest_open', { room })).rejects.toMatchObject({ message: "This project is still on Hana's Mac. It opens fully here once it moves to Yoke's server." });
+      } finally { f.end(); }
+    }
   });
 
   it('says the invite is gone, and opens nothing, when the server refuses it', async () => {
