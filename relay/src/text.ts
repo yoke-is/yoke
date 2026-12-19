@@ -8,6 +8,11 @@ export function personName(name: string): string {
   return /[^\s@]+@[^\s@]+/.test(name) ? "" : name;
 }
 
+/** What the host's app is told for someone with no name: released apps leave a person with an
+ *  empty name out of who can be Accountable or Responsible. */
+export const NO_NAME = "Someone with no name";
+export const hostsName = (name: string) => personName(name) || NO_NAME;
+
 /** A device name fit to show: one line, no brackets, at most 40 characters. */
 export function cleanName(s: string): string {
   return s

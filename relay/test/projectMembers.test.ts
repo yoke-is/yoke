@@ -50,10 +50,24 @@ it("never gives anyone an email address for a name, even someone Clerk has no na
   const { events } = (await p.api(vic, "GET", "/events")).body;
   expect(events.filter((e: Msg) => e.kind === "member").map((e: Msg) => e.ref)).toEqual(expect.arrayContaining([vic.user, nora.user, ed.user, lee.user]));
   expect(JSON.stringify(events)).not.toMatch(emailShaped);
-  // The host's room API, whose names the host's app passes on to everyone it shares the project with.
+  // What the host's app reads, and passes on to everyone it shares the project with, names them
+  // with a label: released apps leave someone with an empty name out of who can be Accountable.
+  const labelled = { [nora.user]: "Someone with no name", [ed.user]: "Someone with no name", [lee.user]: "Someone with no name" };
   const { members } = (await p.rooms("GET", "/members")).body;
-  expect(names(members)).toMatchObject({ [nora.user]: "", [ed.user]: "", [lee.user]: "" });
+  expect(names(members)).toMatchObject(labelled);
   expect(members.find((m: Msg) => m.id === nora.user).email).toBe(`${nora.user}@example.com`);
+  const host = await socket(p.room, p.host, 0, false);
+  await host.until((m) => m.type === "member" && m.member === lee.user && m.role === "viewer");
+  const told = host.got.filter((m) => m.type === "member" && m.name !== undefined);
+  expect(told.map((m) => m.member)).toEqual(expect.arrayContaining([nora.user, ed.user, lee.user]));
+  for (const m of told) expect(m.name, m.member).not.toMatch(emailShaped);
+  const latest = Object.fromEntries(told.map((m) => [m.member, m.name]));
+  expect(latest).toMatchObject(labelled);
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec(
+    "INSERT INTO join_requests (id, name, email, photo, share, created) VALUES ('user_asker1', 'asker@example.com', 'asker@example.com', NULL, 's1', 1)",
+  ));
+  const { requests } = (await p.rooms("GET", "/join-requests")).body;
+  expect(requests).toMatchObject([{ member: "user_asker1", name: "Someone with no name", email: "asker@example.com" }]);
 });
 
 it("tells the log's clients each time someone's place changes, once", async () => {
