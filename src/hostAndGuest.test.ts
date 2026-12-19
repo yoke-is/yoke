@@ -4,6 +4,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { GuestView } from "./app";
+import { SOON_BATCH } from "./renderSoon";
 import type { ChatEvent } from "./thread";
 import type { TextBox } from "./voice/textBox";
 
@@ -157,10 +158,15 @@ beforeAll(async () => {
   });
   await launch();
 }, 60_000);
-afterAll(() => {
+afterAll(async () => {
   stopAppTimers();
+  // The last test leaves a batched redraw waiting: once its time is up, nothing asks for a frame.
+  const frame = vi.fn();
+  vi.stubGlobal("requestAnimationFrame", frame);
+  await new Promise((done) => setTimeout(done, SOON_BATCH.ms + 200));
   [...quiet, timeouts, intervals].forEach((spy) => spy.mockRestore());
   vi.unstubAllGlobals();
+  expect(frame).not.toHaveBeenCalled();
 });
 
 it("keeps the Claude account picker attached and focused through a roster refresh", async () => {
@@ -455,15 +461,10 @@ describe("a Mac that hosts a project, removed from someone else's", () => {
   });
 });
 
-it("leaves no redraw waiting to run once the file ends", async () => {
+it("leaves a redraw waiting as the file ends, for afterAll to cancel", async () => {
   const { render } = await import("./app");
-  const { SOON, SOON_BATCH } = await import("./renderSoon");
+  const { SOON } = await import("./renderSoon");
   render();
   // Right after a redraw, a background read's redraw waits out the rest of SOON_BATCH.
   render(SOON);
-  stopAppTimers();
-  const frame = vi.fn();
-  vi.stubGlobal("requestAnimationFrame", frame);
-  await new Promise((done) => setTimeout(done, SOON_BATCH.ms + 50));
-  expect(frame).not.toHaveBeenCalled();
 });
