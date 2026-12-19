@@ -3963,6 +3963,32 @@ impl HostRoom {
         (frames, result)
     }
 
+    /// Send now the held messages of admitted members that would go without the host's Approve
+    /// if they came now: the host or the agent asked turned on YOLO, or let the member's requests
+    /// through, after they were held (or before this Mac's Yoke could tell). A Viewer's stay for
+    /// the host to answer.
+    pub fn release_passing(&mut self, sous: &dyn Sous) -> Vec<Frame> {
+        let ahead: BTreeMap<(String, String), Approval> = (self.room.held.iter())
+            .filter(|h| {
+                self.member(&h.member)
+                    .is_some_and(|m| m.admitted && m.role != RoomRole::Viewer)
+            })
+            .filter_map(|h| {
+                let approval = self.passes(&h.member, h.cook.as_deref(), sous)?;
+                Some(((h.member.clone(), h.id.clone()), approval))
+            })
+            .collect();
+        if ahead.is_empty() {
+            return Vec::new();
+        }
+        let key = |h: &Held| (h.member.clone(), h.id.clone());
+        let (frames, result) = self.release(|h| ahead.get(&key(h)).cloned(), sous);
+        if let Err(e) = result {
+            eprintln!("yoke: sending held messages that no longer wait: {e}");
+        }
+        frames
+    }
+
     /// Send one held message now (the host approved it).
     pub fn approve(
         &mut self,
@@ -6412,6 +6438,51 @@ pub(crate) mod tests {
         let held: Vec<_> = h.room.held.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(held, ["c2"]);
         assert_eq!(sous.to_cook.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_message_held_before_the_agent_was_at_yolo_goes_once_it_is() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let ask = serde_json::json!({"text": "@app hi", "cook": "app"});
+        let out = h.on_frame(send(&h, 1, "m1", "c1", ask), &sous, &sam());
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        assert!(h.release_passing(&sous).is_empty(), "still waits");
+        assert_eq!(h.room.held.len(), 1);
+        // Turned on after it was held, as by a host whose older Yoke held it.
+        autonomy(d.path(), "app", crate::risk::Autonomy::Yolo);
+        let out = h.release_passing(&sous);
+        let acked = acks(&h, &out);
+        assert!(
+            acked.iter().any(|a| matches!(a, Ack::Sent { .. })),
+            "{acked:?}"
+        );
+        assert!(h.room.held.is_empty());
+        assert_eq!(sous.to_cook.borrow().len(), 1);
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(saved.room.held.is_empty());
+        // Once only.
+        assert!(h.release_passing(&sous).is_empty());
+        assert_eq!(sous.to_cook.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_held_message_from_someone_not_let_in_or_a_viewer_still_waits() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.room.auto_approve = false;
+        autonomy(d.path(), "app", crate::risk::Autonomy::Yolo);
+        let ask = serde_json::json!({"text": "@app hi", "cook": "app"});
+        h.on_frame(send(&h, 1, "m1", "c1", ask), &sous, &sam());
+        assert!(h.release_passing(&sous).is_empty(), "not let in yet");
+        h.room.members[0].admitted = true;
+        h.room.members[0].role = RoomRole::Viewer;
+        assert!(h.release_passing(&sous).is_empty(), "a Viewer");
+        assert_eq!(h.room.held.len(), 1);
+        assert!(sous.to_cook.borrow().is_empty());
     }
 
     #[test]
