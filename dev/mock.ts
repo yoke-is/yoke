@@ -2958,6 +2958,12 @@ mockIPC(async (cmd, args) => {
         efforts: ["low", "medium", "high", "xhigh", "max"],
         saved: mockModels.get(JSON.stringify([a.id, a.backend])) ?? {},
       };
+    case "node_agent_start": {
+      await new Promise((r) => setTimeout(r, 400));
+      return `mock-${a.name}`;
+    }
+    case "node_agent_stop":
+      return "cancelled";
     case "agent_hire": {
       await new Promise((r) => setTimeout(r, 800));
       if (hireMode === "error") throw { kind: "failed", message: "command failed: kitchen hire on local: no running kitchen" };
