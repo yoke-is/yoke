@@ -148,7 +148,15 @@ pub fn run(
 /// `agent.stop`: end the agent's whole process tree. The outcome is the response's result; it
 /// fails only when some process of the agent still runs.
 fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
-    let found = shared.lock().agents.get(id).cloned();
+    let found = {
+        let mut s = shared.lock();
+        let found = s.agents.get(id).cloned();
+        // One still being spawned is marked, and its start ends it once it has a pid.
+        if found.as_ref().is_some_and(|a| a.life == Life::Starting) {
+            let _ = s.agents.set(id, Life::Stopped, None, None);
+        }
+        found
+    };
     let (outcome, ended) = agents::stop(found.as_ref(), shared.grace);
     let name = serde_json::to_value(outcome).expect("serializable");
     let name = name.as_str().unwrap_or("");
@@ -166,6 +174,9 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
         )
     }
 }
+
+/// Why a start fails when its agent was stopped before it had a pid.
+pub const STOPPED_STARTING: &str = "It was stopped while it was starting.";
 
 /// `agent.start`: spawn the agent as its request `id`, with its per-agent connection served on a
 /// thread of its own and its exit recorded when it comes.
@@ -188,13 +199,20 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     if let Err(e) = adapter.check(&shared.path) {
         return (State::Failed, e);
     }
-    let output = {
-        let mut s = shared.lock();
-        if let Err(e) = s.agents.begin(id, &start) {
-            return (State::Failed, format!("couldn't save the agent: {e}"));
-        }
-        s.agents.output(id)
-    };
+    if let Err(e) = shared.lock().agents.begin(id, &start) {
+        return (State::Failed, format!("couldn't save the agent: {e}"));
+    }
+    spawn_begun(shared, id, &start, adapter)
+}
+
+/// Spawn agent `id`, already saved as `starting`, and serve it.
+fn spawn_begun(
+    shared: &Arc<Shared>,
+    id: &str,
+    start: &Start,
+    adapter: &dyn adapters::Adapter,
+) -> (State, String) {
+    let output = shared.lock().agents.output(id);
     let want = start.want(id);
     let launch = match adapter.launch(output.parent().expect("in a folder"), &want) {
         Ok(l) => l,
@@ -216,6 +234,7 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         }
     };
     let pid = sp.child.id() as i32;
+    let asked = s.agents.get(id).is_some_and(|a| a.life == Life::Stopped);
     if let Err(e) = s.agents.set(id, Life::Running, Some(pid), None) {
         eprintln!("yoked: couldn't save agent {id}: {e}");
     }
@@ -223,12 +242,18 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     let _ = s.record(
         json!({"kind": "agent.started", "agent": id, "name": agent.name, "project": agent.project}),
     );
-    // A Stop that came while it was being spawned didn't see it running: it ends now.
+    // A Stop, its own or global, that came while it was being spawned didn't see it running: it
+    // ends now.
     let late = s.stopped();
     drop(s);
-    if late {
+    if late || asked {
         stop_agent(shared, id);
-        return (State::Failed, server::STOPPED.into());
+        let why = if late {
+            server::STOPPED
+        } else {
+            STOPPED_STARTING
+        };
+        return (State::Failed, why.into());
     }
     // An agent already gone fails this write; its exit is recorded below all the same.
     if let Ok(live) = Live::open(Session::new(adapter.protocol(&want)), sp.stdin.clone()) {

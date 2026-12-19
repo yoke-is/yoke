@@ -1,7 +1,9 @@
 //! `yoked` end to end: a real client on the node's real socket, with a stand-in kitchen.
 
+use super::agents::{Agent, Life, Start};
 use super::call::{self, Timing};
 use super::contract::{Message, PROTOCOL_MAX, PROTOCOL_MIN};
+use super::done::State;
 use super::kitchen::Kitchen;
 use super::server::{Server, Step, STOPPED};
 use super::Shared;
@@ -1047,4 +1049,165 @@ fn agents_get_the_login_path_else_the_nodes_own_then_the_tools() {
     // A login shell's PATH comes first: here sh, which prints the PATH it was given.
     let p = super::agents_path("/bin/sh", "/from-node:/usr/bin:/bin", "/k");
     assert!(p.ends_with(":/k") && p.contains("/usr/bin"), "{p}");
+}
+
+/// An agent's tools that only count the reports.
+#[derive(Default)]
+struct CountReports(Mutex<usize>);
+
+impl super::agents::Tools for CountReports {
+    fn report(&self, _: Value) {
+        *self.0.lock().unwrap() += 1;
+    }
+
+    fn start(&self, _: &Agent, _: &str, _: &str, _: &str) -> Result<String, String> {
+        Err("no".into())
+    }
+}
+
+fn an_agent(id: &str) -> Agent {
+    Agent {
+        id: id.into(),
+        name: id.into(),
+        project: "p1".into(),
+        folder: "/".into(),
+        runtime: "claude".into(),
+        role: Default::default(),
+        autonomy: None,
+        life: Life::Running,
+        pid: None,
+        code: None,
+        at: 0,
+    }
+}
+
+/// Write `total` bytes with no newline to `to`: whether every byte went before the other end
+/// closed.
+fn wrote_all(mut to: UnixStream, total: usize) -> bool {
+    to.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+    let chunk = vec![b'x'; 64 * 1024];
+    (0..total / chunk.len()).all(|_| to.write_all(&chunk).is_ok())
+}
+
+#[test]
+fn an_agent_line_over_the_limit_ends_its_connection_before_it_is_read_whole() {
+    let (node_end, agent_end) = UnixStream::pair().unwrap();
+    let tools = Arc::new(CountReports::default());
+    let t = tools.clone();
+    // one-shot: serves one test connection until it closes.
+    let served = std::thread::spawn(move || {
+        super::agents::serve_agent(node_end, an_agent("a1"), t.as_ref())
+    });
+    assert!(
+        !wrote_all(agent_end, 64 * super::contract::MAX_LINE),
+        "the node read 64 MiB of one line"
+    );
+    served.join().unwrap();
+}
+
+#[test]
+fn a_client_line_over_the_limit_ends_its_connection_before_it_is_read_whole() {
+    let d = tempfile::tempdir().unwrap();
+    let n = node(d.path(), Arc::default(), Timing::default());
+    let c = Client::connected(&n);
+    assert!(
+        !wrote_all(c.out, 64 * super::contract::MAX_LINE),
+        "the node read 64 MiB of one line"
+    );
+}
+
+#[test]
+fn an_agents_reports_are_capped_each_and_in_all() {
+    use super::agents::{REPORTS_MAX, REPORT_MAX};
+    let (node_end, agent_end) = UnixStream::pair().unwrap();
+    let tools = Arc::new(CountReports::default());
+    let t = tools.clone();
+    // one-shot: serves one test connection until it closes.
+    std::thread::spawn(move || super::agents::serve_agent(node_end, an_agent("a1"), t.as_ref()));
+    let mut out = agent_end.try_clone().unwrap();
+    let mut answers = BufReader::new(agent_end);
+    let mut ask = |text: &str| -> Value {
+        let m = Message::request("r", "report", json!({ "text": text }));
+        writeln!(out, "{}", m.to_line()).unwrap();
+        let mut line = String::new();
+        answers.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    assert_eq!(
+        ask(&"x".repeat(REPORT_MAX + 1))["ok"],
+        false,
+        "one too long"
+    );
+    let full = "x".repeat(REPORT_MAX);
+    for i in 0..REPORTS_MAX / REPORT_MAX {
+        assert_eq!(ask(&full)["ok"], true, "report {i}");
+    }
+    assert_eq!(ask("one more")["ok"], false, "past the agent's total");
+    assert_eq!(*tools.0.lock().unwrap(), REPORTS_MAX / REPORT_MAX);
+}
+
+#[test]
+fn an_agents_output_log_keeps_only_its_first_part() {
+    let mut from = std::io::Cursor::new(vec![b'x'; 100]);
+    let mut to = Vec::new();
+    super::agents::keep_output(&mut from, &mut to, 10);
+    assert!(to.starts_with(&[b'x'; 10]), "{to:?}");
+    assert!(!to[10..].contains(&b'x'), "past the limit: {to:?}");
+    assert_eq!(from.position(), 100, "the rest is still read");
+}
+
+#[test]
+fn the_agents_fd_survives_exec_even_when_it_is_already_that_fd() {
+    use std::os::fd::AsRawFd;
+    let (a, b) = UnixStream::pair().unwrap();
+    let cloexec = |fd: i32| unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC != 0;
+    assert!(cloexec(a.as_raw_fd()), "std opens sockets close-on-exec");
+    super::agents::onto(a.as_raw_fd(), a.as_raw_fd()).unwrap();
+    assert!(!cloexec(a.as_raw_fd()), "onto itself");
+    super::agents::onto(a.as_raw_fd(), b.as_raw_fd()).unwrap();
+    assert!(!cloexec(b.as_raw_fd()), "onto another fd");
+}
+
+#[test]
+fn a_roster_that_doesnt_read_is_kept_aside_not_saved_over() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("agents");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("agents.json"), "{not json").unwrap();
+    let a = super::agents::Agents::open(d.path()).unwrap();
+    assert!(a.list().is_empty());
+    let kept: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.starts_with("agents.json.bad-"))
+        .collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(fs::read_to_string(dir.join(&kept[0])).unwrap(), "{not json");
+}
+
+#[test]
+fn an_agent_stopped_while_it_is_starting_is_ended_once_it_has_a_pid() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let start: Start = serde_json::from_value(
+        json!({"name": "a1", "project": "p1", "folder": work, "prompt": "work"}),
+    )
+    .unwrap();
+    n.shared.lock().agents.begin("a1", &start).unwrap();
+    let (state, outcome) = super::stop_agent(&n.shared, "a1");
+    assert_eq!((state, outcome.as_str()), (State::Done, "unconfirmed"));
+
+    let adapter = crate::adapters::adapter("claude").unwrap();
+    let (state, why) = super::spawn_begun(&n.shared, "a1", &start, adapter);
+    assert_eq!(
+        (state, why.as_str()),
+        (State::Failed, super::STOPPED_STARTING)
+    );
+    let a = n.shared.lock().agents.get("a1").cloned().unwrap();
+    assert_eq!(a.life, Life::Stopped);
+    let pid = a.pid.expect("it was spawned");
+    assert!(!super::tree::session_runs(pid), "{pid} runs on");
 }
