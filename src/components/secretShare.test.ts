@@ -435,3 +435,56 @@ it("says a link for anyone made before Hide sensitive data still shows its text,
   expect(dialog.textContent).not.toContain("Made before Hide sensitive data");
   expect(hideBox(dialog)?.checked).toBe(true);
 });
+
+const stream = { title: "Launch plan", stream: true };
+
+it("for a live stream, locks Hide sensitive data on for anyone with the link and shows none for members", async () => {
+  // A host who unticked Hide for item links still can't stream unhidden.
+  localStorage.setItem("yoke.secret-share.hide", JSON.stringify({ anyone: false }));
+  const actions = service();
+  const dialog = open(stream, actions);
+  expect(dialog.getAttribute("aria-label")).toBe("Live stream this project");
+  expect(hideBox(dialog)?.checked).toBe(true);
+  expect(hideBox(dialog)?.disabled).toBe(true);
+  choose(dialog, "members");
+  expect(hideBox(dialog)).toBeNull();
+  expect(dialog.textContent).toContain("Only signed-in project members can watch.");
+  choose(dialog, "anyone");
+  expect(hideBox(dialog)?.checked).toBe(true);
+  button(dialog, "Create link").click();
+  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone", true, expect.any(AbortSignal)));
+});
+
+it("for a live stream, makes a members stream with no Hide and never offers to open it to anyone", async () => {
+  const actions = service();
+  const dialog = open(stream, actions);
+  choose(dialog, "members");
+  button(dialog, "Create link").click();
+  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledOnce());
+  expect(actions.createLink.mock.calls[0][0]).toBe("members");
+  await vi.waitFor(() => expect(visibility(dialog).querySelector<HTMLOptionElement>('option[value="anyone"]')!.disabled).toBe(true));
+  expect(dialog.textContent).toContain("stop this live stream and start a new one");
+});
+
+it("for a live stream, says Only you when the project's links are apart from its members", () => {
+  const dialog = open({ ...stream, membersApart: true, link: { url, visibility: "members", hide: false } }, service());
+  expect(visibility(dialog).querySelector('option[value="members"]')!.textContent).toBe("Only you");
+  expect(dialog.textContent).toContain("Only you can watch.");
+});
+
+it("stops a live stream only after confirmation, and says Stopping… until the server confirms", async () => {
+  const actions = service();
+  actions.revokeLink.mockRejectedValueOnce(new Error("still stopping"));
+  const dialog = open({ ...stream, link: { url, visibility: "anyone", hide: true } }, actions);
+  button(dialog, "Stop live stream").click();
+  const confirmation = dialog.querySelector('dialog[open][aria-label="Stop this live stream?"]');
+  expect(confirmation?.textContent).toContain("Everyone watching loses it");
+  expect(actions.revokeLink).not.toHaveBeenCalled();
+  button(dialog, "Stop").click();
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Stopping…"));
+  expect(dialog.querySelector<HTMLInputElement>('input[aria-label="Secret link"]')!.hidden).toBe(true);
+  button(dialog, "Stop live stream").click();
+  button(dialog, "Stop").click();
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Live stream stopped."));
+  expect(actions.revokeLink).toHaveBeenCalledTimes(2);
+});
