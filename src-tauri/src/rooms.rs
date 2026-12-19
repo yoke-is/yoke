@@ -1083,22 +1083,25 @@ impl Rooms {
     }
 
     /// Revoke every secret link of the project room and withdraw every single-use invite still
-    /// open, each logged as `revoke_link` logs it. How many closed; an error once any failed,
-    /// after trying the rest.
-    pub fn revoke_all_links(&self, project: &str) -> Result<usize, String> {
+    /// open, each logged as `revoke_link` logs it. How many of each closed; an error once any
+    /// failed, after trying the rest and logging those that closed.
+    pub fn revoke_all_links(&self, project: &str) -> Result<RevokedAll, String> {
         let now = crate::chat::now_ms();
         let (closed, failed) = self.with(project, |h, _, api| {
             (h.revoke_all_links(api, api, now), Vec::new())
         })?;
+        let mut n = RevokedAll::default();
         for v in &closed {
             if v.reusable {
+                n.links += 1;
                 let undo = "create a new link for this role";
                 self.log_link(project, "revoke", &v.id, Some(v.role), undo);
             } else {
+                n.invites += 1;
                 self.log_link(project, "withdraw", &v.id, None, "invite them again");
             }
         }
-        failed.map_or(Ok(closed.len()), Err)
+        failed.map_or(Ok(n), Err)
     }
 
     /// Admit on `member`'s request to join: a single-use Viewer invite, emailed to them by the
@@ -1685,6 +1688,13 @@ const OLD_LINK_GONE: &str = "That link no longer lets anyone in.";
 
 /// Asked for the old links of a project whose room never moved.
 const NOT_MOVED: &str = "This project's sharing didn't move from another server.";
+
+/// How many secret links and single-use invites Revoke all links closed.
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct RevokedAll {
+    pub links: usize,
+    pub invites: usize,
+}
 
 /// A secret link of the room a project moved from. Never the link itself.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -2935,6 +2945,82 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["action"], "email_unconfirmed");
         assert_eq!(lines[0]["undo"], "withdraw the invite");
+    }
+
+    #[test]
+    fn revoking_all_links_logs_each_one_closed_and_says_when_one_could_not_be() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let kept = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for tcp in l.incoming() {
+                let mut tcp = tcp.unwrap();
+                let request = read_whole(&mut tcp);
+                let invite = |id: &str, reusable: bool, used: bool| serde_json::json!({"id": id, "role": "viewer", "reusable": reusable, "used": used});
+                let reply = if request.starts_with("POST ") {
+                    let made = serde_json::json!({"id": "i1", "secret": "s3cret", "role": "viewer", "email": false});
+                    json_reply("201 Created", &made.to_string())
+                } else if request.starts_with("GET ") {
+                    let list = serde_json::json!({"invites": [
+                        invite("i1", false, false),
+                        invite("stray", true, false),
+                        invite("bad", false, false),
+                        invite("used", false, true),
+                    ]});
+                    json_reply("200 OK", &list.to_string())
+                } else if request.contains("/invites/bad ") {
+                    json_reply("500 Internal Server Error", "{}")
+                } else {
+                    json_reply("200 OK", "{}")
+                };
+                kept.lock().unwrap().push(request);
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
+        let d = tempfile::tempdir().unwrap();
+        let r = hosting(d.path(), &base);
+        r.invite("p", None, None, RoomRole::Viewer, None).unwrap();
+        assert!(r.revoke_all_links("p").is_err(), "one couldn't be closed");
+        let deleted: Vec<String> = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|q| q.starts_with("DELETE "))
+            .map(|q| {
+                q.split_whitespace()
+                    .nth(1)
+                    .unwrap()
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .into()
+            })
+            .collect();
+        let mut deleted = deleted;
+        deleted.sort_unstable();
+        assert_eq!(
+            deleted,
+            ["bad", "i1", "stray"],
+            "it tried the rest after one failed"
+        );
+        let lines = link_log(d.path()).0;
+        let mut logged: Vec<_> = lines
+            .iter()
+            .map(|x| {
+                let s = |k: &str| x[k].as_str().unwrap().to_string();
+                (s("link"), s("action"), s("undo"))
+            })
+            .collect();
+        logged.sort_unstable();
+        let line = |l: &str, a: &str, u: &str| (l.to_string(), a.to_string(), u.to_string());
+        assert_eq!(
+            logged,
+            [
+                line("i1", "withdraw", "invite them again"),
+                line("stray", "revoke", "create a new link for this role"),
+            ]
+        );
     }
 
     #[test]

@@ -30,11 +30,19 @@ export function joinedText(joined: number | null): string {
   return joined === 0 ? "No one yet" : `${joined} joined`;
 }
 
-/** What Revoke all links says once `n` links closed. */
-export function revokedAllNote(n: number): string {
-  if (n === 0) return "No link was open, so none was revoked.";
-  const them = n === 1 ? "1 link revoked. No one else can join with it." : `${n} links revoked. No one else can join with them.`;
-  return `${them} People already in the project stay until you remove them.`;
+/** How many secret links and single-use invites Revoke all links closed. */
+export interface RevokedAll {
+  links: number;
+  invites: number;
+}
+
+/** What Revoke all links says once it closed `n`. */
+export function revokedAllNote(n: RevokedAll): string {
+  const count = (k: number, one: string) => (k === 1 ? `1 ${one}` : `${k} ${one}s`);
+  const parts = [n.links ? count(n.links, "secret link") : "", n.invites ? count(n.invites, "invite") : ""].filter(Boolean);
+  if (!parts.length) return "Nothing was open, so nothing was revoked.";
+  const them = n.links + n.invites === 1 ? "it" : "them";
+  return `${parts.join(" and ")} revoked. No one else can join with ${them}. People already in the project stay until you remove them.`;
 }
 
 /** One invite in the Share dialog's history, as `room_invites` lists it. Never the link. */

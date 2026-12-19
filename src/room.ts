@@ -13,7 +13,7 @@ import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
-import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView } from "./shareLogic";
+import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { beadLabel } from "./boardLogic";
 import { oldLinks } from "./components/oldLinks";
@@ -433,7 +433,9 @@ function revokeLink(p: Project, l: LinkView) {
 function revokeAll(p: Project) {
   signedIn(sharing(p), () =>
     void runSignedIn(p, async () => {
-      const n = await call<number>("room_links_revoke_all", { id: p.id });
+      // When one fails, `run` reads the room again, which reads the invites again: those that
+      // closed before it show as revoked.
+      const n = await call<RevokedAll>("room_links_revoke_all", { id: p.id });
       edited(p.id);
       links.set(p.id, []);
       void loadInvites(p);

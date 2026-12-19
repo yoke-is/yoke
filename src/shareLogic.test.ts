@@ -16,10 +16,12 @@ describe("share logic", () => {
     expect(linkOn("https://yoke.is/join/r#k=K&i=S", "yoke-1.2")).toBe("https://yoke.is/join/r#k=K&i=S&b=yoke-1.2");
     expect(linkOn("https://yoke.is/join/r#k=K&i=S", "yoke-1.2", "c2")).toBe("https://yoke.is/join/r#k=K&i=S&b=yoke-1.2&c=c2");
   });
-  it("says how many links Revoke all links closed, and that the people in stay", () => {
-    expect(revokedAllNote(0)).toBe("No link was open, so none was revoked.");
-    expect(revokedAllNote(1)).toBe("1 link revoked. No one else can join with it. People already in the project stay until you remove them.");
-    expect(revokedAllNote(3)).toBe("3 links revoked. No one else can join with them. People already in the project stay until you remove them.");
+  it("says how many links and invites Revoke all links closed, and that the people in stay", () => {
+    const stay = " People already in the project stay until you remove them.";
+    expect(revokedAllNote({ links: 0, invites: 0 })).toBe("Nothing was open, so nothing was revoked.");
+    expect(revokedAllNote({ links: 1, invites: 0 })).toBe(`1 secret link revoked. No one else can join with it.${stay}`);
+    expect(revokedAllNote({ links: 0, invites: 1 })).toBe(`1 invite revoked. No one else can join with it.${stay}`);
+    expect(revokedAllNote({ links: 3, invites: 2 })).toBe(`3 secret links and 2 invites revoked. No one else can join with them.${stay}`);
   });
   it("says who joined, and nothing when the relay couldn't count", () => {
     expect([joinedText(0), joinedText(1), joinedText(4), joinedText(null)]).toEqual(["No one yet", "1 joined", "4 joined", ""]);

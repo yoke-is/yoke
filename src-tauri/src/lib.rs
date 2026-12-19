@@ -6209,9 +6209,9 @@ async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<bool
 }
 
 /// Revoke every secret link of the project room and withdraw every invite to it still open:
-/// nobody else joins through any of them. How many closed. People already in stay.
+/// nobody else joins through any of them. How many of each closed. People already in stay.
 #[tauri::command]
-async fn room_links_revoke_all(r: RoomsState<'_>, id: String) -> R<usize> {
+async fn room_links_revoke_all(r: RoomsState<'_>, id: String) -> R<rooms::RevokedAll> {
     on_rooms(r, move |r| r.revoke_all_links(&id)).await
 }
 
