@@ -147,6 +147,11 @@ describe("Attention", () => {
     a.observe("G", [], sam, me);
     const banner = a.observe("G", [sent("a"), answer("a", "@Sam first"), sent("b"), answer("b", "@Sam second")], sam, me);
     expect(banner).toMatchObject({ title: "Dragon mentioned you (+1 more)", body: "@Sam second", message: "b#0" });
+    // One mention among other news names no more; a later answer in a turn is its own reply.
+    const b = new Attention();
+    b.observe("G", [], sam, me);
+    const later = [sent("c"), answer("c", "First look."), { ...answer("c", "@Sam over to you"), file: "c.2.md" } as ChatEvent, sent("d")];
+    expect(b.observe("G", later, sam, me)).toMatchObject({ title: "Dragon mentioned you", message: "c#1" });
   });
 
   it("tells the viewer a Concierge post or a bot's answer to someone else mentioned them", () => {
@@ -187,15 +192,20 @@ it("a click on a mention banner opens the message it is about", async () => {
   const shown = vi.fn();
   showMessagesWith(shown);
   Object.assign(state, { projects: [] });
-  vi.mocked(listen).mockClear();
-  watchBanners(() => []);
-  const open = vi.mocked(listen).mock.calls[0][1] as (e: { payload: { thread: string; message?: string | null } }) => void;
-  open({ payload: { thread: "G", message: "b#0" } });
-  expect(shown).toHaveBeenCalledWith("G", "b#0");
-  shown.mockClear();
-  open({ payload: { thread: "G", message: null } });
-  expect(shown).not.toHaveBeenCalled();
-  vi.unstubAllGlobals();
+  try {
+    vi.mocked(listen).mockClear();
+    watchBanners(() => []);
+    const open = vi.mocked(listen).mock.calls[0][1] as (e: { payload: { thread: string; message?: string | null } }) => void;
+    open({ payload: { thread: "G", message: "b#0" } });
+    expect(shown).toHaveBeenCalledWith("G", "b#0");
+    shown.mockClear();
+    open({ payload: { thread: "G", message: null } });
+    expect(shown).not.toHaveBeenCalled();
+  } finally {
+    showMessagesWith(() => {});
+    delete (state as { projects?: unknown }).projects;
+    vi.unstubAllGlobals();
+  }
 });
 
 describe("daily checklist interruptions", () => {
