@@ -852,16 +852,15 @@ describe("remote agents", () => {
     expect([agentChatLogOpen("ph"), agentChatLogOpen("p")]).toEqual([true, false]);
   });
 
-  it("converts a remote project to a remote agent and back; a local one offers neither", async () => {
+  it("never offers to turn a project into a Mac or a Mac into a project", async () => {
     const { agentsPanel } = await import("./agentsPanel");
-    click([...agentsPanel(repo as never).querySelectorAll("button")].find((b) => b.textContent === "Show it with your Macs")!);
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "site", agent: true }));
-    click(agentsPanel(ph as never).querySelector(".remote-switch button"));
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "ph", agent: false }));
-    await vi.waitFor(() => expect(app.loadProjects).toHaveBeenCalledTimes(2));
-    expect(agentsPanel(p as never).querySelector(".remote-switch")).toBeNull();
+    for (const shown of [repo, ph, p]) {
+      const panel = agentsPanel(shown as never);
+      expect(panel.querySelector(".remote-switch")).toBeNull();
+      expect(panel.textContent).not.toContain("rather than a repo");
+      expect(panel.textContent).not.toContain("Add to Projects list");
+    }
     app.state.role = "guest";
-    expect(agentsPanel(repo as never).querySelector(".remote-switch")).toBeNull();
     expect(agentsPanel(p as never).querySelector(".remote-mac .more-btn")).toBeNull();
   });
 
@@ -871,15 +870,15 @@ describe("remote agents", () => {
     const items = [...agentsPanel(p as never).querySelectorAll(".remote-mac [role=menuitem]")];
     expect(items.map((i) => [i.querySelector(".menu-label")?.textContent, i.querySelector(".menu-hint")?.textContent])).toEqual([
       ["Rename", "Change its name in Yoke"],
-      ["Forget", "Remove it from Yoke; imac keeps it"],
+      ["Forget this Mac", "Remove it from Yoke; imac keeps its agents"],
     ]);
-    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Rename", "Forget"]);
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Rename", "Forget this Mac"]);
   });
 
   it("forgets a remote agent from its Mac's row, after asking", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     click(agentsPanel(p as never).querySelector(".remote-mac .more-btn"));
-    click([...agentsPanel(p as never).querySelectorAll(".remote-mac [role=menuitem]")].find((b) => b.getAttribute("aria-label") === "Forget")!);
+    click([...agentsPanel(p as never).querySelectorAll(".remote-mac [role=menuitem]")].find((b) => b.getAttribute("aria-label") === "Forget this Mac")!);
     const ask = agentsPanel(p as never).querySelector(".remote-mac .ask-del")!;
     expect(ask.textContent).toContain("Forget Pool House iMac?");
     click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
@@ -958,12 +957,7 @@ describe("remote agents", () => {
     agentsPanel(p as never);
     app.state.selected = "ph";
     expect(agentsPanel(ph as never).querySelector(".remote-switch .back")).toBeNull();
-    app.state.selected = "p";
-    const note = agentsPanel(ph as never).querySelector(".remote-switch")!;
-    expect(note.textContent).toContain("Shown with your Macs, not in Projects.");
-    click([...note.querySelectorAll("button")].find((b) => b.textContent === "Add to Projects list")!);
-    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("set_remote_agent", { id: "ph", agent: false }));
-    app.state.role = "guest";
+    // With no way back, the Mac's panel carries no note at all.
     expect(agentsPanel(ph as never).querySelector(".remote-switch")).toBeNull();
   });
 });

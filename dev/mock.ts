@@ -1694,10 +1694,6 @@ mockIPC(async (cmd, args) => {
       save(load().map((p) => (p.id === a.id ? { ...p, improving: Boolean(a.on) } : p)));
       return load().find((p) => p.id === a.id);
     }
-    case "set_remote_agent": {
-      save(load().map((p) => (p.id === a.id ? { ...p, remote_agent: Boolean(a.agent) } : p)));
-      return find(a.id);
-    }
     case "front_desks":
       return Object.fromEntries(mockFrontDesks);
     case "set_front_desk":

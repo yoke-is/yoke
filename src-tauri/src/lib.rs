@@ -378,7 +378,6 @@ const HOST_ONLY: &[&str] = &[
     "set_front_desk",
     "set_improving",
     "set_plow_home",
-    "set_remote_agent",
     "set_tool_path",
     "setup_install",
     "setup_open",
@@ -1587,11 +1586,6 @@ async fn set_front_desk(b: State<'_, Bridge>, id: String, cook: Option<String>) 
         Ok(b.set_front_desk(&project, cook.as_deref())?)
     })
     .await
-}
-
-#[tauri::command]
-async fn set_remote_agent(b: State<'_, Bridge>, id: String, agent: bool) -> R<Project> {
-    blocking(&b, move |b| Ok(b.store().set_remote_agent(&id, agent)?)).await
 }
 
 #[tauri::command]
@@ -8335,7 +8329,6 @@ pub fn run() {
             set_chief,
             front_desks,
             set_front_desk,
-            set_remote_agent,
             set_improving,
             remove_project,
             list_kitchens,

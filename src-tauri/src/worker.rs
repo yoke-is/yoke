@@ -1308,14 +1308,23 @@ pub fn act(
                 let p = if let Some(p) = old {
                     p.clone()
                 } else {
-                    b.store().add_project(
+                    // A Mac, not a project: it shows with the person's Macs in every project,
+                    // whatever its folder, and only New project makes a project.
+                    let p = b.store().add_project(
                         &target.name,
                         &target.folder,
                         KitchenRef {
                             host: target.host.clone(),
                             name: engine.id.clone(),
                         },
-                    )?
+                    )?;
+                    match b.store().set_remote_agent(&p.id, true) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            let _ = b.store().remove_project(&p.id);
+                            return Err(e.into());
+                        }
+                    }
                 };
                 all.push(Connection {
                     host: target.host.clone(),
@@ -2700,6 +2709,10 @@ printf '%s\n' "$!" > "$1/helper""#,
         )
         .unwrap();
         assert_eq!(again.phase, "running");
+        // The Mac it set up shows with the person's Macs in every project, never as a project.
+        let made = bridge.store().load_projects().unwrap().unwrap_or_default();
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].remote_agent, Some(true));
         assert_eq!(
             std::fs::read_to_string(&log)
                 .unwrap()
