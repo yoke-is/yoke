@@ -12,6 +12,7 @@ pub mod kitchen;
 pub mod log;
 pub mod server;
 pub mod watch;
+pub mod wip;
 
 use server::Server;
 use std::sync::atomic::{AtomicBool, Ordering};
