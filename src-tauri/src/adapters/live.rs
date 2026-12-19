@@ -25,7 +25,8 @@ impl<W: Write> Live<W> {
     }
 
     pub fn interrupt(&self) -> io::Result<()> {
-        self.with(true, Session::interrupt)
+        // Nothing to end in an agent that can take nothing.
+        self.with(false, Session::interrupt)
     }
 
     /// Read the agent's stdout until it ends, answering it and handing on each event.
@@ -47,7 +48,7 @@ impl<W: Write> Live<W> {
     }
 
     /// A line that didn't go leaves the session waiting on a turn the agent never got, so it
-    /// breaks off. `taking` asks for a message to go: it fails while the agent can take none.
+    /// breaks off. `taking` asks for a message to go, which fails while the agent can take none.
     fn with(&self, taking: bool, f: impl FnOnce(&mut Session) -> Vec<String>) -> io::Result<()> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let (session, stdin) = &mut *inner;

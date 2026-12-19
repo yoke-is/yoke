@@ -396,4 +396,5 @@ fn a_broken_agent_takes_no_more_messages() {
         live.send("hi").is_err(),
         "queued for an agent that can't take it"
     );
+    assert!(live.interrupt().is_ok(), "nothing to end is no failure");
 }
