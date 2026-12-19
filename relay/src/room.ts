@@ -130,6 +130,9 @@ export interface Frame {
   admitted?: true;
   /** On a `member` frame: they left while waiting for Admit, and are no longer a member. */
   left?: true;
+  /** On a `member` frame for someone who just redeemed one: how they came in, so the host's app
+   *  needn't guess which kind of invite it was. */
+  by?: "link" | "reusable" | "address";
 }
 
 /** `remote` is the room creator on their phone: same person as the host, but not the host's app. */
@@ -1301,7 +1304,7 @@ export class Room extends DurableObject<RoomEnv> {
     // read the invites again on it. Only a move or a changed profile repeats their admission, as
     // before: the host acts on that.
     if (moved || changed || was?.invite !== invite.id) {
-      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, invite: invite.id, ...(photo && { photo }), ...(admitted && (moved || changed) && { admitted: true }), ...(removed && { returning: true }) });
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, invite: invite.id, by, ...(photo && { photo }), ...(admitted && (moved || changed) && { admitted: true }), ...(removed && { returning: true }) });
       await this.schedule();
     }
     await this.listFor(member);

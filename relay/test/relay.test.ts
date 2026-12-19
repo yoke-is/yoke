@@ -2067,7 +2067,7 @@ describe("sockets", () => {
     const host = await authed(room, hostToken, 1);
     const ac = await authed(room, a.token, 1);
     const b = await guest(r, { admit: false, name: "Bo" });
-    expect(await host.next()).toEqual({ v: 1, seq: 2, from: "relay", type: "member", body: "", member: b.member, name: "Bo Lovelace", email: "bo@example.com", role: "collaborator", invite: expect.any(String) });
+    expect(await host.next()).toEqual({ v: 1, seq: 2, from: "relay", type: "member", body: "", member: b.member, name: "Bo Lovelace", email: "bo@example.com", role: "collaborator", invite: expect.any(String), by: "link" });
     await ac.quiet();
   });
 

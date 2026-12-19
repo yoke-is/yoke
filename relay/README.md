@@ -364,7 +364,10 @@ room key, so this frame is plain, and the details sit beside an empty body:
 ```
 
 `name` and `email` are Clerk's, from the membership lookup; `role` is the invite's.
-Someone with a photo also has `photo`, its address. When a recheck of a connected
+A frame for someone who just redeemed an invite also names it (`invite`, its id) and says how
+they came in (`by`): `link` for a single-use invite, `reusable` for a reusable link, or `address`
+for an email invite to a project on the server, which lets its address's owner in with no Admit.
+A recheck's frame has neither. Someone with a photo also has `photo`, its address. When a recheck of a connected
 member finds another name or photo in Clerk, the host gets the frame again, with the
 role they have and no `admitted`, so a change reaches it within about 5 minutes.
 It is sent again when a member redeems another invite with a different role, and
