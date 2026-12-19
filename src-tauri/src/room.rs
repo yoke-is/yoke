@@ -8500,6 +8500,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_name_a_guest_sets_after_joining_names_their_next_message() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let renamed = r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m1","name":"Mark Ku","role":"collaborator"}"#;
+        assert!(h.on_frame(relay_frame(renamed), &sous, &sam()).is_empty());
+        let body = serde_json::json!({"text": "hi"});
+        let out = h.on_frame(send(&h, 2, "m1", "c1", body), &sous, &sam());
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]), "{out:?}");
+        assert_eq!(sous.sent.borrow()[0].1, Author::guest("m1", "Mark Ku"));
+    }
+
+    #[test]
     fn claiming_the_host_role_or_another_target_still_makes_a_guest_ticket_here() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
