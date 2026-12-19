@@ -1,8 +1,8 @@
 // Links for anyone made before Hide sensitive data still show their item's original text. A
 // message's link is never sealed again; a task's or epic's is sealed at the floor once a refresh
 // can read it. One notice above the window lists them, each with Revoke, and reads the list
-// again each minute, so a link sealed since leaves it. Nothing is revoked until the host presses
-// Revoke. The core lists them (`Shares::made_before` in item_shares.rs).
+// again on a render once it is a minute old, so a link sealed since leaves it. Nothing is
+// revoked until the host presses Revoke. The core lists them (`Shares::made_before`).
 
 import { call, render, state } from "../app";
 import { controlContext, withContext } from "../context";
@@ -83,7 +83,10 @@ export function madeBeforeLabel(l: MadeBefore, projectName: string): string {
 export function madeBeforeBar(): HTMLElement | null {
   if (!reading && (list === undefined || Date.now() - readAt >= MADE_BEFORE_REREAD_MS)) void rereadMadeBefore();
   // A removed project's links are revoked at launch (`Shares::forget_removed`), not from here.
-  const shown = list?.filter((l) => state.projects.some((p) => p.id === l.project));
+  const shown = list?.flatMap((l) => {
+    const p = state.projects.find((p) => p.id === l.project);
+    return p ? [{ ...l, name: p.name }] : [];
+  });
   if (!shown?.length) return note ? h("div", { class: "made-before-bar", role: "status" }, h("p", {}, note), closeNote()) : null;
   const message = shown.map(keyOf).sort().join("\n");
   if (isClosed(SLOT, message)) return null;
@@ -96,8 +99,7 @@ export function madeBeforeBar(): HTMLElement | null {
     { class: "made-before-bar", role: "region", "aria-label": "Links made before Hide sensitive data" },
     h("div", { class: "made-before-head" }, h("p", {}, lead, " Revoke any you no longer want open."), closeControl(SLOT, message, "Close this notice")),
     ...shown.map((l) => {
-      const name = state.projects.find((p) => p.id === l.project)?.name ?? "";
-      const label = madeBeforeLabel(l, name);
+      const label = madeBeforeLabel(l, l.name);
       const busy = revoking.has(keyOf(l));
       const go = withContext(button(busy ? "Revoking…" : "Revoke", () => void revoke(l), "link"), controlContext(`Revoke the link to ${label}`));
       (go as HTMLButtonElement).disabled = busy;
