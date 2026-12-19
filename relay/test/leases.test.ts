@@ -185,4 +185,12 @@ describe("Stop", () => {
     }
     expect(thrown(() => leases.allow("ana", "t-1"))).toEqual(refused("not_stopped"));
   }));
+
+  it("stays the first requester's after another Mac takes the work over", () => within(({ leases, clock }) => {
+    leases.take(ana, "t-1", "app", "carol");
+    clock.now += 10 * MINUTE;
+    leases.take(ben, "t-1", "web", "ben");
+    expect(leases.stop("carol", "t-1")).toEqual({ task: "t-1", outcome: null });
+    expect(leases.stops(ben)).toEqual([{ task: "t-1", fence: 2 }]);
+  }));
 });

@@ -96,8 +96,9 @@ export class Leases {
     return this.sql.exec<Row>("SELECT * FROM leases WHERE task = ?", task).toArray()[0];
   }
 
-  /** Leases `task` to the node for its `agent`, as `requester` asked. The caller has checked that the
-   *  node's person may work in the project and that the task is there to be done. */
+  /** Leases `task` to the node for its `agent`, as `requester` asked. A takeover keeps the first
+   *  requester, who can still stop the work. The caller has checked that the node's person may work
+   *  in the project and that the task is there to be done. */
   take(by: Node, task: string, agent: string, requester: string): Lease {
     const was = this.row(task);
     if (was && was.state !== "board") throw new LeaseRefused(was.state, 409);
@@ -105,7 +106,7 @@ export class Leases {
     const expires = this.now() + this.lasts();
     this.sql.exec(
       `INSERT INTO leases (task, state, user, node, agent, requester, fence, expires) VALUES (?1, 'leased', ?2, ?3, ?4, ?5, ?6, ?7)
-       ON CONFLICT (task) DO UPDATE SET state = 'leased', user = ?2, node = ?3, agent = ?4, requester = ?5, fence = ?6, expires = ?7, outcome = NULL`,
+       ON CONFLICT (task) DO UPDATE SET state = 'leased', user = ?2, node = ?3, agent = ?4, fence = ?6, expires = ?7, outcome = NULL`,
       task, by.user, by.node, agent, requester, fence, expires,
     );
     const from = was && (was.user !== by.user || was.node !== by.node) ? { from: { user: was.user, node: was.node, agent: was.agent } } : {};
