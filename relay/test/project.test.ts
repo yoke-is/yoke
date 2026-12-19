@@ -18,7 +18,8 @@ describe("tasks on the server", () => {
     const read = (await p.api(ada, "GET", task)).body;
     expect(read.task).toMatchObject({ title: "Ship it", priority: 1, status: "closed", created_by: "moss", closed_at: expect.any(String), seq: made.body.seq + 1 });
     expect(read.comments).toMatchObject([{ by: ada.user, data: { text: "Done." } }]);
-    expect((await p.api(ada, "GET", "/tasks")).body.tasks).toEqual([read.task]);
+    expect((await p.api(ada, "GET", "/tasks")).body).toMatchObject({ tasks: [read.task], comments: { [made.body.id]: 1 } });
+    expect(read.changes.map((e: any) => [e.seq, e.data.status])).toEqual([[2, "open"], [3, "closed"]]);
     const { events } = (await p.api(ada, "GET", "/events?since=0")).body;
     expect(events.map((e: any) => [e.seq, e.kind, e.by, e.agent])).toEqual([[1, "member", "server", undefined], [2, "task", ada.user, "moss"], [3, "task", p.host.user, undefined], [4, "comment", ada.user, undefined]]);
     // The event says what changed, not the whole task again.
@@ -80,19 +81,20 @@ describe("tasks on the server", () => {
     }
     // An earlier try that stopped half way leaves nothing behind.
     await p.api(p.host, "POST", "/import", { tasks: [{ id: "stale", title: "Stale" }], first: true });
-    expect((await p.api(p.host, "POST", "/import", { tasks: tasks.slice(0, 1), first: true })).body).toEqual({ tasks: 1, comments: 1 });
-    expect((await p.api(p.host, "POST", "/import", { tasks: tasks.slice(1) })).body).toEqual(held);
+    const started = (await p.api(p.host, "POST", "/import", { tasks: tasks.slice(0, 1), first: true })).body;
+    expect(started).toEqual({ tasks: 1, comments: 1, import: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    expect((await p.api(p.host, "POST", "/import", { tasks: tasks.slice(1) })).body).toEqual({ ...held, import: started.import });
     expect((await p.api(p.host, "GET", "/import")).body).toEqual({ tasks: [tasks[0], { ...tasks[1], comments: [] }], next: null });
 
     // Until it is finished with the counts that were compared, nothing has moved and the old copy stays.
-    expect((await p.api(p.host, "POST", "/import/finish", { tasks: 1, comments: 1 })).body).toEqual({ error: "import_differs" });
+    expect((await p.api(p.host, "POST", "/import/finish", { import: started.import, tasks: 1, comments: 1 })).body).toEqual({ error: "import_differs" });
     expect((await p.api(p.host, "POST", "/tasks", { title: "Early" })).body).toEqual({ error: "tasks_not_here" });
     expect((await p.api(ada, "GET", "/tasks")).body.tasks).toEqual([]);
     expect(await kinds()).toEqual(["beads", "event"]);
 
     const id = requestId();
-    expect((await p.api(p.host, "POST", "/import/finish", { id, ...held })).body).toEqual({ ...held, seq: 4 });
-    expect((await p.api(p.host, "POST", "/import/finish", { id, ...held })).body).toEqual({ ...held, seq: 4 });
+    expect((await p.api(p.host, "POST", "/import/finish", { id, import: started.import, ...held })).body).toEqual({ ...held, seq: 4 });
+    expect((await p.api(p.host, "POST", "/import/finish", { id, import: started.import, ...held })).body).toEqual({ ...held, seq: 4 });
     expect(await kinds()).toEqual(["event"]);
     old.send({ type: "beads", body: "sealed board" });
     expect(await old.until((m) => m.type === "error")).toMatchObject({ error: "tasks_on_server" });
@@ -104,6 +106,34 @@ describe("tasks on the server", () => {
     // It happens once.
     for (const path of ["/import", "/import/finish"]) expect((await p.api(p.host, "POST", path, { tasks: [] })).body).toEqual({ error: "tasks_on_server" });
     expect((await p.api(p.host, "GET", "/tasks")).body.tasks).toHaveLength(2);
+  });
+
+  it("refuses a finish that names no import, an older one, or counts it didn't receive, and keeps the sealed copy", async () => {
+    const p = await project({ moved: false });
+    const old = await socket(p.room, p.host, 0, false);
+    await old.until((m) => m.type === "hello");
+    old.send({ type: "beads", body: "sealed board" });
+    const sealed = () => runInDurableObject(p.stub, (_, ctx) => ctx.storage.sql.exec("SELECT 1 FROM frames WHERE json_extract(frame, '$.type') = 'beads'").toArray().length);
+    await vi.waitFor(async () => expect(await sealed()).toBe(1));
+    const finish = async (body: Record<string, unknown>) => (await p.api(p.host, "POST", "/import/finish", body)).body;
+
+    // Nothing sent: zero counts name no import.
+    expect(await finish({ tasks: 0, comments: 0 })).toEqual({ error: "import_unknown" });
+    const before = (await p.api(p.host, "POST", "/import", { tasks: [{ id: "a", title: "A" }], first: true })).body;
+    const now = (await p.api(p.host, "POST", "/import", { tasks: [{ id: "b", title: "B" }], first: true })).body;
+    expect(now.import).not.toEqual(before.import);
+    // An older import's id, a made-up one, none, and zero counts for what this one holds.
+    expect(await finish({ import: before.import, tasks: 1, comments: 0 })).toEqual({ error: "import_unknown" });
+    expect(await finish({ import: "not-an-import", tasks: 1, comments: 0 })).toEqual({ error: "import_unknown" });
+    expect(await finish({ tasks: 1, comments: 0 })).toEqual({ error: "import_unknown" });
+    expect(await finish({ import: now.import, tasks: 0, comments: 0 })).toEqual({ error: "import_differs" });
+    expect(await sealed()).toBe(1);
+    expect((await p.api(p.host, "POST", "/tasks", { title: "Early" })).body).toEqual({ error: "tasks_not_here" });
+
+    expect(await finish({ import: now.import, tasks: 1, comments: 0 })).toEqual({ tasks: 1, comments: 0, seq: 1 });
+    expect(await sealed()).toBe(0);
+    // The finished import's id is spent.
+    expect(await finish({ import: now.import, tasks: 1, comments: 0 })).toEqual({ error: "tasks_on_server" });
   });
 
   it("takes a batch whole or not at all, and names the task it refuses", async () => {

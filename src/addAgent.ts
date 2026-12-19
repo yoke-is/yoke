@@ -151,6 +151,26 @@ export function modelText(model?: string | null, effort?: string | null): string
  *  runs itself (`setup`), else `commands` to run in Terminal, one each. */
 export type Hire = { state: "hired" } | { state: "problem"; message: string; commands: string[]; setup: SetupFix | null };
 
+/** What an Owner guest's `guest_hire` came to: started, or waiting for the host's Approve. */
+export type GuestHire = { state: "added" | "waiting"; name: string };
+
+/** An Owner guest's new agent the host kept for their Approve, and how it went. */
+export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "added" } | { state: "refused"; error: string });
+
+/** What Add agents says about one of those. */
+export function heldHireText(x: HeldHire): string {
+  if (x.state === "waiting") return `${x.name} waits for the host's approval.`;
+  if (x.state === "added") return `The host approved ${x.name}. It shows under Agents when it's ready.`;
+  return `${x.name} wasn't added: ${x.error}`;
+}
+
+/** What Add agents says once the host's Yoke has answered `guest_hire`. */
+export function guestHireText(r: GuestHire): string {
+  return r.state === "added"
+    ? `Added ${r.name} on the host's Mac. It shows under Agents when it's ready.`
+    : `Asked the host to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
+}
+
 /** The Host setup steps Add agent can run in place of a command. */
 export type SetupFix = "claude" | "sign_in";
 
