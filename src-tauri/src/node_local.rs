@@ -304,8 +304,12 @@ fn follow(dir: &Path, want: &Want, missed: &dyn Fn(bool), log: &dyn Fn(&str)) {
         } else {
             json!({})
         };
+        // A node that ran here leaves its socket behind: yoked serves until it dies, so it never
+        // removes it. Agents can outlive one that crashed. With no socket no node ever ran here,
+        // so there are no agents of its own to stop.
+        let ran = dir.join(contract::CALL_SOCKET).exists();
         // The node answers a Stop only once its agents have ended, so until then they may run.
-        if stopped && !last {
+        if stopped && !last && ran {
             missed(true);
         }
         if !stopped {
@@ -325,13 +329,12 @@ fn follow(dir: &Path, want: &Want, missed: &dyn Fn(bool), log: &dyn Fn(&str)) {
                 missed(false);
                 continue;
             }
-            // A node that ran here leaves its socket behind, and agents can outlive one that
-            // crashed: until it is back to take the Stop they may run. With no socket no node
-            // ever ran here, so there are no agents of its own to stop.
+            // Until a node that ran here is back to take the Stop, its agents may run.
             Err(e) if e == NOT_RUNNING => {
-                let ran = dir.join(contract::CALL_SOCKET).exists();
                 missed(ran);
-                if ran && !std::mem::replace(&mut waiting, true) {
+                if !ran {
+                    waiting = false;
+                } else if !std::mem::replace(&mut waiting, true) {
                     log(&format!(
                         "this Mac's node isn't running; stop goes again every {} s until it is",
                         RETRY.as_secs()
@@ -508,9 +511,9 @@ mod tests {
         seen
     }
 
-    /// Wait up to 10 s for `done`.
+    /// Wait up to 20 s, four retries, for `done`.
     fn until(done: impl Fn() -> bool) {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + 4 * RETRY;
         while !done() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -648,8 +651,11 @@ mod tests {
         assert_eq!(
             *logged.lock().unwrap(),
             [
-                "this Mac's node isn't running; stop goes again every 5 s until it is",
-                "this Mac's node is back and took stop"
+                format!(
+                    "this Mac's node isn't running; stop goes again every {} s until it is",
+                    RETRY.as_secs()
+                ),
+                "this Mac's node is back and took stop".to_string()
             ],
             "one line while it retries, one when it is taken"
         );
@@ -660,12 +666,17 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
         let stop = std::sync::Arc::new(crate::stop::Stop::load(home.path()));
-        let logged: Seen = Default::default();
-        let (l, told) = (logged.clone(), std::sync::Arc::downgrade(&stop));
+        let (told, logged): (Seen, Seen) = Default::default();
+        let (t, l, s) = (
+            told.clone(),
+            logged.clone(),
+            std::sync::Arc::downgrade(&stop),
+        );
         let f = Follower::logging(
             d.path().to_path_buf(),
             move |missed| {
-                if let Some(stop) = told.upgrade() {
+                t.lock().unwrap().push(missed.to_string());
+                if let Some(stop) = s.upgrade() {
                     stop.set_node_unconfirmed(missed);
                 }
             },
@@ -673,8 +684,9 @@ mod tests {
         );
         stop.subscribe(move |stopped| f.set(stopped));
         stop.stop("key");
-        until(|| !stop.state().node_unconfirmed);
-        std::thread::sleep(Duration::from_millis(300));
+        // The first try, then the one RETRY later: neither names the node, even for a moment.
+        until(|| told.lock().unwrap().len() >= 2);
+        assert_eq!(*told.lock().unwrap(), ["false", "false"]);
         assert!(!stop.state().node_unconfirmed);
         assert!(logged.lock().unwrap().is_empty());
     }
