@@ -529,7 +529,60 @@ fn resume_deletes_stopped_json_and_a_second_yoked_finds_the_lock_held() {
     assert!(first.is_some());
     assert!(super::lock(&dir).unwrap().is_none());
     drop(first);
-    assert!(super::lock(&dir).unwrap().is_some());
+    assert!(lock_soon(&dir).is_some());
+}
+
+/// [`super::lock`] once every process that holds a copy of the last holder's file has let it go.
+/// The flock belongs to the open file, not the descriptor, and a child another test forks keeps a
+/// copy of every descriptor until it execs (Rust opens them close-on-exec), so for that moment a
+/// lock just dropped is still held.
+fn lock_soon(dir: &Path) -> Option<fs::File> {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let got = super::lock(dir).unwrap();
+        if got.is_some() || Instant::now() > until {
+            return got;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_dropped_lock_is_taken_again_once_a_child_forked_meanwhile_execs() {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let d = tempfile::tempdir().unwrap();
+    let first = super::lock(d.path()).unwrap().expect("the first lock");
+    let (mut ready, child_end) = UnixStream::pair().unwrap();
+    let fd = child_end.as_raw_fd();
+    let mut cmd = std::process::Command::new("/usr/bin/true");
+    // SAFETY: write and nanosleep are async-signal-safe.
+    unsafe {
+        cmd.pre_exec(move || {
+            libc::write(fd, b"r".as_ptr().cast(), 1);
+            let t = libc::timespec {
+                tv_sec: 3,
+                tv_nsec: 0,
+            };
+            libc::nanosleep(&t, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    // one-shot: one child spawned and waited for, joined when the scope ends.
+    std::thread::scope(|scope| {
+        let child = scope.spawn(move || cmd.spawn().unwrap().wait().unwrap());
+        let mut b = [0u8; 1];
+        ready.read_exact(&mut b).unwrap();
+        // The child, not yet exec'd, holds a copy of the lock's file.
+        drop(first);
+        assert!(
+            super::lock(d.path()).unwrap().is_none(),
+            "held by the child's copy"
+        );
+        assert!(lock_soon(d.path()).is_some(), "free once the child execs");
+        assert!(child.join().unwrap().success());
+    });
 }
 
 #[test]
