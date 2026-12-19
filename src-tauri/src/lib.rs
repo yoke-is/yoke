@@ -182,6 +182,7 @@ const HOST_ONLY: &[&str] = &[
     "nearby_macs",
     "node_agent_start",
     "node_agent_stop",
+    "node_agents",
     "orphan_previews",
     "orphan_take_down",
     "page_preview_share",
@@ -1546,12 +1547,15 @@ async fn remove_project(
     r: State<'_, Arc<rooms::Rooms>>,
     s: State<'_, Arc<stop::Stop>>,
     shares: ItemSharesState<'_>,
+    streams: StreamsState<'_>,
     id: String,
 ) -> R<Option<String>> {
     let r = Arc::clone(r.inner());
     let shares = Arc::clone(shares.inner());
+    let live_streams = Arc::clone(streams.inner());
     let bridge = Arc::clone(b.inner());
     let stop = Arc::clone(s.inner());
+    let stop_streams = Arc::clone(&stop);
     blocking(&b, move |b| {
         b.store()
             .remove_project_with_preview_cleanup(&id, &relay::base())?;
@@ -1600,6 +1604,7 @@ async fn remove_project(
         // unfinished close is finished at the next launch.
         // one-shot: finishes closing a removed project's room
         std::thread::spawn(move || {
+            end_streams(&live_streams, &stop_streams, live_streams.end_project(&id));
             if let Err(e) = r.close(&id, true) {
                 eprintln!("yoke: closing the removed project's room: {e}");
             }
@@ -6089,8 +6094,20 @@ async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
 
 /// Delete one of the signed-in person's rooms on the relay for good, and forget it here.
 #[tauri::command]
-async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
-    on_rooms(r, move |r| r.delete(&room)).await
+async fn room_delete(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    room: String,
+) -> R<()> {
+    let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
+    on_rooms(r, move |r| {
+        r.delete(&room)?;
+        // The relay deleted the room's streams with it; ending them here forgets their keys.
+        end_streams(&streams, &stop, streams.end_in_room(&room));
+        Ok(())
+    })
+    .await
 }
 
 /// A single-use invite link for someone who joins as `role`, Collaborator when not given
@@ -6198,6 +6215,32 @@ fn stream_api(streams: &streams::Streams, project: &str, id: &str) -> Result<rel
         .place(project, id)?
         .ok_or("That live stream has ended.")?;
     Ok(relay::Api::at(&relay, &room, relay::clerk_token()))
+}
+
+/// Ends the live streams `marked` picks (a project's, or a room's): they are marked in one save,
+/// so each is only ever ended from then on, then tried once at once, off the window's wait,
+/// through the relay and room each was made in. Like revoking a forgotten project's links, that
+/// try runs while everything is stopped: the person asked for it, and it only ends exposure. One
+/// the relay doesn't confirm is left to the background retry (its own thread), which waits for
+/// Resume. An error is only logged, so sharing still stops.
+fn end_streams(
+    streams: &Arc<streams::Streams>,
+    stop: &Arc<stop::Stop>,
+    marked: Result<Vec<(String, String)>, String>,
+) {
+    let marked = match marked {
+        Ok(m) if m.is_empty() => return,
+        Ok(m) => m,
+        // Only an unreadable streams.json: nothing here says which streams there are.
+        Err(e) => return eprintln!("yoke: ending live streams: {e}"),
+    };
+    let (streams, stop) = (Arc::clone(streams), Arc::clone(stop));
+    // one-shot: one try at each marked stream's end
+    std::thread::spawn(move || {
+        if streams.try_ends(&marked, |project, id| stream_api(&streams, project, id)) {
+            retry_stream_stops(streams, stop);
+        }
+    });
 }
 
 /// Start a live stream of project `id` in the room its secret links go to, and give the window
@@ -6795,14 +6838,18 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 #[tauri::command]
 async fn room_act(
     r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     act: String,
     member: Option<String>,
     msg: Option<String>,
 ) -> R<Option<rooms::RoomView>> {
+    let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
         if act == "close" {
+            end_streams(&streams, &stop, streams.end_project(&id));
             r.close(&id, false)?;
             return Ok(None);
         }
@@ -7038,6 +7085,16 @@ async fn node_agent_start(
             applog::write(&format!("audit log for {id} not written: {e}"));
         }
         Ok(started)
+    })
+    .await
+}
+
+/// The project's agents on this Mac's node, for the Agents panel: each that may still run, then
+/// the latest that ended.
+#[tauri::command]
+async fn node_agents(b: State<'_, Bridge>, id: String) -> R<Vec<serde_json::Value>> {
+    blocking(&b, move |_| {
+        node_local::list_agents(&store::home(), &id).map_err(|e| BridgeError::Failed(e).into())
     })
     .await
 }
@@ -8280,6 +8337,7 @@ pub fn run() {
             agent_hire,
             node_agent_start,
             node_agent_stop,
+            node_agents,
             agent_models,
             agent_move_paused,
             agent_last_move,
