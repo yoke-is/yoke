@@ -30,7 +30,7 @@ npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
-npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
+npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
@@ -40,7 +40,7 @@ user-content account the hosting plane uses ([hosting/README.md](../hosting/READ
 `wrangler login` can see more than one account, every wrangler command run without a prompt fails with
 "More than one account available but unable to select one in non-interactive mode". Set
 `CLOUDFLARE_ACCOUNT_ID` to the relay account's id for those commands, for example
-`CLOUDFLARE_ACCOUNT_ID=<relay account id> npx wrangler deploy --env production`. `npx wrangler whoami`
+`CLOUDFLARE_ACCOUNT_ID=<relay account id> npm run deploy:production`. `npx wrangler whoami`
 lists the accounts your login sees with their ids. The id isn't kept in this repo.
 
 A merge to main that changes `relay/` deploys staging by itself (`.github/workflows/relay-staging.yml`),
@@ -169,7 +169,7 @@ reads no body; the error itself goes only to the Worker's log.
 
 | Route | Who | Result |
 |---|---|---|
-| `GET /api/health` | anyone, no token | 200 `{service: "yoke-relay", protocol: 2}`; the app shows room controls only for a protocol it speaks. 2 is this Clerk contract; 1 was the earlier host-token one, which Yoke 0.1.7 and older speak |
+| `GET /api/health` | anyone, no token | 200 `{service: "yoke-relay", protocol: 2, commit}`; the app shows room controls only for a protocol it speaks. `commit` is the git commit the deploy scripts stamp with `--var BUILD_COMMIT`, so `curl …/api/health` says whether a PR's merge is live (null for a deploy run without the scripts; it ends in `-dirty` when the tree had uncommitted changes). 2 is this Clerk contract; 1 was the earlier host-token one, which Yoke 0.1.7 and older speak |
 | `GET /api/orgs/<org>` | any member of `org` (rate-limited per person) | 200 `{org, name}` from Clerk's membership answer (`name` null if the org has none). Clerk's token names an org only when two or more were granted, so the app asks here for the sign-in chip |
 | `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
 | `GET /api/rooms` | signed in (rate-limited per person) | 200 `{rooms: [{room, org, kind, created}], quota: 50}`: the rooms the caller created and hasn't deleted, oldest first. Rooms created before the quota existed aren't listed or counted |
