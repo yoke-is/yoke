@@ -50,8 +50,9 @@ export function mentionedAgent(here: Project, written: string, world: MentionWor
     const name = mentionKey(shown) === key ? shown : hit.handle;
     return { project: project.id, agent: agent ?? null, name, kind: kindOf(agent?.backend)?.key ?? null };
   }
+  // What runs a Plow chat's agent isn't known here, and its alias's words are no evidence of it.
   const bot = world.bots.find((b) => mentionKey(b) === key);
-  return bot ? { project: "", agent: null, name: bot, kind: kindOf(bot)?.key ?? null } : null;
+  return bot ? { project: "", agent: null, name: bot, kind: null } : null;
 }
 
 function inRoster(p: Project, typed: string, world: MentionWorld): MentionedAgent | null {

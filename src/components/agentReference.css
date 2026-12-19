@@ -9,7 +9,7 @@
    keeps it where it was, but drawn at no size. */
 .mention-at { font-size: 0; }
 /* An agent whose state isn't read here: the pill's look, in the idle colour, with nothing to open. */
-.msg span.agent-pill { cursor: default; }
+.msg span.agent-pill { --agent-status: var(--idle); cursor: default; }
 /* In a message's words the pill is one inline box, not a flex row: a flex row's parts copy as lines
    of their own, so a copied message would break at each pill. */
 .msg .agent-pill:not(summary .agent-pill) { display: inline-block; white-space: nowrap; }

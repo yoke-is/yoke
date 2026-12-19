@@ -49,6 +49,7 @@ export function pillWords(kind: Kind | null, said: string): Node[] {
 export function agentPill(p: Project, agent: AgentState, said: string, open: (project: Project, cook: string) => void): HTMLElement {
   const pill = button(pillWords(kindOf(agent.backend), said), () => open(p, agent.name), "chip agent-pill");
   pill.dataset.agent = agent.name;
+  pill.dataset.project = p.id;
   pill.dataset.said = said;
   paint(p, pill, agent);
   return pill;
@@ -63,13 +64,15 @@ function paint(p: Project, pill: HTMLElement, agent: AgentState) {
   pill.setAttribute("aria-label", `Live view of ${pill.dataset.said}: ${why}`);
 }
 
-/** Repaint the agent pills in `nodes` (kept from an earlier draw) for the agents' state now. */
-export function repaintAgentPills(p: Project, nodes: Node[], roster: AgentState[]) {
+/** Repaint the agent pills in `nodes` (kept from an earlier draw) for the agents' state now: one
+ *  of `p`'s from `roster`, another project's agent from its own project's, which `elsewhere` gives. */
+export function repaintAgentPills(p: Project, nodes: Node[], roster: readonly AgentState[], elsewhere: (project: string) => [Project, readonly AgentState[]] | undefined = () => undefined) {
   for (const node of nodes) {
     if (!(node instanceof Element)) continue;
     for (const pill of node.querySelectorAll<HTMLElement>(".agent-pill[data-agent]")) {
-      const agent = roster.find((a) => a.name === pill.dataset.agent);
-      if (agent) paint(p, pill, agent);
+      const [owner, agents] = !pill.dataset.project || pill.dataset.project === p.id ? [p, roster] : (elsewhere(pill.dataset.project) ?? [null, []]);
+      const agent = agents.find((a) => a.name === pill.dataset.agent);
+      if (owner && agent) paint(owner, pill, agent);
     }
   }
 }

@@ -418,7 +418,7 @@ function chatMessages(p: Project, groups: TurnGroup[], known: Mentionable[], pro
       let at = t.at;
       const key = keepTurns.on && settled(t) ? JSON.stringify(t) : null;
       let k = key === null ? undefined : last?.get(t.id);
-      if (k && k.key === key) repaintAgentPills(p, k.nodes, roster);
+      if (k && k.key === key) repaintAgentPills(p, k.nodes, roster, projectRoster);
       else {
         const after: Replay[] = [];
         k = { key, nodes: [...turn(p, t, known, after, group).childNodes], after };
@@ -464,6 +464,12 @@ const identity = (o: object | undefined) => {
 function rosterOf(p: Project): AgentState[] {
   const status = state.status.get(p.id);
   return status && typeof status === "object" && "agents" in status ? status.agents : [];
+}
+
+/** A project by its id, with its roster: for an agent pill of another project's agent. */
+function projectRoster(id: string): [Project, AgentState[]] | undefined {
+  const q = state.projects.find((x) => x.id === id);
+  return q ? [q, rosterOf(q)] : undefined;
 }
 
 /** Everything outside the thread that a message's nodes are drawn from, other than agent colours. */
@@ -570,7 +576,7 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       agentReviewBadge(e.text),
     ].filter((n) => n instanceof HTMLElement));
     stops();
-  } else repaintAgentPills(p, [summary], rosterOf(p));
+  } else repaintAgentPills(p, [summary], rosterOf(p), projectRoster);
   const body = row.querySelector<HTMLElement>(".agent-chat-body")!;
   const controls = row;
   const draw = () => body.replaceChildren(h("div", { class: "who" }, where ? h("span", {}, where) : null, ...tools()), ...paragraphs(p, text, `${p.id}:${e.id}`), ...[agentRequestControls(p, e, controls)].filter((n): n is HTMLElement => n !== null));

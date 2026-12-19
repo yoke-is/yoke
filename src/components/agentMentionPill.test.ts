@@ -67,6 +67,39 @@ describe("an agent's @mention", () => {
     expect(document.querySelector(".msg .bubble")!.textContent).toContain("@Dragon ask @AP and @hazel");
   });
 
+  it("shows another project's Concierge in its own state, though every Concierge is a sous, and keeps it on a redraw", async () => {
+    const roster = (state: string) => [{ name: "sous", role: "sous", state, active: state === "busy" ? "t1" : null, backend: "gemini" }];
+    app.state.status.set("p", { agents: [{ name: "sous", role: "sous", state: "busy", active: "t0", backend: "claude" }] });
+    app.state.status.set("q", { agents: roster("idle") });
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    // Answered, the turn is settled: a redraw keeps its nodes and only repaints its pills.
+    chat.threads.set("p", [{ type: "sent", id: "s1", at: 1, text: "ask @AP", to: "p", label: "AD" }, { type: "reply", id: "s1", at: 2, file: "s1.md", seq: null, is_final: true, text: "On it." }] as never);
+    const draw = async () => {
+      document.body.replaceChildren(view.chatView(p as never));
+      await settle();
+    };
+    const ap = () => document.querySelector<HTMLElement>(".msg .bubble .agent-pill")!;
+    await draw();
+    expect([ap().dataset.project, ap().title]).toEqual(["q", "idle"]);
+    const first = ap();
+    await draw();
+    expect(ap()).toBe(first);
+    expect(ap().title).toBe("idle");
+    app.state.status.set("q", { agents: roster("busy") });
+    await draw();
+    expect(ap()).toBe(first);
+    expect(ap().title).toMatch(/^working/);
+  });
+
+  it("leaves an agent's name inside code plain in the draft", async () => {
+    const { draftMarks } = await import("./composer");
+    const draft = "run `@Dragon` then @Dragon";
+    const runs = draftMarks(draft, [{ text: "run `", mention: false }, { text: "@Dragon", mention: true }, { text: "` then ", mention: false }, { text: "@Dragon", mention: true }], () => "claude");
+    expect(runs.filter((r) => r.mark === "pill")).toEqual([{ text: "@Dragon", mark: "pill", agent: "claude" }]);
+    expect(runs.map((r) => r.text).join("")).toBe(draft);
+  });
+
   it("draws as the same pill in the composer, while the draft keeps the words as typed", async () => {
     const { composer } = await import("./composer");
     const draw = () => document.body.replaceChildren(composer(p as never));

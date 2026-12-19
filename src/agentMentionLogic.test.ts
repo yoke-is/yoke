@@ -49,8 +49,8 @@ describe("mentionedAgent", () => {
     expect(mentionedAgent(here, "@AP", world({ roster: (id) => (id === "imac" ? [] : rosters[id]) }))).toEqual({ project: "imac", agent: null, name: "AP", kind: null });
   });
 
-  it("finds a Plow chat's agent, with its kind when its alias names one", () => {
-    expect(mentionedAgent(here, "@Grok", world())).toEqual({ project: "", agent: null, name: "grok", kind: "grok" });
+  it("finds a Plow chat's agent, with no kind: its alias's words don't say what runs it", () => {
+    expect(mentionedAgent(here, "@Grok", world())).toEqual({ project: "", agent: null, name: "grok", kind: null });
   });
 
   it("names no agent for a person, a group or someone unknown", () => {
