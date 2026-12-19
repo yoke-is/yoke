@@ -157,6 +157,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(debug_assertions)]
     fn a_development_build_keeps_its_key_under_its_own_service() {
         assert_eq!(
             SERVICE, "is.yoke.node.dev",
