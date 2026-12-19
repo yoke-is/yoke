@@ -49,7 +49,8 @@ export class NodeData extends DurableObject<NodeDataEnv> {
     // A string's UTF-16 length never exceeds its UTF-8 size, so a frame too long by it is too large.
     const length = typeof message === "string" ? message.length : message.byteLength;
     if (!att.authed) {
-      if (typeof message !== "string" || length > AUTH_FRAME_MAX) return shut(ws, 1009, "sign in first");
+      if (length > AUTH_FRAME_MAX) return shut(ws, 1009, "sign in first");
+      if (typeof message !== "string") return shut(ws, 4001, "unauthorized");
       let msg: Record<string, unknown> = {};
       try {
         msg = JSON.parse(message);
@@ -87,11 +88,19 @@ export class NodeData extends DurableObject<NodeDataEnv> {
       if (!att.authed && !att.closed && att.deadline <= now) shut(ws, 4001, "auth timeout");
     }
     const hub = this.env.NODES;
-    for (const ws of this.open()) {
-      const { user, node } = ws.deserializeAttachment() as Attachment;
-      if (hub && !(await hub.get(hub.idFromName(user)).accepts(node))) shut(ws, 4003, "revoked");
+    try {
+      for (const ws of this.open()) {
+        const { user, node } = ws.deserializeAttachment() as Attachment;
+        try {
+          if (hub && !(await hub.get(hub.idFromName(user)).accepts(node))) shut(ws, 4003, "revoked");
+        } catch (e) {
+          // Kept open until the next check can ask.
+          console.error("checking a data connection's key failed:", e);
+        }
+      }
+    } finally {
+      await this.schedule();
     }
-    await this.schedule();
   }
 
   /** Wakes for the earliest sign-in deadline, or for the next check of the key while one is signed in.

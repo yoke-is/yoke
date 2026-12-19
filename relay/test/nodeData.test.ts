@@ -110,6 +110,8 @@ it("doesn't hold up a Stop on the control connection while a large transfer is u
   expect((await p.api(p.host, "POST", "/requests/stop", {})).body.expired).toEqual([id]);
   const stop = await control.until("event", (m) => m.kind === "request" && m.data.state === "expired");
   expect(stop.data).toEqual({ id, state: "expired", reason: "stopped" });
+  // Held, not merely slow: still nothing a while later.
+  await scheduler.wait(200);
   expect(transfer.acks()).toBe(0);
   held.open = true;
   await vi.waitFor(() => expect(transfer.acks()).toBe(parts), { timeout: 20_000, interval: 20 });
@@ -184,4 +186,26 @@ it("refuses a large frame before signing in without reading it", async () => {
   const binary = await unanswered(ana.user, node);
   binary.ws.send(new Uint8Array(100_000));
   expect(await binary.closed).toBe(1009);
+  const small = await unanswered(ana.user, node);
+  small.ws.send(new Uint8Array(10));
+  expect(await small.closed).toBe(4001);
+});
+
+it("checks the key again later when its NodeHub can't be asked", async () => {
+  const ana = await person("ana");
+  const { k, node } = await paired(ana);
+  const conn = await data(ana.user, node, k);
+  await conn.until("hello");
+  // RPC doesn't call an instance's own property, so the call fails, as an unreachable hub's would.
+  await runInDurableObject(env.NODES.get(env.NODES.idFromName(ana.user)), (hub: { accepts: (node: string) => boolean }) => {
+    hub.accepts = () => {
+      throw new Error("hub unavailable");
+    };
+  });
+  const checked = Date.now();
+  await runDurableObjectAlarm(dataObject(ana.user, node));
+  const next = await runInDurableObject(dataObject(ana.user, node), (_, state) => state.storage.getAlarm());
+  expect(next! - checked).toBeGreaterThanOrEqual(RECHECK_MS);
+  conn.ws.send(new Uint8Array(10));
+  expect(await conn.until("ack")).toEqual({ type: "ack", bytes: 10 });
 });
