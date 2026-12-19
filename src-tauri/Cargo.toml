@@ -37,6 +37,11 @@ path = "src/bin/yoke-chat.rs"
 required-features = ["dev-tools"]
 
 [[bin]]
+name = "yoke-adapter-check"
+path = "src/bin/yoke-adapter-check.rs"
+required-features = ["dev-tools"]
+
+[[bin]]
 name = "yoke-live"
 path = "src/bin/yoke-live.rs"
 required-features = ["dev-tools"]
