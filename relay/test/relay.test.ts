@@ -670,14 +670,16 @@ describe("invites", () => {
     const plain = await made();
     const viewer = await made({ role: "viewer" });
     const owner = await made({ role: "owner" });
-    expect([plain.role, viewer.role, owner.role]).toEqual(["collaborator", "viewer", "owner"]);
-    const [ada, bob, cy] = [seat(r.org, "Ada"), seat(r.org, "Bob"), seat(r.org, "Cy")];
+    const lead = await made({ role: "lead" });
+    expect([plain.role, viewer.role, owner.role, lead.role]).toEqual(["collaborator", "viewer", "owner", "lead"]);
+    const [ada, bob, cy, dee] = [seat(r.org, "Ada"), seat(r.org, "Bob"), seat(r.org, "Cy"), seat(r.org, "Dee")];
     expect((await redeem(r.room, plain.secret, await token(ada))).status).toBe(201);
     expect((await redeem(r.room, viewer.secret, await token(bob))).status).toBe(201);
     // A redeemer can't pick their own role.
     expect((await redeem(r.room, owner.secret, await token(cy), { role: "viewer" })).status).toBe(201);
+    expect((await redeem(r.room, lead.secret, await token(dee), { role: "owner" })).status).toBe(201);
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
-    expect(Object.fromEntries(members.map((m: Msg) => [m.id, m.role]))).toEqual({ [ada]: "collaborator", [bob]: "viewer", [cy]: "owner" });
+    expect(Object.fromEntries(members.map((m: Msg) => [m.id, m.role]))).toEqual({ [ada]: "collaborator", [bob]: "viewer", [cy]: "owner", [dee]: "lead" });
   });
 
   it("a member who redeems a second invite takes its role, and the host is told which invite they came through", async () => {
@@ -747,6 +749,13 @@ describe("invites", () => {
     expect(await (await redeem(r.room, await make("collaborator", false), tok)).json()).toMatchObject({ role: "collaborator", admitted: false });
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(members.map((m: Msg) => [m.role, m.admitted])).toEqual([["collaborator", false]]);
+    // Team lead sits between Collaborator and Owner: up from Collaborator waits, down to it doesn't.
+    const bo = await token(seat(r.org, "Bo"));
+    expect(await (await redeem(r.room, await make("collaborator", true), bo)).json()).toMatchObject({ role: "collaborator", admitted: true });
+    expect(await (await redeem(r.room, await make("lead", false), bo)).json()).toMatchObject({ role: "lead", admitted: false });
+    const cy = await token(seat(r.org, "Cy"));
+    expect(await (await redeem(r.room, await make("owner", true), cy)).json()).toMatchObject({ role: "owner", admitted: true });
+    expect(await (await redeem(r.room, await make("lead", false), cy)).json()).toMatchObject({ role: "lead", admitted: true });
   });
 
   it("someone the host removed comes back through a reusable link they hold, marked returning until the host's app admits them", async () => {

@@ -50,13 +50,15 @@ const REMOTE_TYPES: ReadonlySet<string> = new Set(["control", "presence"]);
 // What only the owner's own devices may see.
 const OWNER_TYPES: ReadonlySet<string> = new Set(["send", "member", "control", "ask", "notify", SHARE_REPLY]);
 
-/** What a guest may do in a project room: Owner everything, Collaborator add but not delete, Viewer only look. */
-export const ROOM_ROLES = ["owner", "collaborator", "viewer"] as const;
+/** What a guest may do in a project room: Owner everything, Team lead (`lead`) a part of that which the
+ *  host's app decides, Collaborator add but not delete, Viewer only look. Here a Team lead writes as a
+ *  Collaborator does: the Owner-only routes stay the Owner's. */
+export const ROOM_ROLES = ["owner", "lead", "collaborator", "viewer"] as const;
 export type RoomRole = (typeof ROOM_ROLES)[number];
 /** The role of an invite made without one, and of every guest admitted before roles existed. */
 export const DEFAULT_ROLE: RoomRole = "collaborator";
 
-/** Owner 3, Collaborator 2, Viewer 1; a role this relay doesn't know is below them all. */
+/** Owner 4, Team lead 3, Collaborator 2, Viewer 1; a role this relay doesn't know is below them all. */
 function power(role: string): number {
   const i = ROOM_ROLES.indexOf(role as RoomRole);
   return i < 0 ? 0 : ROOM_ROLES.length - i;
