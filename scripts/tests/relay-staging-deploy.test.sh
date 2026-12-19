@@ -24,7 +24,7 @@ grep -qi 'production' <<<"$code" && bad "the workflow mentions production outsid
 deploys=$(grep -E 'wrangler|npm run deploy' <<<"$code")
 [ "$deploys" = "        run: npm run deploy:staging" ] && ok "deploys only with deploy:staging" || bad "unexpected deploy commands: $deploys"
 script=$(node -p 'require("./relay/package.json").scripts["deploy:staging"]')
-[ "$script" = 'wrangler deploy --env="" --var BUILD_COMMIT:$(git rev-parse HEAD)' ] && ok "deploy:staging is the top-level (staging) Worker, stamped with its commit" || bad "deploy:staging is now: $script"
+[ "$script" = 'wrangler deploy --env="" --var BUILD_COMMIT:$(git rev-parse HEAD)$(git diff --quiet HEAD || echo -dirty)' ] && ok "deploy:staging is the top-level (staging) Worker, stamped with its commit" || bad "deploy:staging is now: $script"
 grep -q 'WANT: \${{ github.sha }}' <<<"$code" && grep -q "jq -r '.commit" <<<"$code" && ok "after the deploy, staging must name this run's commit" || bad "no check that staging runs this run's commit"
 access=$(node -p 'require("./relay/package.json").scripts["check:production-access"]')
 expected="CI=1 wrangler deployments list --env production > /dev/null && echo 'Production relay reachable (read access only; deploy rights not checked).'"

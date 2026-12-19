@@ -66,7 +66,11 @@ jobs:
           WANT: ${{ github.sha }}
         run: |
           for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-            got=$(curl -fsS --connect-timeout 5 --max-time 10 https://relay-staging.yoke.is/api/health | jq -r '.commit // "none"') || got=unreachable
+            if body=$(curl -fsS --connect-timeout 5 --max-time 10 https://relay-staging.yoke.is/api/health); then
+              got=$(jq -r '.commit // "none"' <<<"$body" 2>/dev/null) || got=unreadable
+            else
+              got=unreachable
+            fi
             [ "$got" = "$WANT" ] && { echo "Staging runs $WANT."; exit 0; }
             sleep 5
           done
