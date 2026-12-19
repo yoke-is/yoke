@@ -78,6 +78,7 @@ export interface Person {
 export const CAN: Record<string, string> = {
   host: "runs the project from this Mac and approves what ships",
   owner: "invites people, sets the project's jobs and edits the Library",
+  lead: "messages the agents and adds to the Library",
   collaborator: "messages the agents and adds to the Library",
   viewer: "can look, not act",
 };

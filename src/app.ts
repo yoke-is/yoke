@@ -47,7 +47,7 @@ export interface GuestView {
   host_online: boolean;
   admitted: boolean;
   /** What the host let this guest do; a Viewer can't type or act. */
-  access?: "owner" | "collaborator" | "viewer";
+  access?: "owner" | "lead" | "collaborator" | "viewer";
   removed: boolean;
   /** The relay said the host removed this guest (a sign-in to another account is only `removed`). */
   revoked?: boolean;

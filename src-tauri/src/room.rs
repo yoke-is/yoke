@@ -138,11 +138,13 @@ fn guest_library_error(e: std::io::Error) -> String {
     e.to_string()
 }
 
-/// A guest's role in the room, set by the invite they redeemed: Owner, Collaborator or Viewer.
+/// A guest's role in the room, set by the invite they redeemed: Owner, Team lead, Collaborator or
+/// Viewer. A Team lead (`lead`) has a Collaborator's powers until the host's own checks for it land.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RoomRole {
     Owner,
+    Lead,
     #[default]
     Collaborator,
     /// Also any role a newer relay names that this app doesn't know: the least it may do.
@@ -155,24 +157,33 @@ impl RoomRole {
     pub fn parse(s: &str) -> Option<RoomRole> {
         match s {
             "owner" => Some(RoomRole::Owner),
+            "lead" => Some(RoomRole::Lead),
             "collaborator" => Some(RoomRole::Collaborator),
             "viewer" => Some(RoomRole::Viewer),
             _ => None,
         }
     }
 
-    /// Viewer < Collaborator < Owner.
+    /// Viewer < Collaborator < Team lead < Owner.
     fn rank(self) -> u8 {
         match self {
             RoomRole::Viewer => 0,
             RoomRole::Collaborator => 1,
-            RoomRole::Owner => 2,
+            RoomRole::Lead => 2,
+            RoomRole::Owner => 3,
         }
+    }
+
+    /// Whether an invite or link may be made for this role yet: a Team lead isn't offered until
+    /// the relay that grants it is live.
+    pub fn offered(self) -> bool {
+        self != RoomRole::Lead
     }
 
     pub fn label(self) -> &'static str {
         match self {
             RoomRole::Owner => "Owner",
+            RoomRole::Lead => "Team lead",
             RoomRole::Collaborator => "Collaborator",
             RoomRole::Viewer => "Viewer",
         }
@@ -2112,13 +2123,14 @@ impl HostRoom {
         }
         let accountable = matches!(a.ask, OwnerAsk::Accountable { .. });
         let cancel = matches!(a.ask, OwnerAsk::Cancel { .. });
-        // Who is Accountable is a Collaborator's to change too, and so is cancelling their own
-        // message; every other ask is an Owner's.
+        // Who is Accountable is a Collaborator's (or Team lead's) to change too, and so is
+        // cancelling their own message; every other ask is an Owner's.
         let allowed = |h: &HostRoom| {
             h.member(member).is_some_and(|m| {
                 m.admitted
                     && (m.role == RoomRole::Owner
-                        || ((accountable || cancel) && m.role == RoomRole::Collaborator))
+                        || ((accountable || cancel)
+                            && matches!(m.role, RoomRole::Lead | RoomRole::Collaborator)))
             })
         };
         // Someone allowed as far as the host knows is checked with the relay's word as of now,
@@ -2152,6 +2164,11 @@ impl HostRoom {
             (Vec::new(), Err(why.to_string()))
         } else {
             match &a.ask {
+                // A Team lead isn't offered yet, here as in the host's own window.
+                OwnerAsk::Invite { role } | OwnerAsk::Link { role } if !role.offered() => (
+                    Vec::new(),
+                    Err("Pick Owner, Collaborator or Viewer.".into()),
+                ),
                 OwnerAsk::Invite { role } => (
                     Vec::new(),
                     members.invite(*role).map(|(invite, secret)| {
@@ -2731,7 +2748,7 @@ impl HostRoom {
                 self.confirm_role(
                     member,
                     members,
-                    |r| matches!(r, RoomRole::Owner | RoomRole::Collaborator),
+                    |r| matches!(r, RoomRole::Owner | RoomRole::Lead | RoomRole::Collaborator),
                     VIEWER_ONLY,
                 )?;
                 let (held, kept) = lib
@@ -5734,6 +5751,18 @@ pub(crate) mod tests {
     use std::cell::RefCell;
 
     #[test]
+    fn a_team_lead_reads_as_lead_and_ranks_between_collaborator_and_owner() {
+        let lead: RoomRole = serde_json::from_str(r#""lead""#).unwrap();
+        assert_eq!(lead, RoomRole::Lead);
+        assert_eq!(serde_json::to_string(&lead).unwrap(), r#""lead""#);
+        assert_eq!(RoomRole::parse("lead"), Some(RoomRole::Lead));
+        assert_eq!(lead.label(), "Team lead");
+        assert!(
+            RoomRole::Collaborator.rank() < lead.rank() && lead.rank() < RoomRole::Owner.rank()
+        );
+    }
+
+    #[test]
     fn room_beads_leave_out_why_a_task_was_closed() {
         let list = serde_json::json!([
             {"id": "a-1", "title": "Ship it", "status": "closed", "close_reason": "Merged in #12"},
@@ -7844,7 +7873,7 @@ pub(crate) mod tests {
         assert_eq!(moments[0].id, "kept");
         assert_eq!(moments[0].library_item, None);
 
-        for role in [RoomRole::Collaborator, RoomRole::Viewer] {
+        for role in [RoomRole::Lead, RoomRole::Collaborator, RoomRole::Viewer] {
             let relay = as_role(&mut h, role);
             assert_eq!(
                 memory_answer(&mut h, &relay),
@@ -8749,6 +8778,32 @@ pub(crate) mod tests {
         assert_eq!(invite.secret, "abc");
         assert_eq!(invite.name, "café arcanist");
         assert!(invite.key.is_none());
+    }
+
+    #[test]
+    fn a_team_lead_invite_path_opens_in_the_guests_app() {
+        let room_id = "0".repeat(32);
+        let room = new_room("p", crate::relay::STAGING_RELAY, &room_id, "org", 0);
+        let plain = invite_link(&room, "abc", &crate::keywrap::new_token());
+        let lead = format!(
+            "https://yoke.is/join/site-co/lead/{room_id}#{}",
+            plain.split_once('#').unwrap().1
+        );
+        let invite = crate::guest::parse_link(&lead, "").unwrap();
+        assert_eq!(
+            (invite.room.as_str(), invite.name.as_str()),
+            (room_id.as_str(), "site co")
+        );
+    }
+
+    #[test]
+    fn a_team_lead_invite_isnt_made_until_the_role_is_offered() {
+        assert!(RoomRole::parse("lead").is_some());
+        assert!(crate::invite_role(Some("lead")).is_err());
+        assert_eq!(
+            crate::invite_role(Some("collaborator")).ok(),
+            Some(RoomRole::Collaborator)
+        );
     }
 
     #[test]
