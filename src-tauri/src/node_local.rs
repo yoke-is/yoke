@@ -213,6 +213,37 @@ pub fn stop_agent(home: &Path, agent: &str) -> Result<String, String> {
         .to_string())
 }
 
+/// How many of a project's ended node agents the app lists, newest first, after every one that
+/// may still run.
+const ENDED_SHOWN: usize = 5;
+
+/// This Mac's node agents in `project`, as `agent.list` gives them: each that may still run, then
+/// the latest that ended, newest first. A node that isn't running runs none, and isn't started to
+/// say so.
+pub fn list_agents(home: &Path, project: &str) -> Result<Vec<Value>, String> {
+    match ask(&contract::dir(home), "agent.list", json!({})) {
+        Ok(body) => Ok(shown(&body["agents"], project)),
+        Err(e) if e == NOT_RUNNING => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn shown(agents: &Value, project: &str) -> Vec<Value> {
+    let mut mine: Vec<Value> = agents
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["project"] == project)
+        .cloned()
+        .collect();
+    mine.sort_by_key(|a| std::cmp::Reverse(a["at"].as_u64().unwrap_or(0)));
+    let ended = |a: &Value| matches!(a["life"].as_str(), Some("exited" | "stopped"));
+    let (gone, live): (Vec<Value>, Vec<Value>) = mine.into_iter().partition(ended);
+    live.into_iter()
+        .chain(gone.into_iter().take(ENDED_SHOWN))
+        .collect()
+}
+
 type Want = std::sync::Arc<(std::sync::Mutex<Option<bool>>, std::sync::Condvar)>;
 
 /// Carries the app's Stop and Resume to this Mac's node, in order, one at a time: only the latest
@@ -427,6 +458,22 @@ mod tests {
             *seen.lock().unwrap(),
             ["stop agents", "stop agents", "resume"]
         );
+    }
+
+    #[test]
+    fn the_app_lists_every_agent_that_may_run_and_the_latest_that_ended() {
+        let agent = |id: &str, project: &str, life: &str, at: u64| json!({"id": id, "project": project, "life": life, "at": at});
+        let mut all = vec![
+            agent("old-run", "p1", "running", 1),
+            agent("other", "p2", "running", 50),
+            agent("unsure", "p1", "unconfirmed", 2),
+        ];
+        all.extend((0..7).map(|i| agent(&format!("e{i}"), "p1", "exited", 10 + i)));
+        let ids: Vec<String> = shown(&Value::Array(all), "p1")
+            .iter()
+            .map(|a| a["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(ids, ["unsure", "old-run", "e6", "e5", "e4", "e3", "e2"]);
     }
 
     #[test]

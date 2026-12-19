@@ -16,8 +16,8 @@ const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboar
 
 function service() {
   return {
-    createLink: vi.fn(async (visibility: Visibility, _signal: AbortSignal) => ({ url, visibility })),
-    setVisibility: vi.fn(async (link: Link, visibility: Visibility, _signal: AbortSignal) => ({ ...link, visibility })),
+    createLink: vi.fn(async (visibility: Visibility, hide: boolean, _signal: AbortSignal): Promise<Link> => ({ url, visibility, hide })),
+    setVisibility: vi.fn(async (link: Link, visibility: Visibility, hide: boolean, _signal: AbortSignal): Promise<Link> => ({ ...link, visibility, hide })),
     emailLink: vi.fn(async (_link: Link, _recipient: string, _signal: AbortSignal) => {}),
     revokeLink: vi.fn(async (_link: Link, _signal: AbortSignal) => {}),
   };
@@ -105,7 +105,7 @@ it("remembers a draft choice without publishing and uses each existing link's ow
   expect(actions.setVisibility).not.toHaveBeenCalled();
   button(another, "Create link").click();
   await vi.waitFor(() => expect(button(another, "Copied").disabled).toBe(false));
-  expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("members", expect.any(AbortSignal));
+  expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("members", true, expect.any(AbortSignal));
 });
 
 it("restores the confirmed visibility after a failed change and keeps the default", async () => {
@@ -119,7 +119,7 @@ it("restores the confirmed visibility after a failed change and keeps the defaul
   const dialog = open({ ...item, link }, actions);
   choose(dialog, "anyone");
   await vi.waitFor(() => expect(dialog.textContent).toMatch(/couldn.t change link visibility/i));
-  expect(actions.setVisibility).toHaveBeenCalledExactlyOnceWith(link, "anyone", expect.any(AbortSignal));
+  expect(actions.setVisibility).toHaveBeenCalledExactlyOnceWith(link, "anyone", true, expect.any(AbortSignal));
   expect(visibility(dialog).value).toBe("members");
   expect(button(dialog, "Copy link").disabled).toBe(true);
   expect(button(dialog, "Revoke link").disabled).toBe(false);
@@ -135,7 +135,7 @@ it("remembers a successful visibility change without creating a new link", async
   const dialog = open({ ...item, link }, actions);
   choose(dialog, "members");
   await vi.waitFor(() => {
-    expect(actions.setVisibility).toHaveBeenCalledExactlyOnceWith(link, "members", expect.any(AbortSignal));
+    expect(actions.setVisibility).toHaveBeenCalledExactlyOnceWith(link, "members", true, expect.any(AbortSignal));
     expect(visibility(dialog).disabled).toBe(false);
     expect(visibility(dialog).value).toBe("members");
   });
@@ -271,8 +271,8 @@ it("closes on Stop without exposing a link from an in-flight request", async () 
   const { stopped } = await import("../stopSignal");
   const dialog = open(item, actions);
   button(dialog, "Create link").click();
-  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone", expect.any(AbortSignal)));
-  const signal = actions.createLink.mock.calls[0][1];
+  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone", true, expect.any(AbortSignal)));
+  const signal = actions.createLink.mock.calls[0][2];
   expect(signal.aborted).toBe(false);
 
   stopped();
@@ -290,7 +290,7 @@ it("opened to create, makes the link at once and hands its address on to be copi
   const made = vi.fn();
   let copy!: (copied: boolean) => void;
   const dialog = open(item, actions, { create: true, made, copied: new Promise<boolean>((resolve) => { copy = resolve; }) });
-  expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone", expect.any(AbortSignal));
+  expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone", true, expect.any(AbortSignal));
   expect(button(dialog, "Create link").disabled).toBe(true);
   await vi.waitFor(() => expect(made).toHaveBeenCalledWith(url));
   expect(made).toHaveBeenCalledOnce();
@@ -369,4 +369,122 @@ it("tells the person a message's link card shows its sender and first words, une
   message.close();
   const task = open({ title: item.title, link: { url, visibility: "anyone" } }, service());
   expect(task.textContent).not.toContain(note);
+});
+
+function hideBox(dialog: HTMLDialogElement): HTMLInputElement | null {
+  return dialog.querySelector("input.hide-sensitive-input");
+}
+
+it("offers Hide sensitive data, checked, only for anyone with the link: members get no checkbox at all", async () => {
+  const actions = service();
+  const dialog = open(item, actions);
+  expect(hideBox(dialog)?.checked).toBe(true);
+  expect(dialog.textContent).toContain("It can miss some.");
+  choose(dialog, "members");
+  expect(hideBox(dialog)).toBeNull();
+  expect(dialog.textContent).not.toContain("Hide sensitive data");
+  choose(dialog, "anyone");
+  hideBox(dialog)!.click();
+  expect(hideBox(dialog)?.checked).toBe(false);
+  button(dialog, "Create link").click();
+  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone", false, expect.any(AbortSignal)));
+  button(dialog, "Close").click();
+  // The host's choice stays picked for the next link.
+  expect(hideBox(open({ ...item, title: "Another task" }, service()))?.checked).toBe(false);
+});
+
+it("changes Hide on a link already made, and says when a message's link had to be made again", async () => {
+  const actions = service();
+  const link: Link = { url, visibility: "anyone", hide: true };
+  const dialog = open({ ...item, link }, actions);
+  hideBox(dialog)!.click();
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Link updated."));
+  expect(actions.setVisibility).toHaveBeenCalledExactlyOnceWith(link, "anyone", false, expect.any(AbortSignal));
+  expect(hideBox(dialog)?.checked).toBe(false);
+
+  actions.setVisibility.mockImplementationOnce(async (l, visibility, hide) => ({ ...l, url: `${url}-again`, visibility, hide }));
+  hideBox(dialog)!.click();
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Made a new link for this. The old one no longer opens."));
+  expect((dialog.querySelector("input[type=url]") as HTMLInputElement).value).toBe(`${url}-again`);
+  expect(hideBox(dialog)?.checked).toBe(true);
+});
+
+it("restores Hide as it was when a change to it fails", async () => {
+  const actions = service();
+  actions.setVisibility.mockRejectedValueOnce(new Error("Relay unavailable"));
+  const dialog = open({ ...item, link: { url, visibility: "anyone", hide: true } }, actions);
+  hideBox(dialog)!.click();
+  await vi.waitFor(() => expect(dialog.textContent).toMatch(/couldn.t change link visibility/i));
+  expect(hideBox(dialog)?.checked).toBe(true);
+});
+
+it("says a link for anyone made before Hide sensitive data still shows its text, in place of the checkbox", async () => {
+  const actions = service();
+  const old: Link = { url, visibility: "anyone", hide: false, made_before: true };
+  const dialog = open({ ...item, link: old }, actions);
+  expect(hideBox(dialog)).toBeNull();
+  expect(dialog.textContent).toContain("Made before Hide sensitive data. This link still shows the original text");
+  expect(button(dialog, "Revoke link").disabled).toBe(false);
+  choose(dialog, "members");
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Visibility updated."));
+  expect(dialog.textContent).not.toContain("Made before Hide sensitive data");
+  // Opened to anyone again, it is made again, sealed with Hide.
+  actions.setVisibility.mockImplementationOnce(async (_l, visibility, hide) => ({ url: `${url}-again`, visibility, hide }));
+  choose(dialog, "anyone");
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Made a new link for this."));
+  expect(dialog.textContent).not.toContain("Made before Hide sensitive data");
+  expect(hideBox(dialog)?.checked).toBe(true);
+});
+
+const stream = { title: "Launch plan", stream: true };
+
+it("for a live stream, locks Hide sensitive data on for anyone with the link and shows none for members", async () => {
+  // A host who unticked Hide for item links still can't stream unhidden.
+  localStorage.setItem("yoke.secret-share.hide", JSON.stringify({ anyone: false }));
+  const actions = service();
+  const dialog = open(stream, actions);
+  expect(dialog.getAttribute("aria-label")).toBe("Live stream this project");
+  expect(hideBox(dialog)?.checked).toBe(true);
+  expect(hideBox(dialog)?.disabled).toBe(true);
+  choose(dialog, "members");
+  expect(hideBox(dialog)).toBeNull();
+  expect(dialog.textContent).toContain("Only signed-in project members can watch.");
+  choose(dialog, "anyone");
+  expect(hideBox(dialog)?.checked).toBe(true);
+  button(dialog, "Create link").click();
+  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledExactlyOnceWith("anyone", true, expect.any(AbortSignal)));
+});
+
+it("for a live stream, makes a members stream with no Hide and never offers to open it to anyone", async () => {
+  const actions = service();
+  const dialog = open(stream, actions);
+  choose(dialog, "members");
+  button(dialog, "Create link").click();
+  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledOnce());
+  expect(actions.createLink.mock.calls[0][0]).toBe("members");
+  await vi.waitFor(() => expect(visibility(dialog).querySelector<HTMLOptionElement>('option[value="anyone"]')!.disabled).toBe(true));
+  expect(dialog.textContent).toContain("stop this live stream and start a new one");
+});
+
+it("for a live stream, says Only you when the project's links are apart from its members", () => {
+  const dialog = open({ ...stream, membersApart: true, link: { url, visibility: "members", hide: false } }, service());
+  expect(visibility(dialog).querySelector('option[value="members"]')!.textContent).toBe("Only you");
+  expect(dialog.textContent).toContain("Only you can watch.");
+});
+
+it("stops a live stream only after confirmation, and says Stopping… until the server confirms", async () => {
+  const actions = service();
+  actions.revokeLink.mockRejectedValueOnce(new Error("still stopping"));
+  const dialog = open({ ...stream, link: { url, visibility: "anyone", hide: true } }, actions);
+  button(dialog, "Stop live stream").click();
+  const confirmation = dialog.querySelector('dialog[open][aria-label="Stop this live stream?"]');
+  expect(confirmation?.textContent).toContain("Everyone watching loses it");
+  expect(actions.revokeLink).not.toHaveBeenCalled();
+  button(dialog, "Stop").click();
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Stopping…"));
+  expect(dialog.querySelector<HTMLInputElement>('input[aria-label="Secret link"]')!.hidden).toBe(true);
+  button(dialog, "Stop live stream").click();
+  button(dialog, "Stop").click();
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Live stream stopped."));
+  expect(actions.revokeLink).toHaveBeenCalledTimes(2);
 });
