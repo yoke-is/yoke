@@ -320,6 +320,8 @@ export class ProjectLog {
     if (id === GENERAL) throw new Refused("general", 409);
     const was = id === null ? null : this.channel(author.user, id);
     if (!was && changes.name === undefined) throw new Refused("bad_name", 400);
+    // Opening it would show everyone what was said in private.
+    if (was?.people && changes.people === null) throw new Refused("private", 409);
     if (changes.people) {
       // Whoever makes or changes a private channel stays in it, so it never closes behind them.
       changes.people = [...new Set([...changes.people, author.user])].filter((p) => p !== this.host);
