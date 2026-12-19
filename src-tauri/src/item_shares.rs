@@ -142,6 +142,16 @@ pub struct LinkView {
     pub hide: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pending: Option<LinkPending>,
+    /// A link for anyone sealed before Hide sensitive data, which still shows the original text.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    made_before: bool,
+}
+
+/// A link for anyone that still shows its item's original text, for the host to revoke.
+#[derive(Serialize)]
+pub struct MadeBefore {
+    pub project: String,
+    pub target: Target,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -189,6 +199,10 @@ struct Saved {
     publication: Publication,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     who: Vec<Mention>,
+    /// Sealed at the level its audience asks for. A link saved before Hide sensitive data
+    /// existed reads false: what the relay holds of it was never redacted.
+    #[serde(default)]
+    redacted: bool,
 }
 
 impl Saved {
@@ -228,6 +242,7 @@ impl Saved {
             visibility: self.visibility,
             hide: self.hide,
             pending: None,
+            made_before: self.made_before(),
         })
     }
 
@@ -237,7 +252,18 @@ impl Saved {
             visibility: self.visibility,
             hide: self.hide,
             pending: Some(pending),
+            made_before: self.made_before(),
         }
+    }
+
+    /// Open to anyone with the link while the relay still holds its unredacted snapshot. A
+    /// message's link is never sealed again; a task's or epic's leaves this once a refresh
+    /// reseals it at the floor, which it can't while its tracker can't be read or lost the item.
+    /// A revoke that didn't finish leaves it served, so it stays listed for Revoke to try again.
+    fn made_before(&self) -> bool {
+        !self.redacted
+            && self.visibility == Visibility::Anyone
+            && !matches!(self.publication, Publication::Pending { .. })
     }
 
     /// The redaction this link's snapshot is sealed with, from its saved audience and Hide.
@@ -492,7 +518,7 @@ impl Shares {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        shares.retain(|share| share.project != project || &share.target != target);
+        shares.retain(|share| !share.matches(project, target, room));
         let at = shares.len();
         shares.push(Saved {
             project: project.into(),
@@ -513,6 +539,7 @@ impl Shares {
                 preview: card_preview(target, snapshot).cloned(),
             },
             who: snapshot.who.clone(),
+            redacted: true,
         });
         // Keep the only copy of the link key and the exact POST before contacting the relay.
         self.save(shares)?;
@@ -607,6 +634,7 @@ impl Shares {
             api.replace_item_share(&share.id, &seal(&key, &plain)?, level, may_send)?;
             shares[at].digest = fingerprint(&plain);
             shares[at].refresh_pending = false;
+            shares[at].redacted = true;
             Ok(())
         };
         if new > old {
@@ -812,8 +840,24 @@ impl Shares {
         api.replace_item_share(&shares[at].id, &sealed, level, may_send)?;
         shares[at].digest = digest;
         shares[at].refresh_pending = false;
+        shares[at].redacted = true;
         self.save(&shares)?;
         Ok(true)
+    }
+
+    /// The links for anyone made before Hide sensitive data that still show their original text.
+    /// None is revoked here: the host chooses.
+    pub fn made_before(&self) -> Result<Vec<MadeBefore>, String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(self
+            .load()?
+            .into_iter()
+            .filter(Saved::made_before)
+            .map(|share| MadeBefore {
+                project: share.project,
+                target: share.target,
+            })
+            .collect())
     }
 
     pub fn live_items(&self) -> Result<Vec<(String, Target)>, String> {
@@ -993,6 +1037,7 @@ pub(crate) fn live_link(dir: &std::path::Path, room: &str, share: &str, target: 
         refresh_pending: false,
         publication: Publication::Live,
         who: Vec::new(),
+        redacted: false,
     });
     fs::write(dir.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
     key.to_vec()
@@ -2219,10 +2264,189 @@ mod tests {
             visibility: Visibility::Anyone,
             hide: false,
             pending: None,
+            made_before: false,
         };
         let page = decrypt(&link, put["sealed"].as_str().unwrap());
         assert!(!strings(&page).contains("ghp_"), "{page}");
-        assert!(!store.get(PROJECT, &target, &room).unwrap().unwrap().hide);
+        let view = store.get(PROJECT, &target, &room).unwrap().unwrap();
+        assert!(!view.hide && !view.made_before);
+        assert!(store.made_before().unwrap().is_empty());
+    }
+
+    /// Links saved by an older Mac, as `live_link` writes them: for anyone, never redacted.
+    fn older_links(dir: &std::path::Path, room: &Room, targets: &[(Target, Visibility)]) {
+        for (n, (target, _)) in targets.iter().enumerate() {
+            live_link(dir, &room.room, &format!("{n:032}"), target.clone());
+        }
+        let mut saved: Vec<serde_json::Value> =
+            serde_json::from_slice(&fs::read(dir.join(FILE)).unwrap()).unwrap();
+        for (share, (_, visibility)) in saved.iter_mut().zip(targets) {
+            for field in ["hide", "redacted"] {
+                share.as_object_mut().unwrap().remove(field);
+            }
+            share["project"] = PROJECT.into();
+            share["relay"] = room.relay.trim_end_matches('/').into();
+            share["visibility"] = serde_json::to_value(visibility).unwrap();
+        }
+        fs::write(dir.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn older_links_for_anyone_that_still_show_their_text_are_listed_and_none_is_revoked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, _api, requests) = serve(0, |_, _| reply("204 No Content", ""));
+        let message = item(Kind::Message, CONTENT).0;
+        let task = item(Kind::Task, CONTENT).0;
+        let members = Target {
+            kind: Kind::Message,
+            id: "01MEMBERS0000000000000000A".into(),
+        };
+        older_links(
+            dir.path(),
+            &room,
+            &[
+                (message.clone(), Visibility::Anyone),
+                (task.clone(), Visibility::Anyone),
+                (members.clone(), Visibility::Members),
+            ],
+        );
+        let store = Shares::new(dir.path().into());
+        let listed: Vec<_> = store
+            .made_before()
+            .unwrap()
+            .into_iter()
+            .map(|l| (l.project, l.target))
+            .collect();
+        assert!(listed == [(PROJECT.into(), message.clone()), (PROJECT.into(), task)]);
+        assert!(
+            store
+                .get(PROJECT, &message, &room)
+                .unwrap()
+                .unwrap()
+                .made_before
+        );
+        assert!(
+            !store
+                .get(PROJECT, &members, &room)
+                .unwrap()
+                .unwrap()
+                .made_before
+        );
+        // Listing and reading send nothing and keep every link.
+        assert!(requests.recv_timeout(Duration::from_millis(200)).is_err());
+        assert_eq!(store.made_before().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_older_task_link_resealed_by_a_refresh_leaves_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(1, |_, _| reply("204 No Content", ""));
+        let (target, snapshot) = item(Kind::Task, CONTENT);
+        older_links(dir.path(), &room, &[(target.clone(), Visibility::Anyone)]);
+        let store = Shares::new(dir.path().into());
+        assert!(
+            store
+                .get(PROJECT, &target, &room)
+                .unwrap()
+                .unwrap()
+                .made_before
+        );
+        assert!(store
+            .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
+            .unwrap());
+        assert_eq!(body(&incoming(&requests))["level"], "floor");
+        assert!(store.made_before().unwrap().is_empty());
+        assert!(
+            !store
+                .get(PROJECT, &target, &room)
+                .unwrap()
+                .unwrap()
+                .made_before
+        );
+    }
+
+    #[test]
+    fn a_new_link_is_never_made_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(1, |_, _| reply("201 Created", ""));
+        let (target, snapshot) = item(Kind::Message, CONTENT);
+        let store = Shares::new(dir.path().into());
+        let link = store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                false,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let _ = incoming(&requests);
+        assert!(!link.made_before);
+        assert!(store.made_before().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_older_link_whose_revoke_failed_stays_listed_to_try_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(2, |at, _| match at {
+            0 => reply("500 Internal Server Error", ""),
+            _ => reply("204 No Content", ""),
+        });
+        let message = item(Kind::Message, CONTENT).0;
+        older_links(dir.path(), &room, &[(message.clone(), Visibility::Anyone)]);
+        let store = Shares::new(dir.path().into());
+        assert!(store.revoke(PROJECT, &message, &room, &api).is_err());
+        let _ = incoming(&requests);
+        let listed: Vec<_> = store
+            .made_before()
+            .unwrap()
+            .into_iter()
+            .map(|l| l.target)
+            .collect();
+        assert!(listed == [message.clone()]);
+        store.revoke(PROJECT, &message, &room, &api).unwrap();
+        let _ = incoming(&requests);
+        assert!(store.made_before().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_new_link_keeps_an_older_one_in_an_earlier_room_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(1, |_, _| reply("201 Created", ""));
+        let (target, snapshot) = item(Kind::Task, CONTENT);
+        let mut earlier = room.clone();
+        earlier.room = "earlier-room".into();
+        earlier.relay = "https://relay-staging.yoke.is".into();
+        older_links(
+            dir.path(),
+            &earlier,
+            &[(target.clone(), Visibility::Anyone)],
+        );
+        let store = Shares::new(dir.path().into());
+        store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                false,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let _ = incoming(&requests);
+        // The earlier room still serves its original text until the host revokes it there.
+        let listed: Vec<_> = store
+            .made_before()
+            .unwrap()
+            .into_iter()
+            .map(|l| l.target)
+            .collect();
+        assert!(listed == [target]);
     }
 
     #[test]
