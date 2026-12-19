@@ -4361,6 +4361,7 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != id);
         self.room.asking.retain(|h| h.member != id);
         self.room.key_asks.remove(id);
+        self.added.remove(id);
     }
 
     /// The host's name for the project's audit log, as `config.json` has it.
@@ -4400,6 +4401,7 @@ impl HostRoom {
         self.room.returned.retain(|r| r != member);
         self.room.members.retain(|m| m.id != member);
         self.room.held.retain(|h| h.member != member);
+        self.added.remove(member);
         self.room.asking.retain(|h| h.member != member);
         self.room.key_asks.remove(member);
         self.persist();
