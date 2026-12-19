@@ -5,7 +5,9 @@ use std::cell::{Cell, RefCell};
 #[derive(Default)]
 struct Fake {
     staged: RefCell<Vec<Value>>,
+    staged_memories: RefCell<Vec<Value>>,
     tasks: RefCell<Vec<Value>>,
+    memories: RefCell<Vec<Value>>,
     events: RefCell<Vec<Value>>,
     moved: Cell<bool>,
     /// Damages what `GET /import` reads back.
@@ -34,6 +36,17 @@ impl Fake {
         self.events
             .borrow_mut()
             .push(json!({ "seq": seq, "kind": "task", "ref": id, "data": fields }));
+    }
+
+    /// Saves a memory, or forgets it without `text`.
+    fn remember(&self, key: &str, text: Option<&str>) {
+        let seq = self.events.borrow().len() + 1;
+        let mut memories = self.memories.borrow_mut();
+        memories.retain(|m| m["key"] != key);
+        memories.extend(text.map(|t| json!({ "key": key, "seq": seq, "text": t })));
+        self.events
+            .borrow_mut()
+            .push(json!({ "seq": seq, "kind": "memory", "ref": key, "data": { "text": text } }));
     }
 
     fn comment(&self, id: &str, by: Value, data: Value) {
@@ -68,21 +81,24 @@ impl Server for Fake {
                 .iter()
                 .map(|t| t["comments"].as_array().unwrap().len())
                 .sum();
-            json!({ "tasks": staged.len(), "comments": comments })
+            json!({ "tasks": staged.len(), "comments": comments, "memories": self.staged_memories.borrow().len() })
         };
         match (method, path.split('?').next().unwrap()) {
             ("POST", "/import") => {
                 let body = body.unwrap();
                 if body["first"] == true {
                     self.staged.borrow_mut().clear();
+                    self.staged_memories.borrow_mut().clear();
                 }
-                self.staged
-                    .borrow_mut()
-                    .extend(body["tasks"].as_array().unwrap().clone());
+                for (held, name) in [(&self.staged, "tasks"), (&self.staged_memories, "memories")] {
+                    let sent = body[name].as_array().cloned().unwrap_or_default();
+                    assert!(sent.len() <= BATCH_TASKS);
+                    held.borrow_mut().extend(sent);
+                }
                 Ok(count())
             }
             ("GET", "/import") if self.staged.borrow().is_empty() => {
-                Ok(json!({ "tasks": [], "next": null }))
+                Ok(json!({ "tasks": [], "memories": *self.staged_memories.borrow(), "next": null }))
             }
             ("GET", "/import") => {
                 if self.offline.get() {
@@ -102,7 +118,11 @@ impl Server for Fake {
                 } else {
                     Value::Null
                 };
-                Ok(json!({ "tasks": page, "next": next }))
+                let mut answer = json!({ "tasks": page, "next": next });
+                if next.is_null() {
+                    answer["memories"] = json!(*self.staged_memories.borrow());
+                }
+                Ok(answer)
             }
             ("POST", "/import/finish") => {
                 assert_eq!(body.unwrap(), count());
@@ -115,6 +135,9 @@ impl Server for Fake {
                         self.comment(&id, json!({ "by": "user_host" }), c);
                     }
                 }
+                for m in self.staged_memories.take() {
+                    self.remember(m["key"].as_str().unwrap(), m["text"].as_str());
+                }
                 self.moved.set(true);
                 if self.lose_answer.get() {
                     return Err(Refusal {
@@ -126,6 +149,7 @@ impl Server for Fake {
             }
             ("GET", "/members") => Ok(json!({ "members": [{ "id": "user_ada", "name": "Ada" }] })),
             ("GET", "/tasks") => Ok(json!({ "tasks": *self.tasks.borrow() })),
+            ("GET", "/memories") => Ok(json!({ "memories": *self.memories.borrow() })),
             ("GET", "/events") => {
                 let since = after("since=").unwrap();
                 let events = self.events.borrow();
@@ -458,6 +482,79 @@ fn an_import_that_does_not_match_moves_nothing_and_leaves_bd_open() {
         .contains("read-only"));
 }
 
+#[test]
+fn every_memory_moves_and_bd_follows_the_servers_from_then_on() {
+    let Some((_dir, bd)) = tracker_with(&[&["create", "Task", "--id", "tt-1"]]) else {
+        return;
+    };
+    // As many as Yoke's own tracker holds, and one as long as bd takes.
+    let mut held: BTreeMap<String, String> = (0..360)
+        .map(|n| (format!("memory-{n}"), format!("Line {n}: \"é\"\n  then\n")))
+        .collect();
+    held.insert("-Odd key/é".into(), "x".repeat(65_535));
+    let rows: String = held
+        .iter()
+        .map(|(k, v)| format!("{}\n", json!({ "_type": "memory", "key": k, "value": v })))
+        .collect();
+    bd.write(&["import", "-"], Some(&rows)).unwrap();
+
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    assert_eq!((moved.tasks, moved.memories), (1, 361));
+    let there: BTreeMap<String, String> = (server.memories.borrow().iter())
+        .map(|m| {
+            let text = |k: &str| m[k].as_str().unwrap().to_string();
+            (text("key"), text("text"))
+        })
+        .collect();
+    assert_eq!(there, held);
+    let refused = bd.run(&["remember", "new", "--key", "n"], None);
+    assert!(refused.unwrap_err().contains("read-only"));
+
+    // One saved, one changed and one forgotten on the server; one changed and one added by force in bd.
+    server.remember("saved-there", Some("by an agent"));
+    server.remember("memory-1", Some("changed"));
+    server.remember("-Odd key/é", None);
+    for (key, text) in [("memory-2", "forced"), ("stray", "only here")] {
+        bd.write(&["remember", text, "--key", key], None).unwrap();
+    }
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    assert_eq!(done.put_back, ["memory-2"]);
+    assert_eq!(done.only_in_bd, ["stray"]);
+    held.insert("saved-there".into(), "by an agent".into());
+    held.insert("memory-1".into(), "changed".into());
+    held.insert("stray".into(), "only here".into());
+    held.remove("-Odd key/é");
+    assert_eq!(bd.export().unwrap().1, held);
+}
+
+#[test]
+fn a_memory_the_server_holds_differently_moves_nothing() {
+    let Some((_dir, bd)) = tracker_with(&[&["remember", "a fact", "--key", "fact"]]) else {
+        return;
+    };
+    /// Holds each memory with something changed in it.
+    struct Garbles(Fake);
+    impl Server for Garbles {
+        fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+            let mut answer = self.0.ask(method, path, body)?;
+            if let Some(m) = answer["memories"]
+                .as_array_mut()
+                .and_then(|m| m.first_mut())
+            {
+                m["text"] = json!("another fact");
+            }
+            Ok(answer)
+        }
+    }
+    let server = Garbles(Fake::default());
+    let why = import(&bd, &server).unwrap_err();
+    assert!(why.contains("doesn't match bd for fact."), "{why}");
+    assert!(!server.0.moved.get());
+    bd.run(&["remember", "still mine", "--key", "fact"], None)
+        .unwrap();
+}
+
 /// Moves a throwaway copy of a tracker to a running project server over HTTP. YOKE_LIVE_TRACKER is the
 /// copy's folder, which is left read-only; YOKE_LIVE_RELAY, YOKE_LIVE_ROOM and YOKE_LIVE_TOKEN are a server's
 /// address, a new project on it and its creator's token.
@@ -476,8 +573,17 @@ fn a_whole_tracker_moves_to_a_live_server() {
         path: var("PATH"),
     };
     let start = std::time::Instant::now();
+    let memories = bd.export().unwrap().1;
     let moved = import(&bd, &server).unwrap();
     eprintln!("{moved:?} in {:?}", start.elapsed());
+    let there = server.ask("GET", "/memories", None).unwrap();
+    let there: BTreeMap<_, _> = (there["memories"].as_array().unwrap().iter())
+        .map(|m| (m["key"].as_str().unwrap(), m["text"].as_str().unwrap()))
+        .collect();
+    assert!(memories
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .eq(there));
     let start = std::time::Instant::now();
     let done = mirror(&bd, &server, moved.seq).unwrap();
     eprintln!("{done:?} in {:?}", start.elapsed());

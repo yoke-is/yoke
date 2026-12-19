@@ -37,12 +37,13 @@ their role on each write (`project()` in `relay/src/room.ts`). No Mac has to be 
 read or write. What stays the creator's alone: moving the project to the server, inviting,
 admitting and removing people (D13), and reading every private channel.
 
-The tasks are brought once from bd on the host's Mac, and the copies the room held are deleted only
+The tasks and memories (`bd remember`) are brought once from bd on the host's Mac, and the copies the room held are deleted only
 after every one has been read back and compared. After that, bd there is a read-only copy written
 from the server's log. A direct `bd` write is refused; one forced past that is put back to what the
 server says and named (`src-tauri/src/project_tasks.rs`). A comment forced in that way is the one
 thing not noticed. Pictures written into a comment too long for the server stay in that bd, with a
-note in their place.
+note in their place. Agents save and forget memories through the server's `/memories`, since `bd remember`
+is refused there too, and everyone let in can read them.
 
 In a project not moved, the host's app is the sole authority. Only the host's app talks to the
 swarm, reads the agents' replies and keeps the thread. It turns each `send` frame into a ticket for

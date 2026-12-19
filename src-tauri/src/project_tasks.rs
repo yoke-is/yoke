@@ -1,4 +1,4 @@
-//! Moves a project's tasks from bd on its creator's Mac to the project server, once, and from then on
+//! Moves a project's tasks and memories from bd on its creator's Mac to the project server, once, and from then on
 //! keeps bd there as a read-only copy of the server's log. bd refuses direct writes; what gets into it
 //! some other way is put back to what the server says, and named. Nothing in the app calls this yet.
 
@@ -174,20 +174,32 @@ impl Bd {
 
     /// Every task bd holds, by id.
     fn tasks(&self) -> Result<BTreeMap<String, Task>, String> {
-        let mut tasks = BTreeMap::new();
-        for line in self.run(&["export"], None)?.lines() {
+        Ok(self.export()?.0)
+    }
+
+    /// Every task bd holds by id, and every memory (`bd remember`) by key.
+    fn export(&self) -> Result<(BTreeMap<String, Task>, BTreeMap<String, String>), String> {
+        let (mut tasks, mut memories) = (BTreeMap::new(), BTreeMap::new());
+        for line in self.run(&["export", "--include-memories"], None)?.lines() {
             if !line.trim_start().starts_with('{') {
                 continue;
             }
             let row: Row = serde_json::from_str(line).map_err(|e| format!("bd export: {e}"))?;
-            // bd can list other records, such as memories, beside its tasks.
+            if row.get("_type").is_some_and(|t| t == "memory") {
+                let (Some(key), Some(text)) = (row["key"].as_str(), row["value"].as_str()) else {
+                    return Err("bd gave a memory Yoke can't read.".into());
+                };
+                memories.insert(key.to_string(), text.to_string());
+                continue;
+            }
+            // bd can list other records beside its tasks and memories.
             if row.get("_type").is_some_and(|t| t != "issue") {
                 continue;
             }
             let task = Task::from_bd(row)?;
             tasks.insert(task.id.clone(), task);
         }
-        Ok(tasks)
+        Ok((tasks, memories))
     }
 
     fn config(&self) -> Result<PathBuf, String> {
@@ -453,11 +465,12 @@ fn with_room(comment: &Value) -> Value {
 pub struct Moved {
     pub tasks: u64,
     pub comments: u64,
+    pub memories: u64,
     /// The last event of the import: where `mirror` starts.
     pub seq: u64,
 }
 
-/// Moves the project's tasks from bd to the server, once. bd is made read-only first, so nothing changes
+/// Moves the project's tasks and memories from bd to the server, once. bd is made read-only first, so nothing changes
 /// under it, and stays so. The server's copy is compared with bd before it counts; when anything
 /// fails before that, bd is as it was and the import can be run again.
 pub fn import(bd: &Bd, server: &dyn Server) -> Result<Moved, String> {
@@ -472,11 +485,13 @@ pub fn import(bd: &Bd, server: &dyn Server) -> Result<Moved, String> {
             });
         }
     };
-    let (tasks, comments) = (held["tasks"].clone(), held["comments"].clone());
+    let count = |of: &str| held[of].as_u64().unwrap_or_default();
+    let (tasks, comments, memories) = (count("tasks"), count("comments"), count("memories"));
     match server.ask("POST", "/import/finish", Some(held)) {
         Ok(done) => Ok(Moved {
-            tasks: tasks.as_u64().unwrap_or_default(),
-            comments: comments.as_u64().unwrap_or_default(),
+            tasks,
+            comments,
+            memories,
             seq: done["seq"].as_u64().unwrap_or_default(),
         }),
         Err(e) => {
@@ -490,9 +505,12 @@ pub fn import(bd: &Bd, server: &dyn Server) -> Result<Moved, String> {
     }
 }
 
-/// Sends every task to the server and compares what it holds with bd. Returns its counts of them.
+/// Sends every task and memory to the server and compares what it holds with bd. Returns its counts of them.
 fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
-    let tasks: Vec<Value> = bd.tasks()?.values().map(Task::to_send).collect();
+    let as_sent = |(key, text): (&String, &String)| json!({ "key": key, "text": text });
+    let (tasks, memories) = bd.export()?;
+    let tasks: Vec<Value> = tasks.values().map(Task::to_send).collect();
+    let memories: Vec<Value> = memories.iter().map(as_sent).collect();
     let mut held = json!({});
     for (n, batch) in batches(&tasks).into_iter().enumerate() {
         let mut body = json!({ "tasks": batch });
@@ -501,31 +519,36 @@ fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
         }
         held = server.ask("POST", "/import", Some(body))?;
     }
+    for batch in batches(&memories) {
+        held = server.ask("POST", "/import", Some(json!({ "memories": batch })))?;
+    }
 
     // Read both again, so this compares what the server holds with what bd holds now.
     let mut there: BTreeMap<String, Value> = BTreeMap::new();
+    let mut remembered: BTreeMap<String, Value> = BTreeMap::new();
     let mut after = json!(0);
     while !after.is_null() {
         let page = server.ask("GET", &format!("/import?after={after}"), None)?;
         for t in page["tasks"].as_array().into_iter().flatten() {
             there.insert(t["id"].as_str().unwrap_or_default().into(), t.clone());
         }
+        for m in page["memories"].as_array().into_iter().flatten() {
+            remembered.insert(m["key"].as_str().unwrap_or_default().into(), m.clone());
+        }
         if !page["next"].is_null() && page["next"].as_u64() <= after.as_u64() {
             return Err("The project server sent the same tasks twice.".into());
         }
         after = page["next"].clone();
     }
-    let here: BTreeMap<String, Value> = bd
-        .tasks()?
+    let (here, memories) = bd.export()?;
+    let here: BTreeMap<String, Value> = here
         .iter()
         .map(|(id, t)| (id.clone(), t.to_send()))
         .collect();
-    let ids: BTreeSet<&String> = here.keys().chain(there.keys()).collect();
-    let differ: Vec<&str> = ids
-        .into_iter()
-        .filter(|id| here.get(*id) != there.get(*id))
-        .map(String::as_str)
-        .collect();
+    let memories: BTreeMap<String, Value> =
+        memories.iter().map(|m| (m.0.clone(), as_sent(m))).collect();
+    let mut differ = unlike(&here, &there);
+    differ.extend(unlike(&memories, &remembered));
     if !differ.is_empty() {
         return Err(format!(
             "The project server's copy doesn't match bd for {}. Nothing was moved.",
@@ -536,10 +559,20 @@ fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
         .values()
         .map(|t| t["comments"].as_array().map_or(0, Vec::len))
         .sum();
-    if held != json!({ "tasks": here.len(), "comments": comments }) {
+    let counts = json!({ "tasks": here.len(), "comments": comments, "memories": memories.len() });
+    if held != counts {
         return Err("The project server's count doesn't match bd's. Nothing was moved.".into());
     }
     Ok(held)
+}
+
+/// What isn't the same in both, by its id or key.
+fn unlike<'a>(a: &'a BTreeMap<String, Value>, b: &'a BTreeMap<String, Value>) -> Vec<&'a str> {
+    let ids: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+    ids.into_iter()
+        .filter(|id| a.get(*id) != b.get(*id))
+        .map(String::as_str)
+        .collect()
 }
 
 fn few(ids: &[&str]) -> String {
@@ -573,9 +606,9 @@ fn batches(tasks: &[Value]) -> Vec<Vec<&Value>> {
 pub struct Mirrored {
     /// The newest event bd has: ask from here next time.
     pub seq: u64,
-    /// Tasks someone changed in bd itself, now back to what the server says.
+    /// Tasks and memories someone changed in bd itself, now back to what the server says.
     pub put_back: Vec<String>,
-    /// Tasks in bd that the server doesn't have. They are left there for a person to look at.
+    /// Tasks and memories in bd that the server doesn't have. They are left there for a person to look at.
     pub only_in_bd: Vec<String>,
 }
 
@@ -595,9 +628,13 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
         .collect();
 
     let mut comments: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut forgotten = BTreeSet::new();
     loop {
         let page = server.ask("GET", &format!("/events?since={}", done.seq), None)?;
         for e in page["events"].as_array().into_iter().flatten() {
+            if e["kind"] == "memory" && e["data"]["text"].is_null() {
+                forgotten.insert(e["ref"].as_str().unwrap_or_default().to_string());
+            }
             if e["kind"] != "comment" {
                 continue;
             }
@@ -635,7 +672,7 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
     let sent = sent["tasks"]
         .as_array()
         .ok_or("The project server sent tasks Yoke can't read.")?;
-    let here = bd.tasks()?;
+    let (here, remembered) = bd.export()?;
     let mut rows = String::new();
     let mut wanted = Vec::new();
     let mut known = BTreeSet::new();
@@ -666,16 +703,51 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
         wanted.push(task);
     }
     done.only_in_bd = here.into_keys().filter(|id| !known.contains(id)).collect();
+
+    let sent = server.ask("GET", "/memories", None)?;
+    let sent = sent["memories"]
+        .as_array()
+        .ok_or("The project server sent memories Yoke can't read.")?;
+    let mut memories = BTreeMap::new();
+    for m in sent {
+        let (Some(key), Some(text)) = (m["key"].as_str(), m["text"].as_str()) else {
+            return Err("The project server sent a memory Yoke can't read.".into());
+        };
+        memories.insert(key.to_string(), text.to_string());
+        if remembered.get(key).map(String::as_str) == Some(text) {
+            continue;
+        }
+        if m["seq"].as_u64().is_some_and(|seq| seq <= since) {
+            done.put_back.push(key.into());
+        }
+        rows += &format!(
+            "{}\n",
+            json!({ "_type": "memory", "key": key, "value": text })
+        );
+    }
+    for key in remembered.into_keys().filter(|k| !memories.contains_key(k)) {
+        if forgotten.contains(&key) {
+            bd.write(&["forget", "--", &key], None)?;
+        } else {
+            done.only_in_bd.push(key);
+        }
+    }
     if rows.is_empty() {
         return Ok(done);
     }
     bd.write(&["import", "--allow-stale", "-"], Some(&rows))?;
-    let now = bd.tasks()?;
-    let wrong: Vec<&str> = wanted
+    let (now, remembered) = bd.export()?;
+    let mut wrong: Vec<&str> = wanted
         .iter()
         .filter(|t| !now.get(&t.id).is_some_and(|n| n.same(t)))
         .map(|t| t.id.as_str())
         .collect();
+    wrong.extend(
+        memories
+            .iter()
+            .filter(|(key, text)| remembered.get(*key) != Some(*text))
+            .map(|(key, _)| key.as_str()),
+    );
     if !wrong.is_empty() {
         return Err(format!(
             "bd didn't take the project server's version of {}.",
