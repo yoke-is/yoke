@@ -787,6 +787,37 @@ describe("remote agents", () => {
     Object.assign(app.state, { joined: null });
   });
 
+  it("counts working and idle agents on each Mac's row, and all of them on the person's row, as their rows are drawn", async () => {
+    app.state.status.set("p", { kitchen_id: "k", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },
+      { name: "eng1", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
+      { name: "eng2", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
+    ] } as never);
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null },
+      { name: "ph-1", role: "eng", state: "busy", active: null },
+    ] } as never);
+    const { agentsPanel } = await import("./agentsPanel");
+    const counts = (el: Element | null) => [...(el?.querySelectorAll(".agent-counts > .agent-count") ?? [])].map((c) => `${c.className.replace("agent-count count-", "")} ${c.textContent}`);
+    const panel = agentsPanel(p as never);
+    const here = [...panel.querySelectorAll(".mac-head:not(.agent)")].find((x) => x.textContent?.startsWith("This Mac"))!;
+    expect(counts(here)).toEqual(["green 1", "gray 2"]);
+    expect(counts(panel.querySelector(".remote-mac"))).toEqual(["green 2", "gray 0"]);
+    expect(counts(panel.querySelector(".owner-head"))).toEqual(["green 3", "gray 2"]);
+    expect(panel.querySelector(".owner-head .agent-counts")!.getAttribute("aria-label")).toBe("3 working, 2 idle");
+    // The counts are the rows' own squares: as many as the rows drawn in each colour.
+    const marked = (color: string) => panel.querySelectorAll(`li.agent.mark-${color}:not(.remote-mac)`).length;
+    expect([marked("green"), marked("gray")]).toEqual([3, 2]);
+    // A blocked agent shows red and is counted as needing the person, never as working.
+    app.state.status.get("ph")!.agents[1].blocked = "Waiting for you";
+    const again = agentsPanel(p as never);
+    expect(counts(again.querySelector(".remote-mac"))).toEqual(["green 1", "gray 0", "red 1"]);
+    expect(counts(again.querySelector(".owner-head"))).toEqual(["green 2", "gray 2", "red 1"]);
+    // After a Stop every agent is gray, and the counts say stopped, not idle.
+    for (const id of ["p", "ph"]) for (const a of app.state.status.get(id)!.agents) Object.assign(a, { state: "stopped", blocked: null });
+    expect(agentsPanel(p as never).querySelector(".owner-head .agent-counts")!.getAttribute("aria-label")).toBe("0 working, 5 stopped");
+  });
+
   it("puts a speech-bubbles icon for the agent-to-agent chat log by the Agents heading, and on each of the person's other Macs that has one", async () => {
     const chat = await import("../chat");
     const saved = vi.spyOn(chat, "savedThread");
