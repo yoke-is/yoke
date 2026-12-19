@@ -770,8 +770,8 @@ function recipientsOf(events: ChatEvent[]): Map<string, string> {
 const settledCache = new WeakMap<ChatEvent[], ReadonlyMap<string, string>>();
 
 /**
- * The questions their own agent later marked settled (`<!-- yoke:resolved msg-<id> -->`), each
- * with the id of the message that did, so the question can say so where it stands. Unlike
+ * The questions their own agent later marked settled (`<!-- yoke:resolved msg-<id> -->`), by
+ * their `eventKey`, each with the id of the message that did, so the question can say so where it stands. Unlike
  * waitingAsks it doesn't depend on who reads or whether they wrote since: a settled question
  * stays settled.
  */
@@ -786,8 +786,10 @@ export function settledAsks(events: ChatEvent[]): ReadonlyMap<string, string> {
     const asker = finalWordBy(recipients, e);
     if (asker === undefined || !("text" in e)) continue;
     const resolver = by.get(`${asker}\0${e.id}`);
-    // A later reply to the same message can't point at itself as what settled it.
-    if (resolver !== undefined && resolver !== e.id && needsAnswer(e.text) && !settled.has(e.id)) settled.set(e.id, resolver);
+    // Keyed by the event itself: the replies of one turn share its id, and a later question there
+    // isn't settled by a marker that named an earlier one. A later reply to the same message can't
+    // point at itself as what settled it.
+    if (resolver !== undefined && resolver !== e.id && needsAnswer(e.text)) settled.set(eventKey(e), resolver);
     for (const line of markerLines(e.text)) {
       const id = RESOLVED.exec(line)?.[1];
       // Walking back, the last one set is the first to settle it.

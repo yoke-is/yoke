@@ -15,7 +15,6 @@ try {
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
   const question = page.locator('[data-msg^="01MA7K4A30SQ542A3WYBX82W3A"]').first();
   await question.waitFor();
-  await question.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/settled-ask-${tag}.png` });
   if (tag === 'after') {
     const note = page.locator('.working.note.settled');
@@ -25,6 +24,16 @@ try {
     assert.equal(await note.evaluate((n) => n.previousElementSibling?.getAttribute('data-msg')?.split('#')[0]), '01MA7K4A30SQ542A3WYBX82W3A');
     await note.locator('.msg-pill').click();
     await page.locator('[data-msg^="01MA7K4A30SQ542A3WYBX82W3B"].shown').waitFor({ timeout: 5000 });
+    // In the agents' log, the pill opens the line that settled it, in the log itself.
+    await page.getByRole('button', { name: /^Agent-to-agent chat log/ }).first().click();
+    const mark = page.locator('details[data-msg="01MA7K4A30SQ542A3WYBX82W3C"] .agent-chat-settled');
+    await mark.waitFor();
+    assert.equal(await mark.textContent(), 'Settled in msg-BX82W3D');
+    await page.screenshot({ path: `${out}/settled-agent-log-${tag}.png` });
+    await mark.locator('.msg-pill').click();
+    await page.locator('details[data-msg="01MA7K4A30SQ542A3WYBX82W3D"][open]').waitFor({ timeout: 5000 });
+    assert.equal(await page.evaluate(() => document.activeElement?.closest('[data-msg]')?.getAttribute('data-msg')), '01MA7K4A30SQ542A3WYBX82W3D', 'the settling line has the focus');
+    await page.screenshot({ path: `${out}/settled-agent-log-opened-${tag}.png` });
   }
   assert.deepEqual(errors, []);
   console.log('ok');

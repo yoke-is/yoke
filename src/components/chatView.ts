@@ -28,7 +28,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, settledAsks, needsAnswer, eventKey, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -578,18 +578,19 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
     stops();
   } else repaintAgentPills(p, [summary], rosterOf(p), projectRoster);
   // A question its agent later settled says so where it stands, also once its line was drawn.
-  const settledBy = needsAnswer(e.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(e.id) : undefined;
+  const settledBy = needsAnswer(e.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(eventKey(e)) : undefined;
   const shownBy = summary.querySelector<HTMLElement>(".agent-chat-settled");
   if (shownBy?.dataset.by !== settledBy) {
     shownBy?.remove();
     if (settledBy !== undefined) {
       // The line that settled it is a later line of the same log, so it opens there.
       const mark = settledNote(p, settledBy, "span", "agent-chat-settled", (id) => {
-        const line = row!.parentElement?.querySelector<HTMLDetailsElement>(`:scope > details[data-msg="${CSS.escape(id)}"]`);
+        const line = row!.parentElement?.querySelector<HTMLElement>(`:scope > [data-msg="${CSS.escape(id)}"]`);
         if (!line) return;
-        line.open = true;
+        // A settling line that asks something new is drawn open, as a "Needs you" row.
+        if (line instanceof HTMLDetailsElement) line.open = true;
         line.scrollIntoView({ block: "nearest" });
-        line.querySelector("summary")?.focus();
+        (line.querySelector<HTMLElement>("summary") ?? line).focus();
       });
       mark.dataset.by = settledBy;
       summary.append(mark);
@@ -912,7 +913,8 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     );
     if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
-    const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(t.id) : undefined;
+    // A second bot line with the same event key is numbered `key#n` in its turn.
+    const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key.replace(/#\d+$/, "")) : undefined;
     if (settledBy !== undefined) f.append(settledNote(p, settledBy));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), readAloudVoice));
   }
