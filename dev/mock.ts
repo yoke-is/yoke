@@ -145,6 +145,7 @@
 //   solo                the first account is the only Claude account (with accounts)
 //   spend=N             this Mac's Claude login has used N% of its monthly spend cap
 //   stopped[=unreadable]  everything is stopped (by the key, or by an unreadable record)
+//   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
 //   testserver          a project shared from here is on Yoke's test server, with Move to the live server
 //   unreachable         remote hosts are unreachable
 //   update=ready|error  an update is ready (its prompt opens a second after load), or the
@@ -339,12 +340,15 @@ for (const cook of hiredCooks) registerMockAgent("01SEEDLOCAL", cook.name, cook.
 const signinMode = params.get("signin") ?? "ok";
 let workerSupervisorSigned = false;
 let workerCodeFailed = false;
-let signin: { provider: string; polls: number; coded: boolean } | null = null;
+let signin: { provider: string; polls: number; coded: boolean; account?: string } | null = null;
 const nowSec = () => Math.floor(Date.now() / 1000);
-const mockAccount = (id: string, provider: string, label: string, over: Record<string, unknown> = {}) => ({
-  id, provider, label, dir: id.endsWith("-default") ? "" : `/Users/me/Library/Application Support/is.yoke.app/accounts/${id}`,
-  expected_email: null, keychain: !id.endsWith("-default") && provider === "claude", logged_in: true, email: null, warning: null, meter: null, tap: false, pending: false, ...over,
-});
+const mockAccount = (id: string, provider: string, label: string, over: Record<string, unknown> = {}) => {
+  const keychain = (over.keychain as boolean | undefined) ?? (!id.endsWith("-default") && provider === "claude");
+  return {
+    id, provider, label, dir: id.endsWith("-default") ? "" : `/Users/me/Library/Application Support/is.yoke.app/accounts/${id}`,
+    expected_email: null, keychain, token_ends: keychain ? nowSec() + 300 * 86400 : null, logged_in: true, email: null, warning: null, meter: null, tap: false, pending: false, ...over,
+  };
+};
 const meterOf = (...used: number[]) => ({ windows: used.map((u, i) => ({ name: i ? "7-day" : "5-hour", used_percent: u, resets_at: nowSec() + (i ? 400000 : 7200) })), plan: null, as_of: nowSec(), source: "kitchen" });
 // The plan-limit banner: `?accounts&limit=96` sets the first account's 5-hour use; `&solo` leaves
 // it the only Claude account, so the banner says Yoke will stop soon.
@@ -362,6 +366,10 @@ const savedAccounts: Record<string, unknown>[] = params.has("accounts")
       ...(params.has("folder") ? [mockAccount("01jteam", "claude", "Team", { email: "team@example.com", keychain: false, trust_projects: true })] : []),
       // `&signedout`: a folder login whose sign-in expired, with a status-line reading from 2d 21h ago,
       // and one whose sign-in Yoke couldn't check.
+      // `&tokens`: a folder account that took a one-year token ending in 9 days.
+      ...(params.has("tokens")
+        ? [mockAccount("01jnight", "claude", "Night shift", { email: "night@example.com", keeps_folder: true, trust_projects: true, token_ends: nowSec() + 9 * 86400 - 600, meter: meterOf(8, 22) })]
+        : []),
       ...(params.has("signedout")
         ? [
             mockAccount("01jamforge", "claude", "DROdio AmForge", { email: "amforge@example.com", keychain: false, trust_projects: true, logged_in: false, sign_in: "out", meter: { ...meterOf(3, 3), as_of: nowSec() - (2 * 86400 + 21 * 3600), source: "status line" } }),
@@ -2602,6 +2610,13 @@ mockIPC(async (cmd, args) => {
       Object.assign(acc, { pending: false, logged_in: true, sign_in: "in", meter: null });
       return true;
     }
+    // Stop using token: the account is back on its folder login.
+    case "account_stop_token": {
+      const acc = savedAccounts.find((x) => x.id === a.id);
+      if (!acc?.keychain || !acc.keeps_folder) throw { kind: "invalid", message: `${acc?.label ?? a.id} has no folder login to go back to; remove it instead` };
+      Object.assign(acc, { keychain: false, keeps_folder: false, token_ends: null });
+      return null;
+    }
     case "account_keep_duplicate": {
       const acc = savedAccounts.find((x) => x.id === a.id);
       if (acc) acc.duplicate_of = null;
@@ -2778,7 +2793,7 @@ mockIPC(async (cmd, args) => {
       return { state: "ready", moments, feedback: dismissedFinds(a.id), missing: [], ask_agents: askAgents };
     }
     case "account_signin_start":
-      signin = { provider: a.provider, polls: 0, coded: false };
+      signin = { provider: a.provider, polls: 0, coded: false, ...(a.account ? { account: String(a.account) } : {}) };
       return { state: "starting", provider: a.provider };
     case "account_signin_poll": {
       if (!signin) return { state: "idle" };
@@ -3253,6 +3268,13 @@ function shippedThumb(kind: number): string {
 
 function saveSignin(label: string) {
   const provider = signin?.provider ?? "claude";
+  // A token for a saved account: it now runs on the token, in its own folder.
+  const target = savedAccounts.find((x) => x.id === signin?.account);
+  if (target) {
+    Object.assign(target, { keychain: true, keeps_folder: true, token_ends: nowSec() + 365 * 86400, logged_in: true, sign_in: null, meter: null });
+    signin = null;
+    return { state: "saved", account: target, signed_in_as: target.email ?? undefined };
+  }
   const acc = mockAccount(`01jnew${savedAccounts.length}`, provider, label, { email: provider === "claude" && label.includes("@") ? label : null });
   savedAccounts.push(acc);
   signin = null;
