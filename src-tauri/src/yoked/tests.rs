@@ -830,7 +830,7 @@ fn the_node_drives_claude_code_and_codex_through_one_interface() {
         // The runtime's stdout, which carries the person's Codex settings, stays out of the
         // agent's output file.
         let log = n.dir.join("agents").join(runtime).join("output.log");
-        let log = fs::read_to_string(&log).unwrap_or_default();
+        let log = fs::read_to_string(&log).unwrap();
         assert!(!log.contains("SECRET-TOKEN"), "{runtime}: {log}");
         assert!(!log.contains(r#""type":"result""#), "{runtime}: {log}");
     }
