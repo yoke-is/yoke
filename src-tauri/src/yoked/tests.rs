@@ -622,6 +622,13 @@ if [ -f sock.txt ]; then
   echo done >> sock-done.txt
   wait; exit 0
 fi
+if [ -f later.txt ]; then
+  mv later.txt waiting.txt
+  while [ ! -f go.txt ]; do sleep 0.05; done
+  printf '%s\n' '{"request":"g3","method":"start_agent","name":"helper","prompt":"help"}' >&3
+  read -r line <&3; printf '%s\n' "$line" > later-answer.txt
+  sleep 1000
+fi
 if [ -f start.txt ]; then
   mv start.txt started.txt
   printf '%s\n' '{"request":"g1","method":"start_agent","name":"helper","prompt":"help"}' >&3
@@ -1752,4 +1759,116 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     quit.store(true, Ordering::SeqCst);
     up.join().unwrap();
     data.join().unwrap();
+}
+
+#[test]
+fn raising_a_concierges_autonomy_asks_the_person_every_time_and_lowering_doesnt() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("c");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("later.txt"), "").unwrap();
+    let mut c = Client::connected(&n);
+    let r = c.ask(
+        "con",
+        "agent.start",
+        json!({"name": "concierge", "project": "p1", "folder": work, "prompt": "lead",
+               "role": "concierge", "autonomy": "intern"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let agent = body(&r)["result"].as_str().unwrap().to_string();
+    let asked = std::cell::Cell::new(0);
+    let level = |c: &mut Client| {
+        asked.set(asked.get() + 1);
+        let list = body(&c.ask(&format!("l{}", asked.get()), "agent.list", json!({})));
+        list["agents"][0]["autonomy"].clone()
+    };
+
+    // Refused at the person's prompt: nothing changes.
+    n.confirm.answer(false);
+    let r = c.ask(
+        "up1",
+        "agent.autonomy",
+        json!({"agent": agent, "autonomy": "senior"}),
+    );
+    assert_eq!(
+        body(&r)["error"],
+        "Not confirmed with Touch ID or your password.",
+        "{r:?}"
+    );
+    assert_eq!(n.confirm.asked(), 1);
+    assert_eq!(level(&mut c), "intern");
+
+    // Confirmed: raised, and sending the same id again asks nobody.
+    n.confirm.answer(true);
+    let r = c.ask(
+        "up2",
+        "agent.autonomy",
+        json!({"agent": agent, "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&r)["result"], "Teammate", "{r:?}");
+    assert_eq!(n.confirm.asked(), 2);
+    let again = c.ask(
+        "up2",
+        "agent.autonomy",
+        json!({"agent": agent, "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&again)["result"], "Teammate");
+    assert_eq!(n.confirm.asked(), 2, "run once by its id");
+    assert_eq!(level(&mut c), "teammate");
+
+    // The Concierge's own connection goes by the raised level.
+    fs::write(work.join("go.txt"), "").unwrap();
+    let answer: Value =
+        serde_json::from_str(&file_when_written(&work.join("later-answer.txt"))).unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+
+    // Lowering, the undo, doesn't ask; each change is in the node's log.
+    let r = c.ask(
+        "down",
+        "agent.autonomy",
+        json!({"agent": agent, "autonomy": "intern"}),
+    );
+    assert_eq!(body(&r)["result"], "Intern", "{r:?}");
+    assert_eq!(n.confirm.asked(), 2);
+    let changes: Vec<String> = n
+        .shared
+        .lock()
+        .events_after(0)
+        .unwrap()
+        .iter()
+        .map(Message::to_line)
+        .filter(|l| l.contains("\"agent.autonomy\""))
+        .collect();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(
+        changes[0].contains("\"from\":\"Intern\"") && changes[0].contains("\"to\":\"Teammate\""),
+        "{changes:?}"
+    );
+
+    // Only a Concierge has a level; a level it doesn't know is refused before anyone is asked.
+    let r = c.ask(
+        "x1",
+        "agent.autonomy",
+        json!({"agent": format!("{agent}-g3"), "autonomy": "yolo"}),
+    );
+    assert_eq!(body(&r)["ok"], false, "{r:?}");
+    let r = c.ask(
+        "x2",
+        "agent.autonomy",
+        json!({"agent": agent, "autonomy": "boss"}),
+    );
+    assert_eq!(body(&r)["ok"], false, "{r:?}");
+    assert_eq!(n.confirm.asked(), 2);
+
+    // Refused while everything is stopped.
+    c.ask("s", "stop", json!({"agents_only": true}));
+    let r = c.ask(
+        "up3",
+        "agent.autonomy",
+        json!({"agent": agent, "autonomy": "senior"}),
+    );
+    assert_eq!(body(&r)["error"], STOPPED, "{r:?}");
+    assert_eq!(n.confirm.asked(), 2);
 }
