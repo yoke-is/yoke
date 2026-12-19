@@ -666,6 +666,111 @@ impl Api {
     }
 }
 
+impl Api {
+    /// `method` on stream `id` of this room, signed as the host. Whether it may go while
+    /// everything is stopped is the caller's to decide: ending exposure always may.
+    fn stream_request(&self, method: &str, id: &str) -> Result<ureq::Request, String> {
+        if id.len() != 32
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err("That isn't a live stream id.".into());
+        }
+        let auth = bearer(&self.token)?;
+        Ok(ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .redirects(0)
+            .build()
+            .request(method, &format!("{}/streams/{id}", self.url))
+            .set("Authorization", &auth))
+    }
+}
+
+/// What a person reads when the relay refuses a stream change, by the relay's code.
+fn stream_error(error: ureq::Error) -> String {
+    let ureq::Error::Status(status, response) = error else {
+        return identity(error);
+    };
+    let code: serde_json::Value =
+        serde_json::from_reader(std::io::Read::take(response.into_reader(), 512))
+            .unwrap_or_default();
+    match (status, code["error"].as_str()) {
+        (_, Some("too_many_streams")) => {
+            "This project already has 3 live streams. Stop one to start another.".into()
+        }
+        (_, Some("needs_hide")) => {
+            "A live stream for anyone with the link must hide sensitive data.".into()
+        }
+        (_, Some("host_only")) => "Only the project's host can manage its live streams.".into(),
+        (404, Some("not_found")) => "That live stream has ended.".into(),
+        (404 | 405, _) => {
+            "Live streams aren't available on this project's server yet. Try again after it is updated.".into()
+        }
+        _ => "Yoke couldn't reach the live stream service.".into(),
+    }
+}
+
+impl crate::streams::StreamApi for Api {
+    fn create_stream(
+        &self,
+        id: &str,
+        visibility: crate::item_shares::Visibility,
+        hide: bool,
+        level: crate::redact::Level,
+        publish_hash: &str,
+    ) -> Result<(), crate::streams::CreateError> {
+        use crate::streams::CreateError;
+        let body = serde_json::json!({
+            "visibility": visibility, "hide": hide, "level": level.as_str(), "publish_hash": publish_hash,
+        });
+        let request = self
+            .stream_request("PUT", id)
+            .map_err(CreateError::Refused)?;
+        match request.send_json(body) {
+            Ok(r) if r.status() == 200 || r.status() == 201 => Ok(()),
+            // The relay's own refusals: the stream was never made. A server error, a timeout a proxy
+            // answers (408) or a rate limit may come after it was.
+            Err(error @ ureq::Error::Status(400 | 401 | 403 | 404 | 405 | 409 | 413, _)) => {
+                Err(CreateError::Refused(stream_error(error)))
+            }
+            // No answer, or one we can't read: it may have been made.
+            Ok(_) => Err(CreateError::Unsure(SHARING_FAILED.into())),
+            Err(error) => Err(CreateError::Unsure(stream_error(error))),
+        }
+    }
+
+    fn set_stream_visibility(
+        &self,
+        id: &str,
+        visibility: crate::item_shares::Visibility,
+        publish_secret: Option<&str>,
+    ) -> Result<(), String> {
+        let mut body = serde_json::json!({ "visibility": visibility });
+        if let Some(secret) = publish_secret {
+            body["publish_secret"] = secret.into();
+        }
+        match self.stream_request("PATCH", id)?.send_json(body) {
+            Ok(r) if r.status() == 200 => Ok(()),
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(stream_error(error)),
+        }
+    }
+
+    fn end_stream(&self, id: &str) -> Result<(), String> {
+        match self.stream_request("DELETE", id)?.call() {
+            Ok(r) if r.status() == 204 => Ok(()),
+            // Only the relay's own answer counts: a proxy's 404 page says nothing about the stream.
+            Err(ureq::Error::Status(404, r)) => match r.into_json::<serde_json::Value>() {
+                Ok(v) if matches!(v["error"].as_str(), Some("not_found" | "no_room")) => Ok(()),
+                _ => Err(SHARING_FAILED.into()),
+            },
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(stream_error(error)),
+        }
+    }
+}
+
 /// A member id fit for a URL path: a Clerk user id, as the relay's member routes match it
 /// (`user_` and word characters). Anything else could point the host's signed request elsewhere.
 fn member_segment(id: &str) -> Result<&str, String> {
