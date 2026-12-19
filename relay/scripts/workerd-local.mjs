@@ -108,8 +108,11 @@ const server :Workerd.Worker = (
   const write = (who, method, path, body) => call(who, method, `/api/projects/${room}${path}`, { id: randomUUID(), ...body });
   const held = await write(host, "POST", "/import", { tasks: [{ id: "old-1", title: "Brought over" }], first: true });
   await write(host, "POST", "/import/finish", held);
-  const { secret } = await call(host, "POST", `/api/rooms/${room}/invites`, { role: "collaborator", reusable: true });
-  const { member } = await call(guest, "POST", `/api/rooms/${room}/redeem`, { invite: secret });
+  await write(host, "PATCH", "/name", { name: "Garden" });
+  await write(host, "POST", "/invites", { email: "vera@example.com", role: "collaborator" });
+  const { invites } = await call(guest, "GET", "/api/projects");
+  assert.deepEqual(invites, [{ project: room, name: "Garden", role: "collaborator", host: "Hana Host" }]);
+  const { member } = await write(guest, "POST", "/join");
 
   const before = await attach(guest, room);
   await write(host, "POST", "/messages", { text: "before" });
