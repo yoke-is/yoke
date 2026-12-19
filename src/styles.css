@@ -1346,6 +1346,14 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 /* Bigger than the rows and set out to their left, so each section stands out. */
 .inbox .inbox-section h2 { display: flex; align-items: center; gap: 8px; font-size: 16px; margin: 0 0 6px -12px; }
 .inbox .inbox-count, .side .inbox-badge { min-width: 18px; padding: 0 5px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); font-size: 11px; text-align: center; font-variant-numeric: tabular-nums; }
+/* Needs you and Only you can do open and close from their heading; the count stays in it, so a closed
+   section still says how much waits there. */
+.needs-disclosure.collapsed > :not(:first-child) { display: none; }
+.needs-toggle { display: inline-flex; align-items: center; gap: 8px; font-weight: inherit; cursor: pointer; }
+.needs-toggle::after { content: "›"; color: var(--muted); font-weight: 400; transform: rotate(90deg); }
+.needs-disclosure.collapsed .needs-toggle::after { transform: none; }
+.needs-toggle:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; }
+.board-view .drawer .unblock.needs-disclosure.collapsed h3 { margin: 0; }
 .side .inbox-badge { margin-left: auto; background: var(--white); }
 .side .inbox-badge.unread { background: var(--bad); color: var(--white); }
 .inbox .inbox-items { list-style: none; margin: 0; padding: 0; }
