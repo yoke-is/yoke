@@ -211,11 +211,18 @@ fn node_pairing(
         }
         "node.paired" => {
             let key = key?;
-            // Each confirmed pairing is saved at most once, whatever the answer.
-            let pending = shared.lock().pending_pair.take();
-            pairing::paired(&key, &dir, pending, params).map(|p| p.node)
+            // Each confirmed pairing is saved at most once. Only its own save spends it: a request
+            // for another server, account or node, or a save that fails, leaves it for the right
+            // one. Held across the check and the save, so two at once can't both save it.
+            let mut s = shared.lock();
+            let p = pairing::paired(&key, &dir, s.pending_pair.as_ref(), params)?;
+            s.pending_pair = None;
+            Ok(p.node)
         }
-        _ => pairing::unpaired(&dir).map(|()| String::new()),
+        _ => {
+            shared.lock().pending_pair = None;
+            pairing::unpaired(&dir).map(|()| String::new())
+        }
     }
 }
 
@@ -223,10 +230,30 @@ fn node_pairing(
 /// wait and say so, and try again every `every`. Any other failure (a Keychain not yet ready
 /// at boot) is tried again too, less often.
 pub fn key_loop(shared: &Shared, every: Duration, quit: &AtomicBool) {
-    let mut said = false;
-    let mut last_failure = String::new();
+    key_loop_with(shared, every, quit, &mut key::NodeKey::load, &mut |m| {
+        eprintln!("yoked: {m}")
+    });
+}
+
+/// [`key_loop`] with the read and the log passed in. Each change of what the read says is
+/// logged once, so a failure that comes back after the Keychain was locked is logged again.
+/// `quit` is seen within [`QUIT_CHECK`] of being set, however long the wait.
+pub fn key_loop_with(
+    shared: &Shared,
+    every: Duration,
+    quit: &AtomicBool,
+    load: &mut dyn FnMut() -> Result<key::NodeKey, key::KeyError>,
+    say: &mut dyn FnMut(&str),
+) {
+    let mut last_said = String::new();
+    let mut tell = |m: &str| {
+        if m != last_said {
+            say(m);
+            last_said = m.to_string();
+        }
+    };
     while !quit.load(Ordering::SeqCst) {
-        match key::NodeKey::load() {
+        let wait = match load() {
             Ok(k) => {
                 let mut s = shared.lock();
                 s.set_key(k.public().to_string());
@@ -234,24 +261,29 @@ pub fn key_loop(shared: &Shared, every: Duration, quit: &AtomicBool) {
                 return;
             }
             Err(key::KeyError::Locked) => {
-                if !said {
-                    eprintln!("yoked: {}", server::LOCKED);
-                    said = true;
-                }
+                tell(server::LOCKED);
                 shared.lock().node_key = server::KeyState::Locked;
-                std::thread::sleep(every);
+                every
             }
             Err(key::KeyError::Failed(e)) => {
-                if e != last_failure {
-                    eprintln!("yoked: {e}");
-                    last_failure = e.clone();
-                }
+                tell(&e);
                 shared.lock().node_key = server::KeyState::Failed(e);
-                std::thread::sleep(every * 4);
+                every * 4
             }
+        };
+        let until = std::time::Instant::now() + wait;
+        while !quit.load(Ordering::SeqCst) {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(QUIT_CHECK));
         }
     }
 }
+
+/// How often [`key_loop`]'s wait looks at `quit`.
+pub const QUIT_CHECK: Duration = Duration::from_millis(100);
 
 /// `agent.stop`: end the agent's whole process tree. The outcome is the response's result; it
 /// fails only when some process of the agent still runs.
