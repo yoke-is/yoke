@@ -309,7 +309,7 @@ pub fn stop_agent(home: &Path, agent: &str) -> Result<String, String> {
         .to_string())
 }
 
-type Want = std::sync::Arc<(Mutex<Option<bool>>, std::sync::Condvar)>;
+type Want = std::sync::Arc<(std::sync::Mutex<Option<bool>>, std::sync::Condvar)>;
 
 /// Carries the app's Stop and Resume to this Mac's node, in order, one at a time: only the latest
 /// state is sent, and one the node didn't confirm is sent again. A node that isn't running runs
