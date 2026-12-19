@@ -231,9 +231,12 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const borrowed = beadProject !== p.id;
   // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
   const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
-  // Closed, a row is its mark and name; open, it shows today's detail. A closed row's screen isn't read.
+  // Closed, a row is its mark and the pill of its task in place of its name (the Concierge keeps its
+  // name, as does an agent with no task); open, it shows its name and today's detail. A closed row's
+  // screen isn't read.
   const opened = isOpen(p.id, a.name);
-  const pill = opened && bead ? taskPill(bead, beadProject, named ? first : undefined, remote && !borrowed ? () => select(p.id) : undefined) : null;
+  const pill = bead ? taskPill(bead, beadProject, named ? first : undefined, remote && !borrowed ? () => select(p.id) : undefined) : null;
+  const closedPill = !opened && !sous ? pill : null;
   // The host sees the agent's screen live; the ticket's words show until it's read, and a
   // held agent's reason stays above it.
   const watchable = !guest;
@@ -265,8 +268,9 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
   const autonomy = opened && a.autonomy ? h("span", { class: "agent-autonomy" }, autonomyLine(a.autonomy)) : null;
   const tone = agentTone(a);
-  const roleLine = (opened ? [r.role, model] : [r.role]).filter(Boolean).join(" · ");
-  const status = !opened && tone === "ok"
+  const roleLine = (opened ? [r.role, model] : closedPill ? [] : [r.role]).filter(Boolean).join(" · ");
+  // A closed row on a task is its mark, arrow and pill alone: the mark's colour says its state.
+  const status = !opened && !closedPill && tone === "ok"
     ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
     : null;
   // The mark takes the project square's colours, its task bead's state included; a borrowed task's
@@ -318,16 +322,19 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
     : mark;
   // The mark, the arrow and the name are one pill. Closed, all of it opens the row; open, the
-  // mark and arrow close it and the name renames.
+  // mark and arrow close it and the name renames. Closed on a task, the mark and arrow open the row
+  // and the task's pill beside them opens its card.
   const head = opened
     ? h("span", { class: "agent-pill" }, caret(p.id, a.name, shown, true, marked), nameCell(p, a.name, shown, sous))
-    : caret(p.id, a.name, shown, false, marked, h("span", { class: "name", ...(shown === a.name ? {} : { title: `Agent name: ${a.name}` }) }, shown));
+    : closedPill
+      ? closedOnTask(caret(p.id, a.name, shown, false, marked), shown, r.role, stateWord(a))
+      : caret(p.id, a.name, shown, false, marked, h("span", { class: "name", ...(shown === a.name ? {} : { title: `Agent name: ${a.name}` }) }, shown));
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
-    h("span", { class: "who" }, head, status, roleLine ? roleText(roleLine) : null),
+    h("span", { class: "who" }, head, closedPill, status, roleLine ? roleText(roleLine) : null),
     h("span", { class: "acts" }, more?.button),
-    pill,
+    opened ? pill : null,
     more?.menu,
     owner,
     autonomy,
@@ -347,6 +354,12 @@ function caret(project: string, cook: string, shown: string, opened: boolean, ma
   b.setAttribute("aria-expanded", String(opened));
   b.setAttribute("aria-label", `Details for ${shown}`);
   return b;
+}
+
+/** A closed row on a task shows no name: its caret says on hover whose row it is, its role and its state. */
+function closedOnTask(caret: HTMLElement, shown: string, role: string, state: string): HTMLElement {
+  caret.title = [shown, role, state].filter(Boolean).join(" · ");
+  return caret;
 }
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
