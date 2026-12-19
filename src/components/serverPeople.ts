@@ -93,7 +93,9 @@ function form(room: string, s: Panel): HTMLElement {
     const again = (retry: boolean) => {
       if (!email.isConnected && retry) return void requestAnimationFrame(() => again(false));
       s.refocus = false;
-      if (email.isConnected && document.activeElement !== email) email.focus({ preventScroll: true });
+      // Not if the person has moved on to another control meanwhile.
+      const free = !document.activeElement || document.activeElement === document.body;
+      if (email.isConnected && free) email.focus({ preventScroll: true });
     };
     queueMicrotask(() => again(true));
   }
