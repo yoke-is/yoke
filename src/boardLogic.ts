@@ -764,15 +764,6 @@ export function beadLabel(id: string, epic?: boolean): string {
   return `${epic ? "epic" : "task"}-${suffix}`;
 }
 
-/** Undated comments may be freshly posted; keep them first, in reverse arrival order. */
-export function newestComments(comments: readonly Comment[]): Comment[] {
-  const time = (c: Comment) => {
-    const parsed = Date.parse(c.created_at ?? "");
-    return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY;
-  };
-  return [...comments].reverse().sort((a, b) => time(b) - time(a));
-}
-
 /** A comment bd took from this window, with how many like it the task listed when it was
  *  posted: it is bd's own once a read lists more than that. */
 export interface Posted {

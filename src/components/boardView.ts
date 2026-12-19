@@ -72,8 +72,8 @@ function content(p: Project, presentation?: DetailPresentation) {
     discussion: (id) => discussionOf(threadTurns(p.id), id, agentChatLog(chat.threads.get(p.id) ?? [])),
     // A Viewer reads the discussion; anyone who may write in the chat may post to it.
     mayDiscuss: () => accessIn(p.id) !== "viewer",
-    discuss: async (id, words) => {
-      const { message, recipient } = discussionMessage(id, words, projectCooks(p));
+    discuss: async (id, words, epic) => {
+      const { message, recipient } = discussionMessage(id, words, projectCooks(p), epic);
       // The chat says why a message didn't go; the panel says it too, never an earlier send's reason.
       chat.sendError.delete(p.id);
       return (await sendMessage(p, message, undefined, false, recipient)) ? null : (chat.sendError.get(p.id) ?? "Not sent.");

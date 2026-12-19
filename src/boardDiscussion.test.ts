@@ -15,8 +15,8 @@ const lines: DiscussionLine[] = [
   { key: `${MSG}#0`, turn: MSG, who: "Otter", at: Date.parse("2026-12-17T10:01:00Z"), text: "The panel. I filed a task.", reply: true },
 ];
 
-function open(links: Partial<ChatLinks>, id = "demo-ep") {
-  const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? list : { bead: list.find((b) => b.id === id), comments: [] }));
+function open(links: Partial<ChatLinks>, id = "demo-ep", comments: { author: string; text: string; created_at: string | null }[] = []) {
+  const call = vi.fn(async (cmd: string) => (cmd === "beads_list" ? list : cmd === "bead_show" ? { bead: list.find((b) => b.id === id), comments } : []));
   const el = boardView({ ...room, folder: "/work" }, call as never, false, undefined, undefined, { mentions: () => [], show: () => {}, ...links });
   return { el, ready: (async () => {
     await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
@@ -28,7 +28,7 @@ it("shows an epic's discussion with each message's replies and the tasks filed f
   const show = vi.fn();
   const { el, ready } = open({ discussion: () => lines, discuss: async () => null, show });
   await ready;
-  const section = el.querySelector<HTMLElement>(".drawer .epic-discussion")!;
+  const section = el.querySelector<HTMLElement>(".drawer .card-discussion")!;
   expect(section.querySelector("h3")?.textContent).toBe("Discussion (2)");
   expect([...section.querySelectorAll(".discussion-line")].map((li) => [li.classList.contains("reply"), li.querySelector(".who b")?.textContent])).toEqual([[false, "Owner"], [true, "Otter"]]);
   // The task citing the message sits under it, as a pill that opens the task; the other child doesn't.
@@ -46,12 +46,12 @@ it("posts the words to the epic's discussion and clears the box once sent", asyn
   const discuss = vi.fn(async (): Promise<string | null> => null);
   const { el, ready } = open({ discussion: () => [], discuss });
   await ready;
-  expect(el.querySelector(".drawer .epic-discussion")?.textContent).toContain("No messages about this epic yet.");
+  expect(el.querySelector(".drawer .card-discussion")?.textContent).toContain("No messages about this epic yet.");
   const box = el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!;
   box.value = "@otter what's left?";
   box.dispatchEvent(new Event("input"));
   el.querySelector<HTMLFormElement>(".drawer .discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
-  await vi.waitFor(() => expect(discuss).toHaveBeenCalledWith("demo-ep", "@otter what's left?"));
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalledWith("demo-ep", "@otter what's left?", true));
   await vi.waitFor(() => expect(el.querySelector<HTMLTextAreaElement>(".drawer .discussion-box textarea")!.value).toBe(""));
 });
 
@@ -68,15 +68,32 @@ it("keeps the words and says why when the send fails, and gives a Viewer no box"
   stopBoard();
   const viewer = open({ discussion: () => lines, discuss: async () => null, mayDiscuss: () => false });
   await viewer.ready;
-  expect(viewer.el.querySelector(".drawer .epic-discussion h3")?.textContent).toBe("Discussion (2)");
+  expect(viewer.el.querySelector(".drawer .card-discussion h3")?.textContent).toBe("Discussion (2)");
   expect(viewer.el.querySelector(".drawer .discussion-box")).toBeNull();
 });
 
-it("leaves a task's panel with its mentions", async () => {
-  const { el, ready } = open({ discussion: () => lines, discuss: async () => null }, "demo-2");
+it("gives a task the same discussion, its comments placed by time, and keeps log notes in the audit log", async () => {
+  const comments = [
+    { author: "Owner", text: "Ship it after the review.", created_at: "2026-12-17T10:00:30Z" },
+    { author: "otter", text: "Log: tests green", created_at: "2026-12-17T10:00:40Z" },
+  ];
+  const discuss = vi.fn(async (): Promise<string | null> => null);
+  const { el, ready } = open({ discussion: () => lines, discuss }, "demo-2", comments);
   await ready;
-  expect(el.querySelector(".drawer .epic-discussion")).toBeNull();
-  expect(el.querySelector(".drawer .mentions-none")).not.toBeNull();
+  await vi.waitFor(() => expect(el.querySelector(".drawer .card-discussion h3")?.textContent).toBe("Discussion (3)"));
+  const section = el.querySelector<HTMLElement>(".drawer .card-discussion")!;
+  // The comment came after the message but its reply stays under the message.
+  expect([...section.querySelectorAll(".discussion-line")].map((li) => [li.classList.contains("card-comment"), li.querySelector(".who b")?.textContent, !!li.querySelector(".msg-pill")]))
+    .toEqual([[false, "Owner", true], [false, "Otter", true], [true, "Owner", false]]);
+  expect(section.textContent).not.toContain("tests green");
+  expect(el.querySelector('.drawer [data-task-section="comments"], .drawer .mentions-none, .drawer .mentions-toggle')).toBeNull();
+  expect(el.querySelector(".drawer .task-audit")?.textContent).toContain("tests green");
+  expect(section.querySelector("textarea")?.getAttribute("aria-label")).toBe("Message about this task");
+  const box = section.querySelector<HTMLTextAreaElement>("textarea")!;
+  box.value = "is this done?";
+  box.dispatchEvent(new Event("input"));
+  section.querySelector<HTMLFormElement>(".discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+  await vi.waitFor(() => expect(discuss).toHaveBeenCalledWith("demo-2", "is this done?", false));
 });
 
 it("draws a new message about the epic when the chat brings one", async () => {
@@ -87,7 +104,7 @@ it("draws a new message about the epic when the chat brings one", async () => {
   shown.push(lines[1]);
   boardView({ ...room, folder: "/work" }, vi.fn() as never, false);
   expect(el.querySelectorAll(".drawer .discussion-line")).toHaveLength(2);
-  expect(el.querySelector(".drawer .epic-discussion h3")?.textContent).toBe("Discussion (2)");
+  expect(el.querySelector(".drawer .card-discussion h3")?.textContent).toBe("Discussion (2)");
 });
 
 it("keeps the writer's place in the box when a reply redraws the panel", async () => {
@@ -145,10 +162,21 @@ it("draws an agent's line about the epic with a pill that opens the agent-to-age
   const agentLine: DiscussionLine = { key, turn: "01MA2R7PVQZH4EQDN36ZJBBQ9J", who: "otter", at: Date.parse("2026-12-17T10:02:00Z"), text: "@ash demo-ep needs a test plan", reply: false, agent: true };
   const { el, ready } = open({ discussion: () => [...lines, agentLine], discuss: async () => null, show });
   await ready;
-  const section = el.querySelector<HTMLElement>(".drawer .epic-discussion")!;
+  const section = el.querySelector<HTMLElement>(".drawer .card-discussion")!;
   expect(section.querySelector("h3")?.textContent).toBe("Discussion (3)");
   const pill = section.querySelector<HTMLElement>(`.discussion-line[data-msg="${CSS.escape(key)}"] .msg-pill`)!;
   expect(pill.title).toBe("Show in the agent-to-agent chat log");
   pill.click();
   expect(show).toHaveBeenCalledWith(key);
+});
+
+it("draws a line's Markdown, not its markers, with the board's ids as pills", async () => {
+  const line: DiscussionLine = { key: MSG, turn: MSG, who: "Owner", at: Date.parse("2026-12-17T10:00:00Z"), text: "**Filed:** demo-2, run `npm test`; demo-404 isn't one.", reply: false };
+  const { el, ready } = open({ discussion: () => [line], discuss: async () => null }, "demo-2");
+  await ready;
+  const text = el.querySelector(".drawer .discussion-line .text")!;
+  expect(text.querySelector("strong")?.textContent).toBe("Filed:");
+  expect(text.querySelector("code")?.textContent).toBe("npm test");
+  expect([...text.querySelectorAll(".pill-id")].map((p) => p.textContent)).toEqual(["task-2"]);
+  expect(text.textContent).not.toContain("**");
 });

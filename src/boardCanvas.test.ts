@@ -242,7 +242,7 @@ describe("a card's Canvas button", () => {
 });
 
 describe("a card's added canvases", () => {
-  it("show as pictures above its comments, one per canvas, and none on a card without any", async () => {
+  it("show as pictures under its discussion, one per canvas, and none on a card without any", async () => {
     added("t-1", "c1", "scene one");
     added("t-1", "c2", "scene two");
     const el = await openCard("t-1");
@@ -250,9 +250,9 @@ describe("a card's added canvases", () => {
     expect(el.querySelector(".drawer .canvases h3")?.textContent).toBe("Canvases (2)");
     expect(editor.previews.sort()).toEqual(["scene one", "scene two"]);
     const canvases = el.querySelector(".drawer .canvases")!;
-    const comments = el.querySelector('.drawer [data-task-section="comments"]')!;
-    expect(comments).not.toBeNull();
-    expect(canvases.compareDocumentPosition(comments) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const discussion = el.querySelector('.drawer [data-task-section="discussion"]')!;
+    expect(discussion).not.toBeNull();
+    expect(discussion.compareDocumentPosition(canvases) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     stopBoard();
     const plain = await openCard("e-1");
     expect(plain.querySelector(".drawer .canvases")).toBeNull();

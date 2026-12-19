@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { discussionMessage, discussionOf, discussionSignature } from "./epicDiscussionLogic";
+import { discussionMessage, discussionOf, discussionSignature, withComments } from "./epicDiscussionLogic";
 import { HOST, turns, type ChatEvent } from "./thread";
 import type { AgentChat } from "./agentChatLogic";
 
@@ -58,6 +58,11 @@ describe("discussionOf", () => {
     expect(discussionOf(posts, "yoke-ep1").map((l) => l.text)).toEqual(["@otter split it", "re: yoke-ep1.2 and epic-ep1", "old form"]);
   });
 
+  it("drops a task's own \"re: task-…\" the way it drops an epic's", () => {
+    const posts = turns([sent("01A", 1, "re: task-7k2 is this done?"), sent("01B", 2, "@otter re: task-7k2 check it")]);
+    expect(discussionOf(posts, "yoke-7k2").map((l) => l.text)).toEqual(["is this done?", "@otter check it"]);
+  });
+
   it("changes its signature when a line is added or reworded", () => {
     const one = discussionOf(turns([sent("01A", 1, "re: yoke-ep1 a")]), "yoke-ep1");
     const two = discussionOf(turns([sent("01A", 1, "re: yoke-ep1 a"), reply("01A", 2, "b")]), "yoke-ep1");
@@ -65,7 +70,38 @@ describe("discussionOf", () => {
   });
 });
 
+describe("withComments", () => {
+  it("places each comment by time before the next whole line, never between a message and its replies", () => {
+    const thread = turns([sent("01A", 10, "re: yoke-ep1 first"), reply("01A", 40, "late answer"), sent("01B", 50, "re: yoke-ep1 second")]);
+    const at = (ms: number) => new Date(ms).toISOString();
+    const lines = withComments(discussionOf(thread, "yoke-ep1"), [
+      { author: "Owner", text: "after the second", created_at: at(60) },
+      { author: "", text: "before anything", created_at: at(5) },
+      { author: "otter", text: "while the answer was pending", created_at: at(20) },
+      { author: "Owner", text: "just posted", created_at: null },
+    ]);
+    expect(lines.map((l) => [l.key, l.who, l.comment ?? false])).toEqual([
+      ["comment|1", "someone", true],
+      ["01A", "Owner", false],
+      ["01A#0", "AD", false],
+      ["comment|2", "otter", true],
+      ["01B", "Owner", false],
+      ["comment|0", "Owner", true],
+      ["comment|3", "Owner", true],
+    ]);
+  });
+
+  it("is the comments alone, oldest first, when the chat has nothing about the card", () => {
+    const at = (ms: number) => new Date(ms).toISOString();
+    expect(withComments([], [{ author: "a", text: "two", created_at: at(2) }, { author: "b", text: "one", created_at: at(1) }]).map((l) => l.text)).toEqual(["one", "two"]);
+  });
+});
+
 describe("discussionMessage", () => {
+  it("names a task as a task", () => {
+    expect(discussionMessage("yoke-7k2", "done yet?", [], false).message).toBe("re: task-7k2 done yet?");
+  });
+
   const cooks = [{ name: "otter" }];
   it("puts the epic ahead of the words, after a leading agent so it still gets it", () => {
     expect(discussionMessage("yoke-ep1", " what next? ", cooks)).toEqual({ message: "re: epic-ep1 what next?", recipient: "what next?" });

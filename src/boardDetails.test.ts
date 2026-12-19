@@ -127,19 +127,18 @@ describe("the host's card panel and moves", () => {
     expect(writes).toEqual([]);
   });
 
-  it("posts a comment on the bead, sends it to the Concierge, and shows an agent's reply on the next poll", async () => {
-    const { el, writes, tell, comments } = setup();
+  it("posts a message about the task to the project chat, and shows an agent's comment on the next poll", async () => {
+    const { el, writes, tell, comments, discuss } = setup();
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
-    const box = drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=comment]")!;
-    box.value = "Make the comment box sticky.";
+    const box = drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=discussion]")!;
+    box.value = "Make the box sticky.";
     box.dispatchEvent(new Event("input"));
-    drawer(el)!.querySelector("form.comment-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
-    await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("Make the comment box sticky."));
-    expect(writes).toEqual([{ kind: "comment", text: "Make the comment box sticky." }]);
-    expect(tell).toHaveBeenCalledTimes(1);
-    expect(tell.mock.calls[0][0]).toMatch(/DROdio commented on yoke-5si\.6 .*Make the comment box sticky\..*holds yoke-5si\.6.*reply in a comment on that task in the project’s tracker/s);
-    expect(tell.mock.calls[0][0]).not.toContain("bd comment");
+    drawer(el)!.querySelector("form.discussion-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => expect(discuss).toHaveBeenCalledWith("yoke-5si.6", "Make the box sticky.", false));
+    // The chat carries it to the agents: nothing is written to bd, and no ticket goes beside it.
+    expect(writes).toEqual([]);
+    expect(tell).not.toHaveBeenCalled();
     comments.push({ author: "cook-1", text: "On it.", created_at: null });
     window.dispatchEvent(new Event("focus"));
     await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("On it."));
@@ -157,13 +156,13 @@ describe("the host's card panel and moves", () => {
     expect(section.textContent).toContain("approve the staging deploy.");
     expect(drawer(el)!.querySelector(".drawer-head")!.nextElementSibling).toBe(section);
     expect([...section.querySelectorAll("strong")].map((label) => label.textContent)).toEqual(["The blocker", "Proposed fix", "What you can do"]);
-    const box = drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=comment]")!;
+    const box = drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=discussion]")!;
     box.value = "half-typed";
     box.dispatchEvent(new Event("input"));
     section.querySelector<HTMLButtonElement>("button.approve")!.click();
     await vi.waitFor(() => expect(writes).toEqual([{ kind: "comment", text: "Approved. Go ahead." }]));
     await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
-    await vi.waitFor(() => expect(drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=comment]")!.value).toBe("half-typed"));
+    await vi.waitFor(() => expect(drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=discussion]")!.value).toBe("half-typed"));
   });
 
   it("gives an open card that only needs you the same instructions and Approve, headed Needs you", async () => {
@@ -231,7 +230,7 @@ describe("the host's card panel and moves", () => {
     expect([block.querySelector("pre")!.textContent, !!block.querySelector("button.code-copy")]).toEqual(["cargo fmt --check", true]);
     expect(drawer(el)!.querySelector(".desc")!.textContent).toContain("Then ship.");
     expect(drawer(el)!.querySelector(".desc")!.textContent).not.toContain("`");
-    expect(chips(".comment")).toContainEqual(["bd close yoke-9", true]);
+    expect(chips(".card-comment")).toContainEqual(["bd close yoke-9", true]);
   });
 
   it("links a card waiting on another task to that task", async () => {
@@ -250,10 +249,12 @@ describe("the host's card panel and moves", () => {
     await vi.waitFor(() => expect(drawer(el)!.querySelector(".drawer-head .chip")!.querySelector(".pill-id")?.textContent).toBe("task-5si.7"));
   });
 
-  it("posts a comment sent while a rename is still saving", async () => {
-    const { el, call, writes } = setup();
+  it("posts an Approve pressed while a rename is still saving", async () => {
+    const { el, call, writes, comments } = setup("blocked", { labels: ["needs-you"] });
+    comments.push({ author: "ops", text: "Unblock: approve the staging deploy.", created_at: null });
     await vi.waitFor(() => expect(card(el)).not.toBeNull());
     await openBead("yoke-5si.6");
+    await vi.waitFor(() => expect(drawer(el)!.querySelector(".unblock button.approve")).not.toBeNull());
     const real = call.getMockImplementation()!;
     let finish!: () => void;
     // The title write holds until `finish`.
@@ -262,11 +263,8 @@ describe("the host's card panel and moves", () => {
     const title = drawer(el)!.querySelector<HTMLInputElement>(".title-edit")!;
     title.value = "Card detail panel";
     title.dispatchEvent(new Event("blur"));
-    const box = drawer(el)!.querySelector<HTMLTextAreaElement>("textarea[name=comment]")!;
-    box.value = "And make it sticky.";
-    box.dispatchEvent(new Event("input"));
-    drawer(el)!.querySelector("form.comment-box")!.dispatchEvent(new Event("submit", { cancelable: true }));
-    await vi.waitFor(() => expect(writes).toContainEqual({ kind: "comment", text: "And make it sticky." }));
+    drawer(el)!.querySelector<HTMLButtonElement>(".unblock button.approve")!.click();
+    await vi.waitFor(() => expect(writes).toContainEqual({ kind: "comment", text: "Approved. Go ahead." }));
     finish();
     await vi.waitFor(() => expect(writes).toContainEqual({ kind: "title", title: "Card detail panel" }));
   });
@@ -322,18 +320,18 @@ describe("the host's card panel and moves", () => {
   });
 });
 
-it("keeps the current task and comment draft when its header pill is activated", async () => {
+it("keeps the current task and discussion draft when its header pill is activated", async () => {
   const { el, call } = setup();
   await vi.waitFor(() => expect(card(el)).not.toBeNull());
   await openBead("yoke-5si.6");
-  const comment = el.querySelector<HTMLTextAreaElement>('textarea[name="comment"]')!;
-  comment.value = "Unsent comment";
+  const comment = el.querySelector<HTMLTextAreaElement>('textarea[name="discussion"]')!;
+  comment.value = "Unsent message";
   comment.dispatchEvent(new Event("input"));
   const reads = call.mock.calls.filter(([cmd]) => cmd === "bead_show").length;
   el.querySelector<HTMLButtonElement>(".drawer-head .pill-open")!.click();
   expect(call.mock.calls.filter(([cmd]) => cmd === "bead_show")).toHaveLength(reads);
   expect(document.activeElement).toBe(el.querySelector(".title-edit"));
-  expect(el.querySelector<HTMLTextAreaElement>('textarea[name="comment"]')?.value).toBe("Unsent comment");
+  expect(el.querySelector<HTMLTextAreaElement>('textarea[name="discussion"]')?.value).toBe("Unsent message");
   document.body.replaceChildren();
 });
 
@@ -368,7 +366,7 @@ it("focuses the current loading or error status without re-fetching from the hea
   document.body.replaceChildren();
 });
 
-it("shows every part of the task open: Needs you under the title, then the assignee, details and comments", async () => {
+it("shows every part of the task open: Needs you under the title, then the assignee, details and discussion", async () => {
   const { el, comments } = setup("blocked", { labels: ["needs-you", "size:S"], description: "Keep this exact description." });
   comments.push({ author: "ops", text: "Unblock: approve only the staging deploy.", created_at: null });
   await vi.waitFor(() => expect(card(el)).not.toBeNull());
@@ -384,24 +382,24 @@ it("shows every part of the task open: Needs you under the title, then the assig
   expect(head.nextElementSibling).toBe(needsYou);
   expect(needsYou.nextElementSibling).toBe(assignee);
   expect(assignee.nextElementSibling?.getAttribute("data-task-section")).toBe("details");
-  expect([...panel.querySelectorAll("[data-task-section]")].map((n) => n.getAttribute("data-task-section"))).toEqual(["details", "description", "mentioned in chat", "comments", "audit log"].filter((s) => panel.querySelector(`[data-task-section="${s}"]`)));
+  expect([...panel.querySelectorAll("[data-task-section]")].map((n) => n.getAttribute("data-task-section"))).toEqual(["details", "description", "discussion", "audit log"].filter((s) => panel.querySelector(`[data-task-section="${s}"]`)));
   expect(panel.querySelector('[data-task-section="details"] dl')!.textContent).toContain("Priority");
   expect(panel.querySelector('[data-task-section="description"] .desc')!.textContent).toContain("Keep this exact description.");
-  expect(panel.querySelector('[data-task-section="comments"] .comment-box')).not.toBeNull();
-  expect(panel.querySelector('[data-task-section="comments"]')!.textContent).toContain("Unblock: approve only the staging deploy.");
+  expect(panel.querySelector('[data-task-section="discussion"] .discussion-box')).not.toBeNull();
+  expect(panel.querySelector('[data-task-section="discussion"]')!.textContent).toContain("Unblock: approve only the staging deploy.");
   expect(needsYou.querySelector(".how")!.textContent).toBe("approve only the staging deploy.");
   expect(needsYou.querySelector(".needs-you-action .approve")!.textContent).toBe("Approve");
 });
 
-it("keeps a comment draft through a comment refresh", async () => {
+it("keeps a discussion draft through a comment refresh", async () => {
   const { el, comments } = setup("open", { description: "Original description." });
   await vi.waitFor(() => expect(card(el)).not.toBeNull());
   await openBead(task.id);
-  const draft = drawer(el)!.querySelector<HTMLTextAreaElement>('[name="comment"]')!;
+  const draft = drawer(el)!.querySelector<HTMLTextAreaElement>('[name="discussion"]')!;
   draft.value = "Keep my draft"; draft.dispatchEvent(new Event("input"));
   comments.push({ author: "ops", text: "New update.", created_at: null });
   window.dispatchEvent(new Event("focus"));
   await vi.waitFor(() => expect(drawer(el)!.textContent).toContain("New update."));
   expect(drawer(el)!.querySelector(".desc")!.textContent).toContain("Original description.");
-  expect(drawer(el)!.querySelector<HTMLTextAreaElement>('[name="comment"]')!.value).toBe("Keep my draft");
+  expect(drawer(el)!.querySelector<HTMLTextAreaElement>('[name="discussion"]')!.value).toBe("Keep my draft");
 });

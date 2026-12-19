@@ -838,10 +838,10 @@ export const SCENES = {
     },
   },
   'task-page': {
-    alt: 'A task’s page with Details and Comments open, and a High risk chip',
+    alt: 'A task’s page with Details and Discussion open, and a High risk chip',
     steps: [
       { text: 'The chip says it’s the risk. Point at it to see what that level means.', at: '.drawer .risk-pill' },
-      { text: 'Details and Comments are always open.', at: '.drawer h3:text-matches("^Comments")' },
+      { text: 'Details and Discussion are always open.', at: '.drawer h3:text-matches("^Discussion")' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
@@ -851,10 +851,10 @@ export const SCENES = {
     },
   },
   'audit-log': {
-    alt: 'A task’s page with its audit log open under Comments',
+    alt: 'A task’s page with its audit log open under Discussion',
     query: 'people=1',
     steps: [
-      { text: 'Open Audit log, under Comments, to see what was done and when.', at: '.drawer .task-audit summary' },
+      { text: 'Open Audit log, under Discussion, to see what was done and when.', at: '.drawer .task-audit summary' },
       { text: 'It keeps agents’ progress notes and each change of who’s Accountable.', at: '.drawer .task-audit .audit-list li .text' },
     ],
     run: async ({ page }) => {

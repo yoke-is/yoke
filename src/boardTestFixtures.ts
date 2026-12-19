@@ -27,9 +27,11 @@ export const hostBoard = (status = "open", over: Partial<Bead> = {}, others: Bea
     throw new Error(cmd);
   });
   const tell = vi.fn(async (_text: string) => true);
-  const el = boardView(proj, call as never, false, tell);
+  // What the card's discussion posts to the project chat.
+  const discuss = vi.fn(async (_id: string, _words: string, _epic: boolean): Promise<string | null> => null);
+  const el = boardView(proj, call as never, false, tell, undefined, { mentions: () => [], show: () => {}, discussion: () => [], discuss });
   document.body.append(el);
-  return { el, call, tell, writes, bead, comments };
+  return { el, call, tell, writes, bead, comments, discuss };
 };
 export const hostCard = (el: HTMLElement) => el.querySelector<HTMLElement>('[data-bead="yoke-5si.6"]')!;
 export const hostDrawer = (el: HTMLElement) => el.querySelector<HTMLElement>(".drawer");

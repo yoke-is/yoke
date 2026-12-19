@@ -180,23 +180,6 @@
 .board-view .drawer .unblock-actions button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 10px; border: 1px solid var(--b-line, #d9d6cc); border-radius: 6px; font-size: 12.5px; }
 .board-view .drawer .unblock-actions .approve { background: var(--ink, #15140F); color: #fff; border-color: transparent; }
 .board-view .drawer .desc { white-space: pre-wrap; line-height: 1.5; font-size: 13px; }
-.board-view .drawer .mentions-in-chat { margin: 18px 0 0; }
-.board-view .drawer .mentions-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 0; border-radius: 4px; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
-.board-view .drawer .mentions-toggle:hover { color: var(--ink); }
-.board-view .drawer .mentions-none { margin: 18px 0 0; font-size: 12.5px; }
-.board-view .drawer .mentions-list { list-style: none; margin: 6px 0 0; padding: 0; }
-.board-view .drawer .mentions-list .mention-expand { display: block; width: 100%; text-align: left; padding: 6px 8px; border-radius: 6px; font-size: 13px; }
-.board-view .drawer .mentions-list button:hover { background: rgba(21, 20, 15, 0.05); }
-.board-view .drawer .mentions-list .who { display: flex; align-items: center; gap: 6px; color: var(--b-faint); font-size: 11.5px; }
-.board-view .drawer .mentions-list .who b { color: var(--ink); }
-.board-view .drawer .mentions-list .mention-jump { width: auto; }
-.board-view .drawer .mentions-list > li { padding: 6px 0; }
-.board-view .drawer .mentions-list .mention-full { color: var(--ink); overflow-wrap: anywhere; }
-.board-view .drawer .mentions-list .mention-full p { margin: 6px 0; }
-.board-view .drawer .mentions-list .mention-full pre { white-space: pre-wrap; }
-
-.board-view .drawer .mentions-list .snippet { margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.board-view .drawer .mentions-list .snippet code { font: 12px ui-monospace, "SF Mono", monospace; }
 .board-view .drawer .discussion-list { list-style: none; margin: 6px 0 0; padding: 0; }
 .board-view .drawer .discussion-line { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
 .board-view .drawer .discussion-line.reply { margin-left: 16px; }
@@ -204,12 +187,9 @@
 .board-view .drawer .discussion-line .who b { color: var(--ink); }
 .board-view .drawer .discussion-line .text { margin: 4px 0 0; overflow-wrap: anywhere; }
 .board-view .drawer .discussion-line .text p { margin: 4px 0; }
+.board-view .drawer .discussion-line.card-comment .text { white-space: pre-wrap; }
 .board-view .drawer .discussion-error { margin: 0; color: var(--ink); font-size: 12.5px; }
 .board-view .drawer .discussion-tasks { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 11.5px; }
-.board-view .drawer .comment { border-top: 1px solid var(--b-rule); padding: 8px 0; font-size: 13px; }
-.board-view .drawer .comment .who { color: var(--b-faint); font-size: 11.5px; }
-.board-view .drawer .comment .who b { color: var(--ink); }
-.board-view .drawer .comment .text { margin: 4px 0 0; white-space: pre-wrap; }
 .board-view .drawer .muted { padding: 0; color: var(--b-faint); }
 
 /* Priority chiclet (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
