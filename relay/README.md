@@ -425,7 +425,7 @@ says the person has left the org.
 
 ## Project server
 
-A project's log: the one copy of its tasks, which only the server writes. It lives in the
+A project's log: the one copy of its tasks and chat, which only the server writes. It lives in the
 project's room, so who is let in and what they may do are the room's, checked again after every wait
 on Clerk. Unlike room frames it is plain text the server can read, because people without a Mac read
 it and no Mac need be online to hand them a key. It holds no code. The Mac, iPhone and web apps don't
@@ -442,6 +442,10 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 | `POST /tasks` | 201 `{id, seq}`. Takes `title` and any of `description`, `status`, `issue_type`, `priority`, `assignee`, `labels`, `parent`, `dependencies`, `close_reason`, `defer_until`, `rank` |
 | `PATCH /tasks/<id>` | `{id, seq}`. The same fields. With `if_seq`, 409 `changed` unless that is the task's newest change, so two agents can't both claim it |
 | `POST /tasks/<id>/comments` | 201. Takes `text` |
+| `GET /channels` | `{channels, seq}`: the channels the caller can read, each `{id, name, agents, people}`. `general` is always first and for everyone |
+| `GET /channels/<id>/messages?before=<seq>` | `{messages, more}`: the newest 100 before `before`, as events, oldest first |
+| `POST /messages` | 201 `{id, seq}`. Takes `text`, `channel` (default `general`) and `re`, the id of the message it answers. The message's id is the request's |
+| `POST /channels`, `PATCH /channels/<id>` | An Owner only (403 `owner_only`). Takes `name`, `agents` (null for every agent) and `people` (null for everyone, else member ids). At most 50 |
 | `POST /import` | The creator only. Takes `tasks`, at most 200, each with its own `id` and `comments` and, besides the fields above, `created_at`, `created_by`, `updated_at`, `closed_at`. `{imported, skipped}`: a task already here is skipped |
 
 **Moving a project here.** Task writes are 409 `tasks_not_here` until the creator's first import (an empty
@@ -455,7 +459,17 @@ Sent again by the same person it answers as it first did and does nothing; from 
 `agent` names which of the person's own agents wrote; the event's `by` is always the signed-in person.
 
 **An event** is `{seq, at, by, agent?, kind, ref, data}`. `seq` only goes up, and a client may see gaps in it. `task`: `ref` is the task
-and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task.
+and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `message`
+and `channel`: `ref` is the channel.
+
+**Private channels.** A channel with `people` is read by them and the project's creator, and by no one else:
+its events, messages and name are left out of every read, replay and live event of anyone else's, and
+asking for it by id is 404 `no_channel`, as for one that doesn't exist. The numbers they skip still show
+that something happened. Whoever makes or changes a private channel stays in it. Someone taken out gets
+`channel_left` (`data.member` is them) and nothing more; their client drops the channel. Someone added gets
+the `channel` event and can read all of its messages, so their client reads them from `GET
+/channels/<id>/messages`: the ones from before are behind the number it last saw. Removing someone from the
+project takes them out of its private channels.
 
 ### WebSocket `GET /api/projects/<room id>/ws`
 
