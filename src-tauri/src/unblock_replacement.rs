@@ -108,10 +108,7 @@ pub(crate) fn pass_on(
                         "Unblock replacement for {task}: sent to {cook}, but the chat couldn't keep it: {e}"
                     ));
                 }
-                REFUSED
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(hash);
+                settle(hash);
                 return Ok(true);
             }
             // Refused before anything was queued: the next one in line is tried.
@@ -124,6 +121,7 @@ pub(crate) fn pass_on(
             // so it counts as sent and is never sent again.
             Err(error) => {
                 let said = format!("Yoke may not have told {cook}: {line}");
+                settle(hash);
                 threads.record_notice(project, None, None, &said)?;
                 return Err(error);
             }
@@ -132,10 +130,14 @@ pub(crate) fn pass_on(
     // Nothing went: the next sweep tries again.
     passed.hashes.retain(|h| h != hash);
     write_json(&path, &passed)?;
-    let first = REFUSED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(hash.to_string());
+    let first = {
+        let mut noted = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+        // A refused review whose task then changed is never settled under its old hash.
+        if noted.len() >= KEEP {
+            noted.clear();
+        }
+        noted.insert(hash.to_string())
+    };
     if first && !refused.is_empty() {
         crate::applog::write(&format!(
             "Unblock replacement for {task} refused, tried again each sweep: {}",
@@ -143,6 +145,14 @@ pub(crate) fn pass_on(
         ));
     }
     Ok(false)
+}
+
+/// The review needs nothing more, so a refusal of it is no longer worth a note.
+fn settle(hash: &str) {
+    REFUSED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(hash);
 }
 
 #[cfg(test)]
