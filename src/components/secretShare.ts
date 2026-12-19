@@ -216,7 +216,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   function refresh() {
     select.value = visibility;
     // Not offered to members, who see everything in the app already: not greyed, not there. A link
-    // sealed before it existed says so instead, since ticking it couldn't hide what it already shows.
+    // sealed before it existed says so in its place: that it shows the original text now is what the
+    // host needs to know, and Revoke below stops it.
     const before = !!link?.made_before && hideSensitiveShown(visibility);
     if (!hideSensitiveShown(visibility) || before) hiding.element.remove();
     else if (!hiding.element.isConnected) description.after(hiding.element);

@@ -259,10 +259,11 @@ impl Saved {
     /// Open to anyone with the link while the relay still holds its unredacted snapshot. A
     /// message's link is never sealed again; a task's or epic's leaves this once a refresh
     /// reseals it at the floor, which it can't while its tracker can't be read or lost the item.
+    /// A revoke that didn't finish leaves it served, so it stays listed for Revoke to try again.
     fn made_before(&self) -> bool {
         !self.redacted
             && self.visibility == Visibility::Anyone
-            && matches!(self.publication, Publication::Live)
+            && !matches!(self.publication, Publication::Pending { .. })
     }
 
     /// The redaction this link's snapshot is sealed with, from its saved audience and Hide.
@@ -517,7 +518,7 @@ impl Shares {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        shares.retain(|share| share.project != project || &share.target != target);
+        shares.retain(|share| !share.matches(project, target, room));
         let at = shares.len();
         shares.push(Saved {
             project: project.into(),
@@ -2385,6 +2386,61 @@ mod tests {
         let _ = incoming(&requests);
         assert!(!link.made_before);
         assert!(store.made_before().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_older_link_whose_revoke_failed_stays_listed_to_try_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(1, |_, _| reply("500 Internal Server Error", ""));
+        let message = item(Kind::Message, CONTENT).0;
+        older_links(dir.path(), &room, &[(message.clone(), Visibility::Anyone)]);
+        let store = Shares::new(dir.path().into());
+        assert!(store.revoke(PROJECT, &message, &room, &api).is_err());
+        let _ = incoming(&requests);
+        let listed: Vec<_> = store
+            .made_before()
+            .unwrap()
+            .into_iter()
+            .map(|l| l.target)
+            .collect();
+        assert!(listed == [message]);
+    }
+
+    #[test]
+    fn a_new_link_keeps_an_older_one_in_an_earlier_room_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(1, |_, _| reply("201 Created", ""));
+        let (target, snapshot) = item(Kind::Task, CONTENT);
+        let mut earlier = room.clone();
+        earlier.room = "earlier-room".into();
+        earlier.relay = "https://relay-staging.yoke.is".into();
+        older_links(
+            dir.path(),
+            &earlier,
+            &[(target.clone(), Visibility::Anyone)],
+        );
+        let store = Shares::new(dir.path().into());
+        store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                false,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let _ = incoming(&requests);
+        // The earlier room still serves its original text until the host revokes it there.
+        let listed: Vec<_> = store
+            .made_before()
+            .unwrap()
+            .into_iter()
+            .map(|l| l.target)
+            .collect();
+        assert!(listed == [target]);
     }
 
     #[test]
