@@ -118,6 +118,33 @@ describe("followAlong", () => {
     expect(scrolled.mock.contexts[0]).toBe(p3);
   });
 
+  it("stops following once the person scrolls up during a reading, though it is in view, until they scroll down", () => {
+    const root = reply("<p>One two.</p><p>Three four.</p><p>Five six.</p><p>Seven.</p><p>Eight.</p>");
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    const wheel = (deltaY: number) => document.body.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true }));
+    // A scroll up before the reading began doesn't count against it.
+    wheel(-40);
+    const follow = followAlong(() => root, recorder().painter);
+    follow(playing(root, 0, [0, 3]));
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    wheel(-12);
+    follow(playing(root, 1, [0, 5]));
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    // A key typed in a text box moves its caret, so it doesn't count as scrolling back down.
+    const field = document.body.appendChild(document.createElement("textarea"));
+    field.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    follow(playing(root, 2, [0, 4]));
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    wheel(30);
+    follow(playing(root, 3, [0, 5]));
+    expect(scrolled).toHaveBeenCalledTimes(2);
+    // A key up on the page counts as a scroll up.
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
+    follow(playing(root, 4, [0, 5]));
+    expect(scrolled).toHaveBeenCalledTimes(2);
+  });
+
   it("follows the reply onto the page a chat redraw put up, and clears when reading ends", () => {
     const first = reply(HTML);
     const s = playing(first, 0, at(first, 0, "pass"));

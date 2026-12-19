@@ -57,14 +57,45 @@ function blockOf(range: Range | null): Element | null {
   return el?.closest(BLOCKS) ?? el ?? null;
 }
 
+const UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
+const DOWN_KEYS = new Set(["ArrowDown", "PageDown", "End"]);
+
+/** The person's scrolls by wheel, trackpad or key, counted: `up()` is the count at their latest
+ *  scroll up, or -1 once a scroll down came after it. */
+function scrolls(input: EventTarget): { count: () => number; up: () => number } {
+  let count = 0;
+  let up = -1;
+  const went = (isUp: boolean) => {
+    count++;
+    up = isUp ? count : -1;
+  };
+  input.addEventListener("wheel", (e) => {
+    const dy = (e as WheelEvent).deltaY;
+    if (dy) went(dy < 0);
+  }, { capture: true, passive: true });
+  input.addEventListener("keydown", (e) => {
+    const { key, target } = e as KeyboardEvent;
+    // Keys in a text box move its caret, not the page.
+    if (target instanceof Element && target.closest("input, textarea, [contenteditable]")) return;
+    if (UP_KEYS.has(key)) went(true);
+    else if (DOWN_KEYS.has(key)) went(false);
+  }, { capture: true });
+  return { count: () => count, up: () => up };
+}
+
 /** A player listener that paints the reading. `bodyOf(key)` finds the reply's body on the page
- *  now: a chat redraw replaces the nodes the reading was prepared from. */
-export function followAlong(bodyOf: (key: string) => Element | null, painter: Painter = cssPainter()): (s: PlayerState) => void {
+ *  now: a chat redraw replaces the nodes the reading was prepared from. `input` is where the
+ *  person's scrolling is heard. */
+export function followAlong(bodyOf: (key: string) => Element | null, painter: Painter = cssPainter(), input: EventTarget = document): (s: PlayerState) => void {
   let key: string | null = null;
   let paragraph = -1;
   let start = -1;
   let len = 0;
   let fresh: { root: Element; paragraphs: SpokenParagraph[] } | null = null;
+  const scrolled = scrolls(input);
+  // The scroll count when this reading began: a scroll up after it, not yet undone by one down,
+  // means the person is reading something else.
+  let began = 0;
 
   const reset = () => {
     key = null;
@@ -94,6 +125,7 @@ export function followAlong(bodyOf: (key: string) => Element | null, painter: Pa
     if (s.key !== key) {
       reset();
       key = s.key;
+      began = scrolled.count();
     }
     const newParagraph = s.paragraph !== paragraph;
     if (newParagraph) {
@@ -119,7 +151,8 @@ export function followAlong(bodyOf: (key: string) => Element | null, painter: Pa
       // the start, the reply.
       const before = paragraph > 0 ? blockOf(spokenRange(ps[paragraph - 1], 0, ps[paragraph - 1].text.length)) : null;
       const reading = before ?? block.closest(".reply-body") ?? block;
-      if (followsReading(reading.getBoundingClientRect(), viewOf(reading))) block.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+      // Someone scrolling up, away from the reading, keeps their place even while it's in view.
+      if (scrolled.up() <= began && followsReading(reading.getBoundingClientRect(), viewOf(reading))) block.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
     }
   };
 }

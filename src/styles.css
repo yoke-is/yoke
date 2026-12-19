@@ -420,7 +420,12 @@ input, select { font: inherit; color: inherit; }
 }
 .window:not(.compact-guest):has(> aside.panel) .rail-line { right: 0; }
 .window:not(.compact-guest):has(> aside.panel) .rail-back { right: 1px; }
-.thread-box { flex: 1; min-height: 0; display: flex; }
+.thread-box { flex: 1; min-height: 0; display: flex; position: relative; }
+.chat-new-messages { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 2; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--paper); color: var(--ink); font-size: 12.5px; box-shadow: 0 2px 8px rgba(21, 20, 15, 0.12); cursor: pointer; }
+.chat-new-messages:hover { background: #f4f3ef; }
+/* Centred on the thread, not on the channel list beside it. */
+.window:not(.compact-guest) .thread-box:has(> .channels) .chat-new-messages { left: calc(50% + 84px); }
+.chat-new-messages[hidden] { display: none; }
 /* Channels: General and the ones the host added, left of the thread. */
 .channels { flex: 0 0 168px; min-height: 0; overflow: auto; padding: 20px 8px 12px; border-right: 1px solid var(--rule); }
 /* An invited person's narrow window has no room beside the thread: the channels run above it. */
@@ -458,7 +463,8 @@ input, select { font: inherit; color: inherit; }
 .channel-pick { display: flex; align-items: center; gap: 6px; }
 .channel-error { margin: 6px 4px 0; color: var(--danger); font-size: 12px; }
 /* The prompt rail stands in for the scrollbar. */
-.thread { flex: 1; min-height: 0; overflow: auto; padding: 28px 16px 8px 0; position: relative; scrollbar-width: none; }
+/* The chat keeps the reader's place itself (chatView.ts): a browser's own anchoring picks a new anchor when a redraw replaces the turns, and WebKit's then moves the view down. */
+.thread { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 28px 16px 8px 0; position: relative; scrollbar-width: none; }
 .thread::-webkit-scrollbar { display: none; }
 /* A faint track at rest; each prompt's tick (its length set inline) ends at the track and
    shows while the pointer is on the rail. The current prompt's mark always shows. */
