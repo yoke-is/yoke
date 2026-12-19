@@ -75,7 +75,7 @@ pub fn data_with(shared: &Shared, quit: &AtomicBool, waits: Waits) {
             let s = shared.lock();
             (s.dir().to_path_buf(), s.signer(), s.stopped())
         };
-        let paired = Paired::read(&dir);
+        let paired = key.as_ref().ok().and_then(|k| Paired::read(&dir, k));
         let (Some(paired), Ok(key), false) = (paired, key, stopped) else {
             nap(IDLE, quit);
             continue;
@@ -148,7 +148,7 @@ fn session(shared: &Shared, dir: &Path, p: &Paired, key: &NodeKey, quit: &Atomic
     let stop = || {
         quit.load(Ordering::SeqCst)
             || shared.lock().stopped()
-            || Paired::read(dir).as_ref() != Some(p)
+            || Paired::read(dir, key).as_ref() != Some(p)
     };
     let run = || -> Result<End, End> {
         let base = p
