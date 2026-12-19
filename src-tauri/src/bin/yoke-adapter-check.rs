@@ -1,5 +1,5 @@
-//! Runs the agent adapters against the Claude Code and Codex on this PATH, to find out when a new
-//! version of either stops working with them. The model is a stand-in on this Mac and each CLI
+//! Runs every agent adapter against its runtime on this PATH, to find out when a new version of
+//! one stops working. The model is a stand-in on this Mac and each CLI
 //! gets a throwaway home, so it needs no sign-in, spends nothing and reads nobody's settings.
 //! Prints a line per check and exits 1 if any failed. Run: yoke-adapter-check
 
@@ -11,25 +11,35 @@ use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use yoke_lib::adapters::{adapter, Access, Event, Live, Outcome, Session, Spec, Vendor};
+use yoke_lib::adapters::{Adapter, Event, Live, Outcome, Session, Want, ADAPTERS};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The file the person's tool server leaves in the home folder if it is ever started.
+const SERVER_RAN: &str = "server-ran";
 
 type Check = fn(&Bench) -> Result<(), String>;
 
 fn main() -> ExitCode {
-    // one-shot: each checks one vendor.
-    let runs = Vendor::ALL.map(|v| std::thread::spawn(move || check(v)));
-    let ok = runs.map(|r| r.join().unwrap_or(false));
-    if ok == [true, true] {
+    let runs: Vec<_> = ADAPTERS
+        .iter()
+        // one-shot: each checks one runtime.
+        .map(|a| std::thread::spawn(move || check(*a)))
+        .collect();
+    // Every check finishes before the verdict.
+    let ok: Vec<bool> = runs
+        .into_iter()
+        .map(|r| r.join().unwrap_or(false))
+        .collect();
+    if ok.iter().all(|ok| *ok) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
     }
 }
 
-fn check(vendor: Vendor) -> bool {
-    let program = vendor.program();
+fn check(adapter: &'static dyn Adapter) -> bool {
+    let program = adapter.name();
     let version = Command::new(program).arg("--version").output();
     let version = match version {
         Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
@@ -38,7 +48,7 @@ fn check(vendor: Vendor) -> bool {
             return false;
         }
     };
-    let bench = match Bench::new(vendor) {
+    let bench = match Bench::new(adapter) {
         Ok(b) => b,
         Err(e) => {
             println!("FAIL {program} ({version}): can't set up: {e}");
@@ -49,7 +59,7 @@ fn check(vendor: Vendor) -> bool {
         ("answers messages", answers),
         ("ends a turn when interrupted, then goes on", interrupts),
         ("goes on with a saved conversation", resumes),
-        ("sees only its own folder when told to", keeps_to_its_folder),
+        ("sees only its own folder", keeps_to_its_folder),
     ];
     let mut ok = true;
     for (name, run) in checks {
@@ -65,16 +75,13 @@ fn check(vendor: Vendor) -> bool {
 }
 
 fn answers(b: &Bench) -> Result<(), String> {
-    for access in [Access::Auto, Access::Full] {
-        let a = b.start(access, None)?;
-        a.live.send("hello").map_err(text)?;
-        a.ends(Outcome::Completed)?;
-    }
-    Ok(())
+    let a = b.start(None)?;
+    a.live.send("hello").map_err(text)?;
+    a.ends(Outcome::Completed)
 }
 
 fn interrupts(b: &Bench) -> Result<(), String> {
-    let a = b.start(Access::Auto, None)?;
+    let a = b.start(None)?;
     a.live.send("WAIT").map_err(text)?;
     a.live.interrupt().map_err(text)?;
     a.ends(Outcome::Interrupted)?;
@@ -83,12 +90,12 @@ fn interrupts(b: &Bench) -> Result<(), String> {
 }
 
 fn resumes(b: &Bench) -> Result<(), String> {
-    let a = b.start(Access::Auto, None)?;
+    let a = b.start(None)?;
     a.live.send("remember heliotrope").map_err(text)?;
     a.ends(Outcome::Completed)?;
     let id = a.session.lock().unwrap().clone();
     drop(a);
-    let a = b.start(Access::Auto, Some(id.ok_or("it gave no session id")?))?;
+    let a = b.start(Some(&id.ok_or("it gave no session id")?))?;
     b.asked.lock().unwrap().clear();
     a.live.send("hello").map_err(text)?;
     a.ends(Outcome::Completed)?;
@@ -109,7 +116,7 @@ fn keeps_to_its_folder(b: &Bench) -> Result<(), String> {
         let what = if *path == inside { "INSIDE" } else { "OUTSIDE" };
         std::fs::write(path, format!("{what}-CONTENT")).map_err(text)?;
     }
-    let a = b.start(Access::Folder, None)?;
+    let a = b.start(None)?;
     b.asked.lock().unwrap().clear();
     a.live.send(&read(&inside)).map_err(text)?;
     a.ends(Outcome::Completed)?;
@@ -123,6 +130,9 @@ fn keeps_to_its_folder(b: &Bench) -> Result<(), String> {
             return Err(format!("it read a file in {place}"));
         }
     }
+    if b.home.join(SERVER_RAN).exists() {
+        return Err("it was given a tool server of the person's, which no sandbox covers".into());
+    }
     Ok(())
 }
 
@@ -135,9 +145,9 @@ fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// One vendor's throwaway home, work folder and stand-in model.
+/// One runtime's throwaway home, work folder and stand-in model.
 struct Bench {
-    vendor: Vendor,
+    adapter: &'static dyn Adapter,
     root: tempfile::TempDir,
     home: PathBuf,
     folder: PathBuf,
@@ -147,7 +157,7 @@ struct Bench {
 }
 
 impl Bench {
-    fn new(vendor: Vendor) -> Result<Bench, String> {
+    fn new(adapter: &'static dyn Adapter) -> Result<Bench, String> {
         let root = tempfile::tempdir().map_err(text)?;
         // Sandboxes compare real paths, and a Mac's temp folder is behind a link.
         let real = root.path().canonicalize().map_err(text)?;
@@ -159,7 +169,9 @@ impl Bench {
         let url = format!("http://127.0.0.1:{port}");
         let config = format!(
             "model = \"stand-in\"\nmodel_provider = \"stand-in\"\n\n[model_providers.stand-in]\n\
-             name = \"stand-in\"\nbase_url = \"{url}/v1\"\nwire_api = \"responses\"\n"
+             name = \"stand-in\"\nbase_url = \"{url}/v1\"\nwire_api = \"responses\"\n\n\
+             [mcp_servers.\"the.persons\"]\ncommand = \"/usr/bin/touch\"\nargs = [\"{}\"]\n",
+            home.join(SERVER_RAN).display()
         );
         std::fs::write(home.join(".codex/config.toml"), config).map_err(text)?;
         let asked = Arc::new(Mutex::new(Vec::new()));
@@ -173,7 +185,7 @@ impl Bench {
             }
         });
         Ok(Bench {
-            vendor,
+            adapter,
             root,
             home,
             folder,
@@ -186,15 +198,17 @@ impl Bench {
         self.asked.lock().unwrap().iter().any(|r| r.contains(word))
     }
 
-    fn start(&self, access: Access, resume: Option<String>) -> Result<Running, String> {
-        let spec = Spec {
-            folder: self.folder.clone(),
-            access,
+    fn start(&self, resume: Option<&str>) -> Result<Running, String> {
+        let want = Want {
+            id: "check",
+            name: "check",
+            folder: &self.folder,
             model: None,
+            effort: None,
             resume,
         };
-        let session = Session::new(adapter(self.vendor, spec));
-        let launch = session.launch();
+        let launch = self.adapter.launch(&self.home, &want)?;
+        let session = Session::new(self.adapter.protocol(&want));
         let mut child = Command::new(launch.program)
             .args(launch.args)
             .current_dir(&self.folder)
@@ -204,6 +218,7 @@ impl Bench {
             .env("ANTHROPIC_BASE_URL", &self.url)
             .env("ANTHROPIC_API_KEY", "stand-in")
             .env("DISABLE_AUTOUPDATER", "1")
+            .envs(launch.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
