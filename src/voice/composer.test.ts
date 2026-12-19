@@ -709,13 +709,15 @@ describe("Push to talk names its key as a pill", () => {
     expect(button.getAttribute("aria-label")).toBe("Push to talk: hold Fn to talk");
   });
 
-  it("outside Push to talk, the button's tooltip says the key works once it's chosen", async () => {
+  it("outside Push to talk, the button's tooltip and accessible name say the key works once it's chosen", async () => {
     const { vc } = await mount("send");
     const button = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="ptt"]')!;
     expect(button.title).toBe("Push to talk: choose it, then hold Fn to talk");
+    expect(button.getAttribute("aria-label")).toBe("Push to talk: choose it, then hold Fn to talk");
     vc.controller.setMode("ptt");
     await flush();
     expect(button.title).toBe("Hold to talk, or hold Fn");
+    expect(button.getAttribute("aria-label")).toBe("Push to talk: hold Fn to talk");
   });
 
   it("both follow the key chosen in Settings", async () => {
@@ -724,6 +726,7 @@ describe("Push to talk names its key as a pill", () => {
     document.dispatchEvent(new Event("yoke:talk-key-changed"));
     expect(pill(vc.el.querySelector('.vc-modes button[data-mode="ptt"]')!)).toBe("left ⌘");
     expect(vc.el.querySelector(".vc-state")!.textContent).toBe("left ⌘ to talk");
+    expect(vc.el.querySelector('.vc-modes button[data-mode="ptt"]')!.getAttribute("aria-label")).toBe("Push to talk: hold left ⌘ to talk");
   });
 
   it("a notice in Push to talk is plain text, and the pill comes back after it", async () => {

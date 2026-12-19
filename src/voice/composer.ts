@@ -282,8 +282,10 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     }
     const talk = talkKeyShort();
     if (pttBtn.textContent !== `${talk} to talk`) pttBtn.replaceChildren(...keyed(talk, " to talk"));
-    // The visible label names the key; the mode keeps its name for screen readers.
-    pttBtn.setAttribute("aria-label", `Push to talk: hold ${talk} to talk`);
+    // The visible label names the key; the mode keeps its name for screen readers, and outside
+    // Push to talk it says the key works only once the mode is chosen.
+    const pttName = v.mode === "ptt" ? `Push to talk: hold ${talk} to talk` : `Push to talk: choose it, then hold ${talk} to talk`;
+    if (pttBtn.getAttribute("aria-label") !== pttName) pttBtn.setAttribute("aria-label", pttName);
     const live = v.interim && text.value && !/\s$/.test(text.value) ? ` ${v.interim}` : v.interim;
     if (ghostDraft.textContent !== text.value || liveEl.textContent !== live) {
       drawDraft();
