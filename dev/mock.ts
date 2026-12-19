@@ -61,6 +61,7 @@
 //   joined              this Mac has already joined Sam's room
 //   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
 //   knightwatch=unreadable  Knightwatch's settings can't be read
+//   erases              with signedin: Delete account lists three projects on the server that go with the account
 //   kwmode=MODE         a project's Knightwatch mode (default automatic)
 //   kwsetup             Knightwatch isn't installed yet
 //   leads               Marketing and Engineering jobs are on, one with a refusal and one with an exception
@@ -1501,6 +1502,18 @@ mockIPC(async (cmd, args) => {
       return (person = null);
     case "auth_cancel_sign_in":
       return null;
+    // `?erases`: deleting the account takes projects on the server with it.
+    case "auth_projects":
+      return params.has("erases") ? [
+        { project: "a".repeat(32), name: "Community garden", people: 12 },
+        { project: "b".repeat(32), name: "Spring newsletter", people: 1 },
+        { project: "c".repeat(32), name: "Recipe notes", people: 0 },
+      ] : [];
+    case "auth_project_read":
+      await new Promise((r) => setTimeout(r, 200));
+      return { events: [], seq: 0, more: false, tasks: [], channels: [], members: [], memories: [] };
+    case "auth_save_export":
+      return `${a.name}.json`;
     case "auth_photo":
       return ownPhoto;
     case "auth_set_name":
