@@ -96,6 +96,19 @@ pub struct Agent {
     pub at: u64,
 }
 
+impl Agent {
+    /// Whether it is starting or may still run. `running` alone may be out of date: a node that
+    /// restarted isn't told when an agent it finds still running exits, so this asks, as
+    /// [`Agents::list`] does, whether anything in its session still runs.
+    pub fn may_run(&self) -> bool {
+        match self.life {
+            Life::Starting => true,
+            Life::Running => self.session_runs(&tree::snapshot()),
+            _ => false,
+        }
+    }
+}
+
 /// How a Stop of one agent ended, as the spec names the four.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
