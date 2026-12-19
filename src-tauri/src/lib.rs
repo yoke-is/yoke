@@ -7002,10 +7002,15 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
 async fn agent_move_paused(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
+    t: State<'_, Arc<Threads>>,
 ) -> R<Vec<limit_move::Move>> {
-    let s = Arc::clone(&s);
+    let (s, t) = (Arc::clone(&s), Arc::clone(&t));
     blocking(&b, move |b| {
-        let live = limit_move::Live { b, stop: &s };
+        let live = limit_move::Live {
+            b,
+            stop: &s,
+            threads: Some(&t),
+        };
         let mut moved = limit_move::move_all(&live, limit_move::now_secs(), 50)?;
         // Then each other Mac's kitchens, among their own accounts.
         let me = owners::current(b);
@@ -7016,7 +7021,7 @@ async fn agent_move_paused(
             Default::default()
         });
         for host in hosts {
-            let remote = limit_move::Remote::new(b, &s, &host, me.clone());
+            let remote = limit_move::Remote::new(b, &s, &host, me.clone()).with_threads(&t);
             match limit_move::move_all(&remote, limit_move::now_secs(), 50) {
                 Ok(more) => moved.extend(more),
                 Err(e) => {
@@ -7077,7 +7082,11 @@ async fn agent_move_back(
         let last = limit_move::last_move(b.store())?
             .filter(|l| l.moved.project == project && l.moved.cook == cook)
             .ok_or_else(|| limit_move::failed("that move isn't the latest one any more"))?;
-        let live = limit_move::Live { b, stop: &s };
+        let live = limit_move::Live {
+            b,
+            stop: &s,
+            threads: None,
+        };
         Ok(limit_move::move_back(&live, &last.moved)?)
     })
     .await
@@ -7969,18 +7978,23 @@ pub fn run() {
     };
     let limit_watch = {
         let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        let t = Arc::clone(&threads);
         presence::PresenceLoop::new(limit_move::WATCH_EVERY, move || {
             if g.mode() != guest::Mode::Host {
                 return;
             }
-            let live = limit_move::Live { b: &b, stop: &s };
+            let live = limit_move::Live {
+                b: &b,
+                stop: &s,
+                threads: Some(&t),
+            };
             if let Err(e) = limit_move::move_next(&live, limit_move::now_secs(), "auto") {
                 applog::write(&format!("Moving a limit-paused agent failed: {e}"));
             }
             // Each other Mac's kitchens move among that Mac's own accounts.
             let me = owners::current(&b);
             for host in limit_move::remote_hosts(&b).unwrap_or_default() {
-                let remote = limit_move::Remote::new(&b, &s, &host, me.clone());
+                let remote = limit_move::Remote::new(&b, &s, &host, me.clone()).with_threads(&t);
                 if let Err(e) = limit_move::move_next(&remote, limit_move::now_secs(), "auto") {
                     applog::write(&format!(
                         "Moving a limit-paused agent on {host} failed: {e}"

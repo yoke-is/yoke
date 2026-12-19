@@ -1396,6 +1396,49 @@ fn release_in_place(
     Ok((!problem.is_empty()).then(|| problem.join(" ")))
 }
 
+/// Log that `c` was resumed on its own account. When the release couldn't give it back the
+/// message it was on (`problem`), the project's thread says so too, as Yoke's, since the host
+/// is the one to send it again. It was released either way: a record that can't be written
+/// doesn't undo that.
+fn record_release(
+    store: &Store,
+    threads: Option<&crate::chat::Threads>,
+    c: &Cook,
+    problem: Option<String>,
+) {
+    let mut outcome = format!(
+        "{}'s limit reset, so Yoke resumed it on the same account.",
+        c.name
+    );
+    if let Some(problem) = &problem {
+        outcome = format!("{outcome} {problem}");
+    }
+    let line = serde_json::json!({
+        "at": now_secs(), "how": REFUSED, "project": c.project, "cook": c.name,
+        "from": account_of(c), "why": "released", "outcome": outcome,
+    });
+    if let Err(e) = append(store, &line) {
+        eprintln!("yoke: couldn't log resuming {}: {e}", c.name);
+    }
+    let (Some(threads), Some(_)) = (threads, &problem) else {
+        return;
+    };
+    let said = store
+        .get_project(&c.project)
+        .map_err(|e| e.to_string())
+        .and_then(|p| {
+            threads
+                .record_notice(&p, None, None, &outcome)
+                .map_err(|e| e.to_string())
+        });
+    if let Err(e) = said {
+        eprintln!(
+            "yoke: couldn't say in the thread what resuming {} left undone: {e}",
+            c.name
+        );
+    }
+}
+
 /// Kitchen keeps ticket text and appends an interruption report even after removing the cook.
 /// The tickets are returned in queue order. Completed work and other interruptions stay behind.
 /// A ticket a usage limit stopped stays `paused` through the retirement; it is returned when
@@ -1953,6 +1996,9 @@ fn plan_input(
 pub struct Live<'a> {
     pub b: &'a KitchenBridge,
     pub stop: &'a crate::stop::Stop,
+    /// Where a release that couldn't give an agent back its message says so to the host; none
+    /// in tests that don't look.
+    pub threads: Option<&'a crate::chat::Threads>,
 }
 
 impl Mover for Live<'_> {
@@ -2211,21 +2257,7 @@ impl Mover for Live<'_> {
             &link,
             &c.name,
         )?;
-        let mut outcome = format!(
-            "{}'s limit reset, so Yoke resumed it on the same account.",
-            c.name
-        );
-        if let Some(problem) = problem {
-            outcome = format!("{outcome} {problem}");
-        }
-        let line = serde_json::json!({
-            "at": now_secs(), "how": REFUSED, "project": c.project, "cook": c.name,
-            "from": account_of(c), "why": "released", "outcome": outcome,
-        });
-        // It was released either way: a log that can't be written doesn't undo that.
-        if let Err(e) = append(store, &line) {
-            eprintln!("yoke: couldn't log resuming {}: {e}", c.name);
-        }
+        record_release(store, self.threads, c, problem);
         Ok(())
     }
 
@@ -3341,6 +3373,52 @@ mod tests {
     }
 
     #[test]
+    fn what_a_release_couldnt_give_back_is_said_in_the_projects_thread_too() {
+        use crate::bridge::tests::Rig;
+        let rig = Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let cook = Cook {
+            project: p.id.clone(),
+            name: "eng".into(),
+            backend: None,
+            account: None,
+            paused: Some("rate_limit".into()),
+            active: None,
+            running: false,
+            owner: None,
+            lead_stays: false,
+            kept: false,
+        };
+        let problem = "Yoke couldn't confirm it sent the message it was on again: check its queue before sending it again.";
+        record_release(
+            rig.bridge.store(),
+            Some(&threads),
+            &cook,
+            Some(problem.into()),
+        );
+        let said: Vec<String> = (threads.load(&p.id).unwrap().into_iter())
+            .filter_map(|e| match e {
+                crate::chat::Event::Sent { text, author, .. } if author.name == "Yoke" => {
+                    Some(text)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [format!(
+                "eng's limit reset, so Yoke resumed it on the same account. {problem}"
+            )]
+        );
+        let log = move_log(rig.bridge.store()).unwrap();
+        assert!(log.contains(problem), "{log}");
+        // A release that gave everything back says nothing in the thread.
+        record_release(rig.bridge.store(), Some(&threads), &cook, None);
+        assert_eq!(threads.load(&p.id).unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_released_agent_gets_back_the_ticket_the_release_interrupted() {
         // The pause held t1 and t4; old1 was interrupted earlier, t2 is another agent's.
         let status = |held: &str| {
@@ -4277,6 +4355,7 @@ mod tests {
             let live = Live {
                 b: &rig.bridge,
                 stop: &stop,
+                threads: None,
             };
             let m = Move {
                 project: project.clone(),
@@ -4715,6 +4794,7 @@ mod tests {
         let live = Live {
             b: &rig.bridge,
             stop: &stop,
+            threads: None,
         };
         let eng = eng_to_work();
         let qa = Move {
