@@ -60,12 +60,15 @@ pub struct Want<'a> {
 }
 
 /// How to start a runtime, with its stdin and stdout piped: a program on the caller's PATH, its
-/// arguments and the variables it adds to the caller's environment.
+/// arguments, the variables it adds to the caller's environment and those it takes out of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
     pub program: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// Variables that, passed on from a caller running inside the same runtime, would tie the
+    /// agent to that caller's session.
+    pub env_remove: Vec<String>,
 }
 
 pub trait Adapter: Send + Sync {
@@ -126,19 +129,31 @@ pub struct Step {
     pub write: Vec<String>,
 }
 
-/// Runs a runtime's own status command: whether it succeeded, and everything it printed. It is
-/// killed if it hasn't finished within `timeout`.
-fn status(mut command: Command, timeout: Duration) -> Result<(bool, String), String> {
+/// What a runtime's status command did.
+#[derive(Debug, PartialEq, Eq)]
+enum Ran {
+    /// The program isn't on the PATH.
+    Missing,
+    /// Whether it succeeded, and everything it printed.
+    Done(bool, String),
+}
+
+/// Runs a runtime's own status command. It is killed if it hasn't finished within `timeout`.
+fn status(mut command: Command, timeout: Duration) -> Result<Ran, String> {
     let text = |e: std::io::Error| e.to_string();
     let deadline = Instant::now() + timeout;
     // A file, not a pipe: a descendant that keeps its output open can't hold up the read.
     let mut output = tempfile::tempfile().map_err(text)?;
-    let mut child = command
+    let started = command
         .stdin(Stdio::null())
         .stdout(output.try_clone().map_err(text)?)
         .stderr(output.try_clone().map_err(text)?)
-        .spawn()
-        .map_err(|e| format!("can't run it: {e}"))?;
+        .spawn();
+    let mut child = match started {
+        Ok(child) => child,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Ran::Missing),
+        Err(e) => return Err(e.to_string()),
+    };
     let done = loop {
         if let Some(status) = child.try_wait().map_err(text)? {
             break status;
@@ -153,7 +168,10 @@ fn status(mut command: Command, timeout: Duration) -> Result<(bool, String), Str
     let mut said = Vec::new();
     output.rewind().map_err(text)?;
     output.read_to_end(&mut said).map_err(text)?;
-    Ok((done.success(), String::from_utf8_lossy(&said).into_owned()))
+    Ok(Ran::Done(
+        done.success(),
+        String::from_utf8_lossy(&said).into_owned(),
+    ))
 }
 
 #[cfg(test)]
