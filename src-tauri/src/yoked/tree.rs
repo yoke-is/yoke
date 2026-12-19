@@ -23,19 +23,23 @@ pub struct Proc {
 /// The environment variable that names the agent a process was started for.
 pub const AGENT_VAR: &str = "YOKE_AGENT";
 
-/// The value of [`AGENT_VAR`] in a process's environment: a list of `KEY=value` strings, each
-/// ending in a NUL.
-fn agent_in(environ: &[u8]) -> Option<String> {
+/// The value of [`AGENT_VAR`] in a process's environment, a list of `KEY=value` strings.
+fn agent_in<'a>(mut environ: impl Iterator<Item = &'a [u8]>) -> Option<String> {
     environ
-        .split(|&b| b == 0)
         .find_map(|kv| kv.strip_prefix(AGENT_VAR.as_bytes())?.strip_prefix(b"="))
         .map(|v| String::from_utf8_lossy(v).into_owned())
 }
 
 /// The agent `pid` was started for, from the environment it was started with, read into `buf`.
-/// None when it names none or can't be read (another account's process, or one gone).
+/// None when it names none or can't be read (another account's process, or one gone), and for an
+/// app in launchd's own session: `open` hands the agent's environment to an app it starts, but the
+/// app is the person's.
 #[cfg(target_os = "macos")]
 fn agent_of_with(pid: i32, buf: &mut Vec<u8>) -> Option<String> {
+    // SAFETY: getsid has no preconditions.
+    if unsafe { libc::getsid(pid) } == 1 {
+        return None;
+    }
     if buf.is_empty() {
         let mut max: libc::c_int = 0;
         let mut len = std::mem::size_of::<libc::c_int>();
@@ -76,24 +80,22 @@ fn agent_of_with(pid: i32, buf: &mut Vec<u8>) -> Option<String> {
     if r != 0 || len < 4 {
         return None;
     }
-    // argc, the executable's path, NUL padding, argc arguments, then the environment up to an
-    // empty string.
+    // argc, the executable's path, NUL padding, argc arguments, then the environment. A process
+    // that set its title leaves empty strings before the environment, so one doesn't end it.
     let data = &buf[..len];
     let argc = i32::from_ne_bytes(data[..4].try_into().ok()?).max(0) as usize;
     let mut items = data[4..].split(|&b| b == 0);
     items.next()?;
-    let mut items = items.skip_while(|i| i.is_empty()).skip(argc);
-    let mut environ = Vec::new();
-    for kv in items.by_ref().take_while(|i| !i.is_empty()) {
-        environ.extend_from_slice(kv);
-        environ.push(0);
-    }
-    agent_in(&environ)
+    agent_in(items.skip_while(|i| i.is_empty()).skip(argc))
 }
 
 #[cfg(not(target_os = "macos"))]
 fn agent_of_with(pid: i32, _: &mut Vec<u8>) -> Option<String> {
-    agent_in(&std::fs::read(format!("/proc/{pid}/environ")).ok()?)
+    agent_in(
+        std::fs::read(format!("/proc/{pid}/environ"))
+            .ok()?
+            .split(|&b| b == 0),
+    )
 }
 
 /// The agent `pid` was started for, if any.
@@ -340,9 +342,31 @@ mod tests {
 
     #[test]
     fn the_agent_is_read_from_the_environment_alone() {
-        assert_eq!(agent_in(b"A=1\0YOKE_AGENT=a1\0B=2\0"), Some("a1".into()));
-        assert_eq!(agent_in(b"YOKE_AGENTS=a1\0X=YOKE_AGENT=a2\0"), None);
-        assert_eq!(agent_in(b""), None);
+        assert_eq!(
+            agent_in(b"A=1\0YOKE_AGENT=a1\0B=2\0".split(|&b| b == 0)),
+            Some("a1".into())
+        );
+        assert_eq!(
+            agent_in(b"YOKE_AGENTS=a1\0X=YOKE_AGENT=a2\0".split(|&b| b == 0)),
+            None
+        );
+        assert_eq!(agent_in(b"".split(|&b| b == 0)), None);
+    }
+
+    /// Start `exe` tagged as `agent`'s, in a session of its own as an agent's processes are: the
+    /// tests themselves can run in launchd's, where the tag doesn't count.
+    fn tagged_child(exe: &std::path::Path, agent: &str, args: &[&str]) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(args).env(AGENT_VAR, agent);
+        // SAFETY: setsid is async-signal-safe, the only call between fork and exec.
+        unsafe {
+            cmd.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            })
+        };
+        cmd.spawn().unwrap()
     }
 
     #[test]
@@ -358,11 +382,7 @@ mod tests {
             .status()
             .unwrap()
             .success());
-        let mut child = std::process::Command::new(&sleep)
-            .arg("30")
-            .env(AGENT_VAR, "t-agent")
-            .spawn()
-            .unwrap();
+        let mut child = tagged_child(&sleep, "t-agent", &["30"]);
         let theirs = agent_of(child.id() as i32);
         let refused = in_any(child.id() as i32, &[]);
         let _ = child.kill();
@@ -372,5 +392,113 @@ mod tests {
             refused,
             "a process started for an agent passes the socket's check"
         );
+    }
+
+    /// A program that sets its title as Node's `process.title` does, over its arguments with NULs
+    /// after it, then writes its pid to the file its first argument names and waits.
+    #[cfg(target_os = "macos")]
+    fn titled_program(exe: &std::path::Path) {
+        let src = exe.with_extension("c");
+        std::fs::write(
+            &src,
+            r#"
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    FILE *f = fopen(argv[1], "w");
+    char *last = argv[argc - 1];
+    memset(argv[0], 0, last + strlen(last) - argv[0]);
+    argv[0][0] = 't';
+    fprintf(f, "%d\n", getpid());
+    fclose(f);
+    sleep(60);
+}
+"#,
+        )
+        .unwrap();
+        assert!(std::process::Command::new("cc")
+            .arg("-o")
+            .arg(exe)
+            .arg(&src)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    /// An agent's root that has ended, past the highest pid macOS gives out: only the tag leads to
+    /// anything of that agent's.
+    #[cfg(target_os = "macos")]
+    const GONE: i32 = 999_999;
+
+    #[cfg(target_os = "macos")]
+    fn pid_written(file: &std::path::Path) -> i32 {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            if text.ends_with('\n') {
+                return text.trim().parse().unwrap();
+            }
+            assert!(Instant::now() < until, "nothing wrote {file:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_process_that_set_its_title_is_still_the_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, file) = (dir.path().join("titled"), dir.path().join("pid"));
+        titled_program(&exe);
+        let args = [file.to_str().unwrap(), "run", "dev"];
+        let mut child = tagged_child(&exe, "t-titled", &args);
+        let pid = pid_written(&file);
+        let refused = in_any(pid, &[]);
+        end(GONE, "t-titled", Duration::ZERO);
+        let ended = child.try_wait().unwrap().is_some();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(refused, "a titled process passes the socket's check");
+        assert!(ended, "a titled process outlived Stop");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_the_agent_opened_is_the_persons() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Opened.app");
+        let contents = app.join("Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        titled_program(&contents.join("MacOS/opened"));
+        // Background only: it shows no window and no Dock icon.
+        std::fs::write(
+            contents.join("Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>opened</string>
+<key>CFBundleIdentifier</key><string>is.yoke.test.opened</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSBackgroundOnly</key><true/>
+</dict></plist>"#,
+        )
+        .unwrap();
+        let file = dir.path().join("pid");
+        let args = [
+            "-g",
+            "-n",
+            app.to_str().unwrap(),
+            "--args",
+            file.to_str().unwrap(),
+        ];
+        let mut open = tagged_child("/usr/bin/open".as_ref(), "t-opener", &args);
+        assert!(open.wait().unwrap().success());
+        let pid = pid_written(&file);
+        let refused = in_any(pid, &[]);
+        end(GONE, "t-opener", Duration::ZERO);
+        let survived = running(pid);
+        // SAFETY: kill only sends a signal, to the app this test opened.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        assert!(survived, "Stop ended an app the agent opened");
+        assert!(!refused, "the socket refuses an app the agent opened");
     }
 }
