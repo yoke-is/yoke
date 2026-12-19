@@ -11,6 +11,14 @@ const EVERY_MS = 10_000;
 /** While a Mac is pairing, its row follows each step. */
 const PAIRING_MS = 2_000;
 
+/** Add a Mac asked for from elsewhere (Add agents): open its setup when the section is next built or now. */
+let setupWanted = false;
+let expandSetup: (() => void) | null = null;
+export function openMacSetup(): void {
+  setupWanted = true;
+  expandSetup?.();
+}
+
 const COMMAND: Record<Action, string> = { pair: "machine_pair", update: "machine_update", unpair: "machine_unpair" };
 const CONTROL: Record<Action, string> = { pair: "mac-pair", update: "mac-update", unpair: "mac-unpair" };
 
@@ -58,6 +66,11 @@ export function macsSection(call: Call): { element: HTMLElement; stop: () => voi
   }, "btn");
   add.setAttribute("aria-expanded", "false");
   add.setAttribute("aria-controls", "mac-setup");
+  expandSetup = () => {
+    setupWanted = false;
+    if (!adding) add.click();
+  };
+  if (setupWanted) expandSetup();
   let shown = "";
   let reading = false;
   let stopped = false;
@@ -129,6 +142,7 @@ export function macsSection(call: Call): { element: HTMLElement; stop: () => voi
     element: h("section", { class: "macs-section" }, h("h2", {}, "Macs"), list, add, steps),
     stop: () => {
       stopped = true;
+      expandSetup = null;
       clearInterval(timer);
       if (soon !== null) clearTimeout(soon);
     },

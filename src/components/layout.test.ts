@@ -664,10 +664,36 @@ describe("toolbar", () => {
     withText(bar, "Add agents")!.click();
     const { dialogOverlay } = await import("./dialogs");
     const d = dialogOverlay()!;
+    d.querySelector<HTMLElement>(".where-here")!.click();
     if (chats) d.querySelector<HTMLElement>(".type-tile.type-plow")!.click();
     await flush();
     return { bar, d, dialogOverlay };
   };
+
+  it("opens on where agents run: this Mac's list, or a worker Mac's setup in Settings", async () => {
+    const bar = (await import("./toolbar")).toolbar();
+    withText(bar, "Add agents")!.click();
+    const { dialogOverlay } = await import("./dialogs");
+    const d = dialogOverlay()!;
+    const where = d.querySelector<HTMLElement>('[role="group"][aria-label="Where agents run"]')!;
+    const boxes = [...where.querySelectorAll<HTMLButtonElement>("button")];
+    expect(boxes.map((b) => [b.className.includes("where-worker"), b.querySelector(".label")!.textContent])).toEqual([[false, "On this Mac"], [true, "+ Add a worker Mac"]]);
+    const list = d.querySelector<HTMLElement>(".add-agent")!;
+    expect([where.hidden, list.hidden]).toEqual([false, true]);
+    boxes[0].click();
+    expect([where.hidden, list.hidden]).toEqual([true, false]);
+    d.querySelector<HTMLElement>(".dialog-x")!.click();
+
+    withText(bar, "Add agents")!.click();
+    vi.mocked(app.setMode).mockClear();
+    dialogOverlay()!.querySelector<HTMLElement>(".where-worker")!.click();
+    expect(dialogOverlay()).toBeNull();
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "settings" });
+    const { macsSection } = await import("./macsSection");
+    const macs = macsSection((async () => []) as never);
+    expect(macs.element.querySelector<HTMLElement>("#mac-setup")!.hidden).toBe(false);
+    macs.stop();
+  });
 
   it("opens on a tile per kind of agent, with the chat picker under Advanced", async () => {
     const { d } = await openAddAgent(false);
