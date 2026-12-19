@@ -1,17 +1,19 @@
 use super::*;
 use serde_json::{json, Value};
 
-fn spec(access: Access) -> Spec {
-    Spec {
-        folder: "/work".into(),
-        access,
+fn want() -> Want<'static> {
+    Want {
+        id: "a1",
+        name: "Atlas",
+        folder: Path::new("/work"),
         model: None,
+        effort: None,
         resume: None,
     }
 }
 
-fn session(vendor: Vendor, spec: Spec) -> Session {
-    Session::new(adapter(vendor, spec))
+fn session(want: &Want) -> Session {
+    Session::new(adapter("codex").unwrap().protocol(want))
 }
 
 fn ended(outcome: Outcome, text: &str) -> Event {
@@ -27,23 +29,22 @@ fn methods(lines: &[String]) -> Vec<String> {
         .collect()
 }
 
-const INIT: &str = r#"{"type":"system","subtype":"init","session_id":"s1"}"#;
-const OPENED: &str =
-    r#"{"type":"control_response","response":{"subtype":"success","request_id":"open"}}"#;
-
-fn claude_ready() -> Session {
-    let mut s = session(Vendor::Claude, spec(Access::Auto));
-    s.open();
-    assert_eq!(s.read(OPENED).events, [Event::Ready]);
-    s
-}
-
-fn codex_ready() -> Session {
-    let mut s = session(Vendor::Codex, spec(Access::Auto));
+/// The session once Codex has given its config, and the request that opens its thread.
+fn opened(want: &Want, config: Value) -> (Session, Value) {
+    let mut s = session(want);
     assert_eq!(methods(&s.open()), ["initialize"]);
     let step = s.read(r#"{"id":1,"result":{}}"#);
-    assert_eq!(methods(&step.write), ["initialized", "thread/start"]);
-    let step = s.read(r#"{"id":2,"result":{"thread":{"id":"t1"}}}"#);
+    assert_eq!(methods(&step.write), ["initialized", "config/read"]);
+    let step = s.read(&json!({"id": 2, "result": {"config": config}}).to_string());
+    let open = serde_json::from_str(&step.write[0]).unwrap();
+    (s, open)
+}
+
+const THREAD: &str = r#"{"id":3,"result":{"thread":{"id":"t1"}}}"#;
+
+fn ready() -> Session {
+    let (mut s, _) = opened(&want(), json!({}));
+    let step = s.read(THREAD);
     assert_eq!(step.events, [Event::Session("t1".into()), Event::Ready]);
     s
 }
@@ -54,56 +55,8 @@ fn turn(method: &str, status: &str) -> String {
 }
 
 #[test]
-fn a_claude_turn_runs_from_message_to_answer() {
-    let mut s = claude_ready();
-    assert!(s.send("hi")[0].contains(r#""content":"hi""#));
-    assert_eq!(
-        s.read(INIT).events,
-        [Event::Session("s1".into()), Event::TurnStarted]
-    );
-    let said = r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"hello"}]}}"#;
-    assert_eq!(s.read(said).events, [Event::Text("hello".into())]);
-    let subagent = said.replace("null", r#""toolu_1""#);
-    assert_eq!(s.read(&subagent), Step::default());
-    let done = r#"{"type":"result","subtype":"success","is_error":false,"result":"hello","permission_denials":[{"tool_name":"Bash"}]}"#;
-    assert_eq!(
-        s.read(done).events,
-        [
-            Event::Refused("Bash".into()),
-            ended(Outcome::Completed, "hello")
-        ]
-    );
-    s.send("more");
-    assert_eq!(s.read(INIT).events, [Event::TurnStarted]);
-}
-
-#[test]
-fn a_claude_error_is_a_failure_unless_it_was_interrupted() {
-    let failed = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["no network"]}"#;
-    let mut s = claude_ready();
-    s.send("a");
-    s.read(INIT);
-    assert_eq!(
-        s.read(failed).events,
-        [ended(Outcome::Failed, "no network")]
-    );
-    s.send("b");
-    s.read(INIT);
-    assert!(s.interrupt()[0].contains("interrupt"));
-    assert_eq!(
-        s.read(failed).events,
-        [ended(Outcome::Interrupted, "no network")]
-    );
-    // A usage limit arrives as a "success" whose text is the error.
-    s.send("c");
-    s.read(INIT);
-    let limit = r#"{"type":"result","subtype":"success","is_error":true,"result":"limit"}"#;
-    assert_eq!(s.read(limit).events, [ended(Outcome::Failed, "limit")]);
-}
-
-#[test]
 fn a_codex_turn_runs_from_message_to_answer() {
-    let mut s = codex_ready();
+    let mut s = ready();
     assert_eq!(methods(&s.send("hi")), ["turn/start"]);
     s.read(&turn("turn/started", "inProgress"));
     let say = |thread: &str, text: &str, phase: &str| {
@@ -125,7 +78,7 @@ fn a_codex_turn_runs_from_message_to_answer() {
 
 #[test]
 fn an_interrupt_before_the_turn_starts_waits_for_it() {
-    let mut s = codex_ready();
+    let mut s = ready();
     assert_eq!(s.interrupt(), Vec::<String>::new());
     s.send("long work");
     assert_eq!(s.interrupt(), Vec::<String>::new());
@@ -140,29 +93,28 @@ fn an_interrupt_before_the_turn_starts_waits_for_it() {
 
 #[test]
 fn an_interrupt_before_the_agent_is_ready_ends_the_message_it_followed() {
-    let mut s = session(Vendor::Claude, spec(Access::Auto));
-    s.open();
+    let (mut s, _) = opened(&want(), json!({}));
     s.send("long work");
     assert!(s.interrupt().is_empty());
-    assert!(s.read(OPENED).write[0].contains("long work"));
-    assert!(s.read(INIT).write[0].contains("interrupt"));
+    assert_eq!(methods(&s.read(THREAD).write), ["turn/start"]);
+    let step = s.read(&turn("turn/started", "inProgress"));
+    assert_eq!(methods(&step.write), ["turn/interrupt"]);
 }
 
 #[test]
 fn messages_wait_for_the_agent_and_for_each_other() {
-    let mut s = session(Vendor::Claude, spec(Access::Auto));
-    s.open();
+    let (mut s, _) = opened(&want(), json!({}));
     assert!(s.send("one").is_empty());
     assert!(s.send("two").is_empty());
-    assert!(s.read(OPENED).write[0].contains("one"));
-    assert!(s.read(INIT).write.is_empty());
-    let done = r#"{"type":"result","subtype":"success","is_error":false,"result":""}"#;
-    assert!(s.read(done).write[0].contains("two"));
+    assert!(s.read(THREAD).write[0].contains("one"));
+    assert!(s.read(&turn("turn/started", "inProgress")).write.is_empty());
+    let step = s.read(&turn("turn/completed", "completed"));
+    assert!(step.write[0].contains("two"));
 }
 
 #[test]
 fn codex_is_refused_what_only_a_person_may_allow() {
-    let mut s = codex_ready();
+    let mut s = ready();
     let step = s.read(r#"{"id":"a","method":"item/commandExecution/requestApproval","params":{"command":"rm x"}}"#);
     assert_eq!(step.events, [Event::Refused("rm x".into())]);
     let answer: Value = serde_json::from_str(&step.write[0]).unwrap();
@@ -177,14 +129,12 @@ fn codex_is_refused_what_only_a_person_may_allow() {
 
 #[test]
 fn codex_says_why_it_failed_but_never_quotes_its_config() {
-    let mut s = codex_ready();
+    let mut s = ready();
     s.send("hi");
-    let step = s.read(r#"{"id":3,"error":{"code":1,"message":"busy"}}"#);
+    let step = s.read(r#"{"id":4,"error":{"code":1,"message":"busy"}}"#);
     assert_eq!(step.events, [ended(Outcome::Failed, "busy")]);
-    let mut s = session(Vendor::Codex, spec(Access::Auto));
-    s.open();
-    s.read(r#"{"id":1,"result":{}}"#);
-    let step = s.read(r#"{"id":2,"error":{"code":5,"message":"bad token=hunter2"}}"#);
+    let (mut s, _) = opened(&want(), json!({}));
+    let step = s.read(r#"{"id":3,"error":{"code":5,"message":"bad token=hunter2"}}"#);
     assert_eq!(
         step.events,
         [Event::Broken("Codex refused to start (error 5)".into())]
@@ -192,43 +142,73 @@ fn codex_says_why_it_failed_but_never_quotes_its_config() {
 }
 
 #[test]
-fn each_access_level_and_a_resume_reach_the_vendor() {
-    let args = |access| {
-        adapter(Vendor::Claude, spec(access))
-            .launch()
-            .args
-            .join(" ")
+fn every_codex_thread_is_limited_to_its_folder_by_a_permission_profile() {
+    let back = Want {
+        resume: Some("old"),
+        model: Some("m"),
+        ..want()
     };
-    assert!(args(Access::Folder).contains("--restricted --strict-mcp-config"));
-    assert!(args(Access::Auto).contains("--permission-mode auto"));
-    assert!(!args(Access::Auto).contains("dangerously"));
-    assert!(args(Access::Full).contains("--dangerously-skip-permissions"));
+    let config = json!({"mcp_servers": {"repl": {"command": "node"}, "a.b": {}}});
+    for (want, method) in [(want(), "thread/start"), (back, "thread/resume")] {
+        let (_, open) = opened(&want, config.clone());
+        assert_eq!(open["method"], method);
+        let params = &open["params"];
+        assert_eq!(params["threadId"].as_str(), want.resume);
+        assert_eq!(params["model"].as_str(), want.model);
+        assert_eq!(params["permissions"], "yoke-folder");
+        assert_eq!(params["approvalPolicy"], "never");
+        // Codex takes a sandbox or a profile, and a sandbox reads the whole home folder.
+        assert!(params.get("sandbox").is_none());
+        let c = &params["config"];
+        let files = &c["permissions.yoke-folder.filesystem"];
+        assert_eq!(
+            *files,
+            json!({":minimal": "read", ":slash_tmp": "deny", ":tmpdir": "deny",
+                ":project_roots": {".": "write"}})
+        );
+        // The person's tool servers run outside the sandbox.
+        let off = json!({"enabled": false});
+        assert_eq!(c["mcp_servers"], json!({"repl": off, "a.b": off}));
+        for feature in ["apps", "plugins", "hooks"] {
+            assert_eq!(c[format!("features.{feature}")], false);
+        }
+    }
+}
 
-    let opened = |spec| {
-        let mut s = session(Vendor::Codex, spec);
+#[test]
+fn codex_opens_no_thread_without_knowing_which_tool_servers_to_turn_off() {
+    for answer in [r#"{"id":2,"result":{}}"#, r#"{"id":2,"error":{"code":1}}"#] {
+        let mut s = session(&want());
         s.open();
-        let step = s.read(r#"{"id":1,"result":{}}"#);
-        serde_json::from_str::<Value>(&step.write[1]).unwrap()
-    };
-    let folder = opened(spec(Access::Folder));
-    assert_eq!(folder["params"]["permissions"], "yoke-folder");
-    // Codex refuses a thread given both a profile and a sandbox.
-    assert!(folder["params"].get("sandbox").is_none());
-    assert_eq!(
-        opened(spec(Access::Full))["params"]["sandbox"],
-        "danger-full-access"
-    );
+        s.read(r#"{"id":1,"result":{}}"#);
+        let step = s.read(answer);
+        assert!(matches!(step.events[..], [Event::Broken(_)]), "{step:?}");
+        assert!(step.write.is_empty());
+    }
+}
 
-    let back = Spec {
-        resume: Some("old".into()),
-        model: Some("m".into()),
-        ..spec(Access::Auto)
+#[test]
+fn the_sign_in_check_refuses_only_what_is_certain() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let path = format!("{}:/usr/bin:/bin", d.path().display());
+    let check = || adapter("codex").unwrap().check(&path);
+    assert_eq!(
+        check().unwrap_err(),
+        "Codex isn't installed on this Mac's PATH."
+    );
+    let fake = |script: &str| {
+        let p = d.path().join("codex");
+        std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        check()
     };
-    let resumed = opened(back.clone());
-    assert_eq!(resumed["method"], "thread/resume");
-    assert_eq!(resumed["params"]["threadId"], "old");
-    let args = adapter(Vendor::Claude, back).launch().args.join(" ");
-    assert!(args.ends_with("--model m --resume old"));
+    assert_eq!(
+        fake("echo Not logged in >&2; exit 1").unwrap_err(),
+        "Codex isn't signed in on this Mac."
+    );
+    assert_eq!(fake("echo Logged in using ChatGPT"), Ok(()));
+    assert_eq!(fake("echo what; exit 3"), Ok(()));
 }
 
 #[test]
@@ -244,10 +224,12 @@ fn live_answers_the_agent_and_hands_on_its_events() {
         }
     }
     let stdin = Pipe::default();
-    let live = Live::open(session(Vendor::Codex, spec(Access::Auto)), stdin.clone()).unwrap();
+    let live = Live::open(session(&want()), stdin.clone()).unwrap();
     live.send("hi").unwrap();
-    let out =
-        "not json\n{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"thread\":{\"id\":\"t1\"}}}\n";
+    let out = format!(
+        "not json\n{}\n{}\n{THREAD}\n",
+        r#"{"id":1,"result":{}}"#, r#"{"id":2,"result":{"config":{}}}"#
+    );
     let mut events = Vec::new();
     live.pump(out.as_bytes(), |e| events.push(e)).unwrap();
     assert_eq!(events, [Event::Session("t1".into()), Event::Ready]);
@@ -255,7 +237,13 @@ fn live_answers_the_agent_and_hands_on_its_events() {
     let wrote: Vec<String> = wrote.lines().map(String::from).collect();
     assert_eq!(
         methods(&wrote),
-        ["initialize", "initialized", "thread/start", "turn/start"]
+        [
+            "initialize",
+            "initialized",
+            "config/read",
+            "thread/start",
+            "turn/start"
+        ]
     );
 }
 
