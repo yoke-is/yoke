@@ -221,6 +221,29 @@ fn a_time_reads_as_bd_writes_it() {
 
 /// A tracker of its own in a temporary folder, or none on a machine without bd (CI's are).
 fn tracker() -> Option<(tempfile::TempDir, Bd)> {
+    tracker_with(&[
+        &["create", "Epic", "--id", "tt-1", "-t", "epic"],
+        &[
+            "create", "Task", "--id", "tt-2", "-l", "a,b", "-d", "body", "-a", "moss",
+        ],
+        &["create", "Other", "--id", "tt-3"],
+        &["dep", "add", "tt-2", "tt-3"],
+        &["dep", "add", "tt-2", "tt-1", "--type", "parent-child"],
+        &[
+            "update",
+            "tt-2",
+            "--due",
+            "2027-02-01",
+            "--notes",
+            "n",
+            "--set-metadata",
+            "rank=2",
+        ],
+        &["comment", "tt-2", "Log: began"],
+    ])
+}
+
+fn tracker_with(made: &[&[&str]]) -> Option<(tempfile::TempDir, Bd)> {
     let Some(tool) = std::env::var("PATH").ok().and_then(|p| {
         std::env::split_paths(&p)
             .map(|d| d.join("bd"))
@@ -258,26 +281,7 @@ fn tracker() -> Option<(tempfile::TempDir, Bd)> {
         "{}",
         config.display()
     );
-    for args in [
-        &["create", "Epic", "--id", "tt-1", "-t", "epic"][..],
-        &[
-            "create", "Task", "--id", "tt-2", "-l", "a,b", "-d", "body", "-a", "moss",
-        ],
-        &["create", "Other", "--id", "tt-3"],
-        &["dep", "add", "tt-2", "tt-3"],
-        &["dep", "add", "tt-2", "tt-1", "--type", "parent-child"],
-        &[
-            "update",
-            "tt-2",
-            "--due",
-            "2027-02-01",
-            "--notes",
-            "n",
-            "--set-metadata",
-            "rank=2",
-        ],
-        &["comment", "tt-2", "Log: began"],
-    ] {
+    for args in made {
         bd.run(args, None).unwrap();
     }
     Some((dir, bd))
@@ -365,6 +369,36 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
     mirror(&bd, &server, moved.seq).unwrap();
     assert_eq!(bd.tasks().unwrap(), now);
 
+    // Every other field a task can lose is lost in bd too, and one closed can be opened again.
+    let full = json!({ "design": "d", "acceptance_criteria": "a", "external_ref": "gh-9", "due_at": "2027-01-01T09:30:00Z", "defer_until": "2027-01-01T09:30:00Z", "status": "closed", "started_at": "2026-12-04T00:00:00Z", "closed_at": "2026-12-04T00:00:00Z", "close_reason": "done", "updated_at": "2026-12-05T00:00:00Z" });
+    server.change("tt-2", full);
+    mirror(&bd, &server, 8).unwrap();
+    assert_eq!(bd.tasks().unwrap()["tt-2"].fields["external_ref"], "gh-9");
+    server.change("tt-2", json!({ "design": "", "acceptance_criteria": "", "external_ref": null, "due_at": null, "defer_until": null, "status": "open", "started_at": null, "closed_at": null, "close_reason": null, "updated_at": "2026-12-06T00:00:00Z" }));
+    let done = mirror(&bd, &server, 9).unwrap();
+    assert_eq!(
+        done,
+        Mirrored {
+            seq: 10,
+            ..Default::default()
+        }
+    );
+
+    // A Mac whose bd never held these tasks gets them all, and the comments from before the import.
+    let Some((_other, fresh)) = tracker_with(&[]) else {
+        return;
+    };
+    mirror(&fresh, &server, 0).unwrap();
+    let (here, there) = (bd.tasks().unwrap(), fresh.tasks().unwrap());
+    assert!(here.keys().eq(there.keys()) && here.iter().all(|(id, t)| t.same(&there[id])));
+    let words = |t: &Task| {
+        t.comments
+            .iter()
+            .map(|c| c.to_string())
+            .collect::<BTreeSet<_>>()
+    };
+    assert!(here.iter().all(|(id, t)| words(t) == words(&there[id])));
+
     // Someone gets past the refusal: it is put back, and said.
     bd.write(
         &["update", "tt-3", "--title", "Forced", "--add-label", "z"],
@@ -377,7 +411,7 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
     assert_eq!(
         done,
         Mirrored {
-            seq: 8,
+            seq: 10,
             put_back: vec!["tt-3".into()],
             only_in_bd: vec!["tt-9".into()]
         }

@@ -179,7 +179,11 @@ impl Bd {
             if !line.trim_start().starts_with('{') {
                 continue;
             }
-            let row = serde_json::from_str(line).map_err(|e| format!("bd export: {e}"))?;
+            let row: Row = serde_json::from_str(line).map_err(|e| format!("bd export: {e}"))?;
+            // bd can list other records, such as memories, beside its tasks.
+            if row.get("_type").is_some_and(|t| t != "issue") {
+                continue;
+            }
             let task = Task::from_bd(row)?;
             tasks.insert(task.id.clone(), task);
         }
@@ -332,7 +336,7 @@ impl Task {
         let id = fields
             .remove("id")
             .and_then(|v| v.as_str().map(str::to_string));
-        fields.remove("seq");
+        fields.retain(|k, _| FIELDS.contains(&k.as_str()) || k == "parent" || k == "dependencies");
         if let Some(name) = fields
             .get("created_by")
             .and_then(Value::as_str)
@@ -462,8 +466,10 @@ pub fn import(bd: &Bd, server: &dyn Server) -> Result<Moved, String> {
     let held = match bd.lock().and_then(|()| bring(bd, server)) {
         Ok(held) => held,
         Err(e) => {
-            bd.unlock()?;
-            return Err(e);
+            return Err(match bd.unlock() {
+                Ok(()) => e,
+                Err(shut) => format!("{e} bd is still read-only: {shut}"),
+            });
         }
     };
     let (tasks, comments) = (held["tasks"].clone(), held["comments"].clone());
@@ -503,6 +509,9 @@ fn bring(bd: &Bd, server: &dyn Server) -> Result<Value, String> {
         let page = server.ask("GET", &format!("/import?after={after}"), None)?;
         for t in page["tasks"].as_array().into_iter().flatten() {
             there.insert(t["id"].as_str().unwrap_or_default().into(), t.clone());
+        }
+        if !page["next"].is_null() && page["next"].as_u64() <= after.as_u64() {
+            return Err("The project server sent the same tasks twice.".into());
         }
         after = page["next"].clone();
     }
@@ -589,8 +598,14 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
     loop {
         let page = server.ask("GET", &format!("/events?since={}", done.seq), None)?;
         for e in page["events"].as_array().into_iter().flatten() {
-            // An imported one came from bd.
-            if e["kind"] != "comment" || e["data"]["imported"] == true {
+            if e["kind"] != "comment" {
+                continue;
+            }
+            let on = comments
+                .entry(e["ref"].as_str().unwrap_or_default().into())
+                .or_default();
+            if e["data"]["imported"] == true {
+                on.push(e["data"].clone());
                 continue;
             }
             let by = e["by"].as_str().unwrap_or_default();
@@ -599,17 +614,19 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
                 .or(names.get(by).map(String::as_str))
                 .unwrap_or(by);
             let at = utc(e["at"].as_u64().unwrap_or_default());
-            comments
-                .entry(e["ref"].as_str().unwrap_or_default().into())
-                .or_default()
-                .push(json!({
-                    "author": author, "text": e["data"]["text"], "created_at": at,
-                }));
+            on.push(json!({
+                "author": author, "text": e["data"]["text"], "created_at": at,
+            }));
         }
-        done.seq = page["seq"]
+        let seq = page["seq"]
             .as_u64()
             .ok_or("The project server sent events Yoke can't read.")?;
-        if page["more"] != true {
+        let more = page["more"] == true;
+        if more && seq <= done.seq {
+            return Err("The project server sent the same events twice.".into());
+        }
+        done.seq = seq;
+        if !more {
             break;
         }
     }
@@ -627,7 +644,12 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
         known.insert(task.id.clone());
         let held = here.get(&task.id);
         let differs = !held.is_some_and(|h| h.same(&task));
-        let said = comments.remove(&task.id).unwrap_or_default();
+        let mut said = comments.remove(&task.id).unwrap_or_default();
+        // One that came from this bd is in it already, whole, pictures included.
+        said.retain(|c| {
+            let same = |h: &Value| h["author"] == c["author"] && h["created_at"] == c["created_at"];
+            c["imported"] != true || !held.is_some_and(|h| h.comments.iter().any(same))
+        });
         if !differs && said.is_empty() {
             continue;
         }
@@ -637,7 +659,7 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
                 done.put_back.push(task.id.clone());
             }
             if let Some(held) = held {
-                clear(bd, held, &task)?;
+                prepare(bd, held, &task)?;
             }
         }
         rows += &format!("{}\n", task.to_bd(&said));
@@ -675,17 +697,20 @@ fn utc(ms: u64) -> String {
     )
 }
 
-/// Takes out of bd what `bd import` leaves there when the new version of a task doesn't have it.
-fn clear(bd: &Bd, held: &Task, next: &Task) -> Result<(), String> {
+/// Changes what `bd import` leaves as it was on a task bd already has: labels and links to take away, and
+/// its due and defer dates. The import comes after, so it has the last word on the rest.
+fn prepare(bd: &Bd, held: &Task, next: &Task) -> Result<(), String> {
     for label in held.labels().difference(&next.labels()) {
         bd.write(&["label", "remove", "--", &held.id, label], None)?;
     }
     for (on, _) in held.links().difference(&next.links()) {
         bd.write(&["dep", "remove", "--", &held.id, on], None)?;
     }
-    for (field, flag) in [("due_at", "--due="), ("defer_until", "--defer=")] {
-        if held.fields.contains_key(field) && !next.fields.contains_key(field) {
-            bd.write(&["update", flag, "--", &held.id], None)?;
+    for (field, flag) in [("due_at", "--due"), ("defer_until", "--defer")] {
+        let next = next.fields.get(field);
+        if held.fields.get(field) != next {
+            let to = next.and_then(Value::as_str).unwrap_or_default();
+            bd.write(&["update", &format!("{flag}={to}"), "--", &held.id], None)?;
         }
     }
     Ok(())
