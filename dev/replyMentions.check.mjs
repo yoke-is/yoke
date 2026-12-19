@@ -13,7 +13,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?members=3&photos&calm&silent&relay=up&replymentions`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  const reply = page.locator('.reply-body', { hasText: 'launch copy' }).or(page.locator('.reply-body', { hasText: 'screenshots' })).first();
+  const reply = page.locator('.reply-body', { hasText: 'screenshots' });
   await reply.waitFor();
   await page.waitForTimeout(1500);
   const pills = reply.locator(':is(.person-mention, .agent-pill)');
@@ -28,7 +28,7 @@ try {
     assert.equal(await reply.locator('.agent-pill').count(), 1, 'the agent is a pill');
     // Pressing a person's pill opens their page in People.
     await reply.locator('.person-mention').first().click();
-    await page.locator('.people-page, .person-page, [data-view="people"]').first().waitFor({ timeout: 5000 }).catch(() => {});
+    await page.getByText('Tasks Sam Ortiz was Accountable for', { exact: false }).waitFor({ timeout: 5000 });
     await page.screenshot({ path: `${out}/reply-mentions-opened-${tag}.png` });
   }
   assert.deepEqual(errors, []);

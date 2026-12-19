@@ -87,12 +87,26 @@ export function mentionsAny(text: string, handles: readonly string[]): boolean {
   return authoredMentions(text, (m) => mine.has(m)).some((m) => mine.has(m));
 }
 
-/** How much of `after`, the text right after a mention of `person` by `handle`, finishes their
- *  name as written with spaces: " Ku" after "@Mark" for Mark Ku. 0 when it doesn't, or when
- *  `handle` isn't the first word of their name. */
-export function restOfName(after: string, handle: string, person: Person): number {
-  const words = person.name.trim().split(/\s+/);
-  if (words.length < 2 || mentionKey(fullHandle(words[0])) !== mentionKey(handle)) return 0;
-  const rest = words.slice(1).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(String.raw`\s+`);
-  return new RegExp(String.raw`^[ \t]+${rest}(?![\p{L}\p{M}\p{N}_])`, "iu").exec(after)?.[0].length ?? 0;
+/** `text` split around @-mentions of people by their whole name written with spaces, the way an
+ *  agent writes it ("@Mark Ku"), longest name first, in any case. Only names of two or more words;
+ *  a one-word name is an ordinary handle. A mention must start the text or follow a space or
+ *  punctuation that isn't part of an address ("me@x.com" is none). */
+export function spacedNameRuns<T extends { person: Person }>(text: string, people: readonly T[]): (string | { text: string; mention: T })[] {
+  const words = (name: string) => name.trim().split(/\s+/);
+  const key = (name: string) => words(name).join(" ").toLowerCase();
+  const byName = new Map<string, T>();
+  for (const m of people) if (words(m.person.name).length > 1 && !byName.has(key(m.person.name))) byName.set(key(m.person.name), m);
+  if (!byName.size || !text.includes("@")) return [text];
+  const escape = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const names = [...byName.keys()].sort((a, b) => b.length - a.length).map((n) => words(n).map(escape).join(String.raw`[ \t]+`));
+  const pattern = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}_@/.-])@(?:${names.join("|")})(?![\p{L}\p{M}\p{N}_])`, "giu");
+  const out: (string | { text: string; mention: T })[] = [];
+  let at = 0;
+  for (const match of text.matchAll(pattern)) {
+    if (match.index! > at) out.push(text.slice(at, match.index));
+    out.push({ text: match[0], mention: byName.get(key(match[0].slice(1)))! });
+    at = match.index! + match[0].length;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return out.length ? out : [text];
 }

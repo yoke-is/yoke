@@ -131,6 +131,25 @@ describe("@-mentioning the project's people", () => {
     expect(openLive).toHaveBeenLastCalledWith(p, "marble");
   });
 
+  it("leaves addresses and link words as written in a reply, and draws a group by its name", async () => {
+    const { chat } = await import("../chat");
+    const view = await import("./chatView");
+    const draw = () => document.body.replaceChildren(view.chatView(p as never));
+    chat.threads.set("p", [
+      { type: "sent", id: "s1", at: 1, text: "who?", to: "p", label: "AD" },
+      { type: "reply", id: "s1", at: 2, file: "s1.md", seq: null, is_final: true, text: "Mail ana@mary.com, see [@Mary's notes](https://example.com/n), and @all please." },
+    ] as never);
+    for (let i = 0; i < 3; i++) {
+      draw();
+      await settle();
+    }
+    const reply = document.querySelector(".reply-body")!;
+    expect(reply.querySelectorAll(".person-mention")).toHaveLength(0);
+    expect(reply.querySelector("a")!.querySelector("button")).toBeNull();
+    expect([...reply.querySelectorAll(".mention")].map((m) => m.textContent)).toEqual(["@all"]);
+    expect(reply.textContent).toContain("ana@mary.com");
+  });
+
   it("shows a person's mention as a person pill with their face, and an agent's as its agent pill", async () => {
     const { chat } = await import("../chat");
     const view = await import("./chatView");

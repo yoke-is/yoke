@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mentionsAny, personMentions, restOfName } from "./peopleMentionLogic";
+import { mentionsAny, personMentions, spacedNameRuns } from "./peopleMentionLogic";
 
 const handles = (people: Parameters<typeof personMentions>[1], taken: string[] = []) =>
   personMentions("p", people, taken).map((m) => [m.handle, m.label]);
@@ -91,16 +91,18 @@ describe("personMentions with names outside the Latin alphabet", () => {
   });
 });
 
-describe("restOfName", () => {
-  const mark = { name: "Mark Ku" };
-  it("finishes a name written with spaces after its first-name mention", () => {
-    expect(restOfName(" Ku, can you look?", "Mark", mark)).toBe(3);
-    expect(restOfName(" ku", "mark", mark)).toBe(3);
-    expect(restOfName(" Kurt", "Mark", mark)).toBe(0);
-    expect(restOfName(", Ku", "Mark", mark)).toBe(0);
-    expect(restOfName(" Ku", "Mark-Ku", mark)).toBe(0);
-    expect(restOfName(" Ku", "DROdio", { name: "DROdio" })).toBe(0);
-    expect(restOfName(" Anne Lee.", "Mary", { name: "Mary Anne Lee" })).toBe(9);
+describe("spacedNameRuns", () => {
+  const mark = { person: { name: "Mark Ku" } }, smith = { person: { name: "Mark Smith" } }, mary = { person: { name: "Mary Anne Lee" } };
+  const runs = (text: string) => spacedNameRuns(text, [mark, smith, mary, { person: { name: "DROdio" } }]).map((r) => (typeof r === "string" ? r : [r.text, r.mention.person.name]));
+  it("finds people's whole names written with spaces, whoever shares a first name", () => {
+    expect(runs("@Mark Ku, and @mark   smith: look")).toEqual([["@Mark Ku", "Mark Ku"], ", and ", ["@mark   smith", "Mark Smith"], ": look"]);
+    expect(runs("(@Mary Anne Lee.)")).toEqual(["(", ["@Mary Anne Lee", "Mary Anne Lee"], ".)"]);
+  });
+  it("leaves first names, other words, addresses and one-word names alone", () => {
+    expect(runs("@Mark Kurt and @Mark")).toEqual(["@Mark Kurt and @Mark"]);
+    expect(runs("mail me@Mark Ku")).toEqual(["mail me@Mark Ku"]);
+    expect(runs("@Mark\nKu")).toEqual(["@Mark\nKu"]);
+    expect(runs("@DROdio hi")).toEqual(["@DROdio hi"]);
   });
 });
 
