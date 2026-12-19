@@ -439,6 +439,8 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
   // Saved accounts live in this Mac's Keychain and folders: a cook on another Mac runs on its own login.
   const account = p.kitchen.host === "local" ? accountPicker(backend) : null;
   const model = modelPicker(p, backend);
+  // A Claude agent in a project on this Mac can run under this Mac's own node.
+  const onNode = backend === "claude" && p.kitchen.host === "local" ? h("input", { type: "checkbox", name: "node" }) : null;
   const form = h(
     "form",
     { class: "hire", "aria-label": `New ${label} agent` },
@@ -446,6 +448,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     h("label", {}, h("span", {}, "Working folder"), h("span", { class: "row" }, folder, pick)),
     account?.el ?? null,
     model.el,
+    onNode ? h("label", { class: "hire-node" }, onNode, h("span", {}, "Run it on this Mac's Yoke node")) : null,
     h("div", { class: "actions" }, add),
     out,
   );
@@ -462,8 +465,15 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
     reserved.add(n);
     out.replaceChildren(h("p", { class: "muted" }, `Adding ${n}…`));
     try {
-      const on = account?.chosen() ?? null;
       const chosen = model.chosen();
+      if (onNode?.checked) {
+        await call<string>("node_agent_start", { id: p.id, name: n, folder: folder.value.trim(), ...(chosen.model ? { model: chosen.model } : {}) });
+        taken.add(n);
+        name.value = nextCookName(taken);
+        say(`Started ${n} on this Mac's node with the default instructions, on this Mac's own Claude login. It isn't listed under Agents yet; Stop ends it.`);
+        return;
+      }
+      const on = account?.chosen() ?? null;
       const r = await call<Hire>("agent_hire", { id: p.id, name: n, folder: folder.value.trim(), backend, ...(on ? { account: on.id } : {}), ...chosen });
       const how = modelText(chosen.model, chosen.effort);
       if (r.state === "hired") {

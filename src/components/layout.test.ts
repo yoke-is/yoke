@@ -894,6 +894,23 @@ describe("toolbar", () => {
     expect(notice.querySelector("code")).toBeNull();
   });
 
+  it("starts a Claude agent on this Mac's node instead of kitchen when asked", async () => {
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    try {
+      withText(d, "Claude")!.click();
+      const node = d.querySelector<HTMLInputElement>(".hire-node input")!;
+      expect(node.checked).toBe(false);
+      node.checked = true;
+      withText(d, "Add")!.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_start", { id: "p", name: "Atlas", folder: "/y" }));
+      expect(call.mock.calls.some(([c]) => c === "agent_hire")).toBe(false);
+      await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Started Atlas on this Mac's node"));
+    } finally {
+      d.remove();
+    }
+  });
+
   it("hires on the saved account with the most headroom unless the person picks another", async () => {
     const future = Math.floor(Date.now() / 1000) + 3600;
     const acc = (id: string, label: string, used: number, logged_in = true) => ({ id, provider: "claude", label, dir: id.endsWith("-default") ? "" : `/a/${id}`, email: null, logged_in, meter: { windows: [{ used_percent: used, resets_at: future }] } });

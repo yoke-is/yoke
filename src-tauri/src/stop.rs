@@ -1124,6 +1124,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("machine_pair", "pair a Mac with Yoke's node"),
     ("machine_update", "update Yoke's node on a Mac"),
     ("memory_read", "update Memory"),
+    ("node_agent_start", "start an agent"),
     ("open_local_web", "open the local web app"),
     ("page_preview_open", "load a live page preview"),
     ("phone_pair", "pair a phone"),

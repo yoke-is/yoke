@@ -63,6 +63,7 @@ mod memory_credits;
 pub mod memory_store;
 pub mod moment_noise;
 pub mod nearby;
+pub mod node_local;
 pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
@@ -174,6 +175,7 @@ const HOST_ONLY: &[&str] = &[
     "knightwatch_settings",
     "knightwatch_setup",
     "nearby_macs",
+    "node_agent_start",
     "orphan_previews",
     "orphan_take_down",
     "page_preview_share",
@@ -6630,6 +6632,38 @@ async fn agent_hire(
     .await
 }
 
+/// Add agent on this Mac's node: start a Claude Code agent in a local project's folder through
+/// the node, without kitchen, with the default instructions. The agent's id.
+#[tauri::command]
+async fn node_agent_start(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+    folder: String,
+    model: Option<String>,
+) -> R<String> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        if !project.is_local() {
+            return Err(BridgeError::Invalid(
+                "Only a project on this Mac runs agents on this Mac's node.".into(),
+            )
+            .into());
+        }
+        let prompt = instructions::default_text(b.store())?;
+        let started = node_local::start_agent(
+            &store::home(),
+            &id,
+            &name,
+            folder.trim(),
+            &prompt,
+            model.as_deref(),
+        );
+        Ok(started.map_err(BridgeError::Failed)?)
+    })
+    .await
+}
+
 /// The models and efforts Add agent offers for `backend`, and the project's last choice.
 #[tauri::command]
 async fn agent_models(b: State<'_, Bridge>, id: String, backend: String) -> R<agent_models::Offer> {
@@ -7228,6 +7262,11 @@ pub fn run() {
         )
     };
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
+    // This Mac's node runs agents of its own: one key stops them too.
+    stop.subscribe(|stopped| {
+        // one-shot: tells the node once; a Stop may wait out its agents' grace.
+        std::thread::spawn(move || node_local::follow_stop(&store::home(), stopped));
+    });
     let cleanup_bridge = Arc::clone(&bridge);
     let cleanup_stop = Arc::downgrade(&stop);
     stop.subscribe(move |stopped| {
@@ -7825,6 +7864,7 @@ pub fn run() {
             agent_answer,
             agent_retire,
             agent_hire,
+            node_agent_start,
             agent_models,
             agent_move_paused,
             agent_last_move,
