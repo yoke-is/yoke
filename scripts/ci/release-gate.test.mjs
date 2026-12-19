@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { checkChangelogPage, compiledRelay, docsRelease, evaluate, parseWaivers, readHandled, readRange, readRelease, readSwitchCommits } from "./release-gate.mjs";
+import { checkChangelogPage, compiledRelay, docsRelease, evaluate, missingRelayRoutes, parseWaivers, readHandled, readRange, readRelease, readSwitchCommits, relayRoutes } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -203,5 +203,35 @@ describe("production switches", () => {
     expect(compiledRelay('pub const PRODUCTION_RELAY: &str = "https://yoke.is";\npub const DEFAULT_RELAY: &str = PRODUCTION_RELAY;')).toBe("https://yoke.is");
     expect(compiledRelay('pub const DEFAULT_RELAY: &str = "https://relay-staging.yoke.is";')).toBe("https://relay-staging.yoke.is");
     expect(compiledRelay("no relay here")).toBe(null);
+  });
+});
+
+describe("relay routes", () => {
+  const site = (path) => path.startsWith("/api/") ? { status: 404, body: '{"ok":false,"error":"not_found"}' } : { status: 404, body: "" };
+  const unknownId = { status: 404, body: '{"error":"not_found"}' };
+  const live = { "/api/account": { status: 401, body: '{"error":"unauthorized"}' }, "/s/release-gate": unknownId, "/api/orgs/release-gate": unknownId };
+  const get = async (path) => live[path] ?? site(path);
+
+  it("reads the production routes, and not staging's or a commented one", () => {
+    expect(relayRoutes('routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]\n  # { pattern = "yoke.is/old" }\n  { pattern = "yoke.is/s/*", zone_name = "yoke.is" },\n')).toEqual(["/s/*"]);
+    expect(relayRoutes(readFileSync(new URL("../../relay/wrangler.toml", import.meta.url), "utf8"))).toEqual(expect.arrayContaining(["/api/account", "/api/rooms*", "/sign-in*"]));
+    expect(() => relayRoutes("")).toThrow(/format this gate reads/);
+  });
+
+  it("names the routes the site answers, and not the relay's own 404s", async () => {
+    expect(await missingRelayRoutes(["/api/account", "/s/*", "/api/orgs/*"], get)).toEqual([]);
+    expect(await missingRelayRoutes(["/api/account", "/api/account/projects", "/s/*", "/preview/*"], get)).toEqual(["/api/account/projects", "/preview/*"]);
+  });
+
+  it("refuses an answer that settles nothing", async () => {
+    await expect(missingRelayRoutes(["/api/account"], async (p) => p === "/api/account" ? { status: 503, body: "" } : site(p))).rejects.toThrow("/api/account: HTTP 503");
+    await expect(missingRelayRoutes(["/api/account"], async () => ({ status: 200, body: "hi" }))).rejects.toThrow(/expected the site's 404, got HTTP 200/);
+  });
+
+  it("blocks the release until the relay is deployed or the gap is waived", () => {
+    const r = evaluate({ ...base, missingRoutes: ["/api/account/projects"] });
+    expect([r.blocked, keys(r, "blocking")]).toEqual([true, ["relay-routes"]]);
+    expect(r.report).toMatch(/BLOCKING relay-routes: the relay live on yoke\.is lacks \/api\/account\/projects\. Deploy the relay to production first/);
+    expect(evaluate({ ...base, missingRoutes: ["/x"], waivers: parseWaivers(["relay-routes=the app doesn't call it yet"]) }).blocked).toBe(false);
   });
 });

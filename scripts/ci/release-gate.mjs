@@ -17,6 +17,9 @@
 // cut (key docs-release): docs can change all release long and still name an old one. Like the
 // others, it is checked only when there is a user-visible commit, so a release of chores never
 // depends on the site answering.
+// The relay live on yoke.is must also have every production route relay/wrangler.toml lists at this
+// commit (key relay-routes), or the app ships calling routes that don't exist yet. This too is
+// checked only when there is a user-visible commit.
 // Each missing one is a gap. A gap blocks the release (exit 1) unless it is waived with
 // --waive KEY=REASON, whose reason goes into the report. A commit changelog-sync judged not
 // user-facing (a refactor under src/, say) has no entry, but yoke.is/changelog/handled.json lists
@@ -109,6 +112,33 @@ export function compiledRelay(source) {
   return JSON.parse(relay.startsWith('"') ? relay : value(relay) ?? "null");
 }
 
+// The paths yoke.is sends to the production relay, from relay/wrangler.toml.
+export function relayRoutes(toml) {
+  const routes = [...toml.matchAll(/^[^#\n]*\bpattern = "yoke\.is(\/[^"]*)"/gm)].map((m) => m[1]);
+  if (!routes.length) throw new Error("relay/wrangler.toml: no yoke.is routes in the format this gate reads");
+  return routes;
+}
+
+// The ROUTES production doesn't send to the relay. yoke.is's site answers any path the relay has no
+// route for, so a route is missing when it gets the same answer as a path no route covers. The
+// status alone can't tell: the relay answers 404 too, for an id it doesn't know. GET answers
+// { status, body } for a path, signed out.
+export async function missingRelayRoutes(routes, get) {
+  const ask = async (path) => {
+    const { status, body } = await get(path);
+    if (status === 429 || status >= 500) throw new Error(`https://yoke.is${path}: HTTP ${status}`);
+    return `${status} ${body}`;
+  };
+  const control = async (path) => {
+    const answer = await ask(path);
+    if (!answer.startsWith("404 ")) throw new Error(`https://yoke.is${path}: expected the site's 404, got HTTP ${answer.slice(0, 3)}`);
+    return answer;
+  };
+  const [api, page] = await Promise.all([control("/api/release-gate"), control("/release-gate")]);
+  const answers = await Promise.all(routes.map((r) => ask(r.replace("*", "release-gate"))));
+  return routes.filter((r, i) => answers[i] === (r.startsWith("/api/") ? api : page));
+}
+
 // Parses --waive KEY=REASON values; a waiver needs a reason.
 export function parseWaivers(values) {
   const waivers = new Map();
@@ -123,7 +153,7 @@ export function parseWaivers(values) {
 
 // The decision, from facts already gathered. Returns the gaps (each covered by a waiver, a
 // warning, or blocking), the report text, and whether the release is blocked.
-export function evaluate({ since, release, docsRelease: covers, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, changelogHandled = new Set(), relay = null, switchCommits = [], switchVars = [], waivers = new Map() }) {
+export function evaluate({ since, release, docsRelease: covers, commits, docsCommits, featuresExists, featuresCommits, changelogHtml, changelogStrict, changelogHandled = new Set(), relay = null, switchCommits = [], switchVars = [], missingRoutes = [], waivers = new Map() }) {
   const visible = commits.filter((c) => !choreReason(c));
   const switched = switchCommits.length + switchVars.length;
   const switches = [`Production switches changed since ${since} (${switched}):`,
@@ -146,6 +176,8 @@ export function evaluate({ since, release, docsRelease: covers, commits, docsCom
     ? `yoke.is/docs says it covers v${covers}, but this release is v${release}`
     : "yoke.is/docs no longer says which release it covers (\"These docs cover the current release, vX.Y.Z\")" });
   if (featuresExists && !featuresCommits.length) gaps.push({ key: "features", what: `no Features page change on ${SITE_REPO} since ${since}`, strict: true });
+  if (missingRoutes.length) gaps.push({ key: "relay-routes", strict: true, what: `the relay live on yoke.is lacks ${missingRoutes.join(", ")}`,
+    how: "Deploy the relay to production first, or rerun with --waive relay-routes=\"why this release doesn't need them\"" });
   const skipped = [];
   for (const c of visible) {
     const short = c.sha.slice(0, 7);
@@ -163,6 +195,7 @@ export function evaluate({ since, release, docsRelease: covers, commits, docsCom
   else lines.push("Features page: NOT CHECKED: public/features.html is not on yoke-site's main", "");
   lines.push(`Changelog: ${changelogStrict ? "checked strictly (changelog-sync's last run on main succeeded)" : "WARNING ONLY: changelog-sync's last run on main did not succeed, so missing entries can't be expected"}`, "");
   if (skipped.length) lines.push(`Judged not user-facing by changelog-sync (${skipped.length}):`, ...skipped.map((c) => `  ${c.sha.slice(0, 7)} ${c.subject}`), "");
+  lines.push(`Relay routes live on yoke.is: ${missingRoutes.length ? `MISSING ${missingRoutes.join(", ")}` : "all of relay/wrangler.toml's"}`, "");
   lines.push(...switches, ...gapLines(gaps, waivers));
   const blocked = gaps.some((g) => g.state === "blocking");
   lines.push("", blocked ? "RELEASE BLOCKED by the gaps above." : "Release gate passed.");
@@ -230,6 +263,16 @@ async function fetchJson(url) {
   try { return await res.json(); } catch { throw new Error(`${url}: not JSON`); }
 }
 
+async function getYoke(path) {
+  const url = `https://yoke.is${path}`;
+  try {
+    const res = await fetch(url, { headers: { "user-agent": "yoke-release-gate" }, redirect: "manual", signal: AbortSignal.timeout(30_000) });
+    return { status: res.status, body: await res.text() };
+  } catch (err) {
+    throw new Error(`${url}: ${err.name === "TimeoutError" ? "no response within 30 s" : err.cause?.code ?? err.cause?.message ?? err.message}`);
+  }
+}
+
 async function main(argv) {
   let since = "", log = "";
   const waiveArgs = [];
@@ -277,6 +320,7 @@ async function main(argv) {
     changelogHtml,
     changelogHandled,
     changelogStrict: changelogSyncGreen(),
+    missingRoutes: await missingRelayRoutes(relayRoutes(readFileSync(new URL("../../relay/wrangler.toml", import.meta.url), "utf8")), getYoke),
   });
   console.log(result.report);
   if (log) writeFileSync(log, result.report + "\n");
