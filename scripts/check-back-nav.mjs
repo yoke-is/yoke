@@ -20,11 +20,11 @@ try {
   await page.locator('main.chat').waitFor();
   await page.screenshot({path:`${out}/2-message-in-chat.png`});
   // ⌘← from a text field is the caret's: the composer keeps it, and nothing navigates.
-  await page.locator('.composer-wrap textarea').focus();
+  await page.locator('.composer-wrap .vc-text').focus();
   await page.keyboard.press('Meta+ArrowLeft');
   await page.waitForTimeout(500);
   assert(await page.locator('main.chat').count(), 'a field\'s ⌘← must not navigate');
-  await page.locator('.composer-wrap textarea').blur();
+  await page.locator('.composer-wrap .vc-text').blur();
   await page.keyboard.press('Meta+ArrowLeft');
   const where = () => page.evaluate(async () => { const a = await import('/src/app.ts'); const b = await import('/src/board.ts'); return { view: a.state.view, task: b.boardTask(a.state.selected) }; });
   await page.waitForFunction(async () => (await import('/src/board.ts')).boardTask((await import('/src/app.ts')).state.selected) === 'yoke-7k2.7', null, {timeout: 15000});

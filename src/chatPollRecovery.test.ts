@@ -73,7 +73,7 @@ it("shows a review failure and the reply without holding updates", async () => {
   startPolling();
   await vi.advanceTimersByTimeAsync(4000);
   expect(chat.threads.get("p")).toContainEqual(reply);
-  expect(app.state.notice).toBe(why);
+  expect((await import("./chat")).reviewNotice()).toMatch(new RegExp(`^${why.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(`));
   expect(updateSafety().replying).toBe(false);
 });
 

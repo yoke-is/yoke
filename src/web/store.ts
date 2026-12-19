@@ -1,6 +1,7 @@
 /** Browser ownership and room writes share a transaction, so a purge fences stale tabs. */
 export interface BrowserRecord { sub: string; name: string; signedIn: boolean }
 export interface RoomRecord {
+  registry?: import('../registryLogic').Registry;
   room: string; relay: string; key: string; name: string; secret?: string; member?: string;
   projectName?: string; join_id?: string;
   last_seq?: number; events?: Record<string, unknown>; beads?: unknown; agents?: unknown;
@@ -8,8 +9,25 @@ export interface RoomRecord {
   /** A link with no room key: the one-time token from its `&w=`, and this browser's one-time
    * X25519 secret for the host's app to wrap the key to, and when it last asked. All go once the key comes. */
   key_token?: string; key_ask?: string; key_asked?: number;
+  /** A newer invite opened while this join was pending. It is redeemed only if the relay has no
+   * membership from the first one. */
+  fallback?: Invite;
+  /** The channels the host's app says this person can read, the keys of their private ones (oldest
+   * first), private messages no key has opened yet, and when this browser last said it reads them. */
+  shared?: import('./channels').SharedChannels; channel_keys?: Record<string, string[]>; sealed?: string[]; reads_said?: number;
 }
-export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; ack?: { status: string; error?: string; message?: string } }
+export type Invite = Pick<RoomRecord, 'secret' | 'key' | 'key_token' | 'key_ask'>;
+/** Swap a pending join over to its newer invite, keeping its history and outbox. */
+export function takeFallback(room: RoomRecord) {
+  const next = room.fallback;
+  if (!next) return;
+  delete room.fallback;
+  if (!room.secret || room.member) return;
+  room.secret = next.secret; room.key = next.key ?? room.key;
+  delete room.key_token; delete room.key_ask; delete room.key_asked;
+  if (next.key_token && next.key_ask) { room.key_token = next.key_token; room.key_ask = next.key_ask; }
+}
+export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; channel?: string; ack?: { status: string; error?: string; message?: string } }
 export const sameJoin = (a: RoomRecord, b: RoomRecord) => a.room === b.room && a.relay === b.relay && a.join_id === b.join_id;
 export class RoomChangedError extends Error {
   constructor() { super('This browser no longer has this project open. Open it again or ask the host for a new link.'); }
@@ -65,7 +83,15 @@ export class BrowserStore {
       signedIn(r, sub);
       // A repeated link must never replace a working room with an unredeemed invite.
       const existing = rooms.find(room => room.room === pending.room);
-      if (existing) return { record: existing, existing: true };
+      if (existing) {
+        // A pending join keeps its own invite for hello's recovery and holds the newer one in reserve.
+        if (existing.secret && !existing.member && pending.secret && pending.secret !== existing.secret && pending.secret !== existing.fallback?.secret) {
+          const { secret, key, key_token, key_ask } = pending;
+          existing.fallback = { secret, key, ...(key_token && key_ask ? { key_token, key_ask } : {}) };
+          tx.objectStore('rooms').put(existing);
+        }
+        return { record: existing, existing: true };
+      }
       const record = { ...pending, join_id: crypto.randomUUID() };
       tx.objectStore('rooms').put(record);
       return { record, existing: false };
@@ -101,7 +127,7 @@ export class BrowserStore {
       if (!room.secret && room.member) return;
       if (!pending.secret || room.secret !== pending.secret) throw new RoomChangedError();
       Object.assign(room, joined);
-      delete room.secret;
+      delete room.secret; delete room.fallback;
     });
   }
   async signOut(sub: string, forget = false, expected?: string, beforePurge?: () => void): Promise<boolean> {
@@ -113,8 +139,8 @@ export class BrowserStore {
       if (forget) { tx.objectStore('rooms').clear(); tx.objectStore('browser').delete('person'); return true; }
       tx.objectStore('browser').put({ ...r, signedIn: false }, 'person');
       for (const room of rooms) {
-        const { room: id, relay, key, member, name, secret, projectName, key_token, key_ask, key_asked } = room;
-        tx.objectStore('rooms').put({ room: id, relay, key, member, name, join_id: crypto.randomUUID(), ...(secret ? { secret } : {}), ...(projectName ? { projectName } : {}), ...(key_ask ? { key_token, key_ask, key_asked } : {}) });
+        const { room: id, relay, key, member, name, secret, projectName, key_token, key_ask, key_asked, fallback } = room;
+        tx.objectStore('rooms').put({ room: id, relay, key, member, name, join_id: crypto.randomUUID(), ...(secret ? { secret } : {}), ...(secret && fallback ? { fallback } : {}), ...(projectName ? { projectName } : {}), ...(key_ask ? { key_token, key_ask, key_asked } : {}) });
       }
       return true;
     });

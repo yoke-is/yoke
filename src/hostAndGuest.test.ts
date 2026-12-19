@@ -4,7 +4,9 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { GuestView } from "./app";
+import { SOON_BATCH } from "./renderSoon";
 import type { ChatEvent } from "./thread";
+import type { TextBox } from "./voice/textBox";
 
 const invoke = vi.hoisted(() => vi.fn());
 const listeners = vi.hoisted(() => new Map<string, (e: { payload: unknown }) => void>());
@@ -43,11 +45,15 @@ const guestSafe = new Set([...readFileSync("src-tauri/src/lib.rs", "utf8").match
 const refused = ({ cmd, args }: (typeof asked)[number]) => !guestSafe.has(cmd) && JSON.stringify(args).includes(ROOM);
 const sent = () => asked.filter((a) => a.cmd === "chat_send").map((a) => a.args);
 const libraryReads = () => asked.filter((a) => a.cmd === "library_list" && a.args.id === ROOM).length;
+/** A picture in this Mac's own thread, as its backend sends it: by reference to the thread's file. */
+const PNG = "data:image/png;base64,aGVsbG8=";
+const pier = `yoke-image:own.120.0.${PNG.length}`;
 const threads: Record<string, ChatEvent[]> = {
-  own: [{ type: "sent", id: "o1", at: 1_000, text: "Fix the pier lights", to: "own", label: "Concierge" }, reply("o1", `Fixed.\n\n\`\`\`sh\nnpm test\n\`\`\`${names}`)],
+  own: [{ type: "sent", id: "o1", at: 1_000, text: "Fix the pier lights", to: "own", label: "Concierge" }, reply("o1", `Fixed.\n\n\`\`\`sh\nnpm test\n\`\`\`${names}\n\n![Pier](${pier})`)],
   [ROOM]: [
     { type: "sent", id: "r1", at: 1_000, text: "Plan the launch", to: ROOM, label: "Concierge", author: lena },
-    reply("r1", `Planned.\n\n\`\`\`sh\nnpm run launch\n\`\`\`${names}`),
+    // The other host's reply naming a picture in this Mac's own thread.
+    reply("r1", `Planned.\n\n\`\`\`sh\nnpm run launch\n\`\`\`${names}\n\n![Yours](${pier})`),
     { type: "sent", id: "r2", at: 3_000, text: "Add a countdown", to: ROOM, label: "Concierge", author: ana },
   ],
 };
@@ -76,24 +82,31 @@ async function backend(cmd: string, args: Record<string, unknown>): Promise<unkn
     case "chat_poll":
     case "chat_outbox": return { events: [...threads[id]], errors: [], agent_requests: [], cursor: 1, full: true };
     case "chat_send": return { type: "sent", id: `s${asked.length}`, at: Date.now(), text: args.text, to: args.to, label: "Concierge", ...(id === ROOM ? { author: ana } : {}) };
-    case "beads_list": return { version: 1, beads: [] };
+    // As the backend: the list itself unless asked with `known`.
+    case "beads_list": return "known" in args ? { version: 1, beads: [] } : [];
     case "library_list": return [];
+    case "room_memory": return { state: "ready", moments: [], feedback: [], missing: [] };
     case "relay_up": return true;
     case "auth_person": return { user_id: "user_ana", name: "Ana Lee", email: "", org: null, org_name: null };
     case "host_name": return "Ana Lee";
     case "accounts_list": return [];
     case "agent_aliases": return { projects: {} };
+    case "chat_image": return PNG;
     default: return null;
   }
 }
 
 const root = () => document.getElementById("app")!;
-const texts = (selector: string) => [...root().querySelectorAll<HTMLElement>(selector)].map((e) => e.textContent!.trim());
-const buttons = (within: string) => [...root().querySelectorAll<HTMLButtonElement>(`${within} button`)];
+/** The projects sit in the sidebar's dropdown: open it before reading them. */
+const projectsOpen = (selector: string) => {
+  if (selector.includes(".projects") && !root().querySelector(".project-menu")) root().querySelector<HTMLButtonElement>(".project-switch")?.click();
+};
+const texts = (selector: string) => (projectsOpen(selector), [...root().querySelectorAll<HTMLElement>(selector)].map((e) => e.textContent!.trim()));
+const buttons = (within: string) => (projectsOpen(within), [...root().querySelectorAll<HTMLButtonElement>(`${within} button`)]);
 const named = (name: string) => (b: HTMLElement) => !b.hidden && (b.textContent!.trim() === name || b.getAttribute("aria-label") === name);
 const has = (within: string, name: string) => buttons(within).some(named(name));
 const press = (within: string, name: string) => buttons(within).find(named(name))!.click();
-const row = (name: string) => [...root().querySelectorAll<HTMLElement>(".projects > li")].find((li) => li.querySelector(".name")!.textContent!.startsWith(name))!;
+const row = (name: string) => (projectsOpen(".projects"), [...root().querySelectorAll<HTMLElement>(".projects > li")]).find((li) => li.querySelector(".name")!.textContent!.startsWith(name))!;
 /** Opens a project from the sidebar. */
 async function open(name: string) {
   row(name).querySelector<HTMLButtonElement>(".proj")!.click();
@@ -108,7 +121,7 @@ async function openLink(link: string) {
 /** Types in the message box and presses Send. */
 async function say(words: string) {
   const before = sent().length;
-  const box = root().querySelector<HTMLTextAreaElement>(".composer-wrap textarea")!;
+  const box = root().querySelector<TextBox>(".composer-wrap .vc-text")!;
   box.value = words;
   box.dispatchEvent(new Event("input", { bubbles: true }));
   root().querySelector<HTMLButtonElement>(".composer-wrap .vc-send")!.click();
@@ -128,21 +141,52 @@ async function launch() {
 }
 
 const quiet = (["log", "warn", "error"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
+// The app's polls and batched redraws run on Node's timers, which outlive this file's window: a
+// redraw still waiting when the file ends would reach for a requestAnimationFrame that's gone.
+const timeouts = vi.spyOn(globalThis, "setTimeout");
+const intervals = vi.spyOn(globalThis, "setInterval");
+function stopAppTimers() {
+  for (const r of timeouts.mock.results) if (r.type === "return") clearTimeout(r.value);
+  for (const r of intervals.mock.results) if (r.type === "return") clearInterval(r.value);
+}
 beforeAll(async () => {
+  // Without an observer, each picture loads as soon as it is drawn.
+  vi.stubGlobal("IntersectionObserver", undefined);
   invoke.mockImplementation((cmd: string, args: Record<string, unknown> = {}) => {
     asked.push({ cmd, args });
     return backend(cmd, args);
   });
   await launch();
 }, 60_000);
-afterAll(() => quiet.forEach((q) => q.mockRestore()));
+afterAll(async () => {
+  // Right after a redraw, a background read's redraw waits out the rest of SOON_BATCH: it is
+  // still waiting when the file ends, and once its time is up nothing may ask for a frame.
+  const frame = vi.fn();
+  let waiting = 0;
+  try {
+    const { render } = await import("./app");
+    const { SOON } = await import("./renderSoon");
+    render();
+    const armed = timeouts.mock.calls.length;
+    render(SOON);
+    waiting = timeouts.mock.calls.length - armed;
+  } finally {
+    stopAppTimers();
+    vi.stubGlobal("requestAnimationFrame", frame);
+    await new Promise((done) => setTimeout(done, SOON_BATCH.ms + 200));
+    [...quiet, timeouts, intervals].forEach((spy) => spy.mockRestore());
+    vi.unstubAllGlobals();
+  }
+  expect(waiting, "render(SOON) right after a redraw should wait on a timer").toBeGreaterThan(0);
+  expect(frame).not.toHaveBeenCalled();
+});
 
 it("keeps the Claude account picker attached and focused through a roster refresh", async () => {
   const { refreshProject } = await import("./app");
   await open("Harbor");
-  press(".app-bar", "Add agent");
-  press('[role="dialog"][aria-label="Add agent"]', "Claude");
-  const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agent"]')!;
+  press(".app-bar", "Add agents");
+  press('[role="dialog"][aria-label="Add agents"]', "Claude");
+  const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agents"]')!;
   try {
     const picker = dialog.querySelector<HTMLSelectElement>('select[name="account"]')!;
     await vi.waitFor(() => expect(picker.options.length).toBeGreaterThan(0));
@@ -162,7 +206,7 @@ it("keeps the Claude account picker attached and focused through a roster refres
       observer.disconnect();
     }
   } finally {
-    press('[role="dialog"][aria-label="Add agent"]', "Close");
+    press('[role="dialog"][aria-label="Add agents"]', "Close");
   }
 });
 
@@ -194,9 +238,12 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     expect(texts(".thread .msg.me .bubble").join()).not.toContain("Plan the launch");
     expect(has("", "Leave project…")).toBe(true);
     for (const control of ["Invite people", "Deploy", "Shipped"]) expect(has(".app-bar", control), control).toBe(true);
-    expect(buttons(".app-bar").find(named("Add agent"))?.disabled).toBe(true);
-    for (const control of ["Memory", "Terminal", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
-    // A picture, screenshot or sketch from this Mac goes to the host's Library with the message.
+    // The host's app answers an admitted Owner's Memory with what its own Memory found.
+    expect(has("", "Memory")).toBe(true);
+    // Enabled: the host's app adds an Owner's agent on the host's Mac.
+    expect(buttons(".app-bar").find(named("Add agents"))?.disabled).toBe(false);
+    for (const control of ["Terminal", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
+    // A picture, screenshot or sketch from this Mac goes inside the message.
     for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, true]);
     expect(root().querySelector(".panel .keep-improving, .panel .remote-switch")).toBeNull();
   });
@@ -206,8 +253,18 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     expect(texts(".app-bar .meta")).toEqual(["Concierge"]);
     expect(texts(".thread .msg.me .bubble").join()).toContain("Fix the pier lights");
     expect(has("", "Leave project…")).toBe(false);
-    for (const control of ["Invite people", "Add agent", "Deploy", "Shipped", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
+    for (const control of ["Invite people", "Add agents", "Deploy", "Shipped", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
     expect(root().querySelector(".panel .keep-improving")).not.toBeNull();
+  });
+
+  it("shows a picture from its own thread, and never one the shared project's messages name", async () => {
+    const picture = (name: string) => root().querySelector<HTMLImageElement>(`.thread .message-image img[alt="${name}"]`)!;
+    await open("Harbor");
+    await vi.waitFor(() => expect(picture("Pier").getAttribute("src")).toBe(PNG));
+    await open("Rocket");
+    await vi.waitFor(() => expect(picture("Yours (couldn't load)")).not.toBeNull());
+    expect(picture("Yours (couldn't load)").getAttribute("src")).toBeNull();
+    expect(asked.filter((a) => a.cmd === "chat_image").map((a) => a.args)).toEqual([{ id: "own", reference: pier }]);
   });
 
   it("never loads a page on the other host's machine from its own", async () => {
@@ -257,6 +314,8 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     }
     expect(guestSafe.has("chat_send")).toBe(true);
     expect(asked.some((a) => a.cmd === "chat_history" && a.args.id === ROOM)).toBe(true);
+    // Memory, too, comes from the host's app over the room.
+    expect(asked.some((a) => a.cmd === "room_memory" && a.args.id === ROOM)).toBe(true);
     // A pull request's state is asked for wherever one is named; the refusal shows as "state unavailable".
     expect(new Set(asked.filter(refused).map((a) => a.cmd))).toEqual(new Set(["pull_request"]));
     // Nor does it look for the shared project's swarm, which runs on the host's Mac.
@@ -267,9 +326,14 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     await open("Harbor");
     await openLink(LINK);
     await vi.waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
-    expect(document.querySelector(".toast")).toBeNull();
+    expect(document.querySelector(".toast")?.textContent).toContain("You're already in Rocket. Yoke opened it.");
+    document.querySelector(".toast")?.remove();
     await openLink(OTHER_LINK);
-    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toContain("Leave Rocket before joining another project."));
+    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toContain("You're still in Rocket. Leave it to join the new project."));
+    await vi.waitFor(() => expect(has("main", "Leave Rocket…")).toBe(true));
+    // Its own invite again drops the other one: no Leave offer is left behind.
+    await openLink(LINK);
+    await vi.waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
   });
 
   it("has both projects at the next launch", async () => {
@@ -284,6 +348,7 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     await vi.waitFor(() => expect(libraryReads()).toBe(1));
     (await import("./app")).setView("chat");
     press("main", "Leave project…");
+    expect(root().querySelector("main")?.textContent).toContain("Leave? To come back, you'd need a secret link the host hasn't revoked, or a new invite.");
     press("main", "Leave project");
     await vi.waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
     expect(asked.some((a) => a.cmd === "guest_leave")).toBe(true);
@@ -352,7 +417,7 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", () 
 
   it("still writes, steers, attaches and answers prompts in its own project", async () => {
     await open("Harbor");
-    const box = root().querySelector<HTMLTextAreaElement>(".composer-wrap textarea")!;
+    const box = root().querySelector<TextBox>(".composer-wrap .vc-text")!;
     expect(box.disabled).toBe(false);
     expect(box.placeholder).toContain("⌥↩ to steer one mid-task");
     for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, true]);
@@ -364,7 +429,7 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", () 
   it("counts words left in its own message box while the shared project is open", async () => {
     const { hasComposerDrafts } = await import("./components/composer");
     await open("Harbor");
-    const box = () => root().querySelector<HTMLTextAreaElement>(".composer-wrap textarea")!;
+    const box = () => root().querySelector<TextBox>(".composer-wrap .vc-text")!;
     box().value = "half a thought";
     box().dispatchEvent(new Event("input", { bubbles: true }));
     await open("Rocket");
@@ -374,5 +439,38 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", () 
     box().value = "";
     box().dispatchEvent(new Event("input", { bubbles: true }));
     expect(hasComposerDrafts()).toBe(false);
+  });
+});
+
+describe("a Mac that hosts a project, removed from someone else's", () => {
+  beforeAll(async () => {
+    Object.assign(room, { removed: true });
+    joined = true;
+    await launch();
+  }, 60_000);
+  afterAll(() => {
+    Object.assign(room, { removed: false });
+  });
+
+  it("can leave from the notice on the Board and from the sidebar, and has no message box", async () => {
+    const app = await import("./app");
+    await open("Rocket");
+    expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
+    expect(texts(".composer-wrap .note")).toEqual(["You can't send messages in this project any more."]);
+    app.setView("board");
+    await vi.waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("The host removed you from this project."));
+    expect(has("main.board .banner", "Leave project")).toBe(true);
+    expect(has(".projects", "Leave Rocket")).toBe(true);
+    expect(has(".projects", "Leave Harbor")).toBe(false);
+  });
+
+  it("leaves in one press of the notice's Leave and can then join another project", async () => {
+    press("main .banner", "Leave project");
+    await vi.waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
+    expect(asked.some((a) => a.cmd === "guest_leave")).toBe(true);
+    (await import("./app")).setView("chat");
+    await openLink(OTHER_LINK);
+    await vi.waitFor(() => expect(texts("main h2")[0]).toBe("Join with a link"));
+    expect(document.querySelector(".toast")?.textContent ?? "").not.toContain("before joining another project");
   });
 });

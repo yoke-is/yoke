@@ -6,6 +6,7 @@ import { SECRET_MARKER } from "../secretRedaction";
 import { render, state } from "../app";
 import { sentAttachments } from "../attachLogic";
 import { chat, sendMessage, threadTurns } from "../chat";
+import { currentChannel } from "../components/channelsPanel";
 import { sentAttachmentStrip } from "../components/attachmentTile";
 import { parkComposer, unparkComposer } from "../components/composer";
 import { h } from "../dom";
@@ -38,6 +39,8 @@ export interface Popover {
 export function openPopover(p: Project, sel: Rect, block: string, onClosed: () => void, prepareOpening?: (text: string) => Promise<string>, subject: "selection" | "screenshot" = "selection"): Popover {
   const label = chiefLabel(p);
   const openedAt = Date.now();
+  // Opened over the chat, it asks in the channel on screen then, whose words the selection may hold.
+  const channel = state.view === "chat" ? currentChannel(p.id) : false;
   const thread = h("div", { class: "yk-pop-thread" });
   const slot = h("div", { class: "yk-pop-composer" }, h("p", { class: "muted" }, "Getting the microphone…"));
   const closeBtn = h("button", { type: "button", class: "yk-pop-close", "aria-label": "Close" }, "×");
@@ -83,7 +86,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
 
   async function ask(text: string) {
     if (!state.projects.some((x) => x.id === p.id)) throw { kind: "send", message: "That project was removed from Yoke." };
-    if (await sendMessage(p, text, block)) {
+    if (await sendMessage(p, text, block, true, undefined, [], channel)) {
       refresh();
       return;
     }
@@ -119,6 +122,7 @@ export function openPopover(p: Project, sel: Rect, block: string, onClosed: () =
     vc = createVoiceComposer({
       placeholder: `Ask ${label} about this`,
       prefs: voicePrefs(() => p.id),
+      thread: () => p.id,
       send: async (text) => {
         await openingQuestion();
         // Text a closing flushes (Esc, ×) is dropped on purpose: closing means send nothing.
@@ -161,7 +165,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
     const attached = sentAttachments(t.text);
     const body = markdown(attached?.body ?? t.text, undefined, undefined, `popover:${t.id}`, undefined, p.id);
     parts.push(h("div", { class: "msg me" }, h("div", { class: "bubble" }, ...body,
-      attached ? sentAttachmentStrip(attached.files) : null)));
+      attached ? sentAttachmentStrip(attached.files, p.id) : null)));
   }
   for (const r of t.replies) {
     if (r.note) continue;
@@ -169,7 +173,7 @@ function turnEl(p: Project, t: Turn): HTMLElement {
       h(
         "div",
         { class: `msg${r.isFinal ? "" : " progress"}` },
-        h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.text)),
+        h("div", { class: "who" }, h("b", {}, r.from || t.label), r.isFinal ? null : h("span", {}, "progress"), reviewBadge(r.text, r.review)),
         ...markdown(withoutTicket(stripMarkers(r.text)), undefined, undefined, `popover:${t.id}#${t.replies.indexOf(r)}`, undefined, p.id),
       ),
     );

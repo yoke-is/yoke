@@ -49,14 +49,14 @@ try {
     await page.close();
   }
 
-  // The host's page: the guest on the Informed list is told, the agent isn't.
+  // The host's page: the guest on the Informed list is told in their Yoke, the agent by Yoke in chat.
   const page = await open('members=2', 'board');
-  await page.locator('.board-view .card').first().click();
+  await page.locator('.board-view .card:not(.epic-card)').first().click();
   const informed = page.locator('.drawer .arci-informed');
   const add = informed.locator('select.arci-add');
   await add.waitFor({ timeout: 15_000 });
   const note = informed.locator('.arci-note');
-  for (const [name, says] of [['Sam Ortiz', []], ['ops', ["ops isn't told yet: Yoke tells only the project's people for now."]]]) {
+  for (const [name, says] of [['Sam Ortiz', []], ['ops', ["Yoke tells ops in chat when it's blocked or done."]]]) {
     await add.selectOption(name);
     await informed.locator('.arci-chip', { hasText: name }).waitFor();
     const now = await note.allTextContents();

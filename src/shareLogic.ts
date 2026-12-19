@@ -82,5 +82,16 @@ export function inviteState(v: InviteView, nameOf: NameOf): string {
   }
 }
 
+/** Someone the host let in before who asked for the room key again: they left and were invited
+ *  again, or joined from another Mac. A relay holding an emailed link's token could also ask in
+ *  their name, so Admit is the place to check with them first. */
+export const ASKED_AGAIN = "Asked to join again";
+export const ASKED_AGAIN_CHECK = "They were in before. Check with them that it's them before you admit them.";
+
 /** What became of someone who joined through it. */
-export const personOutcome = (p: { admitted: boolean }) => (p.admitted ? "In the project" : "Waiting for Admit");
+export const personOutcome = (p: { admitted: boolean; asked_again?: boolean }) =>
+  p.admitted ? "In the project" : p.asked_again ? ASKED_AGAIN : "Waiting for Admit";
+
+/** The heading of the card for someone waiting to join. */
+export const waitingTitle = (m: { name: string; asked_again?: boolean }) =>
+  m.asked_again ? `${m.name} asked to join again` : `${m.name} is waiting to join`;

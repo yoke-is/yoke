@@ -29,13 +29,10 @@ const DENIED = "Turn on Screen Recording for Yoke, then reopen Yoke.";
 
 const attached = (id: string) => files.get(id) ?? [];
 
-/** What `id`'s next message carries: the words, then what's attached, and the attachments it took.
- *  In a joined project a picture with a path on this Mac isn't listed: the host's app lists it once
- *  it is in the host's Library, as its agents read it. */
+/** What `id`'s next message carries: the words, then what's attached, and the attachments it took. */
 export function messageFor(id: string, text: string): Outgoing {
   const sent = attached(id);
-  const listed = isGuestIn(id) ? sent.filter((f) => f.path === undefined) : sent;
-  return { message: withAttachments(text, listed), sent, note: notes.get(id) };
+  return { message: withAttachments(text, sent), sent, note: notes.get(id) };
 }
 
 /** A Viewer in a joined project only views it. */
@@ -62,10 +59,22 @@ export function dropAttachments(keep: Set<string>) {
   for (const id of notes.keys()) if (!keep.has(id)) notes.delete(id);
 }
 
-/** Attach `path` to the project's next message; throws when it can't be. */
+/** Attach `path` to the project's next message; throws when it can't be. In a joined project
+ *  the picture goes inside the message, as a pasted one does. */
 async function attach(p: Project, path: string, name?: string) {
   const a = await call<Attachment>("chat_attach", { id: p.id, path });
+  if (isGuestIn(p.id)) return keepAttachment(p, await inRoom(p, a, name ?? a.name));
   keepAttachment(p, name ? { ...a, name } : a);
+}
+
+/** `a`'s picture as it travels in a joined project's room: inside the message, within one
+ *  room message's room for pictures. */
+async function inRoom(p: Project, a: Pick<Attachment, "image">, name: string): Promise<DraftAttachment> {
+  if (!a.image) throw new Error("Only pictures can be attached in a project you joined.");
+  const image = await fitRoomImage(a.image);
+  const used = attached(p.id).reduce((size, f) => size + (f.path === undefined ? f.image.length : 0), 0);
+  if (used + image.length > ROOM_IMAGE_LIMIT) throw new Error("The images are too large for one room message. Send them separately.");
+  return { name, thumb: image, image };
 }
 
 function keepAttachment(p: Project, attachment: DraftAttachment) {
@@ -106,11 +115,9 @@ export async function attachPngFiles(p: Project, picked: File[]) {
       const png = toBase64(bytes);
       const name = file.name || "Screenshot.png";
       if (guest) {
-        const image = await fitRoomImage(PNG_URL + png);
+        const picture = await inRoom(p, { image: PNG_URL + png }, name);
         if (!stillInProject()) return;
-        const used = attached(p.id).reduce((size, f) => size + (f.path === undefined ? f.image.length : 0), 0);
-        if (used + image.length > ROOM_IMAGE_LIMIT) throw new Error("The images are too large for one room message. Send them separately.");
-        keepAttachment(p, { name, thumb: image, image });
+        keepAttachment(p, picture);
       } else {
         const path = await call<string>("drawing_save", { png });
         if (!stillInProject()) return;
@@ -210,13 +217,14 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
         const key = JSON.stringify(draft);
         if (frozen?.key !== key) frozen = { key, path: await call<string>("drawing_save", { png: await blobToBase64(png), scene: draft.scene }) };
         if (!connectionsRunning()) throw new Error("stopped");
+        // A joined project takes the picture alone, inside the message; the editable sketch stays on this Mac.
+        if (isGuestIn(p.id)) return await attach(p, frozen.path, draft.note.trim() || "Sketch feedback");
         const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
         if (!connectionsRunning()) throw new Error("stopped");
-        // A joined project takes the picture alone; the editable sketch stays on this Mac.
-        const editable = isGuestIn(p.id) ? [] : [await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") })];
+        const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
         image.name = draft.note.trim() || "Sketch feedback";
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
-        files.set(p.id, [image, ...editable].reduce(adding, attached(p.id)));
+        files.set(p.id, adding(adding(attached(p.id), image), editable));
         notes.delete(p.id);
         render();
       },
@@ -351,7 +359,7 @@ export function attachmentChips(p: Project): HTMLElement | null {
       files.set(p.id, attached(p.id).filter((x) => x !== f));
       render();
     }, "attach-x");
-    if (f.thumb) return attachmentTile({ name: f.name, picture: f.thumb, large: f.image, pdf: !!f.path && /\.pdf$/i.test(f.path), path: f.path, remove });
+    if (f.thumb) return attachmentTile({ project: p.id, name: f.name, picture: f.thumb, large: f.image, pdf: !!f.path && /\.pdf$/i.test(f.path), path: f.path, remove });
     return h("span", { class: "attach-chip", title: f.path ?? f.name }, h("span", { class: "attach-name" }, f.name), remove);
   });
   return h("div", { class: "attach-strip" }, ...chips);

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
+import { openProjectMenu } from './projectMenu.mjs';
 
 const out = process.argv[2] ?? 'evidence/web';
 await mkdir(out, { recursive: true });
@@ -28,7 +29,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       await composer.waitFor();
       const sizes = await chat.evaluate((el) => ({
         text: el.querySelector('.thread > .col').getBoundingClientRect().width,
-        composer: el.querySelector('textarea[aria-label="Message"]').getBoundingClientRect().width,
+        composer: el.querySelector('.vc-text[aria-label="Message"]').getBoundingClientRect().width,
         page: document.documentElement.scrollWidth,
       }));
       assert.ok(sizes.text >= (phone ? 310 : 560), `${name} ${viewport.width}: chat text width was ${sizes.text}px`);
@@ -63,28 +64,17 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
         await shot('agents');
         await page.keyboard.press('Escape');
         await composer.waitFor();
-        assert.equal(await composer.inputValue(), 'Draft kept while switching panes');
-        const logName = 'Agent-to-agent chat log';
-        const opensLog = agents.getByRole('button', { name: logName, exact: true });
-        const log = page.getByRole('complementary', { name: logName });
+        assert.equal(await composer.evaluate((el) => el.value), 'Draft kept while switching panes');
+        // The room never carries what agents say to each other, so a guest's Agents pane has no log.
         await agentsToggle.click();
-        await opensLog.click();
-        assert.equal(await width(log), viewport.width);
-        // The Agents pane the log opened from comes back, with the keyboard on its button.
-        await log.getByRole('button', { name: `Close ${logName}` }).click();
         await agents.waitFor();
-        assert.equal(await opensLog.evaluate((el) => el === document.activeElement), true);
-        await opensLog.click();
-        await projectsToggle.click();
-        const coveredLog = page.locator('aside[data-panel="agent-chat-log"]');
-        assert.equal(await coveredLog.isVisible(), false);
-        assert.equal(await coveredLog.getAttribute('inert'), '');
+        assert.equal(await agents.getByRole('button', { name: 'Agent-to-agent chat log', exact: true }).count(), 0);
         await page.keyboard.press('Escape');
-        await log.waitFor();
-        await log.getByRole('button', { name: `Close ${logName}` }).click();
         await chat.waitFor();
         await projectsToggle.click();
         assert.equal(await projectsToggle.getAttribute('aria-expanded'), 'true');
+        const openProjects = () => openProjectMenu(page);
+        await openProjects();
         await side.locator('.proj[aria-current="true"]').click();
         await chat.waitFor();
         await projectsToggle.click();

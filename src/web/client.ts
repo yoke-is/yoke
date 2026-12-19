@@ -2,6 +2,7 @@ import { createWebAuth, type WebAuthConfig, type WebAuthEnv } from './auth';
 import { BrowserStore } from './store';
 import { createGuestBridge, installBridge } from './tauri';
 import { parseLink, takeFragment, type GuestEnv } from './guest';
+import { forgetTold } from '../toldKey';
 
 const JOIN_AFTER_SIGN_IN = 'yoke.web.pendingInvite';
 
@@ -40,6 +41,8 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
   let selectedInvite: string | null = null;
   const invoke = async <T = unknown>(cmd: string, args: Record<string, unknown> = {}): Promise<T> => {
     if (cmd === 'take_join_link') { const link = joinLink; joinLink = null; return link as T; }
+    // An invite link being opened comes before the project last open here.
+    if (cmd === 'app_mode' && joinLink) return bridge.invoke<T>(cmd, { ...args, stay: true });
     if (cmd === 'web_prepare_invite') {
       selectedInvite = null;
       const link = String(args.link).trim();
@@ -79,6 +82,7 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
           return storage.signOut(owner, forget, snapshot.fingerprint, () => {
             // Consent still matches the stored rooms and outbox in this transaction.
             clear();
+            if (forget) forgetTold();
             selectedInvite = null;
             joinLink = null;
             takeSignInInvite(authEnv.session);

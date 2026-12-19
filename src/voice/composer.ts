@@ -1,6 +1,6 @@
 // The chat composer with voice: listening bar (which carries the send countdown), text box,
 // Send / Push to talk / Speak, Auto-send and Send button. Amber on a mode button means the mic is live: Speak whenever it's
-// the mode, Push to talk while held (⌘ or the button itself); red means the mic failed. Self-contained: give it a `send` callback and mount `el`.
+// the mode, Push to talk while held (the talk key or the button itself); red means the mic failed. Self-contained: give it a `send` callback and mount `el`.
 //
 //   const composer = createVoiceComposer({ send: (text) => postToThread(text) });
 //   container.append(composer.el);
@@ -10,11 +10,13 @@ import "./voice.css";
 import { replyAudioNotice } from "../components/replyAudioNotice";
 import { createElement as createIcon, Volume2, VolumeX } from "lucide";
 import { onStop } from "../stopSignal";
-import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, setSpeakPolicy, type SpeechOutput } from "../speech/playback";
+import { onSpeechOutput, onRepliesMuted, repliesMuted, setRepliesMuted, setSpeakMode, setSpeakPolicy, speakPicked, type SpeechOutput } from "../speech/playback";
 import { tauriVoiceBackend, type VoiceBackend } from "./backend";
 import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } from "./controller";
-import { BACKGROUND, OUTPUT_PAUSED, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
+import { BACKGROUND, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
+import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
+import { runNodes, textBox, type AgentIcon, type Run } from "./textBox";
 
 const activeControllers = new Set<VoiceController>();
 const shortcutRoots = new Set<HTMLElement>();
@@ -30,6 +32,8 @@ export const voiceBlocksRestart = () => [...activeControllers].some(controller =
 
 export interface VoiceComposerOptions {
   send: (text: string) => void | Promise<void>;
+  /** The id of the thread `send` writes to now, for the voice log. */
+  thread?: () => string | undefined;
   backend?: VoiceBackend;
   placeholder?: string;
   prefs?: Prefs;
@@ -39,13 +43,15 @@ export interface VoiceComposerOptions {
   above?: HTMLElement;
   /** Whether Send may go with no words (something is attached); call `refresh` when it changes. */
   canSendEmpty?: () => boolean;
-  /** Where the hold-⌘ gesture is heard; defaults to `window`. */
+  /** Where the talk key's hold is heard; defaults to `window`. */
   keyTarget?: EventTarget;
   /** Listen only while `el` is on the page, as well as in front; see {@link VoiceComposer.refreshFront}. */
   onlyOnScreen?: boolean;
-  /** The draft split into runs, `mark` ones drawn as pills over the words (the chat's @-mentions).
-   *  The runs' texts must join back into the draft. */
-  marks?: (draft: string) => { text: string; mark: boolean }[];
+  /** The draft split into runs, drawn over the words: `pill` ones as pills (the chat's @-mentions),
+   *  `code` and `tick` ones as code and its dimmed backticks. The runs' texts must join back into the draft. */
+  marks?: (draft: string) => Run[];
+  /** The icon an agent's pill in the draft shows for what runs it. */
+  agentIcon?: AgentIcon;
 }
 
 export interface VoiceComposer {
@@ -129,7 +135,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   heldEl.hidden = true;
 
   const box = el("div", "vc-box");
-  const text = el("textarea", "vc-text", { rows: "2", "aria-label": "Message" });
+  const text = textBox({ label: "Message", className: "vc-text", marks: opts.marks, icon: opts.agentIcon });
   text.placeholder = opts.placeholder ?? "Message";
   const row = el("div", "vc-row");
   const modes = el("div", "vc-modes", { role: "group", "aria-label": "Input mode" });
@@ -137,7 +143,11 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const b = modes.appendChild(el("button", "", { type: "button", "aria-pressed": "false", "data-mode": m }));
     b.textContent = MODE_LABEL[m];
     // After a mic failure, a click on Speak tries the mic again; Push to talk tries it when held.
-    b.addEventListener("click", () => (m === "speak" && b.dataset.mic === "error" ? controller.retry() : controller.setMode(m)));
+    b.addEventListener("click", () => {
+      if (m === "speak" && b.dataset.mic === "error") controller.retry();
+      else controller.setMode(m);
+      if (m === "speak" && controller.view().mode === "speak") speakPicked();
+    });
     return b;
   });
   const toggle = el("button", "vc-toggle", { type: "button", role: "switch", "aria-checked": "true" });
@@ -149,7 +159,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   tools.append(...(opts.tools ?? []));
   row.append(modes, toggle, spacer, tools, sendBtn);
   // The words still being transcribed, drawn after the draft's last character: a layer over the
-  // textarea with the same font and wrapping holds an invisible copy of the draft, then the words.
+  // box with the same font and wrapping holds an invisible copy of the draft, then the words.
   const field = el("div", "vc-field");
   const ghost = el("div", "vc-ghost", { "aria-hidden": "true" });
   const ghostDraft = ghost.appendChild(el("span", "vc-ghost-draft"));
@@ -173,15 +183,15 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     ghost.scrollTop = text.scrollTop;
   };
 
-  // The layer's copy of the draft keeps the box's exact words, so a pill sits over its typed name.
+  // The layer's copy of the draft is drawn as the box draws it (code in its own font), so the
+  // live words start where the draft ends.
   let drawnMarks = "";
   const drawDraft = () => {
-    const runs = opts.marks?.(text.value) ?? [];
+    const runs = opts.marks?.(text.value) ?? [{ text: text.value }];
     const key = JSON.stringify(runs);
     if (ghostDraft.textContent === text.value && key === drawnMarks) return;
     drawnMarks = key;
-    if (!runs.some((r) => r.mark)) ghostDraft.textContent = text.value;
-    else ghostDraft.replaceChildren(...runs.map((r) => (r.mark ? Object.assign(el("span", "vc-mark"), { textContent: r.text }) : r.text)));
+    ghostDraft.replaceChildren(...runNodes(runs, opts.agentIcon));
   };
 
   /** Backspace with the caret just after a pill, or inside it, takes the whole name away. */
@@ -191,15 +201,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     let start = 0;
     for (const run of opts.marks(text.value)) {
       const end = start + run.text.length;
-      if (run.mark && start < caret && caret <= end) {
-        const before = text.value;
-        text.setSelectionRange(start, end);
-        // Through the editing command where there is one, so Undo brings the name back.
-        document.execCommand?.("delete");
-        if (text.value === before) {
-          text.setRangeText("", start, end, "start");
-          text.dispatchEvent(new Event("input", { bubbles: true }));
-        }
+      if (run.mark === "pill" && start < caret && caret <= end) {
+        // An edit of the box's own, so Undo brings the name back.
+        text.setRangeText("", start, end, "start");
         return true;
       }
       start = end;
@@ -213,6 +217,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     inFront,
     backend: opts.backend ?? tauriVoiceBackend(),
     send: opts.send,
+    thread: opts.thread,
     canSendEmpty: opts.canSendEmpty,
     prefs: opts.prefs ?? localPrefs,
     onChange: (v) => render(v),
@@ -241,6 +246,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   function publishSpeakMode(v: VoiceView) {
     setSpeakPolicy(controller, speakPolicy);
     setSpeakMode(v.mode === "speak", controller);
+    holdFnFor(controller, v.mode === "ptt" && root.isConnected);
   }
   const attachment = new MutationObserver(() => publishSpeakMode(controller.view()));
   attachment.observe(document.body, { childList: true, subtree: true });
@@ -249,13 +255,15 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     publishSpeakMode(v);
     const bar = barState(v, output.muted);
     const muted = output.active ? output.muted : repliesMuted();
-    const muteLabel = muted ? "Unmute reply audio" : "Mute reply audio";
     muteBtn.hidden = v.mode !== "speak" || !v.available;
-    if (muteBtn.getAttribute("aria-label") !== muteLabel) {
+    // One toggle: its name stays and its pressed state says whether it's on. Muted replies are
+    // still made and charged, only silent, so the tooltip says so.
+    if (muteBtn.getAttribute("aria-pressed") !== String(muted)) {
       const glyph = createIcon(muted ? VolumeX : Volume2, { width: 14, height: 14, "aria-hidden": "true" });
       muteBtn.replaceChildren(glyph);
-      muteBtn.setAttribute("aria-label", muteLabel); muteBtn.title = muteLabel;
+      muteBtn.setAttribute("aria-label", "Mute reply audio");
       muteBtn.setAttribute("aria-pressed", String(muted));
+      muteBtn.title = muted ? "Reply audio is muted. Replies still play silently and use credits as usual." : "Mute reply audio. Muted replies still play silently and use credits as usual.";
     }
     listen.hidden = !bar.visible;
     listen.dataset.tone = bar.tone;
@@ -307,7 +315,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       const live = (m === "speak" && !paused) || (m === "ptt" && v.pttHeld && !v.outputPlaying);
       btn.dataset.mic = m === "send" || v.mode !== m ? "" : bar.tone === "blocked" || v.micFailed ? "error" : live ? "live" : "";
       const failed = btn.dataset.mic === "error";
-      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : "Hold to talk, or hold ⌘") : "");
+      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : `Hold to talk, or hold ${talkKeyShort()}`) : m === "speak" ? SPEAK_TIP : "");
     });
     toggle.hidden = v.mode !== "speak";
     toggle.setAttribute("aria-checked", String(v.autoSend));
@@ -391,6 +399,9 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   document.addEventListener("visibilitychange", onVisibility);
   controller.setBackground(!inFront());
   const ticker = window.setInterval(() => controller.tick(), 100);
+  const onTalkKey = () => render(controller.view());
+  document.addEventListener(TALK_KEY_CHANGED, onTalkKey);
+  bridgeFnKey();
 
   render(controller.view());
   void controller.init();
@@ -403,7 +414,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       disabled = d;
       render(controller.view());
     },
-    refresh: () => (drawDraft(), render(controller.view())),
+    refresh: () => (text.redraw(), drawDraft(), render(controller.view())),
     refreshFront() {
       if (!onScreen()) controller.pttAbandon();
       controller.setBackground(!inFront());
@@ -413,6 +424,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener(TALK_KEY_CHANGED, onTalkKey);
+      holdFnFor(controller, false);
       unbindPtt();
       keyTarget.removeEventListener("keydown", onReturn);
       unstop();

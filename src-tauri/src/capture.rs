@@ -76,7 +76,7 @@ const THUMB_PX: u32 = 160;
 const THUMB_MAX: usize = 256 << 10;
 /// Files sips draws a picture of: images, and a PDF's first page.
 const PICTURED_EXTS: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "heic", "webp", "tif", "tiff", "bmp", "pdf",
+    "png", "jpg", "jpeg", "gif", "heic", "webp", "avif", "tif", "tiff", "bmp", "pdf",
 ];
 
 /// A small PNG of `file` (a PDF's first page) as a data URL when macOS's sips can read it; None otherwise.
@@ -87,6 +87,36 @@ fn thumbnail(file: &Path) -> Option<String> {
 /// `thumbnail`, made in `dir` and deleted from it once read.
 fn thumbnail_in(file: &Path, dir: &Path) -> Option<String> {
     image_in(file, dir, THUMB_PX, THUMB_MAX, "png", &|| false)
+}
+
+/// A Library card's image or first PDF page, drawn locally. Even across windows, only one
+/// automatic preview runs at a time.
+pub(crate) fn library_preview(
+    source: fs::File,
+    ext: &str,
+    give_up: &dyn Fn() -> bool,
+) -> Option<String> {
+    static RENDERING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let ext = ext.to_ascii_lowercase();
+    if !PICTURED_EXTS.contains(&ext.as_str()) || give_up() {
+        return None;
+    }
+    let _rendering = RENDERING.lock().unwrap_or_else(|e| e.into_inner());
+    if give_up() {
+        return None;
+    }
+    // The saved file can have an arbitrary suffix. Give sips a private, correctly named copy
+    // of the already opened file so it can't follow a replaced Library entry.
+    let dir = tempfile::tempdir_in(private_dir("yoke-thumbs").ok()?).ok()?;
+    let path = dir.path().join(format!("source.{ext}"));
+    let mut input = fs::File::create(&path).ok()?;
+    let limit = crate::library::MAX_BYTES as u64;
+    let copied = io::copy(&mut source.take(limit + 1), &mut input).ok()?;
+    drop(input);
+    if !(1..=limit).contains(&copied) {
+        return None;
+    }
+    image_in(&path, dir.path(), 640, 2 << 20, "png", give_up)
 }
 
 /// `file` as a `format` ("png" or "jpeg") data URL at most `pixels` on its longest side, if
@@ -131,11 +161,17 @@ fn image_in(
         },
         give_up,
     );
-    let bytes = fs::read(&out).ok();
+    let mut bytes = Vec::new();
+    let read = fs::File::open(&out)
+        .and_then(|file| file.take(max_bytes as u64 + 1).read_to_end(&mut bytes));
     let _ = fs::remove_file(&out);
-    let bytes = bytes.filter(|b| {
-        ran.is_ok_and(|r| r.is_some_and(|r| r.success())) && !b.is_empty() && b.len() <= max_bytes
-    })?;
+    if read.is_err()
+        || !ran.is_ok_and(|r| r.is_some_and(|r| r.success()))
+        || bytes.is_empty()
+        || bytes.len() > max_bytes
+    {
+        return None;
+    }
     Some(format!(
         "data:image/{format};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -524,8 +560,8 @@ pub fn picture_mime(file: &Path) -> Result<&'static str> {
     Ok(mime)
 }
 
-/// What the composer shows of a picture for a project joined from another Mac. It stays here
-/// until the message is sent.
+/// A picture on this Mac for a message in a project joined from another Mac: it travels inside
+/// the message, as a pasted one does, so `image` holds it and the path stays here.
 pub fn local_picture(file: &Path) -> Result<Attachment> {
     picture_mime(file)?;
     let name = file
@@ -536,11 +572,17 @@ pub fn local_picture(file: &Path) -> Result<Attachment> {
             "{name} isn't there any more."
         )));
     }
+    let (thumb, image) = previews(file);
+    let Some(image) = image else {
+        return Err(BridgeError::Invalid(format!(
+            "Couldn't read {name} as a picture."
+        )));
+    };
     Ok(Attachment {
         path: file.to_string_lossy().into_owned(),
         name,
-        thumb: thumbnail(file),
-        image: None,
+        thumb,
+        image: Some(image),
     })
 }
 
@@ -1065,6 +1107,34 @@ mod tests {
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         let n = |at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
         (n(16), n(20))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_picture_for_a_joined_project_comes_with_itself_for_the_message() {
+        use base64::Engine;
+        let d = tempfile::tempdir().unwrap();
+        let png = d.path().join("shot.png");
+        let dot = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        fs::write(
+            &png,
+            base64::engine::general_purpose::STANDARD
+                .decode(dot)
+                .unwrap(),
+        )
+        .unwrap();
+        let a = local_picture(&png).unwrap();
+        assert_eq!(a.name, "shot.png");
+        assert_eq!(
+            png_size(a.image.as_deref().expect("the picture itself")),
+            (1, 1)
+        );
+        // Anything else stays off a joined project's messages.
+        let pdf = d.path().join("Report.pdf");
+        fs::write(&pdf, TWO_PAGES).unwrap();
+        let refused = local_picture(&pdf).unwrap_err().to_string();
+        assert!(refused.contains("Only pictures"), "{refused}");
+        assert!(local_picture(&d.path().join("gone.png")).is_err());
     }
 
     #[cfg(target_os = "macos")]

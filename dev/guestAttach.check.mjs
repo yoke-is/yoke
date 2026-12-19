@@ -1,5 +1,6 @@
 // Headless check: an invited Owner or Collaborator attaches a screenshot and a sketch to a
-// message, and a file that isn't a picture is refused; a Viewer gets no message box.
+// message, inside it as a pasted picture goes, and a file that isn't a picture is refused; a
+// Viewer gets no message box.
 //   python3 scripts/check-ui.py -- node dev/guestAttach.check.mjs OUT_DIR
 //   python3 scripts/check-ui.py --base origin/main -- node dev/guestAttach.check.mjs OUT_DIR   (before: pictures only)
 //   CHECK=after python3 scripts/check-ui.py --base origin/main -- node dev/guestAttach.check.mjs OUT_DIR   (fails on main)
@@ -40,13 +41,14 @@ try {
     await icon('Take a screenshot').click();
     const box = page.locator('.vc-box');
     await box.locator('.attach-tile').first().waitFor();
-    await box.locator('textarea').fill('This is what I see on the launch page.');
+    await box.locator('.vc-text').fill('This is what I see on the launch page.');
     await page.locator('.composer-wrap').screenshot({ path: `${out}/${tag}-${access}-composer.png` });
-    await box.locator('textarea').press('Enter');
+    await box.locator('.vc-text').press('Enter');
     const sent = page.locator('.msg.me').last();
-    await sent.locator('.attach-strip.sent').waitFor({ timeout: 10000 });
+    // The picture travels inside the message, as a pasted one does: shown, with no path on this Mac.
+    await sent.locator('img').first().waitFor({ timeout: 10000 });
     assert.match(await sent.innerText(), /This is what I see on the launch page\./);
-    assert.match(await sent.innerText(), /Screenshot-1\.png/);
+    assert.doesNotMatch(await sent.innerText(), /yoke-shots|Attached:/);
     await sent.scrollIntoViewIfNeeded();
     await sent.screenshot({ path: `${out}/${tag}-${access}-sent.png` });
     assert.deepEqual(errors, []);

@@ -4,9 +4,10 @@
 //   mode=send|ptt|speak   starting mode           at=MS     replay instantly up to MS, then freeze
 //   mic=denied|restricted|not-determined          nobuild=1 a build without the voice feature
 //   unanswered=1          the mic prompt times out  model=0.4 show the first-run download at 40%
-//   autosend=0            Auto-send off             hold=1    hold ⌘ (push to talk)
+//   autosend=0            Auto-send off             hold=1    hold talk key (ptt)
 import type { MicAuth, VoiceBackend, VoiceEvent } from "../src/voice/backend";
 import { createVoiceComposer } from "../src/voice/composer";
+import { talkKey } from "../src/voice/talkKey";
 import recorded from "./voice-events.json";
 
 const q = new URLSearchParams(location.search);
@@ -73,13 +74,15 @@ const composer = createVoiceComposer({
 document.getElementById("composer")!.append(composer.el);
 (window as unknown as { composer: typeof composer }).composer = composer;
 
-// `hold=1`: press and keep holding ⌘ (push to talk) once the composer is ready.
+// The talk key as the browser would report it: Fn, or ⌘ or ⌥ by its side.
+const held = { code: talkKey(), key: talkKey().replace(/(Left|Right)$/, "") };
+// `hold=1`: press and keep holding the talk key (push to talk) once the composer is ready.
 if (q.has("hold")) {
-  setTimeout(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Meta" })), 50);
+  setTimeout(() => window.dispatchEvent(new KeyboardEvent("keydown", held)), 50);
 }
-// `release=MS`: let go of ⌘ that many ms after the hold began.
+// `release=MS`: let go of the talk key that many ms after the hold began.
 if (q.has("hold") && q.has("release")) {
-  setTimeout(() => window.dispatchEvent(new KeyboardEvent("keyup", { key: "Meta" })), 50 + Number(q.get("release")));
+  setTimeout(() => window.dispatchEvent(new KeyboardEvent("keyup", held)), 50 + Number(q.get("release")));
 }
 // Mirror the draft into the DOM so headless `--dump-dom` runs can read it.
 setInterval(() => (document.body.dataset.draft = composer.controller.view().draft), 100);

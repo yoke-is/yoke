@@ -89,8 +89,9 @@ export async function startUpdates(safety: () => UpdateSafety = () => unavailabl
     document.addEventListener(type, event => {
       lastActivity = Date.now();
       const target = event.target;
-      if (type === "input" && target instanceof HTMLTextAreaElement) {
-        target.toggleAttribute("data-update-draft", !!target.value.trim());
+      // A chat box answers as a textarea does.
+      if (type === "input" && (target instanceof HTMLTextAreaElement || (target instanceof HTMLElement && target.matches(".vc-text")))) {
+        target.toggleAttribute("data-update-draft", !!(target as HTMLTextAreaElement).value.trim());
       }
     }, { capture: true, passive: true, signal });
   }

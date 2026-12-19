@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
@@ -74,7 +75,7 @@ describe("the composer's attachments", () => {
     // Sent: nothing attached, nothing typed, Send is off again, and Enter sends nothing.
     expect(document.querySelector(".attach-strip")).toBeNull();
     expect(send().disabled).toBe(true);
-    const enter = () => document.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    const enter = () => document.querySelector<TextBox>(".vc-text")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     const sends = () => call.mock.calls.filter(([c]) => c === "chat_send").length;
     enter();
     await flush();
@@ -87,8 +88,10 @@ describe("the composer's attachments", () => {
     expect(sends()).toBe(2);
   });
 
-  it.each(["owner", "collaborator"])("send an invited %s's picture by its path on their Mac, for the host's app to list", async (access) => {
-    Object.assign(app.state, { role: "guest", joined: { room: "p", access } });
+  it.each(["owner", "collaborator"])("send an invited %s's picked picture inside the message, as a pasted one goes", async (access) => {
+    Object.assign(app.state, { role: "guest", joined: { room: "p", name: "Sam", access } });
+    const usual = call.getMockImplementation()!;
+    call.mockImplementation(async (cmd, a) => (cmd === "chat_attach" ? { path: a!.path, name: "shot.png", thumb: "data:image/png;base64,AAAA", image: "data:image/png;base64,BBBB" } : usual(cmd, a)));
     try {
       const { composer } = await import("./composer");
       const draw = () => document.body.replaceChildren(composer(p as never));
@@ -100,9 +103,13 @@ describe("the composer's attachments", () => {
       expect(document.querySelector(".attach-strip img.attach-thumb")).not.toBeNull();
       document.querySelector<HTMLButtonElement>(".vc-send")!.click();
       await flush();
-      expect(call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ id: "p", text: "", files: ["/Users/me/shot.png"] }));
+      const sent = call.mock.calls.filter(([cmd]) => cmd === "chat_send").at(-1)![1]!;
+      // The picture itself, and no path on this Mac that the host's agents couldn't read.
+      expect(sent.text).toBe("![shot.png](data:image/png;base64,BBBB)");
+      expect(sent).not.toHaveProperty("files");
       expect(document.querySelector(".attach-strip")).toBeNull();
     } finally {
+      call.mockImplementation(usual);
       Object.assign(app.state, { role: "host", joined: undefined });
     }
   });
@@ -152,7 +159,7 @@ describe("a screenshot from the clipboard or Finder", () => {
       Object.defineProperty(event, method === "paste" ? "clipboardData" : "dataTransfer", {
         value: { files: [file], types: ["Files"], getData: () => "" },
       });
-      document.querySelector("textarea")!.dispatchEvent(event);
+      document.querySelector<TextBox>(".vc-text")!.dispatchEvent(event);
       expect(event.defaultPrevented).toBe(true);
       await vi.waitFor(() => expect(document.querySelector("img.attach-thumb")?.getAttribute("src")).toBe(picture));
 
@@ -227,7 +234,7 @@ it("retries only the editable half when the picture attached and the sketch file
 });
 
 it("refuses a Viewer's sketch without describing them as stopped",async()=>{
- const at=await import("./attachments");Object.assign(app.state,{role:"guest",joined:{room:"p",access:"viewer"}});call.mockClear();
+ const at=await import("./attachments");Object.assign(app.state,{role:"guest",joined:{room:"p",name:"Sam",access:"viewer"}});call.mockClear();
  try{
   await at.draw(p as never);await flush();
   expect(call.mock.calls.some(([cmd])=>cmd==="sketch_draft")).toBe(false);
@@ -235,7 +242,7 @@ it("refuses a Viewer's sketch without describing them as stopped",async()=>{
  }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
 });
 
-it("attaches an invited person's sketch as its picture alone",async()=>{
+it("attaches an invited person's sketch as its picture alone, inside the message",async()=>{
  const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
  const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
  at.useCanvasAdapter(async()=>({mount:(_host,_initial,onChange)=>{change=onChange;return{destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
@@ -243,16 +250,17 @@ it("attaches an invited person's sketch as its picture alone",async()=>{
  call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
   if(cmd==="drawing_save")return "/tmp/Sketch-1.png";
   if(cmd==="sketch_draft")return null;
-  if(cmd==="chat_attach"){const path=String(args?.path);attached.push(path);return{path,name:path.split("/").pop()};}
+  if(cmd==="chat_attach"){const path=String(args?.path);attached.push(path);return{path,name:path.split("/").pop(),image:"data:image/png;base64,CCCC"};}
   return null;
  });
- Object.assign(app.state,{role:"guest",joined:{room:"p",access:"collaborator"}});
+ Object.assign(app.state,{role:"guest",joined:{room:"p",name:"Sam",access:"collaborator"}});
  const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
  try{
   document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
   document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
   expect(attached).toEqual(["/tmp/Sketch-1.png"]);
-  expect(at.messageFor(p.id,"").sent.map(f=>f.path)).toEqual(["/tmp/Sketch-1.png"]);
+  expect(at.messageFor(p.id,"").sent.map(f=>f.path)).toEqual([undefined]);
+  expect(at.messageFor(p.id,"").message).toBe("![Sketch feedback](data:image/png;base64,CCCC)");
  }finally{Object.assign(app.state,{role:"host",joined:undefined});at.resetAttachments();}
 });
 

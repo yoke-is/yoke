@@ -22,11 +22,12 @@ concurrency:
 jobs:
   # macOS runners are scarce (GitHub runs 5 macOS jobs at once on this plan), so the macOS jobs
   # (build-and-test, app-bar-fit) never run on a PR: running them there and again in the merge
-  # queue left queued PRs waiting up to an hour for a free Mac. A merge group runs them when any PR
-  # in it changes something they check: Rust, scripts, CI, Cargo or package files
-  # (scripts/ci/needs-macos.sh) for build-and-test, frontend files for app-bar-fit. Only Rust
-  # formatting is checked on a PR (rust-fmt, on Linux); a build, test or clippy error first shows
-  # when the queue drops the PR, so run clippy and test before queueing.
+  # queue left queued PRs waiting up to an hour for a free Mac. A merge group runs them when its own
+  # PR (diffed against the queue entry ahead of it) changes something they check: Rust, scripts,
+  # CI, Cargo or package files (scripts/ci/needs-macos.sh) for build-and-test, frontend files for
+  # app-bar-fit. On a PR, Rust is checked on Linux only: formatting (rust-fmt) and clippy outside
+  # macOS-only code (rust-clippy-linux). A test failure, or a clippy error in macOS-only code,
+  # first shows when the queue drops the PR, so run clippy and test before queueing.
   # Manual/daily main runs run them to seed the shared dependency and bundled-tool caches, except
   # that a daily run started while the merge queue has macOS jobs waiting or running leaves the Macs
   # to the queue: GitHub starts scheduled runs hours late, and its macOS legs held up a queue that
@@ -50,6 +51,19 @@ jobs:
           bash scripts/tests/ci-triggers.test.sh
           bash scripts/tests/cache-warm-plan.test.sh
           bash scripts/tests/relay-staging-deploy.test.sh
+          bash scripts/tests/forbidden-names.test.sh
+          bash scripts/tests/health-notice.test.sh
+      # A pushed branch is public, and old commits can come back through one (an old main merged
+      # in), so every commit the pull request brings is checked, not only its final files.
+      - name: No forbidden name in this pull request's commits
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Both in full (main's whole history is about 18 MB): the check refuses a cut range.
+          git fetch --quiet --no-tags origin "$BASE" "$HEAD_SHA"
+          bash scripts/ci/forbidden-names.sh "$BASE" "$HEAD_SHA"
       - id: classify
         env:
           # The base-branch commit a merge group is compared with; the shallow clone lacks it.
@@ -149,6 +163,8 @@ jobs:
           path: ~/.npm
           key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: npm run typecheck
+      - name: Project server on plain workerd
+        run: npm run test:workerd
       - name: Preview access in local Wrangler
         run: npm run test:preview-access
       - name: Hosting dispatcher through local service adapter
@@ -237,6 +253,28 @@ jobs:
         working-directory: src-tauri
         run: cargo fmt --check
 
+  # Clippy on Linux, on every PR: the macOS legs run only in the merge queue, so this is where a
+  # build or lint error in the shared Rust shows before queueing. It can't see code behind
+  # cfg(target_os = "macos") or the voice feature; the queue's macOS legs still lint those.
+  # Its cache (shared-key, no job id in the key) is saved on main by cache-warm.yml.
+  rust-clippy-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/tauri-linux-deps
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: linux-clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets --features dev-tools,update-e2e -- -D warnings
+
   # System font metrics affect toolbar geometry, so measure on the app's target OS.
   app-bar-fit:
     needs: changes
@@ -310,21 +348,48 @@ jobs:
         with:
           path: ~/.npm
           key: ${{ steps.npm-cache.outputs.cache-primary-key }}
+      # People's Macs run the scripts with Apple's /bin/bash, which is bash 3.2, and BSD tools; the
+      # runner's `bash` may be a newer one installed beside it. The two script-test steps below put
+      # Apple's first on their own PATH, so they meet the same quirks (prefix assignments into a
+      # process substitution, BSD date) that agents' Macs do. Later steps keep the runner's bash.
+      - name: Make Apple's bash 3.2 available to the script tests
+        if: matrix.ui
+        run: |
+          mkdir -p "$RUNNER_TEMP/mac-bash"
+          ln -sf /bin/bash "$RUNNER_TEMP/mac-bash/bash"
+          v=$("$RUNNER_TEMP/mac-bash/bash" --version | sed -n 1p)
+          echo "$v"
+          case "$v" in *"version 3.2."*) ;; *) echo "expected bash 3.2"; exit 1 ;; esac
       - name: Release script tests
         if: matrix.ui
         run: |
+          export PATH="$RUNNER_TEMP/mac-bash:$PATH"
           bash scripts/tests/notary.test.sh
           bash scripts/tests/import-certificate.test.sh
           bash scripts/tests/updater-artifacts.test.sh
           bash scripts/tests/release-local.test.sh
           bash scripts/tests/verify-bundle.test.sh
           bash scripts/tests/no-app-window.test.sh
+          bash scripts/tests/no-linked-npm-install.test.sh
           bash scripts/tests/stop-cargo-check.test.sh
           bash scripts/tests/pre-commit-fmt.test.sh
+          bash scripts/tests/no-push-protected-keys.test.sh
           bash scripts/tests/slot.test.sh
           bash scripts/tests/cargo-slot.test.sh
           bash scripts/tests/cargo-warm.test.sh
           bash scripts/tests/cancel-superseded.test.sh
+          bash scripts/tests/health-notice.test.sh
+      # The Linux job runs these and the scripts' Vitest suites with bash 5 and GNU tools.
+      - name: Script tests under bash 3.2
+        if: matrix.ui
+        run: |
+          export PATH="$RUNNER_TEMP/mac-bash:$PATH"
+          bash scripts/tests/needs-macos.test.sh
+          bash scripts/tests/ci-triggers.test.sh
+          bash scripts/tests/cache-warm-plan.test.sh
+          bash scripts/tests/relay-staging-deploy.test.sh
+          bash scripts/tests/forbidden-names.test.sh
+          npx vitest run scripts/
       - name: Restore bundled tmux
         if: matrix.ui
         id: tmux-cache
@@ -359,6 +424,24 @@ jobs:
       - name: Rust build
         working-directory: src-tauri
         run: cargo build --locked ${{ matrix.features }}
+      # The tracker tests (project_tasks) run real bd; without it they would skip and still pass.
+      # The bd Yoke's setup installs (BD_VERSION in src-tauri/src/setup.rs; a test keeps them equal).
+      - name: Install bd
+        env:
+          BD_VERSION: 1.4.0
+        run: |
+          asset="beads_${BD_VERSION}_darwin_$(uname -m | sed 's/x86_64/amd64/').tar.gz"
+          base="https://github.com/gastownhall/beads/releases/download/v${BD_VERSION}"
+          dir="$RUNNER_TEMP/bd"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 --retry-all-errors -o "$dir/$asset" "$base/$asset"
+          curl -fsSL --retry 3 --retry-all-errors -o "$dir/checksums.txt" "$base/checksums.txt"
+          sum=$(awk -v a="$asset" '$2 == a' "$dir/checksums.txt")
+          [ -n "$sum" ] || { echo "checksums.txt has no line for $asset"; exit 1; }
+          (cd "$dir" && printf '%s\n' "$sum" | shasum -a 256 -c -)
+          tar -xzf "$dir/$asset" -C "$dir"
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/bd" version
       - name: Rust tests
         working-directory: src-tauri
         run: cargo test --locked ${{ matrix.features }}
@@ -370,7 +453,7 @@ jobs:
   # macOS legs always wait for the queue) or a merge group that changed nothing they check.
   ci-gate:
     if: always()
-    needs: [changes, web, relay, rust-fmt, build-and-test, app-bar-fit, capture]
+    needs: [changes, web, relay, rust-fmt, rust-clippy-linux, build-and-test, app-bar-fit, capture]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -379,6 +462,7 @@ jobs:
           WEB: ${{ needs.web.result }}
           RELAY: ${{ needs.relay.result }}
           RUST_FMT: ${{ needs.rust-fmt.result }}
+          RUST_CLIPPY_LINUX: ${{ needs.rust-clippy-linux.result }}
           MACOS: ${{ needs.build-and-test.result }}
           APP_BAR_FIT: ${{ needs.app-bar-fit.result }}
           WANT_APP_BAR_FIT: ${{ needs.changes.outputs.app_bar_fit }}
@@ -386,11 +470,12 @@ jobs:
           WANT_CAPTURE: ${{ needs.changes.outputs.capture }}
           WANT_MACOS: ${{ needs.changes.outputs.macos }}
         run: |
-          echo "changes=$CHANGES web=$WEB relay=$RELAY rust-fmt=$RUST_FMT macos=$MACOS (wanted: $WANT_MACOS)"
+          echo "changes=$CHANGES web=$WEB relay=$RELAY rust-fmt=$RUST_FMT rust-clippy-linux=$RUST_CLIPPY_LINUX macos=$MACOS (wanted: $WANT_MACOS)"
           [ "$CHANGES" = success ] || { echo "the change check did not pass"; exit 1; }
           [ "$WEB" = success ] || { echo "the web job did not pass"; exit 1; }
           [ "$RELAY" = success ] || { echo "the relay job did not pass"; exit 1; }
           [ "$RUST_FMT" = success ] || { echo "the Rust format check did not pass"; exit 1; }
+          [ "$RUST_CLIPPY_LINUX" = success ] || { echo "Linux clippy did not pass"; exit 1; }
           if [ "$WANT_MACOS" = true ]; then
             [ "$MACOS" = success ] || { echo "the macOS legs did not pass"; exit 1; }
           else

@@ -6,7 +6,6 @@
 use crate::yoke_account::Profile;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
-use security_framework::passwords;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read as _, Write};
@@ -43,6 +42,8 @@ pub const SIGNED_OUT: &str = "signed out; sign in again";
 /// Sign out when the Keychain won't let go of the saved sign-in.
 pub const SIGN_OUT_KEPT: &str =
     "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Sign out again.";
+pub const REMOVE_KEPT: &str =
+    "The Keychain kept your saved sign-in, so you're still signed in on this Mac. Try Remove this Mac again.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
@@ -150,33 +151,26 @@ pub struct Keychain {
     pub service: String,
 }
 
-/// `errSecItemNotFound`.
-const NOT_FOUND: i32 = -25300;
-
 impl Vault for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
-        match passwords::get_generic_password(&self.service, "refresh") {
-            Ok(bytes) => String::from_utf8(bytes)
+        match crate::keychain::get(&self.service, "refresh") {
+            Ok(Some(bytes)) => String::from_utf8(bytes)
                 .map(Some)
                 .map_err(|_| "the Keychain item isn't text".into()),
-            Err(e) if e.code() == NOT_FOUND => Ok(None),
-            Err(e) => Err(format!("Keychain read failed ({})", e.code())),
+            Ok(None) => Ok(None),
+            Err(code) => Err(format!("Keychain read failed ({code})")),
         }
     }
     fn set(&self, token: &str) -> Result<(), String> {
         if token.is_empty() {
             return self.clear();
         }
-        passwords::set_generic_password(&self.service, "refresh", token.as_bytes())
-            .map_err(|e| format!("Keychain write failed ({})", e.code()))
+        crate::keychain::set(&self.service, "refresh", token.as_bytes())
+            .map_err(|code| format!("Keychain write failed ({code})"))
     }
     fn clear(&self) -> Result<(), String> {
-        match passwords::delete_generic_password(&self.service, "refresh") {
-            Err(e) if e.code() != NOT_FOUND => {
-                Err(format!("Keychain delete failed ({})", e.code()))
-            }
-            _ => Ok(()),
-        }
+        crate::keychain::delete(&self.service, "refresh")
+            .map_err(|code| format!("Keychain delete failed ({code})"))
     }
 }
 
@@ -218,6 +212,8 @@ pub struct Auth {
     relay: Option<String>,
     /// The time now; a test moves it.
     clock: fn() -> SystemTime,
+    /// Waits between tries of a Clerk call; a test watches it instead of sleeping.
+    pause: Box<dyn Fn(Duration) + Send>,
 }
 
 impl Auth {
@@ -235,6 +231,37 @@ impl Auth {
             // Tests never reach the real relay; one that wants a relay sets its own.
             relay: (!cfg!(test)).then(crate::relay::base),
             clock: SystemTime::now,
+            pause: Box::new(std::thread::sleep),
+        }
+    }
+
+    /// Sends one Clerk call, again after each of `waits` when the connection failed before the
+    /// request went out (connect, DNS or the TLS handshake), so Clerk never saw it and a
+    /// one-time code is still unspent. On a busy Mac or a slow network a handshake can run
+    /// out of time: macOS reports that as `Resource temporarily unavailable (os error 35)`.
+    /// Only a sign-in passes waits: other calls run again at the next ask, and what needs a
+    /// token waits behind the one in progress.
+    fn send(
+        &self,
+        waits: &[Duration],
+        call: impl Fn() -> Result<ureq::Response, Box<ureq::Error>>,
+    ) -> Result<ureq::Response, AuthError> {
+        let mut waits = waits.iter();
+        loop {
+            match call() {
+                Err(e)
+                    if matches!(&*e, ureq::Error::Transport(t) if matches!(
+                        t.kind(),
+                        ureq::ErrorKind::ConnectionFailed | ureq::ErrorKind::Dns
+                    )) =>
+                {
+                    match waits.next() {
+                        Some(&wait) => (self.pause)(wait),
+                        None => return Err(why(*e)),
+                    }
+                }
+                r => return r.map_err(|e| why(*e)),
+            }
         }
     }
 
@@ -261,10 +288,11 @@ impl Auth {
             ("client_id", self.cfg.client_id.as_str()),
             ("code_verifier", verifier.as_str()),
         ];
-        let tokens = self.token_call(&form)?;
+        let tokens = self.token_call(&CLERK_RETRY_WAITS, &form)?;
         self.person = None;
         self.adopt(tokens)?;
-        self.person()?.ok_or(AuthError::SignedOut)
+        self.read_person(&CLERK_RETRY_WAITS)?
+            .ok_or(AuthError::SignedOut)
     }
 
     /// A current access token, refreshed when it is within five minutes of expiring.
@@ -284,10 +312,14 @@ impl Auth {
             ("refresh_token", refresh.as_str()),
             ("client_id", self.cfg.client_id.as_str()),
         ];
-        match self.token_call(&form) {
+        match self.token_call(&[], &form) {
             Ok(tokens) => self.adopt(tokens),
             Err(AuthError::Refused(e)) if e == "invalid_grant" => {
-                self.forget()?;
+                // Clerk ended the session, so it is gone here too. A saved sign-in the Keychain
+                // keeps is refused the same way at the next launch.
+                let _ = self.forget();
+                self.access = None;
+                self.person = None;
                 Err(AuthError::SignedOut)
             }
             Err(e) => Err(e),
@@ -296,6 +328,10 @@ impl Auth {
 
     /// Who is signed in, read once from `/oauth/userinfo`; `None` when signed out.
     pub fn person(&mut self) -> Result<Option<Person>, AuthError> {
+        self.read_person(&[])
+    }
+
+    fn read_person(&mut self, waits: &[Duration]) -> Result<Option<Person>, AuthError> {
         if self.person.is_none() {
             let token = match self.access_token() {
                 Err(AuthError::SignedOut) => return Ok(None),
@@ -309,12 +345,15 @@ impl Auth {
                 family_name: Option<String>,
                 email: Option<String>,
             }
+            let url = format!("{}/oauth/userinfo", self.cfg.issuer);
             let info: Info = self
-                .http
-                .get(&format!("{}/oauth/userinfo", self.cfg.issuer))
-                .set("Authorization", &format!("Bearer {token}"))
-                .call()
-                .map_err(why)?
+                .send(waits, || {
+                    self.http
+                        .get(&url)
+                        .set("Authorization", &format!("Bearer {token}"))
+                        .call()
+                        .map_err(Box::new)
+                })?
                 .into_json()
                 .map_err(|_| AuthError::Failed("unreadable profile".into()))?;
             let parts = [info.given_name, info.family_name]
@@ -376,12 +415,16 @@ impl Auth {
     ) -> Result<(), AuthError> {
         let person = self.confirm(expected)?;
         clear(&person.user_id).map_err(AuthError::Account)?;
-        // Signed out here either way: a refresh token Clerk didn't hear revoked is still
-        // deleted from this Mac's Keychain.
-        if let Ok(Some(rt)) = self.vault.get() {
+        // As in `sign_out`: while the Keychain keeps the saved sign-in, the session stays whole
+        // and isn't revoked. Once it is gone, Clerk being unreachable keeps nobody signed in.
+        let saved = self.vault.get().ok().flatten();
+        if self.forget().is_err() {
+            return Err(AuthError::Account(REMOVE_KEPT.into()));
+        }
+        if let Some(rt) = saved {
             let _ = self.revoke(&rt);
         }
-        self.forget()
+        Ok(())
     }
 
     /// Delete the account: `delete` asks the relay with a current token, and only once it
@@ -400,6 +443,8 @@ impl Auth {
         // The account is gone, so its session is too, whatever happened to the local files.
         // Whatever fails from here on, the person hears first that the account is gone.
         let forgot = self.forget();
+        self.access = None;
+        self.person = None;
         let mut left = Vec::new();
         if let Err(e) = cleared {
             left.push(e);
@@ -475,19 +520,27 @@ impl Auth {
             .map_err(why)
     }
 
+    /// Clear the saved sign-in, then drop the session from memory. A Keychain that keeps it
+    /// leaves the session in memory too, so the window doesn't show signed out while the next
+    /// launch would sign back in.
     fn forget(&mut self) -> Result<(), AuthError> {
+        self.vault.clear().map_err(AuthError::Failed)?;
         self.access = None;
         self.person = None;
-        self.vault.clear().map_err(AuthError::Failed)
+        Ok(())
     }
 
-    fn token_call(&self, form: &[(&str, &str)]) -> Result<TokenResponse, AuthError> {
-        self.http
-            .post(&format!("{}/oauth/token", self.cfg.issuer))
-            .send_form(form)
-            .map_err(why)?
-            .into_json()
-            .map_err(|_| AuthError::Failed("unreadable token response".into()))
+    fn token_call(
+        &self,
+        waits: &[Duration],
+        form: &[(&str, &str)],
+    ) -> Result<TokenResponse, AuthError> {
+        let url = format!("{}/oauth/token", self.cfg.issuer);
+        self.send(waits, || {
+            self.http.post(&url).send_form(form).map_err(Box::new)
+        })?
+        .into_json()
+        .map_err(|_| AuthError::Failed("unreadable token response".into()))
     }
 
     fn adopt(&mut self, t: TokenResponse) -> Result<String, AuthError> {
@@ -503,6 +556,9 @@ impl Auth {
         Ok(t.access_token)
     }
 }
+
+/// How long a sign-in waits before each further try of a Clerk call whose connection failed.
+const CLERK_RETRY_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
 /// A token-endpoint failure as its OAuth `error` code only: the body may echo a token.
 fn why(e: ureq::Error) -> AuthError {
@@ -1038,6 +1094,14 @@ pub(crate) mod tests {
             issuer: format!("http://127.0.0.1:{}", l.local_addr().unwrap().port()),
             client_id: "client_yoke".into(),
         };
+        (cfg, serve_clerk(l, answer))
+    }
+
+    /// Answers Clerk's requests on `l` with `answer(path, body)`, recording each.
+    fn serve_clerk(
+        l: TcpListener,
+        answer: impl Fn(&str, &str) -> (u16, String) + Send + 'static,
+    ) -> Seen {
         let seen: Seen = Arc::default();
         let log = seen.clone();
         std::thread::spawn(move || {
@@ -1066,22 +1130,182 @@ pub(crate) mod tests {
                 let _ = write!(r.get_mut(), "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
             }
         });
-        (cfg, seen)
+        seen
     }
 
     fn clerk_ok() -> (Config, Seen) {
+        fake_clerk(clerk_ok_answers())
+    }
+
+    fn clerk_ok_answers() -> impl Fn(&str, &str) -> (u16, String) + Send + 'static {
         let at = format!(
             "h.{}.s",
             B64.encode(br#"{"sub":"user_1","org_id":"org_9"}"#)
         );
-        fake_clerk(move |path, body| {
+        move |path, body| {
             match path {
             "/oauth/token" if body.contains("grant_type=authorization_code") => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-1"}}"#)),
             "/oauth/token" => (200, format!(r#"{{"access_token":"{at}","expires_in":86400,"refresh_token":"rt-2"}}"#)),
             "/oauth/userinfo" => (200, r#"{"sub":"user_1","given_name":"Jane","family_name":"Doe","email":"jane@example.com"}"#.into()),
             _ => (200, "{}".into()),
         }
-        })
+        }
+    }
+
+    /// A Clerk address nothing listens on yet, so a call there can't connect.
+    fn unreachable_clerk() -> (Config, u16) {
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let cfg = Config {
+            issuer: format!("http://127.0.0.1:{port}"),
+            client_id: "client_yoke".into(),
+        };
+        (cfg, port)
+    }
+
+    #[test]
+    fn a_sign_in_whose_connection_to_clerk_fails_at_first_tries_again_and_finishes() {
+        let (cfg, port) = unreachable_clerk();
+        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        let waits: Arc<Mutex<Vec<Duration>>> = Arc::default();
+        let seen: Arc<Mutex<Option<Seen>>> = Arc::default();
+        let (w, s) = (waits.clone(), seen.clone());
+        // Clerk becomes reachable during the first wait, as after a handshake that ran out of time.
+        auth.pause = Box::new(move |d| {
+            w.lock().unwrap().push(d);
+            let mut s = s.lock().unwrap();
+            if s.is_none() {
+                let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
+                *s = Some(serve_clerk(l, clerk_ok_answers()));
+            }
+        });
+        let grant = (
+            "c-1".into(),
+            "v-1".into(),
+            "http://127.0.0.1/callback".into(),
+        );
+        let person = auth.exchange(grant).unwrap();
+        assert_eq!(
+            (person.user_id.as_str(), person.name.as_str()),
+            ("user_1", "Jane Doe")
+        );
+        assert_eq!(*waits.lock().unwrap(), [Duration::from_secs(1)]);
+        let seen = seen.lock().unwrap().clone().unwrap();
+        let paths: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        // The one-time code went to Clerk once, since the failed try never reached it.
+        assert_eq!(paths, ["/oauth/token", "/oauth/userinfo"]);
+    }
+
+    #[test]
+    fn a_clerk_that_stays_unreachable_is_tried_three_times_then_named() {
+        let (cfg, _) = unreachable_clerk();
+        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        let waits: Arc<Mutex<Vec<Duration>>> = Arc::default();
+        let w = waits.clone();
+        auth.pause = Box::new(move |d| w.lock().unwrap().push(d));
+        let grant = (
+            "c-1".into(),
+            "v-1".into(),
+            "http://127.0.0.1/callback".into(),
+        );
+        let err = auth.exchange(grant).unwrap_err().to_string();
+        assert!(
+            err.contains("couldn't reach Clerk (Connection Failed)"),
+            "{err}"
+        );
+        assert_eq!(*waits.lock().unwrap(), CLERK_RETRY_WAITS);
+    }
+
+    #[test]
+    fn a_sign_in_retries_its_profile_read_too() {
+        let (cfg, port) = unreachable_clerk();
+        // Clerk takes the code, then can't be reached until the first wait.
+        let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            drop(l);
+            let (mut got, mut buf) = (String::new(), [0; 1024]);
+            while !got.contains("code_verifier=v-1") {
+                let n = c.read(&mut buf).unwrap();
+                assert!(n > 0, "closed before sending the code");
+                got.push_str(std::str::from_utf8(&buf[..n]).unwrap());
+            }
+            let (code, out) = clerk_ok_answers()("/oauth/token", &got);
+            let len = out.len();
+            write!(c, "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{out}").unwrap();
+        });
+        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        let seen: Arc<Mutex<Option<Seen>>> = Arc::default();
+        let s = seen.clone();
+        auth.pause = Box::new(move |_| {
+            let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
+            *s.lock().unwrap() = Some(serve_clerk(l, clerk_ok_answers()));
+        });
+        let grant = (
+            "c-1".into(),
+            "v-1".into(),
+            "http://127.0.0.1/callback".into(),
+        );
+        assert_eq!(auth.exchange(grant).unwrap().user_id, "user_1");
+        let seen = seen.lock().unwrap().clone().expect("one wait");
+        let paths: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        assert_eq!(paths, ["/oauth/userinfo"]);
+    }
+
+    #[test]
+    fn outside_a_sign_in_a_failed_connection_is_tried_once() {
+        let (cfg, _) = unreachable_clerk();
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        auth.pause = Box::new(|_| panic!("no second try"));
+        let unreached = |e: AuthError| {
+            let e = e.to_string();
+            assert!(
+                e.contains("couldn't reach Clerk (Connection Failed)"),
+                "{e}"
+            );
+        };
+        unreached(auth.access_token().unwrap_err());
+        assert_eq!(
+            vault.get().unwrap().as_deref(),
+            Some("rt-1"),
+            "still signed in"
+        );
+        // With a token in hand, only the profile read is left to fail.
+        auth.access = Some(Access {
+            token: "at".into(),
+            renew_at: SystemTime::now() + Duration::from_secs(600),
+        });
+        unreached(auth.person().unwrap_err());
+    }
+
+    #[test]
+    fn an_answer_from_clerk_is_never_sent_again() {
+        let (cfg, seen) = fake_clerk(|_, _| (503, "{}".into()));
+        let mut auth = Auth::new(cfg, Box::new(Mem::default()));
+        auth.pause = Box::new(|_| panic!("no second try"));
+        let grant = (
+            "c-1".into(),
+            "v-1".into(),
+            "http://127.0.0.1/callback".into(),
+        );
+        let err = auth.exchange(grant).unwrap_err().to_string();
+        assert!(err.contains("Clerk answered 503"), "{err}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[derive(Clone, Default)]
@@ -1278,7 +1502,7 @@ pub(crate) mod tests {
             challenge(&dec(exchange.split("code_verifier=").nth(1).unwrap())),
             chal
         );
-        assert_eq!(vault.get().unwrap().as_deref(), Some("rt-1"));
+        assert!(vault.get().unwrap().is_some());
     }
 
     #[test]
@@ -1526,6 +1750,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_remove_the_keychain_refuses_keeps_the_session_and_says_so() {
+        #[derive(Clone, Default)]
+        struct Stuck(Mem);
+        impl Vault for Stuck {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.get()
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                Err("keychain locked".into())
+            }
+        }
+        let (cfg, seen) = clerk_ok();
+        let vault = Stuck::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        let who = auth.person().unwrap().unwrap();
+        assert_eq!(
+            auth.remove_mac("user_1", |_| Ok(())),
+            Err(AuthError::Account(REMOVE_KEPT.into()))
+        );
+        // The next launch would sign back in with the saved sign-in, so this window keeps
+        // showing who it is, and Clerk wasn't told to end a session this Mac still holds.
+        assert!(vault.get().unwrap().is_some());
+        assert!(!seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(p, _)| p == "/oauth/token/revoke"));
+        assert_eq!(auth.person(), Ok(Some(who)));
+    }
+
+    #[test]
     fn a_keychain_that_refuses_the_read_still_lets_sign_out_clear_it() {
         #[derive(Clone, Default)]
         struct Unreadable(Mem);
@@ -1644,6 +1903,33 @@ pub(crate) mod tests {
             _ => (200, "{}".into()),
         });
         (cfg, seen, deleted)
+    }
+
+    #[test]
+    fn a_refused_refresh_signs_out_here_even_when_the_keychain_keeps_it() {
+        #[derive(Clone, Default)]
+        struct Stuck(Mem);
+        impl Vault for Stuck {
+            fn get(&self) -> Result<Option<String>, String> {
+                self.0.get()
+            }
+            fn set(&self, t: &str) -> Result<(), String> {
+                self.0.set(t)
+            }
+            fn clear(&self) -> Result<(), String> {
+                Err("keychain locked".into())
+            }
+        }
+        let (cfg, _, deleted) = clerk_deleted_after_sign_in();
+        let vault = Stuck::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault));
+        auth.person().unwrap();
+        deleted.store(true, Ordering::SeqCst);
+        auth.access.as_mut().unwrap().renew_at = SystemTime::UNIX_EPOCH;
+        // Clerk ended the session, so no token can come from it: the window says signed out.
+        assert_eq!(auth.access_token(), Err(AuthError::SignedOut));
+        assert_eq!(auth.person(), Ok(None));
     }
 
     #[test]

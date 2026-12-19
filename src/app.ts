@@ -25,17 +25,21 @@ export type Mode =
   | { kind: "rename"; id: string }
   | { kind: "settings" }
   | { kind: "inbox" }
-  | { kind: "people" };
+  /** People, or one person's page there when `person` names their key (`personKey`). */
+  | { kind: "people"; person?: string };
 
 /** A guest's joined room, as the backend reports it. */
 export interface Pending {
   id: string;
   text: string;
   context?: string;
+  /** The channel it is sent in; none for General. */
+  channel?: string;
   at: number;
   ack: { status: "sent" | "waiting" | "held" | "refused" | "failed"; message?: string; error?: string } | null;
 }
 export interface GuestView {
+  registry?: import("./registryLogic").Registry | null;
   room: string;
   member: string;
   name: string;
@@ -45,16 +49,34 @@ export interface GuestView {
   /** What the host let this guest do; a Viewer can't type or act. */
   access?: "owner" | "collaborator" | "viewer";
   removed: boolean;
+  /** The relay said the host removed this guest (a sign-in to another account is only `removed`). */
+  revoked?: boolean;
   /** The host deleted the room: it is gone for everyone. */
   deleted?: boolean;
   /** The guest is no longer in the host's organization. */
   left_org?: boolean;
+  /** Signed in as another Yoke account than the one that joined: the relay won't let it in. */
+  other_account?: boolean;
+  /** The relay isn't letting in the account that joined, and didn't say the host removed it. */
+  not_let_in?: boolean;
   problem: string | null;
+  /** The project is on the server, so nothing waits on a host's Mac: where each request to an agent
+   *  is, who is in it, and whether this person made the project. Only the web app opens one so far. */
+  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[] };
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
+  /** How many of those were open; an older Yoke doesn't say. */
+  omitted_open_beads?: number;
   outbox: Pending[];
   /** The host's own name, and where their photo is when they have one; none from an older Yoke. */
   host?: { name: string; photo?: string | null } | null;
+  /** The host's member id once the relay has named it: whom a direct message to the host goes to. */
+  host_id?: string | null;
+  /** The channels this person can read, where each message is, and the names of the people the
+   *  channels are for; none until the host shares them, as an older Yoke never does. */
+  channels?: (import("./channelsLogic").ChannelsView & { names: Record<string, string> }) | null;
+  /** This Owner's new agents the host kept for their Approve, and how each went; none from an older Yoke. */
+  hires?: import("./addAgent").HeldHire[];
 }
 
 export const state = {
@@ -135,11 +157,13 @@ export function selectedProject(): Project | undefined {
 const readySwarms = new Map<string, string>();
 const swarmKey = (p: Project) => JSON.stringify([p.folder, p.kitchen.host, p.kitchen.name]);
 const swarmReady = (id: string) => { const p = state.projects.find(p => p.id === id); return p && readySwarms.get(id) === swarmKey(p); };
+/** Whether project `id`'s swarm is still being prepared, so `call` refuses to read it. */
+export const swarmPreparing = (id: string) => !isGuestIn(id) && state.preparingSwarms && !swarmReady(id);
 
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
-  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || ["rename_project", "remove_project", "set_chief", "set_remote_agent", "chat_history", "last_project_action", "item_share_get", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
-  if (projectId && !isGuestIn(projectId) && !safe && (state.swarmFailures.has(projectId) || (state.preparingSwarms && !swarmReady(projectId)))) {
+  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "set_remote_agent", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
+  if (projectId && !isGuestIn(projectId) && !safe && (state.swarmFailures.has(projectId) || swarmPreparing(projectId))) {
     if (state.swarmFailures.has(projectId)) throw {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."} satisfies UiError;
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
   }
@@ -256,7 +280,7 @@ export function statusWriter(id: string) {
 }
 
 export async function refreshProject(id: string) {
-  if (!isGuestIn(id) && (state.swarmFailures.has(id) || (state.preparingSwarms && !swarmReady(id)))) return;
+  if (!isGuestIn(id) && (state.swarmFailures.has(id) || swarmPreparing(id))) return;
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
   if (!state.status.has(id)) state.status.set(id, "loading");
@@ -323,7 +347,7 @@ let adding = false;
 
 /** Add a project, and open it if `shown()` (its form is still on screen). A person who left the
  *  form stays where they went and is told how the add ended. */
-export async function addProject(f: { name: string; folder: string; host: string; kitchen: string }, shown: () => boolean = () => true): Promise<UiError | null> {
+export async function addProject(f: { name: string; folder: string; host: string; kitchen: string; storage?: import("./components/projectStorage").StorageRequest }, shown: () => boolean = () => true): Promise<UiError | null> {
   if (adding) return { kind: "busy", message: "Another project is still being added. Try again once it's in the list." };
   adding = true;
   try {

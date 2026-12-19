@@ -15,6 +15,7 @@ check() { # name expected actual
 
 rl() { env -u APPLE_SIGNING_IDENTITY scripts/release-local.sh "$@" >/dev/null 2>"$tmp/err"; echo $?; }
 said() { grep -q "$1" "$tmp/err" && echo yes || echo no; }
+said_out() { grep -qF -- "$1" "$tmp/out" && echo yes || echo no; }
 
 check "an unknown flag is a usage error" "2 yes" "$(rl --bogus) $(said usage:)"
 check "--test-config without a value is a usage error" "2 yes" "$(rl --test-config) $(said usage:)"
@@ -36,7 +37,8 @@ check "a plain run is not a test build" "1 no yes" "$(rl --install) $(said 'TEST
 
 # Clerk's settings come from the environment, else `gh variable get`; a stand-in gh answers here.
 mkdir -p "$tmp/bin"
-printf '#!/bin/sh\n[ "$1 $2" = "variable get" ] && [ -n "$GH_ANSWERS" ] && echo "$3-value" && exit 0\nexit 1\n' > "$tmp/bin/gh"
+# GH_ANSWERS=1 answers every variable; otherwise it lists the only ones that have a value.
+printf '#!/bin/sh\n[ "$1 $2" = "variable get" ] && { [ "$GH_ANSWERS" = 1 ] || case " $GH_ANSWERS " in *" $3 "*) true;; *) false;; esac; } && echo "$3-value" && exit 0\nexit 1\n' > "$tmp/bin/gh"
 chmod +x "$tmp/bin/gh"
 clerk() { env -u YOKE_CLERK_ISSUER -u YOKE_CLERK_CLIENT_ID PATH="$tmp/bin:$PATH" "$@" sh -c 'rl() { env -u APPLE_SIGNING_IDENTITY scripts/release-local.sh >/dev/null 2>"$0"; }; rl' "$tmp/err"; }
 clerk GH_ANSWERS=; check "no Clerk settings anywhere warns that sign-in won't work" yes "$(said "can't sign in")"
@@ -44,6 +46,9 @@ clerk GH_ANSWERS=1; check "Clerk settings from the repository variables" no "$(s
 clerk GH_ANSWERS= YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y; check "Clerk settings from the environment" no "$(said "can't sign in")"
 clerk GH_ANSWERS=1 YOKE_CLERK_ISSUER=https://x; check "half the Clerk settings in the environment stops the release" yes "$(said 'set both')"
 clerk GH_ANSWERS=1 YOKE_CLERK_CLIENT_ID=y; check "the other half alone stops it too" yes "$(said 'set both')"
+clerk GH_ANSWERS=1; check "the Mac's own client id wins over the shared one" yes "$(said 'Clerk client YOKE_CLERK_MAC_CLIENT_ID-value')"
+clerk GH_ANSWERS="YOKE_CLERK_ISSUER YOKE_CLERK_CLIENT_ID"; check "without the Mac's own client id, the shared one" yes "$(said 'Clerk client YOKE_CLERK_CLIENT_ID-value')"
+clerk GH_ANSWERS=1 YOKE_CLERK_ISSUER=https://x YOKE_CLERK_CLIENT_ID=y; check "the environment wins over both" yes "$(said 'Clerk client y$')"
 
 # Notarization: the keychain profile unless NOTARY_PROFILE is unset and an App Store Connect key
 # (or Apple ID) is given, in which case notary.sh's route is used, and a partial one stops at once.
@@ -108,6 +113,8 @@ release() { # VAR=…: run the copy with those settings; prints its exit code
     /bin/bash "$repo/scripts/release-local.sh" --notes "$tmp/notes.md" >"$tmp/out" 2>"$tmp/err"
   echo $?
 }
+# Named on purpose, the keychain profile is used even with no terminal attached, as here.
+with_profile() { release NOTARY_PROFILE=yoke-notary "$@"; }
 # The gate, uploads, staples, final check and update files, in order, with paths shortened.
 steps() { grep -E '^(node|xcrun (notarytool submit|stapler)|verify-bundle.sh .*--notarized|updater-artifacts.sh)' "$log" \
   | sed "s|$repo/||g; s|src-tauri/target/release/bundle/||g; s|$tmp/||g"; }
@@ -129,10 +136,17 @@ verify-bundle.sh --team ABCDE12345 macos/Yoke.app dmg/Yoke_1.0_aarch64.dmg --not
 updater-artifacts.sh macos/Yoke.app updater"
 check "a release gates, notarizes and staples the app then the DMG, makes the update files, and the build sees no credential" "0
 $staged
-" "$(release)
+" "$(with_profile)
 $(steps)
 $(leaked)"
 check "it ends by naming what it signed, notarized and stapled" yes "$(grep -q 'Signed, notarized and stapled' "$tmp/out" && echo yes)"
+mkdir -p "$repo/src-tauri"; printf '{\n  "productName": "Yoke",\n  "version": "0.1.30",\n' > "$repo/src-tauri/tauri.conf.json"
+with_profile >/dev/null
+check "the publish steps name the version tauri.conf.json gives" yes "$(said_out "gh release edit v0.1.30 --draft=false")"
+rm -r "$repo/src-tauri/tauri.conf.json"
+with_profile >/dev/null
+check "it prints the publish steps, with the notes it was given and the DMG also as Yoke.dmg" "yes yes yes yes" \
+  "$(said_out "--draft --target BUMP_COMMIT_SHA --title 'Yoke vX.Y.Z' --notes-file $tmp/notes.md") $(said_out "/Yoke.dmg ") $(said_out 'gh release edit vX.Y.Z --draft=false') $([ -e "$repo/src-tauri/target/release/bundle/Yoke.dmg" ] && echo yes)"
 check "the zip that carried the app to Apple is gone" no "$([ -e "$repo/src-tauri/target/release/bundle/macos/Yoke.zip" ] && echo yes || echo no)"
 K="--key AuthKey.p8 --key-id ABC --issuer iss"
 check "an App Store Connect key notarizes both, and the build never sees it" "0
@@ -148,22 +162,43 @@ $(steps)
 $(leaked)"
 check "Apple rejecting the app stops the release before anything is stapled" "1 yes
 $gate
-$app_up" "$(release FAKE_NOTARY=Invalid) $(said 'Apple did not accept')
+$app_up" "$(with_profile FAKE_NOTARY=Invalid) $(said 'Apple did not accept')
 $(steps)"
 check "notarytool failing stops it the same way, whatever it printed" "1 yes
 $gate
-$app_up" "$(release FAKE_NOTARY_EXIT=1) $(said 'Apple did not accept')
+$app_up" "$(with_profile FAKE_NOTARY_EXIT=1) $(said 'Apple did not accept')
 $(steps)"
 check "Apple rejecting the DMG stops the release with only the app stapled" "1 yes
 $gate
 $app_up
 xcrun stapler staple macos/Yoke.app
-$dmg_up" "$(release FAKE_NOTARY_DMG=Invalid) $(said 'Apple did not accept')
+$dmg_up" "$(with_profile FAKE_NOTARY_DMG=Invalid) $(said 'Apple did not accept')
 $(steps)"
-stub "$tmp/fake/xcrun" '[ "$2" = history ] && exit 1; exit 0'
-check "a notary profile that's rejected stops it before any upload" "1 yes
-$gate" "$(release) $(said 'NOT NOTARIZED')
-$(steps)"
+check "with no terminal, the profile nobody named stops it before the gate and the build" "1 yes
+$copy
+unseen" "$(release </dev/null) $(said 'no terminal')
+$(steps)
+$(leaked)"
+# script(1) gives the run a terminal.
+export -f release
+export tmp log repo
+script -q /dev/null /bin/bash -c release </dev/null >/dev/null
+check "at a terminal, the profile needs no naming" "$staged
+" "$(steps)
+$(leaked)"
+# The first HISTORY_OK credential checks pass, and the rest fail.
+stub "$tmp/fake/xcrun" '[ "$2" = history ] || exit 0
+[ "$(grep -c "^xcrun notarytool history" "'"$log"'")" -le "${HISTORY_OK:-0}" ] || { echo "Error: no such profile" >&2; exit 1; }'
+check "rejected notary credentials stop it before the gate and the build, with Apple's reason" "1 yes yes
+$copy
+unseen" "$(with_profile) $(said 'nothing was built') $(said 'Error: no such profile')
+$(steps)
+$(leaked)"
+check "a profile that stops answering during the build stops it before any upload" "1 yes
+$gate
+" "$(with_profile HISTORY_OK=1) $(said 'NOT NOTARIZED')
+$(steps)
+$(leaked)"
 
 # macOS's bash 3.2 reads a UTF-8 byte straight after $name as part of the name, so
 # "$x…" fails under set -u. Brace such names: "${x}…".

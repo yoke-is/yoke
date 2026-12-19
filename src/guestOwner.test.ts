@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const app = vi.hoisted(() => ({ call: vi.fn(), render: vi.fn(), state: { role: "guest", joined: null as unknown, status: new Map(), relayUp: true } }));
 vi.mock("./app", () => app);
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
+const platform = vi.hoisted(() => ({ browser: false }));
+vi.mock("./platform", () => ({ get browserGuest() { return platform.browser; } }));
 
 // The panels keep their people, links, role and note in the module, so each test loads a fresh copy.
 let guestFacts: typeof import("./guest").guestFacts;
@@ -11,6 +13,7 @@ let ownerLinks: typeof import("./guestOwner").ownerLinks;
 let ownerPeople: typeof import("./guestOwner").ownerPeople;
 beforeEach(async () => {
   vi.resetModules();
+  platform.browser = false;
   app.call.mockReset();
   app.render.mockReset();
   Object.assign(app.state, { role: "guest", joined: null, status: new Map(), relayUp: true });
@@ -66,6 +69,34 @@ describe("an Owner guest's people", () => {
       app.state.joined = view(over);
       expect(guestFacts(project).textContent?.includes("Copy invite link"), JSON.stringify(over)).toBe(shown);
     }
+  });
+
+  it("lets an admitted browser Owner see the people without membership controls", async () => {
+    platform.browser = true;
+    app.state.joined = view({ access: "owner", host: { name: "DROdio", photo: "https://img.clerk.com/host" } });
+    app.call.mockResolvedValueOnce([
+      { id: "m1", name: "Sam", admitted: true, role: "owner" },
+      { id: "m2", name: "Kim", admitted: false, role: "viewer", photo: "https://img.clerk.com/kim" },
+    ]);
+    const buttons = () => [...guestFacts(project).querySelectorAll("button")];
+    expect(buttons().map(b => b.textContent)).toEqual(["See who's here", "See jobs", "Leave project…"]);
+    buttons()[0].click();
+    await settle();
+    expect(app.call.mock.calls.filter(([cmd]) => cmd === "guest_members")).toEqual([["guest_members", { id: "r", act: "list" }]]);
+    const roster = guestFacts(project);
+    expect(roster.textContent).toContain("DROdio · Owner · runs this project");
+    expect(roster.textContent).toContain("Kim · Viewer · waiting");
+    expect(buttons().map(b => b.textContent)).toEqual(["Check again", "See jobs", "Leave project…"]);
+    expect(roster.querySelector("select")).toBeNull();
+
+    for (const person of [{ access: "viewer" }, { access: "collaborator" }, { access: "owner", admitted: false }, { access: "owner", removed: true }, { access: "owner", connected: false }]) {
+      app.state.joined = view(person);
+      expect(buttons().map(b => b.textContent)).toEqual(["See jobs", "Leave project…"]);
+      expect(guestFacts(project).textContent).not.toContain("Kim");
+    }
+    app.state.joined = view({ access: "owner", member: "m3" });
+    expect(buttons().map(b => b.textContent)).toEqual(["See who's here", "See jobs", "Leave project…"]);
+    expect(guestFacts(project).textContent).not.toContain("Kim");
   });
 
   it("lists the host first, by the name and photo they share, once the people are asked for", async () => {
@@ -153,7 +184,7 @@ describe("an Owner guest's people", () => {
     app.call.mockClear();
     click(ownerPeople(yoke, "m1"), "Remove…");
     let el = ownerPeople(yoke, "m1");
-    expect(el.textContent).toContain("Remove Kim? They'd need a new invite to come back.");
+    expect(el.textContent).toContain("Remove Kim? A live secret link to this project would let them back in.");
     expect(app.call).not.toHaveBeenCalled();
     click(el, "Keep");
     el = ownerPeople(yoke, "m1");

@@ -1,77 +1,150 @@
 {
-  "version": "0.1.23",
-  "source": "ebaf977c156a1526049efa78919083c201b20bee",
+  "version": "0.1.28",
+  "source": "e2e59e3f824e97994e777c462c2c3e1569c67ba9",
   "images": [
     {
-      "id": "invite-people",
-      "file": "invite-people.png",
-      "alt": "Share the project, with an email invite and someone waiting to be admitted",
+      "id": "guest-channels",
+      "file": "guest-channels.png",
+      "alt": "An invited person’s Channels panel, open on a private channel they are in",
       "steps": [
         {
-          "text": "Choose a role and enter the person’s email address.",
-          "x": 41.3,
-          "y": 62.3
+          "text": "Only the channels this person can read are listed.",
+          "x": 26.3,
+          "y": 25.7
         },
         {
-          "text": "Select Email invite to prepare the single-use invitation.",
-          "x": 59.1,
-          "y": 62.2
-        },
-        {
-          "text": "When the person joins, admitting them sends the project key.",
-          "x": 74.8,
-          "y": 81.7
+          "text": "The open channel shows only its own messages.",
+          "x": 53.7,
+          "y": 58.2
         }
       ]
     },
     {
-      "id": "edit-profile",
-      "file": "edit-profile.png",
-      "alt": "Edit profile, with a name, photo, and Save button",
+      "id": "private-channels",
+      "file": "private-channels.png",
+      "alt": "Adding a private channel for two people, with one marked as needing the newest Yoke",
       "steps": [
         {
-          "text": "Enter the name you want people in projects to see.",
-          "x": 50,
-          "y": 60.9
+          "text": "Only you and the people chosen can read what’s said here.",
+          "x": 26.2,
+          "y": 62.1
         },
         {
-          "text": "Save your name and photo.",
-          "x": 84.3,
-          "y": 84.6
-        }
-      ]
-    },
-    {
-      "id": "connected-session",
-      "file": "connected-session.png",
-      "alt": "A connected session with its client and setup command",
-      "steps": [
-        {
-          "text": "Choose the client you use for the session.",
-          "x": 35.9,
-          "y": 21.2
+          "text": "Choose who can read it.",
+          "x": 21.2,
+          "y": 48.1
         },
         {
-          "text": "Copy the setup command and run it in the session’s working folder.",
-          "x": 92.3,
+          "text": "Someone whose Yoke can’t read it yet is marked.",
+          "x": 29,
           "y": 52.3
         }
       ]
     },
     {
-      "id": "named-products",
-      "file": "named-products.png",
-      "alt": "The Add a product form on Deploy",
+      "id": "channel-agents",
+      "file": "channel-agents.png",
+      "alt": "Changing which agents a channel holds, beside the list of that channel’s agents",
       "steps": [
         {
-          "text": "Give the product a name.",
-          "x": 26.8,
-          "y": 39.9
+          "text": "Tick the agents this channel holds, then Save.",
+          "x": 21.2,
+          "y": 40
         },
         {
-          "text": "Choose the folder containing its built site.",
-          "x": 17.8,
-          "y": 49.6
+          "text": "The panel lists only this channel’s agents.",
+          "x": 83.7,
+          "y": 24.6
+        }
+      ]
+    },
+    {
+      "id": "mention-menu",
+      "file": "mention-menu.png",
+      "alt": "The message box’s @ menu, with people, agents, chats and tasks in groups",
+      "steps": [
+        {
+          "text": "Type @, and what you can name is grouped by what it is.",
+          "x": 30.4,
+          "y": 7.1
+        },
+        {
+          "text": "Each row says what it is. Pick one, or keep typing to narrow the list.",
+          "x": 35.9,
+          "y": 12.3
+        }
+      ]
+    },
+    {
+      "id": "board-facets",
+      "file": "board-facets.png",
+      "alt": "The Board filtered to high-risk tasks, with the choice shown as a purple pill",
+      "steps": [
+        {
+          "text": "Filter by size, priority or risk.",
+          "x": 27.7,
+          "y": 27.6
+        },
+        {
+          "text": "Each choice is a pill. Press × to drop it.",
+          "x": 58,
+          "y": 27.6
+        }
+      ]
+    },
+    {
+      "id": "connect-linear",
+      "file": "connect-linear.png",
+      "alt": "Connecting a project’s Board to Linear, with the project or team to show",
+      "steps": [
+        {
+          "text": "Paste a Linear personal API key. It’s kept in this Mac’s Keychain.",
+          "x": 50,
+          "y": 45.4
+        },
+        {
+          "text": "Choose one project, or a whole team.",
+          "x": 50,
+          "y": 75.1
+        },
+        {
+          "text": "Your Beads tasks stay, and you can switch back.",
+          "x": 49.8,
+          "y": 27.4
+        }
+      ]
+    },
+    {
+      "id": "autonomy-from-settings",
+      "file": "autonomy-from-settings.png",
+      "alt": "An agent’s row, open, saying its autonomy is YOLO, from Settings",
+      "steps": [
+        {
+          "text": "An agent with no level of its own follows Settings → Autonomy.",
+          "x": 72.9,
+          "y": 53.3
+        },
+        {
+          "text": "To give one agent its own level, use its ⋯ menu.",
+          "x": 92.9,
+          "y": 34
+        }
+      ]
+    },
+    {
+      "id": "local-web",
+      "file": "local-web.png",
+      "alt": "The Project registry, with Local web’s Open Yoke and Open Plow",
+      "steps": [
+        {
+          "text": "Open this Mac’s projects in your browser.",
+          "x": 42.1,
+          "y": 89.7
+        },
+        {
+          "text": "Label the project Local, Staging or Prod.",
+          "x": 36.3,
+          "y": 75.1
         }
       ]
     }

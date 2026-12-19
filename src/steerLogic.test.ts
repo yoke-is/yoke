@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { STEER_MAX, steerRefusal } from "./steerLogic";
+import { STEER_MAX, mayCancel, steerRefusal, OWNER_STEER_HELD } from "./steerLogic";
 import type { Target } from "./thread";
 
 const cook = (body: string): Target => ({ kind: "cook", project: "p", cook: "eng1", label: "Builder", body });
@@ -18,8 +18,8 @@ describe("steerRefusal", () => {
     expect(steerRefusal("host", cook("x".repeat(STEER_MAX)))).toMatchObject({ cook: "eng1" });
   });
 
-  it("lets an Owner guest steer, and refuses other guests and windows in no room", () => {
-    expect(steerRefusal("guest", cook("go"), undefined, "owner")).toEqual({ project: "p", cook: "eng1", body: "go" });
+  it("refuses every guest, an Owner because the host approves their requests first, and windows in no room", () => {
+    expect(steerRefusal("guest", cook("go"), undefined, "owner")).toBe(OWNER_STEER_HELD);
     for (const access of ["collaborator", "viewer", undefined]) expect(steerRefusal("guest", cook("go"), undefined, access)).toMatch(/^Only an Owner can steer/);
     expect(steerRefusal("fresh", cook("go"), undefined, "owner")).toMatch(/^Only an Owner can steer/);
   });
@@ -28,7 +28,7 @@ describe("steerRefusal", () => {
     const refused = "Only an Owner can steer an agent. Press Enter to send it to the Concierge.";
     const said = (role: "host" | "guest" | "fresh", access?: string) => steerRefusal(role, cook("go"), undefined, access);
     expect(said("host")).toMatchObject({ body: "go" });
-    expect(said("guest", "owner")).toMatchObject({ body: "go" });
+    expect(said("guest", "owner")).toBe(OWNER_STEER_HELD);
     expect(said("guest", "collaborator")).toBe(refused);
     expect(said("guest", "viewer")).toBe(refused);
     expect(said("fresh")).toBe(refused);
@@ -45,5 +45,31 @@ describe("steerRefusal", () => {
     expect(steerRefusal("host", cook("go"), "  ")).toMatchObject({ body: "go" });
     expect(steerRefusal("host", cook("one\ntwo"))).toMatch(/one line/);
     expect(steerRefusal("host", cook("x".repeat(STEER_MAX + 1)))).toMatch(/one line/);
+  });
+});
+
+describe("mayCancel", () => {
+  const room = { access: "collaborator", admitted: true, removed: false, deleted: false, left_org: false };
+  it("offers Cancel in a project this Mac runs", () => {
+    expect(mayCancel("host", null)).toBe(true);
+  });
+  it.each(["owner", "collaborator"])("offers it to an admitted %s in a joined project", (access) => {
+    expect(mayCancel("guest", { ...room, access })).toBe(true);
+  });
+  it.each([
+    ["a Viewer", { access: "viewer" }],
+    ["someone without a role from an older Yoke", { access: undefined }],
+    ["someone not let in yet", { admitted: false }],
+    ["someone removed", { removed: true }],
+    ["someone out of the organization", { removed: true, left_org: true }],
+    ["someone whose project stopped being shared", { removed: true, deleted: true }],
+  ])("doesn't offer it to %s", (_, change) => {
+    expect(mayCancel("guest", { ...room, ...change })).toBe(false);
+  });
+  it("doesn't offer it in the browser, which can't ask the project owner's Yoke yet", () => {
+    expect(mayCancel("guest", room, true)).toBe(false);
+  });
+  it("doesn't offer it before the Mac has chosen to host or join", () => {
+    expect(mayCancel("fresh", room)).toBe(false);
   });
 });
