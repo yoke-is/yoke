@@ -55,10 +55,23 @@ impl Shared {
     }
 }
 
+/// The login shell whose PATH agents get: `shell` (the node's `SHELL`) when set, else the one in
+/// the account's password entry, since launchd starts the node without `SHELL`.
+pub fn agents_shell(shell: Option<String>) -> String {
+    shell
+        .filter(|s| !s.is_empty())
+        .or_else(|| crate::terminal::account_shell().map(|p| p.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
+/// Printed before the login shell's PATH, so what its profile prints (a banner, an nvm notice)
+/// isn't taken for it.
+const PATH_MARK: &str = "__YOKE_AGENT_PATH__=";
+
 /// The PATH agents start with: the person's login shell's PATH, as Kitchen's agents get it, so
 /// the runtime and the tools its commands run are found where the person installed them; else
-/// `inherited`. Either way followed by `tools`' folders it doesn't already have. A shell other
-/// than sh, bash, zsh or ksh isn't asked.
+/// `inherited`. Either way followed by `tools`' folders it doesn't already have, and with only
+/// absolute folders kept. A shell other than sh, bash, zsh or ksh isn't asked.
 pub fn agents_path(shell: &str, inherited: &str, tools: &str) -> String {
     let known = matches!(
         Path::new(shell).file_name().and_then(|n| n.to_str()),
@@ -66,7 +79,10 @@ pub fn agents_path(shell: &str, inherited: &str, tools: &str) -> String {
     );
     let login = known
         .then(|| {
-            let args = ["-lc".to_string(), r#"printf '%s' "$PATH""#.to_string()];
+            let args = [
+                "-lc".to_string(),
+                format!(r#"printf '\n{PATH_MARK}%s\n' "$PATH""#),
+            ];
             crate::exec::run(crate::exec::Spec {
                 program: shell,
                 args: &args,
@@ -76,8 +92,16 @@ pub fn agents_path(shell: &str, inherited: &str, tools: &str) -> String {
                 timeout: Duration::from_secs(10),
             })
             .ok()
-            .filter(|o| o.success() && !o.stdout.trim().is_empty())
-            .map(|o| o.stdout.trim().to_string())
+            .filter(|o| o.success())
+            .and_then(|o| {
+                o.stdout
+                    .lines()
+                    .rev()
+                    .find_map(|l| l.strip_prefix(PATH_MARK))
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_string)
+            })
         })
         .flatten();
     let mut dirs: Vec<&str> = Vec::new();
@@ -87,7 +111,8 @@ pub fn agents_path(shell: &str, inherited: &str, tools: &str) -> String {
         .split(':')
         .chain(tools.split(':'))
     {
-        if !d.is_empty() && !dirs.contains(&d) {
+        // Only absolute folders: '.' or a relative one would resolve against each agent's own folder.
+        if d.starts_with('/') && !dirs.contains(&d) {
             dirs.push(d);
         }
     }

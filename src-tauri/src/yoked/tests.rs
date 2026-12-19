@@ -1049,6 +1049,40 @@ fn agents_get_the_login_path_else_the_nodes_own_then_the_tools() {
     assert!(p.ends_with(":/k") && p.contains("/usr/bin"), "{p}");
 }
 
+#[test]
+fn agents_path_takes_only_the_marked_line_of_a_chatty_login_shell() {
+    let d = tempfile::tempdir().unwrap();
+    // A login shell whose profile prints a banner before and a note after, as nvm or a motd does.
+    let shell = d.path().join("zsh");
+    fs::write(
+        &shell,
+        "#!/bin/sh\necho 'Welcome: nvm is out of date'\nPATH=/login/bin:/usr/bin\nexport PATH\nshift\neval \"$1\"\necho 'bye'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&shell, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let p = super::agents_path(shell.to_str().unwrap(), "/from-node", "/k");
+    assert_eq!(p, "/login/bin:/usr/bin:/k");
+}
+
+#[test]
+fn agents_path_drops_relative_entries() {
+    assert_eq!(
+        super::agents_path("/usr/bin/false", "/a:.:bin::./x:/b", "/k:tools"),
+        "/a:/b:/k"
+    );
+}
+
+#[test]
+fn agents_shell_is_the_accounts_when_shell_is_unset() {
+    assert_eq!(super::agents_shell(Some("/bin/bash".into())), "/bin/bash");
+    let account = crate::terminal::account_shell().expect("this account has a login shell");
+    assert_eq!(super::agents_shell(None), account.to_string_lossy());
+    assert_eq!(
+        super::agents_shell(Some(String::new())),
+        account.to_string_lossy()
+    );
+}
+
 /// A process leading its own session, not this test's child (as an agent from before a restart
 /// isn't the restarted node's), running `script` in `home`; saved in `agents.json` as running
 /// agent a1.

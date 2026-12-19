@@ -60,7 +60,7 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
     });
     let kitchen: Arc<dyn kitchen::Kitchen> = Arc::new(kitchen::Local { path: path.clone() });
     let agents_path = yoked::agents_path(
-        &std::env::var("SHELL").unwrap_or_default(),
+        &yoked::agents_shell(std::env::var("SHELL").ok()),
         &std::env::var("PATH").unwrap_or_default(),
         &path,
     );
