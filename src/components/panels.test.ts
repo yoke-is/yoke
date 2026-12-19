@@ -805,6 +805,40 @@ describe("remote agents", () => {
       expect([...folded.querySelectorAll(".agent .now")].map((n) => n.textContent)).toEqual(["Blocked: permission prompt", "Blocked: permission prompt"]);
     });
 
+    it("keeps an agent waiting on the person's answer shown under a folded person or Mac", async () => {
+      const { chat } = await import("../chat");
+      chat.threads.set("p", [{ type: "posted", id: "o1", at: 1, file: "o1.md", text: "<!-- yoke:needs-answer -->\nWhich account should I bill?" }] as never);
+      try {
+        const { agentsPanel } = await import("./agentsPanel");
+        click(toggle(agentsPanel(p as never), "Agents on This Mac"));
+        expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "Concierge", "@ Pool House iMac", "AP"]);
+        click(toggle(agentsPanel(p as never), "DROdio's agents"));
+        const folded = agentsPanel(p as never);
+        expect(lines(folded)).toEqual(["# DROdio", "Concierge"]);
+        expect(folded.querySelector(".agent")!.classList.contains("mark-red")).toBe(true);
+      } finally {
+        chat.threads.delete("p");
+      }
+    });
+
+    it("keeps an agent whose task needs the person shown under a folded person or Mac, here and on another Mac", async () => {
+      const { chat } = await import("../chat");
+      chat.beadClaims.set("p", new Map([["ada", "yoke-x"]]));
+      chat.beadNeedsYou.set("p", new Set(["yoke-x"]));
+      chat.beadClaims.set("ph", new Map([["sous", "yoke-y"]]));
+      chat.beadNeedsYou.set("ph", new Set(["yoke-y"]));
+      try {
+        const { agentsPanel } = await import("./agentsPanel");
+        click(toggle(agentsPanel(p as never), "Agents on This Mac"));
+        click(toggle(agentsPanel(p as never), "Agents on Pool House iMac"));
+        expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "  ada", "@ Pool House iMac", "AP"]);
+        click(toggle(agentsPanel(p as never), "DROdio's agents"));
+        expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "  ada", "AP"]);
+      } finally {
+        for (const id of ["p", "ph"]) { chat.beadClaims.delete(id); chat.beadNeedsYou.delete(id); }
+      }
+    });
+
     it("keeps a Mac that can't be reached shown under a folded person, and its note under its own fold", async () => {
       app.state.status.set("ph", { kind: "unreachable", message: "ssh: No route to host" });
       const { agentsPanel } = await import("./agentsPanel");

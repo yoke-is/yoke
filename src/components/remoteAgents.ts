@@ -2,7 +2,8 @@
 // shown in every project this Mac hosts. Opening one shows its chat, as selecting a project does.
 
 import { call, loadProjects, removeProject, select, setMode, showNotice, state } from "../app";
-import { conciergeName, heldLine } from "../agentLogic";
+import { conciergeName } from "../agentLogic";
+import { owesPerson } from "./agentColor";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { isRemote, isRemoteAgent, isUnreachable, orderAgents, type AgentState, type Project, type UiError } from "../logic";
@@ -53,7 +54,8 @@ export function thisMacHead(p: Project): HTMLElement {
 }
 
 /** Status is already polled for every project; read task facts without opening its chat. Folded,
- *  only its held agents, or why its agents can't be read, are listed, and nothing otherwise. */
+ *  only its agents marked red or amber, or why its agents can't be read, are listed, and nothing
+ *  otherwise. */
 function remoteCooks(r: Project, agentRow: AgentRowOf, folded = false): HTMLElement | null {
   const st = state.status.get(r.id);
   const wrap = (...children: HTMLElement[]) => atDepth(h("li", { class: "remote-cooks" }, ...children), 2);
@@ -66,14 +68,14 @@ function remoteCooks(r: Project, agentRow: AgentRowOf, folded = false): HTMLElem
   // The Mac's lead is drawn as this Mac's is, with its agents nested under it.
   const all = orderAgents(st.agents);
   const lead = all.some((a) => a.role === "sous");
-  const shown = folded ? all.filter((a) => heldLine(a)) : all;
-  if (!shown.length) return null;
-  const rows = shown.map((a) => {
+  const rows = all.flatMap((a) => {
     const row = agentRow(r, a);
+    if (folded && !owesPerson(row)) return [];
     const child = lead && a.role !== "sous";
     if (child) row.classList.add("agent-child");
-    return atDepth(row, child ? 1 : 0);
+    return [atDepth(row, child ? 1 : 0)];
   });
+  if (!rows.length) return null;
   return wrap(h("ul", { class: "agents remote-cook-list", "aria-label": `Agents on ${r.name}` }, ...rows));
 }
 

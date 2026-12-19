@@ -28,3 +28,9 @@ export function markColor(p: Project, a: AgentState, borrowed?: { bead: string; 
   const task = { ...facts, asked: askers.has(a.role === "sous" ? CONCIERGE : a.name) };
   return { color: agentColor(a, task), why: colorWhy(a, task) };
 }
+
+/** A drawn agent row whose mark asks for someone: red (held, asking, or its task needs you) or
+ *  amber (its task is blocked). A folded tree level still lists these. */
+export function owesPerson(row: HTMLElement): boolean {
+  return row.classList.contains("mark-red") || row.classList.contains("mark-amber");
+}

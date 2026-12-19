@@ -11,7 +11,7 @@ const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
 const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 const lines = (panel) => panel.locator('.owner-head, .mac-head, .agent').evaluateAll((els) => els.map((el) => {
   const name = (el.querySelector('.owner-name') ?? el.querySelector('.name'))?.textContent.trim();
-  return { kind: el.classList.contains('owner-head') ? 'person' : el.classList.contains('mac-head') ? 'mac' : el.classList.contains('agent-child') ? 'agent' : 'lead', name, x: el.getBoundingClientRect().left };
+  return { kind: el.classList.contains('owner-head') ? 'person' : el.classList.contains('mac-head') ? 'mac' : el.classList.contains('agent-child') ? 'agent' : 'lead', name, x: el.getBoundingClientRect().left, owes: el.classList.contains('mark-red') || el.classList.contains('mark-amber') };
 }));
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
@@ -39,11 +39,14 @@ try {
     for (const label of [`${all[0].name}'s agents`, 'Agents on This Mac', 'Agents on Pool House iMac']) {
       assert.equal(await panel.locator(`button.tree-caret[aria-label="${label}"]`).getAttribute('aria-expanded'), 'true', `${label} doesn't start open`);
     }
-    // Fold every person: only their rows are left.
+    // Fold every person: only their rows are left, and the agents whose red or amber mark asks for someone.
     for (const b of await panel.locator('.owner-head button.tree-caret').all()) await b.click();
     await page.waitForTimeout(300);
     const folded = await lines(panel);
-    assert.deepEqual(folded.map((l) => l.kind), folded.map(() => 'person'), `rows other than people under folded people: ${folded.map((l) => l.name)}`);
+    const extra = folded.filter((l) => l.kind !== 'person' && !l.owes);
+    assert.deepEqual(extra, [], `rows other than people, or agents asking for someone, under folded people: ${extra.map((l) => l.name)}`);
+    const kept = all.filter((l) => l.owes).map((l) => l.name);
+    assert.deepEqual(folded.filter((l) => l.owes).map((l) => l.name), kept, 'a folded person hides an agent whose mark asks for someone');
     assert.ok(folded.length >= 1);
     await panel.screenshot({ path: `${out}/agents-tree-closed${tag}.png` });
     await open();
