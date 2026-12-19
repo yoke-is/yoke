@@ -33,7 +33,7 @@ const found = new Map<string, string>();
 function destinations(): PaletteEntry[] {
   const entries: PaletteEntry[] = [];
   for (const p of state.projects) {
-    entries.push({ id: `project:${p.id}`, label: p.name, detail: `Project · ${p.kitchen.host === "local" ? "This Mac" : p.kitchen.host}`, keywords: `${p.subtitle ?? ""} ${p.folder}`, target: { kind: "project", project: p.id } });
+    entries.push({ id: `project:${p.id}`, label: p.name, detail: p.kitchen.host === "local" ? "" : p.kitchen.host, keywords: `${p.subtitle ?? ""} ${p.folder}`, target: { kind: "project", project: p.id } });
     const st = state.status.get(p.id);
     if (roleIn(p.id) === "host" && st && typeof st === "object" && "agents" in st) for (const a of st.agents) {
       entries.push({ id: `agent:${p.id}:${a.name}`, label: agentName(p, a, agents.aliases[p.id]), detail: `${p.name} · ${stateWord(a)}`, keywords: `${a.name} ${a.backend ?? ""}`, target: { kind: "agent", project: p.id, agent: a.name } });

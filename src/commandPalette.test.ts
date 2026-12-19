@@ -190,3 +190,8 @@ it("the sidebar's Search is a magnifier with its ⌘K hint, and opens the palett
   b.click();
   expect(input()).not.toBeNull();
 });
+it("names a project's Mac only when it is another Mac, with no word Project", () => {
+  openCommandPalette();
+  const projects = [...document.querySelectorAll('[aria-label="Projects"] .command-option')];
+  expect(projects.map((r) => [r.querySelector(".command-option-label")!.textContent, r.querySelector(".command-option-detail")!.textContent])).toEqual([["Yoke", ""], ["Pool House iMac", "imac"]]);
+});

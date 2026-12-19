@@ -77,7 +77,8 @@ describe("the composer's @ menu", () => {
     const { type, groups, rows } = await load();
     await type("@");
     expect(groups()).toEqual(["People", "Agents", "Chats", "Epics", "Tasks", "Library", "Memories", "Projects"]);
-    expect(rows()).toEqual(expect.arrayContaining(["#General Chat", "@epic-msd7 Epic", "@task-msd7.1 Task", "Roadmap notes Pasted text · Yesterday", "Ship the weekly build on Fridays Memory", "Site Project · @Sitey"]));
+    expect(rows()).toEqual(expect.arrayContaining(["#General Chat", "@epic-msd7 Epic", "@task-msd7.1 Task", "Roadmap notes Pasted text · Yesterday", "Ship the weekly build on Fridays", "Site"]));
+    expect(rows().join("\n")).not.toMatch(/Memory|Project ·|person here/);
     expect(document.querySelectorAll(".mentions .mention-row svg.icon")).toHaveLength(document.querySelectorAll(".mentions .mention-row").length);
   });
 

@@ -142,7 +142,7 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   const memories: Choice[] = data.memories.flatMap((m) => {
     const id = memoryId({ project: pid, source: "saved", storageId: m.key });
     if (!matchesWords(query, m.text, id)) return [];
-    return [{ kind: "memories" as const, insert: `${id} `, name: memoryName(m.text), detail: m.said ? `Memory · ${shortDate(m.said.at, now)}` : "Memory" }];
+    return [{ kind: "memories" as const, insert: `${id} `, name: memoryName(m.text), detail: m.said ? shortDate(m.said.at, now) : "" }];
   });
   const guest = isGuestIn(current?.id);
   const knownCooks = !current ? [] : guest
@@ -169,7 +169,7 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   // The host's other projects on this Mac, each by its Concierge, which a mention sends to.
   const others = ownProjects().filter((x) => x.id !== current?.id && !isRemoteAgent(x));
   const projects: Choice[] = completions(query, others.flatMap((x) => mentionables([x]).slice(0, 1)))
-    .map((c) => ({ kind: "projects", insert: `@${c.handle} `, name: state.projects.find((x) => x.id === c.project)?.name ?? `@${c.handle}`, detail: `Project · @${c.handle}` }));
+    .map((c) => ({ kind: "projects", insert: `@${c.handle} `, name: state.projects.find((x) => x.id === c.project)?.name ?? `@${c.handle}`, detail: "" }));
   return { people, agents: [...kitchens, ...cooks, ...bots], chats, epics, tasks, library, memories, projects };
 }
 
@@ -181,8 +181,8 @@ function groupChoices(p: Project, query: string, agents: boolean): Choice[] {
     .map((m) => ({ kind: "people", insert: `@${m.handle} `, name: `@${m.handle}`, detail: m.label }));
 }
 
-/** The project's people whose handle starts with `query`, each once, by the handle the chat shows
- *  as theirs; the writer last, to leave themself a reminder. */
+/** The project's people whose handle starts with `query`, each once, shown by full name and
+ *  inserted as the handle the chat shows as theirs; the writer last, to leave themself a reminder. */
 function personChoices(p: Project, query: string): Choice[] {
   const q = mentionKey(query);
   const seen = new Set<string>();
@@ -190,8 +190,7 @@ function personChoices(p: Project, query: string): Choice[] {
   return [...people.filter((m) => !m.person.self), ...people.filter((m) => m.person.self)].flatMap((m) => {
     if (!mentionKey(m.handle).startsWith(q) || seen.has(m.label.toLowerCase())) return [];
     seen.add(m.label.toLowerCase());
-    const detail = m.person.self ? "You" : m.handle === m.label ? "Person here" : `${m.label}, person here`;
-    return [{ kind: "people" as const, insert: `@${m.handle} `, name: `@${m.handle}`, detail }];
+    return [{ kind: "people" as const, insert: `@${m.handle} `, name: m.label, detail: m.person.self ? "You" : "" }];
   });
 }
 
@@ -734,7 +733,7 @@ function build(): Built {
         const items = g.items.map((c) => {
           const index = n++;
           const li = h("li", { role: "option", class: "mention-row", "data-kind": c.kind },
-            icon(KIND_ICONS[c.kind], 15), h("div", { class: "mention-text" }, h("b", {}, c.name), " ", h("span", {}, c.detail)));
+            icon(KIND_ICONS[c.kind], 15), h("div", { class: "mention-text" }, h("b", {}, c.name), ...(c.detail ? [" ", h("span", {}, c.detail)] : [])));
           li.addEventListener("mousedown", (e) => {
             e.preventDefault();
             pick(index);
