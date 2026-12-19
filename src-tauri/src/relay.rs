@@ -2318,6 +2318,7 @@ mod tests {
                 id: "m1".into(),
                 name: "Sam".into(),
                 role: crate::room::RoomRole::Owner,
+                admitted: true,
                 ..Default::default()
             },
             Member {
