@@ -139,24 +139,43 @@ pub(crate) struct MemoryChoice {
     pub provider: Memories,
     #[serde(default)]
     memorycloud: String,
+    #[serde(default)]
+    endpoint: String,
+    #[serde(default)]
+    memorystack: String,
 }
 pub(crate) fn change_memory(store: &Store, id: &str, choice: MemoryChoice) -> Result<()> {
     let to = choice.provider;
     let local = |m| matches!(m, Memories::Beads | Memories::Markdown);
     let before = store.storage(id)?.memories;
-    if !(local(before) || before == Memories::MemoryCloud)
-        || !(local(to) || (to == Memories::MemoryCloud && local(before)))
-    {
+    // Hosted re-keys and Postgres stay out until they have their own flow.
+    let allowed = match before {
+        Memories::Beads | Memories::Markdown => {
+            local(to) || matches!(to, Memories::MemoryCloud | Memories::MemoryStack)
+        }
+        Memories::MemoryCloud => local(to),
+        Memories::MemoryStack => local(to) || to == Memories::MemoryStack,
+        Memories::Postgres => false,
+    };
+    if !allowed {
         return Err(refused(
             "This project already has a remote memory provider.",
         ));
     }
     let new = Credentials {
         memorycloud: choice.memorycloud,
+        endpoint: choice.endpoint,
+        memorystack: choice.memorystack,
         ..Default::default()
     };
     if to == Memories::MemoryCloud {
         list(store.dir(), id, &new)?;
+    }
+    if to == Memories::MemoryStack {
+        // Validate before any network call, then prove the new credentials
+        // can list this project's memories before anything is saved.
+        validate_stack(&new)?;
+        memories::list_stack(store.dir(), id, &new)?;
     }
     store.change_storage(
         id,
@@ -184,10 +203,16 @@ pub(crate) fn change_memory(store: &Store, id: &str, choice: MemoryChoice) -> Re
                 .remote(),
                 save,
                 |c| {
-                    if to == Memories::MemoryCloud {
-                        c.memorycloud = new.memorycloud;
-                    } else {
-                        c.memorycloud.clear();
+                    c.memorycloud.clear();
+                    c.endpoint.clear();
+                    c.memorystack.clear();
+                    match to {
+                        Memories::MemoryCloud => c.memorycloud = new.memorycloud,
+                        Memories::MemoryStack => {
+                            c.endpoint = new.endpoint;
+                            c.memorystack = new.memorystack;
+                        }
+                        _ => {}
                     }
                 },
             )

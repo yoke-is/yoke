@@ -269,6 +269,161 @@ fn memorystack_reads_every_page_and_rejects_a_failed_or_foreign_list() {
 }
 
 #[test]
+fn memorystack_imports_edits_and_deletes_only_verified_records() {
+    let empty = ("200 OK", r#"{"success":true,"results":[]}"#);
+    let one = (
+        "200 OK",
+        r#"{"success":true,"results":[{"id":"m_1","metadata":{"yoke_project":"P","yoke_key":"color"},"content":"Ink"}]}"#,
+    );
+    let (endpoint, rx) = responses(vec![
+        empty,
+        ("200 OK", r#"{"success":true,"imported":1,"failed":0}"#),
+        empty,
+        ("200 OK", r#"{"success":true,"imported":0,"failed":1}"#),
+        one,
+        ("200 OK", r#"{"success":true}"#),
+        one, // a restore conflict stops before any write
+        one,
+        ("200 OK", r#"{"success":true}"#),
+        empty, // deleting a missing key stops before any write
+    ]);
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().into());
+    let id = "P";
+    store
+        .add_with_storage(
+            id.into(),
+            "Project",
+            "/folder",
+            KitchenRef {
+                host: "local".into(),
+                name: "example".into(),
+            },
+            Plan {
+                memories: Memories::MemoryStack,
+                ..Plan::default()
+            },
+        )
+        .unwrap();
+    let c = Credentials {
+        endpoint,
+        memorystack: "example".into(),
+        ..Default::default()
+    };
+    keychain::set(SERVICE, id, &serde_json::to_vec(&c).unwrap()).unwrap();
+    assert!(save_memory(&store, id, "color", "Ink", false).unwrap());
+    assert!(save_memory(&store, id, "color", "Ink", false).is_err());
+    assert!(save_memory(&store, id, "color", "Blue", false).unwrap());
+    assert!(save_memory(&store, id, "color", "Blue", true).is_err());
+    assert!(delete_memory(&store, id, "color").unwrap());
+    assert!(delete_memory(&store, id, "color").is_err());
+    let sent: Vec<String> = rx.try_iter().collect();
+    assert_eq!(sent.len(), 10);
+    assert!(sent[1].starts_with("POST /memories/import"));
+    for needle in [r#""user_id":"P""#, r#""yoke_key":"color""#, "Bearer example"] {
+        assert!(sent[1].contains(needle), "{needle}");
+    }
+    assert!(sent[5].starts_with("PATCH /memories/m_1"));
+    assert!(sent[8].starts_with("DELETE /memories/m_1"));
+    for listed in [0, 2, 4, 6, 7, 9] {
+        assert!(sent[listed].starts_with("GET /memories?"), "{listed}");
+    }
+}
+
+#[test]
+fn memory_provider_matrix_guards_connect_rekey_and_disconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().into());
+    let choice = |s: &str| serde_json::from_str::<MemoryChoice>(s).unwrap();
+    let hosted = |id: &str, memories, credentials: &Credentials| {
+        store
+            .add_with_storage(
+                id.into(),
+                "Project",
+                "/folder",
+                KitchenRef {
+                    host: "local".into(),
+                    name: "example".into(),
+                },
+                Plan {
+                    memories,
+                    tasks: Tasks::Postgres,
+                    ..Plan::default()
+                },
+            )
+            .unwrap();
+        keychain::set(SERVICE, id, &serde_json::to_vec(credentials).unwrap()).unwrap();
+    };
+    let p = project(&store, Setup::default());
+    assert!(change_memory(&store, &p.id, choice(r#"{"provider":"postgres"}"#)).is_err());
+    hosted(
+        "stacked",
+        Memories::MemoryStack,
+        &Credentials {
+            database: "postgresql://localhost/x".into(),
+            endpoint: "https://ms.example/api/v1".into(),
+            memorystack: "sk\u{5f}fixture".into(),
+            ..Default::default()
+        },
+    );
+    hosted(
+        "clouded",
+        Memories::MemoryCloud,
+        &Credentials {
+            memorycloud: "fixture".into(),
+            ..Default::default()
+        },
+    );
+    // Hosted-to-hosted moves and the hosted re-key are refused whatever is supplied.
+    for (id, to) in [
+        ("clouded", "memorycloud"),
+        ("clouded", "memorystack"),
+        ("stacked", "memorycloud"),
+    ] {
+        let full = format!(
+            r#"{{"provider":"{to}","memorycloud":"k","endpoint":"https://ms.example/api/v1","memorystack":"k"}}"#
+        );
+        let err = change_memory(&store, id, choice(&full)).unwrap_err();
+        assert!(err.to_string().contains("remote memory provider"), "{id} -> {to}");
+    }
+    // Validation precedes any network call; an empty re-key cannot wipe a working connection.
+    for body in [
+        r#"{"provider":"memorystack"}"#,
+        r#"{"provider":"memorystack","endpoint":"http://127.0.0.1:9","memorystack":"k"}"#,
+    ] {
+        let err = change_memory(&store, &p.id, choice(body)).unwrap_err();
+        assert!(err.to_string().contains("HTTPS"));
+        assert!(change_memory(&store, "stacked", choice(body)).is_err());
+    }
+    // A failed probe leaves the plan and Keychain untouched.
+    let probe = r#"{"provider":"memorystack","endpoint":"https://127.0.0.1:9","memorystack":"k"}"#;
+    assert!(change_memory(&store, &p.id, choice(probe)).is_err());
+    assert_eq!(store.storage(&p.id).unwrap().memories, Memories::Beads);
+    assert!(keychain::get(SERVICE, &p.id).unwrap().is_none());
+    assert!(change_memory(&store, "stacked", choice(probe)).is_err());
+    let kept: Credentials =
+        serde_json::from_slice(&keychain::get(SERVICE, "stacked").unwrap().unwrap()).unwrap();
+    assert_eq!(kept.endpoint, "https://ms.example/api/v1");
+    // Disconnecting clears only MemoryStack's fields and logs the change without the key.
+    change_memory(&store, "stacked", choice(r#"{"provider":"beads"}"#)).unwrap();
+    assert_eq!(store.storage("stacked").unwrap().memories, Memories::Beads);
+    let left: Credentials =
+        serde_json::from_slice(&keychain::get(SERVICE, "stacked").unwrap().unwrap()).unwrap();
+    assert_eq!(left.database, "postgresql://localhost/x");
+    assert!(left.endpoint.is_empty() && left.memorystack.is_empty());
+    let file = std::fs::read_to_string(dir.path().join("projects.json")).unwrap();
+    assert!(file.contains("memory_changes"));
+    assert!(file.contains("memorystack"));
+    assert!(!file.contains("fixture"));
+    // A window that still believes the old provider is refused.
+    assert!(store
+        .with_memory::<()>("stacked", Memories::MemoryStack, || panic!(
+            "stale provider"
+        ))
+        .is_err());
+}
+
+#[test]
 fn webdav_does_not_checkpoint_an_unconfirmed_write() {
     let (archive_url, rx) = responses(vec![
         ("200 OK", "login"),

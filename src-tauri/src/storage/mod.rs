@@ -143,6 +143,16 @@ fn secure_url(s: &str) -> bool {
     })
 }
 
+// One rule for creation and for connecting an existing project.
+fn validate_stack(c: &Credentials) -> Result<()> {
+    if c.memorystack.trim().is_empty() || !secure_url(&c.endpoint) {
+        return Err(refused(
+            "Enter a trusted MemoryStack HTTPS API address and key.",
+        ));
+    }
+    Ok(())
+}
+
 impl Setup {
     fn validate(&self) -> Result<()> {
         let c = &self.credentials;
@@ -162,12 +172,8 @@ impl Setup {
         if self.plan.memories == Memories::MemoryCloud {
             cloud::validate(c)?;
         }
-        if self.plan.memories == Memories::MemoryStack
-            && (c.memorystack.trim().is_empty() || !secure_url(&c.endpoint))
-        {
-            return Err(refused(
-                "Enter a trusted MemoryStack HTTPS API address and key.",
-            ));
+        if self.plan.memories == Memories::MemoryStack {
+            validate_stack(c)?;
         }
         if self.plan.chat == Chat::WebDav
             && (!secure_url(&c.archive)

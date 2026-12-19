@@ -448,6 +448,64 @@ describe("the Memory view", () => {
     } finally { gated = null; }
   });
 
+  it("connects a self-hosted MemoryStack only once the address and key are valid", async () => {
+    memory = { state: "no_key" };
+    const el = await drawn();
+    [...el.querySelectorAll("button")].find(b => b.textContent === "Connect Memory Stack")!.click();
+    const dialog = document.querySelector("dialog.project-registry")!;
+    const provider = dialog.querySelector<HTMLSelectElement>('[aria-label="Memory provider"]')!;
+    provider.value = "memorystack";
+    provider.dispatchEvent(new Event("change"));
+    expect(dialog.textContent).toContain("MemoryStack user_id · p1");
+    const endpoint = dialog.querySelector<HTMLInputElement>('[aria-label="Trusted MemoryStack API address"]')!;
+    const key = dialog.querySelector<HTMLInputElement>('[aria-label="MemoryStack API key"]')!;
+    const confirm = dialog.querySelector<HTMLButtonElement>("button.primary")!;
+    confirm.click();
+    await flush();
+    expect(calls.some(([c]) => c === "change_memory_provider")).toBe(false);
+    expect(dialog.querySelector('[role="status"]')!.textContent).toBe("Enter your MemoryStack HTTPS address and API key.");
+    endpoint.value = "http://ms.example/api/v1";
+    key.value = "fixture";
+    confirm.click();
+    await flush();
+    expect(calls.some(([c]) => c === "change_memory_provider")).toBe(false);
+    endpoint.value = "https://ms.example/api/v1";
+    confirm.click();
+    await flush();
+    expect(calls).toContainEqual(["change_memory_provider", { id: "p1", provider: "beads", choice: { provider: "memorystack", endpoint: "https://ms.example/api/v1", memorystack: "fixture" } }]);
+  });
+
+  it("manages a self-hosted MemoryStack project: a new address and key, or back to local", async () => {
+    memory = { state: "no_key" };
+    const stacked: Project = { ...p, storage: { tasks: "beads", memories: "memorystack", chat: "jsonl" } };
+    memoryView(stacked);
+    await flush();
+    const el = memoryView(stacked);
+    document.body.replaceChildren(el);
+    const manage = [...el.querySelectorAll("button")].find(b => b.textContent === "Manage MemoryStack")!;
+    manage.click();
+    const dialog = document.querySelector("dialog.project-registry")!;
+    expect(dialog.textContent).toContain("MemoryStack user_id · p1");
+    const rekey = [...dialog.querySelectorAll("button")].find(b => b.textContent === "Save new address and key")!;
+    rekey.click();
+    await flush();
+    expect(calls.some(([c]) => c === "change_memory_provider")).toBe(false);
+    expect(dialog.querySelector('[role="status"]')!.textContent).toBe("Enter your MemoryStack HTTPS address and API key.");
+    dialog.querySelector<HTMLInputElement>('[aria-label="Trusted MemoryStack API address"]')!.value = "https://new.example/api/v1";
+    dialog.querySelector<HTMLInputElement>('[aria-label="MemoryStack API key"]')!.value = "fresh";
+    rekey.click();
+    await flush();
+    expect(calls).toContainEqual(["change_memory_provider", { id: "p1", provider: "memorystack", choice: { provider: "memorystack", endpoint: "https://new.example/api/v1", memorystack: "fresh" } }]);
+    manage.click();
+    const reopened = [...document.querySelectorAll("dialog.project-registry")].at(-1)!;
+    expect(reopened.querySelector<HTMLInputElement>('[aria-label="MemoryStack API key"]')!.value).toBe("");
+    const source = reopened.querySelector<HTMLSelectElement>('[aria-label="Local memory storage"]')!;
+    source.value = "markdown";
+    [...reopened.querySelectorAll("button")].find(b => b.textContent === "Use local memories")!.click();
+    await flush();
+    expect(calls).toContainEqual(["change_memory_provider", { id: "p1", provider: "memorystack", choice: { provider: "markdown" } }]);
+  });
+
   it("keeps the last text saved when an earlier save of the same memory would finish after it", async () => {
     memory = { state: "no_key" };
     gated = [];

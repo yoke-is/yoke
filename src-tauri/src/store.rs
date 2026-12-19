@@ -254,6 +254,8 @@ struct ProjectsFile {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     tracker_changes: BTreeMap<String, Vec<TrackerChange>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    memory_changes: BTreeMap<String, Vec<MemoryChange>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     storage: BTreeMap<String, crate::storage::Plan>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     repo_history: BTreeMap<String, Vec<crate::registry::Change>>,
@@ -266,6 +268,13 @@ struct TrackerChange {
     at: u64,
     from: crate::storage::Tasks,
     to: crate::storage::Tasks,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MemoryChange {
+    at: u64,
+    from: crate::storage::Memories,
+    to: crate::storage::Memories,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -529,6 +538,16 @@ impl Store {
                     to,
                 });
         }
+        if old.memories != plan.memories {
+            file.memory_changes
+                .entry(id.to_owned())
+                .or_default()
+                .push(MemoryChange {
+                    at: crate::chat::now_ms(),
+                    from: old.memories,
+                    to: plan.memories,
+                });
+        }
         apply(old, &|| self.save_projects_file(&file))
     }
 
@@ -702,6 +721,7 @@ impl Store {
         }
         file.projects.retain(|p| p.id != id);
         file.tracker_changes.remove(id);
+        file.memory_changes.remove(id);
         file.repo_history.remove(id);
         let plan = file.storage.remove(id);
         self.save_projects_file(&file)?;

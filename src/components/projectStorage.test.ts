@@ -26,6 +26,24 @@ it("defaults to local and asks just once for a shared database", async () => {
   copy.mockRestore();
 });
 
+it("reveals the self-hosted MemoryStack fields and validates the address and key", () => {
+  const picker = projectStorage();
+  const memories = picker.element.querySelector<HTMLSelectElement>("[name=memories]")!;
+  memories.value = "memorystack";
+  memories.dispatchEvent(new Event("change"));
+  const endpoint = picker.element.querySelector<HTMLInputElement>("[name=endpoint]")!;
+  const key = picker.element.querySelector<HTMLInputElement>("[name=memorystack]")!;
+  expect(endpoint.closest<HTMLElement>(".storage-options")!.hidden).toBe(false);
+  expect(key.type).toBe("password");
+  expect(picker.error()).toBe("Enter your MemoryStack HTTPS address and API key.");
+  endpoint.value = "http://ms.example/api/v1";
+  key.value = "fixture";
+  expect(picker.error()).toBe("Enter your MemoryStack HTTPS address and API key.");
+  endpoint.value = "https://ms.example/api/v1";
+  expect(picker.error()).toBeNull();
+  expect(picker.value().credentials).toMatchObject({ endpoint: "https://ms.example/api/v1", memorystack: "fixture" });
+});
+
 it.each(["local","staging","prod"])("keeps cloud choices independent of the %s category", environment => {
   const picker = projectStorage();
   const input = (name: string) => picker.element.querySelector<HTMLInputElement>(`[name=${name}]`)!;

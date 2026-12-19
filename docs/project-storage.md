@@ -48,6 +48,8 @@ During **Add project**, a Linear team key and personal API key connect the entir
 
 **Self-hosted MemoryStack** needs a trusted HTTPS API base including `/api/v1` and a key. The deployment must support direct memory import, listing, editing and deletion. Yoke uses the project ID as `user_id` and stores the project and key in metadata. Direct import preserves the original text and attribution.
 
+Connect it to an existing project with Beads or Markdown memories in **Memory → Connect Memory Stack → Self-hosted MemoryStack**. Enter the address and key; Yoke verifies it can list the project's memories before saving them to the login Keychain. **Manage MemoryStack → Use local memories** removes the saved address and key and reopens Beads or Markdown, leaving the server's records intact. **Save new address and key** replaces the credential after the same verification. Switching providers never copies older memories, and each change is logged in the host's `projects.json`.
+
 **WebDAV** needs an existing, private HTTPS folder with read and write access, a username and an app password. Use a folder URL that accepts requests directly. Yoke refuses redirects. Plow's chat API delivers messages to participants, so Yoke does not send a project log through that API.
 
 ## Chat delivery and recovery
