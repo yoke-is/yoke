@@ -984,7 +984,11 @@ pub fn default_folder(
         stop,
         cancel: Arc::new(AtomicBool::new(false)),
     };
-    make_default_folder(&remote)
+    let got = make_default_folder(&remote)?;
+    if got.made {
+        log_request(b, host, &got.path, "made ~/Projects")?;
+    }
+    Ok(got)
 }
 
 fn make_default_folder(remote: &dyn Remote) -> Result<DefaultFolder> {
@@ -995,7 +999,9 @@ fn make_default_folder(remote: &dyn Remote) -> Result<DefaultFolder> {
     let mut parts = out.stdout.split('\0');
     let path = parts
         .next()
-        .filter(|p| out.success() && p.starts_with('/') && !p.chars().any(char::is_control))
+        .filter(|p| {
+            out.success() && p.starts_with('/') && *p != "/" && !p.chars().any(char::is_control)
+        })
         .ok_or_else(|| {
             failed("Yoke couldn't make a Projects folder on that Mac. Choose a folder instead.")
         })?
@@ -1744,6 +1750,15 @@ mod tests {
             std::fs::read_to_string(file_home.path().join("Projects")).unwrap(),
             "a file"
         );
+        // A ~/Projects that leads to the top of the disk is never taken as the project folder.
+        assert!(make_default_folder(&shell(out_of("/\u{0}0"))).is_err());
+    }
+    fn out_of(text: &str) -> Output {
+        Output {
+            code: Some(0),
+            stdout: text.into(),
+            stderr: String::new(),
+        }
     }
 
     #[test]

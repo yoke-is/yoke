@@ -404,7 +404,41 @@ describe('a check with no folder chosen',()=>{
   click(view,'Check this Mac');await flush();
   expect(app.call.mock.calls.map(c=>c[0])).toEqual(['worker_default_folder']);
   expect(view.querySelector('.worker-error')!.textContent).toBe("Yoke couldn't make a Projects folder on that Mac. Choose a folder instead.");
-  expect(view.querySelector<HTMLButtonElement>('input[placeholder="~/Projects"]')!.disabled).toBe(false);
+  expect(view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.disabled).toBe(false);
+ });
+ it('keeps a raw error off the screen when the Mac can\'t be reached for the folder',async()=>{
+  const view=await empty();
+  app.call.mockRejectedValueOnce({kind:'failed',message:'command failed: ssh: raw stderr'});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-error')!.textContent).toBe("Yoke couldn't reach that Mac to get ~/Projects ready. Check the connection and try again. If your account name is different on that Mac, type its address as name@address.");
+  expect(view.textContent).not.toContain('raw stderr');
+ });
+ it('opens the address field on a picked Mac it can\'t reach, as a failed check does',async()=>{
+  const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'}]);
+  app.call.mockRejectedValueOnce(new Error('ssh: permission denied'));
+  click(view,'Check this Mac');await flush();
+  expect(address(view).closest('label')!.hidden).toBe(false);
+  expect(view.querySelector('.worker-error')!.textContent).toContain('name@address');
+ });
+ it('drops the note about the folder it made once the person types another',async()=>{
+  const view=await empty();
+  app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',made:true});
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  click(view,'Check this Mac');await flush();
+  const input=view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!;
+  click(view,'Choose another Mac');
+  input.value='/Users/fake/apps';input.dispatchEvent(new Event('input'));
+  expect(view.querySelector('.worker-made-folder')!.textContent).toBe('');
+ });
+ it('offers no Cancel setup while it asks for the folder, since nothing of setup runs yet',async()=>{
+  const view=await empty();
+  let answer!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>answer=r));
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector<HTMLElement>('.worker-error')!.textContent).toBe('Getting ~/Projects ready on fake-worker.local…');
+  expect([...view.querySelectorAll('button')].find(b=>b.textContent==='Cancel setup')!.hidden).toBe(true);
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  answer({path:'/Users/fake/Projects',made:true});await flush();
+  expect(app.call.mock.calls.map(c=>c[0])).toEqual(['worker_default_folder','worker_setup']);
  });
  it('works it out again on another Mac, but keeps a folder the person chose',async()=>{
   const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Studio Mac mini',host:'Studio-Mac-mini.local'}]);

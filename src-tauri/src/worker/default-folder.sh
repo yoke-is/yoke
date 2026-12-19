@@ -1,7 +1,7 @@
 dir=$HOME/Projects
 made=0
-if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
-  mkdir -- "$dir" || exit 3
+# A second setup racing this one may make it first: then it is simply there.
+if [ ! -e "$dir" ] && [ ! -L "$dir" ] && mkdir -- "$dir" 2>/dev/null; then
   made=1
 fi
 cd -- "$dir" 2>/dev/null || exit 3

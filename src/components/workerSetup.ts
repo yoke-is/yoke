@@ -48,6 +48,7 @@ export function workerSetup(): HTMLElement {
     if (!name.input.value.trim() || name.input.value === autoName) name.input.value = autoName = m.name;
   };
   const showAddress = () => { host.label.hidden = false; typeInstead.hidden = true; };
+  folder.input.addEventListener("input", () => { autoFolder = ""; madeFolder.textContent = ""; });
   host.input.addEventListener("input", () => { picked = null; closeBrowser(); forgetAutoFolder(); macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false); });
   let looking = 0;
   async function look() {
@@ -115,6 +116,8 @@ export function workerSetup(): HTMLElement {
   let target: WorkerTarget;
   let current: WorkerCheck | null = null;
   let busy = false;
+  /** Asking the Mac for ~/Projects: nothing of setup's runs there yet, so there is nothing to cancel. */
+  let makingFolder = false;
   let generation = 0;
   let signing = false;
   let awaitingExchange = false;
@@ -145,7 +148,7 @@ export function workerSetup(): HTMLElement {
     for (const input of [host.input, folder.input, name.input, ...macs.querySelectorAll<HTMLInputElement>("input")]) input.disabled = busy || !!current;
     lookAgain.disabled = typeInstead.disabled = browse.disabled = busy || !!current;
     if (busy || current) closeBrowser();
-    cancel.hidden = !busy && !signing && (!current || current.phase === "running");
+    cancel.hidden = makingFolder || (!busy && !signing && (!current || current.phase === "running"));
     if (!current) { authCode.value = ""; return; }
     const c = current;
     const supervisor = c.provider === "claude";
@@ -192,19 +195,23 @@ export function workerSetup(): HTMLElement {
       mac = macLabel(target.host, picked);
       if (!target.folder) {
         const mine = ++generation;
-        busy = true;
+        busy = makingFolder = true;
         error.textContent = "";
         paint();
-        error.textContent = `Making a Projects folder on ${mac}…`;
+        error.textContent = `Getting ~/Projects ready on ${mac}…`;
         try {
           const got = await call<WorkerDefaultFolder>("worker_default_folder", { host: target.host });
           if (mine !== generation) return;
+          makingFolder = false;
           folder.input.value = autoFolder = target.folder = got.path;
           madeFolder.textContent = got.made ? `Yoke made ${got.path} on ${mac} for this swarm's projects.` : "";
         } catch (e) {
           if (mine !== generation) return;
-          busy = false;
-          error.textContent = refusal(e) ?? "Yoke couldn't make a Projects folder on that Mac. Check the connection and try again, or choose a folder.";
+          busy = makingFolder = false;
+          // Not reaching the Mac is the same failure a check would have, and gets the same help.
+          const revealed = !refusal(e) && !host.input.value.includes("@");
+          if (!refusal(e)) showAddress();
+          error.textContent = refusal(e) ?? ("Yoke couldn't reach that Mac to get ~/Projects ready. Check the connection and try again." + (revealed ? " If your account name is different on that Mac, type its address as name@address." : ""));
           paint();
           return;
         }
