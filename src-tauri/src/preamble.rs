@@ -436,21 +436,21 @@ pub(crate) const PULL_SKIPS: &str =
 /// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
 /// work order. It needs jq, as the work order itself does.
 /// A claim is atomic only in this Mac's tracker, and other Macs see it at the next sync, so it
-/// pulls the tracker just before choosing and pushes once the claim is queued (or released,
-/// when it couldn't be queued): two Macs then race over the sync's minute or two, not the
-/// tracker's own schedule. The ticket goes first, so a tool limit that cuts off a slow push
-/// never leaves a task claimed but not queued. Each sync gets 150 seconds (`YOKE_SYNC_S`): on a
-/// large tracker one takes 5 to 90. That comes from a watchdog in the shell itself: stock macOS
-/// has no `timeout`, and a tool
-/// that execs `bd` would skip a shell function standing in for it. The watchdog polls, so no
-/// sleep outlives the sync. A sync cut off takes its children (git) with it: they are listed
+/// pulls the tracker just before choosing and pushes once the claim is queued: two Macs then
+/// race over the sync's minute or two, not the tracker's own schedule. The ticket goes first,
+/// so a tool limit that cuts off a slow push never leaves a task claimed but not queued. Each
+/// sync gets 150 seconds (`YOKE_SYNC_S`): on a large tracker one takes 5 to 90. The preamble
+/// tells agents to give the command 10 minutes, which covers the room checks and both syncs.
+/// The limit comes from a watchdog in the shell itself: stock macOS has no `timeout`, and a
+/// tool that execs `bd` would skip a shell function standing in for it. The watchdog polls, so
+/// no sleep outlives the sync. A sync cut off takes its children (git) with it: they are listed
 /// first, since once the sync is gone they no longer name it as their parent, then sent TERM,
-/// and KILL two seconds later if still alive. The pull's
-/// words go to a file, not a pipe, which a child could hold open. A sync that fails before its
-/// limit (another bd holds the tracker, or another Mac pushed first) is tried once more, a push
-/// after a fresh pull. A failed pull or push claims from this Mac's copy and leaves the rest to
-/// the tracker's own sync, saying why: the last line that isn't one of bd's `hint:` lines, which
-/// follow the error and name a cause it only guesses at.
+/// and KILL two seconds later if still alive. The pull's words go to a file, not a pipe, which
+/// a child could hold open. A sync that fails before its limit (another bd holds the tracker,
+/// or another Mac pushed first) is tried once more, a push after a fresh pull; one that can't
+/// work (no remote) costs a moment more. A failed pull or push claims from this Mac's copy and
+/// leaves the rest to the tracker's own sync, saying why: the last line that isn't one of bd's
+/// `hint:` lines, which follow the error and name a cause it only guesses at.
 pub fn pull_next() -> String {
     let order = WORK_ORDER.replacen(
         "--exclude-label retro,one-reading",
@@ -488,7 +488,6 @@ sync_or_why push || printf 'Could not send the claim on yet (%s); the next track
 exit 0; fi; \
 if bd --actor \"$me\" update \"$id\" --assignee '' --status open >&2; \
 then echo \"Couldn't queue $id, so it is released.\" >&2; \
-sync_or_why push || printf 'Could not send the release on yet (%s); the next tracker sync will.\\n' \"$why\" >&2; \
 else echo \"Couldn't queue $id, and couldn't release it: it is still claimed by $me.\" >&2; fi; exit 2; \
 done; echo 'Nothing in the work order to take.' )"
     )
@@ -2025,16 +2024,15 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
         assert!(!out.contains("dolt pull"), "{out}");
     }
 
-    /// A claim it couldn't queue is released and the release sent on too, so no other Mac
-    /// keeps seeing the task as taken.
+    /// A claim it couldn't queue is released before anything is sent, so no other Mac saw it.
     #[test]
-    fn a_released_claim_is_sent_on() {
+    fn a_released_claim_is_never_sent_on() {
         let (code, out) = pull(READY, "", "", true, false);
         assert_eq!(code, 2, "{out}");
         assert!(
-            out.contains(
+            out.ends_with(
                 "bd --actor nova update x-1 --claim\nkitchen-ticket\n\
-bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote origin\n"
+bd --actor nova update x-1 --assignee  --status open\n"
             ),
             "{out}"
         );
@@ -2064,13 +2062,6 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
             "{}",
             String::from_utf8_lossy(&left.stdout)
         );
-    }
-
-    #[test]
-    fn a_release_that_could_not_be_sent_says_so() {
-        let (code, out) = pull(READY, "", "dolt push", true, false);
-        assert_eq!(code, 2, "{out}");
-        assert!(out.contains("Could not send the release on yet"), "{out}");
     }
 
     #[test]
@@ -2105,18 +2096,22 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
     /// Another bd holding the tracker, or a push from another Mac, is gone seconds later.
     #[test]
     fn a_sync_that_fails_at_once_is_tried_once_more() {
-        for (broken, calls) in [("once pull", 2), ("dolt push", 1)] {
-            let (code, out) = pull(READY, "", broken, false, false);
-            assert_eq!(code, 0, "{out}");
-            assert!(!out.contains("Could not pull the tracker first"), "{out}");
-            let before_claim = out.split("update x-1 --claim").next().unwrap();
-            assert_eq!(before_claim.matches("bd dolt pull").count(), calls, "{out}");
-        }
+        let (code, out) = pull(READY, "", "once pull", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(!out.contains("Could not pull the tracker first"), "{out}");
+        assert!(
+            out.contains(
+                "bd dolt pull --remote origin\nbd dolt pull --remote origin\nbd --actor nova update x-1 --claim\n"
+            ),
+            "{out}"
+        );
+        let sent = "bd dolt push --remote origin\nbd dolt pull --remote origin\nbd dolt push --remote origin\n";
+        let (_, out) = pull(READY, "", "dolt push", false, false);
+        assert!(out.ends_with(sent), "once more, not for ever: {out}");
+        assert!(out.contains("Could not send the claim on yet"), "{out}");
         let (_, out) = pull(READY, "", "once push", false, false);
         assert!(
-            out.ends_with(
-                "bd dolt push --remote origin\nbd dolt pull --remote origin\nbd dolt push --remote origin\n"
-            ),
+            out.ends_with(sent),
             "a push goes again on top of what another Mac sent: {out}"
         );
         assert!(!out.contains("Could not send the claim on yet"), "{out}");
