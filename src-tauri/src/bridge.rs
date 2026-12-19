@@ -4159,7 +4159,8 @@ case "$1" in
     esac ;;
   # A `kitchen-move` file (and no earlier `move` case) makes it a kitchen with `move --account`.
   move) case "$*" in
-      *--help*) if [ -e {dir}/kitchen-move ]; then echo '      --account <ACCOUNT>  Switch the agent to a kitchen.json account'; fi ;;
+      *--help*) if [ -e {dir}/kitchen-move-fails ]; then exit 1; fi
+        if [ -e {dir}/kitchen-move ]; then echo '      --account <ACCOUNT>  Switch the agent to a kitchen.json account'; fi ;;
     esac ;;
   # A `ticket-reply-unreadable` file makes ticket queue the message, then fail reading the reply.
   # A `ticket-refused` file holds an error kitchen prints before it queues anything.
