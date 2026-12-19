@@ -48,6 +48,14 @@ function roster(p: Project): string[] {
   return list.map((a) => agentName(p, a, agents.aliases[p.id]));
 }
 
+/** The agents Yoke tells of a task on whose Informed list they are, by handle and by the name
+ *  the agents panel shows; null until the project's agents are read. */
+function informedAgents(p: Project): string[] | null {
+  const st = state.status.get(p.id);
+  if (!st || typeof st !== "object" || !("agents" in st)) return null;
+  return st.agents.filter((a) => a.role !== "sous").flatMap((a) => [a.name, agentName(p, a, agents.aliases[p.id])]);
+}
+
 export function taskDetailsView(p: Project, close: () => void, showLabel: (label: string) => void): HTMLElement {
   return content(p, {close, showLabel});
 }
@@ -73,7 +81,7 @@ function content(p: Project, presentation?: DetailPresentation) {
     secretLink: (read) => secretLinkButton(p.id, read),
     memory: isGuestIn(p.id) ? undefined : (key) => { focusMemory(key); setView("memory"); },
     omittedBeads: () => (isGuestIn(p.id) ? (state.joined?.omitted_open_beads ?? state.joined?.omitted_beads ?? 0) : 0),
-  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p));
+  }, () => workers(p), () => taskStartReason(state.status.get(p.id)), presentation, () => roster(p), () => informedAgents(p));
 }
 
 const syncing = new Set<string>();

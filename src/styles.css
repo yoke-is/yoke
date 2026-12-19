@@ -18,6 +18,7 @@
   --danger: #8a1c12;
   /* Green for text, such as Copied: the status green --ok is too light for it. */
   --ok-text: #20733f;
+  --warn-text: #8a5a00;
   --display: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, sans-serif;
   --text: system-ui, -apple-system, "Helvetica Neue", sans-serif;
   /* Names the board and settings sheets use. */
@@ -441,9 +442,11 @@ input, select { font: inherit; color: inherit; }
 .channel-agents-choice legend, .channel-people-choice legend { padding: 0; color: var(--faint); }
 .channel-note { margin: 2px 0 0; color: var(--faint); font-size: 11px; }
 .channel-old { color: var(--danger); font-size: 11px; }
-.channel-row + .channel-old { flex: 1 1 100%; padding: 0 4px 2px 22px; }
+.channel-gone, .channel-pick-gone { color: var(--faint); font-size: 11px; }
+.channel-row ~ .channel-gone { flex: 1 1 100%; padding: 0 4px 2px 22px; }
+.channel-row ~ .channel-old { flex: 1 1 100%; padding: 0 4px 2px 22px; }
 .channel-people { flex: 0 0 auto; color: var(--faint); font-size: 11px; font-weight: 400; white-space: nowrap; }
-.channel-people-edit, .channel-people-undo { font-size: 12px; padding: 0 4px; }
+.channel-agents-edit, .channel-agents-undo, .channel-people-edit, .channel-people-undo { font-size: 12px; padding: 0 4px; }
 .channel-pick { display: flex; align-items: center; gap: 6px; }
 .channel-error { margin: 6px 4px 0; color: var(--danger); font-size: 12px; }
 /* The prompt rail stands in for the scrollbar. */
@@ -727,6 +730,10 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .macs { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
 .macs .error { margin: 2px 0 0; overflow-wrap: anywhere; }
 .macs .muted { color: var(--muted); }
+.macs .mac-pairing { margin: 2px 0 6px; overflow-wrap: anywhere; }
+.macs .mac-pairing.ok { color: var(--ok-text); }
+.macs .mac-pairing.warn { color: var(--warn-text); }
+.macs .mac-pairing.error { color: var(--danger); }
 #mac-setup { margin-top: 12px; }
 .team-line { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 9px 20px; background: var(--side); font-size: 12.5px; border-bottom: 1px solid var(--rule); }
 .team-line > p { margin: 0; flex: 1 1 320px; }

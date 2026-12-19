@@ -753,6 +753,10 @@ pub trait Sous {
     ) -> Result<Event, String> {
         Err("The host's Yoke can't steer agents".into())
     }
+    /// Cancel unanswered `message` if room member `member` sent it, as the host's own cancel does.
+    fn cancel(&self, _message: &str, _member: &str) -> Result<(), String> {
+        Err("The project owner's Yoke can't cancel messages".into())
+    }
     /// A new `backend` agent called `name`, started in the project's folder on the host's Mac
     /// under the host's own agent login, as the host's Add agents starts one. Whether the asker
     /// may is the room's check, made before this.
@@ -915,6 +919,12 @@ pub enum OwnerAsk {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         channel: Option<String>,
     },
+    /// Cancel `message`, which the asker sent: its id in the thread while no agent has answered
+    /// it, or the id it was sent under while it waits for the host's Approve. An Owner's or a
+    /// Collaborator's; cancelling it again changes nothing.
+    Cancel {
+        message: String,
+    },
     /// Make `name` Accountable for `bead` (empty: back to the default). An Owner's or a
     /// Collaborator's, unlike the rest; setting the same name twice changes nothing.
     Accountable {
@@ -1053,6 +1063,8 @@ pub enum Answer {
     Links(Vec<LinkView>),
     /// The steer as the host recorded it in the thread.
     Steered(Box<Event>),
+    /// The message is cancelled; the thread's `cancelled` line reaches the room as usual.
+    Cancelled,
     /// The host's Accountable picks after a change: what a host from before `AccountableChange`
     /// answers, and what a host answers a guest from before it.
     Accountable(BTreeMap<String, String>),
@@ -1121,6 +1133,9 @@ pub const NOT_A_TASK: &str = "That task isn't in the host's task list";
 /// Why the host turns down an Accountable change while it holds no task list (none read yet,
 /// or the last read failed).
 pub const NO_TASKS_YET: &str = "The host's Yoke can't read its task list right now; try again";
+/// Why the host turns down a cancel from anyone but an admitted Owner or Collaborator.
+pub const CANCEL_ROLE: &str =
+    "Only an Owner or Collaborator who has been let in can cancel a message";
 /// What a guest is told when their request couldn't be entered in the project's audit log.
 const NOT_LOGGED: &str =
     "The host's Yoke couldn't record this in the project's audit log, so it didn't go to the agent. Send it again";
@@ -1130,6 +1145,9 @@ const APPROVAL_NOT_LOGGED: &str =
 /// Why Deny did nothing.
 const DENIAL_NOT_LOGGED: &str =
     "Yoke couldn't write the denial to this project's audit log, so the message is still waiting. Try again";
+/// Why a sender's cancel of their waiting message did nothing.
+const CANCEL_NOT_LOGGED: &str =
+    "Yoke couldn't write your cancel to this project's audit log, so the message is still waiting. Try again";
 /// Why the host turns down a steer while it approves guests' messages first.
 pub const STEER_HELD: &str =
     "The host approves each request to their agents first, so a steer can't go. Send it as a message instead";
@@ -1149,6 +1167,8 @@ pub const HIRE_HELD: &str =
     "The host approves each request to their agents first, so a new agent can't be added. Ask the host to add it";
 /// What a guest is told when the host denies their message.
 pub const DECLINED: &str = "the host declined it";
+/// What a guest's window shows of a held message they cancelled, if it missed the answer.
+pub const WITHDRAWN: &str = "you cancelled it";
 
 pub struct HostRoom {
     pub room: Room,
@@ -2037,12 +2057,14 @@ impl HostRoom {
             return vec![self.finish(member, id, Ack::Refused { error })];
         }
         let accountable = matches!(a.ask, OwnerAsk::Accountable { .. });
-        // Who is Accountable is a Collaborator's to change too; every other ask is an Owner's.
+        let cancel = matches!(a.ask, OwnerAsk::Cancel { .. });
+        // Who is Accountable is a Collaborator's to change too, and so is cancelling their own
+        // message; every other ask is an Owner's.
         let allowed = |h: &HostRoom| {
             h.member(member).is_some_and(|m| {
                 m.admitted
                     && (m.role == RoomRole::Owner
-                        || (accountable && m.role == RoomRole::Collaborator))
+                        || ((accountable || cancel) && m.role == RoomRole::Collaborator))
             })
         };
         // Someone allowed as far as the host knows is checked with the relay's word as of now,
@@ -2062,6 +2084,8 @@ impl HostRoom {
         } else if !allowed(self) {
             let why = if accountable {
                 ACCOUNTABLE_ROLE
+            } else if cancel {
+                CANCEL_ROLE
             } else if steer {
                 OWNERS_STEER
             } else if jobs {
@@ -2169,6 +2193,7 @@ impl HostRoom {
                     };
                     (Vec::new(), done.map(|e| Answer::Steered(Box::new(e))))
                 }
+                OwnerAsk::Cancel { message } => self.cancel_send(member, message, sous),
                 // The host's own record of who is in the room says who may be Accountable, and
                 // the change is made and logged under the asker's name, never a name they sent.
                 // Only a task from the host's own last list: the pick is kept on the host's Mac.
@@ -3957,6 +3982,47 @@ impl HostRoom {
         (out, Ok(()))
     }
 
+    /// Cancel `message` for `member`, who asked to: theirs still waiting for Approve is dropped
+    /// unsent; any other is the thread's, which says who sent it.
+    fn cancel_send(
+        &mut self,
+        member: &str,
+        message: &str,
+        sous: &dyn Sous,
+    ) -> (Vec<Frame>, Result<Answer, String>) {
+        let theirs = |h: &Held| h.member == member && h.id == message;
+        if let Some(h) = self.room.held.iter().find(|h| theirs(h)) {
+            // Only a request the log shows as waiting has an entry to close.
+            if h.logged {
+                let name = self.name_of(member);
+                let by = Approval::WithdrawnBy { name: name.clone() };
+                let mut f = self.gate_fact(h, &by);
+                f.action = format!("Withdrawn: {name} cancelled it");
+                f.actor = crate::audit::Actor::person(&Author::guest(member, &name));
+                if self.log_gate(&[f]).is_err() {
+                    return (Vec::new(), Err(CANCEL_NOT_LOGGED.into()));
+                }
+            }
+            self.room.held.retain(|h| !theirs(h));
+            let error = WITHDRAWN.to_string();
+            let frame = self.finish(member, message, Ack::Refused { error });
+            self.persist();
+            return (vec![frame], Ok(Answer::Cancelled));
+        }
+        // Approved, or cancelled, since their window last heard: follow it to where it is now.
+        let done = (self.room.done.iter()).find(|d| d.member == member && d.id == message);
+        let id = match done.map(|d| &d.ack) {
+            Some(Ack::Sent { message }) => message.clone(),
+            Some(Ack::Refused { error }) if error == WITHDRAWN => {
+                return (Vec::new(), Ok(Answer::Cancelled))
+            }
+            Some(Ack::Refused { error }) => return (Vec::new(), Err(error.clone())),
+            _ => message.to_string(),
+        };
+        let done = sous.cancel(&id, member).map(|()| Answer::Cancelled);
+        (Vec::new(), done)
+    }
+
     /// Close in the project's audit log each of `member`'s held requests it shows as waiting,
     /// now dropped unanswered: `remover` (the host or an invited Owner) removed them, or with none they stopped
     /// waiting. Call it before they leave the members, so their name is still known. A failed
@@ -4087,7 +4153,14 @@ impl HostRoom {
         if first.is_none() || try_all {
             match self.refresh(members) {
                 // The relay has lost the room: nobody is left in it to remove.
-                Err(e) if e == ROOM_GONE => self.room.members.clear(),
+                Err(e) if e == ROOM_GONE => {
+                    let by = self.host_label();
+                    for m in &self.room.members {
+                        self.withdraw_held(&m.id, Some(&by));
+                    }
+                    self.room.members.clear();
+                    self.room.held.clear();
+                }
                 Err(e) => drop(first.get_or_insert(e)),
                 Ok(()) => {}
             }
@@ -4149,9 +4222,7 @@ impl HostRoom {
         let mut out = self.channel_keys(&view);
         let mut shown = events.len();
         for (i, e) in events[from..].iter().enumerate() {
-            // Agent coordination is private to the sending Mac. Older guests
-            // also cannot decode these additive event variants.
-            if matches!(e, Event::AgentChat { .. } | Event::Reaction { .. }) {
+            if crate::chat::stays_on_this_mac(e) {
                 continue;
             }
             let Some(e) = fit_event(e.clone()) else {
@@ -4962,6 +5033,20 @@ impl Sous for AppSous<'_> {
                 }
             })
     }
+    fn cancel(&self, message: &str, member: &str) -> Result<(), String> {
+        let p = self.project()?;
+        use crate::bridge::BridgeError::Invalid;
+        self.threads
+            .cancel_by(self.bridge, &p.id, message, member)
+            .map_err(|e| match e {
+                // cancel_by's Invalid texts say only what is wrong with the message.
+                Invalid(d) => d,
+                other => {
+                    eprintln!("yoke: a member's cancel failed: {other}");
+                    "The project owner's Yoke couldn't cancel it right now; try again".into()
+                }
+            })
+    }
     fn hire(&self, name: &str, backend: &str) -> Result<(), String> {
         hire_on(self.bridge, &self.project, name, backend)
     }
@@ -5357,6 +5442,8 @@ pub(crate) mod tests {
         pub fail: RefCell<Option<String>>,
         /// Each steer: its cook, text and author.
         pub steered: RefCell<Vec<(String, String, Author)>>,
+        /// Each cancel: the message and the member who asked.
+        pub cancelled: RefCell<Vec<(String, String)>>,
         /// Each new agent: its name and runtime.
         pub hired: RefCell<Vec<(String, String)>>,
         /// Set: new agents' starts are held here, unfinished, for the test to finish.
@@ -5413,6 +5500,12 @@ pub(crate) mod tests {
             let dir = self.accountable.borrow().clone().ok_or("no folder")?;
             crate::accountable::set(&dir, "P", bead, name, id, by, choices, expect)
                 .map_err(|e| e.to_string())
+        }
+        fn cancel(&self, message: &str, member: &str) -> Result<(), String> {
+            self.cancelled
+                .borrow_mut()
+                .push((message.into(), member.into()));
+            Ok(())
         }
         fn set_job(
             &self,
@@ -6640,6 +6733,28 @@ pub(crate) mod tests {
         });
         h.shut(&Lost, false).unwrap();
         assert!(h.is_closed() && h.room.members.is_empty());
+
+        // A request still waiting when it closes is entered as withdrawn, as a Remove enters it.
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let body = serde_json::json!({"text": "hi", "cook": "rev"});
+        let out = h.on_frame(send(&h, 1, "m1", "c1", body), &sous, &sam());
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        h.shut(&Lost, false).unwrap();
+        let by = Approval::WithdrawnBy {
+            name: "the host".into(),
+        };
+        let link = || "message:c1".to_string();
+        assert_eq!(
+            gate_entries(d.path()),
+            [
+                ("request".to_string(), Approval::Pending, link()),
+                ("withdrawal".to_string(), by, link())
+            ]
+        );
+        assert!(h.is_closed() && h.room.held.is_empty());
     }
 
     /// A key-less invite made in `h`, as the host's app makes one: its token.
@@ -7467,6 +7582,153 @@ pub(crate) mod tests {
             failed,
             "The host's Yoke couldn't reach eng1 right now; try again"
         );
+    }
+
+    #[test]
+    fn a_member_takes_back_only_their_own_message_before_the_host_approves_it() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        for (seq, id) in [(1, "c1"), (2, "c2")] {
+            let body = serde_json::json!({"text": "hi"});
+            let out = h.on_frame(send(&h, seq, "m1", id, body), &sous, &sam());
+            assert_eq!(acks(&h, &out), [Ack::Held]);
+        }
+        let held =
+            |h: &HostRoom| -> Vec<String> { h.room.held.iter().map(|x| x.id.clone()).collect() };
+        // Someone else asking for it goes to the thread, which holds no such message of theirs.
+        h.cancel_send("m2", "c1", &sous).1.unwrap();
+        assert_eq!(held(&h), ["c1", "c2"]);
+        assert_eq!(sous.cancelled.borrow().len(), 1);
+        // Its sender's cancel drops it unsent, and approving it then sends nothing.
+        for _ in 0..2 {
+            let (_, done) = h.cancel_send("m1", "c1", &sous);
+            assert_eq!(done, Ok(Answer::Cancelled), "asking again changes nothing");
+            assert_eq!(held(&h), ["c2"]);
+        }
+        h.approve("m1", "c1", &sous).1.unwrap();
+        assert!(sous.sent.borrow().is_empty());
+        // The same message sent again by a reconnect isn't held anew.
+        let body = serde_json::json!({"text": "hi"});
+        h.on_frame(send(&h, 3, "m1", "c1", body), &sous, &sam());
+        assert_eq!(held(&h), ["c2"]);
+        assert_eq!(sous.cancelled.borrow().len(), 1, "no agent had it");
+        // Approved just before the cancel came: the cancel goes to the message it became.
+        let (out, done) = h.approve("m1", "c2", &sous);
+        done.unwrap();
+        let [Ack::Sent { message }] = &acks(&h, &out)[..] else {
+            panic!("not sent");
+        };
+        h.cancel_send("m1", "c2", &sous).1.unwrap();
+        let asked = sous.cancelled.borrow().last().cloned();
+        assert_eq!(asked, Some((message.clone(), "m1".to_string())));
+    }
+
+    #[test]
+    fn a_senders_cancel_of_a_waiting_request_is_entered_as_withdrawn_by_them() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        for (seq, id) in [(1, "c1"), (2, "c2")] {
+            let body = serde_json::json!({"text": "hi"});
+            let out = h.on_frame(send(&h, seq, "m1", id, body), &sous, &sam());
+            assert_eq!(acks(&h, &out), [Ack::Held]);
+        }
+        let name = h.name_of("m1");
+        let pending = |id: &str| {
+            (
+                "request".to_string(),
+                Approval::Pending,
+                format!("message:{id}"),
+            )
+        };
+        let withdrawn = |id: &str| {
+            let by = Approval::WithdrawnBy { name: name.clone() };
+            ("withdrawal".to_string(), by, format!("message:{id}"))
+        };
+
+        for _ in 0..2 {
+            assert_eq!(h.cancel_send("m1", "c1", &sous).1, Ok(Answer::Cancelled));
+        }
+        assert_eq!(
+            gate_entries(d.path()),
+            [pending("c1"), pending("c2"), withdrawn("c1")],
+            "entered once, however often it is asked"
+        );
+        let log = crate::audit::read(d.path(), "P").unwrap();
+        let entry = log.entries.last().unwrap();
+        assert_eq!(entry.action, format!("Withdrawn: {name} cancelled it"));
+        assert_eq!(entry.actor.name, name);
+
+        // A cancel that can't be entered leaves the request waiting.
+        let (audit, aside) = (d.path().join("audit"), d.path().join("aside"));
+        std::fs::rename(&audit, &aside).unwrap();
+        std::fs::write(&audit, "").unwrap();
+        let (out, done) = h.cancel_send("m1", "c2", &sous);
+        assert!(out.is_empty());
+        assert_eq!(done, Err(CANCEL_NOT_LOGGED.to_string()));
+        let held: Vec<_> = h.room.held.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(held, ["c2"]);
+        std::fs::remove_file(&audit).unwrap();
+        std::fs::rename(&aside, &audit).unwrap();
+        assert_eq!(h.cancel_send("m1", "c2", &sous).1, Ok(Answer::Cancelled));
+        assert!(h.room.held.is_empty());
+        let entries = gate_entries(d.path());
+        assert_eq!(entries.last(), Some(&withdrawn("c2")));
+    }
+
+    #[test]
+    fn a_member_cancels_only_their_own_unanswered_message() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let threads = crate::chat::Threads::new(rig.bridge.store().dir());
+        let sous = AppSous {
+            bridge: &rig.bridge,
+            threads: &threads,
+            project: p.id.clone(),
+            tickets: Default::default(),
+            read: Default::default(),
+            shared: None,
+        };
+        let id = |e: Event| match e {
+            Event::Sent { id, .. } => id,
+            other => panic!("{other:?}"),
+        };
+        let sams = id(sous
+            .send("make it blue", None, &Author::guest("m1", "Sam"), None)
+            .unwrap());
+        let kims = id(sous
+            .send("make it red", None, &Author::guest("m2", "Kim"), None)
+            .unwrap());
+        let hosts = id(threads
+            .send(&rig.bridge, &p.id, &p, "make it green")
+            .unwrap());
+        let cancelled = || -> Vec<String> {
+            threads
+                .load(&p.id)
+                .unwrap()
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::Cancelled { id, .. } => Some(id),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Someone else's message, or the project owner's, stays as it is.
+        for other in [&kims, &hosts] {
+            assert_eq!(
+                sous.cancel(other, "m1"),
+                Err("you can cancel only your own messages".to_string())
+            );
+        }
+        assert!(cancelled().is_empty());
+        assert_eq!(sous.cancel(&sams, "m1"), Ok(()));
+        assert_eq!(cancelled(), vec![sams.clone()]);
+        // An ask that went unanswered can be sent again: the second changes nothing.
+        assert_eq!(sous.cancel(&sams, "m1"), Ok(()));
+        assert_eq!(cancelled(), vec![sams]);
     }
 
     #[test]
@@ -9339,7 +9601,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn private_agent_chat_is_not_shared_with_room_guests() {
+    fn private_agent_chat_and_yokes_notices_to_agents_are_not_shared_with_room_guests() {
         let d = tempfile::tempdir().unwrap();
         let mut h = host_room(d.path());
         let agent: Event = serde_json::from_value(serde_json::json!({
@@ -9354,7 +9616,13 @@ pub(crate) mod tests {
             file: "update.md".into(),
             text: "Public update".into(),
         };
-        let events = vec![agent, human];
+        let notice: Event = serde_json::from_value(serde_json::json!({
+            "type":"sent", "id":"n", "at":3, "text":"@fern task-1 (Ship it) is done.",
+            "to":"P", "label":"fern", "cook":"fern", "unwatched":true,
+            "author":{"name":"Yoke","role":"notice"}
+        }))
+        .unwrap();
+        let events = vec![agent, notice, human];
         let frames = h.broadcast(&events);
         assert_eq!(frames.len(), 1);
         let (_, bytes) = h
@@ -9370,7 +9638,7 @@ pub(crate) mod tests {
             matches!(serde_json::from_slice::<Event>(&bytes).unwrap(), Event::Posted { text, .. } if text == "Public update")
         );
         assert!(h.broadcast(&events).is_empty());
-        assert_eq!(h.room.shown, 2);
+        assert_eq!(h.room.shown, 3);
     }
 
     #[test]

@@ -94,7 +94,7 @@ pub const CALL_SOCKET: &str = "call.sock";
 /// paired and `yoked` exits 0.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Machine {
-    /// Who paired this Mac: the owner's Clerk user id.
+    /// Who paired this Mac: the public key of their own Mac's node, as `Connected::key` writes it.
     pub owner: String,
     /// The folders of the projects paired with this Mac, absolute paths.
     #[serde(default)]
@@ -276,6 +276,10 @@ pub struct Connected {
     pub mac: String,
     /// The methods this node takes; a client sends no others.
     pub methods: Vec<String>,
+    /// The node's own Ed25519 public key, in unpadded base64url; none when the node can't read
+    /// it from its Mac's Keychain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// The version both sides use: the newest in common, if any.
@@ -356,7 +360,7 @@ mod tests {
     #[test]
     fn machine_json_and_launchd_are_fixed() {
         let m: Machine =
-            serde_json::from_value(json!({"owner": "user_1", "projects": ["/p"]})).unwrap();
+            serde_json::from_value(json!({"owner": "a2V5", "projects": ["/p"]})).unwrap();
         assert_eq!(m.projects, vec!["/p"]);
         let home = Path::new("/Users/a");
         assert_eq!(

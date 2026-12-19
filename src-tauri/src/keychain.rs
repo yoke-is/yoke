@@ -36,6 +36,18 @@ pub fn exists(service: &str, account: &str) -> Result<bool, i32> {
     }
 }
 
+/// From here on, refuse a Keychain read or write that would ask the person at the screen: a
+/// process nobody is watching would wait on that window for good.
+pub fn never_ask() {
+    #[cfg(target_os = "macos")]
+    if let Ok(lock) =
+        security_framework::os::macos::keychain::SecKeychain::disable_user_interaction()
+    {
+        // Dropping the lock lets windows through again.
+        std::mem::forget(lock);
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use security_framework::item::{ItemClass, ItemSearchOptions};

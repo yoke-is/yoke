@@ -16,12 +16,6 @@ try {
   const names = () => panel.locator(".channel-name").allTextContents();
 
   await open("members=3&relay=up");
-  // A first read refused while the swarm is being prepared is asked again by a redraw 30 s on:
-  // move the page's clock there, and redraw by going to the Board and back.
-  await page.evaluate(() => { const now = Date.now.bind(Date); Date.now = () => now() + 31_000; });
-  const tab = (name) => page.locator(".sub-bar").getByRole("button", { name, exact: true });
-  await tab("Board").click();
-  await tab("Chat").click();
   await panel.getByText("hiring").waitFor();
   assert.deepEqual(await names(), ["General", "launch", "design", "hiring"]);
   await panel.locator('[data-channel="c-launch"]').click();
@@ -73,6 +67,7 @@ try {
   await panel.locator('[data-channel="c-build"]').click();
   await page.getByRole("heading", { name: "Agents in #build" }).waitFor();
   assert.deepEqual(await listed.allTextContents(), ["mock"]);
+  assert.equal(await panel.locator(".channel-row-actions").count(), 0, "changing a channel is the host's");
   assert.match(await page.locator(".composer-wrap [data-placeholder]").first().getAttribute("data-placeholder"), /^Message mock /);
   await box.fill("Is the build green?");
   await box.press("Enter");

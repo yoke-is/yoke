@@ -50,6 +50,24 @@ afterEach(() => {
 
 const view = (over: object) => ({ room: "r", member: "m1", name: "Sam", connected: true, host_online: false, admitted: false, removed: false, problem: null, omitted_beads: 0, outbox: [], ...over });
 
+describe("the web app's first screen", () => {
+  it("tells a signed-in person with no joined projects why it is empty", async () => {
+    platform.browser = true;
+    const { loadPerson } = await import("./signin");
+    Object.assign(app.state, { role: "fresh" });
+    app.call.mockImplementation(async (cmd: string) => cmd === "auth_person" ? { user_id: "u", name: "Sam Rivera", email: "", org: null, org_name: null } : true);
+    expect(welcome(() => {}).querySelector(".web-no-projects")).toBeNull();
+    await loadPerson();
+    const empty = welcome(() => {});
+    expect(empty.querySelector(".web-no-projects")?.textContent).toContain("You're signed in as Sam Rivera.");
+    expect(empty.querySelector("textarea[name=link]")).not.toBeNull();
+    app.state.projects = [{ id: "r", name: "Rocket" }];
+    const listed = welcome(() => {});
+    expect(listed.querySelector(".web-no-projects")).toBeNull();
+    expect(listed.textContent).toContain("Rocket");
+  });
+});
+
 describe("the sidebar's Leave", () => {
   const rocket = { id: "r", name: "Rocket", folder: "", kitchen: { host: "the host's Mac", name: "k" }, chief: "" };
   it("asks before a guest still in the project leaves", async () => {
@@ -677,6 +695,29 @@ describe("pending turns", () => {
     const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
     const line = pendingTurns(project as never)[0].querySelector(".working")!.textContent;
     expect(line).toBe("Waiting for the host's approval");
+  });
+
+  it.each([
+    ["held", "collaborator", true],
+    ["held", "owner", true],
+    ["held", "viewer", false],
+    // Not let in yet, the host takes no ask from them.
+    ["waiting", "collaborator", false],
+  ])("a %s message from a %s can be cancelled: %s", async (status, access, offered) => {
+    const outbox = [{ id: "o1", at: 1, text: "Can I help?", ack: { status } }];
+    Object.assign(app.state, { mode: { kind: "view" } });
+    app.state.joined = view({ room: "p", access, admitted: status === "held", host_online: true, outbox });
+    const project = { id: "p", name: "Yoke", folder: "/", kitchen: { host: "local", name: "p" } };
+    const cancel = () => [...pendingTurns(project as never)[0].querySelectorAll("button")].find((b) => b.textContent === "Cancel this message");
+    expect(!!cancel()).toBe(offered);
+    if (!offered) return;
+    let answer!: (thread: unknown[]) => void;
+    app.call.mockImplementation((cmd: string) => cmd === "chat_cancel" ? new Promise((r) => (answer = r)) : Promise.resolve(cmd === "guest_view" ? view({ room: "p", access, admitted: true }) : []));
+    cancel()!.click();
+    expect(app.call).toHaveBeenCalledWith("chat_cancel", { id: "p", message: "o1" });
+    expect(cancel()!.disabled).toBe(true);
+    answer([]);
+    await vi.waitFor(() => expect(pendingTurns(project as never)).toEqual([]));
   });
 });
 

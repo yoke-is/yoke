@@ -58,6 +58,7 @@ pub mod library_room;
 pub mod limit_move;
 pub mod links;
 mod local_web;
+pub mod machines;
 mod memory_credits;
 pub mod memory_store;
 pub mod moment_noise;
@@ -117,6 +118,7 @@ pub mod stop;
 mod storage;
 pub mod store;
 pub mod task_changes;
+mod task_informed;
 pub mod team;
 pub mod terminal;
 pub mod unblocker;
@@ -155,6 +157,7 @@ const HOST_ONLY: &[&str] = &[
     "bead_field_changes",
     "capacity_estimate",
     "channel_add",
+    "channel_agents",
     "channel_people",
     "channel_remove",
     "channels_list",
@@ -216,7 +219,6 @@ const HOST_ONLY: &[&str] = &[
     "room_canvas_take",
     // Attaching reads the host's files and screen.
     "chat_attach",
-    "chat_cancel",
     "chat_record",
     "drawing_save",
     "pdf_pages",
@@ -311,6 +313,10 @@ const HOST_ONLY: &[&str] = &[
     "linear_destinations",
     "list_kitchens",
     "list_plow_chats",
+    "machine_pair",
+    "machine_state",
+    "machine_unpair",
+    "machine_update",
     "open_local_web",
     "phone_devices",
     "phone_pair",
@@ -497,6 +503,8 @@ const GUEST_SAFE: &[&str] = &[
     // These answer a guest from the joined room, not from the host's tools.
     "agent_aliases",
     "beads_list",
+    // An Owner's or Collaborator's own message: the host's app checks both.
+    "chat_cancel",
     "chat_history",
     "chat_outbox",
     "chat_poll",
@@ -2401,6 +2409,98 @@ async fn worker_setup(
     })?
 }
 
+/// Each other Mac's pairing with Yoke's node, and whether this build can pair one.
+#[derive(serde::Serialize)]
+struct MachineRows {
+    available: bool,
+    machines: Vec<machines::Machine>,
+}
+
+#[tauri::command]
+async fn machine_state(b: State<'_, Bridge>) -> R<MachineRows> {
+    let bridge = Arc::clone(b.inner());
+    blocking(&b, move |b| {
+        let dir = b.store().dir();
+        let ends = machines::app_ends(bridge);
+        if let Ok(ends) = &ends {
+            machines::settle_interrupted(ends, dir);
+        }
+        Ok(MachineRows {
+            available: ends.is_ok(),
+            machines: machines::Machines::new(dir).all().into_values().collect(),
+        })
+    })
+    .await
+}
+
+/// Start pairing `host` with Yoke's node; `machine_state` follows it.
+#[tauri::command]
+async fn machine_pair(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>, host: String) -> R<()> {
+    machine_in_background(&b, &s, host, "machine-pair", |ends, dir, host, stopped| {
+        machines::pair(ends, dir, host, stopped);
+    })
+}
+
+/// Install this app's `yoked` on a paired `host` again; `machine_state` follows it.
+#[tauri::command]
+async fn machine_update(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+) -> R<()> {
+    machine_in_background(
+        &b,
+        &s,
+        host,
+        "machine-update",
+        |ends, dir, host, stopped| {
+            machines::update(ends, dir, host, stopped);
+        },
+    )
+}
+
+fn machine_in_background(
+    b: &State<'_, Bridge>,
+    s: &State<'_, Arc<stop::Stop>>,
+    host: String,
+    name: &str,
+    work: fn(&machines::Ends, &std::path::Path, &str, &dyn Fn() -> bool),
+) -> R<()> {
+    let bridge = Arc::clone(b.inner());
+    let known = bridge
+        .store()
+        .load_projects()?
+        .unwrap_or_default()
+        .iter()
+        .any(|p| p.kitchen.host == host && host != store::LOCAL);
+    if !known {
+        return Err(failed(format!("No project of yours runs on {host}.")));
+    }
+    let ends = machines::app_ends(Arc::clone(&bridge)).map_err(failed)?;
+    let busy = machines::Busy::take(&host)
+        .ok_or_else(|| failed(format!("{host} is already being paired or updated.")))?;
+    let s = Arc::clone(s.inner());
+    let dir = bridge.store().dir().to_path_buf();
+    stop::spawn(name, move || {
+        let _busy = busy;
+        work(&ends, &dir, &host, &|| s.is_stopped());
+    });
+    Ok(())
+}
+
+/// Unpair `host`: forget its node's key here, then remove its node over SSH.
+#[tauri::command]
+async fn machine_unpair(b: State<'_, Bridge>, host: String) -> R<machines::Machine> {
+    let bridge = Arc::clone(b.inner());
+    blocking(&b, move |b| {
+        let ends = machines::app_ends(bridge).map_err(failed)?;
+        let _busy = machines::Busy::take(&host)
+            .ok_or_else(|| failed(format!("{host} is being paired or updated.")))?;
+        machines::unpair(&ends, b.store().dir(), &host).map_err(failed)
+    })
+    .await
+}
+
 /// One card per kitchen, for the Kitchens view.
 #[tauri::command]
 async fn kitchens_overview(b: State<'_, Bridge>) -> R<Vec<kitchens::KitchenCard>> {
@@ -2678,6 +2778,24 @@ async fn channel_people(
     .await
 }
 
+/// Make channel `channel` of project `id` hold `agents` by name (every agent when absent). Logged;
+/// its Undo is this again with the `before` it answers.
+#[tauri::command]
+async fn channel_agents(
+    b: State<'_, Bridge>,
+    id: String,
+    channel: String,
+    agents: Option<Vec<String>>,
+) -> R<serde_json::Value> {
+    blocking(&b, move |b| {
+        b.store().get_project(&id)?;
+        let author = b.host_author().name;
+        let (view, before) = channels::set_agents(b.store().dir(), &id, &channel, agents, &author)?;
+        Ok(serde_json::json!({ "view": view, "before": before }))
+    })
+    .await
+}
+
 /// Undo of `channel_add`: remove channel `channel` from project `id` while nothing was sent in it.
 #[tauri::command]
 async fn channel_remove(b: State<'_, Bridge>, id: String, channel: String) -> R<channels::View> {
@@ -2802,15 +2920,31 @@ async fn chat_record(
 }
 
 /// Cancel unanswered message `message` in project `id`'s thread, or with `delete` delete it while
-/// no agent has replied, so it is gone for everyone; returns the whole thread.
+/// no agent has replied, so it is gone for everyone; returns the whole thread. In a joined project
+/// the host's app cancels it, if this person sent it; deleting is the host's alone.
 #[tauri::command]
 async fn chat_cancel(
     b: State<'_, Bridge>,
     t: State<'_, Arc<Threads>>,
+    g: GuestState<'_>,
     id: String,
     message: String,
     delete: Option<bool>,
 ) -> R<Vec<Event>> {
+    if g.mode_in(&id) != guest::Mode::Host {
+        if delete == Some(true) {
+            return Err(UiError {
+                kind: "invalid".into(),
+                message: "Only the project owner can delete a message.".into(),
+            });
+        }
+        let g = Arc::clone(g.inner());
+        return blocking(&b, move |_| {
+            from_room(g.cancel(&id, &message))?;
+            from_room(g.with(&id, |r| r.thread()))
+        })
+        .await;
+    }
     let t = Arc::clone(t.inner());
     blocking(&b, move |b| {
         Ok(if delete == Some(true) {
@@ -7156,6 +7290,25 @@ pub fn run() {
             });
         })
     };
+    // Tells the agents on a task's Informed list when it becomes blocked or done.
+    let informed_loop = {
+        let (b, t, r) = (
+            Arc::clone(&bridge),
+            Arc::clone(&threads),
+            Arc::clone(&rooms),
+        );
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(task_informed::EVERY, move || {
+            // Whether this Mac hosts a project is asked of each project, in the tick.
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = task_informed::tick(&b, &t, &r, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Informed agents: {e}"));
+            }
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -7321,6 +7474,8 @@ pub fn run() {
             presence_loop.start();
             stop.govern(Arc::clone(&presence_for_agents) as Arc<dyn stop::Halt>);
             presence_for_agents.start();
+            stop.govern(Arc::clone(&informed_loop) as Arc<dyn stop::Halt>);
+            informed_loop.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(
@@ -7485,6 +7640,10 @@ pub fn run() {
             has_beads,
             bd_init,
             kitchens_overview,
+            machine_pair,
+            machine_state,
+            machine_unpair,
+            machine_update,
             worker_setup,
             nearby_macs,
             worker_folders,
@@ -7534,6 +7693,7 @@ pub fn run() {
             reading_retry,
             channels_list,
             channel_add,
+            channel_agents,
             channel_people,
             channel_remove,
             jobs_start_over,

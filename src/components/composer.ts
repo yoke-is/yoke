@@ -698,8 +698,8 @@ function build(): Built {
     menuFor = p.id;
     const data = menuDataFor(p, () => {
       // Draw again with what the read brought while the same mention is being typed, even if
-      // nothing matched before it came.
-      if (built === b && current === p && openAt === at.start) suggest(rowKey(rows[selected]));
+      // nothing matched before it came. By id: reading the project list again replaces the object.
+      if (built === b && current?.id === p.id && openAt === at.start) suggest(rowKey(rows[selected]));
     });
     const groups = menuGroups(choicesFor(at.query, !text.value.slice(0, at.start).trim(), data), opened);
     rows = menuRows(groups);
@@ -810,8 +810,11 @@ function build(): Built {
     if (attachImages(e.dataTransfer)) e.preventDefault();
   });
   text.addEventListener("blur", () => {
-    hide();
     steerNext = false;
+    // The window lost focus, not the box.
+    if (document.activeElement === text) hide();
+    // Chrome also blurs the box when a draw moves it. keepingFocus has focused it again once that's done.
+    else queueMicrotask(() => document.activeElement !== text && hide());
   });
   // The Send button queues, whatever ⌥↩ was pressed before it.
   vc.el.addEventListener("click", (e) => {
