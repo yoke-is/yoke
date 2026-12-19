@@ -130,7 +130,7 @@ pub(crate) fn pass_on(
     // Nothing went: the next sweep tries again.
     passed.hashes.retain(|h| h != hash);
     write_json(&path, &passed)?;
-    let first = {
+    let first = !refused.is_empty() && {
         let mut noted = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
         // A refused review whose task then changed is never settled under its old hash.
         if noted.len() >= KEEP {
@@ -138,7 +138,7 @@ pub(crate) fn pass_on(
         }
         noted.insert(hash.to_string())
     };
-    if first && !refused.is_empty() {
+    if first {
         crate::applog::write(&format!(
             "Unblock replacement for {task} refused, tried again each sweep: {}",
             refused.join("; ")
