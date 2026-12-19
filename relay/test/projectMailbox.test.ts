@@ -1,6 +1,6 @@
-import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { limits } from "../src/projectLog";
+import { limits, ProjectLog } from "../src/projectLog";
 import { mockClerk, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
 
 beforeEach(mockClerk);
@@ -18,6 +18,7 @@ const listed = async (p: P, who: Someone) => (await p.api(who, "GET", "/requests
 /** Makes everything in the mailbox `days` old. */
 const age = (p: P, days: number) => runInDurableObject(p.stub, (_, ctx) => {
   for (const table of ["requests", "request_ids"]) ctx.storage.sql.exec(`UPDATE ${table} SET at = at - ?`, days * DAY);
+  ctx.storage.sql.exec("UPDATE requests SET taken = taken - ?", days * DAY);
 });
 
 it("holds a request until the agent's owner takes it, once, and says when it is done", async () => {
@@ -58,6 +59,40 @@ it("expires a request after 7 days by itself, and tells whoever sent it", async 
   expect((await set(p, bo, id, "taken")).body).toEqual({ error: "request_expired" });
 });
 
+it("ends a request taken 7 days ago and never finished as unconfirmed, and never sends it again", async () => {
+  const p = await project();
+  const [ada, bo] = [await p.member("ada"), await p.member("bo")];
+  const id = await ask(p, ada, bo);
+  await age(p, 6);
+  expect((await set(p, bo, id, "taken")).status).toBe(200);
+  // The limit counts from the take: 12.9 days after it was sent, it is still running.
+  await age(p, 6.9);
+  await runDurableObjectAlarm(p.stub);
+  expect(await listed(p, ada)).toMatchObject([{ id, state: "taken" }]);
+  const alarm = await runInDurableObject(p.stub, (_, ctx) => ctx.storage.getAlarm());
+  expect(Math.abs(alarm! - (Date.now() + 0.1 * DAY))).toBeLessThan(60_000);
+  const c = await socket(p.room, ada);
+  await c.until((m) => m.type === "live");
+  await age(p, 0.2);
+  await runDurableObjectAlarm(p.stub);
+  expect((await c.until((m) => m.kind === "request" && m.data?.state !== "taken")).data).toEqual({ id, state: "unconfirmed", reason: "time" });
+  expect(await listed(p, ada)).toMatchObject([{ id, state: "unconfirmed", reason: "time" }]);
+  expect((await set(p, bo, id, "done")).body).toEqual({ error: "request_unconfirmed" });
+  expect((await set(p, ada, id, "cancelled")).body).toEqual({ error: "request_unconfirmed" });
+  expect(await listed(p, bo)).toMatchObject([{ id, state: "unconfirmed" }]);
+});
+
+it("gives a project log made before requests kept their take time somewhere to keep it", () =>
+  runInDurableObject(env.CREDITS.get(env.CREDITS.newUniqueId()), (_, state) => {
+    state.storage.sql.exec("CREATE TABLE requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT)");
+    state.storage.sql.exec("INSERT INTO requests (id, seq, channel, by, member, agent, at, state) VALUES ('r', 1, 'general', 'ada', 'bo', 'moss', 0, 'taken')");
+    const log = new ProjectLog(state.storage, {}, "host", () => {});
+    expect(state.storage.sql.exec("SELECT taken FROM requests").one()).toEqual({ taken: null });
+    // Taken before then: its time counts from when it was sent.
+    expect(log.due()).toBe(7 * DAY);
+    new ProjectLog(state.storage, {}, "host", () => {});
+  }));
+
 it("refuses to take a request that is past its time even before the alarm ran", async () => {
   const p = await project();
   const bo = await p.member("bo");
@@ -77,9 +112,10 @@ it("remembers a request's id for 14 days, so a late resend doesn't ask again", a
   await age(p, 0.2);
   await ask(p, p.host, bo, { id });
   expect(await listed(p, bo)).toMatchObject([{ id, state: "waiting" }]);
-  // One still running outlives its id, and isn't asked twice.
+  // One still running outlives its id (a PROJECT_ID_DAYS under twice the wait forgets it while
+  // it may still be taken), and isn't asked twice.
   await set(p, bo, id, "taken");
-  await age(p, 15);
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM request_ids WHERE id = ?", id));
   expect((await p.api(p.host, "POST", "/messages", { id, text: "x", to: { member: bo.user, agent: "moss" } })).body).toEqual({ error: "id_used" });
 });
 
