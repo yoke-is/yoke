@@ -782,7 +782,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_two_tries_end_at_once_is_ended_and_logged_once() {
+    fn a_stream_tried_twice_is_ended_and_logged_once() {
         let (dir, s) = streams();
         let api = Fake::default();
         let one = s
