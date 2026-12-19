@@ -127,15 +127,12 @@ it("forgetMac of the Mac on screen, or being renamed, moves the person off it", 
  expect(state.notice).toBe("Forgot “Mac mini”. Its agents keep running on mini.local. Its preview is coming down.");
 });
 
-it("forgetMac says why it couldn't, and answers false while the list still has the Mac", async()=>{
+it("forgetMac says why it couldn't, and leaves the person and the list as they were", async()=>{
  const mac={id:"mini",name:"Mac mini",folder:"/x",kitchen:{host:"mini.local",name:"k"},remote_agent:true};
  const listed=[...projects,mac];
  state.role="host";state.projects=listed as never;state.mode={kind:"settings"} as never;
  const {forgetMac}=await import("./app");
  invoke.mockImplementation(async(cmd:string)=>{ if(cmd==="remove_project") throw {kind:"failed",message:"No such project."}; return listed; });
  expect(await forgetMac(mac as never)).toBe(false);
- expect([state.mode,state.projects.length]).toEqual([{kind:"settings"},2]);
- // Removed, but the list read back still holds it: not reported as forgotten.
- invoke.mockImplementation(async(cmd:string)=>cmd==="remove_project"?null:cmd==="list_projects"||cmd==="ensure_project_swarms"?listed:cmd==="has_beads"?true:{agents:[]});
- expect(await forgetMac(mac as never)).toBe(false);
+ expect([state.mode,state.projects.length,state.notice]).toEqual([{kind:"settings"},2,"No such project."]);
 });

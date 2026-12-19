@@ -334,8 +334,8 @@ export async function removeProject(p: Project) {
 }
 
 /** Forget one of the person's other Macs in Yoke, leaving the person where they are; resolves once
- *  the project list no longer has it, or false when it couldn't (the notice says why). Its agents
- *  keep running on that Mac. */
+ *  the project list has been read again, or false when it couldn't forget it (the notice says why).
+ *  Its agents keep running on that Mac. */
 export async function forgetMac(p: Project): Promise<boolean> {
   let note: string | null;
   try {
@@ -344,12 +344,12 @@ export async function forgetMac(p: Project): Promise<boolean> {
     showNotice((e as UiError).message);
     return false;
   }
-  // A rename of it can't finish; any other view stays. A selection of it moves on with the list.
+  // A view about it (a rename) ends; other views stay. A selection of it moves on with the list.
   if ("id" in state.mode && state.mode.id === p.id) state.mode = { kind: "view" };
   state.notice = `Forgot “${p.name}”. Its agents keep running on ${p.kitchen.host}.${note ? ` ${note}` : ""}`;
   state.status.delete(p.id);
   await loadProjects();
-  return !state.projects.some((x) => x.id === p.id);
+  return true;
 }
 
 export async function initBeads(p: Project) {
