@@ -18,7 +18,8 @@ describe("tasks on the server", () => {
     const read = (await p.api(ada, "GET", task)).body;
     expect(read.task).toMatchObject({ title: "Ship it", priority: 1, status: "closed", created_by: "moss", closed_at: expect.any(String), seq: made.body.seq + 1 });
     expect(read.comments).toMatchObject([{ by: ada.user, data: { text: "Done." } }]);
-    expect((await p.api(ada, "GET", "/tasks")).body.tasks).toEqual([read.task]);
+    expect((await p.api(ada, "GET", "/tasks")).body).toMatchObject({ tasks: [read.task], comments: { [made.body.id]: 1 } });
+    expect(read.changes.map((e: any) => [e.seq, e.data.status])).toEqual([[2, "open"], [3, "closed"]]);
     const { events } = (await p.api(ada, "GET", "/events?since=0")).body;
     expect(events.map((e: any) => [e.seq, e.kind, e.by, e.agent])).toEqual([[1, "member", "server", undefined], [2, "task", ada.user, "moss"], [3, "task", p.host.user, undefined], [4, "comment", ada.user, undefined]]);
     // The event says what changed, not the whole task again.
