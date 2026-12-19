@@ -78,6 +78,17 @@ it("follows a channel's people as they change", async () => {
   expect(JSON.stringify((await p.api(ada, "GET", "/events")).body)).not.toContain("channel_left");
 });
 
+it("never opens a private channel to everyone, which would show them what was said in private", async () => {
+  const p = await project();
+  const [olive, vic] = [await p.member("olive", "owner"), await p.member("vic", "viewer")];
+  const { id } = (await p.api(olive, "POST", "/channels", { name: "Secret", people: [] })).body;
+  await p.api(olive, "POST", "/messages", { channel: id, text: "psst" });
+  for (const who of [olive, p.host]) expect(await p.api(who, "PATCH", `/channels/${id}`, { people: null })).toEqual({ status: 409, body: { error: "private" } });
+  expect((await p.api(vic, "GET", `/channels/${id}/messages`)).status).toBe(404);
+  expect(JSON.stringify((await p.api(vic, "GET", "/events")).body)).not.toContain("psst");
+  expect((await p.api(olive, "PATCH", `/channels/${id}`, { name: "Still private" })).status).toBe(200);
+});
+
 it("doesn't put someone who was removed, or left, back in a private channel when they return", async () => {
   const p = await project();
   const [ada, bo] = [await p.member("ada"), await p.member("bo", "viewer")];
