@@ -20,7 +20,9 @@ skip the DMG; building it arranges its window through Finder, which macOS asks y
 
 A build for other Macs is signed with a Developer ID certificate, notarized by Apple and stapled,
 so Gatekeeper opens it without a warning. On your Mac, with the certificate in your keychain and a
-`notarytool` keychain profile named `yoke-notary` (the script prints how to create one):
+`notarytool` keychain profile named `yoke-notary` (the top of the script says how to create one).
+macOS can't read that profile while the screen is locked, so a run with no terminal needs an App Store
+Connect key instead, which the top of the script also describes:
 
 ```sh
 APPLE_SIGNING_IDENTITY="Developer ID Application: NAME (TEAMID)" scripts/release-local.sh [--install]

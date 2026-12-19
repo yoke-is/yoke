@@ -182,7 +182,8 @@ pub struct Member {
     /// Where their photo is, when they have one, as the relay last said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub photo: Option<String>,
-    /// Set only by the host's own Admit (D13), whatever the relay says.
+    /// Set by the host's own Admit (D13), or by the relay's word only where the host's own act
+    /// stands behind it: a live link of theirs (`link_admits`) or an email invite (`address_admits`).
     #[serde(default)]
     pub admitted: bool,
     /// What the relay says this member may do; a room saved before roles reads as Collaborator.
@@ -1588,7 +1589,7 @@ impl HostRoom {
             }
             "member" if from == RELAY => match (&f.member, &f.name) {
                 (Some(id), _) if f.left == Some(true) => {
-                    self.left(id);
+                    self.left(id, members);
                     Vec::new()
                 }
                 // About someone the host removed: the frame may have been on its way since before a
@@ -1634,7 +1635,8 @@ impl HostRoom {
                 (Some(id), Some(name)) => {
                     let role = f.role.unwrap_or_default();
                     self.joined(id, name, f.photo.clone(), role);
-                    if f.admitted == Some(true) && self.link_admits(role) {
+                    let by_address = f.invite.as_deref().is_some_and(|i| self.address_admits(i));
+                    if f.admitted == Some(true) && (self.link_admits(role) || by_address) {
                         // That link holds the room key. On the relay's word alone it never goes out.
                         self.room.key_asks.remove(id);
                         self.admitted_now(id, sous).0
@@ -3146,6 +3148,16 @@ impl HostRoom {
         self.room.links.iter().any(|l| l.role == role)
     }
 
+    /// Whether the relay's word that a member came in admitted through `invite` follows the
+    /// project's own membership: an invite this Mac never made is one to an email address, which
+    /// only the project's creator makes on the project server, and which the server lets in on
+    /// the address's owner taking it, with no Admit. A link or single-use invite of this Mac's
+    /// counts only as `link_admits` says. The room key still goes only to a key ask proving an
+    /// invite's token, which an address invite has none of.
+    fn address_admits(&self, invite: &str) -> bool {
+        !invite.is_empty() && !self.room.invites.iter().any(|i| i == invite)
+    }
+
     /// The host's reusable link for `role`, made on the relay if there is none yet; and whether
     /// it was made now.
     pub fn link(&mut self, role: RoomRole, links: &dyn Links) -> Result<(LinkView, bool), String> {
@@ -4051,6 +4063,9 @@ impl HostRoom {
                 let mut f = self.gate_fact(h, &Approval::WithdrawnBy { name: by });
                 if let Some(host) = remover {
                     f.action = format!("Withdrawn: {host} removed {name} from the project");
+                } else if self.member(member).is_some_and(|m| m.admitted) {
+                    f.action = format!("Withdrawn: {name} left the project");
+                    f.actor = Actor::person(&Author::guest(member, &name));
                 } else {
                     f.action = format!("Withdrawn: {name} stopped waiting to be let in");
                     f.actor = Actor::person(&Author::guest(member, &name));
@@ -4070,11 +4085,20 @@ impl HostRoom {
         }
     }
 
-    /// A guest who gave up waiting for Admit: no card, no held messages. Not marked removed,
-    /// so a new invite brings them back. Someone already admitted stays until the host removes them.
-    fn left(&mut self, id: &str) {
+    /// A guest who gave up waiting for Admit, or someone let in who left the project: no card, no
+    /// held messages. Not marked removed, so a new invite brings them back. An older relay never
+    /// says someone let in left, so for them the relay's member list, read now, decides: one it
+    /// still lists stays, as does everyone when it can't be read.
+    fn left(&mut self, id: &str, members: &dyn Members) {
         if self.member(id).is_some_and(|m| m.admitted) {
-            return;
+            match members.list() {
+                Ok(list) if !list.iter().any(|m| m.id == id) => {}
+                Ok(_) => return,
+                Err(e) => {
+                    eprintln!("yoke: checking whether a member let in has left: {e}");
+                    return;
+                }
+            }
         }
         self.withdraw_held(id, None);
         // A returnee who stops waiting is still removed on the relay, and here.
@@ -6050,7 +6074,7 @@ pub(crate) mod tests {
         // Let in, then back to waiting with a request still held: leaving closes it as theirs.
         assert_eq!(ask(&mut h, 1, "c1"), [Ack::Held]);
         h.room.members[0].admitted = false;
-        h.left("m1");
+        h.left("m1", &sam());
         assert!(h.room.held.is_empty());
         assert_eq!(
             gate_entries(d.path()),
@@ -8365,18 +8389,80 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_leave_from_someone_already_admitted_changes_nothing() {
+    fn a_leave_from_someone_let_in_whom_the_relay_still_lists_changes_nothing() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
-        h.on_frame(
-            relay_frame(
-                r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m1","left":true}"#,
-            ),
-            &sous,
-            &sam(),
-        );
+        let left =
+            r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m1","left":true}"#;
+        h.on_frame(relay_frame(left), &sous, &sam());
         assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && m.admitted));
+        // Nor when the list can't be read.
+        let left = left.replace("\"seq\":1", "\"seq\":2");
+        h.on_frame(relay_frame(&left), &sous, &FakeMembers(vec![]));
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && m.admitted));
+    }
+
+    #[test]
+    fn someone_let_in_who_leaves_the_project_is_gone_here_as_on_the_server() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        h.room.auto_approve = false;
+        let name = h.name_of("m1");
+        let body = serde_json::json!({"text": "hi", "cook": "rev"});
+        let out = h.on_frame(send(&h, 1, "m1", "c1", body), &sous, &sam());
+        assert_eq!(acks(&h, &out), [Ack::Held]);
+        // The project server takes them out and lists only who is still in.
+        let ada = FakeMembers(vec![Member {
+            id: "m2".into(),
+            name: "Ada".into(),
+            ..Default::default()
+        }]);
+        let left =
+            r#"{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m1","left":true}"#;
+        h.on_frame(relay_frame(left), &sous, &ada);
+        assert!(h.member("m1").is_none() && h.room.held.is_empty());
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(saved.room.members.is_empty() && saved.room.held.is_empty());
+        let log = crate::audit::read(d.path(), "P").unwrap();
+        let leave = log.entries.last().unwrap();
+        assert_eq!(leave.action, format!("Withdrawn: {name} left the project"));
+        assert_eq!(leave.actor.name, name);
+        // Left, not removed: a new invite brings them back to wait for Admit.
+        assert!(h.room.revoked.is_empty());
+        let joined = r#"{"v":1,"seq":3,"from":"relay","type":"member","body":"","member":"m1","name":"Sam","invite":"inv-9"}"#;
+        h.room.invites.push("inv-9".into());
+        h.on_frame(relay_frame(joined), &sous, &ada);
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+    }
+
+    #[test]
+    fn someone_who_joins_by_email_address_is_let_in_as_the_server_lets_them_in() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        assert!(h.room.links.is_empty());
+        let frame = |seq: u64, member: &str, invite: &str| {
+            relay_frame(&format!(
+                r#"{{"v":1,"seq":{seq},"from":"relay","type":"member","body":"","member":"{member}","name":"Ada","role":"viewer","invite":"{invite}","admitted":true}}"#
+            ))
+        };
+        // The address invite was made on the server: this Mac never held it.
+        h.on_frame(frame(1, "m8", "a1b2c3d4e5f60718"), &sous, &sam());
+        assert!(matches!(h.member("m8"), Some(m) if m.admitted && m.role == RoomRole::Viewer));
+        assert!(!h.room.key_asks.contains_key("m8"));
+        let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
+        assert!(saved.member("m8").is_some_and(|m| m.admitted));
+
+        // One of this Mac's own single-use invites still waits for the host's Admit, whatever
+        // the relay says, as does a frame that names no invite.
+        h.room.invites.push("inv-1".into());
+        h.on_frame(frame(2, "m9", "inv-1"), &sous, &sam());
+        assert!(matches!(h.member("m9"), Some(m) if !m.admitted));
+        let unnamed = r#"{"v":1,"seq":3,"from":"relay","type":"member","body":"","member":"m7","name":"Cy","admitted":true}"#;
+        h.on_frame(relay_frame(unnamed), &sous, &sam());
+        assert!(matches!(h.member("m7"), Some(m) if !m.admitted));
     }
 
     #[test]
