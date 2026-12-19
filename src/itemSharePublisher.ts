@@ -2,6 +2,7 @@ import { agentName } from "./agentLogic";
 import { agents } from "./agents";
 import { call, showNotice, state } from "./app";
 import { writeClipboard } from "./components/copyButton";
+import { rereadMadeBefore } from "./components/madeBeforeHide";
 import { openSecretShare, type SecretShareLink } from "./components/secretShare";
 import { shareMentionTable, type ShareMention } from "./itemShareMentionsLogic";
 import { peopleMentions } from "./people";
@@ -101,18 +102,23 @@ export const itemSharePublisher = {
           signal.throwIfAborted();
           if (!selectionIsCurrent() || !sameAccount()) throw new Error("The shared item is no longer selected.");
           // Once invoked, the Mac owns the operation and keeps its result even if the dialog closes.
-          return call<T>(command, { ...item, ...extra });
+          // The notice of links made before Hide sensitive data reads what the Mac holds after it.
+          return call<T>(command, { ...item, ...extra }).finally(() => void rereadMadeBefore());
         };
         // A message's link is made with a card preview of its sender and first words; the Mac redacts and cuts them.
         const copies = kind === "message" ? { textBlock: text, headers: headersIn(text), cardPreview: true } : {};
+        // What the Mac seals the item from: a message's own words and sender, and the names the project
+        // answers to, so Hide sensitive data shows the host and agents and hides the project's people.
+        const words = () => {
+          const { who, names } = mentionTable(project);
+          return { title, text, who, people: names, ...(kind === "message" ? { author: author ?? "" } : {}) };
+        };
         openSecretShare({ title, ...copies, link: link ?? undefined, membersApart }, {
-          createLink: (visibility, signal) => {
-            const { who, names } = mentionTable(project);
-            return change<SecretShareLink>("item_share_create", signal, {
-              title, text, visibility, who, ...(kind === "message" ? { author: author ?? "", people: names } : {}),
-            });
-          },
-          setVisibility: (_link, visibility, signal) => change<SecretShareLink>("item_share_visibility", signal, { visibility }),
+          createLink: (visibility, hide, signal) =>
+            change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide }),
+          // A message's link may be made again from its words, sealed for its new audience.
+          setVisibility: (_link, visibility, hide, signal) =>
+            change<SecretShareLink>("item_share_visibility", signal, { ...words(), visibility, hide }),
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
         // Only the click's own attempt, while its clipboard write is live, makes a link. After a sign-in
         // the person may have moved on, so the dialog waits for them to press Create link.
