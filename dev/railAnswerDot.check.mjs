@@ -1,6 +1,6 @@
 // Headless check: each mark on the chat's scroll rail is its bar plus a filled dot the size of the
 // current prompt's amber dot, centred on the same line: red for a message waiting on your answer,
-// blue for an @-mention.
+// blue for an @-mention. Sliding, the amber dot draws over theirs.
 //   python3 scripts/check-ui.py -- node dev/railAnswerDot.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -63,6 +63,32 @@ try {
     assert.equal(m.dot.colour, want, `the ${name} dot is the bar's colour`);
     assert.equal(m.dot.ring, 'none', `the ${name} dot is filled, with no ring`);
     assert.ok(Math.abs(m.dotCentre - drawn.amberCentre) <= 0.5, `the ${name} dot is centred on the amber dot's line (${m.dotCentre} vs ${drawn.amberCentre})`);
+  }
+  // Sliding, the amber dot passes over each mark's dot: put it on each and read the pixel there.
+  for (const [name, selector] of [['red', '.rail-answer:not(.mention)'], ['blue', '.rail-answer.mention']]) {
+    const at = await page.evaluate((sel) => {
+      const mark = document.querySelector(sel);
+      const cur = document.querySelector('.rail-line i.cur');
+      const m = mark.getBoundingClientRect();
+      const line = cur.offsetParent.getBoundingClientRect();
+      cur.style.top = `${m.top + m.height / 2 - line.top}px`;
+      const c = cur.getBoundingClientRect();
+      return { x: c.left + c.width / 2, y: c.top + c.height / 2 };
+    }, selector);
+    await page.waitForTimeout(100);
+    const shot = await page.screenshot({ clip: { x: at.x - 0.5, y: at.y - 0.5, width: 1, height: 1 } });
+    const pixel = await page.evaluate(async (b64) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0);
+      return [...g.getImageData(Math.floor(img.width / 2), Math.floor(img.height / 2), 1, 1).data].slice(0, 3);
+    }, shot.toString('base64'));
+    await page.screenshot({ path: `${out}/rail-amber-over-${name}${tag}.png`, clip: { x: at.x - 30, y: at.y - 25, width: 50, height: 50 } });
+    assert.deepEqual(pixel, [0xff, 0xb2, 0x00], `the amber dot draws over the ${name} dot (centre pixel ${pixel})`);
   }
   assert.deepEqual(errors, []);
   console.log('ok', { out });

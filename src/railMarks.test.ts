@@ -33,6 +33,14 @@ describe("chat rail marks", () => {
     expect([dot.width, dot.height]).toEqual([amber.width, amber.height]);
   });
 
+  it("slides the amber dot over the red and blue dots, never under them", () => {
+    // The marks' layer comes after the line in the rail, so without a stacking order it paints on top.
+    expect(Number(amber["z-index"])).toBeGreaterThan(0);
+    expect(rule(".rail-answers")["z-index"]).toBeUndefined();
+    // On top, it still lets clicks through to the marks.
+    expect(sheet).toMatch(/(^|\})\s*\.rail-line i \{[^}]*pointer-events: none/);
+  });
+
   it("draws an @-mention the same way in blue: bar and dot", () => {
     expect(rule(".rail-answer.mention::before").background).toBe("var(--mention)");
     expect(rule(".rail-answer.mention::after").background).toBe("var(--mention)");
