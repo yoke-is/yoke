@@ -411,18 +411,23 @@ input, select { font: inherit; color: inherit; }
 
 /* Chat view: one centred column, thread above the composer */
 .window > main.chat { display: flex; flex-direction: column; overflow: hidden; }
-/* Beside the Agents panel, the prompt rail's line is the one line between chat and panel: it runs on
-   down past the message box, so the panel reads as part of the chat, not a column of its own. An
-   invited person's narrow window shows the panel over the chat, so there is no line to draw. */
-.window:not(.compact-guest):has(> aside.panel) > main.chat {
-  background-image: linear-gradient(var(--rule), var(--rule)); background-repeat: no-repeat;
-  background-position: right var(--rail-gap, 4px) bottom 0; background-size: 2px calc(100% - var(--sub-bar-h));
-}
-.window:not(.compact-guest):has(> aside.panel) .rail-line { right: 0; }
+/* Beside the Agents panel, the prompt rail's line is the one line between chat and panel; it is
+   gone by the top of the rail's lowest mark (`--rail-end`, set by the rail), or with no mark, a little
+   way down beside the message box. Below it, after a gap, the panel's bottom shade reaches left under
+   the line, so the line fades down into the same column the shade fades up from, and the two never meet.
+   An invited person's narrow window shows the panel over the chat, so there the line stays where it is. */
+.window:not(.compact-guest):has(> aside.panel) .rail-line { right: 0; bottom: -28px; }
+.window:not(.compact-guest):has(> aside.panel) .rail-line:not(.rail-answers) { background: linear-gradient(var(--rule) calc(100% - 72px), transparent) top / 100% var(--rail-end, 100%) no-repeat; }
+.window:not(.compact-guest) > aside.panel { --panel-reach: calc(var(--rail-gap, 4px) + 2px); margin-left: calc(-1 * var(--panel-reach)); padding-left: calc(16px + var(--panel-reach)); }
 .window:not(.compact-guest):has(> aside.panel) .rail-back { right: 1px; }
-.thread-box { flex: 1; min-height: 0; display: flex; }
+.thread-box { --channels-w: 168px; flex: 1; min-height: 0; display: flex; position: relative; }
+.chat-new-messages { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 2; display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--paper); color: var(--ink); font-size: 12.5px; box-shadow: 0 2px 8px rgba(21, 20, 15, 0.12); cursor: pointer; }
+.chat-new-messages:hover { background: var(--side-hover); }
+/* Centred on the thread, not on the channel list beside it. */
+.window:not(.compact-guest) .thread-box:has(> .channels) .chat-new-messages { left: calc(50% + var(--channels-w) / 2); }
+.chat-new-messages[hidden] { display: none; }
 /* Channels: General and the ones the host added, left of the thread. */
-.channels { flex: 0 0 168px; min-height: 0; overflow: auto; padding: 20px 8px 12px; border-right: 1px solid var(--rule); }
+.channels { flex: 0 0 var(--channels-w, 168px); min-height: 0; overflow: auto; padding: 20px 8px 12px; border-right: 1px solid var(--rule); }
 /* An invited person's narrow window has no room beside the thread: the channels run above it. */
 .compact-guest .thread-box:has(> .channels) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }
 .compact-guest .thread-box > .channels { grid-column: 1 / -1; padding: 6px 12px; border-right: 0; border-bottom: 1px solid var(--rule); }
@@ -458,7 +463,8 @@ input, select { font: inherit; color: inherit; }
 .channel-pick { display: flex; align-items: center; gap: 6px; }
 .channel-error { margin: 6px 4px 0; color: var(--danger); font-size: 12px; }
 /* The prompt rail stands in for the scrollbar. */
-.thread { flex: 1; min-height: 0; overflow: auto; padding: 28px 16px 8px 0; position: relative; scrollbar-width: none; }
+/* The chat keeps the reader's place itself (chatView.ts): a browser's own anchoring picks a new anchor when a redraw replaces the turns, and WebKit's then moves the view down. */
+.thread { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; padding: 28px 16px 8px 0; position: relative; scrollbar-width: none; }
 .thread::-webkit-scrollbar { display: none; }
 /* A faint track at rest; each prompt's tick (its length set inline) ends at the track and
    shows while the pointer is on the rail. The current prompt's mark always shows. */
@@ -470,12 +476,15 @@ input, select { font: inherit; color: inherit; }
 .rail-line i.hot { background: color-mix(in srgb, var(--mention) 75%, var(--white)); }
 .rail-line i.cur { right: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 1.5px var(--ink); transform: translate(50%, -50%); opacity: 1; }
 .rail-answers { background: none; pointer-events: none; }
-.rail-answer { position: absolute; right: 0; width: 23px; transform: translateY(-50%); cursor: pointer; pointer-events: auto; display: grid; align-items: center; }
+/* Shifted right so a mark's dot, at the button's right end, is centred on the 2px line and inside the button. */
+.rail-answer { position: absolute; right: -3px; width: 23px; transform: translateY(-50%); cursor: pointer; pointer-events: auto; display: grid; align-items: center; }
 .rail-answer::before { content: ""; width: 100%; height: min(3px, 65%); border-radius: 2px; background: var(--bad); }
+/* Each mark is its bar plus a filled dot on the line, the size of the current prompt's amber dot. */
+.rail-answer::after { content: ""; position: absolute; right: 0; top: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); transform: translateY(-50%); }
 .rail-answer:focus-visible { outline: 2px solid var(--bad); outline-offset: 1px; border-radius: 4px; }
 /* Not the gray chip `.mention` gives an @-name in a message's text. */
 .rail-answer.mention { background: none; box-shadow: none; }
-.rail-answer.mention::before { background: var(--mention); }
+.rail-answer.mention::before, .rail-answer.mention::after { background: var(--mention); }
 .rail-answer.mention:focus-visible { outline-color: var(--mention); }
 /* Where the reader was before a message they sent took them to the end. Gray, unlike the
    current prompt's amber mark; it fades out on its own (duration and delay set inline). */
@@ -512,14 +521,32 @@ input, select { font: inherit; color: inherit; }
 .msg .who .member-avatar { align-self: center; color: var(--ink); font-size: 10px; }
 .msg .who:has(> .review-badge) { gap: 4px; }
 .msg .who:has(> .review-badge) > span { white-space: nowrap; }
-.person-pill-wrap { position: relative; display: inline-flex; }
 .person-pill { padding: 0 2px; border: 0; border-radius: var(--radius-chip); background: none; color: inherit; font: inherit; cursor: pointer; }
-.person-pill:hover, .person-pill[aria-expanded="true"] { background: var(--side); }
-.person-card { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; display: flex; gap: 10px; align-items: center; min-width: 200px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--white); box-shadow: 0 6px 20px rgba(0, 0, 0, .12); }
-.person-card .member-avatar, .msg .who .person-card .member-avatar { width: 40px; height: 40px; font-size: 15px; }
-.person-card > div { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
-.person-card .muted, .msg .who .person-card .muted { font-size: 12px; white-space: nowrap; }
-.person-card .person-message { align-self: flex-start; margin-top: 6px; padding: 3px 10px; font-size: 12px; }
+.person-pill:hover, .person-pill[aria-pressed="true"] { background: var(--side); }
+/* A person's side panel and their People page (personPanel.ts). */
+.person-head { display: flex; gap: 10px; align-items: center; margin: 4px 0 12px; }
+.person-head .member-avatar { width: 40px; height: 40px; font-size: 15px; }
+.person-head > div { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.person-section { margin: 0 0 14px; }
+.person-section > summary, .person-section > h4 { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.person-section > summary { cursor: pointer; list-style: none; }
+.person-section > summary::-webkit-details-marker { display: none; }
+.person-section > summary::before { content: ""; width: 6px; height: 8px; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); transition: transform .15s; }
+.person-section[open] > summary::before { transform: rotate(90deg); }
+.person-count { min-width: 18px; padding: 0 5px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); font-size: 11px; font-weight: 400; text-align: center; font-variant-numeric: tabular-nums; }
+.person-section > .muted { margin: 0 0 4px; font-size: 13px; }
+.person-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.person-row { display: flex; gap: 8px; align-items: baseline; width: 100%; padding: 4px 6px; border: 0; border-radius: var(--radius-chip); background: none; color: inherit; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.person-row:hover { background: var(--side); }
+.person-row > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.person-when { flex: none; font-size: 12px; }
+.person-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.lib-tile { display: flex; flex-direction: column; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.lib-tile .lib-preview { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 4px; height: 72px; overflow: hidden; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: var(--side); color: var(--muted); font-size: 11px; }
+.lib-tile .lib-preview img { width: 100%; height: 100%; object-fit: cover; }
+.lib-tile:hover .lib-preview { border-color: var(--ink); }
+.lib-tile-name { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.person-message { margin-top: 4px; }
 /* A two-person conversation (dmPanel.ts): the messages scroll, the box stays at the bottom. */
 .dm-panel .side-panel-body { display: flex; flex-direction: column; padding-bottom: 0; }
 .dm-lines { list-style: none; margin: 0; padding: 0; flex: 1; display: flex; flex-direction: column; gap: 12px; }
@@ -558,6 +585,7 @@ input, select { font: inherit; color: inherit; }
 .msg .chat-agent-pill { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; border: 1px solid var(--rule); border-radius: 5px; background: var(--side); color: inherit; font: 500 11px/1.6 var(--text); }
 .agent-chat-direction > :is(.chat-agent-pill, .agent-pill) { max-width: 20ch; }
 .agent-chat-mac { max-width: 24%; overflow: hidden; text-overflow: ellipsis; color: var(--faint); font-size: 10px; }
+.agent-chat-settled { flex: none; color: var(--muted); font-size: 11px; display: inline-flex; align-items: center; gap: 4px; }
 /* A pill here is whole or not there: what doesn't fit wraps to a second line, which is cut off.
    The text gives way to the pills, down to a word of each stretch, and the first stretch last. */
 .agent-chat > summary > .agent-chat-preview { flex: 1; min-width: 0; height: 18px; display: flex; flex-wrap: wrap; column-gap: 5px; overflow: hidden; line-height: 18px; }
@@ -757,13 +785,15 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 
 /* Agents panel (chat view only) */
 /* When the list runs past the bottom, a shade there says there is more. The white cover scrolls
-   with the content and hides the shade once the end of the list is in view. */
+   with the content and hides the shade once the end of the list is in view. The panel's white
+   leaves out its --panel-reach strip on the left, where it overlaps the chat, so only the shade
+   shows there. */
 .panel {
   padding: 18px 16px; overflow: auto;
   background:
-    linear-gradient(rgba(255, 255, 255, 0), var(--white) 50%) bottom / 100% 48px no-repeat local,
-    linear-gradient(rgba(21, 20, 15, 0), rgba(21, 20, 15, 0.1)) bottom / 100% 28px no-repeat scroll,
-    var(--white);
+    linear-gradient(rgba(255, 255, 255, 0), var(--white) 50%) bottom / 100% 112px no-repeat local,
+    linear-gradient(rgba(21, 20, 15, 0), rgba(21, 20, 15, 0.1)) bottom / 100% 56px no-repeat scroll,
+    linear-gradient(var(--white), var(--white)) right / calc(100% - var(--panel-reach, 0px)) 100% no-repeat scroll;
 }
 .panel h2 { font: 600 12px/1 var(--text); color: var(--muted); margin: 0 0 12px; }
 .panel-head { display: flex; align-items: center; gap: 4px; }
