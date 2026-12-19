@@ -1,13 +1,13 @@
-import { SELF } from "cloudflare:test";
+import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { beforeEach, expect, it, vi } from "vitest";
 import { BASE, call, mockClerk, person, project, type Msg, type Someone } from "./projectFixture";
 import { connect, nodeKey, pair, upgrade, type Key } from "./nodeFixture";
-import { dataConnecting, PART_BYTES } from "../src/nodeData";
+import { dataConnecting, dataName, PART_BYTES, type NodeDataEnv } from "../src/nodeData";
 
 beforeEach(mockClerk);
 
-/** The data connection of `user`'s node `node`, signed with `k`. */
-async function data(user: string, node: string, k: Key) {
+/** The data connection of `user`'s node `node`, signed with `k`, dialed as `server`. */
+async function data(user: string, node: string, k: Key, server = BASE) {
   const res = await SELF.fetch(`${BASE}/api/nodes/data?user=${user}&node=${node}`, { headers: upgrade() });
   expect(res.status).toBe(101);
   const ws = res.webSocket!;
@@ -21,7 +21,7 @@ async function data(user: string, node: string, k: Key) {
     return m;
   }, { timeout: 5000, interval: 5 });
   const { nonce } = await until("challenge");
-  ws.send(JSON.stringify({ type: "auth", sig: await k.sign(dataConnecting(user, node, nonce)) }));
+  ws.send(JSON.stringify({ type: "auth", sig: await k.sign(dataConnecting(server, user, node, nonce)) }));
   return { ws, got, closed, until, acks: () => got.filter((m) => m.type === "ack").length };
 }
 
@@ -43,6 +43,25 @@ it("signs in with the node's key alone, and ends when the key is revoked", async
   await call(ana, "DELETE", `/api/nodes/${node}`);
   expect(await conn.closed).toBe(4003);
   expect(await (await data(ana.user, node, k)).closed).toBe(4001);
+});
+
+it("refuses its challenge signed for another server, so no server can sign in here as the node", async () => {
+  const ana = await person("ana");
+  const { k, node } = await paired(ana);
+  expect(await (await data(ana.user, node, k, "https://evil.example")).closed).toBe(4001);
+  // src-tauri/src/yoked/pairing.rs `data_connecting` gives the same text.
+  expect(dataConnecting("https://yoke.is", "user_abc", "n-0123456789abcdef", "nonce")).toBe("yoke-node-data/1\nhttps://yoke.is\nuser_abc\nn-0123456789abcdef\nnonce");
+});
+
+it("goes by NODE_SERVER_ORIGIN where that is set, not by the host a caller asks for", async () => {
+  const ana = await person("ana");
+  const { k, node } = await paired(ana);
+  await runInDurableObject(env.NODE_DATA.get(env.NODE_DATA.idFromName(dataName(env, ana.user, node))), (hub) => {
+    const it = hub as unknown as { env: NodeDataEnv };
+    it.env = { ...it.env, NODE_SERVER_ORIGIN: "https://yoke.example" };
+  });
+  expect(await (await data(ana.user, node, k)).closed).toBe(4001);
+  await (await data(ana.user, node, k, "https://yoke.example")).until("hello");
 });
 
 it("refuses a part larger than it says", async () => {
