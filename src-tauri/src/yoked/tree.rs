@@ -1,26 +1,45 @@
 //! Ending an agent's whole process tree. An agent starts as the leader of its own session, so
 //! everything it starts shares that session unless it calls `setsid` itself; one that does is
 //! still found through its parent. One that also leaves its parent (a double fork) is found by
-//! the `YOKE_AGENT` the agent started with, which every process it starts inherits unless it
-//! clears it. macOS hides the environment of Apple's own programs (`sh`, `perl`, `sleep`) from
-//! other processes, so an escaped one of those isn't found; the node's socket refuses them all
-//! instead. Agents run as the person, so none of this is a boundary against one that sets out to
-//! escape. The tree is frozen with SIGSTOP before it is killed, so
-//! nothing in it can start a new process between the walk and the kill.
+//! the `YOKE_AGENT` tag the agent started with, which every process it starts inherits unless it
+//! clears it. Each spawn gets a tag of its own, so another node's agent, or an earlier agent with
+//! the same id, is never taken for this one. macOS hides the environment of Apple's own programs
+//! (`sh`, `perl`, `sleep`) from other processes, so an escaped one of those isn't found; the
+//! node's socket refuses them all instead. Agents run as the person, so none of this is a
+//! boundary against one that sets out to escape. The tree is frozen with SIGSTOP before it is
+//! killed, so nothing in it can start a new process between the walk and the kill.
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-/// One process: its id, its parent's, its session's, and the agent its `YOKE_AGENT` names.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One process: its id, its parent's, its session's, and its `YOKE_AGENT` tag, read from its
+/// environment only when asked for.
+#[derive(Clone, Debug)]
 pub struct Proc {
     pub pid: i32,
     pub ppid: i32,
     pub sid: i32,
-    pub agent: Option<String>,
+    tag: OnceCell<Option<String>>,
 }
 
-/// The environment variable that names the agent a process was started for.
+impl Proc {
+    pub fn new(pid: i32, ppid: i32, sid: i32) -> Proc {
+        Proc {
+            pid,
+            ppid,
+            sid,
+            tag: OnceCell::new(),
+        }
+    }
+
+    /// The tag of the agent spawn this process was started for, if any.
+    pub fn tag(&self) -> Option<&str> {
+        self.tag.get_or_init(|| tag_of(self.pid)).as_deref()
+    }
+}
+
+/// The environment variable that holds the tag of the agent spawn a process was started for.
 pub const AGENT_VAR: &str = "YOKE_AGENT";
 
 /// The value of [`AGENT_VAR`] in a process's environment, a list of `KEY=value` strings.
@@ -30,12 +49,12 @@ fn agent_in<'a>(mut environ: impl Iterator<Item = &'a [u8]>) -> Option<String> {
         .map(|v| String::from_utf8_lossy(v).into_owned())
 }
 
-/// The agent `pid` was started for, from the environment it was started with, read into `buf`.
+/// The tag `pid` was started with, from the environment it was started with, read into `buf`.
 /// None when it names none or can't be read (another account's process, or one gone), and for an
 /// app in launchd's own session: `open` hands the agent's environment to an app it starts, but the
 /// app is the person's.
 #[cfg(target_os = "macos")]
-fn agent_of_with(pid: i32, buf: &mut Vec<u8>) -> Option<String> {
+fn tag_of_with(pid: i32, buf: &mut Vec<u8>) -> Option<String> {
     // SAFETY: getsid has no preconditions.
     if unsafe { libc::getsid(pid) } == 1 {
         return None;
@@ -90,7 +109,7 @@ fn agent_of_with(pid: i32, buf: &mut Vec<u8>) -> Option<String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn agent_of_with(pid: i32, _: &mut Vec<u8>) -> Option<String> {
+fn tag_of_with(pid: i32, _: &mut Vec<u8>) -> Option<String> {
     agent_in(
         std::fs::read(format!("/proc/{pid}/environ"))
             .ok()?
@@ -98,15 +117,19 @@ fn agent_of_with(pid: i32, _: &mut Vec<u8>) -> Option<String> {
     )
 }
 
-/// The agent `pid` was started for, if any.
-pub fn agent_of(pid: i32) -> Option<String> {
-    agent_of_with(pid, &mut Vec::new())
+thread_local! {
+    /// The buffer environments are read into, as big as the kernel's argument limit.
+    static ARGS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The tag of the agent spawn `pid` was started for, if any.
+pub fn tag_of(pid: i32) -> Option<String> {
+    ARGS.with(|buf| tag_of_with(pid, &mut buf.borrow_mut()))
 }
 
 /// Every process this account can see.
 #[cfg(target_os = "macos")]
 pub fn snapshot() -> Vec<Proc> {
-    let mut buf = Vec::new();
     let mut pids = vec![0i32; 4096];
     let n = loop {
         let bytes = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
@@ -139,12 +162,7 @@ pub fn snapshot() -> Vec<Proc> {
             };
             // SAFETY: getsid has no preconditions.
             let sid = unsafe { libc::getsid(pid) };
-            (got == size).then(|| Proc {
-                pid,
-                ppid: info.pbi_ppid as i32,
-                sid,
-                agent: agent_of_with(pid, &mut buf),
-            })
+            (got == size).then(|| Proc::new(pid, info.pbi_ppid as i32, sid))
         })
         .collect()
 }
@@ -161,26 +179,35 @@ pub fn snapshot() -> Vec<Proc> {
             let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
             let rest = &stat[stat.rfind(')')? + 1..];
             let f: Vec<&str> = rest.split_whitespace().collect();
-            Some(Proc {
+            Some(Proc::new(
                 pid,
-                ppid: f.get(1)?.parse().ok()?,
-                sid: f.get(3)?.parse().ok()?,
-                agent: agent_of(pid),
-            })
+                f.get(1)?.parse().ok()?,
+                f.get(3)?.parse().ok()?,
+            ))
         })
         .collect()
 }
 
-/// `known` and everything descended from it, in session `sid` or started for `agent`, from one
-/// snapshot.
-pub fn walk(procs: &[Proc], sid: i32, agent: &str, known: &BTreeSet<i32>) -> BTreeSet<i32> {
+/// `known` and everything descended from it, in session `sid` or started with `tag`, from one
+/// snapshot. Only processes not found otherwise have their environment read.
+pub fn walk(procs: &[Proc], sid: i32, tag: Option<&str>, known: &BTreeSet<i32>) -> BTreeSet<i32> {
     let mut tree: BTreeSet<i32> = known.clone();
-    tree.extend(
-        procs
+    tree.extend(procs.iter().filter(|p| p.sid == sid).map(|p| p.pid));
+    descend(procs, &mut tree);
+    if let Some(tag) = tag {
+        let tagged: Vec<i32> = procs
             .iter()
-            .filter(|p| p.sid == sid || p.agent.as_deref() == Some(agent))
-            .map(|p| p.pid),
-    );
+            .filter(|p| !tree.contains(&p.pid) && p.tag() == Some(tag))
+            .map(|p| p.pid)
+            .collect();
+        tree.extend(tagged);
+        descend(procs, &mut tree);
+    }
+    tree
+}
+
+/// Add to `tree` everything descended from it.
+fn descend(procs: &[Proc], tree: &mut BTreeSet<i32>) {
     loop {
         let more: Vec<i32> = procs
             .iter()
@@ -188,7 +215,7 @@ pub fn walk(procs: &[Proc], sid: i32, agent: &str, known: &BTreeSet<i32>) -> BTr
             .map(|p| p.pid)
             .collect();
         if more.is_empty() {
-            return tree;
+            return;
         }
         tree.extend(more);
     }
@@ -209,13 +236,13 @@ fn signal(pids: &BTreeSet<i32>, sig: libc::c_int) {
     }
 }
 
-/// Freeze the tree of agent `agent` whose root is `root` (the leader of session `root`): walk and
-/// SIGSTOP until a walk finds nothing new. Returns every process in it.
-fn freeze(root: i32, agent: &str, known: &BTreeSet<i32>) -> BTreeSet<i32> {
+/// Freeze the tree of the agent spawn tagged `tag` whose root is `root` (the leader of session
+/// `root`): walk and SIGSTOP until a walk finds nothing new. Returns every process in it.
+fn freeze(root: i32, tag: Option<&str>, known: &BTreeSet<i32>) -> BTreeSet<i32> {
     let mut tree = known.clone();
     tree.insert(root);
     for _ in 0..50 {
-        let next = walk(&snapshot(), root, agent, &tree);
+        let next = walk(&snapshot(), root, tag, &tree);
         signal(&next, libc::SIGSTOP);
         let grew = next.len() > tree.len();
         tree = next;
@@ -227,22 +254,23 @@ fn freeze(root: i32, agent: &str, known: &BTreeSet<i32>) -> BTreeSet<i32> {
     tree
 }
 
-/// End agent `agent`, whose root process `root` leads its own session: SIGTERM to the whole tree
+/// End the agent spawn tagged `tag`, whose root process `root` leads its own session (with no
+/// tag, by its session and descendants alone, reading no environment): SIGTERM to the whole tree
 /// and up to `grace` to exit, then freeze and SIGKILL whatever is left, including anything it
 /// started meanwhile. Whether every process in the tree is gone.
-pub fn end(root: i32, agent: &str, grace: Duration) -> bool {
-    let tree = freeze(root, agent, &BTreeSet::new());
+pub fn end(root: i32, tag: Option<&str>, grace: Duration) -> bool {
+    let tree = freeze(root, tag, &BTreeSet::new());
     signal(&tree, libc::SIGTERM);
     signal(&tree, libc::SIGCONT);
     let until = Instant::now() + grace;
     while Instant::now() < until && tree.iter().any(|&p| alive(p)) {
         std::thread::sleep(Duration::from_millis(50));
     }
-    let mut left = freeze(root, agent, &tree);
+    let mut left = freeze(root, tag, &tree);
     for _ in 0..50 {
         signal(&left, libc::SIGKILL);
         std::thread::sleep(Duration::from_millis(20));
-        left = freeze(root, agent, &left);
+        left = freeze(root, tag, &left);
         // A killed child stays a zombie until its parent reaps it; a zombie runs nothing.
         left.retain(|&p| !zombie(p));
         if left.is_empty() {
@@ -284,7 +312,7 @@ pub fn zombie(pid: i32) -> bool {
 /// Whether `pid` was started for an agent, or is in the session or process tree of any agent
 /// whose root is in `roots`.
 pub fn in_any(pid: i32, roots: &[i32]) -> bool {
-    if agent_of(pid).is_some() {
+    if tag_of(pid).is_some() {
         return true;
     }
     if roots.is_empty() {
@@ -293,14 +321,18 @@ pub fn in_any(pid: i32, roots: &[i32]) -> bool {
     let procs = snapshot();
     roots
         .iter()
-        .any(|&r| walk(&procs, r, "", &BTreeSet::from([r])).contains(&pid))
+        .any(|&r| walk(&procs, r, None, &BTreeSet::from([r])).contains(&pid))
 }
 
-/// Whether any process of session `sid`, or started for `agent`, runs in `procs`.
-pub fn runs(procs: &[Proc], sid: i32, agent: &str) -> bool {
-    procs
-        .iter()
-        .any(|p| (p.sid == sid || p.agent.as_deref() == Some(agent)) && !zombie(p.pid))
+/// Whether any process of session `sid`, or started with `tag`, runs in `procs`. Environments are
+/// read only once nothing in the session runs.
+pub fn runs(procs: &[Proc], sid: i32, tag: Option<&str>) -> bool {
+    procs.iter().any(|p| p.sid == sid && !zombie(p.pid))
+        || tag.is_some_and(|t| {
+            procs
+                .iter()
+                .any(|p| p.sid != sid && p.tag() == Some(t) && !zombie(p.pid))
+        })
 }
 
 /// Whether `pid` runs and isn't a zombie.
@@ -315,14 +347,12 @@ mod tests {
     #[test]
     fn the_walk_takes_the_session_every_descendant_and_the_agents_tag_and_nothing_else() {
         let p = |pid, ppid, sid| Proc {
-            pid,
-            ppid,
-            sid,
-            agent: None,
+            tag: OnceCell::from(None),
+            ..Proc::new(pid, ppid, sid)
         };
-        let tagged = |pid, agent: &str| Proc {
-            agent: Some(agent.into()),
-            ..p(pid, 1, pid)
+        let tagged = |pid, tag: &str| Proc {
+            tag: OnceCell::from(Some(tag.into())),
+            ..Proc::new(pid, 1, pid)
         };
         let procs = [
             p(10, 1, 10),  // the agent, leading session 10
@@ -332,12 +362,16 @@ mod tests {
             p(14, 13, 13), // ...and its own child
             p(20, 1, 20),  // another agent
             p(21, 20, 20),
-            tagged(15, "a1"), // double-forked and setsid, adopted by launchd in a session of its own
-            p(16, 15, 16),    // ...and a child of it that cleared its environment
-            tagged(22, "a2"), // another agent's
+            tagged(15, "a1.t1"), // double-forked and setsid, adopted by launchd in a session of its own
+            p(16, 15, 16),       // ...and a child of it that cleared its environment
+            tagged(22, "a2.t2"), // another agent's
+            tagged(23, "a1.t3"), // another spawn of an agent with the same id, here or on another node
         ];
-        let tree = walk(&procs, 10, "a1", &BTreeSet::from([10]));
+        let tree = walk(&procs, 10, Some("a1.t1"), &BTreeSet::from([10]));
         assert_eq!(tree, BTreeSet::from([10, 11, 12, 13, 14, 15, 16]));
+        let untagged = walk(&procs, 10, None, &BTreeSet::from([10]));
+        assert_eq!(untagged, BTreeSet::from([10, 11, 12, 13, 14]));
+        assert!(runs(&procs, 99, Some("a1.t3")) && !runs(&procs, 99, Some("a1")));
     }
 
     #[test]
@@ -383,7 +417,7 @@ mod tests {
             .unwrap()
             .success());
         let mut child = tagged_child(&sleep, "t-agent", &["30"]);
-        let theirs = agent_of(child.id() as i32);
+        let theirs = tag_of(child.id() as i32);
         let refused = in_any(child.id() as i32, &[]);
         let _ = child.kill();
         let _ = child.wait();
@@ -399,7 +433,7 @@ mod tests {
         let mut child = tagged_child("/bin/sleep".as_ref(), "t-zombie", &["60"]);
         let pid = child.id() as i32;
         let before = running(pid);
-        let ended = end(pid, "t-zombie", Duration::ZERO);
+        let ended = end(pid, Some("t-zombie"), Duration::ZERO);
         let (unreaped, after) = (alive(pid), running(pid));
         let _ = child.kill();
         let _ = child.wait();
@@ -468,7 +502,7 @@ int main(int argc, char **argv) {
         let mut child = tagged_child(&exe, "t-titled", &args);
         let pid = pid_written(&file);
         let refused = in_any(pid, &[]);
-        end(GONE, "t-titled", Duration::ZERO);
+        end(GONE, Some("t-titled"), Duration::ZERO);
         let ended = child.try_wait().unwrap().is_some();
         let _ = child.kill();
         let _ = child.wait();
@@ -508,7 +542,7 @@ int main(int argc, char **argv) {
         assert!(open.wait().unwrap().success());
         let pid = pid_written(&file);
         let refused = in_any(pid, &[]);
-        end(GONE, "t-opener", Duration::ZERO);
+        end(GONE, Some("t-opener"), Duration::ZERO);
         let survived = running(pid);
         // SAFETY: kill only sends a signal, to the app this test opened.
         unsafe { libc::kill(pid, libc::SIGKILL) };
