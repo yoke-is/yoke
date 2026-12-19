@@ -932,7 +932,7 @@ mod tests {
             Duration::from_millis(20),
         );
         f.set(true);
-        wait_for(|| old.lock().unwrap().len() >= 1, Duration::from_secs(5));
+        wait_for(|| !old.lock().unwrap().is_empty(), Duration::from_secs(5));
         f.set(false);
         wait_for(|| old.lock().unwrap().len() >= 2, Duration::from_secs(5));
         assert_eq!(*old.lock().unwrap(), ["stop agents", "resume"]);
