@@ -120,9 +120,16 @@ pub fn run(
                     })
                     .collect()
             });
-            let (state, text) = server::run("stop", shared.kitchen.as_ref());
+            // The Mac app suspends and reopens its own kitchens, so its Stop asks for agents only.
+            let (state, text) = if params.get("agents_only") == Some(&Value::Bool(true)) {
+                (State::Done, String::new())
+            } else {
+                server::run("stop", shared.kitchen.as_ref())
+            };
             if left.is_empty() {
-                let text = format!("{text} Stopped {} agents.", running.len());
+                let text = format!("{text} Stopped {} agents.", running.len())
+                    .trim_start()
+                    .to_string();
                 (state, text)
             } else {
                 (

@@ -253,7 +253,13 @@ fn follow(dir: &Path, want: &Want) {
             }
         };
         let method = if stopped { "stop" } else { "resume" };
-        match ask(dir, method, json!({})) {
+        // Kitchens stay the app's to suspend and reopen: the node ends only its own agents.
+        let params = if stopped {
+            json!({"agents_only": true})
+        } else {
+            json!({})
+        };
+        match ask(dir, method, params) {
             Ok(_) => {}
             Err(e) if e == NOT_RUNNING => {}
             Err(e) => {
@@ -376,11 +382,17 @@ mod tests {
             for c in l.incoming().flatten() {
                 let mut out = c.try_clone().unwrap();
                 for line in BufReader::new(c).lines().map_while(Result::ok) {
-                    let Ok(Message::Request { id, method, .. }) = Message::parse(&line) else {
+                    let Ok(Message::Request { id, method, params }) = Message::parse(&line) else {
                         continue;
                     };
                     if method != "connect" {
-                        s.lock().unwrap().push(method.clone());
+                        let only = params.get("agents_only") == Some(&Value::Bool(true));
+                        let seen = if only {
+                            format!("{method} agents")
+                        } else {
+                            method.clone()
+                        };
+                        s.lock().unwrap().push(seen);
                     }
                     // The first stop isn't confirmed, so the follower sends it again.
                     let refused = method == "stop" && s.lock().unwrap().len() == 1;
@@ -406,12 +418,15 @@ mod tests {
         while seen.lock().unwrap().len() < 2 && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(*seen.lock().unwrap(), ["stop", "stop"]);
+        assert_eq!(*seen.lock().unwrap(), ["stop agents", "stop agents"]);
         f.set(false);
         while seen.lock().unwrap().len() < 3 && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(*seen.lock().unwrap(), ["stop", "stop", "resume"]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["stop agents", "stop agents", "resume"]
+        );
     }
 
     #[test]

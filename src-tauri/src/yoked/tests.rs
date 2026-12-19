@@ -647,12 +647,16 @@ impl Drop for EndAgents {
 
 /// A node whose `claude` is [`FAKE_CLAUDE`].
 fn agent_node(home: &Path) -> Node {
+    agent_node_with(home, Arc::new(StandInKitchen::default()))
+}
+
+fn agent_node_with(home: &Path, kitchen: Arc<StandInKitchen>) -> Node {
     use std::os::unix::fs::PermissionsExt;
     let bin = home.join("bin");
     fs::create_dir_all(&bin).unwrap();
     fs::write(bin.join("claude"), FAKE_CLAUDE).unwrap();
     fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
-    node(home, Arc::new(StandInKitchen::default()), Timing::default())
+    node(home, kitchen, Timing::default())
 }
 
 fn file_when_written(f: &Path) -> String {
@@ -727,6 +731,28 @@ fn global_stop_ends_every_agent_and_refuses_new_ones() {
     let r = c.ask("x1", "stop", json!({}));
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     assert!(!super::tree::running(bg) && !super::tree::running(root));
+    let r = start(&mut c, "a2", &work);
+    assert_eq!(body(&r)["error"], STOPPED);
+}
+
+#[test]
+fn a_stop_for_agents_only_leaves_the_kitchens_running() {
+    let home = tempfile::tempdir().unwrap();
+    let k = Arc::new(StandInKitchen::default());
+    let n = agent_node_with(home.path(), k.clone());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    start(&mut c, "a1", &work);
+    let root = pid_in(&work.join("root.pid"));
+    let r = c.ask("x1", "stop", json!({"agents_only": true}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert!(!super::tree::running(root), "the agent still runs");
+    assert!(
+        k.suspended.lock().unwrap().is_empty(),
+        "a kitchen was suspended"
+    );
     let r = start(&mut c, "a2", &work);
     assert_eq!(body(&r)["error"], STOPPED);
 }
