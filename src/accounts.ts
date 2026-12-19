@@ -280,7 +280,13 @@ interface TokenPanels {
   start: (a: AccountView) => void;
 }
 
-function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void, nowSec: number, r: Rename, tokens: TokenPanels): HTMLElement {
+/** The line on a saved account's card that this Mac's own login, `mac`, is folded into. */
+export function macLoginLine(mac: AccountView): string {
+  return mac.label === "This Mac's Claude login" ? "This Mac's own Claude login is signed in to this account too." : `This Mac's own Claude login (${mac.label}) is signed in to this account too.`;
+}
+
+/** `mac` is this Mac's own login when it is shown as `a`'s card, else null. */
+function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void, nowSec: number, r: Rename, tokens: TokenPanels, mac: AccountView | null = null): HTMLElement {
   const who = a.email ?? (a.provider === "codex" && a.logged_in ? "Signed in with ChatGPT" : null);
   const meters = a.meter && showsMeter(a)
     ? h(
@@ -305,7 +311,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
     h("div", { class: "account-head" }, agentTypeIcon(a.provider), nameField(a, r), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
     a.warning ? h("p", { class: "warn" }, a.warning) : null,
     a.duplicate_of ? h("p", { class: "warn" }, `Looks like a duplicate of ${a.duplicate_of}.`) : null,
-    a.mac_login ? h("p", { class: "muted mac-login" }, "This Mac's own Claude login is signed in to this account too.") : null,
+    mac ? h("p", { class: "muted mac-login" }, macLoginLine(mac)) : null,
     meters,
     spend ? h("p", { class: "muted spend" }, spend) : null,
     token ? h("p", { class: token.warn ? "warn token-line" : "muted token-line" }, token.text) : null,
@@ -471,7 +477,7 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
       settingsHelp("Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time. Claude accounts trust your projects, so each project's own Claude settings, hooks and MCP servers can run; Stop trusting projects takes that back."),
       status ? h("p", { class: "notice" }, status) : null,
       // This Mac's own login on a saved account is that account's card, not a second one.
-      h("ul", { class: "account-list" }, ...list.filter((a) => !shownAsSaved(a)).map((a) => card(a, act, nowSec, rename, tokens))),
+      h("ul", { class: "account-list" }, ...list.filter((a) => !shownAsSaved(a)).map((a) => card(a, act, nowSec, rename, tokens, (a.mac_login && list.find(shownAsSaved)) || null))),
       add,
     ];
     el.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));

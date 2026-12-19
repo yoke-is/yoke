@@ -236,9 +236,19 @@ fn room_below(switch_at: Option<f64>) -> f64 {
 }
 
 /// The accounts with an agent paused on a limit.
-fn paused_accounts(cooks: &[Cook]) -> BTreeSet<String> {
+fn paused_accounts(cooks: &[Cook], accts: &[Listed]) -> BTreeSet<String> {
     let hit = |c: &&Cook| c.paused.as_deref().is_some_and(is_limit_pause);
-    cooks.iter().filter(hit).map(account_of).collect()
+    let mut full: BTreeSet<String> = cooks.iter().filter(hit).map(account_of).collect();
+    // This Mac's own login on a saved account is that account: one limit, never room for the other.
+    let mac = accts.iter().find(|a| a.view.same_login_as.is_some());
+    let twin = accts.iter().find(|a| a.view.mac_login);
+    if let (Some(mac), Some(twin)) = (mac, twin) {
+        let (m, t) = (&mac.view.account.id, &twin.view.account.id);
+        if full.contains(m) || full.contains(t) {
+            full.extend([m.clone(), t.clone()]);
+        }
+    }
+    full
 }
 
 /// The next agent to move and where, or `None`. A candidate is a Claude agent
@@ -264,7 +274,7 @@ pub fn pick_at(
         .iter()
         .filter(|c| c.paused.as_deref().is_some_and(is_limit_pause))
         .collect();
-    let full = paused_accounts(cooks);
+    let full = paused_accounts(cooks, accts);
     let fullness_of = |c: &Cook| {
         let id = account_of(c);
         accts
@@ -641,7 +651,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     if m.stopped() {
         return Ok(Outcome::Stopped);
     }
-    let full = paused_accounts(&cooks);
+    let full = paused_accounts(&cooks, &accts);
     let room = room_below(switch_at);
     for c in &paused {
         let saved = accts.iter().any(|a| a.view.account.id == account_of(c));
@@ -2992,6 +3002,41 @@ mod tests {
         ];
         let moved = pick_at(&cooks, &accts, Some(&me()), NOW, None).map(|m| (m.cook, m.to));
         assert_eq!(moved, Some(("iris".to_string(), "team".to_string())));
+    }
+
+    #[test]
+    fn never_moves_an_agent_onto_its_own_login_under_the_other_name() {
+        // This Mac's own login is signed in to Personal: one account under two names. The Mac's
+        // view has an older, emptier reading than Personal's, as a stale tap could leave it.
+        let mut mac = acct("claude-default", "This Mac's Claude login", Some(5.0));
+        mac.view.same_login_as = Some("Personal".into());
+        let mut personal = acct("personal", "Personal", Some(100.0));
+        personal.view.mac_login = true;
+        for (from, accts) in [
+            ("personal", vec![mac.clone(), personal.clone()]),
+            ("claude-default", vec![personal.clone(), mac.clone()]),
+        ] {
+            let cooks = [cook("iris", Some(from), Some(WINDOW), Some(me()))];
+            let from = if from == "claude-default" {
+                None
+            } else {
+                Some(from)
+            };
+            let cooks = [Cook {
+                account: from.map(str::to_string),
+                ..cooks[0].clone()
+            }];
+            assert_eq!(
+                pick_at(&cooks, &accts, Some(&me()), NOW, None),
+                None,
+                "{from:?}"
+            );
+            // Another account with room still takes it.
+            let mut more = accts.clone();
+            more.push(acct("team", "Team", Some(10.0)));
+            let to = pick_at(&cooks, &more, Some(&me()), NOW, None).map(|m| m.to);
+            assert_eq!(to.as_deref(), Some("team"), "{from:?}");
+        }
     }
 
     struct Fake {

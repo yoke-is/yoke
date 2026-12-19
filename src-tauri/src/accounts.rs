@@ -770,9 +770,7 @@ fn list_with(
                 false,
             )
         };
-        // This Mac's own login is whichever account the Mac is signed in to now; only a saved
-        // account's folder or token stands for one account.
-        if acc.expected_email.is_none() || (acc.dir.is_empty() && email.is_some()) {
+        if acc.expected_email.is_none() {
             acc.expected_email = email.clone();
         }
         let warning = match (&acc.expected_email, &email) {
@@ -820,16 +818,39 @@ fn list_with(
     // The saved account this Mac's own login is signed in to: one login, shown once.
     let same = mac.and_then(|m| {
         let me = ids[m].as_ref()?;
-        (0..views.len()).find(|&j| j != m && ids[j].as_ref().is_some_and(|o| o.same(me)))
+        let fits = |j: usize| ids[j].as_ref().filter(|o| j != m && o.same(me));
+        // An exact match on account and organization first: one email can be a saved account
+        // in each of two organizations, one of them recorded by email alone.
+        let exact =
+            |o: &Identity| o.account.is_some() && o.account == me.account && o.org == me.org;
+        (0..views.len())
+            .find(|&j| fits(j).is_some_and(exact))
+            .or_else(|| (0..views.len()).find(|&j| fits(j).is_some()))
     });
     if let (Some(m), Some(j)) = (mac, same) {
         views[m].same_login_as = Some(views[j].account.label.clone());
         views[j].mac_login = true;
-        // One login has one usage: the newer reading of the two, so agents on this Mac's login
-        // still show on the card that stands for it.
-        if views[m].meter.as_ref().map(|x| x.as_of) > views[j].meter.as_ref().map(|x| x.as_of) {
-            views[j].meter = views[m].meter.clone();
+        // The Mac signed in to one of the person's own saved accounts: that is who this Mac's
+        // login is now, not someone else's login. Signed in to any other account, it still warns,
+        // and the limit mover keeps agents off it until the person takes it.
+        if views[m].warning.take().is_some() {
+            if let Some(acc) = a.accounts.iter_mut().find(|x| x.id == views[m].account.id) {
+                acc.expected_email = views[m].email.clone();
+                views[m].account.expected_email = acc.expected_email.clone();
+            }
         }
+        // One login has one usage: both get the newer reading, so agents on this Mac's login
+        // show on the card that stands for it, and neither looks like room the other lacks.
+        let newer = if views[m].meter.as_ref().map(|x| x.as_of)
+            > views[j].meter.as_ref().map(|x| x.as_of)
+        {
+            m
+        } else {
+            j
+        };
+        let meter = views[newer].meter.clone();
+        views[m].meter = meter.clone();
+        views[j].meter = meter;
     }
     let others: Vec<Option<Identity>> = (0..ids.len())
         .map(|i| ids[i].clone().filter(|_| Some(i) != mac || same.is_none()))
@@ -2089,22 +2110,40 @@ mod tests {
     }
 
     #[test]
-    fn this_macs_login_names_the_account_the_mac_is_signed_in_to_now() {
+    fn this_macs_login_takes_a_saved_account_it_signs_in_to_and_warns_about_any_other() {
         let (d, s) = store();
         let home = d.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
+        logins(&s, &[("personal", "second@x.com", Some("org2"))]);
+        with_account_id(&s, "personal", "acct-2");
         mac_signs_in(&home, "first@x.com", "acct-1", "org1");
         let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
         assert_eq!(mac_view(&views).email.as_deref(), Some("first@x.com"));
 
-        mac_signs_in(&home, "second@x.com", "acct-2", "org2");
+        // Someone else's account: the warning stays, which keeps the limit mover off it.
+        mac_signs_in(&home, "stranger@x.com", "acct-9", "org9");
         let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
-        let mac = mac_view(&views);
-        assert_eq!(mac.email.as_deref(), Some("second@x.com"));
-        assert_eq!(mac.account.expected_email.as_deref(), Some("second@x.com"));
         assert_eq!(
-            mac.warning, None,
-            "no warning that it isn't the first account"
+            mac_view(&views).warning.as_deref(),
+            Some("This folder now logs in as stranger@x.com, not first@x.com.")
+        );
+
+        // One of the person's own saved accounts: that is who this Mac's login is now.
+        mac_signs_in(&home, "second@x.com", "acct-2", "org2");
+        for _ in 0..2 {
+            let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+            let mac = mac_view(&views);
+            assert_eq!(mac.email.as_deref(), Some("second@x.com"));
+            assert_eq!(mac.account.expected_email.as_deref(), Some("second@x.com"));
+            assert_eq!(mac.warning, None);
+        }
+        assert_eq!(
+            find(&s, "claude-default")
+                .unwrap()
+                .expected_email
+                .as_deref(),
+            Some("second@x.com"),
+            "kept, so signing in elsewhere later warns against this account"
         );
     }
 
@@ -2166,6 +2205,25 @@ mod tests {
             .as_ref()
             .expect("the Mac's reading shows on its card");
         assert_eq!(meter.windows[0].used_percent, 62.0);
+    }
+
+    #[test]
+    fn this_macs_login_folds_into_its_own_organizations_account() {
+        let (d, s) = store();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // Team was saved first and its login names no organization (as a token account's can).
+        logins(
+            &s,
+            &[
+                ("team", "me@x.com", None),
+                ("personal", "me@x.com", Some("org1")),
+            ],
+        );
+        with_account_id(&s, "personal", "acct-me");
+        mac_signs_in(&home, "me@x.com", "acct-me", "org1");
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        assert_eq!(mac_view(&views).same_login_as.as_deref(), Some("personal"));
     }
 
     #[test]
