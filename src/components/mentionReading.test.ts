@@ -65,16 +65,38 @@ describe("a mention counts as read", () => {
     expect(m.open).toHaveBeenCalledTimes(1);
   });
 
-  it("only from when Yoke is back in front", () => {
-    let front = false;
+  it("only from when Yoke is back in front, with nothing waking while it is away", () => {
+    let front = true;
     const m = item("p|m1");
     watchMentionsRead(null, [m], () => front);
     show(m.el, 1);
+    front = false;
     vi.advanceTimersByTime(READ_MS * 5);
     expect(m.open).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
     front = true;
-    vi.advanceTimersByTime(READ_MS * 2);
+    window.dispatchEvent(new Event("focus"));
+    vi.advanceTimersByTime(READ_MS - 1);
+    expect(m.open).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
     expect(m.open).toHaveBeenCalledTimes(1);
+  });
+
+  it("each once, when opening one draws the chat again before the next is opened", () => {
+    const opened: string[] = [];
+    const later = item("p|m2", vi.fn(() => opened.push("m2")));
+    const first = item("p|m1", vi.fn(() => {
+      opened.push("m1");
+      // The chat draws again without m1, with a new element for m2.
+      const again = item("p|m2", vi.fn(() => opened.push("m2")));
+      watchMentionsRead(null, [again], () => true);
+      show(again.el, 1);
+    }));
+    watchMentionsRead(null, [first, later], () => true);
+    show(first.el, 1);
+    show(later.el, 1);
+    vi.advanceTimersByTime(READ_MS * 3);
+    expect(opened).toEqual(["m1", "m2"]);
   });
 
   it("through the chat drawing it again, which replaces its element", () => {

@@ -335,7 +335,7 @@ export function chatView(p: Project): HTMLElement {
       markOpened(browserStore(), p.id, mentionKey(t));
       render();
     } }] : [];
-  }), () => s.el.isConnected && state.mode.kind === "view" && state.view === "chat" && document.visibilityState === "visible" && document.hasFocus());
+  }), () => s.el.isConnected && !s.el.closest<HTMLElement>("main")?.inert && (guest || state.selected === p.id) && state.mode.kind === "view" && state.view === "chat" && document.visibilityState === "visible" && document.hasFocus());
   const left = s.back && anchorIn(s.el, s.back.anchor);
   rail.back(s.back && left ? { el: left, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(s) } : null);
   // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.

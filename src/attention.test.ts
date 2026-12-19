@@ -157,8 +157,11 @@ describe("Attention", () => {
     a.observe("Y", [], HOST, front);
     expect(a.observe("Y", [said("a", "hello")], HOST, front)).toBeNull();
     expect(a.observe("Y", [said("a", "hello"), said("b", "@Mark can you look?")], HOST, front)).toEqual({ thread: "Y", title: "Sam mentioned you", body: "@Mark can you look?", inApp: true });
+    // Several at once are one notice, naming how many more came.
+    const three = [said("a", "hello"), said("b", "@Mark can you look?"), said("d", "@Mark one"), said("e", "@Mark two")];
+    expect(a.observe("Y", three, HOST, front)?.title).toBe("Sam mentioned you (+1 more)");
     // Looking at the thread, the mention is in sight already.
-    expect(a.observe("Y", [said("a", "hello"), said("b", "@Mark can you look?"), said("c", "@Mark again")], HOST, { ...front, looking: true })).toBeNull();
+    expect(a.observe("Y", [...three, said("c", "@Mark again")], HOST, { ...front, looking: true })).toBeNull();
   });
 
   it("gives a thread one banner per quiet spell, naming how many more came", () => {

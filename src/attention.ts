@@ -83,9 +83,12 @@ export class Attention {
     const unread = this.unread.get(thread) ?? new Set<string>();
     for (const i of fresh) unread.add(i.key);
     this.unread.set(thread, unread);
-    const mention = fresh.filter((i) => i.mentionsYou).at(-1);
-    // In front, elsewhere in the window: only a mention is told, in the window itself.
-    if (o.inFront) return mention ? { thread, title: `${mention.who} mentioned you`, body: firstLine(mention.text), inApp: true } : null;
+    const mentions = fresh.filter((i) => i.mentionsYou);
+    const mention = mentions.at(-1);
+    // In front, elsewhere in the window: only a mention is told, in the window itself, naming how
+    // many more came with it.
+    const others = mentions.length > 1 ? ` (+${mentions.length - 1} more)` : "";
+    if (o.inFront) return mention ? { thread, title: `${mention.who} mentioned you${others}`, body: firstLine(mention.text), inApp: true } : null;
     if (mention) {
       this.bannerAt.set(thread, o.now);
       return { thread, title: `${mention.who} mentioned you`, body: firstLine(mention.text) };
