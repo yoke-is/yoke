@@ -1,6 +1,7 @@
 // Headless check of Add agents → "Run it on this Mac's Yoke node": offered for a Claude agent in a
 // project on this Mac, off by default, and when ticked Add starts the agent through the node,
-// which then shows under Agents with its state and its own Stop.
+// which then shows under Agents with its state and its own Stop; one that may not have started
+// offers Stop too.
 //   python3 scripts/check-ui.py -- node dev/nodeAgent.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -43,6 +44,16 @@ try {
   await row.filter({ hasText: 'Stopped' }).waitFor();
   assert.equal(await row.locator('.node-agent-row-stop').count(), 0, 'a stopped agent offers no Stop');
   await page.locator('.node-agents').screenshot({ path: `${out}/5-stopped.png` });
+
+  // One that may not have started offers Stop too: the node ends whatever carries its tag.
+  await page.goto(`${process.env.YOKE_MOCK_URL}?nodeagents=unconfirmed`);
+  await page.locator('html[data-mock-ready]').waitFor();
+  const maybe = page.locator('.node-agents .node-agent');
+  await maybe.filter({ hasText: 'May not have started' }).waitFor();
+  await page.locator('.node-agents').screenshot({ path: `${out}/6-may-not-have-started.png` });
+  await maybe.locator('.node-agent-row-stop').click();
+  await maybe.filter({ hasText: 'Stopped' }).waitFor();
+  await page.locator('.node-agents').screenshot({ path: `${out}/7-stopped.png` });
 
   assert.deepEqual(errors, []);
   console.log('node agent check: ok');

@@ -673,8 +673,10 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
     let Some(a) = a else {
         return (Outcome::NotFound, true);
     };
-    if matches!(a.life, Life::Unconfirmed | Life::Starting) {
-        return (Outcome::Unconfirmed, true);
+    match a.life {
+        Life::Starting => return (Outcome::Unconfirmed, true),
+        Life::Unconfirmed => return stop_unconfirmed(a, grace),
+        _ => {}
     }
     let Some(pid) = a.pid else {
         return (Outcome::AlreadyFinished, true);
@@ -698,4 +700,34 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
         true
     };
     (Outcome::AlreadyFinished, ended)
+}
+
+/// Stop an agent the node may have spawned just before it stopped: no pid was saved, but the tag
+/// its spawn was started with was, so whatever carries that tag is ended. Cancelled when anything
+/// did; an agent saved before each spawn had a tag of its own is left alone, since its bare id
+/// could be another agent's.
+fn stop_unconfirmed(a: &Agent, grace: Duration) -> (Outcome, bool) {
+    let Some(tag) = a.tag.as_deref() else {
+        return (Outcome::Unconfirmed, true);
+    };
+    let mut found = false;
+    // One end takes every process carrying the tag; another pass catches one that started
+    // between the snapshot and the freeze.
+    for _ in 0..5 {
+        let procs = tree::snapshot();
+        let Some(p) = procs
+            .iter()
+            .find(|p| p.tag() == Some(tag) && !tree::zombie(p.pid))
+        else {
+            let outcome = if found {
+                Outcome::Cancelled
+            } else {
+                Outcome::Unconfirmed
+            };
+            return (outcome, true);
+        };
+        found = true;
+        tree::end(p.pid, Some(tag), grace);
+    }
+    (Outcome::Cancelled, false)
 }
