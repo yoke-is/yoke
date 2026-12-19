@@ -50,6 +50,7 @@ it("never writes an email address as someone's name, lists only who was let in, 
       event(1, "member", "u3", { role: "collaborator", name: "gus@example.com" }, "relay"),
       event(2, "message", "general", { id: "m1", text: "mail gus@example.com today" }, "u3"),
       event(3, "comment", "t1", { author: "old@example.com", text: "From before", created_at: "2025-01-01T00:00:00Z", imported: true }),
+      event(4, "comment", "t1", { author: " Vera@Example.COM", text: "Same person", created_at: "2025-01-02T00:00:00Z", imported: true }),
     ],
   }, new Date(at));
   const parsed = JSON.parse(copy);
@@ -63,7 +64,7 @@ it("never writes an email address as someone's name, lists only who was let in, 
   expect(named.filter((n: string) => n.includes("@"))).toEqual([]);
   expect(parsed.people).toEqual([{ name: "Hana", role: "owner" }, { name: "Someone with no name (1)", role: "viewer" }]);
   // Each person with no name keeps one number through the copy, and no two share one.
-  expect(parsed.tasks[0]).toMatchObject({ created_by: "Someone with no name (1)", assignee: "Someone with no name (2)", comments: [{ by: "Someone with no name (3)" }] });
+  expect(parsed.tasks[0]).toMatchObject({ created_by: "Someone with no name (1)", assignee: "Someone with no name (2)", comments: [{ by: "Someone with no name (3)" }, { by: "Someone with no name (1)" }] });
   // Words people wrote stay as they wrote them.
   expect(parsed.channels[0].messages[0]).toMatchObject({ by: "Someone with no name (4)", text: "mail gus@example.com today" });
   expect(parsed.channels[1].only_for).toEqual(["Someone with no name (1)", "Someone with no name (4)"]);

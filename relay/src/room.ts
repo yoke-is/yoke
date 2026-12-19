@@ -998,6 +998,7 @@ export class Room extends DurableObject<RoomEnv> {
         this.setMeta("listed", "1");
       } catch (e) {
         if (method !== "GET") throw e;
+        console.error("listing a room failed; its read went ahead unlisted:", e);
       }
     }
     // No await from here on, so a Remove, a new role or the creator's account deletion that landed meanwhile counts.

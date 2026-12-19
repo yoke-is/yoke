@@ -331,6 +331,8 @@ describe("DELETE /api/account", () => {
             return new Proxy(directory, {
               get: (stub, key) => {
                 if (key === "noteRoom") return async () => { throw new Error("down"); };
+                // Not a promise: nothing should take the stub itself for one.
+                if (key === "then") return undefined;
                 // Every other call goes on to the real directory, made on its own stub.
                 return (...args: unknown[]) => (stub as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>)[key](...args);
               },
