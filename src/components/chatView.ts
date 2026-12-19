@@ -61,7 +61,7 @@ import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
-import { firstLine, mentionHandlesFrom } from "../attention";
+import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
 import { promptCards } from "./promptCard";
 import { admittedMembers, needsYokeUpdate, waitingCards } from "../room";
 import { listenButton } from "./listenButton";
@@ -182,6 +182,7 @@ export const ownHandles = (p: Project) => knownMentions(p).filter((m) => (isPers
 /** The viewer's own name's handles alone: what makes their own message a reminder to themself. */
 export const selfHandles = (p: Project) => knownMentions(p).filter((m) => isPersonMention(m) && m.person.self).map((m) => m.handle);
 mentionHandlesFrom(ownHandles);
+showMessagesWith((project, key) => showInChat(project, key));
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by.
  *  In a project this Mac runs, it opens their page in People. */

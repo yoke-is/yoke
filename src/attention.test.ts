@@ -120,10 +120,24 @@ describe("Attention", () => {
     a.observe("Y", [], HOST, me);
     expect(a.observe("Y", [said("a", "hello")], HOST, me)?.title).toBe("Sam");
     const events = [said("a", "hello"), said("b", "Can @mark check the copy?")];
-    expect(a.observe("Y", events, HOST, { ...me, now: me.now + 1 })).toEqual({ thread: "Y", title: "Sam mentioned you", body: "Can @mark check the copy?" });
+    expect(a.observe("Y", events, HOST, { ...me, now: me.now + 1 })).toEqual({ thread: "Y", title: "Sam mentioned you", body: "Can @mark check the copy?", message: "b" });
     // A handle in code, or someone else's, is no mention of the viewer.
     expect(a.observe("Y", [...events, said("c", "`@Mark` and @Mary")], HOST, { ...me, now: me.now + 2 })).toBeNull();
     expect(itemsIn([said("d", "@Mark-Smith hi")], HOST, "AD", me.me)[0].mentionsYou).toBe(true);
+  });
+
+  it("tells the viewer an agent mentioned them, in an answer to someone else, and no one else", () => {
+    const mark: Author = { id: "m-mark", name: "Mark", role: "guest" };
+    const answer = (id: string, text: string): ChatEvent => ({ ...reply(id, text), from: "Dragon" } as ChatEvent);
+    const events = [sent("a"), answer("a", "On it."), sent("b"), answer("b", "## Done\n@Mark can you check the copy?")];
+    const a = new Attention();
+    a.observe("G", events.slice(0, 2), mark, { ...away, me: ["Mark"] });
+    expect(a.observe("G", events, mark, { ...away, now: away.now + 1, me: ["Mark"] })).toEqual({ thread: "G", title: "Dragon mentioned you", body: "Done", message: "b#0" });
+    // Sam isn't mentioned: the answer to the host's message is no news for Sam, beyond the host's message.
+    const s = new Attention();
+    s.observe("G", events.slice(0, 2), sam, { ...away, me: ["Sam"] });
+    expect(s.observe("G", events, sam, { ...away, now: away.now + 1, me: ["Sam"] })?.title).not.toMatch(/mentioned you/);
+    expect(itemsIn(events, sam, "AD", ["Sam"]).some((i) => i.mentionsYou)).toBe(false);
   });
 
   it("gives a thread one banner per quiet spell, naming how many more came", () => {
@@ -136,6 +150,25 @@ describe("Attention", () => {
     a.keepOnly(new Set());
     expect(a.count()).toBe(0);
   });
+});
+
+it("a click on a mention banner opens the message it is about", async () => {
+  const { listen } = await import("@tauri-apps/api/event");
+  const { showMessagesWith, watchBanners } = await import("./attention");
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => true, querySelector: () => null, addEventListener: () => {} });
+  vi.stubGlobal("window", { addEventListener: () => {} });
+  const shown = vi.fn();
+  showMessagesWith(shown);
+  Object.assign(state, { projects: [] });
+  vi.mocked(listen).mockClear();
+  watchBanners(() => []);
+  const open = vi.mocked(listen).mock.calls[0][1] as (e: { payload: { thread: string; message?: string | null } }) => void;
+  open({ payload: { thread: "G", message: "b#0" } });
+  expect(shown).toHaveBeenCalledWith("G", "b#0");
+  shown.mockClear();
+  open({ payload: { thread: "G", message: null } });
+  expect(shown).not.toHaveBeenCalled();
+  vi.unstubAllGlobals();
 });
 
 describe("daily checklist interruptions", () => {
