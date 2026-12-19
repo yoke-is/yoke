@@ -855,6 +855,70 @@ fn a_whole_tracker_moves_to_a_live_server() {
 }
 
 #[test]
+fn a_status_bd_lacks_is_named_and_every_other_task_still_follows_the_server() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    let held = bd.tasks().unwrap()["tt-3"].clone();
+    server.change(
+        "tt-2",
+        json!({ "status": "done", "updated_at": "2026-12-04T00:00:00Z" }),
+    );
+    server.change(
+        "tt-3",
+        json!({ "status": "in_review", "title": "Looked at", "updated_at": "2026-12-04T00:00:00Z" }),
+    );
+    server.change("t-0a1b", json!({ "title": "Made there", "status": "open", "priority": 1, "issue_type": "task", "updated_at": "2026-12-04T00:00:00Z" }));
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    assert_eq!(
+        done,
+        Mirrored {
+            seq: moved.seq + 3,
+            status_bd_lacks: vec![("tt-3".into(), "in_review".into())],
+            ..Default::default()
+        }
+    );
+    let now = bd.tasks().unwrap();
+    // `done` is the server's word for bd's `closed`, closed when it last changed.
+    assert_eq!(now["tt-2"].fields["status"], "closed");
+    assert_eq!(now["tt-2"].fields["closed_at"], "2026-12-04T00:00:00Z");
+    assert!(now.contains_key("t-0a1b"));
+    // The task bd can't hold as it is now stays as bd had it.
+    assert!(now["tt-3"].same(&held));
+    // Read again, nothing is put back, and the same task is named.
+    let again = mirror(&bd, &server, done.seq).unwrap();
+    assert_eq!(again.status_bd_lacks, done.status_bd_lacks);
+    assert!(again.put_back.is_empty(), "{again:?}");
+    assert_eq!(bd.tasks().unwrap(), now);
+}
+
+#[test]
+fn the_tasks_bd_doesnt_take_are_listed_and_the_others_still_named() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    bd.write(&["update", "tt-3", "--title", "Forced"], None)
+        .unwrap();
+    // bd drops a link to a task it doesn't have.
+    server.change(
+        "tt-2",
+        json!({ "dependencies": [{ "depends_on_id": "tt-99", "type": "blocks" }], "updated_at": "2026-12-04T00:00:00Z" }),
+    );
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    assert_eq!(
+        (done.not_taken, done.put_back),
+        (vec!["tt-2".to_string()], vec!["tt-3".to_string()])
+    );
+    assert_ne!(bd.tasks().unwrap()["tt-3"].fields["title"], "Forced");
+    // Nobody changed tt-2 in bd, so a later run doesn't say they did.
+    let again = mirror(&bd, &server, done.seq).unwrap();
+    assert_eq!(
+        (again.not_taken, again.put_back),
+        (vec!["tt-2".to_string()], vec![])
+    );
+}
+
+#[test]
 fn a_comment_held_by_another_task_gets_an_id_of_its_own() {
     let c = |text: &str| json!({ "author": "fern", "text": text, "created_at": "2026-12-05T00:00:00Z" });
     let task = |id: &str, comments: Vec<Value>| Task {
