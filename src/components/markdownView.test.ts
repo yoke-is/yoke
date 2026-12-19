@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
+import { chatMarkdownCases, chatMarkdownShape } from "../chatMarkdownShape";
 
 const call = vi.fn(async (..._a: unknown[]) => null as unknown);
 vi.mock("../app", () => ({ call }));
@@ -110,5 +111,12 @@ describe("ARCI letters in chat messages", () => {
     const { markdown } = await import("./markdownView");
     const [p] = markdown("[A] @ana in release notes");
     expect(p.querySelector(".arci")).toBeNull();
+  });
+});
+
+describe("the chat Markdown cases the shared item page draws too", () => {
+  it.each(chatMarkdownCases)("draws '$name' as test-fixtures/chat-markdown.json says the app does", async (c) => {
+    const { markdown } = await import("./markdownView");
+    expect(chatMarkdownShape(markdown(c.text))).toEqual(c.shape);
   });
 });
