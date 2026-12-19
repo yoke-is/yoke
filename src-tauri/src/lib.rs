@@ -180,6 +180,7 @@ const HOST_ONLY: &[&str] = &[
     "node_agent_stop",
     "node_macs",
     "node_pair",
+    "node_unpair",
     "orphan_previews",
     "orphan_take_down",
     "page_preview_share",
@@ -6694,14 +6695,19 @@ async fn node_agent_start(
 }
 
 /// Pair this Mac's node with the signed-in person on Yoke's server, after they confirm with
-/// Touch ID or their password at the node's prompt: the server's id for it.
+/// Touch ID or their password at the node's prompt: the server's id for it. Undo is
+/// [`node_unpair`].
 #[tauri::command]
 async fn node_pair(b: State<'_, Bridge>) -> R<String> {
     blocking(&b, move |b| {
-        let person = auth::person()
-            .map_err(|e| BridgeError::Failed(e.to_string()))?
-            .ok_or_else(|| BridgeError::Invalid("Sign in to pair this Mac.".into()))?;
-        let token = auth::access_token().map_err(|e| BridgeError::Failed(e.to_string()))?;
+        // One pairing at a time: a second press would raise a second prompt and race the first.
+        static PAIRING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let Ok(_held) = PAIRING.try_lock() else {
+            return Err(BridgeError::Invalid("This Mac is already pairing.".into()).into());
+        };
+        let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
+        let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
+        let token = auth::access_token().map_err(|_| signed_in())?;
         let (base, home) = (relay::base(), store::home());
         let ends = node_server::Live {
             base: &base,
@@ -6709,10 +6715,40 @@ async fn node_pair(b: State<'_, Bridge>) -> R<String> {
             home: &home,
         };
         let node = node_server::pair(&ends, &person.user_id).map_err(BridgeError::Failed)?;
-        if let Err(e) = node_server::record(b.store().dir(), &person.user_id, &node) {
+        if let Err(e) = node_server::record(b.store().dir(), "paired", &person.user_id, &node) {
             applog::write(&format!("pairing not noted in node-pairing.jsonl: {e}"));
         }
         Ok(node)
+    })
+    .await
+}
+
+/// Undo of [`node_pair`]: the server revokes this Mac's node key, and the node forgets the
+/// server and makes a new key, so it can be paired again.
+#[tauri::command]
+async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
+    blocking(&b, move |b| {
+        let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
+        let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
+        let token = auth::access_token().map_err(|_| signed_in())?;
+        let home = store::home();
+        let paired = yoked::pairing::Paired::read(&yoked::contract::dir(&home))
+            .ok_or_else(|| BridgeError::Invalid("This Mac isn't paired.".into()))?;
+        // The person's sign-in goes only to a relay the app trusts, never to one a file names.
+        if !relay::trusted(&paired.server, &relay::base()) {
+            return Err(BridgeError::Invalid(
+                "This Mac is paired with a server Yoke doesn't use.".into(),
+            )
+            .into());
+        }
+        node_server::unpair(&paired.server, &token, &home, &paired.node)
+            .map_err(BridgeError::Failed)?;
+        if let Err(e) =
+            node_server::record(b.store().dir(), "unpaired", &person.user_id, &paired.node)
+        {
+            applog::write(&format!("unpairing not noted in node-pairing.jsonl: {e}"));
+        }
+        Ok(())
     })
     .await
 }
@@ -6721,7 +6757,8 @@ async fn node_pair(b: State<'_, Bridge>) -> R<String> {
 #[tauri::command]
 async fn node_macs(b: State<'_, Bridge>) -> R<Vec<node_server::Mac>> {
     blocking(&b, move |_| {
-        let token = auth::access_token().map_err(|e| BridgeError::Failed(e.to_string()))?;
+        let token = auth::access_token()
+            .map_err(|_| BridgeError::Invalid(node_server::SIGN_IN_FIRST.into()))?;
         let dir = yoked::contract::dir(&store::home());
         let this = yoked::pairing::Paired::read(&dir).map(|p| p.node);
         node_server::macs(&relay::base(), &token, this.as_deref())
@@ -7961,6 +7998,7 @@ pub fn run() {
             node_agent_start,
             node_macs,
             node_pair,
+            node_unpair,
             node_agent_stop,
             agent_models,
             agent_move_paused,

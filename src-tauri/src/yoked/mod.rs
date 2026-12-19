@@ -52,6 +52,8 @@ pub struct Shared {
     pub grace: Duration,
     /// The person's Touch ID or password confirm, asked before pairing and raising an agent.
     pub confirm: Arc<dyn confirm::Confirm>,
+    /// Makes and keeps a new node key in place of the old: [`key::NodeKey::replace`].
+    pub new_key: fn() -> Result<key::NodeKey, key::KeyError>,
 }
 
 impl Shared {
@@ -173,7 +175,16 @@ fn node_pairing(
             pairing::pair(&*key?, shared.confirm.as_ref(), &hardware, params)
         }
         "node.paired" => pairing::paired(&*key?, &dir, params).map(|p| p.node),
-        _ => pairing::unpaired(&dir).map(|()| String::new()),
+        _ => {
+            pairing::unpaired(&dir)?;
+            // The server revoked the old key, and never takes it again: pairing again needs a
+            // new one. Made under the server's lock, so no signature uses the old key after.
+            let mut s = shared.lock();
+            let new = (shared.new_key)().map_err(|e| e.to_string())?;
+            s.set_key(new.public().to_string());
+            s.node_key = server::KeyState::Ready(Arc::new(new));
+            Ok(String::new())
+        }
     }
 }
 
