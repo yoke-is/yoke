@@ -455,11 +455,15 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
     assert_eq!(bd.tasks().unwrap()["tt-3"], now["tt-3"]);
 }
 
-/// Gets a task into a locked bd the way `bd import` and `bd dolt pull` do, with no override.
+/// Gets a task into a locked bd behind Yoke's back, as `bd dolt pull` or an older bd's plain
+/// `bd import` can.
 fn slip_in(bd: &Bd, task: &Task, comments: &[Value]) {
     let row = task.to_bd(comments).to_string();
-    bd.run(&["import", "--allow-stale", "-"], Some(&row))
-        .unwrap();
+    bd.run(
+        &["--readonly=false", "import", "--allow-stale", "-"],
+        Some(&row),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -516,7 +520,8 @@ fn nothing_that_is_only_in_bd_goes_unnamed() {
     }
 
     // A renamed task comes back with its comments.
-    bd.run(&["rename", "tt-2", "tt-22"], None).unwrap();
+    bd.run(&["--readonly=false", "rename", "tt-2", "tt-22"], None)
+        .unwrap();
     let done = mirror(&bd, &server, 6).unwrap();
     assert_eq!(
         (done.put_back, done.only_in_bd),
@@ -526,6 +531,23 @@ fn nothing_that_is_only_in_bd_goes_unnamed() {
         bd.tasks().unwrap()["tt-2"].comments,
         before["tt-2"].comments
     );
+    // Renamed again, it comes back again: its comments' ids are taken twice over now.
+    bd.run(&["--readonly=false", "rename", "tt-2", "tt-23"], None)
+        .unwrap();
+    let done = mirror(&bd, &server, 6).unwrap();
+    assert_eq!(
+        (done.put_back, done.only_in_bd),
+        (
+            vec!["tt-2".to_string()],
+            vec!["tt-22".to_string(), "tt-23".to_string()]
+        )
+    );
+    assert_eq!(
+        bd.tasks().unwrap()["tt-2"].comments,
+        before["tt-2"].comments
+    );
+    // And the next pass leaves it be.
+    assert!(mirror(&bd, &server, 6).unwrap().put_back.is_empty());
 }
 
 #[test]
