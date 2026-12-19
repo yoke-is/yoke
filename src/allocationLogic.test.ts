@@ -29,9 +29,12 @@ describe("allocation", () => {
     expect(Object.keys(sharesFor(["n", "a", "b"], { a: 60, b: 40 }))).toEqual(["n", "a", "b"]);
   });
 
-  it("gives a new project unallocated room first", () => {
+  it("gives a new project unallocated room first, and the rest of the room to the largest", () => {
     expect(sharesFor(["a", "b", "c"], { a: 70, b: 20 })).toEqual({ a: 79, b: 20, c: 1 });
     expect(sharesFor(["a", "b", "c"], { a: 70, b: 29 })).toEqual({ a: 70, b: 29, c: 1 });
+    // A share saved as something other than a whole number counts as a project added since.
+    expect(sharesFor(["a", "b", "c"], { a: 60, b: -1, c: 40 })).toEqual({ a: 59, b: 1, c: 40 });
+    expect(sharesFor(["constructor", "a"], { a: 100 })).toEqual({ constructor: 1, a: 99 });
   });
 
   it("hands a removed project's share to the largest, and lowers no one", () => {

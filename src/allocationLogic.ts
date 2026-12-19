@@ -28,14 +28,10 @@ export function sharesFor(ids: readonly string[], saved: Shares | undefined): Sh
   const out: Shares = Object.fromEntries(kept.map((id) => [id, saved![id]]));
   let room = 100 - total;
   for (const id of ids) {
-    if (id in out) continue;
-    const from = largest(ids.filter((x) => x in out), out);
+    if (Object.hasOwn(out, id)) continue;
+    // The shares still add up to 100 here, so the largest has a point to give.
     if (room > 0) room--;
-    else if (from !== undefined && out[from] > 0) out[from]--;
-    else {
-      out[id] = 0;
-      continue;
-    }
+    else out[largest(ids.filter((x) => Object.hasOwn(out, x)), out)]--;
     out[id] = 1;
   }
   if (room > 0) out[largest(kept, out)] += room;
