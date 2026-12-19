@@ -303,8 +303,10 @@ impl Rooms {
                 if let Err(e) = shut_saved(&dir, &relay, h) {
                     eprintln!("yoke: closing a removed project's room: {e}");
                 }
+                crate::node_server::follow_later(dir);
             });
         }
+        crate::node_server::follow_later(self.dir.clone());
     }
 
     fn start(&self, mut h: HostRoom) {
@@ -536,6 +538,7 @@ impl Rooms {
         let h = HostRoom::new(&self.dir, room::new_room(project, &base, &id, &org, shown))
             .map_err(|e| e.to_string())?;
         self.start(h);
+        crate::node_server::follow_later(self.dir.clone());
         self.view(project)
             .ok_or_else(|| "the room didn't start".into())
     }
@@ -1254,7 +1257,9 @@ impl Rooms {
         }
         // A removed project's record goes with it, so nothing can try its old room again: that
         // stays logged, not promised.
-        self.close_project_room(project, removed).and(items)
+        let closed = self.close_project_room(project, removed);
+        crate::node_server::follow_later(self.dir.clone());
+        closed.and(items)
     }
 
     fn close_project_room(&self, project: &str, removed: bool) -> Result<(), String> {
