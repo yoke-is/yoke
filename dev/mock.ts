@@ -1511,7 +1511,7 @@ mockIPC(async (cmd, args) => {
       ] : [];
     case "auth_project_read":
       await new Promise((r) => setTimeout(r, 200));
-      return { events: [], seq: 0, more: false, tasks: [], channels: [], members: [] };
+      return { events: [], seq: 0, more: false, tasks: [], channels: [], members: [], memories: [] };
     case "auth_save_export":
       return `${a.name}.json`;
     case "auth_photo":

@@ -12,8 +12,10 @@ const read = new Map<string, { at: number; agents: NodeAgent[]; unanswered?: boo
 const reading = new Set<string>();
 const next = new Map<string, ReturnType<typeof setTimeout>>();
 
-/** Whether the section for `project` is on screen now. */
+/** Whether the section for `project` is on screen now. A read already scheduled can outlive the
+ *  page itself (a test file's environment torn down), and then nothing shows. */
 const showing = (project: string) =>
+  typeof document !== "undefined" &&
   [...document.querySelectorAll<HTMLElement>(".node-agents")].some((e) => e.dataset.project === project);
 
 async function load(project: string) {

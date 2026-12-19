@@ -4,6 +4,7 @@
 use super::agents::Agents;
 use super::contract::{self, Attach, Attached, Connect, Connected, Message};
 use super::done::{Done, Entry, State};
+use super::key::NodeKey;
 use super::kitchen::Kitchen;
 use super::log::{now_secs, Log};
 use super::watch;
@@ -17,7 +18,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Requests that change something: each runs once by id.
-const EFFECTS: &[&str] = &["stop", "resume", "agent.start", "agent.stop"];
+const EFFECTS: &[&str] = &[
+    "stop",
+    "resume",
+    "agent.start",
+    "agent.stop",
+    "node.pair",
+    "node.paired",
+    "node.unpaired",
+];
 /// Everything else this node takes.
 const OTHERS: &[&str] = &["connect", "attach", "ack", "node.status", "agent.list"];
 /// What a stopped node still takes.
@@ -30,7 +39,31 @@ const WHILE_STOPPED: &[&str] = &[
     "node.status",
     "agent.stop",
     "agent.list",
+    "node.unpaired",
 ];
+/// What the node says while the login Keychain is locked: it waits, never asking.
+pub const LOCKED: &str =
+    "This Mac's login Keychain is locked. Yoke's node waits until you unlock it.";
+
+/// Where the node's key is.
+pub enum KeyState {
+    Waiting,
+    Locked,
+    Ready(std::sync::Arc<NodeKey>),
+    Failed(String),
+}
+
+impl KeyState {
+    fn name(&self) -> &'static str {
+        match self {
+            KeyState::Waiting => "waiting",
+            KeyState::Locked => "locked",
+            KeyState::Ready(_) => "ready",
+            KeyState::Failed(_) => "failed",
+        }
+    }
+}
+
 pub const STOPPED: &str = "Everything is stopped on this Mac. Resume to send again.";
 
 pub struct Server {
@@ -48,6 +81,10 @@ pub struct Server {
     status: Option<Value>,
     kitchen_version: Option<String>,
     key: Option<String>,
+    /// The node's own key, once the Keychain gave it.
+    pub node_key: KeyState,
+    /// The server and account the person last confirmed pairing for, until `node.paired`.
+    pub pending_pair: Option<super::pairing::Pending>,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
     /// The agents this node started.
@@ -131,6 +168,8 @@ impl Server {
             status: None,
             kitchen_version,
             key: None,
+            node_key: KeyState::Waiting,
+            pending_pair: None,
             waiting: HashMap::new(),
             agents,
         };
@@ -230,7 +269,24 @@ impl Server {
         json!({
             "kitchens": self.status.clone().unwrap_or(Value::Null),
             "stopped": self.stopped,
+            "key": self.node_key.name(),
+            "paired": self.signer().ok().and_then(|k| super::pairing::Paired::read(&self.dir, &k)).map(|p| json!({"server": p.server, "node": p.node})),
         })
+    }
+
+    /// The node's own folder.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The node's key to sign with, or why there is none yet.
+    pub fn signer(&self) -> Result<std::sync::Arc<NodeKey>, String> {
+        match &self.node_key {
+            KeyState::Ready(k) => Ok(k.clone()),
+            KeyState::Waiting => Err("This Mac's Yoke node is still reading its key.".into()),
+            KeyState::Locked => Err(LOCKED.into()),
+            KeyState::Failed(e) => Err(format!("This Mac's Yoke node has no key: {e}")),
+        }
     }
 
     fn methods() -> Vec<String> {
@@ -391,7 +447,8 @@ impl Server {
                 reply(Message::ok(id, b))
             }
             "agent.list" => reply(Message::ok(id, json!({"agents": self.agents.list()}))),
-            "stop" | "resume" | "agent.start" | "agent.stop" => {
+            "stop" | "resume" | "agent.start" | "agent.stop" | "node.pair" | "node.paired"
+            | "node.unpaired" => {
                 if method == "agent.start" {
                     let start = serde_json::from_value::<super::agents::Start>(Value::Object(
                         params.clone(),
