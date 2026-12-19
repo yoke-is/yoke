@@ -4,7 +4,7 @@ import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
 import { EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch, readEpochs, readKeyRows, writeKeyRows } from "./roomKeys";
-import { ProjectLog, Refused, authored, type Answer, type Event, type LogEnv } from "./projectLog";
+import { LOG_TABLES, ProjectLog, Refused, authored, type Answer, type Event, type LogEnv } from "./projectLog";
 import { cleanName } from "./text";
 export { cleanName };
 import {
@@ -379,7 +379,14 @@ export class Room extends DurableObject<RoomEnv> {
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL");
       this.setMeta("shares_closed", "1");
+      // The project's log goes too: its tasks, chat and requests are plain text, and with its creator
+      // gone no one could delete them. Nothing makes it again: every project route refuses from here.
+      for (const table of LOG_TABLES) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
     });
+    this.projectLog = undefined;
+    for (const ws of this.ctx.getWebSockets()) {
+      if ((ws.deserializeAttachment() as Attachment).log) shut(ws, CLOSE_DELETED, "room deleted");
+    }
   }
 
   /** Whether the owner deleted their account; the first time this room sees it, its shared items close. */
@@ -814,7 +821,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** The project API (`/api/projects/<id>/…`): every client reads and writes the log here. */
   private async project(request: Request, path: string): Promise<Response> {
-    if (this.meta("kind") !== "project") return error("not_found", 404);
+    if (this.meta("kind") !== "project" || await this.ownerDeleted()) return error("not_found", 404);
     const method = request.method;
     if (path === "/ws") {
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return error("upgrade_required", 426);
