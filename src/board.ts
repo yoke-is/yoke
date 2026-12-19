@@ -1335,13 +1335,13 @@ class Board {
     return h("p", { class: "work-order", title: "Where this task is in the order agents claim from." }, placeInLine(n));
   }
 
-  /** How many Backlog tasks an agent's claim command may take now: fewer than Backlog when some
-   *  are held, waiting on the person, kept for the host's approval or lessons. */
   /** Put a ? in `part`'s heading that asks the Concierge about the whole of it. */
   private helped(part: HTMLElement, what: string): HTMLElement {
     return withHelpAsk(part, part.querySelector("h3")!, what);
   }
 
+  /** How many Backlog tasks an agent's claim command may take now: fewer than Backlog when some
+   *  are held, waiting on the person, kept for the host's approval or lessons. */
   private claimable(backlog: Bead[], byId: Map<string, Bead>): HTMLElement {
     const n = backlog.filter((b) => claimableNow(b, byId)).length;
     const count = h("p", { class: "lane-claimable", title: "Tasks an agent may claim now: open, not held, waiting on no open task, and not kept for you, the host's approval, an access agents lack, or a lesson." }, `${n} claimable now`);
