@@ -136,6 +136,7 @@
 //                       under this Mac's account, plus two of Mark's; the remote project shows AP and four agents
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
+//   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
@@ -1125,6 +1126,13 @@ const asker = params.has("shared") ? SHARED : seed[0].id;
 if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
   const text = "<!-- yoke:needs-answer -->\nShould the relay keep frames for 24 h or 7 days? I recommend 24 h: less to store, and guests rarely stay away longer.";
   record(asker, { type: "posted", id: "01ASKS", at: Date.now(), file: "relay-retention.md", text });
+}
+
+// `?settled`: the Concierge asks a question, then a later post of its own marks it settled.
+if (params.has("settled") && !thread(seed[0].id).some((e) => e.id === "01MA7K4A30SQ542A3WYBX82W3A")) {
+  const now = Date.now();
+  record(seed[0].id, { type: "posted", id: "01MA7K4A30SQ542A3WYBX82W3A", at: now - 120_000, file: "settled-ask.md", text: "<!-- yoke:needs-answer -->\nWhich should go first?\n\nA. The relay retention change\nB. The invite email copy\nC. The board paging" });
+  record(seed[0].id, { type: "posted", id: "01MA7K4A30SQ542A3WYBX82W3B", at: now - 60_000, file: "settled-ask-done.md", text: "<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3A -->\nWithdrawn: the relay change already landed, so B and C go in that order." });
 }
 
 // `?filed`: an ask a bead cites though its reply names other beads only (two pills inline, a "Filed as" pill

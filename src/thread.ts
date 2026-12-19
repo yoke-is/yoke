@@ -721,11 +721,7 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
   const answeredAgents = new Set<string>();
   const movedOn = new Set<string>();
   const resolved = new Set<string>();
-  const recipients = new Map<string, string>();
-  for (const e of events) {
-    if (e.type === "sent" && !recipients.has(e.id)) recipients.set(e.id, e.cook ?? CONCIERGE);
-    else if (e.type === "agent_chat" && !recipients.has(e.id)) recipients.set(e.id, e.to.name);
-  }
+  const recipients = recipientsOf(events);
   let wrote = false;
   let wroteToNoAgent = false;
   for (let i = events.length - 1; i >= 0; i--) {
@@ -758,6 +754,47 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
     else if (e.type === "agent_chat" && e.reply_to) movedOn.add(e.reply_to);
   }
   return asks;
+}
+
+/** Which agent each message went to: a sent message's cook (CONCIERGE when none), an agent chat
+ *  line's recipient. */
+function recipientsOf(events: ChatEvent[]): Map<string, string> {
+  const recipients = new Map<string, string>();
+  for (const e of events) {
+    if (e.type === "sent" && !recipients.has(e.id)) recipients.set(e.id, e.cook ?? CONCIERGE);
+    else if (e.type === "agent_chat" && !recipients.has(e.id)) recipients.set(e.id, e.to.name);
+  }
+  return recipients;
+}
+
+const settledCache = new WeakMap<ChatEvent[], ReadonlyMap<string, string>>();
+
+/**
+ * The questions their own agent later marked settled (`<!-- yoke:resolved msg-<id> -->`), each
+ * with the id of the message that did, so the question can say so where it stands. Unlike
+ * waitingAsks it doesn't depend on who reads or whether they wrote since: a settled question
+ * stays settled.
+ */
+export function settledAsks(events: ChatEvent[]): ReadonlyMap<string, string> {
+  const cached = settledCache.get(events);
+  if (cached) return cached;
+  const recipients = recipientsOf(events);
+  const by = new Map<string, string>();
+  const settled = new Map<string, string>();
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    const asker = finalWordBy(recipients, e);
+    if (asker === undefined || !("text" in e)) continue;
+    const resolver = by.get(`${asker}\0${e.id}`);
+    if (resolver !== undefined && needsAnswer(e.text) && !settled.has(e.id)) settled.set(e.id, resolver);
+    for (const line of markerLines(e.text)) {
+      const id = RESOLVED.exec(line)?.[1];
+      // Walking back, the last one set is the first to settle it.
+      if (id) by.set(`${asker}\0${id}`, e.id);
+    }
+  }
+  settledCache.set(events, settled);
+  return settled;
 }
 
 /** Who said `e`, when it is an agent's or bot's final word to people: a final answer (to a message
