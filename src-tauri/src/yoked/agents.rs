@@ -1,5 +1,6 @@
-//! The agents this node runs itself. Each starts as the leader of a session of its own, with its
-//! output in `agents/<id>/output.log` and one end of a socket pair on fd 3: its per-agent
+//! The agents this node runs itself, each through its runtime's adapter ([`crate::adapters`]).
+//! Each starts as the leader of a session of its own, its stdin and stdout held by the node, which
+//! keeps its stderr in `agents/<id>/output.log`, and one end of a socket pair on fd 3: its per-agent
 //! connection. That socket has no path, so no other process can open it; the node's end is
 //! close-on-exec, so no agent started later inherits it. What arrives on it is that agent's
 //! alone: the connection says who it is, and nothing an agent sends can name another.
@@ -8,10 +9,10 @@
 //! `running`, with its pid, after; one still `starting` when the node starts again may or may not
 //! have been spawned, so it becomes `unconfirmed` and is never started again.
 
-use super::adapters::{self, Launch};
 use super::contract::{self, Message};
 use super::log::now_secs;
 use super::tree;
+use crate::adapters::{self, Launch};
 use crate::risk::{Autonomy, Level};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -21,7 +22,8 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The fd an agent finds its per-agent connection on, also named in `YOKE_NODE_FD`.
@@ -76,6 +78,10 @@ pub struct Agent {
     pub life: Life,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<i32>,
+    /// When the process `pid` names started, read when the pid was saved, so a later process
+    /// given the same pid isn't taken for it. One saved before this was kept has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
     pub at: u64,
@@ -153,9 +159,10 @@ impl Start {
         adapters::Want {
             id,
             name: &self.name,
-            prompt: &self.prompt,
+            folder: Path::new(&self.folder),
             model: self.model.as_deref(),
             effort: self.effort.as_deref(),
+            resume: None,
         }
     }
 }
@@ -175,12 +182,11 @@ impl Agents {
             Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e),
         };
+        let procs = tree::snapshot();
         for a in by_id.values_mut() {
             match a.life {
                 Life::Starting => a.life = Life::Unconfirmed,
-                // Still running from before the node restarted: it can still be stopped by pid,
-                // as long as that pid still leads the agent's own session.
-                Life::Running if !a.pid.is_some_and(still_ours) => a.life = Life::Exited,
+                Life::Running if !a.session_runs(&procs) => a.life = Life::Exited,
                 _ => {}
             }
         }
@@ -201,16 +207,29 @@ impl Agents {
         self.by_id.get(id)
     }
 
+    /// Every agent, one `running` shown as `exited` once nothing in its session runs. One still
+    /// running from before the node restarted stays `running`, with Stop, until it ends: the node
+    /// can't talk to it, but global Stop and the socket's agent check still count it.
     pub fn list(&self) -> Vec<Agent> {
-        self.by_id.values().cloned().collect()
+        let any = self.by_id.values().any(|a| a.life == Life::Running);
+        let procs = if any { tree::snapshot() } else { Vec::new() };
+        self.by_id
+            .values()
+            .cloned()
+            .map(|mut a| {
+                if a.life == Life::Running && !a.session_runs(&procs) {
+                    a.life = Life::Exited;
+                }
+                a
+            })
+            .collect()
     }
 
     /// Every agent still running.
     pub fn running(&self) -> Vec<Agent> {
-        self.by_id
-            .values()
+        self.list()
+            .into_iter()
             .filter(|a| a.life == Life::Running)
-            .cloned()
             .collect()
     }
 
@@ -232,6 +251,7 @@ impl Agents {
                 autonomy: s.autonomy,
                 life: Life::Starting,
                 pid: None,
+                started: None,
                 code: None,
                 at: now_secs(),
             },
@@ -252,7 +272,10 @@ impl Agents {
                 a.code = code;
             } else {
                 a.life = life;
-                a.pid = pid.or(a.pid);
+                if let Some(p) = pid {
+                    a.pid = Some(p);
+                    a.started = tree::started(p);
+                }
                 a.code = code;
             }
             a.at = now_secs();
@@ -261,20 +284,58 @@ impl Agents {
     }
 }
 
-/// Whether `pid` still runs and leads a session of its own, as an agent this node started does.
-fn still_ours(pid: i32) -> bool {
-    // SAFETY: getsid has no preconditions.
-    tree::running(pid) && unsafe { libc::getsid(pid) } == pid
+impl Agent {
+    /// Whether anything in the session its pid leads still runs, in `procs`.
+    fn session_runs(&self, procs: &[tree::Proc]) -> bool {
+        self.pid
+            .is_some_and(|p| tree::session_runs(procs, p, self.started))
+    }
+
+    /// Whether its own process still runs and leads its session, as one this node started does.
+    fn leads(&self, procs: &[tree::Proc]) -> bool {
+        self.pid
+            .is_some_and(|p| tree::leads(procs, p, self.started))
+    }
 }
 
-/// A spawned agent: its process and the node's end of its per-agent connection.
+/// A spawned agent: its process, the node's end of its per-agent connection, and its stdin and
+/// stdout.
 pub struct Spawned {
     pub child: std::process::Child,
     pub conn: UnixStream,
+    pub stdin: Stdin,
+    pub stdout: BufReader<ChildStdout>,
 }
 
-/// Start `launch` in `folder` as the leader of a new session, its output appended to
-/// `output`, its per-agent connection on fd 3, and `path` as its PATH.
+/// An agent's stdin, which the node closes once it has nothing more to say, so the runtime ends.
+#[derive(Clone)]
+pub struct Stdin(Arc<Mutex<Option<ChildStdin>>>);
+
+impl Stdin {
+    pub fn close(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+impl Write for Stdin {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        match self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            Some(s) => s.write(b),
+            None => Err(io::ErrorKind::BrokenPipe.into()),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            Some(s) => s.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Start `launch` in `folder` as the leader of a new session, with its stdin and stdout piped to
+/// the node, its stderr appended to `output`, its per-agent connection
+/// on fd 3, and `path` as its PATH.
 pub fn spawn(
     launch: &Launch,
     folder: &Path,
@@ -287,7 +348,6 @@ pub fn spawn(
         .create(true)
         .append(true)
         .open(output)?;
-    let err = out.try_clone()?;
     // Both ends are close-on-exec; only the child's copy on fd 3 survives its exec.
     let (node_end, agent_end) = UnixStream::pair()?;
     let raw = {
@@ -301,9 +361,9 @@ pub fn spawn(
         .env("PATH", path)
         .env("YOKE_NODE_FD", AGENT_FD.to_string())
         .env("YOKE_AGENT", agent)
-        .stdin(Stdio::null())
-        .stdout(out)
-        .stderr(err);
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(out);
     // SAFETY: only async-signal-safe calls (setsid, dup2, close) run between fork and exec.
     unsafe {
         cmd.pre_exec(move || {
@@ -322,11 +382,15 @@ pub fn spawn(
             Ok(())
         });
     }
-    let child = cmd.spawn()?;
+    let mut child = cmd.spawn()?;
     drop(agent_end);
+    let stdin = child.stdin.take().expect("stdin is piped");
+    let from = child.stdout.take().expect("stdout is piped");
     Ok(Spawned {
         child,
         conn: node_end,
+        stdin: Stdin(Arc::new(Mutex::new(Some(stdin)))),
+        stdout: BufReader::new(from),
     })
 }
 
@@ -434,11 +498,12 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
     let Some(pid) = a.pid else {
         return (Outcome::AlreadyFinished, true);
     };
-    if a.life == Life::Running && still_ours(pid) {
+    let procs = tree::snapshot();
+    if a.life == Life::Running && a.leads(&procs) {
         return (Outcome::Cancelled, tree::end(pid, grace));
     }
-    // The kernel never gives out a pid still in use as a session's id, so the session `pid`
-    // is still this agent's.
-    let ended = !tree::session_runs(pid) || tree::end(pid, grace);
+    // The kernel never gives out a pid still in use as a session's id, so while anything of
+    // the session runs it is still this agent's; a pid given out since is told by its start.
+    let ended = !a.session_runs(&procs) || tree::end(pid, grace);
     (Outcome::AlreadyFinished, ended)
 }

@@ -120,13 +120,17 @@ impl Server for Fake {
                 Ok(json!({ "tasks": page, "next": next }))
             }
             ("POST", "/import/finish") => {
+                // As relay/src/projectLog.ts finishImport: a refused finish leaves the import as it was.
                 let body = body.unwrap();
-                let run = self.run.take();
+                let run = self.run.borrow().clone();
                 if run.is_none() || body["import"] != json!(run) {
                     return refuse("import_unknown");
                 }
-                assert_eq!(body["tasks"], count()["tasks"]);
-                assert_eq!(body["comments"], count()["comments"]);
+                let held = count();
+                if body["tasks"] != held["tasks"] || body["comments"] != held["comments"] {
+                    return refuse("import_differs");
+                }
+                self.run.take();
                 for mut t in self.staged.take() {
                     let id = t["id"].as_str().unwrap().to_string();
                     let comments = t.as_object_mut().unwrap().remove("comments").unwrap();
@@ -143,7 +147,9 @@ impl Server for Fake {
                         why: "lost".into(),
                     });
                 }
-                Ok(json!({ "seq": self.events.borrow().len() }))
+                let mut done = held;
+                done["seq"] = json!(self.events.borrow().len());
+                Ok(done)
             }
             ("GET", "/members") => Ok(json!({ "members": [{ "id": "user_ada", "name": "Ada" }] })),
             ("GET", "/tasks") => {
@@ -171,6 +177,48 @@ impl Server for Fake {
             other => panic!("{other:?}"),
         }
     }
+}
+
+/// The relay's own answers to an import, which relay/test/importContract.test.ts checks against the
+/// real relay: the stand-in must give the same ones, so a change to the relay's rules fails here too.
+#[test]
+fn the_stand_in_answers_an_import_as_the_relay_does() {
+    let text = include_str!("../../../relay/test/fixtures/import-contract.json");
+    let contract: Value = serde_json::from_str(text).unwrap();
+    // "$import" is the latest import's id, "$previous" the one before.
+    fn fill(v: &Value, runs: &[Value]) -> Value {
+        let back = |n: usize| {
+            runs.len()
+                .checked_sub(n)
+                .map_or(Value::Null, |i| runs[i].clone())
+        };
+        match v {
+            Value::String(s) if s == "$import" => back(1),
+            Value::String(s) if s == "$previous" => back(2),
+            Value::Array(a) => a.iter().map(|v| fill(v, runs)).collect(),
+            Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), fill(v, runs))).collect(),
+            v => v.clone(),
+        }
+    }
+    let server = Fake::default();
+    let mut runs = Vec::new();
+    for step in contract["steps"].as_array().unwrap() {
+        let body = step.get("body").map(|b| fill(b, &runs));
+        let got = match server.ask(
+            step["method"].as_str().unwrap(),
+            step["path"].as_str().unwrap(),
+            body,
+        ) {
+            Ok(answer) => answer,
+            Err(refusal) => json!({ "error": refusal.code }),
+        };
+        if step.get("starts").is_some() {
+            runs.push(got["import"].clone());
+        }
+        assert_eq!(got, fill(&step["answer"], &runs), "{}", step["say"]);
+    }
+    assert_eq!(runs.len(), 2);
+    assert_ne!(runs[0], runs[1]);
 }
 
 fn row(v: Value) -> Row {
@@ -254,7 +302,8 @@ fn a_time_reads_as_bd_writes_it() {
     assert_eq!(utc(1_709_251_199_900), "2024-02-29T23:59:59Z");
 }
 
-/// A tracker of its own in a temporary folder, or none on a machine without bd (CI's are).
+/// A tracker of its own in a temporary folder, or none on a machine without bd. CI installs bd
+/// and sets `CI`, so there a missing bd fails the test rather than skipping what it checks.
 fn tracker() -> Option<(tempfile::TempDir, Bd)> {
     tracker_with(&[
         &["create", "Epic", "--id", "tt-1", "-t", "epic"],
@@ -284,6 +333,10 @@ fn tracker_with(made: &[&[&str]]) -> Option<(tempfile::TempDir, Bd)> {
             .map(|d| d.join("bd"))
             .find(|f| f.is_file())
     }) else {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI must have bd on PATH (ci.yml's Install bd step): these tests would otherwise pass without checking anything"
+        );
         eprintln!("skipped: this machine has no bd");
         return None;
     };
@@ -455,11 +508,15 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
     assert_eq!(bd.tasks().unwrap()["tt-3"], now["tt-3"]);
 }
 
-/// Gets a task into a locked bd the way `bd import` and `bd dolt pull` do, with no override.
+/// Gets a task into a locked bd behind Yoke's back, as `bd dolt pull` or an older bd's plain
+/// `bd import` can.
 fn slip_in(bd: &Bd, task: &Task, comments: &[Value]) {
     let row = task.to_bd(comments).to_string();
-    bd.run(&["import", "--allow-stale", "-"], Some(&row))
-        .unwrap();
+    bd.run(
+        &["--readonly=false", "import", "--allow-stale", "-"],
+        Some(&row),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -516,7 +573,8 @@ fn nothing_that_is_only_in_bd_goes_unnamed() {
     }
 
     // A renamed task comes back with its comments.
-    bd.run(&["rename", "tt-2", "tt-22"], None).unwrap();
+    bd.run(&["--readonly=false", "rename", "tt-2", "tt-22"], None)
+        .unwrap();
     let done = mirror(&bd, &server, 6).unwrap();
     assert_eq!(
         (done.put_back, done.only_in_bd),
@@ -526,6 +584,23 @@ fn nothing_that_is_only_in_bd_goes_unnamed() {
         bd.tasks().unwrap()["tt-2"].comments,
         before["tt-2"].comments
     );
+    // Renamed again, it comes back again: its comments' ids are taken twice over now.
+    bd.run(&["--readonly=false", "rename", "tt-2", "tt-23"], None)
+        .unwrap();
+    let done = mirror(&bd, &server, 6).unwrap();
+    assert_eq!(
+        (done.put_back, done.only_in_bd),
+        (
+            vec!["tt-2".to_string()],
+            vec!["tt-22".to_string(), "tt-23".to_string()]
+        )
+    );
+    assert_eq!(
+        bd.tasks().unwrap()["tt-2"].comments,
+        before["tt-2"].comments
+    );
+    // And the next pass leaves it be.
+    assert!(mirror(&bd, &server, 6).unwrap().put_back.is_empty());
 }
 
 #[test]
@@ -726,4 +801,44 @@ fn the_tasks_bd_doesnt_take_are_listed_and_the_others_still_named() {
         (again.not_taken, again.put_back),
         (vec!["tt-2".to_string()], vec![])
     );
+}
+
+#[test]
+fn a_comment_held_by_another_task_gets_an_id_of_its_own() {
+    let c = |text: &str| json!({ "author": "fern", "text": text, "created_at": "2026-12-05T00:00:00Z" });
+    let task = |id: &str, comments: Vec<Value>| Task {
+        id: id.into(),
+        fields: Row::new(),
+        comments,
+    };
+    let ids = |here: &[Task]| {
+        let here: BTreeMap<String, Task> = here
+            .iter()
+            .map(|t| (t.id.clone(), task(&t.id, t.comments.clone())))
+            .collect();
+        let mut said = vec![c("moved"), c("new")];
+        own_ids("tt-2", &mut said, &here);
+        said.iter()
+            .map(|c| c["id"].as_str().map(str::to_string))
+            .collect::<Vec<_>>()
+    };
+    // Held by no other task (or only by its own): bd picks the id.
+    assert_eq!(ids(&[task("tt-2", vec![c("moved")])]), [None, None]);
+    // Held by a task it was renamed to: an id of its own, the same each time, shaped as a UUID.
+    let once = ids(&[task("tt-22", vec![c("moved")])]);
+    assert_eq!(once, ids(&[task("tt-22", vec![c("moved")])]));
+    let id = once[0].clone().expect("an id");
+    assert_eq!(once[1], None);
+    let parts: Vec<usize> = id.split('-').map(str::len).collect();
+    assert_eq!(parts, [8, 4, 4, 4, 12], "{id}");
+    assert!(
+        id.chars().all(|c| c == '-' || c.is_ascii_hexdigit()),
+        "{id}"
+    );
+    // Renamed twice: a different id again.
+    let twice = ids(&[
+        task("tt-22", vec![c("moved")]),
+        task("tt-23", vec![c("moved")]),
+    ]);
+    assert!(twice[0].is_some() && twice[0] != once[0]);
 }
