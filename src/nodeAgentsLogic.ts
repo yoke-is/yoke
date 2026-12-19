@@ -23,6 +23,9 @@ export function nodeLife(life: string): { word: string; color: "green" | "amber"
       return { word: "Ended", color: "gray" };
     case "unconfirmed":
       return { word: "May not have started", color: "gray" };
+    // The node didn't answer its last read, so what it said before may no longer hold.
+    case "unanswered":
+      return { word: "Node not answering", color: "gray" };
     default:
       return { word: "State unknown", color: "gray" };
   }

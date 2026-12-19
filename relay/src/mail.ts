@@ -174,6 +174,11 @@ export class Directory extends DurableObject<MailEnv> {
     this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at);
   }
 
+  /** Drops a project whatever its note says, as a room does when the invite it noted has ended. */
+  async forgetProject(room: string): Promise<void> {
+    this.sql.exec("DELETE FROM listed WHERE room = ?", room);
+  }
+
   async notedProjects(): Promise<{ room: string; at: number }[]> {
     return this.sql.exec<{ room: string; at: number }>("SELECT room, at FROM listed ORDER BY at, rowid").toArray();
   }

@@ -992,7 +992,7 @@ fn an_agent_cant_use_the_apps_socket() {
     c.ask("x2", "resume", json!({}));
     start(&mut c, "a1", &work);
     file_when_written(&work.join("sock-done.txt"));
-    // The node closed the agent's connection unanswered, and Resume never ran for it.
+    // The node closed the agent's connection without answering its node.status.
     assert_eq!(
         fs::read_to_string(work.join("sock-answer.txt")).unwrap(),
         ""

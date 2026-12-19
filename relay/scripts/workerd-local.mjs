@@ -55,7 +55,7 @@ try {
 
   const text = JSON.stringify;
   const files = (await readdir(join(dir, "bundle"))).filter((f) => !/\.map$|^README|^index\.js$/.test(f));
-  const classes = { ROOMS: "Room", CREDITS: "CreditAccount", DIRECTORY: "Directory", MAILBOX: "Mailbox", DEPLOY_METERS: "DeployMeter" };
+  const classes = { ROOMS: "Room", CREDITS: "CreditAccount", DIRECTORY: "Directory", MAILBOX: "Mailbox", DEPLOY_METERS: "DeployMeter", NODES: "NodeHub" };
   await mkdir(join(dir, "data"));
   await writeFile(join(dir, "config.capnp"), `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
@@ -106,7 +106,8 @@ const server :Workerd.Worker = (
   let server = await start();
   const { room } = await call(host, "POST", "/api/rooms", { org: host.org, guest_scope: "project" });
   const write = (who, method, path, body) => call(who, method, `/api/projects/${room}${path}`, { id: randomUUID(), ...body });
-  await write(host, "POST", "/import", { tasks: [{ id: "old-1", title: "Brought over" }] });
+  const held = await write(host, "POST", "/import", { tasks: [{ id: "old-1", title: "Brought over" }], first: true });
+  await write(host, "POST", "/import/finish", held);
   await write(host, "PATCH", "/name", { name: "Garden" });
   await write(host, "POST", "/invites", { email: "vera@example.com", role: "collaborator" });
   const { invites } = await call(guest, "GET", "/api/projects");
