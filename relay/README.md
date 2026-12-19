@@ -552,12 +552,13 @@ sent each event after `since` as the person reads the log (as `/events` would gi
 highest `seq` per project from events and `live`, and attach again with it after reconnecting: a new connection
 follows nothing until it does. `{"type":"detach","project"}` stops following. `{"type":"detached","project","reason"}`
 says the server stopped: `not_member` (not let in, or no longer, or gone from Clerk, which is asked at most every
-5 minutes; while it can't be reached its last answer stands) or `no_project` (none by that id, deleted, or its
-creator deleted their account).
+5 minutes; while it can't be reached its last answer stands), `no_project` (none by that id, deleted, or its
+creator deleted their account) or `unread` (reading it failed: attach it again after a wait).
 `{"type":"refused","project"?,"error"}`: `bad_project`, `bad_since`, `too_many_projects` (200 a node). Nothing
 polls: a project's room tells the person's `NodeHub` when its log changes, and the hub reads what each node
-following it hasn't been sent. When that read fails the socket closes with 4010, so the node reconnects and misses
-nothing, a Stop included.
+following it hasn't been sent, for all of that person's Macs at once. When that read fails, only that project is
+dropped: the node is told `detached` with reason `unread`, and attaches it again after a wait from the number it has,
+so it misses nothing, a Stop included, and its other projects go on.
 
 One connection per node: a new one closes the one before with 4009. Revoking closes it with 4003; a node
 told 4003 pairs again with a new key rather than reconnecting. Connecting is limited per address (`ROOMS_RL`), apart from data connections.

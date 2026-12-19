@@ -168,19 +168,31 @@ it("still reads for a node while Clerk can't be reached, but not for someone it 
   expect(down).toHaveBeenCalledTimes(2);
 });
 
-it("closes the connection when a read fails, so the Stop it missed comes on reconnecting", async () => {
+it("drops only a project it can't read, so the node's other projects get their Stop", async () => {
   const p = await project();
+  const broken = await another(p.host);
   const m = await mac(p.host);
   const conn = await m.open();
   await conn.attach(p.room);
+  await conn.attach(broken);
   const { body: { id } } = await p.api(p.host, "POST", "/messages", { text: "build it", to: { member: p.host.user, agent: "app" } });
-  const { seq } = await conn.until("event", (e) => e.kind === "message");
-  vi.spyOn(Room.prototype, "nodeSince").mockRejectedValueOnce(new Error("read failed"));
+  await conn.until("event", (e) => e.kind === "message");
+  // Every read of `broken` fails from now on.
+  const real = Room.prototype.nodeSince;
+  const brokenId = env.ROOMS.idFromName(broken);
+  vi.spyOn(Room.prototype, "nodeSince").mockImplementation(function (this: Room, ...args: Parameters<Room["nodeSince"]>) {
+    if ((this as unknown as { ctx: DurableObjectState }).ctx.id.equals(brokenId)) return Promise.reject(new Error("read failed"));
+    return real.apply(this, args);
+  });
+  await call(p.host, "POST", `/api/projects/${broken}/tasks`, { id: requestId(), title: "unreadable" });
+  expect(await conn.until("detached", (d) => d.project === broken)).toEqual({ type: "detached", project: broken, reason: "unread" });
   expect((await p.api(p.host, "POST", "/requests/stop", {})).body.expired).toEqual([id]);
-  expect(await conn.closed).toBe(4010);
-  const again = await m.open();
-  await again.attach(p.room, seq);
-  expect(again.events(p.room).map((e) => e.data)).toContainEqual({ id, state: "expired", reason: "stopped" });
+  await vi.waitFor(() => expect(conn.events(p.room).map((e) => e.data)).toContainEqual({ id, state: "expired", reason: "stopped" }), { timeout: 3000 });
+  // Readable again, the node attaches it once more and misses nothing; the connection stayed up.
+  vi.mocked(Room.prototype.nodeSince).mockRestore();
+  conn.send({ type: "attach", project: broken, since: 0 });
+  await vi.waitFor(() => expect(titles(conn.events(broken))).toEqual(["unreadable"]), { timeout: 3000 });
+  expect(conn.ws.readyState).toBe(WebSocket.OPEN);
 });
 
 const logTables = (p: { stub: DurableObjectStub<Room> }) => runInDurableObject(p.stub, (_, state) =>

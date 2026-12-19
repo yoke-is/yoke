@@ -36,7 +36,6 @@ const AUTH_TIMEOUT_MS = 5000;
 export const CLOSE_REVOKED = 4003;
 export const CLOSE_SILENT = 4008;
 export const CLOSE_REPLACED = 4009;
-export const CLOSE_UNREAD = 4010;
 
 /** What a node signs. Each names the person and what it is for, so one signature can't be used for another. */
 export const pairing = (user: string, nonce: string, machine: string, key: string) => `yoke-node-pair/1\n${user}\n${nonce}\n${machine}\n${key}`;
@@ -166,7 +165,7 @@ export class NodeHub extends DurableObject<NodeEnv> {
       try {
         do {
           this.dirty.delete(project);
-          for (const f of this.followers(project)) await this.send(project, f.node);
+          await Promise.all(this.followers(project).map((f) => this.send(project, f.node)));
         } while (this.dirty.has(project));
       } finally {
         this.pulling.delete(project);
@@ -189,9 +188,11 @@ export class NodeHub extends DurableObject<NodeEnv> {
       try {
         read = (await rooms.get(rooms.idFromName(project)).nodeSince(user, cursor.since)) as typeof read;
       } catch (e) {
-        // What it missed may be a Stop: the node reconnects and attaches again from the number it has.
+        // What it missed may be a Stop: the node waits, then attaches again from the number it has.
+        // Only this project is dropped, so the node's other projects, and their Stops, go on.
         console.error("reading a project for a node failed:", e);
-        return shut(ws, CLOSE_UNREAD, "read failed");
+        this.sql.exec("DELETE FROM cursors WHERE node = ? AND project = ?", node, project);
+        return post(ws, { type: "detached", project, reason: "unread" });
       }
       // Re-attached, detached or disconnected meanwhile: this read is stale.
       const now = this.sql.exec<{ since: number }>("SELECT since FROM cursors WHERE node = ? AND project = ?", node, project).toArray()[0];
