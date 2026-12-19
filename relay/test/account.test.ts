@@ -305,6 +305,13 @@ describe("DELETE /api/account", () => {
       expect((await call(bearer, "DELETE", [])).status).toBe(409);
     });
 
+    it("never list a room again once its creator deleted their account, even one whose listing was under way", async () => {
+      const room = "c".repeat(32);
+      await directory().markDeleted();
+      await directory().noteRoom(room, "org_me");
+      expect((await directory().rooms()).some((x) => x.room === room)).toBe(false);
+    });
+
     it("stop the deletion when a room can't say what it holds", async () => {
       const real = settings.ROOMS;
       settings = { ...settings, ROOMS: { idFromName: (n: string) => real.idFromName(n), get: () => ({ erasedWith: async () => { throw new Error("down"); } }) } } as unknown as Env;
