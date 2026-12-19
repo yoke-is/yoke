@@ -1102,7 +1102,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private hostName(): string {
-    return this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", this.meta("owner")!).toArray()[0]?.name ?? "";
+    return personName(this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", this.meta("owner")!).toArray()[0]?.name ?? "");
   }
 
   /** Notes this project in someone's own list. Missing it costs them a line there, never access, and

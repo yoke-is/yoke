@@ -131,6 +131,18 @@ it("lists what the creator made and each project someone is in, however they joi
   expect((await call(null, "GET", "/api/projects")).status).toBe(401);
 });
 
+it("never names the host by an email address in anyone's list", async () => {
+  const p = await project();
+  const vic = await p.member("vic", "viewer");
+  const ada = await person("ada");
+  expect((await p.invite(mail(ada))).status).toBe(201);
+  // A name stored before the relay stopped falling back to the email.
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET name = email WHERE id = ?", p.host.user));
+  expect((await list(vic)).projects).toMatchObject([{ project: p.room, host: "" }]);
+  expect((await list(ada)).invites).toMatchObject([{ project: p.room, host: "" }]);
+  for (const who of [vic, ada]) expect(JSON.stringify(await list(who))).not.toContain(mail(p.host));
+});
+
 it("lets a member leave, and the creator not", async () => {
   const p = await project();
   const ada = await p.member("ada");

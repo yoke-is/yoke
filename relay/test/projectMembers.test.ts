@@ -70,6 +70,19 @@ it("never gives anyone an email address for a name, even someone Clerk has no na
   expect(requests).toMatchObject([{ member: "user_asker1", name: "Someone with no name", email: "asker@example.com" }]);
 });
 
+it("tells the host's app the label for a stored email-shaped name when a profile is checked again", async () => {
+  const p = await project();
+  const lee = await p.member("lee", "collaborator");
+  named.set(lee.user, { first_name: null });
+  // Stored before the relay stopped using the email for a name, and due to be asked of Clerk again.
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET name = email, checked = 0 WHERE id = ?", lee.user));
+  const host = await socket(p.room, p.host, 0, false);
+  await p.api(lee, "GET", "/members");
+  // A recheck's frame names no invite; one from joining does.
+  const told = await host.until((m) => m.type === "member" && m.member === lee.user && m.invite === undefined && m.left === undefined);
+  expect(told).toMatchObject({ name: "Someone with no name", role: "collaborator" });
+});
+
 it("tells the log's clients each time someone's place changes, once", async () => {
   const p = await project();
   const c = await socket(p.room, p.host);
