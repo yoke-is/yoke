@@ -1043,6 +1043,5 @@ it.each(chatMarkdownCases)("draws the chat Markdown case '$name' as the app does
   snapshot = { ...item, kind: "message", id: "turn-1", text: c.text };
   await open();
   const article = document.querySelector("article")!;
-  await vi.waitFor(() => expect(article.children.length).toBeGreaterThan(0));
-  expect(chatMarkdownShape(article.children)).toEqual(c.sharedPage?.shape ?? c.shape);
+  await vi.waitFor(() => expect(chatMarkdownShape(article.children)).toEqual(c.sharedPage?.shape ?? c.shape));
 });

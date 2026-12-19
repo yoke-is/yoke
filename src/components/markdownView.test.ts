@@ -115,6 +115,15 @@ describe("ARCI letters in chat messages", () => {
 });
 
 describe("the chat Markdown cases the shared item page draws too", () => {
+  it("are each well formed, and say why wherever the page draws one differently", () => {
+    for (const c of chatMarkdownCases as unknown as Record<string, unknown>[]) {
+      expect(Object.keys(c).filter((k) => !["name", "text", "shape", "sharedPage"].includes(k)), String(c.name)).toEqual([]);
+      expect([typeof c.name, typeof c.text, Array.isArray(c.shape)], String(c.name)).toEqual(["string", "string", true]);
+      const page = c.sharedPage as { shape?: unknown; why?: unknown } | undefined;
+      if (page) expect([Array.isArray(page.shape), typeof page.why === "string" && page.why.trim() !== ""], String(c.name)).toEqual([true, true]);
+    }
+  });
+
   it.each(chatMarkdownCases)("draws '$name' as test-fixtures/chat-markdown.json says the app does", async (c) => {
     const { markdown } = await import("./markdownView");
     expect(chatMarkdownShape(markdown(c.text))).toEqual(c.shape);

@@ -27,12 +27,15 @@ const BLOCKS: [string, string][] = [
 ];
 const INLINE: [string, string][] = [["strong", "strong"], ["em", "em"], ["code", "code"], ["a", "link"]];
 
-/** Each drawn block as its kind and then the inline kinds inside it, sorted: `p code link`. A code
- *  block or a table is its kind alone. */
+/** Each drawn block as its kind, a list with its entry count (`ul(2)`), then the inline kinds
+ *  inside it, sorted: `p code link`. A code block names only styling drawn inside it, which it
+ *  should never have; a table is its kind alone. */
 export function chatMarkdownShape(blocks: Iterable<Element>): string[] {
   return [...blocks].map((b) => {
     const kind = BLOCKS.find(([selector]) => b.matches(selector))?.[1] ?? b.tagName.toLowerCase();
-    if (kind === "code" || kind === "table") return kind;
-    return [kind, ...INLINE.filter(([selector]) => b.querySelector(selector)).map(([, k]) => k).sort()].join(" ");
+    if (kind === "table") return kind;
+    const inline = INLINE.filter(([selector, k]) => !(kind === "code" && k === "code") && b.querySelector(selector));
+    const head = kind === "ul" || kind === "ol" ? `${kind}(${b.querySelectorAll(":scope > li").length})` : kind;
+    return [head, ...inline.map(([, k]) => k).sort()].join(" ");
   });
 }
