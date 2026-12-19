@@ -84,6 +84,25 @@ it("loads the selected item before opening and dispatches narrow native requests
   ]);
 });
 
+it("sends the sender and words for a message's preview only when it is turned on", async () => {
+  itemSharePublisher.open({ ...selected, author: "Dragon" }, opener());
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  const [[, actions]] = showDialog.mock.calls;
+  const { signal } = new AbortController();
+  await actions.createLink("anyone", signal);
+  // Creating the link sends no author: the card stays generic until the switch is turned on.
+  expect(call.mock.calls[1][1]).not.toHaveProperty("author");
+  await actions.setPreview!(link, true, signal);
+  await actions.setPreview!(link, false, signal);
+  expect(call.mock.calls.slice(2)).toEqual([
+    ["item_share_preview", {
+      ...request, on: true, author: "Dragon", text: selected.text,
+      who: [{ name: "dragon-7", agent: "claude" }, { name: "Dragon", agent: "claude" }, { name: "Mary", photo: "https://img.clerk.com/mary" }],
+    }],
+    ["item_share_preview", { ...request, on: false }],
+  ]);
+});
+
 it("tells the dialog when the project's links live in a room only its owner is in", async () => {
   apart.mockResolvedValue(true);
   itemSharePublisher.open(selected, opener());
@@ -102,6 +121,7 @@ it.each(["task", "epic"] as const)("offers the %s kind only its link, without te
   itemSharePublisher.open({ ...selected, kind, id: "yoke-1" }, opener());
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
   expect(showDialog.mock.calls[0][0]).toEqual({ title: selected.title, link, membersApart: false });
+  expect(showDialog.mock.calls[0][1].setPreview, "only a message's link shows a preview").toBeUndefined();
 });
 
 it.each(["project", "role", "joined room", "opener", "account"] as const)("discards an open when its %s changes before the load returns", async (changed) => {

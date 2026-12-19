@@ -2,6 +2,7 @@
 
 use crate::item_share_mentions::mentioned;
 pub use crate::item_share_mentions::Mention;
+use crate::item_share_preview::Preview;
 use crate::relay::{Api, ItemShareCreated, Token, ITEM_SHARE_STOPPED};
 use crate::room::{Room, MAX_PLAIN};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
@@ -122,6 +123,11 @@ pub struct LinkView {
     pub visibility: Visibility,
     #[serde(skip_serializing_if = "Option::is_none")]
     pending: Option<LinkPending>,
+    /// Whether the link's card shows its sender and opening words: as last asked, when unconfirmed.
+    pub preview: bool,
+    /// The relay never confirmed the last change to the preview, so it may or may not hold one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub preview_unconfirmed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -156,6 +162,12 @@ struct Saved {
     publication: Publication,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     who: Vec<Mention>,
+    /// The relay holds a card preview for the link, in plain text. Off until the host turns it on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    preview: bool,
+    /// A preview change sent but not confirmed: on or off as asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_preview: Option<bool>,
 }
 
 impl Saved {
@@ -177,6 +189,8 @@ impl Saved {
             url: format!("{}/s/{}/{}#k={}", self.relay, self.room, self.id, self.key),
             visibility: self.visibility,
             pending: None,
+            preview: self.pending_preview.unwrap_or(self.preview),
+            preview_unconfirmed: self.pending_preview.is_some(),
         })
     }
 
@@ -185,6 +199,8 @@ impl Saved {
             url: String::new(),
             visibility: self.visibility,
             pending: Some(pending),
+            preview: self.pending_preview.unwrap_or(self.preview),
+            preview_unconfirmed: self.pending_preview.is_some(),
         }
     }
 }
@@ -388,6 +404,8 @@ impl Shares {
             refresh_pending: false,
             publication: Publication::Pending { sealed },
             who: snapshot.who.clone(),
+            preview: false,
+            pending_preview: None,
         });
         // Keep the only copy of the link key and the exact POST before contacting the relay.
         self.save(shares)?;
@@ -426,6 +444,49 @@ impl Shares {
                 };
                 self.log(&shares[at], "item_visibility", undo);
             }
+        }
+        shares[at].view().ok_or_else(|| NO_LINK.into())
+    }
+
+    /// Turns the card preview of the live link to a message on, sending `preview` to the relay in
+    /// plain text, or with None off, deleting it there. A new link never has one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_preview(
+        &self,
+        project: &str,
+        target: &Target,
+        preview: Option<&Preview>,
+        room: &Room,
+        api: &Api,
+        may_send: &dyn Fn() -> bool,
+    ) -> Result<LinkView, String> {
+        let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        check_room(project, room, api)?;
+        if target.kind != Kind::Message {
+            return Err("Only a message's link can show a preview.".into());
+        }
+        if !may_send() {
+            return Err(ITEM_SHARE_STOPPED.into());
+        }
+        let mut shares = self.load()?;
+        let at = live_at(&shares, project, target, room).ok_or(NO_LINK)?;
+        let on = preview.is_some();
+        let before = shares[at].preview;
+        let pending = shares[at].pending_preview;
+        // Saved first: a lost reply must leave the window saying the preview may be on.
+        shares[at].pending_preview = Some(on);
+        self.save(&shares)?;
+        api.set_item_share_preview(&shares[at].id, preview, may_send)?;
+        shares[at].preview = on;
+        shares[at].pending_preview = None;
+        self.save(&shares)?;
+        if before != on || pending.is_some_and(|asked| asked != on) {
+            let (action, undo) = if on {
+                ("item_preview_on", "turn the link's preview off")
+            } else {
+                ("item_preview_off", "turn the link's preview on again")
+            };
+            self.log(&shares[at], action, undo);
         }
         shares[at].view().ok_or_else(|| NO_LINK.into())
     }
@@ -695,6 +756,8 @@ pub(crate) fn live_link(dir: &std::path::Path, room: &str, share: &str, target: 
         refresh_pending: false,
         publication: Publication::Live,
         who: Vec::new(),
+        preview: false,
+        pending_preview: None,
     });
     fs::write(dir.join(FILE), serde_json::to_vec(&saved).unwrap()).unwrap();
     key.to_vec()
@@ -1260,6 +1323,175 @@ mod tests {
         // The relay's own answer: no such link, so there is nothing left to keep.
         store.forget_project(PROJECT, &room.relay, &token).unwrap();
         assert!(store.load().unwrap().is_empty());
+    }
+
+    fn message_preview(text: &str) -> Preview {
+        let people = crate::redact::People {
+            host: Some("Dragon".into()),
+            ..Default::default()
+        };
+        crate::item_share_preview::build("Dragon", text, people).unwrap()
+    }
+
+    #[test]
+    fn a_message_link_sends_no_preview_until_turned_on_and_then_only_a_name_and_excerpt() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Shares::new(dir.path().into());
+        let (room, api, requests) = serve(4, |at, _| {
+            if at == 0 {
+                reply("201 Created", "")
+            } else {
+                reply("204 No Content", "")
+            }
+        });
+        let words = format!(
+            "Mail dana@example.com about the launch. {}",
+            "Everything else in this message stays sealed. ".repeat(6)
+        );
+        let (target, mut message) = item(Kind::Message, &words);
+        message.title = "Message from Dragon".into();
+        let link = store
+            .create(
+                PROJECT,
+                &target,
+                &message,
+                Visibility::Anyone,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        assert!(!link.preview, "a new link's card shows no preview");
+        let create = incoming(&requests);
+        assert!(!create.contains("/preview"));
+        for hidden in ["Dragon", "dana@example.com", "launch"] {
+            assert!(
+                !create.contains(hidden),
+                "{hidden} left the Mac in plain text"
+            );
+        }
+        let sent = body(&create);
+        let keys: Vec<&String> = sent.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["sealed", "visibility"]);
+        assert!(
+            requests.recv_timeout(Duration::from_millis(300)).is_err(),
+            "nothing else is sent while the preview is off"
+        );
+
+        let preview = message_preview(&words);
+        let shown = store
+            .set_preview(PROJECT, &target, Some(&preview), &room, &api, &|| true)
+            .unwrap();
+        assert!(shown.preview && !shown.preview_unconfirmed);
+        assert_eq!(shown.url, link.url);
+        let put = incoming(&requests);
+        let id = link
+            .url
+            .split('/')
+            .nth(5)
+            .unwrap()
+            .split('#')
+            .next()
+            .unwrap();
+        assert!(put.starts_with(&format!("PUT /api/rooms/{ROOM}/shares/{id}/preview ")));
+        let key = link.url.split_once("#k=").unwrap().1;
+        assert!(!put.contains(key));
+        let sent = body(&put);
+        assert_eq!(
+            sent,
+            serde_json::json!({ "name": "Dragon", "text": preview.text })
+        );
+        let excerpt = sent["text"].as_str().unwrap();
+        assert!(excerpt.chars().count() <= crate::item_share_preview::TEXT_MAX);
+        assert!(excerpt.starts_with("Mail [hidden] about the launch."));
+        assert!(!excerpt.contains("dana@example.com"));
+        assert!(
+            Shares::new(dir.path().into())
+                .get(PROJECT, &target, &room)
+                .unwrap()
+                .unwrap()
+                .preview
+        );
+
+        let off = store
+            .set_preview(PROJECT, &target, None, &room, &api, &|| true)
+            .unwrap();
+        assert!(!off.preview);
+        let delete = incoming(&requests);
+        assert!(delete.starts_with(&format!("DELETE /api/rooms/{ROOM}/shares/{id}/preview ")));
+        assert!(delete.split_once("\r\n\r\n").unwrap().1.is_empty());
+        let entries = log(dir.path());
+        assert!(entries.contains("item_preview_on") && entries.contains("item_preview_off"));
+
+        store.revoke(PROJECT, &target, &room, &api).unwrap();
+        assert!(incoming(&requests).starts_with(&format!("DELETE /api/rooms/{ROOM}/shares/{id} ")));
+    }
+
+    #[test]
+    fn only_a_message_link_takes_a_preview_and_a_lost_reply_says_it_may_be_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Shares::new(dir.path().into());
+        let (room, api, requests) = serve(3, |at, _| match at {
+            0 | 1 => reply("201 Created", ""),
+            _ => reply("503 Service Unavailable", "{}"),
+        });
+        let (task, snapshot) = item(Kind::Task, CONTENT);
+        store
+            .create(
+                PROJECT,
+                &task,
+                &snapshot,
+                Visibility::Anyone,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let _ = incoming(&requests);
+        let preview = message_preview("words");
+        assert!(store
+            .set_preview(PROJECT, &task, Some(&preview), &room, &api, &|| true)
+            .is_err());
+        assert!(requests.recv_timeout(Duration::from_millis(300)).is_err());
+
+        let (message, snapshot) = item(Kind::Message, CONTENT);
+        let other = Target {
+            id: "another-message".into(),
+            ..message
+        };
+        let snapshot = Snapshot {
+            id: other.id.clone(),
+            ..snapshot
+        };
+        assert!(store
+            .set_preview(PROJECT, &other, Some(&preview), &room, &api, &|| false)
+            .is_err());
+        store
+            .create(
+                PROJECT,
+                &other,
+                &snapshot,
+                Visibility::Anyone,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let _ = incoming(&requests);
+        // Stopped: nothing is sent.
+        assert!(store
+            .set_preview(PROJECT, &other, Some(&preview), &room, &api, &|| false)
+            .is_err());
+        assert!(store
+            .set_preview(PROJECT, &other, Some(&preview), &room, &api, &|| true)
+            .is_err());
+        assert!(incoming(&requests).contains("/preview "));
+        let unsure = Shares::new(dir.path().into())
+            .get(PROJECT, &other, &room)
+            .unwrap()
+            .unwrap();
+        assert!(unsure.preview && unsure.preview_unconfirmed);
+        assert!(!unsure.url.is_empty(), "the link itself still works");
     }
 
     #[test]

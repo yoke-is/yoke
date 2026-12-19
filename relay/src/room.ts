@@ -183,8 +183,25 @@ const error = (code: string, status: number) => json({ error: code }, status);
 
 type ShareVisibility = "anyone" | "members";
 type ItemShare = { visibility: ShareVisibility | null; sealed: string | null };
-const ITEM_SHARES_TABLE = "CREATE TABLE IF NOT EXISTS item_shares (id TEXT PRIMARY KEY, visibility TEXT, sealed TEXT)";
+const ITEM_SHARES_TABLE = "CREATE TABLE IF NOT EXISTS item_shares (id TEXT PRIMARY KEY, visibility TEXT, sealed TEXT, preview TEXT)";
 const shareVisibility = (value: unknown): value is ShareVisibility => value === "anyone" || value === "members";
+
+/** What a link's card may show when its host turned that on: unlike the item, it is stored in plain
+ *  text, so the host's Mac sends only a name and an excerpt, both already cut and redacted. */
+export type SharePreview = { name: string; text: string };
+export const PREVIEW_NAME_MAX = 80;
+export const PREVIEW_TEXT_MAX = 140;
+const previewField = (value: unknown, min: number, max: number): value is string => {
+  if (typeof value !== "string" || value !== value.trim()) return false;
+  const chars = [...value].length;
+  // Control and format characters could hide text from the person reading the card.
+  return chars >= min && chars <= max && !/[\p{Cc}\p{Cf}\p{Co}\p{Cs}\u2028\u2029]/u.test(value);
+};
+function sharePreview(body: Record<string, unknown>): SharePreview | null {
+  if (Object.keys(body).length !== 2) return null;
+  const { name, text } = body;
+  return previewField(name, 1, PREVIEW_NAME_MAX) && previewField(text, 1, PREVIEW_TEXT_MAX) ? { name, text } : null;
+}
 
 /** A signed-in visitor's ask to join, from a shared item. `invited`: the host sent them an invite
  *  for it; `dismissed`: the host said no, and asking again changes nothing. Neither admits anyone. */
@@ -236,6 +253,7 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec("CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY)");
     this.sql.exec(ITEM_SHARES_TABLE);
+    if (!this.has("SELECT preview FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN preview TEXT");
     this.sql.exec(JOIN_REQUESTS_TABLE);
     this.sql.exec(ROOM_KEYS_TABLE);
     this.sql.exec(EPOCHS_TABLE);
@@ -377,7 +395,7 @@ export class Room extends DurableObject<RoomEnv> {
   async closeItemShares(owner: string): Promise<void> {
     if (this.meta("owner") !== owner) return;
     this.ctx.storage.transactionSync(() => {
-      this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL");
+      this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL, preview = NULL");
       this.setMeta("shares_closed", "1");
     });
   }
@@ -494,7 +512,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!this.shareMember(actor)) return error("not_member", 403);
     if (method === "DELETE") {
       this.sql.exec(
-        "INSERT INTO item_shares (id) VALUES (?) ON CONFLICT (id) DO UPDATE SET visibility = NULL, sealed = NULL", id,
+        "INSERT INTO item_shares (id) VALUES (?) ON CONFLICT (id) DO UPDATE SET visibility = NULL, sealed = NULL, preview = NULL", id,
       );
       return new Response(null, { status: 204 });
     }
@@ -517,6 +535,48 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta("shares_closed")) return error("not_found", 404);
     const created = this.sql.exec("INSERT OR IGNORE INTO item_shares (id, visibility, sealed) VALUES (?, ?, ?)", id, visibility, sealed).rowsWritten;
     return created ? new Response(null, { status: 201 }) : error("share_id_used", 409);
+  }
+
+  /** The host turns a live link's card preview on (PUT, its name and excerpt) or off (DELETE).
+   *  Revoking the link deletes it too. */
+  private async sharePreviewChange(request: Request, id: string): Promise<Response> {
+    const method = request.method;
+    if (method !== "PUT" && method !== "DELETE") return error("method_not_allowed", 405);
+    if (this.meta("kind") !== "project") return error("not_found", 404);
+    const actor = await this.shareActor(request, false);
+    if (actor instanceof Response) return actor;
+    const read = method === "DELETE" ? null : await jsonWithin<Record<string, unknown>>(request, MAX_BODY);
+    if (read instanceof Response) return read;
+    // Without an await from here, so a revocation can't land between the check and the write.
+    if (this.meta("kind") !== "project" || this.meta("owner") !== actor.user) return error("not_found", 404);
+    if (!this.shareMember(actor)) return error("not_member", 403);
+    if (method === "DELETE") {
+      this.sql.exec("UPDATE item_shares SET preview = NULL WHERE id = ?", id);
+      return new Response(null, { status: 204 });
+    }
+    const body = read?.body;
+    const preview = body && typeof body === "object" && !Array.isArray(body) ? sharePreview(body) : null;
+    if (!preview) return error("bad_preview", 400);
+    if (this.meta("shares_closed")) return error("not_found", 404);
+    const changed = this.sql.exec(
+      "UPDATE item_shares SET preview = ? WHERE id = ? AND sealed IS NOT NULL", JSON.stringify(preview), id,
+    ).rowsWritten;
+    return changed ? new Response(null, { status: 204 }) : error("not_found", 404);
+  }
+
+  /** The card preview of live link `id`, for its page; null when it has none or isn't live. */
+  async itemSharePreview(id: string): Promise<SharePreview | null> {
+    if (this.meta("kind") !== "project") return null;
+    const row = this.sql.exec<{ preview: string | null }>(
+      "SELECT preview FROM item_shares WHERE id = ? AND sealed IS NOT NULL", id,
+    ).toArray()[0];
+    if (!row?.preview || await this.ownerDeleted()) return null;
+    try {
+      const stored: unknown = JSON.parse(row.preview);
+      return stored && typeof stored === "object" && !Array.isArray(stored) ? sharePreview(stored as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
   }
 
   /** The host or an admitted member posts a reply from a live share's page. The text is sealed with
@@ -605,11 +665,12 @@ export class Room extends DurableObject<RoomEnv> {
   async fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
     if (pathname === "/shares" || pathname.startsWith("/shares/")) {
-      const [, id, sub] = /^\/shares\/([0-9a-f]{32})(\/join|\/reply)?$/.exec(pathname) ?? [];
+      const [, id, sub] = /^\/shares\/([0-9a-f]{32})(\/join|\/reply|\/preview)?$/.exec(pathname) ?? [];
       const response = !id
         ? error("not_found", 404)
         : sub === "/join" ? await this.askToJoin(request, id)
         : sub === "/reply" ? await this.shareReply(request, id)
+        : sub === "/preview" ? await this.sharePreviewChange(request, id)
         : await this.sharedItem(request, id);
       response.headers.set("cache-control", "no-store");
       return response;

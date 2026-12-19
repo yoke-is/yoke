@@ -14,6 +14,7 @@ type SelectedItem = {
   id: string;
   title: string;
   text: string;
+  author?: string;
 };
 
 function canShare(project: string): boolean {
@@ -60,7 +61,7 @@ function copyWhenMade(): { give: (url: string | null) => void; copied: Promise<b
 
 export const itemSharePublisher = {
   canShare,
-  open({ project, kind, id, title, text }: SelectedItem, opener: HTMLButtonElement): Promise<boolean> {
+  open({ project, kind, id, title, text, author }: SelectedItem, opener: HTMLButtonElement): Promise<boolean> {
     if (!canShare(project) || !opener.isConnected) return Promise.resolve(false);
     const opening = ++latestOpen;
     const selectionIsCurrent = () => latestOpen === opening && canShare(project);
@@ -104,6 +105,11 @@ export const itemSharePublisher = {
           createLink: (visibility, signal) => change<SecretShareLink>("item_share_create", signal, { title, text, visibility, who: mentionTable(project) }),
           setVisibility: (_link, visibility, signal) => change<SecretShareLink>("item_share_visibility", signal, { visibility }),
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
+          // Only a message's link can show its sender and first words when pasted; the Mac redacts and cuts them.
+          ...(kind === "message" ? {
+            setPreview: (_link: SecretShareLink, on: boolean, signal: AbortSignal) =>
+              change<SecretShareLink>("item_share_preview", signal, on ? { on, author: author ?? "", text, who: mentionTable(project) } : { on }),
+          } : {}),
         // Only the click's own attempt, while its clipboard write is live, makes a link. After a sign-in
         // the person may have moved on, so the dialog waits for them to press Create link.
         }, fromClick && clip ? { create: true, made: clip.give, copied: clip.copied } : {});

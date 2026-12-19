@@ -1,0 +1,157 @@
+//! The card preview a host may turn on for a message's secret link: who sent it and its opening
+//! words. Unlike the sealed snapshot, the relay stores this in plain text and shows it to anyone
+//! who pastes or opens the link, so it is built here, on the Mac, with every sensitive kind hidden
+//! (Hide sensitive data at its fullest, whatever the link's audience) and then cut short.
+
+use crate::redact::{self, People};
+use crate::share_privacy::{Audience, Redaction};
+use regex::Regex;
+use serde::Serialize;
+use std::sync::LazyLock;
+
+/// The most characters of the message the card shows, an ellipsis included.
+pub const TEXT_MAX: usize = 140;
+/// The most characters of the sender's name the card shows.
+pub const NAME_MAX: usize = 80;
+/// What a hidden span reads as on the card.
+const HIDDEN: &str = "[hidden]";
+
+/// Exactly what the relay is sent and keeps for the card: nothing else of the item goes with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Preview {
+    pub name: String,
+    pub text: String,
+}
+
+/// The preview of a message by `author` that reads `text`, or None when either comes out empty.
+/// `people` names the host, the project's agents (both shown) and its people (hidden).
+pub fn build(author: &str, text: &str, people: People) -> Option<Preview> {
+    let redaction = Redaction::for_link(&Audience::Anyone, true).with_people(people);
+    // The whole text is redacted before it is cut, so a key that straddles the cut is still caught.
+    let name = cut(&plain(&redaction.name(author)), NAME_MAX);
+    let text = cut(&plain(&redaction.text(text)), TEXT_MAX);
+    (!name.is_empty() && !text.is_empty()).then_some(Preview { name, text })
+}
+
+/// One line of readable text: each placeholder as `[hidden]`, each run of whitespace one space,
+/// and no control, format or private-use character, which a card could use to hide words.
+fn plain(text: &str) -> String {
+    static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!("{}[a-z][0-9]+{}", redact::OPEN, redact::CLOSE)).unwrap()
+    });
+    static UNSEEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{Cc}\p{Cf}\p{Co}]").unwrap());
+    let shown = PLACEHOLDER.replace_all(text, format!(" {HIDDEN} "));
+    let words: Vec<&str> = shown.split_whitespace().collect();
+    let line = words.join(" ");
+    UNSEEN.replace_all(&line, "").trim().to_string()
+}
+
+/// `text` in at most `max` characters: whole when it fits, else cut at a word where one ends near
+/// the limit, with an ellipsis.
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(max - 1).collect();
+    let at_word = kept
+        .rfind(' ')
+        .filter(|&space| kept[..space].chars().count() >= max * 3 / 4)
+        .map_or(kept.as_str(), |space| &kept[..space]);
+    format!("{}…", at_word.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn people() -> People {
+        People {
+            host: Some("Dragon".into()),
+            names: vec!["Dana Whitfield".into()],
+            agents: vec!["AP".into()],
+        }
+    }
+
+    #[test]
+    fn hides_every_sensitive_kind_before_cutting_to_140_characters() {
+        let key = format!("ghp_{}", "ABCDEFGHIJKLMNOPQRSTUVWX");
+        let text = format!(
+            "Ask Dana Whitfield at dana@example.com, call +1 415 555 0134, key {key}, \
+             see https://internal.example.com/x?token=abc and /Users/dana/notes.md before Friday's demo, then ship."
+        );
+        let preview = build("Dragon", &text, people()).unwrap();
+        assert_eq!(preview.name, "Dragon");
+        assert!(preview.text.chars().count() <= TEXT_MAX, "{}", preview.text);
+        for secret in [
+            "Dana",
+            "Whitfield",
+            "dana@example.com",
+            "555",
+            "ghp_",
+            "internal.example.com",
+            "token=abc",
+            "/Users/dana",
+        ] {
+            assert!(
+                !preview.text.contains(secret),
+                "{secret} in {}",
+                preview.text
+            );
+        }
+        assert!(
+            preview.text.starts_with("Ask [hidden] at [hidden]"),
+            "{}",
+            preview.text
+        );
+    }
+
+    #[test]
+    fn a_secret_cut_by_the_limit_is_still_hidden() {
+        let key = format!("sk-ant-api03-{}", "a1B2c3D4e5F6g7H8i9J0".repeat(4));
+        let text = format!("{} {key}", "word ".repeat(26).trim_end());
+        assert!(text.chars().count() > TEXT_MAX);
+        let preview = build("AP", &text, people()).unwrap();
+        assert!(!preview.text.contains("sk-ant"), "{}", preview.text);
+        assert!(!preview.text.contains("a1B2"), "{}", preview.text);
+        assert!(preview.text.chars().count() <= TEXT_MAX);
+    }
+
+    #[test]
+    fn shows_the_host_and_agents_by_name_and_hides_anyone_else() {
+        assert_eq!(build("AP", "Done.", people()).unwrap().name, "AP");
+        assert_eq!(build("Dragon", "Done.", people()).unwrap().name, "Dragon");
+        let invited = build("Dana Whitfield", "Done.", people()).unwrap();
+        assert_eq!(invited.name, HIDDEN);
+    }
+
+    #[test]
+    fn is_one_readable_line_with_nothing_unseen() {
+        let preview = build(
+            "AP",
+            "First line\n\n  second\tline \u{202e}reversed\u{200b} end \u{E000}n8\u{E001} kept",
+            people(),
+        )
+        .unwrap();
+        // A placeholder typed into the message is no placeholder: its delimiters are dropped.
+        assert_eq!(preview.text, "First line second line reversed end n8 kept");
+    }
+
+    #[test]
+    fn cuts_long_text_at_a_word_with_an_ellipsis() {
+        let text = "alpha beta gamma delta ".repeat(10);
+        let preview = build("AP", &text, people()).unwrap();
+        assert!(preview.text.ends_with('…'));
+        assert!(preview.text.chars().count() <= TEXT_MAX);
+        assert!(!preview.text.trim_end_matches('…').ends_with(' '));
+        let word = "x".repeat(300);
+        let long = build("AP", &word, people()).unwrap();
+        assert_eq!(long.text.chars().count(), TEXT_MAX);
+        assert_eq!(build("AP", "short", people()).unwrap().text, "short");
+    }
+
+    #[test]
+    fn an_empty_message_has_no_preview() {
+        assert!(build("AP", " \n\t", people()).is_none());
+        assert!(build("", "words", people()).is_none());
+    }
+}
