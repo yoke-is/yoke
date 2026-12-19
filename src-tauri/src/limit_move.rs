@@ -348,6 +348,8 @@ pub enum StayWhy {
     NoRoom(Vec<String>),
     /// Its limit resets in this many seconds ([`RESETS_SOON`]).
     ResetsSoon(i64),
+    /// The swarm runtime on this other Mac can't switch an agent's account.
+    CantSwitch(String),
 }
 
 impl StayWhy {
@@ -361,6 +363,7 @@ impl StayWhy {
             StayWhy::Unsaved => "unsaved",
             StayWhy::NoRoom(_) => "no_room",
             StayWhy::ResetsSoon(_) => "resets_soon",
+            StayWhy::CantSwitch(_) => "cant_switch",
         }
     }
 
@@ -393,6 +396,9 @@ impl StayWhy {
                 "Yoke has no other Claude account saved".into()
             }
             StayWhy::NoRoom(each) => format!("no other account can take it: {}", each.join("; ")),
+            StayWhy::CantSwitch(host) => format!(
+                "the swarm runtime on {host} can't switch an agent's account yet. Updating it there lets Yoke move it"
+            ),
             StayWhy::ResetsSoon(secs) => {
                 let minutes = (secs + 59).max(60) / 60;
                 let when = if minutes == 1 {
