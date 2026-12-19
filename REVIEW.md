@@ -104,7 +104,11 @@ gets declined.
    back up, never a fallback that looks real (an age worked out from a missing time).
    The new host sends an explicit `null` for "none", so missing and empty differ, and
    each case has a test. The usual way that `null` gets lost is
-   `#[serde(skip_serializing_if = "Option::is_none")]` on the new field.
+   `#[serde(skip_serializing_if = "Option::is_none")]` on the new field. The guest can lose
+   it too: a plain `Option<T>` reads a missing key and `null` both as `None`, and so does
+   `Option<Option<T>>` with only `#[serde(default)]`. Add a `deserialize_with` that wraps
+   what it reads in `Some` (`Option::deserialize(d).map(Some)`), so missing is `None` and
+   `null` is `Some(None)`.
 10. **A new node request says what an older node does with it.** The app and the Yoke node
    update at different times, so the app can send a method the running node has never heard
    of. The node answers with an error ("doesn't take"), which is not "busy": a caller that
