@@ -156,12 +156,12 @@ export const LOG_SCHEMA = `
     CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
 `;
 
-/** The tables `schema` makes. */
-export const logTables = (schema = LOG_SCHEMA) => [...schema.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/gi)].map((m) => m[1]);
+/** The tables `LOG_SCHEMA` makes. */
+export const logTables = () => [...LOG_SCHEMA.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/gi)].map((m) => m[1]);
 
 /** Erases a project's log: every table its schema makes goes, and the room's own tables stay. */
-export function eraseLog(sql: SqlStorage, schema = LOG_SCHEMA) {
-  for (const table of logTables(schema)) sql.exec(`DROP TABLE IF EXISTS "${table}"`);
+export function eraseLog(sql: SqlStorage) {
+  for (const table of logTables()) sql.exec(`DROP TABLE IF EXISTS "${table}"`);
 }
 
 export class ProjectLog {

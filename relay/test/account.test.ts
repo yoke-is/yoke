@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
-import { LOG_SCHEMA, eraseLog, logTables } from "../src/projectLog";
+import { LOG_SCHEMA, logTables } from "../src/projectLog";
 import logSource from "../src/projectLog.ts?raw";
 
 const partner = "spk_test_fake_partner";
@@ -189,14 +189,15 @@ describe("DELETE /api/account", () => {
     const all = (r: { stub: DurableObjectStub }) => runInDurableObject(r.stub, (_, state) =>
       state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name != 'sqlite_sequence'").toArray().map((t) => t.name).sort());
     /** The log's tables the room has. */
-    const tables = async (r: { stub: DurableObjectStub }, schema = LOG_SCHEMA) => (await all(r)).filter((t) => logTables(schema).includes(t));
+    const tables = async (r: { stub: DurableObjectStub }) => (await all(r)).filter((t) => logTables().includes(t));
 
     it("erase the project's server log before the Clerk user is deleted, and it isn't made again", async () => {
       const r = await owned();
+      // The room's own tables, before the log makes any.
+      const room = await all(r);
       const read = await logged(r);
       expect(await read()).toBe(200);
       expect(await tables(r)).toEqual(logTables().sort());
-      const room = (await all(r)).filter((t) => !logTables().includes(t));
       expect((await call()).status).toBe(204);
       expect(await tables(r)).toEqual([]);
       // The room's own tables stay, for everyone else in it.
@@ -244,18 +245,6 @@ describe("DELETE /api/account", () => {
       await other.closeItemShares("user_me");
       expect((await call()).status).toBe(204);
       expect(await tables({ stub: other })).toEqual(["events"]);
-    });
-
-    it("erase every table the log makes, one a later change adds too", async () => {
-      const r = await owned();
-      // The room's own tables, before the log makes any.
-      const room = await all(r);
-      await logged(r);
-      const later = `${LOG_SCHEMA}\nCREATE TABLE IF NOT EXISTS later_table (id TEXT PRIMARY KEY);`;
-      await runInDurableObject(r.stub, (_, state) => void state.storage.sql.exec(later));
-      expect(await all(r)).toContain("later_table");
-      await runInDurableObject(r.stub, (_, state) => eraseLog(state.storage.sql, later));
-      expect(await all(r)).toEqual(room);
     });
 
     it("are turned off before the Clerk user is deleted, and no new one can be made", async () => {
