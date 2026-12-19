@@ -43,14 +43,14 @@ it("expires a request after 7 days by itself, and tells whoever sent it", async 
   const p = await project();
   const [ada, bo] = [await p.member("ada"), await p.member("bo")];
   const id = await ask(p, ada, bo);
-  const c = await socket(p.room, ada);
-  await c.until((m) => m.type === "live");
-  const alarm = () => runInDurableObject(p.stub, (_, ctx) => ctx.storage.getAlarm());
   await age(p, 6.9);
   await runDurableObjectAlarm(p.stub);
   expect(await listed(p, ada)).toMatchObject([{ state: "waiting" }]);
-  // Set to wake for it, though nobody is asking.
-  expect(await alarm()).toBeLessThanOrEqual(Date.now() + 0.11 * DAY);
+  // Set to wake for it with no socket open, whose own checks would wake it sooner.
+  const alarm = await runInDurableObject(p.stub, (_, ctx) => ctx.storage.getAlarm());
+  expect(Math.abs(alarm! - (Date.now() + 0.1 * DAY))).toBeLessThan(60_000);
+  const c = await socket(p.room, ada);
+  await c.until((m) => m.type === "live");
   await age(p, 0.2);
   await runDurableObjectAlarm(p.stub);
   expect((await c.until((m) => m.kind === "request")).data).toEqual({ id, state: "expired", reason: "time" });
