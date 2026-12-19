@@ -778,7 +778,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** The log of a project that has used it, or undefined: asking must not make one in every room. */
   private openLog(): ProjectLog | undefined {
-    return this.projectLog ?? (this.exists() && this.has("SELECT 1 FROM requests LIMIT 0") ? this.log : undefined);
+    return this.projectLog ?? (this.exists() && this.has("SELECT 1 FROM events LIMIT 0") ? this.log : undefined);
   }
 
   /** What `user` may do in the project now: the creator and invited Owners everything, undefined for
