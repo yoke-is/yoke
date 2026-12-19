@@ -9,7 +9,7 @@ use super::pairing::{connecting, Paired};
 use super::Shared;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -20,10 +20,12 @@ pub const FOLLOW_FILE: &str = "follow.json";
 const AUTH_WAIT: Duration = Duration::from_secs(15);
 /// How often an idle node looks again for a pairing or its key.
 const IDLE: Duration = Duration::from_secs(2);
-/// The longest wait between reconnects.
-const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// Close codes from relay/src/nodes.ts.
 const CLOSE_REVOKED: u16 = 4003;
+/// The server couldn't read one of the node's projects: what it missed may be a Stop, so it
+/// reconnects, but waits longer each time, since one project that keeps failing would otherwise
+/// interrupt the others on every try.
+const CLOSE_UNREAD: u16 = 4010;
 
 /// The projects this node follows, each with the last event number it has.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -72,24 +74,56 @@ fn valid_project(p: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Waits between reconnects: 1 s doubling to a minute, each with up to a fifth more at random
-/// so many Macs don't come back at once.
+/// How long the uplink waits between reconnects.
+#[derive(Clone, Copy, Debug)]
+pub struct Waits {
+    /// After a drop: from `drop.0`, doubling to `drop.1`.
+    pub drop: (Duration, Duration),
+    /// After the server couldn't read a project (4010): from `unread.0`, doubling to `unread.1`.
+    pub unread: (Duration, Duration),
+    /// How long a connection stays up before the drop backoff starts over.
+    pub steady: Duration,
+    /// How long each project held back after a 4010 waits for those before it to catch up.
+    pub hold: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        Waits {
+            drop: (Duration::from_secs(1), Duration::from_secs(60)),
+            unread: (Duration::from_secs(5), Duration::from_secs(300)),
+            steady: Duration::from_secs(30),
+            hold: Duration::from_secs(15),
+        }
+    }
+}
+
+/// Waits between reconnects: from a first wait doubling to a longest, each with up to a fifth
+/// more at random so many Macs don't come back at once.
 pub struct Backoff {
+    first: Duration,
+    max: Duration,
     next: Duration,
 }
 
 impl Default for Backoff {
     fn default() -> Self {
-        Backoff {
-            next: Duration::from_secs(1),
-        }
+        Backoff::new(Waits::default().drop)
     }
 }
 
 impl Backoff {
+    pub fn new((first, max): (Duration, Duration)) -> Self {
+        Backoff {
+            first,
+            max,
+            next: first,
+        }
+    }
+
     pub fn take(&mut self) -> Duration {
         let now = self.next;
-        self.next = (self.next * 2).min(BACKOFF_MAX);
+        self.next = (self.next * 2).min(self.max);
         let jitter = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
@@ -99,7 +133,7 @@ impl Backoff {
     }
 
     pub fn reset(&mut self) {
-        *self = Backoff::default();
+        self.next = self.first;
     }
 }
 
@@ -112,11 +146,24 @@ enum End {
     Again,
     /// Dropped or refused: reconnect after the backoff.
     Dropped(String),
+    /// The server couldn't read a project (4010): reconnect after the longer backoff.
+    Unread,
 }
 
 /// Keep the node's connection up for as long as it runs.
 pub fn uplink_loop(shared: &Shared, quit: &AtomicBool) {
-    let mut backoff = Backoff::default();
+    uplink_with(shared, quit, Waits::default())
+}
+
+/// [`uplink_loop`] with its waits given.
+pub fn uplink_with(shared: &Shared, quit: &AtomicBool, waits: Waits) {
+    let mut backoff = Backoff::new(waits.drop);
+    let mut unread = Backoff::new(waits.unread);
+    // The projects that hadn't caught up when the server last couldn't read one: one of them is
+    // the cause, so the next connection attaches them one at a time once the others have caught
+    // up, and those blamed (each the only one behind at a 4010) last.
+    let mut held: BTreeSet<String> = BTreeSet::new();
+    let mut blamed: BTreeSet<String> = BTreeSet::new();
     let mut revoked: Option<Paired> = None;
     while !quit.load(Ordering::SeqCst) {
         let (dir, key) = {
@@ -137,7 +184,20 @@ pub fn uplink_loop(shared: &Shared, quit: &AtomicBool) {
         }
         let (paired, key) = (paired.expect("checked"), key.expect("checked"));
         set_state(shared, "connecting", None);
-        match session(shared, &dir, &paired, &key, quit, &mut backoff) {
+        let mut ended = Ended {
+            held: std::mem::take(&mut held),
+            blamed: blamed.clone(),
+            ..Ended::default()
+        };
+        let end = session(shared, &dir, &paired, &key, quit, waits, &mut ended);
+        if ended.steady {
+            backoff.reset();
+            if end != End::Unread {
+                unread.reset();
+                blamed.clear();
+            }
+        }
+        match end {
             End::Revoked => {
                 eprintln!("yoked: the server revoked this node's key; pair this Mac again");
                 set_state(shared, "revoked", None);
@@ -147,6 +207,18 @@ pub fn uplink_loop(shared: &Shared, quit: &AtomicBool) {
             End::Dropped(why) => {
                 set_state(shared, "offline", Some(&why));
                 nap(backoff.take(), quit);
+            }
+            End::Unread => {
+                eprintln!("yoked: the server couldn't read a project; trying again later");
+                set_state(
+                    shared,
+                    "offline",
+                    Some("the server couldn't read a project"),
+                );
+                blamed.retain(|b| ended.behind.contains(b));
+                blamed.extend(ended.lone.take());
+                held = ended.behind;
+                nap(backoff.take().max(unread.take()), quit);
             }
         }
     }
@@ -201,6 +273,8 @@ fn read(ws: &mut Socket) -> Result<Frame, End> {
             let code = c.map_or(1005, |c| u16::from(c.code));
             Err(if code == CLOSE_REVOKED {
                 End::Revoked
+            } else if code == CLOSE_UNREAD {
+                End::Unread
             } else {
                 End::Dropped(format!("the server closed the connection ({code})"))
             })
@@ -223,16 +297,31 @@ fn send(ws: &mut Socket, v: Value) -> Result<(), End> {
         .map_err(|e| End::Dropped(e.to_string()))
 }
 
-/// One connection, from sign-in until it ends. The backoff starts over only once a connection
-/// stayed up for [`STEADY`], so a server that signs the node in and drops it at once doesn't
-/// get a reconnect every second.
+/// What a connection's end leaves for the next.
+#[derive(Default)]
+struct Ended {
+    /// It stayed up for [`Waits::steady`], so the backoff may start over: a server that signs
+    /// the node in and drops it at once doesn't get a reconnect every second.
+    steady: bool,
+    /// Projects to attach one at a time once the others have caught up.
+    held: BTreeSet<String>,
+    /// Of those, the ones to attach last.
+    blamed: BTreeSet<String>,
+    /// Projects held or attached that hadn't caught up when it ended.
+    behind: BTreeSet<String>,
+    /// The project attached that hadn't caught up when it ended, if it was the only one.
+    lone: Option<String>,
+}
+
+/// One connection, from sign-in until it ends.
 fn session(
     shared: &Shared,
     dir: &Path,
     p: &Paired,
     key: &NodeKey,
     quit: &AtomicBool,
-    backoff: &mut Backoff,
+    waits: Waits,
+    ended: &mut Ended,
 ) -> End {
     let mut up: Option<Instant> = None;
     let mut run = || -> Result<End, End> {
@@ -252,17 +341,46 @@ fn session(
         let ping = ms("ping_ms", 15_000).clamp(Duration::from_millis(50), Duration::from_secs(60));
         let dead = ms("offline_ms", 45_000).max(ping * 2);
         set_state(shared, "online", None);
-        follow_loop(shared, dir, p, &mut ws, ping, dead, quit)
+        // Held projects go one at a time, the blamed ones last.
+        let queue: VecDeque<String> = ended
+            .held
+            .iter()
+            .filter(|h| !ended.blamed.contains(*h))
+            .chain(ended.held.iter().filter(|h| ended.blamed.contains(*h)))
+            .cloned()
+            .collect();
+        let mut attached = BTreeMap::new();
+        let end = follow_loop(
+            shared,
+            dir,
+            p,
+            &mut ws,
+            (ping, dead, waits.hold),
+            quit,
+            queue,
+            &mut attached,
+        );
+        // Held projects never attached are still behind, as are those attached and not live.
+        let mut behind: BTreeSet<String> = ended
+            .held
+            .iter()
+            .filter(|k| !attached.contains_key(*k))
+            .cloned()
+            .collect();
+        let late: Vec<String> = attached
+            .into_iter()
+            .filter(|(_, live)| !live)
+            .map(|(k, _)| k)
+            .collect();
+        ended.lone = (late.len() == 1).then(|| late[0].clone());
+        behind.extend(late);
+        ended.behind = behind;
+        end
     };
     let end = run().unwrap_or_else(|e| e);
-    if up.is_some_and(|t| t.elapsed() >= STEADY) {
-        backoff.reset();
-    }
+    ended.steady = up.is_some_and(|t| t.elapsed() >= waits.steady);
     end
 }
-
-/// How long a connection stays up before the backoff starts over.
-const STEADY: Duration = Duration::from_secs(30);
 
 /// Append `event` to the project's events in `projects/<id>.jsonl`, the node's plain copy of what
 /// the server sent it. An event is kept there before its number is saved as had, so attaching
@@ -280,28 +398,22 @@ fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
 }
 
 /// Attach each followed project since its number, then keep the connection: ping, keep events,
-/// and attach or detach as the followed projects change.
+/// and attach or detach as the followed projects change. The projects in `held` are attached in
+/// its order, each once every project attached before it has caught up (`live`) or after `hold`.
+/// `attached` says, for each project attached, whether it caught up.
+#[allow(clippy::too_many_arguments)]
 fn follow_loop(
     shared: &Shared,
     dir: &Path,
     p: &Paired,
     ws: &mut Socket,
-    ping: Duration,
-    dead: Duration,
+    (ping, dead, hold): (Duration, Duration, Duration),
     quit: &AtomicBool,
+    mut held: VecDeque<String>,
+    attached: &mut BTreeMap<String, bool>,
 ) -> Result<End, End> {
-    let mut attached: BTreeMap<String, bool> = BTreeMap::new();
-    {
-        let mut s = shared.lock();
-        s.refollow = false;
-        for (project, since) in &s.follow.projects {
-            send(
-                ws,
-                json!({"type": "attach", "project": project, "since": since}),
-            )?;
-            attached.insert(project.clone(), false);
-        }
-    }
+    let mut released = Instant::now();
+    shared.lock().refollow = true;
     let (mut pinged, mut heard) = (Instant::now(), Instant::now());
     loop {
         if quit.load(Ordering::SeqCst) || Paired::read(dir).as_ref() != Some(p) {
@@ -312,7 +424,7 @@ fn follow_loop(
             let mut s = shared.lock();
             if std::mem::take(&mut s.refollow) {
                 for (project, since) in &s.follow.projects {
-                    if !attached.contains_key(project) {
+                    if !attached.contains_key(project) && !held.contains(project) {
                         send(
                             ws,
                             json!({"type": "attach", "project": project, "since": since}),
@@ -330,6 +442,11 @@ fn follow_loop(
                     attached.remove(&project);
                 }
             }
+        }
+        if !held.is_empty() && (released.elapsed() >= hold || attached.values().all(|live| *live)) {
+            held.pop_front();
+            released = Instant::now();
+            shared.lock().refollow = true;
         }
         if pinged.elapsed() >= ping {
             send(ws, json!({"type": "ping"}))?;
