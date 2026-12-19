@@ -1872,3 +1872,41 @@ fn raising_a_concierges_autonomy_asks_the_person_every_time_and_lowering_doesnt(
     assert_eq!(body(&r)["error"], STOPPED, "{r:?}");
     assert_eq!(n.confirm.asked(), 2);
 }
+
+#[test]
+fn once_paired_the_app_has_the_node_follow_the_projects_this_mac_hosts_there() {
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        &home.path().join(".yoke"),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let app = home.path().join("app");
+    fs::create_dir_all(app.join("rooms")).unwrap();
+    let room = "d".repeat(32);
+    fs::write(
+        app.join("rooms").join("p1.json"),
+        json!({"project": "p1", "relay": "https://yoke.is", "room": room}).to_string(),
+    )
+    .unwrap();
+
+    // Unpaired, the node is told nothing.
+    crate::node_server::follow(&app, home.path()).unwrap();
+    assert!(n.shared.lock().follow.projects.is_empty());
+
+    let mut c = Client::connected(&n);
+    pair_with(&mut c, "p1", "https://yoke.is", &key.id());
+    crate::node_server::follow(&app, home.path()).unwrap();
+    assert_eq!(
+        n.shared.lock().follow.projects.keys().collect::<Vec<_>>(),
+        vec![&room]
+    );
+    assert!(n.shared.lock().refollow, "the connection attaches it");
+
+    // A room closed: the node stops following it.
+    fs::remove_file(app.join("rooms").join("p1.json")).unwrap();
+    crate::node_server::follow(&app, home.path()).unwrap();
+    assert!(n.shared.lock().follow.projects.is_empty());
+}

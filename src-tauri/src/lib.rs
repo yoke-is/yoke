@@ -6750,6 +6750,12 @@ async fn node_pair(b: State<'_, Bridge>) -> R<String> {
         if let Err(e) = node_server::record(b.store().dir(), "paired", &person.user_id, &node) {
             applog::write(&format!("pairing not noted in node-pairing.jsonl: {e}"));
         }
+        // Paired, the node follows this Mac's projects on that server.
+        if let Err(e) = node_server::follow(b.store().dir(), &home) {
+            applog::write(&format!(
+                "the node wasn't told which projects to follow: {e}"
+            ));
+        }
         Ok(node)
     })
     .await

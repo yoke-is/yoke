@@ -303,8 +303,10 @@ impl Rooms {
                 if let Err(e) = shut_saved(&dir, &relay, h) {
                     eprintln!("yoke: closing a removed project's room: {e}");
                 }
+                crate::node_server::follow_later(dir);
             });
         }
+        crate::node_server::follow_later(self.dir.clone());
     }
 
     fn start(&self, mut h: HostRoom) {
@@ -489,6 +491,7 @@ impl Rooms {
         };
         log_link(&self.dir, project, "moved", &id, None, MOVE_UNDO, None);
         self.start(h);
+        crate::node_server::follow_later(self.dir.clone());
         self.forward_later(project);
         self.view(project)
             .ok_or_else(|| "the room didn't start".into())
@@ -519,6 +522,7 @@ impl Rooms {
                     h.enable_project_sharing(shown).map_err(|e| e.to_string())?;
                 }
                 self.start(h);
+                crate::node_server::follow_later(self.dir.clone());
                 return self
                     .view(project)
                     .ok_or_else(|| "the room didn't start".into());
@@ -536,6 +540,7 @@ impl Rooms {
         let h = HostRoom::new(&self.dir, room::new_room(project, &base, &id, &org, shown))
             .map_err(|e| e.to_string())?;
         self.start(h);
+        crate::node_server::follow_later(self.dir.clone());
         self.view(project)
             .ok_or_else(|| "the room didn't start".into())
     }
@@ -1254,7 +1259,9 @@ impl Rooms {
         }
         // A removed project's record goes with it, so nothing can try its old room again: that
         // stays logged, not promised.
-        self.close_project_room(project, removed).and(items)
+        let closed = self.close_project_room(project, removed);
+        crate::node_server::follow_later(self.dir.clone());
+        closed.and(items)
     }
 
     fn close_project_room(&self, project: &str, removed: bool) -> Result<(), String> {
@@ -1937,7 +1944,17 @@ mod tests {
             )
             .unwrap();
         r.halted.store(true, Ordering::SeqCst);
+        let told = || {
+            crate::node_server::TOLD
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|t| t.as_path() == d.path())
+                .count()
+        };
+        let before = told();
         r.create("p").unwrap();
+        assert_eq!(told(), before + 1, "the node is told to follow the project");
         let promoted = HostRoom::load(d.path(), "p").unwrap().unwrap();
         assert_eq!(
             promoted.room.room, ROOM,

@@ -1,5 +1,6 @@
 //! This Mac's node and the project server, as the app does it with the person's sign-in: pairing
-//! the node's key to them (`/api/nodes`), and listing their Macs. The node signs; the app carries
+//! the node's key to them (`/api/nodes`), listing their Macs, and telling the node which of
+//! this Mac's projects to follow there. The node signs; the app carries
 //! the signature to the server, so the person's Clerk token never reaches the node and the
 //! node's private key never leaves it. Every failure is told in fixed words.
 
@@ -131,6 +132,70 @@ pub fn record(dir: &std::path::Path, action: &str, user: &str, node: &str) -> st
         .append(true)
         .open(dir.join("node-pairing.jsonl"))?;
     writeln!(f, "{line}")
+}
+
+/// The room ids of the projects this Mac hosts on `server`, from the saved rooms in `app_dir`:
+/// what a node paired with `server` follows. A room kept only for item links isn't a project.
+pub fn hosted_rooms(app_dir: &std::path::Path, server: &str) -> Vec<String> {
+    let same = |relay: &str| relay.trim_end_matches('/') == server.trim_end_matches('/');
+    let mut rooms: Vec<String> = std::fs::read_dir(app_dir.join("rooms"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+        .filter_map(|e| serde_json::from_slice::<Value>(&std::fs::read(e.path()).ok()?).ok())
+        .filter(|r| r["item_shares_only"] != true && same(r["relay"].as_str().unwrap_or("")))
+        .filter_map(|r| r["room"].as_str().map(str::to_string))
+        .filter(|id| {
+            id.len() == 32
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+        .collect();
+    rooms.sort();
+    rooms.dedup();
+    rooms
+}
+
+/// [`follow`] on a thread of its own, for a change in this Mac's rooms. The node keeps what it
+/// was told in `follow.json`; one that isn't running is told at the next change or pairing.
+pub fn follow_later(app_dir: std::path::PathBuf) {
+    // A test's rooms are in a temporary folder, but the node is the real one: a test only notes
+    // that it would be told.
+    #[cfg(test)]
+    {
+        TOLD.lock().unwrap_or_else(|e| e.into_inner()).push(app_dir);
+    }
+    #[cfg(not(test))]
+    // one-shot: one node.follow, ended by the node's answer or its timeout.
+    std::thread::spawn(move || {
+        if let Err(e) = follow(&app_dir, &crate::store::home()) {
+            if e != crate::node_local::NOT_RUNNING {
+                crate::applog::write(&format!(
+                    "the node wasn't told which projects to follow: {e}"
+                ));
+            }
+        }
+    });
+}
+
+/// The app folders [`follow_later`] was called for, in tests.
+#[cfg(test)]
+pub static TOLD: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Tell this Mac's node to follow the projects this Mac hosts on the server it is paired with,
+/// so it receives their events. Nothing when it isn't paired. One at a time, so an older set
+/// never arrives after a newer one.
+pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), String> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = crate::yoked::contract::dir(home);
+    let Some(paired) = crate::yoked::pairing::Paired::unverified(&dir) else {
+        return Ok(());
+    };
+    let projects = hosted_rooms(app_dir, &paired.server);
+    crate::node_local::ask(&dir, "node.follow", json!({ "projects": projects })).map(|_| ())
 }
 
 /// The person's Macs, as the server lists them, revoked ones left out; `this_node` marks this Mac's.
@@ -338,5 +403,49 @@ mod tests {
             .collect();
         assert_eq!(seen, [("Studio", true, false), ("Air", false, true)]);
         assert!(listed(&json!({"error": "x"}), None).is_err());
+    }
+
+    #[test]
+    fn a_node_follows_the_projects_this_mac_hosts_on_its_server_only() {
+        let d = tempfile::tempdir().unwrap();
+        let rooms = d.path().join("rooms");
+        std::fs::create_dir_all(&rooms).unwrap();
+        let (a, b, c, e) = (
+            "a".repeat(32),
+            "b".repeat(32),
+            "c".repeat(32),
+            "e".repeat(32),
+        );
+        let save = |name: &str, v: Value| {
+            std::fs::write(rooms.join(format!("{name}.json")), v.to_string()).unwrap()
+        };
+        save(
+            "p1",
+            json!({"project": "p1", "relay": "https://yoke.is", "room": a}),
+        );
+        save(
+            "p2",
+            json!({"project": "p2", "relay": "https://yoke.is/", "room": b}),
+        );
+        // On another server, kept only for links, or not a room id: none is followed.
+        save(
+            "p3",
+            json!({"project": "p3", "relay": "https://relay-staging.yoke.is", "room": c}),
+        );
+        save(
+            "p4",
+            json!({"project": "p4", "relay": "https://yoke.is", "room": e, "item_shares_only": true}),
+        );
+        save(
+            "p5",
+            json!({"project": "p5", "relay": "https://yoke.is", "room": "../x"}),
+        );
+        std::fs::write(rooms.join("p6.json"), "not json").unwrap();
+        assert_eq!(hosted_rooms(d.path(), "https://yoke.is"), vec![a, b]);
+        assert_eq!(
+            hosted_rooms(d.path(), "https://relay-staging.yoke.is"),
+            vec![c]
+        );
+        assert!(hosted_rooms(&d.path().join("none"), "https://yoke.is").is_empty());
     }
 }
