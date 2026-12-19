@@ -372,7 +372,10 @@ room key, so this frame is plain, and the details sit beside an empty body:
 ```
 
 `name` and `email` are Clerk's, from the membership lookup; `role` is the invite's.
-Someone with a photo also has `photo`, its address. When a recheck of a connected
+A frame for someone who just redeemed an invite also names it (`invite`, its id) and says how
+they came in (`by`): `link` for a single-use invite, `reusable` for a reusable link, or `address`
+for an email invite to a project on the server, which lets its address's owner in with no Admit.
+A recheck's frame has neither. Someone with a photo also has `photo`, its address. When a recheck of a connected
 member finds another name or photo in Clerk, the host gets the frame again, with the
 role they have and no `admitted`, so a change reaches it within about 5 minutes.
 It is sent again when a member redeems another invite with a different role, and
@@ -881,6 +884,10 @@ without either the route answers 503 `account_deletion_unavailable` and calls no
    deletion stopped after freeing its slot) checks the mark before it serves or takes a
    shared item, a reply to one or a request to join from one, and closes its items the first time it finds it. From then on no room of
    theirs takes a new item, as a token can outlive the account.
+   The [project log](#project-server) of each project they created is erased at the same time: its tasks, comments,
+   channels, messages and requests, which everyone let in loses. Such a room checks the mark on every project route
+   too, erases its log the first time it finds it, and from then on answers 404 `not_found`, so no log is made there
+   again. What the person wrote in projects others created stays in those projects' logs, under their user id.
    If that fails the answer is 502 `item_shares_revoke_failed` and Clerk is not
    touched; a retry finishes the rest.
 4. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,

@@ -1,0 +1,65 @@
+#!/bin/bash
+# End to end through a real yoked, with no Claude credentials: a stub `claude` that answers
+# `auth status`, writes Claude Code's stream-json lines, reports on its per-agent connection and
+# starts children (one in its own session), then works until stopped. The node runs in a scratch
+# HOME with no machine.json (no pairing) and no `kitchen` on its PATH. Checks agent.start, the
+# report, agent.stop's `cancelled`, and that every process the agent started is gone.
+#   dev/node-e2e.sh path/to/yoked      (built with: cargo build --features dev-tools --bin yoked)
+set -euo pipefail
+yoked=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+S=$(mktemp -d)
+node=
+cleanup() {
+  [ -n "$node" ] && kill "$node" 2>/dev/null || :
+  for f in "$S"/work/*.pid; do [ -f "$f" ] && kill -9 "$(cat "$f")" 2>/dev/null || :; done
+  rm -rf "$S"
+}
+trap cleanup EXIT
+mkdir -p "$S/bin" "$S/work"
+cat > "$S/bin/claude" <<'STUB'
+#!/bin/sh
+[ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
+echo '{"type":"system","subtype":"init","session_id":"stub","model":"stub","tools":[]}'
+echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working"}]}}'
+printf '%s\n' '{"request":"r1","method":"report","text":"stub reporting"}' >&3
+read -r answer <&3
+sleep 1000 & echo $! > child.pid
+perl -e 'use POSIX; POSIX::setsid(); sleep 1000' & echo $! > own-session.pid
+echo '{"type":"result","subtype":"success","is_error":false,"result":"still working"}'
+echo $$ > root.pid
+wait
+STUB
+chmod 755 "$S/bin/claude"
+
+say() { printf '%s\n' "$*"; }
+call() { printf '%s\n' '{"request":"c0","method":"connect","versions":[1,1]}' "$1" | HOME="$S" "$yoked" call | grep -v '"ping"' | grep -v '"response":"c0"'; }
+
+# A shell yoked doesn't read a login PATH from, so it keeps this PATH and finds the stub, not the
+# claude on this Mac's login PATH.
+SHELL=/usr/bin/false HOME="$S" PATH="$S/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$yoked" run 2> "$S/yoked.log" &
+node=$!
+for _ in $(seq 50); do [ -S "$S/.yoke/yoked/call.sock" ] && break; sleep 0.1; done
+[ ! -e "$S/.yoke/yoked/machine.json" ] && say "ok: yoked runs with no machine.json (pid $node)"
+PATH="$S/bin:/usr/bin:/bin:/usr/sbin:/sbin" command -v kitchen >/dev/null && { say "FAIL: kitchen on the node's PATH"; exit 1; }
+say "ok: no kitchen on the node's PATH"
+
+r=$(call "{\"request\":\"e2e-1\",\"method\":\"agent.start\",\"name\":\"stub\",\"project\":\"e2e\",\"folder\":\"$S/work\",\"prompt\":\"work\"}")
+say "agent.start: $r"
+case "$r" in *'"state":"done"'*) ;; *) say "FAIL: agent.start"; exit 1 ;; esac
+for _ in $(seq 100); do [ -s "$S/work/root.pid" ] && break; sleep 0.1; done
+pids="$(cat "$S/work/root.pid") $(cat "$S/work/child.pid") $(cat "$S/work/own-session.pid")"
+for p in $pids; do kill -0 "$p" || { say "FAIL: $p isn't running"; exit 1; }; done
+say "ok: agent tree running: $pids"
+grep -q '"type":"result"' "$S/.yoke/yoked/agents/e2e-1/output.log" && say "ok: stream-json in agents/e2e-1/output.log"
+ev=$(call '{"request":"a1","method":"attach","since":0}' | grep '"agent.report"' || :)
+case "$ev" in *'"agent":"e2e-1"'*'stub reporting'*|*'stub reporting'*'"agent":"e2e-1"'*) say "ok: report came on its own connection: $ev" ;; *) say "FAIL: no report"; exit 1 ;; esac
+
+r=$(call '{"request":"e2e-stop-1","method":"agent.stop","agent":"e2e-1"}')
+say "agent.stop: $r"
+case "$r" in *'"result":"cancelled"'*) ;; *) say "FAIL: agent.stop"; exit 1 ;; esac
+for p in $pids; do
+  if ps -o stat= -p "$p" 2>/dev/null | grep -qv Z; then say "FAIL: $p still runs"; exit 1; fi
+done
+say "ok: every process of the agent is gone: $pids"
+say "agent.list: $(call '{"request":"l1","method":"agent.list"}')"
+say "node-e2e: ok"
