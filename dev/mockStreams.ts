@@ -1,0 +1,50 @@
+import type { StreamView } from "../src/liveStreamLogic";
+
+const streams = new Map<string, StreamView[]>();
+const randomHex = () => crypto.randomUUID().replaceAll("-", "");
+/** With `hang`, the relay never confirms a stop, as when it can't be reached. */
+export function streamMock(command: string, raw: unknown, hang = false): StreamView | StreamView[] | null {
+  const args = raw as { id: string; stream?: string; visibility?: unknown; hide?: unknown };
+  if (!args.id) throw new Error("mock: no project");
+  const list = streams.get(args.id) ?? [];
+  const find = () => {
+    const s = list.find((s) => s.id === args.stream);
+    if (!s) throw new Error("That live stream has ended.");
+    return s;
+  };
+  switch (command) {
+    case "stream_state":
+      return list.map((s) => ({ ...s }));
+    case "stream_create": {
+      const visibility = args.visibility === "members" ? "members" : "anyone";
+      if (visibility === "anyone" && args.hide === false) throw new Error("A live stream anyone with the link can watch always hides sensitive data.");
+      if (list.filter((s) => s.state === "live").length >= 3) throw new Error("This project already has 3 live streams. Stop one to start another.");
+      const id = randomHex();
+      const s: StreamView = {
+        id, project: args.id, url: `https://app.yoke.is/live/${randomHex()}/${id}#k=${randomHex()}`,
+        visibility, hide: visibility === "anyone", state: "live",
+      };
+      streams.set(args.id, [...list, s]);
+      return { ...s };
+    }
+    case "stream_set_visibility": {
+      const s = find();
+      const visibility = args.visibility === "members" ? "members" : "anyone";
+      if (visibility === "anyone" && !s.hide) throw new Error("This live stream was made for project members. To open it to anyone, start a new one.");
+      s.visibility = visibility;
+      return { ...s };
+    }
+    case "stream_stop": {
+      const s = find();
+      if (hang) {
+        s.state = "stopping";
+        s.url = null;
+        return { ...s };
+      }
+      streams.set(args.id, list.filter((x) => x !== s));
+      return null;
+    }
+    default:
+      throw new Error(`mock: unknown stream command ${command}`);
+  }
+}

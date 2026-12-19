@@ -9,6 +9,7 @@ import type { NodeHub } from "./nodes";
 import { cleanName, hostsName, personName } from "./text";
 import { invitedAt } from "./projects";
 import { webAppForRelay } from "./join";
+import { changeStream, createStream, endAllStreams, endStream, type StreamAnswer } from "./streams";
 export { cleanName };
 import {
   LINK_ORIGINS,
@@ -200,6 +201,7 @@ export async function sha256(s: string): Promise<string> {
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const error = (code: string, status: number) => json({ error: code }, status);
+const streamResponse = (a: StreamAnswer) => a.body ? json(a.body, a.status) : new Response(null, { status: a.status });
 
 type ShareVisibility = "anyone" | "members";
 type ItemShare = { visibility: ShareVisibility | null; sealed: string | null; level: ShareLevel | null };
@@ -434,6 +436,7 @@ export class Room extends DurableObject<RoomEnv> {
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL, preview = NULL, level = NULL");
       this.setMeta("shares_closed", "1");
+      endAllStreams(this.sql);
       // The project's log goes too: its tasks, chat and requests are plain text, and with its creator
       // gone no one could delete them. Nothing makes it again: every project route refuses from here.
       eraseLog(this.sql);
@@ -699,8 +702,36 @@ export class Room extends DurableObject<RoomEnv> {
     return json({ status: "requested" }, asked ? 200 : 201);
   }
 
+  /** The host's live streams of this project: make one, change who can open it, or end it. */
+  private async stream(request: Request, id: string): Promise<Response> {
+    const method = request.method;
+    if (method !== "PUT" && method !== "PATCH" && method !== "DELETE") return error("method_not_allowed", 405);
+    if (this.meta("kind") !== "project") return error("not_found", 404);
+    if (method !== "DELETE" && await this.ownerDeleted()) return error("not_found", 404);
+    const actor = await this.shareActor(request, false);
+    if (actor instanceof Response) return actor;
+    const read = method === "DELETE" ? null : await jsonWithin<Record<string, unknown>>(request, MAX_BODY);
+    if (read instanceof Response) return read;
+    // Nothing awaited from here until the write: a stop can't be undone by a late create.
+    if (this.meta("kind") !== "project" || this.meta("owner") !== actor.user) return error("not_found", 404);
+    if (method === "DELETE") return streamResponse(endStream(this.sql, id, Date.now()));
+    const body = read?.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return error("bad_stream", 400);
+    if (method === "PUT") {
+      if (this.meta("shares_closed")) return error("not_found", 404);
+      return streamResponse(createStream(this.sql, id, body, Date.now()));
+    }
+    return streamResponse(await changeStream(this.sql, id, body));
+  }
+
   async fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
+    const streamPath = /^\/streams\/([0-9a-f]{32})$/.exec(pathname);
+    if (streamPath || pathname === "/streams" || pathname.startsWith("/streams/")) {
+      const response = streamPath ? await this.stream(request, streamPath[1]) : error("not_found", 404);
+      response.headers.set("cache-control", "no-store");
+      return response;
+    }
     if (pathname === "/shares" || pathname.startsWith("/shares/")) {
       const [, id, sub] = /^\/shares\/([0-9a-f]{32})(\/join|\/reply)?$/.exec(pathname) ?? [];
       const response = !id
