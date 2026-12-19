@@ -3,6 +3,7 @@ import claude from "../../src/assets/kinds/claudecode.svg";
 import codex from "../../src/assets/kinds/codex.svg";
 import gemini from "../../src/assets/kinds/gemini.svg";
 import grok from "../../src/assets/kinds/grok.svg";
+import { redactedParts } from "../../src/redactedText";
 import client from "./shared-item-client.js";
 import type { SharePreview } from "./room";
 import { signInPage, type SignInEnv } from "./sign-in";
@@ -23,6 +24,7 @@ article .md-heading{margin:1rem 0 .4rem;font-size:1.05rem;line-height:1.3}
 article code{padding:.05em .3em;border-radius:4px;font:.88em/1.4 ui-monospace,"SF Mono",monospace;background:#f1f0ec}
 article pre{margin:0 0 .75rem;padding:.75rem 1rem;border-radius:8px;background:#f1f0ec;overflow-x:auto;white-space:pre}
 article pre code{padding:0;background:none}
+.redacted{display:inline-block;min-width:1em;border-radius:4px;background:rgba(33,32,28,.25);filter:blur(1.5px);white-space:pre;vertical-align:-.1em;line-height:1}
 article hr{margin:1rem 0;border:0;border-top:1px solid #e1ded6}
 article .md-link{display:inline;margin:0;padding:0;border:0;text-decoration:underline}
 .arci{display:inline-flex;align-items:center;justify-content:center;width:1.25em;height:1.25em;margin:0 2px;border-radius:3px;font-size:.8em;font-weight:700;line-height:1;color:#fff;vertical-align:.05em}
@@ -171,7 +173,9 @@ export function sharedItemPage(room: string, id: string, webApp: string, preview
 <p role="status">Opening shared item…</p><article hidden></article>
 <noscript>Turn on JavaScript to open this shared item.</noscript></main>
 <dialog aria-labelledby="join-title"></dialog><template id="kinds">${kindMarks}</template>`;
-  return new Response(html("Shared item", body, `<script type="module" nonce="${token}">${client}</script>`, token, card(preview)), {
+  // The same renderer as the app's, from its one source, ahead of the script that calls it.
+  const script = `<script type="module" nonce="${token}">const redactedParts = ${redactedParts.toString()};\n${client}</script>`;
+  return new Response(html("Shared item", body, script, token, card(preview)), {
     headers: {
       ...headers(`default-src 'none'; script-src 'nonce-${token}'; style-src 'nonce-${token}'; img-src https://img.clerk.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`),
       "cross-origin-opener-policy": "same-origin",

@@ -166,7 +166,7 @@ describe("DELETE /api/account", () => {
       if (init) await setUp();
       const at = (id: string) => `https://relay.test/shares/${id.repeat(32)}`;
       const publish = (id: string) => stub.fetch(at(id), {
-        method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ visibility: "anyone", sealed: "A".repeat(40) }),
+        method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ visibility: "anyone", level: "floor", sealed: "A".repeat(40) }),
       });
       const read = (id: string) => stub.fetch(at(id)).then((r) => r.status);
       return { room, stub, setUp, at, publish, read };
@@ -211,7 +211,7 @@ describe("DELETE /api/account", () => {
       for (const r of [own, links]) {
         expect((await r.stub.fetch(r.at("a"), {
           method: "POST", headers: { authorization: `Bearer ${bearer}` },
-          body: JSON.stringify({ visibility: "anyone", sealed: "A".repeat(40), preview: { name: "Me", text: "hello" } }),
+          body: JSON.stringify({ visibility: "anyone", level: "floor", sealed: "A".repeat(40), preview: { name: "Me", text: "hello" } }),
         })).status).toBe(201);
       }
       expect((await call()).status).toBe(204);

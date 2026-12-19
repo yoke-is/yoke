@@ -29,6 +29,8 @@ const calls: { url: string; method: string; token: string | null }[] = [];
 /** Every request the page made: where, how, and its body. */
 const requests: { url: string; method: string; body: string | undefined }[] = [];
 let linkKey: CryptoKey;
+/** The page the relay served, its scripts included. */
+let served = "";
 
 /** The snapshot the link holds, when a test shares something other than `item`. */
 let snapshot: Record<string, unknown> | null = null;
@@ -59,6 +61,9 @@ async function open(webApp = WEB) {
     return answer ? answer(token) : new Response(JSON.stringify({ sealed: seal }), { status: 200 });
   }));
   (globalThis as { __seal?: string }).__seal = seal;
+  // The relay puts the renderer ahead of the script; run apart, the script finds it as a global.
+  served = page;
+  (globalThis as { redactedParts?: unknown }).redactedParts = (await import("./redactedText")).redactedParts;
   await vi.importActual("../relay/src/shared-item-client.js");
 }
 
@@ -993,4 +998,40 @@ it("reads a heading with a long run of spaces at once, and takes off only its cl
   expect(performance.now() - started).toBeLessThan(2000);
   const headings = [...document.querySelectorAll("article .md-heading")].map((h) => h.textContent!.replace(/ +/g, " "));
   expect(headings).toEqual(["Plan", "C# notes", "x y"]);
+});
+
+const E0 = "\uE000", E1 = "\uE001";
+
+it.each(["floor", "full"])("draws what the host's Mac hid as blurs when the item says %s, with nothing under them", async (level) => {
+  snapshot = {
+    ...task, level, title: `Rotate ${E0}s24${E1} today`, project: `Acme ${E0}n8${E1}`, labels: [`ui`, `${E0}e12${E1}`],
+    text: `Mail ${E0}e12${E1} or call \`${E0}p16${E1}\`, and an unended ${E0}a4`,
+  };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article .redacted")).not.toBeNull());
+  const blurs = [...document.querySelectorAll<HTMLElement>(".redacted")].map((b) => [b.dataset.kind, b.getAttribute("aria-label"), b.textContent!.length]);
+  expect(blurs).toEqual([
+    ["n", "Hidden name", 8],
+    ["s", "Hidden key", 24],
+    ["e", "Hidden email", 12],
+    ["e", "Hidden email", 12],
+    ["p", "Hidden phone number", 16],
+    ["a", "Hidden street address", 4],
+  ]);
+  expect(document.querySelector("article code .redacted")).not.toBeNull();
+  expect(document.body.textContent).not.toMatch(/[\uE000\uE001]/);
+  expect(document.querySelector("h1")!.textContent).toBe(`Rotate ${"\u2007".repeat(24)} today`);
+});
+
+it("shows placeholder characters as they are in an item that hides nothing, so no one can forge a blur", async () => {
+  snapshot = { ...item, text: `Not hidden: ${E0}e12${E1}` };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article")!.textContent).toContain(`${E0}e12${E1}`));
+  expect(document.querySelector(".redacted")).toBeNull();
+});
+
+it("serves the app's own renderer ahead of the page's script", async () => {
+  await open();
+  const { redactedParts } = await import("./redactedText");
+  expect(served).toContain(`const redactedParts = ${redactedParts.toString()};`);
 });

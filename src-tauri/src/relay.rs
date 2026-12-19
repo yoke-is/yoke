@@ -541,10 +541,17 @@ impl Api {
         id: &str,
         visibility: crate::item_shares::Visibility,
         sealed: &str,
+        level: crate::redact::Level,
         preview: Option<&crate::item_share_preview::Preview>,
         may_send: &dyn Fn() -> bool,
     ) -> Result<ItemShareCreated, String> {
-        let mut body = serde_json::json!({ "visibility": visibility, "sealed": sealed });
+        // Beside the sealed bytes, how much was hidden from them: the relay shows nothing to
+        // anyone with the link unless something was.
+        let mut body = serde_json::json!({
+            "visibility": visibility,
+            "sealed": sealed,
+            "level": level.as_str(),
+        });
         if let Some(preview) = preview {
             // The one part of a link the relay can read: its card's name and excerpt.
             body["preview"] = serde_json::json!(preview);
@@ -615,12 +622,13 @@ impl Api {
         &self,
         id: &str,
         sealed: &str,
+        level: crate::redact::Level,
         may_send: &dyn Fn() -> bool,
     ) -> Result<(), String> {
         self.change_item_share(
             "PUT",
             id,
-            Some(serde_json::json!({ "sealed": sealed })),
+            Some(serde_json::json!({ "sealed": sealed, "level": level.as_str() })),
             may_send,
         )
     }

@@ -43,6 +43,8 @@ pub fn message_snapshot(target: &Target, title: String, text: String) -> Result<
         text: shared_text(&text),
         who: Vec::new(),
         preview: None,
+        host: None,
+        names: Vec::new(),
         more: More::default(),
     })
 }
@@ -318,6 +320,8 @@ fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
         text,
         who: Vec::new(),
         preview: None,
+        host: None,
+        names: Vec::new(),
         more: More {
             project: None,
             status: Some(col),

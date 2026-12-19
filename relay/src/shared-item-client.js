@@ -14,6 +14,14 @@ const WAITING = 'Waiting for the owner to let you in.';
  *  fresh sign-in because the session had expired, and its standing's read while one is under way. */
 const asker = { token: null, standing: null, retry: false, reading: null };
 
+/** Whether the item was redacted on the host's Mac (its snapshot says `floor` or `full`): only then are
+ *  placeholders in its words drawn as blurs, so no one can forge one in a link that hides nothing. */
+let blurred = false;
+
+/** A run of the item's words as the page shows them: placeholders as blurs when the item was
+ *  redacted. `redactedParts` is `src/redactedText.ts`, which the relay puts before this script. */
+const shown = text => (blurred && text.includes('\uE000') ? redactedParts(text, document) : [text]);
+
 function decodeBase64Url(value) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error();
   return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
@@ -75,7 +83,8 @@ async function readItem(key, token) {
   if (!item || !['message', 'task', 'epic'].includes(item.kind) || typeof item.title !== 'string' ||
       typeof item.text !== 'string') throw new Error();
 
-  title.textContent = item.title || 'Shared ' + item.kind;
+  blurred = item.level === 'floor' || item.level === 'full';
+  title.replaceChildren(...shown(item.title || 'Shared ' + item.kind));
   showItem(item);
   status.textContent = '';
   actions.replaceChildren();
@@ -277,7 +286,7 @@ function withPills(text, refs, mentions = null) {
     at = match.index + match[0].length;
   }
   parts.push(...withMentions(text, at, text.length, mentions));
-  return parts.filter(part => part !== '');
+  return parts.filter(part => part !== '').flatMap(part => (typeof part === 'string' ? shown(part) : [part]));
 }
 
 /** ARCI letters as the app's chat draws them (ARCI and TOKEN in src/arciLogic.ts): [A], [R], [C] or
@@ -321,7 +330,7 @@ function inline(text, refs, mentions) {
   for (const match of text.matchAll(INLINE)) {
     parts.push(...decorated(text.slice(at, match.index), refs, mentions));
     const [, code, bold, label, href, star, under] = match;
-    if (code !== undefined) parts.push(el('code', null, code));
+    if (code !== undefined) parts.push(el('code', null, ...shown(code)));
     else if (bold !== undefined) parts.push(el('strong', null, ...inline(bold, refs, mentions)));
     else if (label !== undefined) {
       const link = el('a', 'md-link', label);
@@ -350,7 +359,7 @@ function formatted(text, refs, mentions) {
     if (fence) {
       const code = [];
       for (i++; i < lines.length && !lines[i].trimStart().startsWith(fence[1]); i++) code.push(lines[i]);
-      blocks.push(el('pre', null, el('code', null, code.join('\n'))));
+      blocks.push(el('pre', null, el('code', null, ...shown(code.join('\n')))));
       paragraph = list = null;
       continue;
     }
@@ -432,15 +441,15 @@ function showItem(item) {
   if (typeof item.risk === 'string' && item.risk) {
     // The level's name in the purple pill the app draws: "Very high", not the label's "very-high".
     const name = RISK_NAMES[item.risk] || item.risk[0].toUpperCase() + item.risk.slice(1, 40);
-    const risk = el('span', 'risk', name);
-    risk.title = `${name} risk`;
+    const risk = el('span', 'risk', ...shown(name));
+    if (!name.includes('\uE000')) risk.title = `${name} risk`;
     row('Risk', risk);
   }
   if (self.size) row('Size', el('span', 'size', self.size));
   const parent = byId.get(item.parent);
   if (parent) row('Epic', beadPill(parent));
   const labels = Array.isArray(item.labels) ? item.labels.filter(label => typeof label === 'string' && label).slice(0, 30) : [];
-  if (labels.length) row('Labels', ...labels.map(label => el('span', 'label', label.slice(0, 60))));
+  if (labels.length) row('Labels', ...labels.map(label => el('span', 'label', ...shown(label.slice(0, 60)))));
   content.before(el('h2', 'section-title', 'Details'), rows);
   if (item.text) content.before(el('h2', 'section-title', 'Description'));
   const children = Array.isArray(item.children) ? item.children.map(id => byId.get(id)).filter(Boolean) : [];
@@ -462,7 +471,7 @@ function showItem(item) {
 
 function showProject(project) {
   const name = typeof project === 'string' ? project.trim().slice(0, 80) : '';
-  banner.querySelector('.project').textContent = name;
+  banner.querySelector('.project').replaceChildren(...shown(name));
 }
 
 /** Who this tab is signed in as, by the name the sign-in tab read from their account. */
