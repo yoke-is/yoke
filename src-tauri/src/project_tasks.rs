@@ -152,7 +152,7 @@ impl Bd {
         let here = ["-u", "BEADS_DIR", "-u", "BEADS_DB", "bd"];
         let args: Vec<String> = here.iter().chain(args).map(|s| s.to_string()).collect();
         let out = exec::run(Spec {
-            program: "env",
+            program: "/usr/bin/env",
             args: &args,
             cwd: &self.folder,
             path: &self.path,
@@ -624,7 +624,9 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
     }
 
     let sent = server.ask("GET", "/tasks", None)?;
-    let counts = &sent["comments"];
+    let counts = sent["comments"].as_object().ok_or(
+        "The project server doesn't say how many comments its tasks have. It needs updating.",
+    )?;
     let sent = sent["tasks"]
         .as_array()
         .ok_or("The project server sent tasks Yoke can't read.")?;
@@ -641,7 +643,10 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
         let has = |c: &Value| held.is_some_and(|h| h.comments.iter().any(|h| same_comment(h, c)));
         said.retain(|c| !has(c));
         let in_bd = held.map_or(0, |h| h.comments.len()) + said.len();
-        let on_server = counts[&task.id].as_u64().unwrap_or_default() as usize;
+        let on_server = counts
+            .get(&task.id)
+            .and_then(Value::as_u64)
+            .unwrap_or_default() as usize;
         if in_bd > on_server {
             done.comments_only_in_bd.push(task.id.clone());
         }

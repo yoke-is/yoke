@@ -43,7 +43,8 @@ from the server's log. A direct `bd` write is refused. What gets in anyway is na
 commands still work on a read-only tracker (`import`, `rename`, `dolt pull`), and another Mac's bd takes
 writes until it first follows the server. A task bd has in a version the server never had is put back
 to what the server says, so its text in bd is lost; a task or a comment only bd has stays there
-(`mirror` in `src-tauri/src/project_tasks.rs`). Nothing is carried over to the server. Pictures written into a comment too long for the server stay in that bd, with a
+(`mirror` in `src-tauri/src/project_tasks.rs`). Comments are compared by how many a task has, so one
+only in bd isn't named while that bd is also missing one of the server's. Nothing is carried over to the server. Pictures written into a comment too long for the server stay in that bd, with a
 note in their place.
 
 In a project not moved, the host's app is the sole authority. Only the host's app talks to the

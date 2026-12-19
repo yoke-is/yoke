@@ -486,7 +486,7 @@ fn nothing_that_is_only_in_bd_goes_unnamed() {
     );
 
     // A comment that got in is named for as long as it is only here.
-    slip_in(&bd, &before["tt-2"], &[extra.clone()]);
+    slip_in(&bd, &before["tt-2"], &[extra]);
     for _ in 0..2 {
         let done = mirror(&bd, &server, 6).unwrap();
         assert_eq!(
@@ -637,7 +637,11 @@ fn a_whole_tracker_moves_to_a_live_server() {
     let start = std::time::Instant::now();
     let done = mirror(&bd, &server, moved.seq).unwrap();
     eprintln!("{done:?} in {:?}", start.elapsed());
-    assert_eq!(done.put_back, Vec::<String>::new());
+    let nothing = Mirrored {
+        seq: moved.seq,
+        ..Default::default()
+    };
+    assert_eq!(done, nothing);
     let again = import(&bd, &server).unwrap_err();
     assert!(again.contains("tasks_on_server"), "{again}");
     let refused = bd.run(&["create", "x"], None).unwrap_err();
