@@ -2,6 +2,8 @@
 export interface NearbyMac { name: string; host: string }
 /** One folder on a worker Mac and the folders inside it. */
 export interface WorkerFolders { path: string; folders: string[] }
+/** ~/Projects on a worker Mac, and whether Yoke just made it there. */
+export interface WorkerDefaultFolder { path: string; made: boolean }
 /** The folder that holds `path`, or null at the top. */
 export function parentFolder(path: string): string | null { return path === "/" ? null : path.replace(/\/[^/]+\/?$/, "") || "/"; }
 export interface WorkerTarget { host: string; folder: string; name: string; signin_code?: string }

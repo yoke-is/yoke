@@ -1177,6 +1177,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("env_restore", "restore from 1Password"),
     ("stop_retry_reopen", "reopen a swarm"),
+    (
+        "worker_default_folder",
+        "make a project folder on a worker Mac",
+    ),
     ("worker_folders", "browse a worker Mac's folders"),
 ];
 

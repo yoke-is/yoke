@@ -28,3 +28,5 @@
 .worker-setup .worker-folder:hover { background: var(--rule); }
 .worker-up { color: var(--muted); }
 .worker-browser-actions { margin-top: 8px; }
+
+.worker-made-folder:empty { display: none; }
