@@ -25,7 +25,12 @@ vi.mock("./app", () => ({
 }));
 vi.mock("./chat", () => ({ chat: {} }));
 vi.mock("./agents", () => ({ agents: { aliases: { project: { "dragon-7": "Dragon" } } } }));
-vi.mock("./people", () => ({ peopleMentions: () => [{ handle: "Mary", person: { name: "Mary Major", photo: "https://img.clerk.com/mary" } }] }));
+vi.mock("./people", () => ({
+  peopleMentions: () => [
+    { handle: "Mary", person: { name: "Mary Major", photo: "https://img.clerk.com/mary" } },
+    { handle: "Dragon-Host", person: { name: "Dragon Host", self: true } },
+  ],
+}));
 vi.mock("./components/secretShare", () => ({ openSecretShare: showDialog }));
 vi.mock("./signin", () => ({
   signedIn,
@@ -64,7 +69,7 @@ it("loads the selected item before opening and dispatches narrow native requests
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
   const [[item, actions]] = showDialog.mock.calls;
   expect(item).toEqual({
-    title: selected.title, textBlock: selected.text, headers: "# Heading", link, membersApart: false,
+    title: selected.title, textBlock: selected.text, headers: "# Heading", cardPreview: true, link, membersApart: false,
   });
   expect(apart).toHaveBeenCalledExactlyOnceWith({ id: "project" });
   expect(actions.emailLink).toBeUndefined();
@@ -76,12 +81,26 @@ it("loads the selected item before opening and dispatches narrow native requests
   expect(call.mock.calls.slice(1)).toEqual([
     // With who the project's names are, so the link's page draws its @-mentions as pills.
     ["item_share_create", {
-      ...request, title: selected.title, text: selected.text, visibility: "members",
-      who: [{ name: "dragon-7", agent: "claude" }, { name: "Dragon", agent: "claude" }, { name: "Mary", photo: "https://img.clerk.com/mary" }],
+      ...request, title: selected.title, text: selected.text, visibility: "members", author: "",
+      who: [
+        { name: "dragon-7", agent: "claude" }, { name: "Dragon", agent: "claude" },
+        { name: "Mary", photo: "https://img.clerk.com/mary" }, { name: "Dragon-Host" },
+      ],
+      // People's full names, not only their handles, so the card hides a surname too; never the host's.
+      people: ["Mary Major"],
     }],
     ["item_share_visibility", { ...request, visibility: "anyone" }],
     ["item_share_revoke", request],
   ]);
+});
+
+it("makes a message's link with its sender, for the card the Mac builds, and says so", async () => {
+  itemSharePublisher.open({ ...selected, author: "Dragon" }, opener());
+  await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
+  const [[item, actions]] = showDialog.mock.calls;
+  expect(item.cardPreview).toBe(true);
+  await actions.createLink("anyone", new AbortController().signal);
+  expect(call.mock.calls[1]).toEqual(["item_share_create", expect.objectContaining({ author: "Dragon", text: selected.text })]);
 });
 
 it("tells the dialog when the project's links live in a room only its owner is in", async () => {
@@ -102,6 +121,9 @@ it.each(["task", "epic"] as const)("offers the %s kind only its link, without te
   itemSharePublisher.open({ ...selected, kind, id: "yoke-1" }, opener());
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
   expect(showDialog.mock.calls[0][0]).toEqual({ title: selected.title, link, membersApart: false });
+  await showDialog.mock.calls[0][1].createLink("anyone", new AbortController().signal);
+  expect(call.mock.calls[1][1], "only a message's link has a card preview").not.toHaveProperty("author");
+  expect(call.mock.calls[1][1]).not.toHaveProperty("people");
 });
 
 it.each(["project", "role", "joined room", "opener", "account"] as const)("discards an open when its %s changes before the load returns", async (changed) => {

@@ -541,9 +541,14 @@ impl Api {
         id: &str,
         visibility: crate::item_shares::Visibility,
         sealed: &str,
+        preview: Option<&crate::item_share_preview::Preview>,
         may_send: &dyn Fn() -> bool,
     ) -> Result<ItemShareCreated, String> {
-        let body = serde_json::json!({ "visibility": visibility, "sealed": sealed });
+        let mut body = serde_json::json!({ "visibility": visibility, "sealed": sealed });
+        if let Some(preview) = preview {
+            // The one part of a link the relay can read: its card's name and excerpt.
+            body["preview"] = serde_json::json!(preview);
+        }
         match self.item_request("POST", id, may_send)?.send_json(body) {
             Ok(response) if response.status() == 201 => Ok(ItemShareCreated::Created),
             Err(ureq::Error::Status(409, response)) => {
