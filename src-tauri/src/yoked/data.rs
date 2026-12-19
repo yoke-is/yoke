@@ -162,7 +162,7 @@ fn session(shared: &Shared, dir: &Path, p: &Paired, key: &NodeKey, quit: &Atomic
         .map_err(End::Dropped)?;
         let challenge = expect(&mut ws, "challenge", &stop)?;
         let nonce = challenge["nonce"].as_str().unwrap_or_default();
-        let sig = key.sign(&data_connecting(&p.user, &p.node, nonce));
+        let sig = key.sign(&data_connecting(&p.server, &p.user, &p.node, nonce));
         ws.send(Message::text(
             json!({"type": "auth", "sig": sig}).to_string(),
         ))
