@@ -883,6 +883,14 @@ const record = (id: string, e: ChatEvent) => {
   if (held) held.push(e);
   else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
 };
+// window.__agentMentions(project, text): Sam asks something and the agent Dragon answers with
+// `text`, which can @-mention the host, as a check of mention banners needs.
+(window as unknown as { __agentMentions?: (project: string, text: string) => string }).__agentMentions = (project, text) => {
+  const id = `01MENTION${Date.now()}`;
+  record(project, { type: "sent", id, at: Date.now(), text: "Who should check the launch copy?", to: project, label: "Dragon", cook: "Dragon", author: { id: "user_sam", name: "Sam", role: "guest" } });
+  record(project, { type: "reply", id, at: Date.now() + 1, file: `${id}.md`, seq: null, is_final: true, from: "Dragon", text });
+  return id;
+};
 // ?dms: Priya's line in the chat, so her name is a pill whose card offers Message.
 // Launch is everyone's, Design is for Sam and Bo, and Hiring for Bo alone, so Sam isn't told of it.
 if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) {
@@ -2044,7 +2052,7 @@ mockIPC(async (cmd, args) => {
     case "notify": {
       const w = window as unknown as { __banners?: unknown[]; __clickBanner?: (i: number) => void };
       (w.__banners ??= []).push(args);
-      w.__clickBanner = (i) => void emit("attention://open", { thread: (w.__banners![i] as { thread: string }).thread });
+      w.__clickBanner = (i) => { const b = w.__banners![i] as { thread: string; message?: string }; void emit("attention://open", { thread: b.thread, message: b.message ?? null }); };
       return null;
     }
     case "beads_list": {
