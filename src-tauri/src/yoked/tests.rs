@@ -1453,6 +1453,65 @@ fn a_server_written_into_the_pairing_file_is_never_connected_to() {
     up.join().unwrap();
 }
 
+/// Accept the node's data connection, check its signature over a fresh challenge, and say hello.
+fn data_sign_in(
+    l: &std::net::TcpListener,
+    key: &super::key::NodeKey,
+    server: &str,
+    nonce: &str,
+) -> ServerSide {
+    let (path, mut ws) = accept_ws(l);
+    assert_eq!(
+        path,
+        format!("/api/nodes/data?user=user_abc&node={}", key.id())
+    );
+    post(&mut ws, json!({"type": "challenge", "nonce": nonce}));
+    let auth = frame(&mut ws);
+    verify(
+        key,
+        &super::pairing::data_connecting(server, "user_abc", &key.id(), nonce),
+        &auth["sig"],
+    );
+    post(
+        &mut ws,
+        json!({"type": "hello", "node": key.id(), "part_bytes": 1 << 20}),
+    );
+    ws
+}
+
+#[test]
+fn a_server_written_into_the_pairing_file_gets_no_data_connection() {
+    let home = tempfile::tempdir().unwrap();
+    let key = Arc::new(super::key::for_test());
+    let (l, server) = stand_in_server();
+    let (elsewhere, other) = stand_in_server();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let mut c = Client::connected(&n);
+    pair_with(&mut c, "p1", &server, &key.id());
+    let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let data = std::thread::spawn(move || super::data::data_loop(&s, &q));
+    let mut ws = data_sign_in(&l, &key, &server, "nonce-1");
+
+    // Anything of the person's can write server.json, but only the node can sign it.
+    let file = super::pairing::Paired::path(&n.dir);
+    let good = fs::read_to_string(&file).unwrap();
+    fs::write(&file, good.replace(&server, &other)).unwrap();
+    closes(&mut ws);
+    nobody_connects(&elsewhere, "only the person's confirm picks the server");
+
+    fs::write(&file, good).unwrap();
+    data_sign_in(&l, &key, &server, "nonce-2");
+    quit.store(true, Ordering::SeqCst);
+    data.join().unwrap();
+}
+
 /// Accept the node's next connection, whichever endpoint it is for: its path, and the socket.
 fn accept_ws(l: &std::net::TcpListener) -> (String, ServerSide) {
     l.set_nonblocking(true).unwrap();
