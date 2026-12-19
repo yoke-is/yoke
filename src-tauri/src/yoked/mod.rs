@@ -9,11 +9,13 @@
 pub mod adapters;
 pub mod agents;
 pub mod call;
+pub mod confirm;
 pub mod contract;
 pub mod done;
 pub mod key;
 pub mod kitchen;
 pub mod log;
+pub mod pairing;
 pub mod server;
 pub mod tree;
 pub mod watch;
@@ -34,6 +36,9 @@ pub const SCAN_EVERY: Duration = Duration::from_secs(60);
 /// How often `kitchen status` is read.
 pub const STATUS_EVERY: Duration = Duration::from_secs(10);
 
+/// How often the node tries its locked Keychain again.
+pub const KEY_RETRY: Duration = Duration::from_secs(15);
+
 pub use contract::Machine;
 
 /// What every connection to `yoked` shares.
@@ -44,6 +49,8 @@ pub struct Shared {
     pub path: String,
     /// How long a stopped agent's processes get to exit before they are killed.
     pub grace: Duration,
+    /// The person's Touch ID or password confirm, asked before pairing and raising an agent.
+    pub confirm: Arc<dyn confirm::Confirm>,
 }
 
 impl Shared {
@@ -100,6 +107,12 @@ pub fn run(
 ) -> (State, String) {
     match method {
         "agent.start" => start_agent(shared, id, params),
+        "node.pair" | "node.paired" | "node.unpaired" => {
+            match node_pairing(shared, method, params) {
+                Ok(text) => (State::Done, text),
+                Err(e) => (State::Failed, e),
+            }
+        }
         "agent.stop" => {
             let agent = params.get("agent").and_then(Value::as_str).unwrap_or("");
             stop_agent(shared, agent)
@@ -139,6 +152,56 @@ pub fn run(
             }
         }
         other => server::run(other, shared.kitchen.as_ref()),
+    }
+}
+
+/// `node.pair`, `node.paired` and `node.unpaired`, with the server unlocked while the person
+/// answers the confirm.
+fn node_pairing(
+    shared: &Arc<Shared>,
+    method: &str,
+    params: &Map<String, Value>,
+) -> Result<String, String> {
+    let (key, dir) = {
+        let s = shared.lock();
+        (s.signer(), s.dir().to_path_buf())
+    };
+    match method {
+        "node.pair" => {
+            let hardware = pairing::hardware_uuid()?;
+            pairing::pair(&*key?, shared.confirm.as_ref(), &hardware, params)
+        }
+        "node.paired" => pairing::paired(&*key?, &dir, params).map(|p| p.node),
+        _ => pairing::unpaired(&dir).map(|()| String::new()),
+    }
+}
+
+/// Read the node's key from the login Keychain, never asking the person: while it is locked,
+/// wait and say so, and try again every `every`.
+pub fn key_loop(shared: &Shared, every: Duration, quit: &AtomicBool) {
+    let mut said = false;
+    while !quit.load(Ordering::SeqCst) {
+        match key::NodeKey::load() {
+            Ok(k) => {
+                let mut s = shared.lock();
+                s.set_key(k.public().to_string());
+                s.node_key = server::KeyState::Ready(Arc::new(k));
+                return;
+            }
+            Err(key::KeyError::Locked) => {
+                if !said {
+                    eprintln!("yoked: {}", server::LOCKED);
+                    said = true;
+                }
+                shared.lock().node_key = server::KeyState::Locked;
+                std::thread::sleep(every);
+            }
+            Err(key::KeyError::Failed(e)) => {
+                eprintln!("yoked: {e}");
+                shared.lock().node_key = server::KeyState::Failed(e);
+                return;
+            }
+        }
     }
 }
 

@@ -65,6 +65,7 @@ fn node(yoke: &Path, kitchen: Arc<StandInKitchen>, timing: Timing) -> Node {
             std::env::var("PATH").unwrap_or_default()
         ),
         grace: Duration::from_millis(500),
+        confirm: Arc::new(super::confirm::StandIn::new(true)),
     });
     let dir = yoke.join("yoked");
     let l = call::listen(&dir).unwrap();
@@ -933,4 +934,57 @@ fn agents_get_the_login_path_else_the_nodes_own_then_the_tools() {
     // A login shell's PATH comes first: here sh, which prints the PATH it was given.
     let p = super::agents_path("/bin/sh", "/from-node:/usr/bin:/bin", "/k");
     assert!(p.ends_with(":/k") && p.contains("/usr/bin"), "{p}");
+}
+
+#[test]
+fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let mut c = Client::connected(&n);
+    let nonce = "B".repeat(43);
+    let pair = json!({"user": "user_abc", "nonce": nonce});
+    let r = c.ask("p1", "node.pair", pair.clone());
+    assert!(
+        body(&r)["error"]
+            .as_str()
+            .unwrap()
+            .contains("still reading its key"),
+        "{r:?}"
+    );
+
+    n.shared.lock().node_key = super::server::KeyState::Locked;
+    let r = c.ask("p2", "node.pair", pair.clone());
+    assert_eq!(body(&r)["error"], super::server::LOCKED);
+    let r = c.ask("s0", "node.status", json!({}));
+    assert_eq!(body(&r)["key"], "locked");
+
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let r = c.ask("x1", "stop", json!({}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let r = c.ask("p3", "node.pair", pair.clone());
+    assert_eq!(body(&r)["error"], STOPPED);
+    let r = c.ask("x2", "resume", json!({}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+
+    let r = c.ask("p4", "node.pair", pair.clone());
+    let signed: Value = serde_json::from_str(body(&r)["result"].as_str().unwrap()).unwrap();
+    assert_eq!(signed["key"], key.public());
+    // The same id again gets what it got, and never asks the person twice.
+    let again = c.ask("p4", "node.pair", pair);
+    assert_eq!(body(&again)["result"], body(&r)["result"]);
+
+    let saved = json!({"server": "https://yoke.is", "user": "user_abc", "node": key.id()});
+    let r = c.ask("p5", "node.paired", saved);
+    assert_eq!(body(&r)["result"], key.id());
+    let r = c.ask("s1", "node.status", json!({}));
+    assert_eq!(body(&r)["paired"]["node"], key.id());
+    let r = c.ask("p6", "node.unpaired", json!({}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let r = c.ask("s2", "node.status", json!({}));
+    assert_eq!(body(&r)["paired"], Value::Null);
 }
