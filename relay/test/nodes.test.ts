@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { BASE, call, mockClerk, person, type Msg, type Someone } from "./projectFixture";
 import { connect, machine, nodeKey, pair, upgrade } from "./nodeFixture";
 import worker, { type Env } from "../src/index";
-import { pairing, timing } from "../src/nodes";
+import { connecting, pairing, serverOrigin, timing } from "../src/nodes";
 
 beforeEach(mockClerk);
 
@@ -99,6 +99,22 @@ describe("a node's connection", () => {
     const again = await connect(ana.user, node.id, k);
     await again.until("hello");
     expect(await conn.closed).toBe(4009);
+  });
+
+  it("refuses its challenge signed for another server, so no server can sign in here as the node", async () => {
+    const ana = await person("ana"), k = await nodeKey();
+    const { body: { node } } = await pair(ana, k);
+    // The node dialed another server, which passed on the challenge it got from this one.
+    expect(await (await connect(ana.user, node.id, k, ana.user, "https://evil.example")).closed).toBe(4001);
+    expect((await listed(ana))[0]).toMatchObject({ online: false, seen: null });
+    // src-tauri/src/yoked/pairing.rs `connecting` gives the same text.
+    expect(connecting("https://yoke.is", "user_abc", "n-0123456789abcdef", "nonce")).toBe("yoke-node-connect/1\nhttps://yoke.is\nuser_abc\nn-0123456789abcdef\nnonce");
+  });
+
+  it("is named by NODE_SERVER_ORIGIN where that is set, whatever host a caller asks for", () => {
+    const asked = new Request("http://evil.example/api/nodes/connect?user=user_abc");
+    expect(serverOrigin(asked, {})).toBe("http://evil.example");
+    expect(serverOrigin(asked, { NODE_SERVER_ORIGIN: "https://Yoke.example/" })).toBe("https://yoke.example");
   });
 
   it("is offline after 45 seconds without a ping, and each ping keeps it online", async () => {

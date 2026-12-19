@@ -4,14 +4,16 @@
 // event loop with one. It signs in as the control connection does, with the node's key.
 
 import { DurableObject } from "cloudflare:workers";
-import type { NodeHub } from "./nodes";
+import { serverOrigin, type NodeHub } from "./nodes";
 
 export interface NodeDataEnv {
   NODES?: DurableObjectNamespace<NodeHub>;
   AUTH_TIMEOUT_MS?: string;
+  NODE_SERVER_ORIGIN?: string;
 }
 
-export const dataConnecting = (user: string, node: string, nonce: string) => `yoke-node-data/1\n${user}\n${node}\n${nonce}`;
+/** What a node signs to open it, naming the server it dialed as `connecting` does. */
+export const dataConnecting = (server: string, user: string, node: string, nonce: string) => `yoke-node-data/1\n${server}\n${user}\n${node}\n${nonce}`;
 
 /** The data connection of `node`, one of `user`'s: named so only that node's connections meet in it. */
 export const dataName = (env: { NODES: DurableObjectNamespace<NodeHub> }, user: string, node: string) => `${env.NODES.idFromName(user)}/${node}`;
@@ -20,7 +22,7 @@ export const dataName = (env: { NODES: DurableObjectNamespace<NodeHub> }, user: 
 export const PART_BYTES = 1024 * 1024;
 const AUTH_TIMEOUT_MS = 5000;
 
-interface Attachment { user: string; node: string; nonce: string; deadline: number; authed?: true; closed?: true }
+interface Attachment { server: string; user: string; node: string; nonce: string; deadline: number; authed?: true; closed?: true }
 
 export class NodeData extends DurableObject<NodeDataEnv> {
   async fetch(request: Request): Promise<Response> {
@@ -31,7 +33,7 @@ export class NodeData extends DurableObject<NodeDataEnv> {
     this.ctx.acceptWebSocket(server);
     const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
     const deadline = Date.now() + (Number(this.env.AUTH_TIMEOUT_MS) || AUTH_TIMEOUT_MS);
-    server.serializeAttachment({ user, node, nonce, deadline } satisfies Attachment);
+    server.serializeAttachment({ server: serverOrigin(request, this.env), user, node, nonce, deadline } satisfies Attachment);
     server.send(JSON.stringify({ type: "challenge", nonce }));
     await this.ctx.storage.setAlarm(deadline);
     return new Response(null, { status: 101, webSocket: client });
@@ -48,7 +50,7 @@ export class NodeData extends DurableObject<NodeDataEnv> {
         // Refused below.
       }
       const hub = this.env.NODES;
-      const ok = msg?.type === "auth" && !!hub && (await hub.get(hub.idFromName(att.user)).admits(att.node, dataConnecting(att.user, att.node, att.nonce), msg.sig));
+      const ok = msg?.type === "auth" && !!hub && (await hub.get(hub.idFromName(att.user)).admits(att.node, dataConnecting(att.server, att.user, att.node, att.nonce), msg.sig));
       if (!ok) return shut(ws, 4001, "unauthorized");
       if ((ws.deserializeAttachment() as Attachment).closed) return;
       for (const old of this.open()) shut(old, 4009, "replaced");

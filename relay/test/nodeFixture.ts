@@ -26,8 +26,8 @@ export async function pair(who: Someone, k: Key, mac = machine(), signAs = who.u
   return call(who, "POST", "/api/nodes", { key: k.key, machine: mac, name: "Ana's MacBook", nonce, sig: await k.sign(pairing(signAs, nonce, mac, k.key)) });
 }
 
-/** A node's control connection, signed in with `k` as node `node` of `user`. */
-export async function connect(user: string, node: string, k: Key, signAs = user) {
+/** A node's control connection, signed in with `k` as node `node` of `user`, dialed as `server`. */
+export async function connect(user: string, node: string, k: Key, signAs = user, server = BASE) {
   const res = await SELF.fetch(`${BASE}/api/nodes/connect?user=${user}`, { headers: upgrade() });
   expect(res.status).toBe(101);
   const ws = res.webSocket!;
@@ -42,7 +42,7 @@ export async function connect(user: string, node: string, k: Key, signAs = user)
     return m;
   }, { timeout: 3000, interval: 10 });
   const { nonce } = await until("challenge");
-  ws.send(JSON.stringify({ type: "auth", node, sig: await k.sign(connecting(signAs, node, nonce)) }));
+  ws.send(JSON.stringify({ type: "auth", node, sig: await k.sign(connecting(server, signAs, node, nonce)) }));
   return { ws, got, closed, until, send: (m: Msg) => ws.send(JSON.stringify(m)) };
 }
 

@@ -513,7 +513,9 @@ reads; writes go through the routes above.
 `npm run test:workerd` (`scripts/workerd-local.mjs`) runs the same Worker on the open-source `workerd` binary, with no
 Wrangler, Miniflare or Cloudflare account at run time, and its data in a folder that outlives a restart. The config it writes is
 the starting point for someone hosting their own: seven Durable Object classes, the Clerk settings above as bindings,
-and a disk service. The rate limits (`ROOMS_RL`, `SPEECH_RL`) are Cloudflare's, so a workerd server has none.
+and a disk service. Set `NODE_SERVER_ORIGIN` to the origin nodes dial (`https://yoke.example`): workerd takes any
+`Host` a caller sends, and behind a TLS proxy it sees `http`. The rate limits (`ROOMS_RL`, `SPEECH_RL`) are
+Cloudflare's, so a workerd server has none.
 
 ## Nodes
 
@@ -539,7 +541,9 @@ A revoked key never pairs or connects again. Deleting the account revokes every 
 
 1. The server sends `{"type":"challenge","nonce"}`.
 2. Within 5 s, send `{"type":"auth","node":"<id>","sig"}`, `sig` the node's signature over
-   `yoke-node-connect/1\n<user>\n<node>\n<nonce>`. 4001 for a key that isn't the node's, 4003 for a revoked one.
+   `yoke-node-connect/1\n<server>\n<user>\n<node>\n<nonce>`. `<server>` is the origin the node dialed
+   (`https://yoke.is`), which must be this server's, so no server can pass on another's challenge and sign in there
+   as the node. 4001 for a key that isn't the node's or another server's name, 4003 for a revoked one.
 3. The server answers `{"type":"hello","node","ping_ms","offline_ms"}`.
 4. Send `{"type":"ping"}` every `ping_ms` (default 15 s, `NODE_PING_SECONDS`); each is answered
    `{"type":"pong","at"}`. After `offline_ms` (default 45 s, `NODE_OFFLINE_SECONDS`, never under two pings) with
@@ -567,7 +571,7 @@ told 4003 pairs again with a new key rather than reconnecting. Connecting is lim
 
 Agent output and file transfers go on a connection of their own, served by a Durable Object of its own per node
 (`NodeData`), so a large transfer can't hold up a message or a Stop on the control connection. It signs in the same
-way, signing `yoke-node-data/1\n<user>\n<node>\n<nonce>`; then `{"type":"hello","node","part_bytes"}`. Send a
+way, signing `yoke-node-data/1\n<server>\n<user>\n<node>\n<nonce>`, `<server>` as there; then `{"type":"hello","node","part_bytes"}`. Send a
 transfer in parts of at most `part_bytes` (1 MiB); each is answered `{"type":"ack","bytes"}`, and a larger one
 closes the socket with 1009. Nothing on the server reads the parts yet. Revoking the node closes it with 4003;
 a new one closes the one before with 4009.
