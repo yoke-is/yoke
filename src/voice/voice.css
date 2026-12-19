@@ -107,3 +107,9 @@
 .vc-listen[data-tone="responding"] .vc-level i.on, .vc-listen[data-tone="responding"] .vc-dot { background: var(--vc-ink); box-shadow: none; }
 .vc-mute { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 24px; height: 22px; padding: 3px; border: 0; border-radius: 4px; background: transparent; color: var(--vc-ink); }
 .vc-mute:hover { background: var(--side, #f3f2ee); }
+/* An agent's @name in the draft draws as its pill in a sent message: its runtime's icon and its
+   name in monospace. The box and the ghost's copy share these, so the live words stay at the draft's end. */
+.vc-mark.agent-mention { font: 500 12px/1 ui-monospace, "SF Mono", monospace; white-space: nowrap; }
+.vc-mark.agent-mention .kind { display: inline-block; width: 12px; height: 12px; margin-right: 4px; vertical-align: -1px; }
+.vc-mark.agent-mention .kind svg { display: block; width: 100%; height: 100%; }
+.vc-text .vc-mark.agent-mention .kind { color: var(--idle); }

@@ -16,7 +16,7 @@ import { MODES, VoiceController, LEVEL_HISTORY, type Prefs, type VoiceView } fro
 import { BACKGROUND, OUTPUT_PAUSED, SPEAK_TIP, banner, barHeights, barState, heldLine, MODE_LABEL, modeDisabledReason } from "./present";
 import { bindPushToTalk } from "./pushToTalk";
 import { bridgeFnKey, holdFnFor, talkKeyShort, TALK_KEY_CHANGED } from "./talkKey";
-import { runNodes, textBox, type Run } from "./textBox";
+import { runNodes, textBox, type AgentIcon, type Run } from "./textBox";
 
 const activeControllers = new Set<VoiceController>();
 const shortcutRoots = new Set<HTMLElement>();
@@ -51,6 +51,8 @@ export interface VoiceComposerOptions {
    *  `code` and `tick` ones as code and its dimmed backticks, `quote` ones (with their `>` marked)
    *  as a quote. The runs' texts must join back into the draft. */
   marks?: (draft: string) => Run[];
+  /** The icon an agent's pill in the draft shows for what runs it. */
+  agentIcon?: AgentIcon;
 }
 
 export interface VoiceComposer {
@@ -134,7 +136,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   heldEl.hidden = true;
 
   const box = el("div", "vc-box");
-  const text = textBox({ label: "Message", className: "vc-text", marks: opts.marks });
+  const text = textBox({ label: "Message", className: "vc-text", marks: opts.marks, icon: opts.agentIcon });
   text.placeholder = opts.placeholder ?? "Message";
   const row = el("div", "vc-row");
   const modes = el("div", "vc-modes", { role: "group", "aria-label": "Input mode" });
@@ -190,7 +192,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     const key = JSON.stringify(runs);
     if (ghostDraft.textContent === text.value && key === drawnMarks) return;
     drawnMarks = key;
-    ghostDraft.replaceChildren(...runNodes(runs));
+    ghostDraft.replaceChildren(...runNodes(runs, opts.agentIcon));
   };
 
   /** Backspace with the caret just after a pill, or inside it, takes the whole name away. */

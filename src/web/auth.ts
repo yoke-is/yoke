@@ -9,6 +9,7 @@ import type { UiError } from "../logic";
 /** Must match SCOPES in src-tauri/src/auth.rs. */
 export const SCOPES = "openid profile email offline_access user:org:read";
 const SIGNED_OUT = "signed out; sign in again";
+const PROJECTS_CHANGED = "Your projects changed since this opened, so nothing was deleted. Look at the list again, then confirm.";
 const ACCOUNT_CHANGED = "A different account is signed in now. Close this and try again.";
 /** sessionStorage keys: the sign-in in flight, and the refresh token. */
 const PENDING = "yoke.pkce";
@@ -254,11 +255,24 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     };
   }
 
-  async function deleteAccount(expected: string) {
+  async function mustBe(expected: string) {
     const who = await whoIs();
     if (!who) throw fail("auth", SIGNED_OUT);
     if (who.user_id !== expected) throw fail("account", ACCOUNT_CHANGED);
-    const r = await reach(`${cfg.relay.replace(/\/$/, "")}/api/account`, { method: "DELETE", headers: { authorization: `Bearer ${await getAccessToken()}` } });
+  }
+
+  /** Reads the relay as `expected`, for Delete account's warning and the copies it offers. */
+  async function read(expected: string, path: string): Promise<unknown> {
+    await mustBe(expected);
+    const r = await reach(`${cfg.relay.replace(/\/$/, "")}${path}`, { method: "GET", headers: { authorization: `Bearer ${await getAccessToken()}` } });
+    if (!r.ok) throw fail("account", "Yoke couldn't read that project. Try again.");
+    return r.json();
+  }
+
+  async function deleteAccount(expected: string, erases: unknown) {
+    await mustBe(expected);
+    const r = await reach(`${cfg.relay.replace(/\/$/, "")}/api/account`, { method: "DELETE", headers: { authorization: `Bearer ${await getAccessToken()}`, "content-type": "application/json" }, body: JSON.stringify({ erases }) });
+    if (r.status === 409) throw fail("account", PROJECTS_CHANGED);
     if (!r.ok) throw fail("account", "Your account couldn't be deleted. Try again.");
     // Clerk deleted the user and its grants with it, so there is nothing left to revoke.
     await ended();
@@ -273,7 +287,13 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       case "auth_sign_in": await beginSignIn(); return new Promise(() => {});
       case "auth_cancel_sign_in": return;
       case "auth_sign_out": await signOut(); return;
-      case "auth_delete_account": return deleteAccount(String(args.expectedUser));
+      case "auth_delete_account": return deleteAccount(String(args.expectedUser), args.erases);
+      case "auth_projects": return ((await read(String(args.expectedUser), "/api/account/projects")) as { projects: unknown }).projects;
+      case "auth_project_read": {
+        const { project, part } = args as { project: string; part: string };
+        if (!/^[0-9a-f]{32}$/.test(project) || !["tasks", "channels", "members", "events"].includes(part)) throw fail("invalid", "That isn't a project.");
+        return read(String(args.expectedUser), `/api/projects/${project}/${part}${part === "events" ? `?since=${Number(args.since)}` : ""}`);
+      }
       default: throw fail("not_in_browser", "This isn't available in the browser. Use Yoke for Mac.");
     }
   }
