@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import { IDBFactory } from "fake-indexeddb";
-import { askForNotifications, mayAskForNotifications, showAppBadge, showBanner, type NotifyEnv } from "./attention";
+import { askForNotifications, mayAskForNotifications, showBanner, showCount, type NotifyEnv } from "./attention";
 import { BrowserStore } from "./store";
 import { createGuestBridge } from "./tauri";
 
@@ -64,14 +64,18 @@ describe("a browser notification for the Mac's banner", () => {
   });
 });
 
-describe("the unread count on an installed web app's icon", () => {
-  it("is set to the count and cleared at none, where the browser has a badge", () => {
+describe("the unread count in the browser", () => {
+  it("is in the tab's title and on an installed app's icon, and goes at none", () => {
     const nav = { setAppBadge: vi.fn(async () => {}), clearAppBadge: vi.fn(async () => {}) };
-    showAppBadge(2, nav);
+    const doc = { title: "Yoke" };
+    showCount(2, doc, nav);
+    expect(doc.title).toBe("(2) Yoke");
     expect(nav.setAppBadge).toHaveBeenCalledWith(2);
-    showAppBadge(0, nav);
+    showCount(null, doc, nav);
+    expect(doc.title).toBe("Yoke");
     expect(nav.clearAppBadge).toHaveBeenCalledOnce();
-    expect(() => showAppBadge(1, {})).not.toThrow();
+    showCount(1, doc, {});
+    expect(doc.title).toBe("(1) Yoke");
   });
 });
 

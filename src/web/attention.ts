@@ -1,6 +1,5 @@
 // What the Mac app's banner and dock badge are in the browser: a browser notification, once the
-// person allowed them, and the unread count on an installed app's icon (the shell puts it in the
-// tab's title, `set_badge` in main.ts).
+// person allowed them, and the unread count in the tab's title and on an installed app's icon.
 
 /** What the window asks for with `notify`: the same banner the Mac shows. */
 export interface WebBanner {
@@ -65,8 +64,11 @@ export async function askForNotifications(env: NotifyEnv = browserNotify()): Pro
 
 type BadgeNav = { setAppBadge?: (n: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
 
-/** The Mac's dock badge on the web app's icon, where the browser shows one (an installed web app). */
-export function showAppBadge(count: number, nav: BadgeNav = navigator as BadgeNav) {
-  const done = count > 0 ? nav.setAppBadge?.(count) : nav.clearAppBadge?.();
+/** The Mac's dock badge in the browser, for the window's `set_badge`: the count in the tab's
+ *  title, as "(3) Yoke", and on the app's icon where the browser shows one (an installed web app). */
+export function showCount(count: unknown, doc: { title: string } = document, nav: BadgeNav = navigator as BadgeNav) {
+  const n = Number(count);
+  doc.title = n > 0 ? `(${n}) Yoke` : "Yoke";
+  const done = n > 0 ? nav.setAppBadge?.(n) : nav.clearAppBadge?.();
   void done?.catch(() => {});
 }
