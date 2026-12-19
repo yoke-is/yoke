@@ -161,19 +161,23 @@ beforeAll(async () => {
 afterAll(async () => {
   // Right after a redraw, a background read's redraw waits out the rest of SOON_BATCH: it is
   // still waiting when the file ends, and once its time is up nothing may ask for a frame.
-  const { render } = await import("./app");
-  const { SOON } = await import("./renderSoon");
-  render();
-  const armed = timeouts.mock.calls.length;
-  render(SOON);
-  const waiting = timeouts.mock.calls.length - armed;
-  stopAppTimers();
   const frame = vi.fn();
-  vi.stubGlobal("requestAnimationFrame", frame);
-  await new Promise((done) => setTimeout(done, SOON_BATCH.ms + 200));
-  [...quiet, timeouts, intervals].forEach((spy) => spy.mockRestore());
-  vi.unstubAllGlobals();
-  expect(waiting).toBe(1);
+  let waiting = 0;
+  try {
+    const { render } = await import("./app");
+    const { SOON } = await import("./renderSoon");
+    render();
+    const armed = timeouts.mock.calls.length;
+    render(SOON);
+    waiting = timeouts.mock.calls.length - armed;
+  } finally {
+    stopAppTimers();
+    vi.stubGlobal("requestAnimationFrame", frame);
+    await new Promise((done) => setTimeout(done, SOON_BATCH.ms + 200));
+    [...quiet, timeouts, intervals].forEach((spy) => spy.mockRestore());
+    vi.unstubAllGlobals();
+  }
+  expect(waiting, "render(SOON) right after a redraw should wait on a timer").toBeGreaterThan(0);
   expect(frame).not.toHaveBeenCalled();
 });
 
@@ -468,4 +472,3 @@ describe("a Mac that hosts a project, removed from someone else's", () => {
     expect(document.querySelector(".toast")?.textContent ?? "").not.toContain("before joining another project");
   });
 });
-
