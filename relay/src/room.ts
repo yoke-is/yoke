@@ -4,7 +4,7 @@ import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
 import { EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch, readEpochs, readKeyRows, writeKeyRows } from "./roomKeys";
-import { ProjectLog, eraseLog, Refused, authored, type Answer, type Event, type LogEnv } from "./projectLog";
+import { ProjectLog, eraseLog, Refused, authored, type Answer, type Author, type Event, type LogEnv } from "./projectLog";
 import { cleanName } from "./text";
 import { invitedAt } from "./projects";
 import { webAppForRelay } from "./join";
@@ -89,6 +89,8 @@ export const INVITE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 /** Cleanup waits this long past the first item due, so one wake-up removes a batch rather than one row. */
 export const CLEANUP_SLACK_MS = 60 * 60 * 1000;
 export const MAX_BODY = 256 * 1024;
+/** One batch of an import. */
+const IMPORT_BODY = 2 * 1024 * 1024;
 /** How long a Clerk membership lookup is trusted before it is asked again. */
 export const MEMBER_TTL_MS = 5 * 60 * 1000;
 /** When Clerk can't be reached, how soon an open socket's membership is asked again. */
@@ -858,7 +860,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** The log of a project that has used it, or undefined: asking must not make one in every room. */
   private openLog(): ProjectLog | undefined {
-    return this.projectLog ?? (this.exists() && this.has("SELECT 1 FROM requests LIMIT 0") ? this.log : undefined);
+    return this.projectLog ?? (this.exists() && this.has("SELECT 1 FROM events LIMIT 0") ? this.log : undefined);
   }
 
   /** What `user` may do in the project now: the creator and invited Owners everything, undefined for
@@ -905,7 +907,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (path === "/join" && method === "POST") return this.join(request);
     const caller = await this.caller(request);
     if (caller instanceof Response) return caller;
-    const read = method === "GET" ? null : await jsonWithin<unknown>(request, MAX_BODY);
+    const read = method === "GET" ? null : await jsonWithin<unknown>(request, path === "/import" ? IMPORT_BODY : MAX_BODY);
     if (read instanceof Response) return read;
     // No await from here on, so a Remove or a new role that landed meanwhile counts.
     const role = this.access(caller.user);
@@ -938,9 +940,15 @@ export class Room extends DurableObject<RoomEnv> {
       if (method !== "GET") await this.schedule();
       return json(body, status);
     } catch (e) {
-      if (e instanceof Refused) return error(e.code, e.status);
+      if (e instanceof Refused) return json({ error: e.code, ...(e.task && { task: e.task }) }, e.status);
       throw e;
     }
+  }
+
+  /** Moving a project's tasks here from bd is its creator's alone, and happens once. */
+  private mayImport(user: string) {
+    if (user !== this.meta("owner")) throw new Refused("host_only", 403);
+    if (this.meta("tasks_on_server")) throw new Refused("tasks_on_server", 409);
   }
 
   private readProject(path: string, user: string, role: RoomRole, query: URLSearchParams): Answer {
@@ -955,6 +963,10 @@ export class Room extends DurableObject<RoomEnv> {
     if (path === "/requests") return { status: 200, body: { requests: this.log.requests(user), seq: this.log.head() } };
     const channel = /^\/channels\/([\w-]+)\/messages$/.exec(path);
     if (channel) return { status: 200, body: this.log.messages(user, channel[1], seq("before", Number.MAX_SAFE_INTEGER)) };
+    if (path === "/import") {
+      this.mayImport(user);
+      return { status: 200, body: this.log.readImport(seq("after", 0)) };
+    }
     if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), seq: this.log.head() } };
     const task = /^\/tasks\/([\w.-]+)$/.exec(path);
     if (task) return { status: 200, body: this.log.task(task[1]) };
@@ -966,16 +978,10 @@ export class Room extends DurableObject<RoomEnv> {
     const { author, id, fields } = authored(user, body);
     const route = `${method} ${path}`;
     if (route === "POST /import") {
-      if (user !== this.meta("owner")) throw new Refused("host_only", 403);
-      return this.log.once(author, id, () => {
-        const answer = this.log.importTasks(author, fields.tasks);
-        // From here the log holds the project's tasks, so the sealed copy the host's app sent goes
-        // and no other is taken.
-        this.setMeta("tasks_on_server", "1");
-        this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.type') = 'beads'");
-        return answer;
-      });
+      this.mayImport(user);
+      return this.log.once(author, id, () => this.log.stageImport(fields.tasks, fields.first));
     }
+    if (route === "POST /import/finish") return this.finishImport(author, id, fields);
     if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields, (member) => (this.access(member) ?? "viewer") !== "viewer"));
     if (route === "POST /requests/stop") return this.log.once(author, id, () => this.log.stopRequests(author, fields));
     const request = /^PATCH \/requests\/([\w-]+)$/.exec(route);
@@ -1005,6 +1011,25 @@ export class Room extends DurableObject<RoomEnv> {
     if (!run) throw new Refused("not_found", 404);
     if (!this.meta("tasks_on_server")) throw new Refused("tasks_not_here", 409);
     return this.log.once(author, id, run);
+  }
+
+  /** The project's tasks are the log's from here. Only now, with the import compared, does the sealed
+   *  copy the host's app sent go, and no other is taken. */
+  private finishImport(author: Author, id: unknown, fields: Record<string, unknown>): Answer {
+    const head = this.log.head();
+    const answer = this.log.once(author, id, () => {
+      this.mayImport(author.user);
+      const done = this.log.finishImport(author, fields);
+      this.setMeta("tasks_on_server", "1");
+      this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.type') = 'beads'");
+      return done;
+    });
+    if (this.log.head() === head) return answer;
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as Attachment;
+      if (att.log === "live" && att.admitted) this.catchUp(ws, { ...att, since: head });
+    }
+    return answer;
   }
 
   /** The invites to addresses still waiting, newest first. */
