@@ -450,7 +450,7 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 | Route | Result |
 |---|---|
 | `GET /events?since=<seq>` | `{events, seq, more}`: what happened after `since`, at most 500 events or about 1 MB. Ask again from `seq` while `more` |
-| `GET /tasks`, `GET /tasks/<id>` | `{tasks, seq}`: every task, and the number of the newest event they include. `{task, comments}`: one task, with its comments as events |
+| `GET /tasks`, `GET /tasks/<id>` | `{tasks, comments, seq}`: every task, how many comments each one that has any has, by id, and the number of the newest event they include. `{task, changes, comments}`: one task, with its changes and comments as events |
 | `POST /tasks` | 201 `{id, seq}`. Takes `title` and any of `description`, `status`, `issue_type`, `priority`, `assignee`, `labels`, `parent`, `dependencies` (each `{depends_on_id, type}`; `parent` alone says which epic it is in), `close_reason`, `defer_until`, `due_at`, `design`, `notes`, `acceptance_criteria`, `external_ref`, `metadata`. Times are UTC to the second, `2027-01-05T09:00:00Z` |
 | `PATCH /tasks/<id>` | `{id, seq}`. The same fields. With `if_seq`, 409 `changed` unless that is the task's newest change, so two agents can't both claim it |
 | `POST /tasks/<id>/comments` | 201. Takes `text` |
@@ -473,7 +473,7 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 
 **Moving a project here.** The tasks come from bd on the creator's Mac, not from the sealed `beads` frames the room
 holds. The Mac sends them in batches, reads all of them back, compares each with bd, and only then
-finishes. Until then task writes are 409 `tasks_not_here` and nothing is
+finishes (`src-tauri/src/project_tasks.rs`). Until then task writes are 409 `tasks_not_here` and nothing is
 deleted, so a try that fails can be run again. Finishing deletes the sealed `beads` frames and the room
 refuses new ones (`tasks_on_server`), so there is never a second copy here. It happens once, and nothing moves a
 project back. An empty import will do for a new project.

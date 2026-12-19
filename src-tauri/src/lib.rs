@@ -78,6 +78,7 @@ mod presence_media;
 mod preview_cleanup;
 pub mod product_links;
 pub mod products;
+pub mod project_tasks;
 pub mod pull_requests;
 pub mod quote;
 mod readings;

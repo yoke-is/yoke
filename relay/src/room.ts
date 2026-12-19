@@ -977,7 +977,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.mayImport(user);
       return { status: 200, body: this.log.readImport(seq("after", 0)) };
     }
-    if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), seq: this.log.head() } };
+    if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), comments: this.log.commentCounts(), seq: this.log.head() } };
     const task = /^\/tasks\/([\w.-]+)$/.exec(path);
     if (task) return { status: 200, body: this.log.task(task[1]) };
     throw new Refused("not_found", 404);

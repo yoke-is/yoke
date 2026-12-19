@@ -415,10 +415,15 @@ export class ProjectLog {
     return this.sql.exec<{ seq: number; task: string }>("SELECT seq, task FROM tasks ORDER BY rowid").toArray().map(taskOf);
   }
 
-  /** A task with its comments, which live only in the log. */
-  task(id: string): { task: Fields; comments: Event[] } {
-    const comments = this.sql.exec<Row>("SELECT * FROM events WHERE kind = 'comment' AND ref = ? ORDER BY seq", id).toArray().map(eventOf);
-    return { task: this.read(id), comments };
+  /** How many comments each task that has any has. */
+  commentCounts(): Record<string, number> {
+    return Object.fromEntries(this.sql.exec<{ ref: string; n: number }>("SELECT ref, count(*) AS n FROM events WHERE kind = 'comment' GROUP BY ref").toArray().map((r) => [r.ref, r.n]));
+  }
+
+  /** A task with its changes and comments, which live only in the log. */
+  task(id: string): { task: Fields; changes: Event[]; comments: Event[] } {
+    const about = (kind: string) => this.sql.exec<Row>("SELECT * FROM events WHERE kind = ? AND ref = ? ORDER BY seq", kind, id).toArray().map(eventOf);
+    return { task: this.read(id), changes: about("task"), comments: about("comment") };
   }
 
   private read(id: string): Fields & { seq: number } {
