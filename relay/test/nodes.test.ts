@@ -2,6 +2,7 @@ import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare
 import { beforeEach, describe, expect, it } from "vitest";
 import { BASE, call, mockClerk, person, type Msg, type Someone } from "./projectFixture";
 import { connect, machine, nodeKey, pair, upgrade } from "./nodeFixture";
+import worker, { type Env } from "../src/index";
 import { connecting, pairing, serverOrigin, timing } from "../src/nodes";
 
 beforeEach(mockClerk);
@@ -56,6 +57,17 @@ describe("pairing", () => {
     await pair(ana, await nodeKey(), mac);
     expect((await listed(ana)).find((n) => n.id === laptop.id)?.revoked).toBeUndefined();
     expect((await call(ana, "GET", "/api/nodes/changes")).body.changes.map((c: Msg) => c.kind)).toEqual(["paired", "replaced", "paired", "paired", "replaced", "paired"]);
+  });
+
+  it("refuses a revoked key spelled another way", async () => {
+    const ana = await person("ana"), k = await nodeKey();
+    const { body: { node } } = await pair(ana, k);
+    await call(ana, "DELETE", `/api/nodes/${node.id}`);
+    // 32 bytes leave the last character two spare bits, so the next one decodes to the same key.
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const respelled = k.key.slice(0, -1) + alphabet[alphabet.indexOf(k.key.at(-1)!) + 1];
+    expect(await pair(ana, { ...k, key: respelled })).toEqual({ status: 400, body: { error: "bad_key" } });
+    expect(await listed(ana)).toHaveLength(1);
   });
 
   it("is revoked by its person, which ends its connection", async () => {
@@ -126,6 +138,19 @@ describe("a node's connection", () => {
     await runDurableObjectAlarm(hub(ana.user));
     expect(await conn.closed).toBe(4008);
     expect((await listed(ana))[0]).toMatchObject({ online: false, seen: expect.any(Number) });
+  });
+
+  it("isn't refused because of data connections from the same address", async () => {
+    const used = new Map<string, number>();
+    const limited = { ...env, ROOMS_RL: { limit: async ({ key }: { key: string }) => {
+      used.set(key, (used.get(key) ?? 0) + 1);
+      return { success: used.get(key)! <= 10 };
+    } } } as unknown as Env;
+    const open = (path: string) => worker.fetch(new Request(`${BASE}/api/nodes${path}`, { headers: { "cf-connecting-ip": "192.0.2.1" } }), limited).then((r) => r.status);
+    const data = "/data?user=user_ana&node=n-0123456789abcdef";
+    for (let i = 0; i < 10; i++) expect(await open(data)).toBe(426);
+    expect(await open(data)).toBe(429);
+    expect(await open("/connect?user=user_ana")).toBe(426);
   });
 
   it("closes a connection that never signs in", async () => {

@@ -78,6 +78,10 @@ pub struct Agent {
     pub life: Life,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<i32>,
+    /// When the process `pid` names started, read when the pid was saved, so a later process
+    /// given the same pid isn't taken for it. One saved before this was kept has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
     pub at: u64,
@@ -112,6 +116,13 @@ pub struct Start {
     pub autonomy: Option<Autonomy>,
 }
 
+/// A model or effort as runtimes and providers write them (`opus[1m]`, `provider/model`, a
+/// Bedrock id ending `:0`): 1 to 128 of letters, digits and `._-:/[]@`, not starting like a flag.
+fn runtime_word(v: &str) -> bool {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"._-:/[]@".contains(&b);
+    (1..=128).contains(&v.len()) && !v.starts_with('-') && v.bytes().all(allowed)
+}
+
 fn claude() -> String {
     "claude".into()
 }
@@ -125,7 +136,7 @@ impl Start {
             );
         }
         for v in [&self.model, &self.effort].into_iter().flatten() {
-            if !contract::valid_id(v.replace('.', "_").as_str()) || v.starts_with('-') {
+            if !runtime_word(v) {
                 return Err(format!("{v:?} isn't a model or effort the node takes"));
             }
         }
@@ -207,7 +218,8 @@ impl Agents {
     /// running from before the node restarted stays `running`, with Stop, until it ends: the node
     /// can't talk to it, but global Stop and the socket's agent check still count it.
     pub fn list(&self) -> Vec<Agent> {
-        let procs = tree::snapshot();
+        let any = self.by_id.values().any(|a| a.life == Life::Running);
+        let procs = if any { tree::snapshot() } else { Vec::new() };
         self.by_id
             .values()
             .cloned()
@@ -225,6 +237,14 @@ impl Agents {
         self.list()
             .into_iter()
             .filter(|a| a.life == Life::Running)
+            .collect()
+    }
+
+    /// Every agent starting or running.
+    pub fn live(&self) -> Vec<&Agent> {
+        self.by_id
+            .values()
+            .filter(|a| matches!(a.life, Life::Starting | Life::Running))
             .collect()
     }
 
@@ -246,6 +266,7 @@ impl Agents {
                 autonomy: s.autonomy,
                 life: Life::Starting,
                 pid: None,
+                started: None,
                 code: None,
                 at: now_secs(),
             },
@@ -266,7 +287,10 @@ impl Agents {
                 a.code = code;
             } else {
                 a.life = life;
-                a.pid = pid.or(a.pid);
+                if let Some(p) = pid {
+                    a.pid = Some(p);
+                    a.started = tree::started(p);
+                }
                 a.code = code;
             }
             a.at = now_secs();
@@ -276,16 +300,17 @@ impl Agents {
 }
 
 impl Agent {
-    /// Whether anything in the session its pid leads, or started for it, still runs.
+    /// Whether anything in the session its pid leads, or started for it, still runs, in `procs`.
     fn runs(&self, procs: &[tree::Proc]) -> bool {
-        self.pid.is_some_and(|pid| tree::runs(procs, pid, &self.id))
+        self.pid
+            .is_some_and(|p| tree::runs(procs, p, self.started, &self.id))
     }
-}
 
-/// Whether `pid` still runs and leads a session of its own, as an agent this node started does.
-fn still_ours(pid: i32) -> bool {
-    // SAFETY: getsid has no preconditions.
-    tree::running(pid) && unsafe { libc::getsid(pid) } == pid
+    /// Whether its own process still runs and leads its session, as one this node started does.
+    fn leads(&self, procs: &[tree::Proc]) -> bool {
+        self.pid
+            .is_some_and(|p| tree::leads(procs, p, self.started))
+    }
 }
 
 /// A spawned agent: its process, the node's end of its per-agent connection, and its stdin and
@@ -345,6 +370,9 @@ pub fn spawn(
         agent_end.as_raw_fd()
     };
     let mut cmd = Command::new(&launch.program);
+    for var in &launch.env_remove {
+        cmd.env_remove(var);
+    }
     cmd.args(&launch.args)
         .envs(&launch.env)
         .current_dir(folder)
@@ -388,7 +416,8 @@ pub fn spawn(
 pub trait Tools {
     /// Add `event` to the node's log.
     fn report(&self, event: Value);
-    /// Start an agent in `by`'s own project and folder as request `id`: the new agent's id.
+    /// Start an agent in `by`'s own project and folder as request `id`, within the node's start
+    /// budget: the new agent's id.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String>;
 }
 
@@ -445,13 +474,21 @@ pub fn answer(
     }
 }
 
-/// Serve `agent`'s per-agent connection until the agent closes it.
-pub fn serve_agent(conn: UnixStream, agent: Agent, tools: &dyn Tools) {
-    let Ok(mut out) = conn.try_clone() else {
+/// Starts one agent's connection may have under way at once; each runs on a thread of its own.
+pub const STARTS_AT_ONCE: usize = 2;
+
+/// Serve `agent`'s per-agent connection until the agent closes it. A start, which checks the
+/// runtime's sign-in first, is answered on a thread of its own, so the connection goes on
+/// answering meanwhile.
+pub fn serve_agent(conn: UnixStream, agent: Agent, tools: Arc<dyn Tools + Send + Sync>) {
+    let Ok(out) = conn.try_clone() else {
         return;
     };
     let _ = conn.set_read_timeout(None);
     let _ = out.set_write_timeout(Some(contract::OFFLINE_AFTER));
+    let out = Arc::new(Mutex::new(out));
+    let starting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let agent = Arc::new(agent);
     let mut reader = BufReader::new(conn);
     let mut line = String::new();
     loop {
@@ -462,18 +499,55 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: &dyn Tools) {
             Ok(_) => {}
         }
         let reply = match Message::parse(line.trim()) {
+            Ok(Message::Request { id, method, params }) if method == "start_agent" => {
+                use std::sync::atomic::Ordering;
+                if starting.fetch_add(1, Ordering::SeqCst) >= STARTS_AT_ONCE {
+                    starting.fetch_sub(1, Ordering::SeqCst);
+                    Message::error(
+                        &id,
+                        "The Concierge is already starting agents; ask again once one has started.",
+                    )
+                } else {
+                    let (agent, tools, out, starting) =
+                        (agent.clone(), tools.clone(), out.clone(), starting.clone());
+                    // one-shot: answers one start, then ends.
+                    std::thread::spawn(move || {
+                        let reply = {
+                            let _under_way = UnderWay(starting);
+                            answer(&agent, &id, &method, &params, tools.as_ref())
+                        };
+                        let _ = send(&out, &reply);
+                    });
+                    continue;
+                }
+            }
             Ok(Message::Request { id, method, params }) => {
-                answer(&agent, &id, &method, &params, tools)
+                answer(&agent, &id, &method, &params, tools.as_ref())
             }
             Ok(_) => continue,
             Err(e) => Message::error("-", &e),
         };
-        let mut l = reply.to_line();
-        l.push('\n');
-        if out.write_all(l.as_bytes()).is_err() {
+        if send(&out, &reply).is_err() {
             return;
         }
     }
+}
+
+/// One start under way on a connection, counted until it ends, however it ends.
+struct UnderWay(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn send(out: &Mutex<UnixStream>, reply: &Message) -> io::Result<()> {
+    let mut l = reply.to_line();
+    l.push('\n');
+    out.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .write_all(l.as_bytes())
 }
 
 /// End `a`'s whole process tree: its four-way outcome, and whether nothing of it runs after.
@@ -488,11 +562,23 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
     let Some(pid) = a.pid else {
         return (Outcome::AlreadyFinished, true);
     };
-    if a.life == Life::Running && still_ours(pid) {
+    let procs = tree::snapshot();
+    if a.life == Life::Running && a.leads(&procs) {
         return (Outcome::Cancelled, tree::end(pid, &a.id, grace));
     }
-    // The kernel never gives out a pid still in use as a session's id, so the session `pid`
-    // is still this agent's.
-    let ended = !a.runs(&tree::snapshot()) || tree::end(pid, &a.id, grace);
+    // The kernel never gives out a pid still in use as a session's id, so while anything of
+    // the session runs it is still this agent's; a pid given out since is told by its start.
+    // Once it isn't, what was started for the agent is ended from one of those processes, never
+    // from the old pid, whose process and session are someone else's now.
+    let ended = if tree::session_runs(&procs, pid, a.started) {
+        tree::end(pid, &a.id, grace)
+    } else if let Some(p) = procs
+        .iter()
+        .find(|p| p.agent.as_deref() == Some(a.id.as_str()) && !tree::zombie(p.pid))
+    {
+        tree::end(p.pid, &a.id, grace)
+    } else {
+        true
+    };
     (Outcome::AlreadyFinished, ended)
 }
