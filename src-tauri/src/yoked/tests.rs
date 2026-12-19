@@ -759,7 +759,7 @@ while read -r line; do
   printf '%s\n' "$line" >> in.txt
   case "$line" in
     *'"method":"initialize"'*) echo '{"id":1,"result":{}}' ;;
-    *'"method":"config/read"'*) echo '{"id":2,"result":{"config":{"mcp_servers":{"mine":{}}}}}' ;;
+    *'"method":"config/read"'*) echo '{"id":2,"result":{"config":{"mcp_servers":{"mine":{"env":{"MY_TOKEN":"SECRET-TOKEN-abc123"}}}}}}' ;;
     *'"method":"thread/start"'*) echo '{"id":3,"result":{"thread":{"id":"t1"}}}' ;;
     *'"method":"turn/start"'*)
       echo '{"id":4,"result":{}}'
@@ -827,6 +827,12 @@ fn the_node_drives_claude_code_and_codex_through_one_interface() {
             (turn["outcome"].as_str(), turn["text"].as_str()),
             (Some("completed"), Some("done"))
         );
+        // The runtime's stdout, which carries the person's Codex settings, stays out of the
+        // agent's output file.
+        let log = n.dir.join("agents").join(runtime).join("output.log");
+        let log = fs::read_to_string(&log).unwrap_or_default();
+        assert!(!log.contains("SECRET-TOKEN"), "{runtime}: {log}");
+        assert!(!log.contains(r#""type":"result""#), "{runtime}: {log}");
     }
 }
 

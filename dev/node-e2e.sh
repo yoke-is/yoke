@@ -75,7 +75,8 @@ for _ in $(seq 100); do [ -s "$S/work/root.pid" ] && break; sleep 0.1; done
 pids="$(cat "$S/work/root.pid") $(cat "$S/work/child.pid") $(cat "$S/work/own-session.pid")"
 for p in $pids; do kill -0 "$p" || { say "FAIL: $p isn't running"; exit 1; }; done
 say "ok: agent tree running: $pids"
-grep -q '"type":"result"' "$S/.yoke/yoked/agents/e2e-1/output.log" && say "ok: stream-json in agents/e2e-1/output.log"
+if grep -q '"type":' "$S/.yoke/yoked/agents/e2e-1/output.log" 2>/dev/null; then say "FAIL: the agent's stdout is copied to agents/e2e-1/output.log"; exit 1; fi
+say "ok: agents/e2e-1/output.log holds no stdout"
 ev=$(call '{"request":"a1","method":"attach","since":0}' | grep '"agent.report"' || :)
 case "$ev" in *'"agent":"e2e-1"'*'stub reporting'*|*'stub reporting'*'"agent":"e2e-1"'*) say "ok: report came on its own connection: $ev" ;; *) say "FAIL: no report"; exit 1 ;; esac
 
