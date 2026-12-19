@@ -583,7 +583,14 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
   if (shownBy?.dataset.by !== settledBy) {
     shownBy?.remove();
     if (settledBy !== undefined) {
-      const mark = settledNote(p, settledBy, "span", "agent-chat-settled");
+      // The line that settled it is a later line of the same log, so it opens there.
+      const mark = settledNote(p, settledBy, "span", "agent-chat-settled", (id) => {
+        const line = row!.parentElement?.querySelector<HTMLDetailsElement>(`:scope > details[data-msg="${CSS.escape(id)}"]`);
+        if (!line) return;
+        line.open = true;
+        line.scrollIntoView({ block: "nearest" });
+        line.querySelector("summary")?.focus();
+      });
       mark.dataset.by = settledBy;
       summary.append(mark);
       stops();
@@ -598,8 +605,8 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
 }
 
 /** That the question above was settled by its own agent, with the message that settled it. */
-function settledNote(p: Project, by: string, tag: "div" | "span" = "div", cls = "working note settled"): HTMLElement {
-  return h(tag, { class: cls }, "Settled in ", messagePill(by, (key) => showInChat(p.id, key)));
+function settledNote(p: Project, by: string, tag: "div" | "span" = "div", cls = "working note settled", show = (key: string) => showInChat(p.id, key)): HTMLElement {
+  return h(tag, { class: cls }, "Settled in ", messagePill(by, show));
 }
 
 /** A picture's stand-in takes its height only once decoded, and WebKit decodes even a data-URL

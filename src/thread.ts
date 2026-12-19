@@ -786,7 +786,8 @@ export function settledAsks(events: ChatEvent[]): ReadonlyMap<string, string> {
     const asker = finalWordBy(recipients, e);
     if (asker === undefined || !("text" in e)) continue;
     const resolver = by.get(`${asker}\0${e.id}`);
-    if (resolver !== undefined && needsAnswer(e.text) && !settled.has(e.id)) settled.set(e.id, resolver);
+    // A later reply to the same message can't point at itself as what settled it.
+    if (resolver !== undefined && resolver !== e.id && needsAnswer(e.text) && !settled.has(e.id)) settled.set(e.id, resolver);
     for (const line of markerLines(e.text)) {
       const id = RESOLVED.exec(line)?.[1];
       // Walking back, the last one set is the first to settle it.

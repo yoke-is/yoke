@@ -835,6 +835,14 @@ describe("messages that wait on the person's answer", () => {
     expect(settledAsks([toApp, sent("m", 2), reply("c", 3, ask), reply("m", 4, done("c"))]).size).toBe(0);
     expect(settledAsks([sent("m", 1), sent("n", 2), reply("m", 3, ask), reply("n", 4, done("m"))])).toEqual(new Map([["m", "n"]]));
     expect(settledAsks([post("o1", 1, ask), post("o2", 2, done("o1")), post("o3", 3, done("o1"))])).toEqual(new Map([["o1", "o2"]]));
+    // A later reply to the same message doesn't name its own message as what settled it.
+    expect(settledAsks([sent("m", 1), reply("m", 2, ask), reply("m", 3, done("m"))]).size).toBe(0);
+    // In agent chat, a later line from the same agent to the same recipient settles it; another
+    // recipient's, a progress line's or an activity's doesn't.
+    const line = (id: string, at: number, text: string, to = "you", extra: Partial<Extract<ChatEvent, { type: "agent_chat" }>> = {}): ChatEvent => ({ type: "agent_chat", id, at, from: { name: "AD", project: "p" }, to: { name: to, project: "p" }, text, ...extra });
+    expect(settledAsks([line("a1", 1, ask), line("a2", 2, done("a1"))])).toEqual(new Map([["a1", "a2"]]));
+    expect(settledAsks([line("a1", 1, ask), line("a2", 2, done("a1"), "AP")]).size).toBe(0);
+    expect(settledAsks([line("a1", 1, ask), line("a2", 2, done("a1"), "you", { is_final: false })]).size).toBe(0);
     // It stays settled after the person writes again, unlike the waiting count.
     expect(settledAsks([post("o1", 1, ask), sent("x", 2), post("o2", 3, done("o1"))])).toEqual(new Map([["o1", "o2"]]));
   });
