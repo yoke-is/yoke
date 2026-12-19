@@ -508,11 +508,15 @@ fn after_the_import_bd_refuses_writes_and_follows_the_server() {
     assert_eq!(bd.tasks().unwrap()["tt-3"], now["tt-3"]);
 }
 
-/// Gets a task into a locked bd the way `bd import` and `bd dolt pull` do, with no override.
+/// Gets a task into a locked bd behind Yoke's back, as `bd dolt pull` or an older bd's plain
+/// `bd import` can.
 fn slip_in(bd: &Bd, task: &Task, comments: &[Value]) {
     let row = task.to_bd(comments).to_string();
-    bd.run(&["import", "--allow-stale", "-"], Some(&row))
-        .unwrap();
+    bd.run(
+        &["--readonly=false", "import", "--allow-stale", "-"],
+        Some(&row),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -569,7 +573,8 @@ fn nothing_that_is_only_in_bd_goes_unnamed() {
     }
 
     // A renamed task comes back with its comments.
-    bd.run(&["rename", "tt-2", "tt-22"], None).unwrap();
+    bd.run(&["--readonly=false", "rename", "tt-2", "tt-22"], None)
+        .unwrap();
     let done = mirror(&bd, &server, 6).unwrap();
     assert_eq!(
         (done.put_back, done.only_in_bd),
@@ -579,6 +584,23 @@ fn nothing_that_is_only_in_bd_goes_unnamed() {
         bd.tasks().unwrap()["tt-2"].comments,
         before["tt-2"].comments
     );
+    // Renamed again, it comes back again: its comments' ids are taken twice over now.
+    bd.run(&["--readonly=false", "rename", "tt-2", "tt-23"], None)
+        .unwrap();
+    let done = mirror(&bd, &server, 6).unwrap();
+    assert_eq!(
+        (done.put_back, done.only_in_bd),
+        (
+            vec!["tt-2".to_string()],
+            vec!["tt-22".to_string(), "tt-23".to_string()]
+        )
+    );
+    assert_eq!(
+        bd.tasks().unwrap()["tt-2"].comments,
+        before["tt-2"].comments
+    );
+    // And the next pass leaves it be.
+    assert!(mirror(&bd, &server, 6).unwrap().put_back.is_empty());
 }
 
 #[test]
@@ -715,4 +737,44 @@ fn a_whole_tracker_moves_to_a_live_server() {
     assert!(again.contains("tasks_on_server"), "{again}");
     let refused = bd.run(&["create", "x"], None).unwrap_err();
     assert!(refused.contains("read-only"), "{refused}");
+}
+
+#[test]
+fn a_comment_held_by_another_task_gets_an_id_of_its_own() {
+    let c = |text: &str| json!({ "author": "fern", "text": text, "created_at": "2026-12-05T00:00:00Z" });
+    let task = |id: &str, comments: Vec<Value>| Task {
+        id: id.into(),
+        fields: Row::new(),
+        comments,
+    };
+    let ids = |here: &[Task]| {
+        let here: BTreeMap<String, Task> = here
+            .iter()
+            .map(|t| (t.id.clone(), task(&t.id, t.comments.clone())))
+            .collect();
+        let mut said = vec![c("moved"), c("new")];
+        own_ids("tt-2", &mut said, &here);
+        said.iter()
+            .map(|c| c["id"].as_str().map(str::to_string))
+            .collect::<Vec<_>>()
+    };
+    // Held by no other task (or only by its own): bd picks the id.
+    assert_eq!(ids(&[task("tt-2", vec![c("moved")])]), [None, None]);
+    // Held by a task it was renamed to: an id of its own, the same each time, shaped as a UUID.
+    let once = ids(&[task("tt-22", vec![c("moved")])]);
+    assert_eq!(once, ids(&[task("tt-22", vec![c("moved")])]));
+    let id = once[0].clone().expect("an id");
+    assert_eq!(once[1], None);
+    let parts: Vec<usize> = id.split('-').map(str::len).collect();
+    assert_eq!(parts, [8, 4, 4, 4, 12], "{id}");
+    assert!(
+        id.chars().all(|c| c == '-' || c.is_ascii_hexdigit()),
+        "{id}"
+    );
+    // Renamed twice: a different id again.
+    let twice = ids(&[
+        task("tt-22", vec![c("moved")]),
+        task("tt-23", vec![c("moved")]),
+    ]);
+    assert!(twice[0].is_some() && twice[0] != once[0]);
 }
