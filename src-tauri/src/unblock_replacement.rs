@@ -25,26 +25,33 @@ struct Passed {
     hashes: VecDeque<String>,
 }
 
-/// Who wrote the task's latest Unblock, when that is one of the project's agents.
-fn author<'a>(comments: &'a [Comment], agents: &[String]) -> Option<&'a str> {
+/// Who wrote the task's latest Unblock, as the project's roster names them, when that is one of
+/// its agents. Comments come oldest first, as bd lists them.
+fn author<'a>(comments: &[Comment], agents: &'a [String]) -> Option<&'a str> {
     let latest = comments
         .iter()
         .rev()
         .find(|c| c.text.trim_start().starts_with("Unblock:"))?;
     let name = latest.author.trim();
-    (agents.iter().any(|a| a == name) && crate::agents::check_cook(name).is_ok()).then_some(name)
+    (agents.iter())
+        .find(|a| a.eq_ignore_ascii_case(name))
+        .map(String::as_str)
+        .filter(|a| crate::agents::check_cook(a).is_ok())
 }
 
+/// The sweep only reads tasks, never epics, so the id is a task's.
 fn text(task: &str, replacement: &str) -> String {
     let id = task.rsplit('-').next().unwrap_or(task);
     format!(
-        "The review of task-{id} rejected its latest Unblock. Post this as a new comment on it, \
-         saying it supersedes the earlier Unblock (a comment can't be edited):\n\n{replacement}"
+        "The review of task-{id} (bd id {task}) rejected its latest Unblock. Post this as a new \
+         comment on it, saying it supersedes the earlier Unblock (a comment can't be edited):\n\n\
+         {replacement}"
     )
 }
 
-/// Pass on a rejected review's `replacement` for `task`, once per review `hash`. `stopped` is
-/// asked just before the ticket goes: under Stop nothing is sent or remembered.
+/// Pass on a rejected review's `replacement` for `task`, once per review `hash`: to the author of
+/// the latest Unblock, or the chief of staff when that author isn't an agent or can't be sent to.
+/// Under Stop nothing is read, sent or remembered.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pass_on(
     bridge: &KitchenBridge,
@@ -58,15 +65,15 @@ pub(crate) fn pass_on(
 ) -> Result<()> {
     let path = bridge.store().dir().join(FILE);
     let mut passed: Passed = read_json(&path)?.unwrap_or_default();
-    if passed.hashes.iter().any(|h| h == hash) {
+    if passed.hashes.iter().any(|h| h == hash) || stopped() {
         return Ok(());
     }
     let agents: Vec<String> = (bridge.status(project)?.agents.into_iter())
         .map(|a| a.name)
         .collect();
-    let cook = author(comments, &agents).unwrap_or(CHIEF_OF_STAFF);
-    if stopped() {
-        return Ok(());
+    let mut cooks = vec![CHIEF_OF_STAFF];
+    if let Some(author) = author(comments, &agents).filter(|a| *a != CHIEF_OF_STAFF) {
+        cooks.insert(0, author);
     }
     passed.hashes.push_back(hash.to_string());
     while passed.hashes.len() > KEEP {
@@ -74,26 +81,39 @@ pub(crate) fn pass_on(
     }
     write_json(&path, &passed)?;
     let line = text(task, replacement);
-    match bridge.send_yoke_ask(project, cook, &line) {
-        Ok(ticket) => {
-            if let Err(e) = threads.record_notice(project, Some(cook), ticket, &line) {
-                crate::applog::write(&format!(
-                    "Unblock replacement for {task}: sent to {cook}, but the chat couldn't keep it: {e}"
-                ));
+    let mut refused = None;
+    for cook in cooks {
+        if stopped() {
+            break;
+        }
+        match bridge.send_yoke_ask(project, cook, &line) {
+            Ok(ticket) => {
+                if let Err(e) = threads.record_notice(project, Some(cook), ticket, &line) {
+                    crate::applog::write(&format!(
+                        "Unblock replacement for {task}: sent to {cook}, but the chat couldn't keep it: {e}"
+                    ));
+                }
+                return Ok(());
             }
-            Ok(())
-        }
-        Err(BridgeError::NotDelivered(detail)) => {
-            passed.hashes.retain(|h| h != hash);
-            write_json(&path, &passed)?;
-            Err(BridgeError::NotDelivered(detail))
-        }
-        Err(error) => {
-            let said = format!("Yoke may not have told {cook}: {line}");
-            threads.record_notice(project, None, None, &said)?;
-            Err(error)
+            // It may have gone, so it is never sent again.
+            Err(BridgeError::Unconfirmed(detail)) => {
+                let said = format!("Yoke may not have told {cook}: {line}");
+                threads.record_notice(project, None, None, &said)?;
+                return Err(BridgeError::Unconfirmed(detail));
+            }
+            // Certainly not sent: the next one in line is tried.
+            Err(error) => {
+                crate::applog::write(&format!(
+                    "Unblock replacement for {task} to {cook}: {error}"
+                ));
+                refused = Some(error);
+            }
         }
     }
+    // Nothing went: the next sweep tries again.
+    passed.hashes.retain(|h| h != hash);
+    write_json(&path, &passed)?;
+    refused.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -186,13 +206,50 @@ mod tests {
         assert_eq!(asks(&rig).len(), 2, "tried again once it can go");
 
         std::fs::write(rig.dir.path().join("ticket-fails"), "lost\n").unwrap();
-        assert!(pass("h2").is_err());
+        assert!(matches!(pass("h2"), Err(BridgeError::Unconfirmed(_))));
         std::fs::remove_file(rig.dir.path().join("ticket-fails")).unwrap();
         pass("h2").unwrap();
         assert_eq!(
             asks(&rig).len(),
             3,
             "a send that may have gone isn't sent again"
+        );
+    }
+
+    #[test]
+    fn an_author_who_cant_be_sent_to_leaves_it_to_the_chief_of_staff() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","active":null},{"name":"atlas","role":"eng","state":"idle","active":null}]}"#,
+        );
+        let project = rig.project("box", "chef", "/");
+        let threads = Threads::new(rig.bridge.store().dir());
+        // atlas clocked out after the roster was read: kitchen refuses it before queueing.
+        let refused = rig.dir.path().join("ticket-refused");
+        std::fs::write(
+            rig.dir.path().join("ticket-hook"),
+            format!(
+                "if [ \"$5\" = atlas ]; then echo 'ERR_KITCHEN unknown cook atlas' > '{0}'; else rm -f '{0}'; fi\n",
+                refused.display()
+            ),
+        )
+        .unwrap();
+        let comments = [comment("Atlas", "Unblock: old.")];
+        pass_on(
+            &rig.bridge,
+            &threads,
+            &project,
+            "yoke-ab12",
+            "h1",
+            &comments,
+            "Unblock: new.",
+            &|| false,
+        )
+        .unwrap();
+        let to: Vec<String> = asks(&rig).into_iter().map(|(to, _)| to).collect();
+        assert_eq!(
+            to,
+            ["atlas", CHIEF_OF_STAFF],
+            "the author by its roster name, then the chief of staff"
         );
     }
 }
