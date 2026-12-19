@@ -59,6 +59,11 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
         std::env::var("PATH").unwrap_or_default()
     });
     let kitchen: Arc<dyn kitchen::Kitchen> = Arc::new(kitchen::Local { path: path.clone() });
+    let agents_path = yoked::agents_path(
+        &std::env::var("SHELL").unwrap_or_default(),
+        &std::env::var("PATH").unwrap_or_default(),
+        &path,
+    );
     let server = match Server::open(&home.join(".yoke"), kitchen.version()) {
         Ok(s) => s,
         Err(e) => {
@@ -69,7 +74,7 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
     let shared = Arc::new(Shared {
         server: Mutex::new(server),
         kitchen,
-        path,
+        path: agents_path,
         grace: Duration::from_secs(machine.stop_grace_secs.unwrap_or(contract::STOP_GRACE_SECS)),
     });
     static QUIT: AtomicBool = AtomicBool::new(false);

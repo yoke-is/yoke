@@ -52,6 +52,45 @@ impl Shared {
     }
 }
 
+/// The PATH agents start with: the person's login shell's PATH, as Kitchen's agents get it, so
+/// the runtime and the tools its commands run are found where the person installed them; else
+/// `inherited`. Either way followed by `tools`' folders it doesn't already have. A shell other
+/// than sh, bash, zsh or ksh isn't asked.
+pub fn agents_path(shell: &str, inherited: &str, tools: &str) -> String {
+    let known = matches!(
+        Path::new(shell).file_name().and_then(|n| n.to_str()),
+        Some("sh" | "bash" | "zsh" | "ksh")
+    );
+    let login = known
+        .then(|| {
+            let args = ["-lc".to_string(), r#"printf '%s' "$PATH""#.to_string()];
+            crate::exec::run(crate::exec::Spec {
+                program: shell,
+                args: &args,
+                cwd: Path::new("/"),
+                path: inherited,
+                stdin: None,
+                timeout: Duration::from_secs(10),
+            })
+            .ok()
+            .filter(|o| o.success() && !o.stdout.trim().is_empty())
+            .map(|o| o.stdout.trim().to_string())
+        })
+        .flatten();
+    let mut dirs: Vec<&str> = Vec::new();
+    for d in login
+        .as_deref()
+        .unwrap_or(inherited)
+        .split(':')
+        .chain(tools.split(':'))
+    {
+        if !d.is_empty() && !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs.join(":")
+}
+
 /// Run a request [`Server::handle`] took, without the server held: how it ended.
 pub fn run(
     shared: &Arc<Shared>,
