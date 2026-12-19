@@ -619,7 +619,14 @@ fn finish_target(store: &Store, s: &mut Session, token: &str) -> Signin {
         &s.provider,
         folder_email(&s.dir),
         token,
-        account_launch::store_token,
+        |id, label, token| {
+            account_launch::store_token(id, label, token)?;
+            // A renewal whose switch then fails still has this token, so its date counts now.
+            if let Err(e) = accounts::note_token_filed(store, id) {
+                eprintln!("account sign-in: recording when {id}'s token was filed: {e}");
+            }
+            Ok(())
+        },
         |id| accounts::use_token(store, id),
         account_launch::delete_token,
     );
@@ -727,14 +734,16 @@ pub fn code(code: &str) -> io::Result<()> {
 /// stopped using a token.
 pub fn cancel_for(id: &str) {
     let mut g = lock();
-    if g.as_ref()
-        .and_then(|s| s.target.as_ref())
-        .is_some_and(|t| t.id == id)
-    {
+    if is_for(g.as_ref().and_then(|s| s.target.as_ref()), id) {
         if let Some(s) = g.take() {
             forget_folder(s);
         }
     }
+}
+
+/// Whether a sign-in for `target` is one for saved account `id`: a new account's isn't.
+fn is_for(target: Option<&Account>, id: &str) -> bool {
+    target.is_some_and(|t| t.id == id)
 }
 
 /// Stop the sign-in, if one is running, and forget what it made.
@@ -871,6 +880,27 @@ mod tests {
         assert!(
             matches!(end, Signin::Failed { ref message, .. } if message == "kitchen.json is read-only")
         );
+    }
+
+    #[test]
+    fn stopping_a_token_cancels_only_a_sign_in_for_that_account() {
+        let acc = |id: &str| Account {
+            id: id.into(),
+            provider: "claude".into(),
+            label: id.into(),
+            dir: format!("/acc/{id}"),
+            expected_email: None,
+            keychain: true,
+            keeps_folder: true,
+            token_filed_at: None,
+            keep_duplicate: false,
+            trust_projects: None,
+            trusted: Vec::new(),
+        };
+        assert!(is_for(Some(&acc("01w")), "01w"));
+        assert!(!is_for(Some(&acc("01x")), "01w"));
+        // Signing in to a new account is never one for a saved account.
+        assert!(!is_for(None, "01w"));
     }
 
     #[test]

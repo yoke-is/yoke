@@ -1112,15 +1112,17 @@ pub fn stop_token(store: &Store, id: &str) -> io::Result<Account> {
         store,
         id,
         &crate::account_launch::kitchen_root(),
+        crate::account_signin::cancel_for,
         crate::account_launch::delete_token,
     )
 }
 
-/// [`stop_token`] with kitchen's root folder and the Keychain delete passed in.
+/// [`stop_token`] with kitchen's root folder, the sign-in cancel and the Keychain delete passed in.
 fn stop_token_in(
     store: &Store,
     id: &str,
     kitchen_root: &Path,
+    cancel_signin: impl FnOnce(&str),
     delete_token: impl FnOnce(&str),
 ) -> io::Result<Account> {
     let acc = switch_login(store, id, kitchen_root, |acc| {
@@ -1133,6 +1135,8 @@ fn stop_token_in(
                 ),
             ));
         }
+        // A token sign-in still running for it would file a token and switch it back.
+        cancel_signin(&acc.id);
         let mut after = acc.clone();
         after.keychain = false;
         after.keeps_folder = false;
@@ -1160,7 +1164,10 @@ fn switch_login(
     let put_back = |e: io::Error| {
         if moves {
             if let Err(back) = reroute(store, &after, &before, kitchen_root) {
-                eprintln!("accounts: putting {id}'s agent routes back: {back}");
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!("{e}; and Yoke couldn't put the agents' routes back: {back}"),
+                ));
             }
         }
         Err(e)
@@ -1190,7 +1197,20 @@ fn switch_login(
     }
     log_token(store, id, &after.label, action);
     forget_sign_in(id);
-    find(store, id)
+    // Saved and logged: from here the change stands, so no later read can turn it into a failure.
+    Ok(after)
+}
+
+/// Record that a token was filed for account `id` just now, as soon as the Keychain holds it, so
+/// its end date counts from the new token even if switching the account onto it then fails.
+pub fn note_token_filed(store: &Store, id: &str) -> io::Result<()> {
+    let _g = store.lock();
+    let mut a = load(store)?;
+    if let Some(acc) = a.accounts.iter_mut().find(|x| x.id == id) {
+        acc.token_filed_at = Some(now_secs());
+        write_json(&store.dir().join(FILE), &a)?;
+    }
+    Ok(())
 }
 
 fn log_token(store: &Store, id: &str, label: &str, action: &str) {
@@ -2453,7 +2473,16 @@ mod tests {
         // Stop using token is the undo: the folder login and its routes come back, then the
         // token is deleted.
         let mut deleted = Vec::new();
-        let back = stop_token_in(&s, "work", &root, |id| deleted.push(id.to_string())).unwrap();
+        let mut cancelled = Vec::new();
+        let back = stop_token_in(
+            &s,
+            "work",
+            &root,
+            |id| cancelled.push(id.to_string()),
+            |id| deleted.push(id.to_string()),
+        )
+        .unwrap();
+        assert_eq!(cancelled, ["work"]);
         assert_eq!(back, before);
         assert_eq!(find(&s, "work").unwrap(), before);
         assert_eq!(deleted, ["work"]);
@@ -2472,29 +2501,56 @@ mod tests {
         );
     }
 
+    /// Makes `dir` read-only until dropped, so a test that fails midway still leaves it
+    /// deletable. `None` when this process can write there anyway (running as root).
+    struct ReadOnly(PathBuf);
+
+    impl ReadOnly {
+        fn new(dir: &Path) -> Option<ReadOnly> {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let probe = dir.join(".probe");
+            std::fs::write(&probe, "").unwrap();
+            let root = std::fs::metadata(&probe).unwrap().uid() == 0;
+            std::fs::remove_file(&probe).unwrap();
+            if root {
+                return None;
+            }
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+            Some(ReadOnly(dir.to_path_buf()))
+        }
+    }
+
+    impl Drop for ReadOnly {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
     #[test]
     fn a_failed_reroute_changes_nothing_deletes_no_token_and_can_be_tried_again() {
-        use std::os::unix::fs::PermissionsExt;
         let (d, s) = store();
         logins(&s, &[("work", "w@x.com", None)]);
         let before = find(&s, "work").unwrap();
         let root = d.path().join("kroot");
         let old = crate::account_launch::launcher_of(&s, &before);
         crate::account_launch::set_kitchen_account(&root, &before, &old).unwrap();
-        let lock = |mode| std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode));
         // kitchen.json can't be rewritten: taking the token changes nothing and logs nothing.
-        lock(0o500).unwrap();
+        let Some(locked) = ReadOnly::new(&root) else {
+            eprintln!("skipped: root can write a read-only folder");
+            return;
+        };
         assert!(use_token_in(&s, "work", &root).is_err());
-        lock(0o700).unwrap();
+        drop(locked);
         assert_eq!(find(&s, "work").unwrap(), before);
         assert!(!s.dir().join(TOKEN_LOG).exists());
         let on = use_token_in(&s, "work", &root).unwrap();
         assert!(on.keychain && on.token_filed_at.is_some());
         // Stopping fails the same way: the token stays, the account stays on it, and a retry works.
-        lock(0o500).unwrap();
+        let locked = ReadOnly::new(&root);
         let mut deleted = 0;
-        assert!(stop_token_in(&s, "work", &root, |_| deleted += 1).is_err());
-        lock(0o700).unwrap();
+        assert!(stop_token_in(&s, "work", &root, |_| {}, |_| deleted += 1).is_err());
+        drop(locked);
         assert_eq!(deleted, 0);
         assert_eq!(find(&s, "work").unwrap(), on);
         let kj: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
@@ -2503,11 +2559,57 @@ mod tests {
             serde_json::json!(crate::account_launch::launcher_of(&s, &on))
         );
         assert_eq!(
-            stop_token_in(&s, "work", &root, |_| deleted += 1).unwrap(),
+            stop_token_in(&s, "work", &root, |_| {}, |_| deleted += 1).unwrap(),
             before
         );
         assert_eq!(deleted, 1);
         assert_eq!(token_log(&s), ["use token", "stop using token"]);
+    }
+
+    #[test]
+    fn a_save_that_fails_after_the_reroute_puts_the_routes_back() {
+        let (d, s) = store();
+        logins(&s, &[("work", "w@x.com", None)]);
+        let before = find(&s, "work").unwrap();
+        let root = d.path().join("kroot");
+        let old = crate::account_launch::launcher_of(&s, &before);
+        crate::account_launch::set_kitchen_account(&root, &before, &old).unwrap();
+        // The launcher is in place, so the reroute writes only kitchen's folder; the accounts
+        // file, in Yoke's folder, can't be saved.
+        crate::account_launch::install_launcher(&s).unwrap();
+        let Some(locked) = ReadOnly::new(s.dir()) else {
+            eprintln!("skipped: root can write a read-only folder");
+            return;
+        };
+        assert!(use_token_in(&s, "work", &root).is_err());
+        drop(locked);
+        let kj: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+        assert_eq!(kj["accounts"]["work"]["launcher"], serde_json::json!(old));
+        assert_eq!(find(&s, "work").unwrap(), before);
+        assert!(!s.dir().join(TOKEN_LOG).exists());
+    }
+
+    #[test]
+    fn a_renewal_that_couldnt_switch_still_dates_its_new_token() {
+        let (_d, s) = store();
+        logins(&s, &[("tok", "t@x.com", None)]);
+        let mut a = load(&s).unwrap();
+        let t = a.accounts.iter_mut().find(|x| x.id == "tok").unwrap();
+        (t.keychain, t.keeps_folder, t.token_filed_at) = (true, true, Some(1_000));
+        write_json(&s.dir().join(FILE), &a).unwrap();
+        // Filing the new token records its date before any switch is tried.
+        note_token_filed(&s, "tok").unwrap();
+        let filed = find(&s, "tok").unwrap().token_filed_at.unwrap();
+        assert!(filed > 1_000);
+        let now = crate::account_launch::token_ends(1_000) + 1;
+        let views = list_with(&s, &[], |_| Some(Some(1_000)), now).unwrap();
+        let v = views.iter().find(|v| v.account.id == "tok").unwrap();
+        assert!(
+            v.logged_in,
+            "the old token's end doesn't count against the new one"
+        );
+        assert_eq!(v.token_ends, Some(crate::account_launch::token_ends(filed)));
+        assert!(note_token_filed(&s, "nope").is_ok());
     }
 
     #[test]
@@ -2595,12 +2697,13 @@ mod tests {
         write_json(&s.dir().join(FILE), &a).unwrap();
         // An Add agent token has no folder login to go back to; a folder login has no token.
         for id in ["work", "claude-default", "codex-default", "nope"] {
-            let mut deleted = false;
+            // Refused before anything else: no sign-in is cancelled and no token deleted.
+            let touched = std::cell::Cell::new(false);
             assert!(
-                stop_token_in(&s, id, &root, |_| deleted = true).is_err(),
+                stop_token_in(&s, id, &root, |_| touched.set(true), |_| touched.set(true)).is_err(),
                 "{id}"
             );
-            assert!(!deleted, "{id}");
+            assert!(!touched.get(), "{id}");
         }
         assert!(find(&s, "work").unwrap().keychain);
         assert!(!s.dir().join(TOKEN_LOG).exists());

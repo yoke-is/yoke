@@ -5458,8 +5458,6 @@ async fn account_remove(b: State<'_, Bridge>, id: String) -> R<()> {
 #[tauri::command]
 async fn account_stop_token(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| {
-        // A token sign-in still running for it would file a token and switch it back.
-        account_signin::cancel_for(&id);
         accounts::stop_token(b.store(), &id)?;
         Ok(())
     })

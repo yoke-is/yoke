@@ -222,8 +222,8 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, 
   return el;
 }
 
-function btn(label: string, onClick: () => void, cls = "", title = ""): HTMLButtonElement {
-  const b = h("button", { type: "button", class: cls, ...(title ? { title } : {}) }, label);
+function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
+  const b = h("button", { type: "button", class: cls }, label);
   b.addEventListener("click", onClick);
   return b;
 }
@@ -304,6 +304,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
     meters,
     spend ? h("p", { class: "muted spend" }, spend) : null,
     token ? h("p", { class: token.warn ? "warn token-line" : "muted token-line" }, token.text) : null,
+    a.keychain ? h("p", { class: "muted token-cancel" }, TOKEN_NOT_CANCELLED) : null,
     trustRow(a, act),
     tapUseful(a)
       ? h("p", { class: "muted" }, `Swarm agents report this account's usage on their own. To also count Claude sessions you start yourself, Yoke can add a status line to ${settingsPath(a)}.`)
@@ -314,7 +315,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       { class: "row" },
       a.sign_in === "out" && !a.pending && !a.keychain ? btn("Sign in again", () => act("account_sign_in_again", { id: a.id }, `Sign in to ${a.label} in the Terminal window that opened, then come back here.`), "sign-in-again") : null,
       offersToken(a) ? btn(a.keychain ? "Renew token" : "Use a one-year token", () => tokens.start(a), "use-token") : null,
-      offersStopToken(a) ? btn("Stop using token", () => act("account_stop_token", { id: a.id }, stoppedTokenText(a)), "stop-token", TOKEN_NOT_CANCELLED) : null,
+      offersStopToken(a) ? btn("Stop using token", () => act("account_stop_token", { id: a.id }, stoppedTokenText(a)), "stop-token") : null,
       tapUseful(a) ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
       a.duplicate_of ? btn("Keep both", () => act("account_keep_duplicate", { id: a.id }, `Kept ${a.label}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,

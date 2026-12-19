@@ -121,7 +121,7 @@ describe("one-year tokens", () => {
       await vi.advanceTimersByTimeAsync(1100);
       expect(panel()?.textContent).toBe("AmForge now runs its agents on a one-year token. The token is for am@example.com. Agents already running switch at their next restart.");
       expect(el.querySelector('.account[data-id="w"] button.use-token')?.textContent).toBe("Renew token");
-      expect(el.querySelector<HTMLButtonElement>('.account[data-id="w"] button.stop-token')?.title).toBe(TOKEN_NOT_CANCELLED);
+      expect(el.querySelector('.account[data-id="w"] .token-cancel')?.textContent).toBe(TOKEN_NOT_CANCELLED);
       // Stop using token is the way back, and says what deleting the token doesn't do.
       saved = false;
       el.querySelector<HTMLButtonElement>('.account[data-id="w"] button.stop-token')!.click();
