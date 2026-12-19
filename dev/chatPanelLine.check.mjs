@@ -92,11 +92,11 @@ try {
       assert.ok(gap >= 16, `${width}x${height}: only ${gap}px of white between the line's end and the shade under it`);
       for (let i = firstShaded + 1; i < column.length; i++) {
         assert.ok(column[i][1] <= column[i - 1][1] + 2, `${width}x${height}: the shade under the line has an edge at ${column[i - 1][0]}px (${column[i - 1][1]}, then ${column[i][1]})`);
-    }
-    const bottom = column[column.length - 1][1];
-    assert.ok(bottom < 240, `${width}x${height}: the shade under the line is too faint at the bottom (${bottom})`);
-    const inPanel = await shade(column[column.length - 1][0], g.panelInner);
-    assert.ok(Math.abs(bottom - inPanel) <= 3, `${width}x${height}: the shade under the line (${bottom}) doesn't match the panel's (${inPanel})`);
+      }
+      const bottom = column[column.length - 1][1];
+      assert.ok(bottom < 240, `${width}x${height}: the shade under the line is too faint at the bottom (${bottom})`);
+      const inPanel = await shade(column[column.length - 1][0], g.panelInner);
+      assert.ok(Math.abs(bottom - inPanel) <= 3, `${width}x${height}: the shade under the line (${bottom}) doesn't match the panel's (${inPanel})`);
     }
     // The panel reaches under the line, but the rail still takes the pointer there.
     const hit = await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.rail'), { x: g.x, y: clear(g.top + (g.end - g.top) * 0.5) });
