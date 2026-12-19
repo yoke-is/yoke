@@ -125,6 +125,7 @@ pub mod task_changes;
 mod task_informed;
 pub mod team;
 pub mod terminal;
+pub mod unblock_replacement;
 pub mod unblocker;
 pub mod updater;
 #[cfg(feature = "voice")]
