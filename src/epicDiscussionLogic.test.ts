@@ -111,6 +111,8 @@ describe("discussionMessage", () => {
     expect(discussionMessage("yoke-7k2", "done yet?", cooks, false, null).message).toBe("re: task-7k2 done yet?");
     // Words opening with a person's name are for them: the holder isn't put ahead of it.
     expect(discussionMessage("yoke-7k2", "@Dana can you check?", cooks, false, "otter").message).toBe("re: task-7k2 @Dana can you check?");
+    // Any opening @name goes as written, as it would in the chat, even one that names nobody.
+    expect(discussionMessage("yoke-7k2", "@otterr check?", cooks, false, "otter").message).toBe("re: task-7k2 @otterr check?");
     // An epic's holder gets it the same way.
     expect(discussionMessage("yoke-ep1", "what's left?", cooks, true, "ash").message).toBe("@ash re: epic-ep1 what's left?");
   });
