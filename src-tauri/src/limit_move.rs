@@ -42,6 +42,10 @@ const RETRY_AFTER: i64 = 60 * 60;
 /// [`Live::log_failure`].
 static TRIED: std::sync::Mutex<BTreeMap<(String, String), String>> =
     std::sync::Mutex::new(BTreeMap::new());
+/// When each agent the watcher let wait for its limit ([`RESETS_SOON`]) is due to work again, by
+/// project and agent. Forgotten once due, so each wait ends in at most one release.
+static WAITED: std::sync::Mutex<BTreeMap<(String, String), i64>> =
+    std::sync::Mutex::new(BTreeMap::new());
 
 /// An agent's usage on its account must be under this for it to take a moved agent.
 const ROOM_BELOW: f64 = 80.0;
@@ -546,19 +550,27 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     let mut soon = BTreeMap::new();
     let mut reset = Vec::new();
     let mine = |c: &Cook| matches!((&c.owner, &me), (Some(o), Some(me)) if same_person(o, me));
+    let mut waited = WAITED.lock().unwrap_or_else(|e| e.into_inner());
     for c in &mut cooks {
         let limit_paused = c.paused.as_deref().is_some_and(is_limit_pause);
-        if kept.contains(&(c.project.clone(), c.name.clone())) || (leave_paused && limit_paused) {
+        let key = (c.project.clone(), c.name.clone());
+        let due = how == "auto" && waited.get(&key).is_some_and(|at| *at <= now);
+        if kept.contains(&key) || (leave_paused && limit_paused) {
             c.kept = true;
-        } else if how == "auto" && !c.lead_stays && mine(c) && has_reset(c, &accts, now) {
-            // Its own account has room again: resumed there, it keeps its conversation.
+        } else if due && !c.lead_stays && mine(c) && has_reset(c, &accts, now) {
+            // Its own account has room again: resumed there, it keeps its conversation. Its wait
+            // is forgotten when that is tried.
             c.kept = true;
             reset.push(c.clone());
+        } else if due {
+            waited.remove(&key);
         } else if let Some(secs) = resets_in(c, &accts, now).filter(|_| how == "auto") {
-            soon.insert((c.project.clone(), c.name.clone()), secs);
+            waited.insert(key.clone(), now + secs);
+            soon.insert(key, secs);
             c.kept = true;
         }
     }
+    drop(waited);
     let paused: Vec<Cook> = cooks
         .iter()
         .filter(|c| how == "auto" && c.paused.as_deref().is_some_and(is_limit_pause))
@@ -571,18 +583,32 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         held = m.held()?;
         cooks.retain(|c| !held.contains(&(c.project.clone(), c.name.clone())));
     }
-    if let Some(c) = reset
+    // One not resumed here (signed out, or the release failed) is moved by the next pass.
+    for c in reset
         .iter()
-        .find(|c| !held.contains(&(c.project.clone(), c.name.clone())))
+        .filter(|c| !held.contains(&(c.project.clone(), c.name.clone())))
     {
         if m.stopped() {
             return Ok(Outcome::Stopped);
         }
-        m.release(c)?;
-        return Ok(Outcome::Released {
-            project: c.project.clone(),
-            cook: c.name.clone(),
-        });
+        let key = (c.project.clone(), c.name.clone());
+        WAITED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        let own = accts.iter().find(|a| a.view.account.id == account_of(c));
+        if own.is_some_and(|a| !matches!(m.signed_in(&a.view), None | Some(SignIn::In))) {
+            continue;
+        }
+        match m.release(c) {
+            Ok(()) => {
+                return Ok(Outcome::Released {
+                    project: c.project.clone(),
+                    cook: c.name.clone(),
+                })
+            }
+            Err(e) => eprintln!("yoke: couldn't resume {} on its own account: {e}", c.name),
+        }
     }
     let switch_at = if how == "auto" { m.switch_at() } else { None };
     // An account whose sign-in has expired takes no agent: one started there stops at once
@@ -2054,13 +2080,15 @@ impl Mover for Live<'_> {
             "{}'s limit reset, so Yoke resumed it on the same account.",
             c.name
         );
-        append(
-            store,
-            &serde_json::json!({
-                "at": now_secs(), "how": REFUSED, "project": c.project, "cook": c.name,
-                "from": account_of(c), "why": "released", "outcome": outcome,
-            }),
-        )
+        let line = serde_json::json!({
+            "at": now_secs(), "how": REFUSED, "project": c.project, "cook": c.name,
+            "from": account_of(c), "why": "released", "outcome": outcome,
+        });
+        // It was released either way: a log that can't be written doesn't undo that.
+        if let Err(e) = append(store, &line) {
+            eprintln!("yoke: couldn't log resuming {}: {e}", c.name);
+        }
+        Ok(())
     }
 
     /// One line per account and reason an hour: the watcher looks every few minutes.
@@ -2863,6 +2891,7 @@ mod tests {
         logged: RefCell<Vec<String>>,
         stays: RefCell<Vec<Stay>>,
         released: RefCell<Vec<String>>,
+        release_fails: bool,
         /// Agents it reports besides its two.
         others: Vec<Cook>,
         move_paused: bool,
@@ -2883,6 +2912,9 @@ mod tests {
             Ok(())
         }
         fn release(&self, c: &Cook) -> Result<()> {
+            if self.release_fails {
+                return Err(failed("kitchen said no"));
+            }
             self.released.borrow_mut().push(c.name.clone());
             Ok(())
         }
@@ -2943,6 +2975,7 @@ mod tests {
             logged: RefCell::default(),
             stays: RefCell::default(),
             released: RefCell::default(),
+            release_fails: false,
             others: Vec::new(),
             move_paused: true,
             kept: BTreeSet::new(),
@@ -3015,27 +3048,56 @@ mod tests {
             );
         }
         // Once the limit it waited for has reset, kitchen still holds the pause: the watcher
-        // resumes it on its own account rather than moving it.
-        let mut f = paused_on(WINDOW);
-        resets(&mut f, &[(99.0, NOW + 60), (100.0, NOW)]);
-        let released = Outcome::Released {
-            project: "p".into(),
-            cook: "eng".into(),
+        // resumes it on its own account rather than moving it, once a wait.
+        let later = NOW + RESETS_SOON;
+        let waits = |f: &mut Fake| {
+            resets(f, &[(100.0, later)]);
+            assert_eq!(move_next(f, NOW, "auto").unwrap(), Outcome::Nothing);
+            resets(f, &[(99.0, later + 60), (100.0, later)]);
         };
-        assert_eq!(move_next(&f, NOW, "auto").unwrap(), released);
-        assert_eq!(*f.released.borrow(), ["eng"]);
+        let released = |cook: &str| Outcome::Released {
+            project: "p".into(),
+            cook: cook.into(),
+        };
+        let mut f = paused_on(WINDOW);
+        waits(&mut f);
+        assert_eq!(move_next(&f, later - 1, "auto").unwrap(), Outcome::Nothing);
+        assert_eq!(move_next(&f, later, "auto").unwrap(), released("eng"));
+        assert_eq!(move_next(&f, later, "auto").unwrap(), released("qa"));
         assert!(f.applied.borrow().is_empty());
-        // Stop, the person's press, or paused agents left alone: no release.
-        f.stop.set(true);
-        assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Stopped);
-        f.stop.set(false);
+        // Still paused after it, it moves as before.
         assert!(matches!(
-            move_next(&f, NOW, "button").unwrap(),
+            move_next(&f, later, "auto").unwrap(),
+            Outcome::Moved { .. }
+        ));
+        assert_eq!(*f.released.borrow(), ["eng", "qa"]);
+        // A release that fails, or its own account signed out: the next pass moves it.
+        for signed_out in [false, true] {
+            let mut f = Fake {
+                release_fails: !signed_out,
+                ..paused_on(WINDOW)
+            };
+            if signed_out {
+                f.expired.insert("claude-default".into());
+            }
+            waits(&mut f);
+            assert_eq!(move_next(&f, later, "auto").unwrap(), Outcome::Nothing);
+            assert!(matches!(
+                move_next(&f, later, "auto").unwrap(),
+                Outcome::Moved { .. }
+            ));
+            assert!(f.released.borrow().is_empty());
+        }
+        // The person's press moves it, and paused agents left alone stay paused.
+        let mut f = paused_on(WINDOW);
+        waits(&mut f);
+        assert!(matches!(
+            move_next(&f, later, "button").unwrap(),
             Outcome::Moved { .. }
         ));
         f.move_paused = false;
-        assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
-        assert_eq!(f.released.borrow().len(), 1);
+        assert_eq!(move_next(&f, later, "auto").unwrap(), Outcome::Nothing);
+        assert!(f.released.borrow().is_empty());
     }
 
     #[test]
