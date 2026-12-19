@@ -1067,3 +1067,12 @@ it("draws a table's header, rows and alignment, its cells' Markdown inline", asy
   expect(cells("td")).toEqual([["a | b", "md-align-left"], ["2", "md-align-right"], ["c", "md-align-left"], ["", "md-align-right"], ["after", "md-align-left"], ["", "md-align-right"]]);
   expect(table.querySelector("td strong")!.textContent).toBe("a");
 });
+
+it("trims a long run of brackets after a bare address quickly, and never links one carrying a redaction", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: `https://yoke.is/a${")".repeat(50_000)} and https://yoke.is/?k=\uE000s30\uE001` };
+  const start = performance.now();
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article a.md-link")).not.toBeNull());
+  expect(performance.now() - start).toBeLessThan(2000);
+  expect([...document.querySelectorAll("article a")].map(a => a.getAttribute("href"))).toEqual(["https://yoke.is/a", "https://yoke.is/?k="]);
+});

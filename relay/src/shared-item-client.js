@@ -320,7 +320,7 @@ const INLINE = new RegExp([
   '`([^`\\n]+)`',
   '\\*\\*(?=\\S)([^\\n]+?)(?<=\\S)\\*\\*',
   '\\[([^\\]\\n]+)\\]\\((https://[^\\s()]+)\\)',
-  '(?<![\\p{L}\\p{N}_./@-])(https://[^\\s<>"`]+)',
+  '(?<![\\p{L}\\p{N}_./@-])(https://[^\\s<>"`\\uE000\\uE001]+)',
   '(?<![\\p{L}\\p{N}*])\\*(?=[^\\s*])([^*\\n]+?)(?<=[^\\s*])\\*(?![\\p{L}\\p{N}*])',
   '(?<![\\p{L}\\p{N}_])_(?=[^\\s_])([^_\\n]+?)(?<=[^\\s_])_(?![\\p{L}\\p{N}_])',
 ].join('|'), 'gu');
@@ -328,12 +328,27 @@ const INLINE = new RegExp([
 /** A bare address without the sentence punctuation after it, or a closing bracket it doesn't
  *  open, as the app trims it (trimUrl in src/markdown.ts). */
 function trimmedUrl(url) {
-  const count = c => [...url].filter(x => x === c).length;
+  const n = { '(': 0, ')': 0, '[': 0, ']': 0 };
+  for (const c of url) if (c in n) n[c]++;
+  let end = url.length;
   for (;;) {
-    const last = url.at(-1);
-    const unbalanced = (last === ')' && count('(') < count(')')) || (last === ']' && count('[') < count(']'));
-    if (!(/[.,;:!?'*_~]/.test(last) || unbalanced)) return url;
-    url = url.slice(0, -1);
+    const last = url[end - 1];
+    const unbalanced = (last === ')' && n['('] < n[')']) || (last === ']' && n['['] < n[']']);
+    if (!(/[.,;:!?'*_~]/.test(last) || unbalanced)) return url.slice(0, end);
+    if (last in n) n[last]--;
+    end--;
+  }
+}
+
+/** The address a link may open: https, with a host, no longer than the app opens (safeHref and
+ *  MAX_URL in src/markdown.ts). */
+function openable(url) {
+  if (url.length > 4096 || !/^https:\/\/[^/?#]/.test(url)) return false;
+  try {
+    new URL(url);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -354,7 +369,7 @@ function inline(text, refs, mentions) {
     const [, code, bold, label, href, bare, star, under] = match;
     if (bare !== undefined) {
       const url = trimmedUrl(bare);
-      if (/^https:\/\/[^/?#]/.test(url) && URL.canParse(url)) {
+      if (openable(url)) {
         parts.push(mdLink(url, url));
         // Punctuation trimmed off goes on as words.
         at = match.index + url.length;
