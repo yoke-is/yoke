@@ -1,0 +1,198 @@
+//! When the review of a task that needs the person rejects its Unblock and offers a corrected
+//! one, Yoke tickets whoever wrote that Unblock (else the project's chief of staff) one line
+//! asking them to post the correction as a new Unblock. Yoke never writes to the tracker itself:
+//! a tracker comment can't be taken back.
+//!
+//! Each review is passed on once. Its hash is written to `unblock-replacements.json` before the
+//! ticket goes, so a crash mid-send never sends it twice; a send the swarm refused outright is
+//! forgotten again, so the next sweep tries it once more.
+
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+
+use crate::beads::Comment;
+use crate::bridge::{BridgeError, KitchenBridge, Result, CHIEF_OF_STAFF};
+use crate::chat::Threads;
+use crate::store::{read_json, write_json, Project};
+
+const FILE: &str = "unblock-replacements.json";
+/// Reviews remembered as passed on, newest last. A review older than this many is long settled.
+const KEEP: usize = 1_000;
+
+#[derive(Default, Deserialize, Serialize)]
+struct Passed {
+    hashes: VecDeque<String>,
+}
+
+/// Who wrote the task's latest Unblock, when that is one of the project's agents.
+fn author<'a>(comments: &'a [Comment], agents: &[String]) -> Option<&'a str> {
+    let latest = comments
+        .iter()
+        .rev()
+        .find(|c| c.text.trim_start().starts_with("Unblock:"))?;
+    let name = latest.author.trim();
+    (agents.iter().any(|a| a == name) && crate::agents::check_cook(name).is_ok()).then_some(name)
+}
+
+fn text(task: &str, replacement: &str) -> String {
+    let id = task.rsplit('-').next().unwrap_or(task);
+    format!(
+        "The review of task-{id} rejected its latest Unblock. Post this as a new comment on it, \
+         saying it supersedes the earlier Unblock (a comment can't be edited):\n\n{replacement}"
+    )
+}
+
+/// Pass on a rejected review's `replacement` for `task`, once per review `hash`. `stopped` is
+/// asked just before the ticket goes: under Stop nothing is sent or remembered.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pass_on(
+    bridge: &KitchenBridge,
+    threads: &Threads,
+    project: &Project,
+    task: &str,
+    hash: &str,
+    comments: &[Comment],
+    replacement: &str,
+    stopped: &dyn Fn() -> bool,
+) -> Result<()> {
+    let path = bridge.store().dir().join(FILE);
+    let mut passed: Passed = read_json(&path)?.unwrap_or_default();
+    if passed.hashes.iter().any(|h| h == hash) {
+        return Ok(());
+    }
+    let agents: Vec<String> = (bridge.status(project)?.agents.into_iter())
+        .map(|a| a.name)
+        .collect();
+    let cook = author(comments, &agents).unwrap_or(CHIEF_OF_STAFF);
+    if stopped() {
+        return Ok(());
+    }
+    passed.hashes.push_back(hash.to_string());
+    while passed.hashes.len() > KEEP {
+        passed.hashes.pop_front();
+    }
+    write_json(&path, &passed)?;
+    let line = text(task, replacement);
+    match bridge.send_yoke_ask(project, cook, &line) {
+        Ok(ticket) => {
+            if let Err(e) = threads.record_notice(project, Some(cook), ticket, &line) {
+                crate::applog::write(&format!(
+                    "Unblock replacement for {task}: sent to {cook}, but the chat couldn't keep it: {e}"
+                ));
+            }
+            Ok(())
+        }
+        Err(BridgeError::NotDelivered(detail)) => {
+            passed.hashes.retain(|h| h != hash);
+            write_json(&path, &passed)?;
+            Err(BridgeError::NotDelivered(detail))
+        }
+        Err(error) => {
+            let said = format!("Yoke may not have told {cook}: {line}");
+            threads.record_notice(project, None, None, &said)?;
+            Err(error)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn comment(author: &str, text: &str) -> Comment {
+        Comment {
+            author: author.into(),
+            text: text.into(),
+            created_at: None,
+        }
+    }
+
+    #[test]
+    fn the_latest_unblock_names_who_hears_of_its_replacement() {
+        let agents = ["atlas".to_string(), "birch".to_string()];
+        let comments = [
+            comment("atlas", "Unblock: approve the old thing."),
+            comment("birch", "Unblock:\nThe blocker: a key."),
+            comment("atlas", "Log: still waiting."),
+        ];
+        assert_eq!(author(&comments, &agents), Some("birch"));
+        // A person, or an agent no longer in the project, is no one to ticket.
+        let comments = [comment("DROdio", "Unblock: do it.")];
+        assert_eq!(author(&comments, &agents), None);
+        assert_eq!(author(&[comment("atlas", "Log: x")], &agents), None);
+    }
+
+    fn asks(rig: &crate::bridge::tests::Rig) -> Vec<(String, String)> {
+        (rig.calls().into_iter())
+            .filter(|c| c.first().is_some_and(|a| a == "ticket"))
+            .filter_map(|c| {
+                let at = c.iter().position(|a| a == "--")?;
+                Some((c.get(at + 1)?.clone(), c.get(at + 2)?.clone()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stop_sends_nothing_and_resume_sends_it_once_to_the_chief_of_staff_by_default() {
+        let rig = crate::bridge::tests::Rig::new();
+        let project = rig.project("box", "chef", "/");
+        let threads = Threads::new(rig.bridge.store().dir());
+        let comments = [comment("DROdio", "Unblock: do it.")];
+        let pass = |stopped: bool| {
+            pass_on(
+                &rig.bridge,
+                &threads,
+                &project,
+                "yoke-ab12",
+                "h1",
+                &comments,
+                "Unblock: the fixed ask.",
+                &|| stopped,
+            )
+        };
+        pass(true).unwrap();
+        assert!(asks(&rig).is_empty(), "Stop sends nothing");
+        pass(false).unwrap();
+        pass(false).unwrap();
+        let asks = asks(&rig);
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        assert_eq!(asks[0].0, CHIEF_OF_STAFF);
+        assert!(asks[0].1.contains("task-ab12") && asks[0].1.ends_with("Unblock: the fixed ask."));
+    }
+
+    #[test]
+    fn a_refused_send_is_tried_again_but_one_that_may_have_gone_never_is() {
+        let rig = crate::bridge::tests::Rig::new();
+        let project = rig.project("box", "chef", "/");
+        let threads = Threads::new(rig.bridge.store().dir());
+        let pass = |hash: &str| {
+            pass_on(
+                &rig.bridge,
+                &threads,
+                &project,
+                "yoke-ab12",
+                hash,
+                &[],
+                "Unblock: x.",
+                &|| false,
+            )
+        };
+        let refused = rig.dir.path().join("ticket-refused");
+        std::fs::write(&refused, "ERR_USAGE bad\n").unwrap();
+        assert!(matches!(pass("h1"), Err(BridgeError::NotDelivered(_))));
+        std::fs::remove_file(&refused).unwrap();
+        pass("h1").unwrap();
+        assert_eq!(asks(&rig).len(), 2, "tried again once it can go");
+
+        std::fs::write(rig.dir.path().join("ticket-fails"), "lost\n").unwrap();
+        assert!(pass("h2").is_err());
+        std::fs::remove_file(rig.dir.path().join("ticket-fails")).unwrap();
+        pass("h2").unwrap();
+        assert_eq!(
+            asks(&rig).len(),
+            3,
+            "a send that may have gone isn't sent again"
+        );
+    }
+}

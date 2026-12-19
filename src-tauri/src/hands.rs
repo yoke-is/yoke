@@ -814,6 +814,28 @@ fn sync_tasks_at(
                         },
                     ));
                 }
+                // The task keeps its Unblock until someone posts the reviewer's correction, so
+                // whoever wrote it is asked to, once per review.
+                let replacement =
+                    (crate::reply_review::rejected_replacement(bridge, &hash, &candidate))
+                        .unwrap_or_else(|e| {
+                            crate::applog::write(&format!("Reading the review of {source}: {e}"));
+                            None
+                        });
+                if let Some(replacement) = replacement {
+                    if let Err(e) = crate::unblock_replacement::pass_on(
+                        bridge,
+                        &threads,
+                        &project,
+                        &task.id,
+                        &hash,
+                        &detail.comments,
+                        &replacement,
+                        &stopped,
+                    ) {
+                        crate::applog::write(&format!("Unblock replacement for {source}: {e}"));
+                    }
+                }
                 // Only a verdict is final: a review that ran out of time can still get a late one.
                 if let (Some(seen), true) = (seen, decided) {
                     let hash = hash.clone();
@@ -1029,7 +1051,12 @@ mod task_intake_tests {
     }
 
     fn sign_in_task() -> (crate::bridge::tests::Rig, crate::store::Project) {
-        let rig = crate::bridge::tests::Rig::new();
+        sign_in_task_in(crate::bridge::tests::Rig::new())
+    }
+
+    fn sign_in_task_in(
+        rig: crate::bridge::tests::Rig,
+    ) -> (crate::bridge::tests::Rig, crate::store::Project) {
         rig.review_replies();
         let project = rig.project("box", "chef", "/");
         let task = serde_json::json!({"id":"yoke-human","title":"Finish sign-in","description":"A browser sign-in is required.","status":"blocked","issue_type":"task","labels":["needs-you"],"updated_at":"2026-12-16T00:00:00Z"});
@@ -1091,6 +1118,67 @@ mod task_intake_tests {
         fs::write(rig.dir.path().join("list.json"), "[]").unwrap();
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(122)).unwrap();
         assert!(!read(&rig.bridge).unwrap().items[0].active);
+    }
+
+    /// The asks Yoke ticketed to agents: who to, and what.
+    fn asks(rig: &crate::bridge::tests::Rig) -> Vec<(String, String)> {
+        (rig.calls().into_iter())
+            .filter(|c| c.first().is_some_and(|a| a == "ticket"))
+            .filter_map(|c| {
+                let at = c.iter().position(|a| a == "--")?;
+                let (to, body) = (c.get(at + 1)?, c.get(at + 2)?);
+                body.starts_with("Yoke, not a person, asks:")
+                    .then(|| (to.clone(), body.clone()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_rejected_unblock_s_correction_goes_to_its_author_once() {
+        let _sweep = lock_task_sweeps();
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","active":null},{"name":"cook","role":"eng","state":"idle","active":null}]}"#,
+        );
+        let (rig, _) = sign_in_task_in(rig);
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":false,"reason":"no recommendation","replacement":"Unblock:\nThe blocker: sign-in.\nProposed fix: sign in from Accounts.\nWhat you can do: press Sign in."}),
+        );
+        for minute in 1..4 {
+            sync_tasks_at(
+                &rig.bridge,
+                &|| true,
+                now + Duration::from_secs(61 * minute),
+            )
+            .unwrap();
+        }
+        let asks = asks(&rig);
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        assert_eq!(asks[0].0, "cook", "the author of the latest Unblock");
+        assert!(asks[0].1.contains("task-human"), "{}", asks[0].1);
+        assert!(
+            asks[0].1.contains("Proposed fix: sign in from Accounts."),
+            "{}",
+            asks[0].1
+        );
+    }
+
+    #[test]
+    fn an_allowed_review_or_one_without_a_correction_asks_no_one() {
+        let _sweep = lock_task_sweeps();
+        for verdict in [
+            serde_json::json!({"allow":true,"reason":"fine","human_only":{"title":"Finish sign-in","steps":["Open Accounts."]}}),
+            serde_json::json!({"allow":false,"reason":"can't be corrected faithfully"}),
+        ] {
+            let (rig, _) = sign_in_task();
+            let now = Instant::now();
+            sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+            answer_task_review(&rig, verdict);
+            sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(61)).unwrap();
+            assert!(asks(&rig).is_empty(), "{:?}", asks(&rig));
+        }
     }
 
     #[test]
