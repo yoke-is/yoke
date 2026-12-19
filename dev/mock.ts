@@ -2479,8 +2479,11 @@ mockIPC(async (cmd, args) => {
       registerMockAgent(a.id, a.name, a.backend);
       return { state: "added", name: a.name };
     }
-    case "guest_dismiss":
+    case "guest_dismiss": {
+      const at = guestHires.findIndex((x) => x.id === a.msg);
+      if (at >= 0) guestHires.splice(at, 1);
       return null;
+    }
     case "guest_members": {
       await new Promise((r) => setTimeout(r, 300));
       if (a.act === "admit") ownerGuests = ownerGuests.map((m) => (m.id === a.member ? { ...m, admitted: true } : m));

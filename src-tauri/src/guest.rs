@@ -8093,6 +8093,24 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let (id, back) = ask_with(&mut h, &mut g, &relay, hire("eng5"), &mut seq, &sous);
         assert!(!back.is_empty());
         assert!(g.is_held(&id) && g.answer(&id).is_none());
+        // The same ask again (after a reconnect, say) is told it still waits, and kept once.
+        let again = relayed(
+            g.outgoing(&HashSet::new())
+                .into_iter()
+                .filter(|(i, _)| i.as_deref() == Some(id.as_str()))
+                .map(|(_, f)| f)
+                .collect(),
+            "m1",
+            &mut seq,
+        );
+        assert_eq!(again.len(), 1);
+        assert_eq!(h.on_frame(again[0].clone(), &sous, &relay).len(), 1);
+        assert_eq!(h.room.held.len(), 1);
+        // Another under the same name couldn't start too, so it is turned down now.
+        let (twin, _) = ask_with(&mut h, &mut g, &relay, hire("ENG5"), &mut seq, &sous);
+        let waiting_text = format!("{}.", crate::room::HIRE_NAME_WAITING);
+        assert_eq!(g.answer(&twin), Some(Err(waiting_text)));
+        assert_eq!(h.room.held.len(), 1);
         let waiting = HeldHire {
             id: id.clone(),
             name: "eng5".into(),
