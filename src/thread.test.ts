@@ -868,9 +868,11 @@ describe("messages that wait on the person's answer", () => {
     // An edit that takes the question out leaves nothing to mark settled.
     const plain = edit("_Reviewer edit: no question_\n\nBilled the team.\n\n<!-- yoke:reviews m.md -->");
     expect(settledAsks([sent("m", 1), reply("m", 2, `${NEEDS_ANSWER_MARKER}\n_Shown before review._\n\nWhich account should I bill?`), plain, post("o2", 4, done)]).size).toBe(0);
-    // An edit that takes out the mark that settled it leaves the question open.
-    const kept: ChatEvent = { type: "reply", id: "n", at: 5, file: "n.2.md", seq: null, is_final: true, text: "_Reviewer edit: still open_\n\nStill deciding.\n\n<!-- yoke:reviews n.md -->" };
-    expect(settledAsks([sent("m", 1), sent("n", 2), reply("m", 3, ask), reply("n", 4, `_Shown before review._\n\n${done}`), kept]).size).toBe(0);
+    // An edit rewords the reply that settled it but keeps the settle: the agent's mark decides.
+    const reworded: ChatEvent = { type: "reply", id: "n", at: 5, file: "n.2.md", seq: null, is_final: true, text: "_Reviewer edit: tone_\n\nWithdrawn: billed the team.\n\n<!-- yoke:reviews n.md -->" };
+    const kept = [sent("m", 1), sent("n", 2), reply("m", 3, ask), reply("n", 4, `_Shown before review._\n\n${done}`), reworded];
+    expect(settledAsks(kept)).toEqual(new Map([["reply|m|m.md", "n#0"]]));
+    expect(waitingAsks(kept, HOST, new Set())).toEqual([]);
     // An edit that makes a post a question, settled later: it no longer waits on anyone either.
     const edited = [post("t", 1, "_Shown before review._\n\nDeploying now."), post("e", 2, `${NEEDS_ANSWER_MARKER}\n_Reviewer edit: asks first_\n\nProd or staging?\n\nReply check for msg-t.`), post("r", 3, "<!-- yoke:resolved msg-t -->\nWent with staging.")];
     expect(settledAsks(edited)).toEqual(new Map([["posted|t", "r"]]));

@@ -748,7 +748,7 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
     const at = drawn[i];
     if (open && asked && !moot() && !(asker !== undefined && resolved.has(`${asker}\0${at?.id ?? e.id}`))) asks.push(e);
     if (asker !== undefined && "text" in e) {
-      for (const line of markerLines(at?.text ?? e.text)) {
+      for (const line of markerLines(e.text)) {
         const id = RESOLVED.exec(line)?.[1];
         if (id) resolved.add(`${asker}\0${id}`);
       }
@@ -797,8 +797,8 @@ export function settledAsks(events: ChatEvent[]): ReadonlyMap<string, string> {
     // isn't settled by a marker that named an earlier one. A later reply to the same message can't
     // point at itself as what settled it.
     if (resolver !== undefined && resolver.id !== at.id && needsAnswer(at.text)) settled.set(at.key, resolver.show);
-    // The marks of the reply as drawn: a reviewer's edit can take one out.
-    for (const line of markerLines(at.text)) {
+    // A reviewer's edit rewords a reply but carries no resolve mark: the agent's own words decide.
+    for (const line of markerLines(e.text)) {
       const id = RESOLVED.exec(line)?.[1];
       // Walking back, the last one set is the first to settle it.
       if (id) by.set(`${asker}\0${id}`, at);
@@ -822,7 +822,9 @@ function drawnReplies(events: ChatEvent[]): (Drawn | undefined)[] {
   if (cached) return cached;
   const byKey = new Map<string, Drawn>();
   for (const t of turns(events)) {
-    t.replies.forEach((r, n) => byKey.set(r.key, { key: r.key, id: t.id, show: t.posted ? t.id : `${t.id}#${n}`, text: r.text }));
+    t.replies.forEach((r, n) => {
+      if (!byKey.has(r.key)) byKey.set(r.key, { key: r.key, id: t.id, show: t.posted ? t.id : `${t.id}#${n}`, text: r.text });
+    });
   }
   const seen = new Map<string, number>();
   const drawn = events.map((e) => {
