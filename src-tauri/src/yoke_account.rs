@@ -121,7 +121,7 @@ pub fn projects(base: &str, token: &str) -> Result<serde_json::Value, String> {
 }
 
 /// The parts of a project's log that make up a copy of it.
-const PARTS: [&str; 4] = ["tasks", "channels", "members", "events"];
+const PARTS: [&str; 5] = ["tasks", "channels", "members", "memories", "events"];
 
 pub fn project_part(
     base: &str,
@@ -365,6 +365,13 @@ mod tests {
             head.starts_with(&format!(
                 "GET /api/projects/{room}/events?since=5 HTTP/1.1\r\n"
             )),
+            "{head}"
+        );
+        let (base, got) = serve("200 OK", r#"{"memories":[],"seq":7}"#);
+        project_part(&base, "at", &room, "memories", 5).unwrap();
+        let (head, _) = got.recv().unwrap();
+        assert!(
+            head.starts_with(&format!("GET /api/projects/{room}/memories HTTP/1.1\r\n")),
             "{head}"
         );
         for (project, part) in [

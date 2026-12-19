@@ -42,9 +42,9 @@ async function save(lost: Lost, p: LostProject) {
       if (page.more && page.seq <= since) throw new Error("the log didn't move on");
       ({ seq: since, more } = page);
     }
-    const [{ tasks }, { channels }, { members }] = await Promise.all([part<ProjectRead>("tasks"), part<ProjectRead>("channels"), part<ProjectRead>("members")]);
+    const [{ tasks }, { channels }, { members }, { memories }] = await Promise.all([part<ProjectRead>("tasks"), part<ProjectRead>("channels"), part<ProjectRead>("members"), part<ProjectRead>("memories")]);
     const now = new Date();
-    const file = await call<string>("auth_save_export", { name: exportFile(p, now), text: buildExport(p, { events, tasks, channels, members }, now) });
+    const file = await call<string>("auth_save_export", { name: exportFile(p, now), text: buildExport(p, { events, tasks, channels, members, memories }, now) });
     lost.copies.set(p.project, { busy: false, note: browserGuest ? `Your browser is saving ${file}.` : `Saved ${file} to Downloads.`, failed: false });
   } catch (e) {
     const err = e as Partial<UiError> | null;

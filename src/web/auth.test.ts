@@ -302,6 +302,9 @@ describe("commands", () => {
     s.c.fetch.mockImplementationOnce(async () => Response.json({ events: [] }));
     await s.auth.answer("auth_project_read", { expectedUser: "user_1", project: "a".repeat(32), part: "events", since: 5 });
     expect(s.c.fetch.mock.calls.at(-1)![0]).toBe(`https://relay.test/api/projects/${"a".repeat(32)}/events?since=5`);
+    s.c.fetch.mockImplementationOnce(async () => Response.json({ memories: [] }));
+    await s.auth.answer("auth_project_read", { expectedUser: "user_1", project: "a".repeat(32), part: "memories" });
+    expect(s.c.fetch.mock.calls.at(-1)![0]).toBe(`https://relay.test/api/projects/${"a".repeat(32)}/memories`);
     await expect(s.auth.answer("auth_project_read", { expectedUser: "user_1", project: "../account", part: "tasks" })).rejects.toMatchObject({ kind: "invalid" });
     s.c.fetch.mockImplementationOnce(async () => Response.json({ error: "projects_not_confirmed" }, { status: 409 }));
     await expect(s.auth.answer("auth_delete_account", { expectedUser: "user_1", erases: [] })).rejects.toMatchObject({ kind: "account", message: expect.stringContaining("nothing was deleted") });

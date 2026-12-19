@@ -487,7 +487,7 @@ describe("Remove this Mac and Delete account", () => {
   let fail: unknown;
   let projects: () => unknown;
   const garden = { project: "a".repeat(32), name: "Garden", people: 3 };
-  const parts: Record<string, unknown> = { events: { events: [], seq: 0, more: false }, tasks: { tasks: [{ id: "t-1", title: "Plant" }] }, channels: { channels: [] }, members: { members: [] } };
+  const parts: Record<string, unknown> = { events: { events: [], seq: 0, more: false }, tasks: { tasks: [{ id: "t-1", title: "Plant" }] }, channels: { channels: [] }, members: { members: [] }, memories: { memories: [{ key: "water", seq: 3, text: "Water on Mondays" }], seq: 3 } };
 
   async function menu() {
     who = ANA;
@@ -576,6 +576,7 @@ describe("Remove this Mac and Delete account", () => {
     const saved = app.call.mock.calls.find(([c]) => c === "auth_save_export")![1] as { name: string; text: string };
     expect(saved.name).toMatch(/^Garden \d{4}-\d\d-\d\d$/);
     expect(JSON.parse(saved.text).tasks).toEqual([{ id: "t-1", title: "Plant", comments: [] }]);
+    expect(JSON.parse(saved.text).memories).toEqual([{ key: "water", text: "Water on Mondays" }]);
     expect(dialog().querySelector(".lost-projects [role=status]")!.textContent).toBe(`Saved ${saved.name}.json to Downloads.`);
     expect(calls()).not.toContain("auth_delete_account");
   });
