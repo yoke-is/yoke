@@ -191,7 +191,7 @@ pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), S
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = crate::yoked::contract::dir(home);
-    let Some(paired) = crate::yoked::pairing::Paired::read(&dir) else {
+    let Some(paired) = crate::yoked::pairing::Paired::unverified(&dir) else {
         return Ok(());
     };
     let projects = hosted_rooms(app_dir, &paired.server);
