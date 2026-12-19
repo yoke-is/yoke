@@ -1909,3 +1909,51 @@ fn a_roster_that_doesnt_read_is_kept_aside_not_saved_over() {
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(fs::read_to_string(dir.join(&kept[0])).unwrap(), "{not json");
 }
+
+#[test]
+fn after_a_pairing_file_that_couldnt_be_removed_the_node_says_unpaired_and_pairs_with_its_new_key()
+{
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let mut c = Client::connected(&n);
+    let old = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(old.clone());
+    let pair =
+        |nonce: &str| json!({"server": "https://yoke.is", "user": "user_abc", "nonce": nonce});
+    let paired =
+        |node: &str| json!({"server": "https://yoke.is", "user": "user_abc", "node": node});
+    let r = c.ask("p1", "node.pair", pair(&"A".repeat(43)));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let r = c.ask("p2", "node.paired", paired(&old.id()));
+    assert_eq!(body(&r)["result"], old.id());
+
+    // The server revoked the key; the node swaps in a new one but can't remove server.json.
+    let file = super::pairing::Paired::path(&n.dir);
+    let open = fs::metadata(&n.dir).unwrap().permissions();
+    fs::set_permissions(&n.dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let r = c.ask("u1", "node.unpaired", json!({}));
+    fs::set_permissions(&n.dir, open).unwrap();
+    assert!(body(&r)["error"].is_string(), "{r:?}");
+    assert!(file.exists(), "the old pairing file is still there");
+    let new = n.shared.lock().signer().unwrap();
+    assert_ne!(new.public(), old.public());
+
+    // What the app's Unpair reads first: no pairing, since the new key didn't sign that file.
+    // So a second Unpair stops at "This Mac isn't paired." and never reaches node.unpaired.
+    let r = c.ask("s1", "node.status", json!({}));
+    assert_eq!(body(&r)["paired"], Value::Null, "{r:?}");
+
+    // The new key is the one a new pairing signs with and saves.
+    let r = c.ask("p3", "node.pair", pair(&"C".repeat(43)));
+    let signed: Value = serde_json::from_str(body(&r)["result"].as_str().unwrap()).unwrap();
+    assert_eq!(signed["key"], new.public());
+    let r = c.ask("p4", "node.paired", paired(&new.id()));
+    assert_eq!(body(&r)["result"], new.id());
+    let r = c.ask("s2", "node.status", json!({}));
+    assert_eq!(body(&r)["paired"]["node"], new.id());
+}
