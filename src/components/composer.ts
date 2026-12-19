@@ -41,7 +41,7 @@ import type { SavedMemory } from "../memoryLogic";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
 import { Bot, Folder, Hash, Layers, Library, SquareCheck, User } from "lucide";
 import { pastedPill } from "./pastedPill";
-import { guestShutOut, isGuestIn, ownProjects, roleIn } from "../role";
+import { guestShutOut, isGuestIn, onServer, ownProjects, roleIn } from "../role";
 import { voicePrefs } from "../voicePrefs";
 import { browserGuest } from "../platform";
 
@@ -390,7 +390,8 @@ function label(b: Built, p: Project) {
   // An invited Owner's steer would skip the host's Approve, so the host's app turns it down.
   const canSteer = roleIn(p.id) === "host";
   const hint = ` — @ to ask ${guest ? "one agent" : "several agents"}${canSteer ? ", ⌥↩ to steer one mid-task" : ""}`;
-  const to = composerAgent(p)?.label ?? conciergeName(p);
+  // With no agent named, a message in a project on the server is to its people: it has no Concierge.
+  const to = composerAgent(p)?.label ?? (onServer(p.id) ? p.name : conciergeName(p));
   b.text.placeholder = `Message ${to}${hint}`;
   withContext(b.wrap.querySelector(".vc-box")!, controlContext(`Write to ${p.name}'s ${to}`, p));
 }

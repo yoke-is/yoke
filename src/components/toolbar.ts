@@ -15,7 +15,7 @@ import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
 import { memberAvatars } from "../room";
-import { admittedOwner, featuresIn, guestHere } from "../role";
+import { admittedOwner, featuresIn, guestHere, onServer } from "../role";
 import { browserGuest } from "../platform";
 import { shownPerson } from "./directoryView";
 
@@ -69,7 +69,7 @@ export function toolbar(): HTMLElement {
       : h("h1", {}, p.name),
     toggle,
     guest ? null : memberAvatars(p),
-    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `The project owner's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
+    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `${onServer(p.id) ? "" : `The project owner's ${conciergeName(p)}`}${state.joined ? `${onServer(p.id) ? "You're" : " · you're"} ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
     availability(),
     can.invite ? h("span", { class: "bar-acts" },

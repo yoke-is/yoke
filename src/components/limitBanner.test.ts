@@ -11,7 +11,7 @@ vi.mock("../settings", () => ({ focusSettingsSection }));
 vi.mock("../stop", () => ({ stop }));
 type Modules = typeof import("./limitBanner") & typeof import("./bannerClose") & typeof import("../accounts") & typeof import("../dom") & { agents: typeof import("../agents").agents };
 let limitBar: Modules["limitBar"], refreshLimits: Modules["refreshLimits"], setLastMove: Modules["setLastMove"], setLimitAccounts: Modules["setLimitAccounts"];
-let setLimitAccountsFromSettings: Modules["setLimitAccountsFromSettings"], setLimitSwitchAt: Modules["setLimitSwitchAt"], resetClosedBanners: Modules["resetClosedBanners"];
+let setLimitAccountsFromSettings: Modules["setLimitAccountsFromSettings"], setLimitSwitchAt: Modules["setLimitSwitchAt"], setLimitMovePaused: Modules["setLimitMovePaused"], resetClosedBanners: Modules["resetClosedBanners"];
 let beginAccountsRead: Modules["beginAccountsRead"], keepingFocus: Modules["keepingFocus"], agents: Modules["agents"];
 
 // limitBanner and bannerClose keep their state in module variables, so each test loads them anew
@@ -25,7 +25,7 @@ beforeEach(async () => {
   state.status.clear();
   stop.state = null;
   for (const mock of [call, setMode, focusSettingsSection]) mock.mockReset();
-  ({ limitBar, refreshLimits, setLastMove, setLimitAccounts, setLimitAccountsFromSettings, setLimitSwitchAt } = await import("./limitBanner"));
+  ({ limitBar, refreshLimits, setLastMove, setLimitAccounts, setLimitAccountsFromSettings, setLimitSwitchAt, setLimitMovePaused } = await import("./limitBanner"));
   ({ resetClosedBanners } = await import("./bannerClose"));
   ({ beginAccountsRead } = await import("../accounts"));
   ({ keepingFocus } = await import("../dom"));
@@ -519,8 +519,18 @@ describe("agents Yoke holds", () => {
   });
 });
 
+it("promises no move when neither running nor paused agents move on their own", () => {
+  state.role = "host";
+  setLimitAccounts([main, work]);
+  setLimitSwitchAt(0);
+  expect(limitBar(NOW * 1000)!.querySelector(".limit-plan")).toBeNull();
+  setLimitMovePaused(true);
+  expect(limitBar(NOW * 1000)!.querySelector(".limit-plan")!.textContent).toContain("if they pause on a limit");
+});
+
 it("keeps the saved switch setting when an older poll finishes", async () => {
   state.role = "host";
+  setLimitMovePaused(true);
   setLimitAccounts([main, work]);
   setLimitSwitchAt(90);
   const plan = () => limitBar(NOW * 1000)!.querySelector(".limit-plan")!.textContent;
