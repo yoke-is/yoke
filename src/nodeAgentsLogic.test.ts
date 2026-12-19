@@ -20,12 +20,11 @@ describe("stoppable", () => {
 });
 
 describe("stopOutcome", () => {
-  it("says what each of the node's Stop outcomes means, and never calls an unknown one finished", () => {
+  it("says what each of the node's Stop outcomes means, and never says nothing runs when it may", () => {
     expect(stopOutcome("Atlas", "cancelled")).toBe("Stopped Atlas and everything it started.");
-    expect(stopOutcome("Atlas", "already_finished")).toBe("Atlas had already finished.");
+    expect(stopOutcome("Atlas", "already_finished")).toBe("Atlas wasn't running.");
     expect(stopOutcome("Atlas", "not_found")).toBe("This Mac's node has no record of Atlas, so this Stop ended nothing.");
-    expect(stopOutcome("Atlas", "unconfirmed")).toBe("Atlas may not have started: this Mac's node stopped while starting it, so this Stop ended nothing.");
-    for (const o of ["", "later", "not_found", "unconfirmed"]) expect(stopOutcome("Atlas", o)).not.toContain("finished");
+    expect(stopOutcome("Atlas", "unconfirmed")).toBe("This Mac's node restarted before it saved that Atlas started, so this Stop ended nothing and Atlas may still run.");
     expect(stopOutcome("Atlas", "later")).toBe("This Mac's node didn't say what this Stop did, so Atlas may still run.");
   });
 });

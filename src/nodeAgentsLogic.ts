@@ -43,11 +43,11 @@ export function stopOutcome(name: string, outcome: string): string {
     case "cancelled":
       return `Stopped ${name} and everything it started.`;
     case "already_finished":
-      return `${name} had already finished.`;
+      return `${name} wasn't running.`;
     case "not_found":
       return `This Mac's node has no record of ${name}, so this Stop ended nothing.`;
     case "unconfirmed":
-      return `${name} may not have started: this Mac's node stopped while starting it, so this Stop ended nothing.`;
+      return `This Mac's node restarted before it saved that ${name} started, so this Stop ended nothing and ${name} may still run.`;
     default:
       return `This Mac's node didn't say what this Stop did, so ${name} may still run.`;
   }
