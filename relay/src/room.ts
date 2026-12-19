@@ -4,7 +4,7 @@ import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
 import { EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch, readEpochs, readKeyRows, writeKeyRows } from "./roomKeys";
-import { ProjectLog, Refused, authored, type Answer, type Event, type LogEnv } from "./projectLog";
+import { ProjectLog, Refused, authored, type Answer, type Author, type Event, type LogEnv } from "./projectLog";
 import { cleanName } from "./text";
 import { invitedAt } from "./projects";
 import { webAppForRelay } from "./join";
@@ -89,6 +89,8 @@ export const INVITE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 /** Cleanup waits this long past the first item due, so one wake-up removes a batch rather than one row. */
 export const CLEANUP_SLACK_MS = 60 * 60 * 1000;
 export const MAX_BODY = 256 * 1024;
+/** One batch of an import. */
+const IMPORT_BODY = 2 * 1024 * 1024;
 /** How long a Clerk membership lookup is trusted before it is asked again. */
 export const MEMBER_TTL_MS = 5 * 60 * 1000;
 /** When Clerk can't be reached, how soon an open socket's membership is asked again. */
@@ -199,8 +201,25 @@ const error = (code: string, status: number) => json({ error: code }, status);
 
 type ShareVisibility = "anyone" | "members";
 type ItemShare = { visibility: ShareVisibility | null; sealed: string | null };
-const ITEM_SHARES_TABLE = "CREATE TABLE IF NOT EXISTS item_shares (id TEXT PRIMARY KEY, visibility TEXT, sealed TEXT)";
+const ITEM_SHARES_TABLE = "CREATE TABLE IF NOT EXISTS item_shares (id TEXT PRIMARY KEY, visibility TEXT, sealed TEXT, preview TEXT)";
 const shareVisibility = (value: unknown): value is ShareVisibility => value === "anyone" || value === "members";
+
+/** What a message link's card shows: unlike the item, it is stored in plain text, so the host's Mac
+ *  sends only a name and an excerpt, both already cut and redacted. */
+export type SharePreview = { name: string; text: string };
+export const PREVIEW_NAME_MAX = 80;
+export const PREVIEW_TEXT_MAX = 140;
+const previewField = (value: unknown, min: number, max: number): value is string => {
+  if (typeof value !== "string" || value !== value.trim()) return false;
+  const chars = [...value].length;
+  // Control and format characters could hide text from the person reading the card.
+  return chars >= min && chars <= max && !/[\p{Cc}\p{Cf}\p{Co}\p{Cs}\u2028\u2029]/u.test(value);
+};
+function sharePreview(body: Record<string, unknown>): SharePreview | null {
+  if (Object.keys(body).length !== 2) return null;
+  const { name, text } = body;
+  return previewField(name, 1, PREVIEW_NAME_MAX) && previewField(text, 1, PREVIEW_TEXT_MAX) ? { name, text } : null;
+}
 
 /** A signed-in visitor's ask to join, from a shared item. `invited`: the host sent them an invite
  *  for it; `dismissed`: the host said no, and asking again changes nothing. Neither admits anyone. */
@@ -253,6 +272,7 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec("CREATE INDEX IF NOT EXISTS members_by_invite ON members (invite)");
     this.sql.exec("CREATE TABLE IF NOT EXISTS removed (id TEXT PRIMARY KEY)");
     this.sql.exec(ITEM_SHARES_TABLE);
+    if (!this.has("SELECT preview FROM item_shares LIMIT 0")) this.sql.exec("ALTER TABLE item_shares ADD COLUMN preview TEXT");
     this.sql.exec(JOIN_REQUESTS_TABLE);
     this.sql.exec(ROOM_KEYS_TABLE);
     this.sql.exec(EPOCHS_TABLE);
@@ -398,7 +418,7 @@ export class Room extends DurableObject<RoomEnv> {
   async closeItemShares(owner: string): Promise<void> {
     if (this.meta("owner") !== owner) return;
     this.ctx.storage.transactionSync(() => {
-      this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL");
+      this.sql.exec("UPDATE item_shares SET visibility = NULL, sealed = NULL, preview = NULL");
       this.setMeta("shares_closed", "1");
     });
   }
@@ -508,14 +528,14 @@ export class Room extends DurableObject<RoomEnv> {
     if (method !== "POST" && method !== "PUT" && method !== "PATCH" && method !== "DELETE") return error("method_not_allowed", 405);
     const actor = await this.shareActor(request, false);
     if (actor instanceof Response) return actor;
-    const read = method === "DELETE" ? null : await jsonWithin<{ visibility?: unknown; sealed?: unknown }>(request, MAX_BODY);
+    const read = method === "DELETE" ? null : await jsonWithin<{ visibility?: unknown; sealed?: unknown; preview?: unknown }>(request, MAX_BODY);
     if (read instanceof Response) return read;
     // Do all writes without an await. In particular, a late create cannot overwrite a revocation.
     if (this.meta("kind") !== "project" || this.meta("owner") !== actor.user) return error("not_found", 404);
     if (!this.shareMember(actor)) return error("not_member", 403);
     if (method === "DELETE") {
       this.sql.exec(
-        "INSERT INTO item_shares (id) VALUES (?) ON CONFLICT (id) DO UPDATE SET visibility = NULL, sealed = NULL", id,
+        "INSERT INTO item_shares (id) VALUES (?) ON CONFLICT (id) DO UPDATE SET visibility = NULL, sealed = NULL, preview = NULL", id,
       );
       return new Response(null, { status: 204 });
     }
@@ -534,10 +554,34 @@ export class Room extends DurableObject<RoomEnv> {
       const changed = this.sql.exec("UPDATE item_shares SET sealed = ? WHERE id = ? AND sealed IS NOT NULL", sealed, id).rowsWritten;
       return changed ? new Response(null, { status: 204 }) : error("not_found", 404);
     }
-    if (fields !== 2 || !shareVisibility(visibility)) return error("bad_share", 400);
+    // A message's link comes with its card preview, in the same request, so it is never live without it.
+    const raw = body.preview;
+    const preview = raw === undefined ? null
+      : raw && typeof raw === "object" && !Array.isArray(raw) ? sharePreview(raw as Record<string, unknown>) : null;
+    if (fields !== (raw === undefined ? 2 : 3) || !shareVisibility(visibility) || (raw !== undefined && !preview)) {
+      return error("bad_share", 400);
+    }
     if (this.meta("shares_closed")) return error("not_found", 404);
-    const created = this.sql.exec("INSERT OR IGNORE INTO item_shares (id, visibility, sealed) VALUES (?, ?, ?)", id, visibility, sealed).rowsWritten;
+    const created = this.sql.exec(
+      "INSERT OR IGNORE INTO item_shares (id, visibility, sealed, preview) VALUES (?, ?, ?, ?)",
+      id, visibility, sealed, preview && JSON.stringify(preview),
+    ).rowsWritten;
     return created ? new Response(null, { status: 201 }) : error("share_id_used", 409);
+  }
+
+  /** The card preview of live link `id`, for its page; null when it has none or isn't live. */
+  async itemSharePreview(id: string): Promise<SharePreview | null> {
+    if (this.meta("kind") !== "project") return null;
+    const row = this.sql.exec<{ preview: string | null }>(
+      "SELECT preview FROM item_shares WHERE id = ? AND sealed IS NOT NULL", id,
+    ).toArray()[0];
+    if (!row?.preview || await this.ownerDeleted()) return null;
+    try {
+      const stored: unknown = JSON.parse(row.preview);
+      return stored && typeof stored === "object" && !Array.isArray(stored) ? sharePreview(stored as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
   }
 
   /** The host or an admitted member posts a reply from a live share's page. The text is sealed with
@@ -810,7 +854,7 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** The log of a project that has used it, or undefined: asking must not make one in every room. */
   private openLog(): ProjectLog | undefined {
-    return this.projectLog ?? (this.exists() && this.has("SELECT 1 FROM requests LIMIT 0") ? this.log : undefined);
+    return this.projectLog ?? (this.exists() && this.has("SELECT 1 FROM events LIMIT 0") ? this.log : undefined);
   }
 
   /** What `user` may do in the project now: the creator and invited Owners everything, undefined for
@@ -857,7 +901,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (path === "/join" && method === "POST") return this.join(request);
     const caller = await this.caller(request);
     if (caller instanceof Response) return caller;
-    const read = method === "GET" ? null : await jsonWithin<unknown>(request, MAX_BODY);
+    const read = method === "GET" ? null : await jsonWithin<unknown>(request, path === "/import" ? IMPORT_BODY : MAX_BODY);
     if (read instanceof Response) return read;
     // No await from here on, so a Remove or a new role that landed meanwhile counts.
     const role = this.access(caller.user);
@@ -890,9 +934,15 @@ export class Room extends DurableObject<RoomEnv> {
       if (method !== "GET") await this.schedule();
       return json(body, status);
     } catch (e) {
-      if (e instanceof Refused) return error(e.code, e.status);
+      if (e instanceof Refused) return json({ error: e.code, ...(e.task && { task: e.task }) }, e.status);
       throw e;
     }
+  }
+
+  /** Moving a project's tasks here from bd is its creator's alone, and happens once. */
+  private mayImport(user: string) {
+    if (user !== this.meta("owner")) throw new Refused("host_only", 403);
+    if (this.meta("tasks_on_server")) throw new Refused("tasks_on_server", 409);
   }
 
   private readProject(path: string, user: string, role: RoomRole, query: URLSearchParams): Answer {
@@ -907,6 +957,10 @@ export class Room extends DurableObject<RoomEnv> {
     if (path === "/requests") return { status: 200, body: { requests: this.log.requests(user), seq: this.log.head() } };
     const channel = /^\/channels\/([\w-]+)\/messages$/.exec(path);
     if (channel) return { status: 200, body: this.log.messages(user, channel[1], seq("before", Number.MAX_SAFE_INTEGER)) };
+    if (path === "/import") {
+      this.mayImport(user);
+      return { status: 200, body: this.log.readImport(seq("after", 0)) };
+    }
     if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), seq: this.log.head() } };
     const task = /^\/tasks\/([\w.-]+)$/.exec(path);
     if (task) return { status: 200, body: this.log.task(task[1]) };
@@ -918,16 +972,10 @@ export class Room extends DurableObject<RoomEnv> {
     const { author, id, fields } = authored(user, body);
     const route = `${method} ${path}`;
     if (route === "POST /import") {
-      if (user !== this.meta("owner")) throw new Refused("host_only", 403);
-      return this.log.once(author, id, () => {
-        const answer = this.log.importTasks(author, fields.tasks);
-        // From here the log holds the project's tasks, so the sealed copy the host's app sent goes
-        // and no other is taken.
-        this.setMeta("tasks_on_server", "1");
-        this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.type') = 'beads'");
-        return answer;
-      });
+      this.mayImport(user);
+      return this.log.once(author, id, () => this.log.stageImport(fields.tasks, fields.first));
     }
+    if (route === "POST /import/finish") return this.finishImport(author, id, fields);
     if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields, (member) => (this.access(member) ?? "viewer") !== "viewer"));
     if (route === "POST /requests/stop") return this.log.once(author, id, () => this.log.stopRequests(author, fields));
     const request = /^PATCH \/requests\/([\w-]+)$/.exec(route);
@@ -957,6 +1005,25 @@ export class Room extends DurableObject<RoomEnv> {
     if (!run) throw new Refused("not_found", 404);
     if (!this.meta("tasks_on_server")) throw new Refused("tasks_not_here", 409);
     return this.log.once(author, id, run);
+  }
+
+  /** The project's tasks are the log's from here. Only now, with the import compared, does the sealed
+   *  copy the host's app sent go, and no other is taken. */
+  private finishImport(author: Author, id: unknown, fields: Record<string, unknown>): Answer {
+    const head = this.log.head();
+    const answer = this.log.once(author, id, () => {
+      this.mayImport(author.user);
+      const done = this.log.finishImport(author, fields);
+      this.setMeta("tasks_on_server", "1");
+      this.sql.exec("DELETE FROM frames WHERE json_extract(frame, '$.type') = 'beads'");
+      return done;
+    });
+    if (this.log.head() === head) return answer;
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as Attachment;
+      if (att.log === "live" && att.admitted) this.catchUp(ws, { ...att, since: head });
+    }
+    return answer;
   }
 
   /** The invites to addresses still waiting, newest first. */
