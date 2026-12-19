@@ -9,6 +9,7 @@
 //! app's SSH scripts do today, for agents still run by kitchen.
 
 pub mod agents;
+pub mod budget;
 pub mod call;
 pub mod contract;
 pub mod done;
@@ -47,6 +48,8 @@ pub struct Shared {
     pub path: String,
     /// How long a stopped agent's processes get to exit before they are killed.
     pub grace: Duration,
+    /// What a Concierge may still start.
+    pub budget: Mutex<budget::Budget>,
 }
 
 impl Shared {
@@ -148,7 +151,18 @@ pub fn run(
 /// `agent.stop`: end the agent's whole process tree. The outcome is the response's result; it
 /// fails only when some process of the agent still runs.
 fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
-    let found = shared.lock().agents.get(id).cloned();
+    let found = {
+        let mut s = shared.lock();
+        let found = s.agents.get(id).cloned();
+        // Not spawned yet: its start sees it stopped once it has spawned it, and ends it then.
+        if found.as_ref().is_some_and(|a| a.life == Life::Starting) {
+            if let Err(e) = s.agents.set(id, Life::Stopped, None, None) {
+                return (State::Failed, format!("couldn't save the stop: {e}"));
+            }
+            return (State::Done, "cancelled".into());
+        }
+        found
+    };
     let (outcome, ended) = agents::stop(found.as_ref(), shared.grace);
     let name = serde_json::to_value(outcome).expect("serializable");
     let name = name.as_str().unwrap_or("");
@@ -166,6 +180,9 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
         )
     }
 }
+
+/// Why a start fails whose agent was stopped while it started.
+const CANCELLED: &str = "It was stopped while it was starting.";
 
 /// `agent.start`: spawn the agent as its request `id`, with its per-agent connection served on a
 /// thread of its own and its exit recorded when it comes.
@@ -216,6 +233,7 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         }
     };
     let pid = sp.child.id() as i32;
+    let cancelled = s.agents.get(id).is_some_and(|a| a.life == Life::Stopped);
     if let Err(e) = s.agents.set(id, Life::Running, Some(pid), None) {
         eprintln!("yoked: couldn't save agent {id}: {e}");
     }
@@ -226,9 +244,13 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     // A Stop that came while it was being spawned didn't see it running: it ends now.
     let late = s.stopped();
     drop(s);
-    if late {
+    if late || cancelled {
         stop_agent(shared, id);
-        return (State::Failed, server::STOPPED.into());
+        // No thread waits for this one: reaped here, so it isn't left a zombie.
+        let _ = sp.child.kill();
+        let _ = sp.child.wait();
+        let why = if late { server::STOPPED } else { CANCELLED };
+        return (State::Failed, why.into());
     }
     // An agent already gone fails this write; its exit is recorded below all the same.
     if let Ok(live) = Live::open(Session::new(adapter.protocol(&want)), sp.stdin.clone()) {
@@ -243,7 +265,7 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     let conn = sp.conn;
     let who = agent.clone();
     // one-shot: serves one agent's connection until the agent closes it.
-    std::thread::spawn(move || agents::serve_agent(conn, who, &NodeTools(sh)));
+    std::thread::spawn(move || agents::serve_agent(conn, who, Arc::new(NodeTools(sh))));
     let sh = shared.clone();
     let id2 = id.to_string();
     // one-shot: waits for one agent's exit.
@@ -256,8 +278,9 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
     (State::Done, id.to_string())
 }
 
-/// Record what an agent's runtime said, for every attached client. Once its turn has ended, or
-/// it can't take one, its stdin closes and the runtime ends.
+/// Record what an agent's runtime said, for every attached client, with any secret it quotes
+/// hidden: a refused command line or a runtime's error can carry a token. Once its turn has
+/// ended, or it can't take one, its stdin closes and the runtime ends.
 fn heard(shared: &Shared, a: &Agent, stdin: &agents::Stdin, event: Event) {
     let (kind, mut body) = match event {
         Event::TurnEnded { outcome, text } => {
@@ -272,6 +295,7 @@ fn heard(shared: &Shared, a: &Agent, stdin: &agents::Stdin, event: Event) {
         Event::Refused(what) => ("agent.refused", json!({"text": what})),
         Event::Session(_) | Event::Ready | Event::TurnStarted | Event::Text(_) => return,
     };
+    body["text"] = crate::secrets::redact(body["text"].as_str().unwrap_or_default()).into();
     body["kind"] = kind.into();
     body["agent"] = a.id.clone().into();
     body["name"] = a.name.clone().into();
@@ -288,9 +312,27 @@ impl agents::Tools for NodeTools {
     }
 
     /// A Concierge's start runs as `agent.start` does, once by its id, refused while everything
-    /// is stopped, in the Concierge's own project and folder as a plain agent.
+    /// is stopped, in the Concierge's own project and folder as a plain agent; only within the
+    /// start budget.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String> {
         let id = format!("{}-{id}", by.id);
+        let taken = {
+            let s = self.0.lock();
+            if s.agents.get(&id).is_some() {
+                // Sent again: answered as before, below, without spending the budget again.
+                None
+            } else {
+                let live = s.agents.live();
+                let here = live.iter().filter(|a| a.project == by.project).count();
+                Some(budget::Taken::take(
+                    &self.0.budget,
+                    &by.project,
+                    &id,
+                    here,
+                    live.len(),
+                )?)
+            }
+        };
         let params = json!({
             "name": name,
             "project": by.project,
@@ -301,8 +343,16 @@ impl agents::Tools for NodeTools {
         let Value::Object(params) = params else {
             unreachable!()
         };
-        let step = self.0.lock().handle(&id, "agent.start", &params);
-        let answer = match step.map_err(|e| e.to_string())? {
+        let step = match self.0.lock().handle(&id, "agent.start", &params) {
+            Ok(step) => step,
+            Err(e) => {
+                if let Some(t) = taken {
+                    t.failed();
+                }
+                return Err(e.to_string());
+            }
+        };
+        let answer = match step {
             Step::Run { id, method, params } => {
                 let (state, text) = run(&self.0, &id, &method, &params);
                 self.0
@@ -315,11 +365,16 @@ impl agents::Tools for NodeTools {
         };
         match answer {
             Message::Response { ok: true, .. } => Ok(id),
-            Message::Response { body, .. } => Err(body
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("The agent didn't start.")
-                .to_string()),
+            Message::Response { body, .. } => {
+                if let Some(t) = taken {
+                    t.failed();
+                }
+                Err(body
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("The agent didn't start.")
+                    .to_string())
+            }
             _ => Err("The agent didn't start.".into()),
         }
     }

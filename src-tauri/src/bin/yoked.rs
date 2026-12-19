@@ -45,6 +45,24 @@ fn main() -> ExitCode {
     }
 }
 
+/// Agents this Mac can run at once, by automatic staffing's rule; when its cores and memory
+/// can't be read, as many as one project may have.
+fn mac_capacity() -> usize {
+    let read = std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "hw.logicalcpu", "hw.memsize"])
+        .output()
+        .ok()
+        .and_then(|o| yoke_lib::capacity::capacity(&String::from_utf8_lossy(&o.stdout)));
+    read.map_or_else(
+        || {
+            let n = yoked::budget::PER_PROJECT;
+            eprintln!("yoked: couldn't read this Mac's cores and memory; Concierges start at most {n} agents in all");
+            n
+        },
+        |n| n as usize,
+    )
+}
+
 fn serve(home: &Path, dir: &Path) -> ExitCode {
     // No machine.json: this Mac's own node, which no other Mac paired.
     let machine = match Machine::read(dir) {
@@ -76,6 +94,7 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
         kitchen,
         path: agents_path,
         grace: Duration::from_secs(machine.stop_grace_secs.unwrap_or(contract::STOP_GRACE_SECS)),
+        budget: Mutex::new(yoked::budget::Budget::new(mac_capacity())),
     });
     static QUIT: AtomicBool = AtomicBool::new(false);
     // Held until the process ends: a second yoked leaves the socket and files to the first.

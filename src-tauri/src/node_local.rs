@@ -343,21 +343,27 @@ fn shown(agents: &Value, project: &str) -> Vec<Value> {
 type Want = std::sync::Arc<(std::sync::Mutex<Option<bool>>, std::sync::Condvar)>;
 
 /// Carries the app's Stop and Resume to this Mac's node, in order, one at a time: only the latest
-/// state is sent, and one the node didn't confirm is sent again. A node that isn't running runs
-/// no agents, so it is told nothing. Between those it updates an older node, on the same thread,
-/// so a Stop that comes meanwhile goes to the new one.
+/// state is sent, and one the node didn't confirm is sent again. A Stop also goes again while the
+/// node isn't running, since its agents can outlive it. Between those it updates an older node, on
+/// the same thread, so a Stop that comes meanwhile goes to the new one.
 pub struct Follower {
     want: Want,
 }
 
 impl Follower {
     /// Start the follower's thread for the node in `dir`. `update` is called at once, then every
-    /// [`UPDATE_EVERY`] until it answers `true`.
-    pub fn new(dir: PathBuf, update: impl FnMut() -> bool + Send + 'static) -> Follower {
+    /// [`UPDATE_EVERY`] until it answers `true`. It calls `missed` with `true` when it sends a new
+    /// Stop and, after each try, with whether the node failed to take a Stop, so Stop's status can
+    /// say its agents may still run.
+    pub fn new(
+        dir: PathBuf,
+        update: impl FnMut() -> bool + Send + 'static,
+        missed: impl Fn(bool) + Send + 'static,
+    ) -> Follower {
         let want: Want = Default::default();
         let w = want.clone();
         // process-lifetime: the one thread that tells the node about Stop and Resume, and updates it.
-        std::thread::spawn(move || follow(&dir, &w, update));
+        std::thread::spawn(move || follow(&dir, &w, update, &missed));
         Follower { want }
     }
 
@@ -369,9 +375,10 @@ impl Follower {
     }
 }
 
-fn follow(dir: &Path, want: &Want, mut update: impl FnMut() -> bool) {
+fn follow(dir: &Path, want: &Want, mut update: impl FnMut() -> bool, missed: &dyn Fn(bool)) {
     let (m, wake) = &**want;
     let mut updated = false;
+    let mut last = false;
     loop {
         let stopped = {
             let mut w = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -399,18 +406,34 @@ fn follow(dir: &Path, want: &Want, mut update: impl FnMut() -> bool) {
         } else {
             json!({})
         };
+        // The node answers a Stop only once its agents have ended, so until then they may run.
+        if stopped && !last {
+            missed(true);
+        }
+        last = stopped;
         match ask(dir, method, params) {
-            Ok(_) => {}
-            // Not there while an install may be bringing it up: it's told once it is.
-            Err(e) if e == NOT_RUNNING && node_free().is_some() => {}
+            Ok(_) => {
+                missed(false);
+                continue;
+            }
+            // A missed Resume leaves the agents stopped. Agents can outlive a node that crashed,
+            // so a Stop goes again until the node is back to take it, without naming it meanwhile.
+            // While an install may be bringing it up, a Resume goes again too: it's told once it is.
+            Err(e) if e == NOT_RUNNING => {
+                missed(false);
+                if !stopped && node_free().is_some() {
+                    continue;
+                }
+            }
             Err(e) => {
+                missed(stopped);
                 crate::applog::write(&format!("this Mac's node didn't take {method}: {e}"));
-                let mut w = m.lock().unwrap_or_else(|e| e.into_inner());
-                // Unless a newer state came meanwhile, this one goes again.
-                w.get_or_insert(stopped);
-                let _ = wake.wait_timeout(w, RETRY);
             }
         }
+        let mut w = m.lock().unwrap_or_else(|e| e.into_inner());
+        // Unless a newer state came meanwhile, this one goes again.
+        w.get_or_insert(stopped);
+        let _ = wake.wait_timeout(w, RETRY);
     }
 }
 
@@ -649,11 +672,15 @@ mod tests {
         let seen = recording(d.path());
         let (tx, calls) = std::sync::mpsc::channel();
         let mut left = 2;
-        let f = Follower::new(d.path().to_path_buf(), move || {
-            left -= 1;
-            tx.send(()).unwrap();
-            left == 0
-        });
+        let f = Follower::new(
+            d.path().to_path_buf(),
+            move || {
+                left -= 1;
+                tx.send(()).unwrap();
+                left == 0
+            },
+            |_| {},
+        );
         let soon = Duration::from_secs(10);
         calls.recv_timeout(soon).unwrap();
         f.set(false);
@@ -681,8 +708,18 @@ mod tests {
         assert!(!inside(&p.join("missing"), &p));
     }
 
-    /// A stand-in node for any number of connections, recording each request's method.
+    /// A stand-in node for any number of connections, recording each request's method. It refuses
+    /// the first stop.
     fn recording(dir: &Path) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        node(dir, true, Duration::ZERO)
+    }
+
+    /// A stand-in node recording each request's method, which answers each after `slow`.
+    fn node(
+        dir: &Path,
+        refuse_first: bool,
+        slow: Duration,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
         let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
         let l = UnixListener::bind(dir.join(contract::CALL_SOCKET)).unwrap();
         let s = seen.clone();
@@ -703,8 +740,9 @@ mod tests {
                         };
                         s.lock().unwrap().push(seen);
                     }
+                    std::thread::sleep(slow);
                     // The first stop isn't confirmed, so the follower sends it again.
-                    let refused = method == "stop" && s.lock().unwrap().len() == 1;
+                    let refused = refuse_first && method == "stop" && s.lock().unwrap().len() == 1;
                     let m = if refused {
                         Message::error(&id, "busy")
                     } else {
@@ -721,7 +759,7 @@ mod tests {
     fn the_follower_sends_the_latest_state_again_until_the_node_takes_it() {
         let d = tempfile::tempdir().unwrap();
         let seen = recording(d.path());
-        let f = Follower::new(d.path().to_path_buf(), || true);
+        let f = Follower::new(d.path().to_path_buf(), || true, |_| {});
         f.set(true);
         let until = Instant::now() + Duration::from_secs(10);
         while seen.lock().unwrap().len() < 2 && Instant::now() < until {
@@ -736,6 +774,105 @@ mod tests {
             *seen.lock().unwrap(),
             ["stop agents", "stop agents", "resume"]
         );
+    }
+
+    #[test]
+    fn stops_status_names_the_node_until_it_takes_the_stop() {
+        use std::sync::Arc;
+        let d = tempfile::tempdir().unwrap();
+        let seen = recording(d.path());
+        let home = tempfile::tempdir().unwrap();
+        let stop = Arc::new(crate::stop::Stop::load(home.path()));
+        // Wired as the app wires it.
+        let told = Arc::downgrade(&stop);
+        let f = Follower::new(
+            d.path().to_path_buf(),
+            || true,
+            move |missed| {
+                if let Some(stop) = told.upgrade() {
+                    stop.set_node_unconfirmed(missed);
+                }
+            },
+        );
+        stop.subscribe(move |stopped| f.set(stopped));
+        let shown: Arc<std::sync::Mutex<Vec<bool>>> = Default::default();
+        let (w, s) = (shown.clone(), Arc::downgrade(&stop));
+        stop.watch(move || {
+            if let Some(s) = s.upgrade() {
+                w.lock().unwrap().push(s.state().node_unconfirmed);
+            }
+        });
+        stop.stop("key");
+        let until = Instant::now() + Duration::from_secs(10);
+        // The stand-in refuses the first stop: the bar is told the node's agents may still run.
+        while seen.lock().unwrap().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(stop.state().node_unconfirmed);
+        assert_eq!(*seen.lock().unwrap(), ["stop agents"]);
+        // It takes the next one, sent again by the follower, and the bar clears.
+        while stop.state().node_unconfirmed && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!stop.state().node_unconfirmed);
+        assert_eq!(*seen.lock().unwrap(), ["stop agents", "stop agents"]);
+        assert!(stop.state().stopped);
+        assert!(shown.lock().unwrap().contains(&true));
+        assert_eq!(shown.lock().unwrap().last(), Some(&false));
+    }
+
+    /// A follower wired to `stop` as the app wires it.
+    fn wired(dir: &Path, stop: &std::sync::Arc<crate::stop::Stop>) {
+        let told = std::sync::Arc::downgrade(stop);
+        let f = Follower::new(
+            dir.to_path_buf(),
+            || true,
+            move |missed| {
+                if let Some(stop) = told.upgrade() {
+                    stop.set_node_unconfirmed(missed);
+                }
+            },
+        );
+        stop.subscribe(move |stopped| f.set(stopped));
+    }
+
+    #[test]
+    fn stops_status_names_the_node_while_it_is_still_ending_its_agents() {
+        let d = tempfile::tempdir().unwrap();
+        let seen = node(d.path(), false, Duration::from_millis(1500));
+        let home = tempfile::tempdir().unwrap();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(home.path()));
+        wired(d.path(), &stop);
+        stop.stop("key");
+        let until = Instant::now() + Duration::from_secs(10);
+        while seen.lock().unwrap().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The node has the Stop but hasn't answered: its agents may still run.
+        assert!(stop.state().node_unconfirmed);
+        while stop.state().node_unconfirmed && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!stop.state().node_unconfirmed);
+        assert_eq!(*seen.lock().unwrap(), ["stop agents"]);
+    }
+
+    #[test]
+    fn a_stop_reaches_a_node_that_comes_back_after_a_crash() {
+        let d = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let stop = std::sync::Arc::new(crate::stop::Stop::load(home.path()));
+        wired(d.path(), &stop);
+        stop.stop("key");
+        std::thread::sleep(Duration::from_millis(300));
+        // While the node is down, the bar doesn't name it.
+        assert!(!stop.state().node_unconfirmed);
+        let seen = node(d.path(), false, Duration::ZERO);
+        let until = Instant::now() + RETRY + Duration::from_secs(5);
+        while seen.lock().unwrap().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(*seen.lock().unwrap(), ["stop agents"]);
     }
 
     #[test]

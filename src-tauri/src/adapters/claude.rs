@@ -81,6 +81,7 @@ impl Adapter for Claude {
             program: "claude".into(),
             args,
             env,
+            ..Launch::default()
         })
     }
 
