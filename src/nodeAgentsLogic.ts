@@ -36,8 +36,9 @@ export function stoppable(a: NodeAgent): boolean {
   return a.life === "running" || a.life === "starting";
 }
 
-/** What a Stop of `name` did, from the outcome the node gave for it. Only `cancelled` ended
- *  anything; an outcome this app doesn't know isn't taken for one that ended the agent. */
+/** What a Stop of `name` did, from the outcome the node gave for it. `cancelled` ended the running
+ *  agent and `already_finished` only what an exited one left behind. Any other outcome ended
+ *  nothing of an agent that started, so it may still run. */
 export function stopOutcome(name: string, outcome: string): string {
   switch (outcome) {
     case "cancelled":
@@ -45,9 +46,9 @@ export function stopOutcome(name: string, outcome: string): string {
     case "already_finished":
       return `${name} wasn't running.`;
     case "not_found":
-      return `This Mac's node has no record of ${name}, so this Stop ended nothing.`;
+      return `This Mac's node has no record of ${name}, so this Stop ended nothing and ${name} may still run.`;
     case "unconfirmed":
-      return `This Mac's node restarted before it saved that ${name} started, so this Stop ended nothing and ${name} may still run.`;
+      return `This Mac's node lost track of ${name} while starting it, so this Stop ended nothing and ${name} may still run.`;
     default:
       return `This Mac's node didn't say what this Stop did, so ${name} may still run.`;
   }

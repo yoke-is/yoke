@@ -934,7 +934,7 @@ describe("toolbar", () => {
       withText(d, "Add")!.click();
       await vi.waitFor(() => expect(d.querySelector(".node-agent-stop")).not.toBeNull());
       d.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
-      await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("This Mac's node has no record of Atlas, so this Stop ended nothing."));
+      await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("This Mac's node has no record of Atlas, so this Stop ended nothing and Atlas may still run."));
     } finally {
       d.remove();
     }
