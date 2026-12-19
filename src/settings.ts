@@ -524,7 +524,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       void save(async () => {
         const saved = await call<boolean>("set_move_paused", { on });
         onMovePausedSaved?.(saved);
-      }, on ? "Yoke will move agents paused on a limit to another of your accounts." : "Agents paused on a limit stay paused until you move or resume them.");
+      }, on ? "Yoke will move agents paused on a limit to another of your accounts, unless their limit resets within 15 minutes." : "Agents paused on a limit stay paused until you move or resume them.");
     });
 
     const retireBox = h("input", { type: "checkbox", name: "auto_retire" });
@@ -721,7 +721,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("h2", {}, "Usage limits"),
         h("label", {}, "Move running agents to another of your accounts when theirs reaches ", switchAt),
         h("label", { class: "check" }, movePausedBox, "Also move agents already paused on a limit"),
-        settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name, so a paused agent's queued tickets, however old, start again. To keep one agent paused, open its ⋯ menu and choose Keep paused on its limit."),
+        settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name, so a paused agent's queued tickets, however old, start again. On its own, Yoke lets an agent whose limit resets within 15 minutes wait for it instead. To keep one agent paused, open its ⋯ menu and choose Keep paused on its limit."),
       ),
       macs.element,
       h(

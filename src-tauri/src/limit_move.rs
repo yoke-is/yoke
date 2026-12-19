@@ -46,6 +46,10 @@ static TRIED: std::sync::Mutex<BTreeMap<(String, String), String>> =
 /// An agent's usage on its account must be under this for it to take a moved agent.
 const ROOM_BELOW: f64 = 80.0;
 
+/// The watcher leaves an agent paused on a limit that resets within this many seconds where it
+/// is: it is working again sooner than a move would settle, and keeps its conversation.
+pub const RESETS_SOON: i64 = 15 * 60;
+
 /// The share of an account's limit at which the watcher moves its running agents, unless the
 /// host picked another or turned it off in Settings.
 pub const SWITCH_AT_DEFAULT: u8 = 90;
@@ -181,6 +185,29 @@ fn no_room(a: &Listed, full: &BTreeSet<String>, room: f64, now: i64) -> Option<N
     }
 }
 
+/// Seconds until the account `c` runs on can take work again, when that is within
+/// [`RESETS_SOON`]: every window of it at its limit resets by then, and its monthly spend cap
+/// isn't full. `None` when it is later, or Yoke can't tell.
+fn resets_in(c: &Cook, accts: &[Listed], now: i64) -> Option<i64> {
+    let a = accts.iter().find(|a| a.view.account.id == account_of(c))?;
+    if a.spend
+        .and_then(|s| s.used_percent)
+        .is_some_and(|p| p >= 100.0)
+    {
+        return None;
+    }
+    let last = a
+        .view
+        .meter
+        .as_ref()?
+        .windows
+        .iter()
+        .filter(|w| w.resets_at > now && w.used_percent >= 100.0)
+        .map(|w| w.resets_at)
+        .max()?;
+    Some(last - now).filter(|s| *s <= RESETS_SOON)
+}
+
 fn room_below(switch_at: Option<f64>) -> f64 {
     switch_at.map_or(ROOM_BELOW, |s| s.min(ROOM_BELOW))
 }
@@ -293,6 +320,8 @@ pub enum StayWhy {
     Unsaved,
     /// No other account can take it: what is wrong with each.
     NoRoom(Vec<String>),
+    /// Its limit resets in this many seconds ([`RESETS_SOON`]).
+    ResetsSoon(i64),
 }
 
 impl StayWhy {
@@ -305,6 +334,7 @@ impl StayWhy {
             StayWhy::NotYours => "not_yours",
             StayWhy::Unsaved => "unsaved",
             StayWhy::NoRoom(_) => "no_room",
+            StayWhy::ResetsSoon(_) => "resets_soon",
         }
     }
 
@@ -337,6 +367,15 @@ impl StayWhy {
                 "Yoke has no other Claude account saved".into()
             }
             StayWhy::NoRoom(each) => format!("no other account can take it: {}", each.join("; ")),
+            StayWhy::ResetsSoon(secs) => {
+                let minutes = (secs + 59).max(60) / 60;
+                let when = if minutes == 1 {
+                    "a minute".to_string()
+                } else {
+                    format!("{minutes} minutes")
+                };
+                format!("its limit resets in {when}, so Yoke lets it wait. Press Move paused agents to move it now")
+            }
         }
     }
 }
@@ -471,9 +510,17 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     let (mut cooks, accts, me) = m.read()?;
     let kept = m.kept()?;
     let leave_paused = how == "auto" && !m.move_paused();
+    // The watcher lets an agent whose limit is about to reset wait; a press of Move paused agents
+    // moves it anyway.
+    let mut soon = BTreeMap::new();
     for c in &mut cooks {
         let limit_paused = c.paused.as_deref().is_some_and(is_limit_pause);
         if kept.contains(&(c.project.clone(), c.name.clone())) || (leave_paused && limit_paused) {
+            c.kept = true;
+        } else if let Some(secs) =
+            resets_in(c, &accts, now).filter(|_| how == "auto" && limit_paused)
+        {
+            soon.insert((c.project.clone(), c.name.clone()), secs);
             c.kept = true;
         }
     }
@@ -521,7 +568,8 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     for c in &paused {
         let saved = accts.iter().any(|a| a.view.account.id == account_of(c));
         let mine = matches!((&c.owner, &me), (Some(o), Some(me)) if same_person(o, me));
-        let why = if c.kept {
+        let waits = soon.get(&(c.project.clone(), c.name.clone()));
+        let why = if c.kept && waits.is_none() {
             continue;
         } else if c.backend.as_deref().unwrap_or("claude") != "claude" {
             StayWhy::Runtime
@@ -533,6 +581,8 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
             StayWhy::Held
         } else if c.lead_stays {
             StayWhy::Lead
+        } else if let Some(secs) = waits {
+            StayWhy::ResetsSoon(*secs)
         } else if mv.is_none() {
             let from = account_of(c);
             StayWhy::NoRoom(no_room_words(&accts, &from, &full, room, now, &checks))
@@ -2816,6 +2866,68 @@ mod tests {
             move_paused: true,
             kept: BTreeSet::new(),
         }
+    }
+
+    #[test]
+    fn the_watcher_lets_an_agent_wait_for_a_limit_that_resets_soon() {
+        let resets = |f: &mut Fake, windows: &[(f64, i64)]| {
+            let m = f.accts[0].view.meter.as_mut().unwrap();
+            m.windows = windows
+                .iter()
+                .map(|&(used_percent, resets_at)| Window {
+                    name: "5h".into(),
+                    used_percent,
+                    resets_at,
+                })
+                .collect();
+        };
+        let mut f = fake(false, false);
+        resets(&mut f, &[(100.0, NOW + RESETS_SOON)]);
+        assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
+        let stays: Vec<_> = f
+            .stays
+            .borrow()
+            .iter()
+            .map(|s| (s.cook.clone(), s.why.clone()))
+            .collect();
+        assert_eq!(
+            stays,
+            ["eng", "qa"].map(|c| (c.to_string(), StayWhy::ResetsSoon(RESETS_SOON)))
+        );
+        assert_eq!(
+            f.stays.borrow()[0].why.words(None, None),
+            "its limit resets in 15 minutes, so Yoke lets it wait. Press Move paused agents to move it now"
+        );
+        // The person's press moves it anyway.
+        assert!(matches!(
+            move_next(&f, NOW, "button").unwrap(),
+            Outcome::Moved { .. }
+        ));
+
+        // Later than the margin, another full window later still, or a full spend cap: it moves.
+        for (windows, spend) in [
+            (vec![(100.0, NOW + RESETS_SOON + 1)], None),
+            (vec![(100.0, NOW + 60), (100.0, NOW + 7200)], None),
+            (vec![(100.0, NOW + 60)], Some(100.0)),
+        ] {
+            let mut f = fake(false, false);
+            resets(&mut f, &windows);
+            f.accts[0].spend = spend.map(|p| crate::spend::Spend {
+                used_percent: Some(p),
+                as_of: NOW,
+            });
+            assert!(
+                matches!(move_next(&f, NOW, "auto").unwrap(), Outcome::Moved { .. }),
+                "{windows:?} {spend:?}"
+            );
+        }
+        // A window that isn't full doesn't hold the agent, nor does one that already reset.
+        let mut f = fake(false, false);
+        resets(&mut f, &[(99.0, NOW + 60), (100.0, NOW)]);
+        assert!(matches!(
+            move_next(&f, NOW, "auto").unwrap(),
+            Outcome::Moved { .. }
+        ));
     }
 
     #[test]
