@@ -1327,6 +1327,26 @@ fn survivor(home: &Path, script: &str) -> i32 {
 }
 
 #[test]
+fn an_agent_saved_under_an_earlier_boot_is_ended_and_its_stop_ends_nothing() {
+    use super::agents::{self, Agents, Life, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    // After a reboot, a new session that got the agent's pid, whose leader is still there.
+    let pid = survivor(home.path(), "sleep 60\n");
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    saved["a1"]["boot"] = json!("an-earlier-boot");
+    fs::write(&file, saved.to_string()).unwrap();
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    assert_eq!(after.list()[0].life, Life::Exited);
+    assert!(after.running().is_empty());
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    assert_eq!((outcome, ended), (Outcome::AlreadyFinished, true));
+    let alive = super::tree::running(pid);
+    unsafe { libc::kill(-pid, libc::SIGKILL) };
+    assert!(alive, "Stop ended a session from another boot");
+}
+
+#[test]
 fn an_agent_from_before_a_restart_is_running_until_it_ends() {
     use super::agents::{self, Agents, Life, Outcome};
     let home = tempfile::tempdir().unwrap();
@@ -1479,6 +1499,7 @@ fn an_agent(id: &str) -> Agent {
         life: Life::Running,
         pid: None,
         started: None,
+        boot: None,
         code: None,
         at: 0,
     }
