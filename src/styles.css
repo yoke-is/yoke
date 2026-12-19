@@ -441,6 +441,7 @@ input, select { font: inherit; color: inherit; }
 .channel-row.current { background: var(--side-sel); font-weight: 600; }
 .channel-hash { color: var(--faint); }
 .channel-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-mentions { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--mention); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
 .channel-waiting { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--danger); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; }
 .channel-undo { font-size: 12px; padding: 0 4px; }
 .channel-form { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 4px 0; }

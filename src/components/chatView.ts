@@ -59,6 +59,7 @@ import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
+import { watchMentionsRead } from "./mentionReading";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { firstLine, mentionHandlesFrom } from "../attention";
@@ -327,6 +328,14 @@ export function chatView(p: Project): HTMLElement {
   }
   ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
   rail.update(prompts, ticks);
+  // Reading a mention clears it, as opening its mark does.
+  watchMentionsRead(s.el, mentioned.flatMap((t) => {
+    const el = msg(t.id);
+    return el ? [{ key: `${p.id}|${mentionKey(t)}`, el, open: () => {
+      markOpened(browserStore(), p.id, mentionKey(t));
+      render();
+    } }] : [];
+  }), () => s.el.isConnected && state.mode.kind === "view" && state.view === "chat" && document.visibilityState === "visible" && document.hasFocus());
   const left = s.back && anchorIn(s.el, s.back.anchor);
   rail.back(s.back && left ? { el: left, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(s) } : null);
   // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
@@ -386,8 +395,10 @@ export function chatView(p: Project): HTMLElement {
   });
   // What waits on the person, by message id, so a channel not on screen still says it has some.
   const unsent = guest ? state.joined?.outbox ?? [] : [];
-  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...mentionMarks(chatTurns(p.id), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id), ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
-  const body = h("div", { class: "thread-box" }, hasChannels(p.id) ? channelsPanel(p, [...chatTurns(p.id), ...unsent], waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) }))) : null, s.el, rail.el);
+  // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
+  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
+  const mentionIds = new Set(mentionMarks(chatTurns(p.id), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id));
+  const body = h("div", { class: "thread-box" }, hasChannels(p.id) ? channelsPanel(p, [...chatTurns(p.id), ...unsent], waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) })), mentionIds) : null, s.el, rail.el);
   return h("main", { class: "chat" }, problem ? unreachableBanner(p, problem) : guestBanner(p), teamLine(p), body, held, composer(p), terminalDrawer(p));
 }
 

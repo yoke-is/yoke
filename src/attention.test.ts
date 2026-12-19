@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-const { call, showNotice, state, toast } = vi.hoisted(() => ({ call: vi.fn(async () => {}), showNotice: vi.fn(), state: { mode: { kind: "view" }, view: "chat" }, toast: vi.fn() }));
+const { call, showNotice, state, toast } = vi.hoisted(() => ({ call: vi.fn(async () => {}), showNotice: vi.fn(), state: { mode: { kind: "view" }, view: "chat", projects: [] as { id: string; name: string }[], selected: null as string | null, role: "host" }, toast: vi.fn() }));
 vi.mock("./app", () => ({ call, select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), showNotice, state }));
 vi.mock("./components/toast", () => ({ toast }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -90,6 +90,30 @@ it("news told only by banner while Yoke was in the background is said in the win
   vi.unstubAllGlobals();
 });
 
+it("a mention in a project not on screen is a notice in the window while Yoke is in front, not a Mac banner", async () => {
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => true, querySelector: () => ({ inert: false }) });
+  const { mentionHandlesFrom, noteThread } = await import("./attention");
+  mentionHandlesFrom(() => ["Mark"]);
+  state.projects = [{ id: "q", name: "Site" }];
+  state.selected = "other";
+  state.mode.kind = "view";
+  state.view = "chat";
+  const said = (id: string, text: string): ChatEvent => ({ ...sent(id, sam), text } as ChatEvent);
+  noteThread("q", [], HOST);
+  for (const f of [call, toast]) f.mockClear();
+  noteThread("q", [said("a", "@Mark can you check the copy?")], HOST);
+  expect(toast.mock.calls).toEqual([["Sam mentioned you in Site: @Mark can you check the copy?"]]);
+  expect(call.mock.calls.filter((c: unknown[]) => c[0] === "notify")).toEqual([]);
+  // In the project's chat it is in sight already: no notice.
+  state.selected = "q";
+  toast.mockClear();
+  noteThread("q", [said("a", "@Mark can you check the copy?"), said("b", "@Mark and this one")], HOST);
+  expect(toast).not.toHaveBeenCalled();
+  state.projects = [];
+  state.selected = null;
+  vi.unstubAllGlobals();
+});
+
 describe("Attention", () => {
   it("takes a thread's first look as history, then counts and announces what is new", () => {
     const a = new Attention();
@@ -124,6 +148,17 @@ describe("Attention", () => {
     // A handle in code, or someone else's, is no mention of the viewer.
     expect(a.observe("Y", [...events, said("c", "`@Mark` and @Mary")], HOST, { ...me, now: me.now + 2 })).toBeNull();
     expect(itemsIn([said("d", "@Mark-Smith hi")], HOST, "AD", me.me)[0].mentionsYou).toBe(true);
+  });
+
+  it("tells a mention in the window while Yoke is in front showing something else, and nothing else", () => {
+    const a = new Attention();
+    const said = (id: string, text: string): ChatEvent => ({ ...sent(id, sam), text } as ChatEvent);
+    const front = { ...away, inFront: true, me: ["Mark"] };
+    a.observe("Y", [], HOST, front);
+    expect(a.observe("Y", [said("a", "hello")], HOST, front)).toBeNull();
+    expect(a.observe("Y", [said("a", "hello"), said("b", "@Mark can you look?")], HOST, front)).toEqual({ thread: "Y", title: "Sam mentioned you", body: "@Mark can you look?", inApp: true });
+    // Looking at the thread, the mention is in sight already.
+    expect(a.observe("Y", [said("a", "hello"), said("b", "@Mark can you look?"), said("c", "@Mark again")], HOST, { ...front, looking: true })).toBeNull();
   });
 
   it("gives a thread one banner per quiet spell, naming how many more came", () => {
