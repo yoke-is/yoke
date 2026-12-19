@@ -125,6 +125,7 @@
 //   prompt[=cut]        the Concierge waits at a prompt (cut: its options are missing)
 //   prompts=N           the local thread starts with N answered prompts
 //   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
+//   bareprs             an agent's reply names pull requests by bare number, in bold and in list items
 //   quota=full          sharing a project fails: 50 are shared already
 //   realthread          the local thread is read from dev/thread.local.jsonl
 //   relay=up            the relay answers, so Share and Invite people show
@@ -1197,6 +1198,13 @@ if (params.has("prs") && !thread(seed[0].id).some(e => e.id === "01PRS")) {
   const at = Date.now() - 60_000;
   record(seed[0].id, { type: "sent", id: "01PRS", at, text: "Review PR #326, yoke-site#58 and yoke-is/yoke#327.", to: seed[0].id, label: "AD" });
   record(seed[0].id, { type: "reply", id: "01PRS", at: at + 1000, file: "prs.md", seq: null, is_final: true, text: "PR #326 is ready. Also PRs #327 and #328, [review](https://github.com/yoke-is/yoke/pull/329). Code stays literal: `PR #330`." });
+}
+
+// `?bareprs`: an agent's reply that names pull requests by number alone, as agents write them.
+if (params.has("bareprs") && !thread(seed[0].id).some(e => e.id === "01BAREPRS")) {
+  const at = Date.now() - 60_000;
+  record(seed[0].id, { type: "sent", id: "01BAREPRS", at, text: "What's left on Mark's two PRs?", to: seed[0].id, label: "AD" });
+  record(seed[0].id, { type: "reply", id: "01BAREPRS", at: at + 1000, file: "bareprs.md", seq: null, is_final: true, text: "Both need a merge with main:\n\n- **#1062** Someone who stopped waiting to join no longer shows as waiting\n- **#1247** waits on review\n\nStep #12 of the plan stays text." });
 }
 
 // `?replymentions` (with `members=N`): an agent writes people's names as it reads them.
