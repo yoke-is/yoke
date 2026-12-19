@@ -114,6 +114,8 @@ describe("agents panel", () => {
       expect(caret.querySelector(".name, .task-pill")).toBeNull();
       expect(app1.querySelector(".name")).toBeNull();
       expect(caret.nextElementSibling?.classList).toContain("task-pill");
+      // On hover, its caret says whose row it is, its role and its state.
+      expect(caret.title).toBe("app · eng · working");
       expect(app1.querySelector(".who > .task-pill .pill-id")!.textContent).toContain("131");
       expect(app1.querySelectorAll(".task-pill")).toHaveLength(1);
       // Its name, role and state word are the open row's (the mark's colour says its state); nothing below the pill.
@@ -127,6 +129,9 @@ describe("agents panel", () => {
       // ...and only the role beside it, without the model.
       expect(row(el, "rev").querySelector(".who .role")!.textContent).toBe("reviewer");
       expect(row(el, "Concierge").querySelector(".role")).toBeNull();
+      // The Concierge keeps its name closed.
+      expect(row(el, "Concierge").querySelector(".caret .name")?.textContent).toBe("Concierge");
+      expect(row(el, "Concierge").querySelector(".task-pill")).toBeNull();
       // The pill follows the agent's work: a new ticket's bead replaces it on the next render.
       agents.briefs.set("p", { tickets: { t1: "yoke-9rp: Fix the sidebar" }, last_reports: {} });
       chat.beadIds.set("p", new Set(["yoke-131", "yoke-9rp"]));

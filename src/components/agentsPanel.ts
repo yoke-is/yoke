@@ -288,7 +288,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const head = opened
     ? h("span", { class: "agent-pill" }, caret(p.id, a.name, shown, true, marked), nameCell(p, a.name, shown, sous))
     : closedPill
-      ? caret(p.id, a.name, shown, false, marked)
+      ? closedOnTask(caret(p.id, a.name, shown, false, marked), shown, r.role, stateWord(a))
       : caret(p.id, a.name, shown, false, marked, h("span", { class: "name", ...(shown === a.name ? {} : { title: `Agent name: ${a.name}` }) }, shown));
   return h(
     "li",
@@ -315,6 +315,12 @@ function caret(project: string, cook: string, shown: string, opened: boolean, ma
   b.setAttribute("aria-expanded", String(opened));
   b.setAttribute("aria-label", `Details for ${shown}`);
   return b;
+}
+
+/** A closed row on a task shows no name: its caret says on hover whose row it is, its role and its state. */
+function closedOnTask(caret: HTMLElement, shown: string, role: string, state: string): HTMLElement {
+  caret.title = [shown, role, state].filter(Boolean).join(" · ");
+  return caret;
 }
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */
