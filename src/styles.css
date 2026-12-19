@@ -512,14 +512,32 @@ input, select { font: inherit; color: inherit; }
 .msg .who .member-avatar { align-self: center; color: var(--ink); font-size: 10px; }
 .msg .who:has(> .review-badge) { gap: 4px; }
 .msg .who:has(> .review-badge) > span { white-space: nowrap; }
-.person-pill-wrap { position: relative; display: inline-flex; }
 .person-pill { padding: 0 2px; border: 0; border-radius: var(--radius-chip); background: none; color: inherit; font: inherit; cursor: pointer; }
-.person-pill:hover, .person-pill[aria-expanded="true"] { background: var(--side); }
-.person-card { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; display: flex; gap: 10px; align-items: center; min-width: 200px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--white); box-shadow: 0 6px 20px rgba(0, 0, 0, .12); }
-.person-card .member-avatar, .msg .who .person-card .member-avatar { width: 40px; height: 40px; font-size: 15px; }
-.person-card > div { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
-.person-card .muted, .msg .who .person-card .muted { font-size: 12px; white-space: nowrap; }
-.person-card .person-message { align-self: flex-start; margin-top: 6px; padding: 3px 10px; font-size: 12px; }
+.person-pill:hover, .person-pill[aria-pressed="true"] { background: var(--side); }
+/* A person's side panel and their People page (personPanel.ts). */
+.person-head { display: flex; gap: 10px; align-items: center; margin: 4px 0 12px; }
+.person-head .member-avatar { width: 40px; height: 40px; font-size: 15px; }
+.person-head > div { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.person-section { margin: 0 0 14px; }
+.person-section > summary, .person-section > h4 { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.person-section > summary { cursor: pointer; list-style: none; }
+.person-section > summary::-webkit-details-marker { display: none; }
+.person-section > summary::before { content: ""; width: 6px; height: 8px; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); transition: transform .15s; }
+.person-section[open] > summary::before { transform: rotate(90deg); }
+.person-count { min-width: 18px; padding: 0 5px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); font-size: 11px; font-weight: 400; text-align: center; font-variant-numeric: tabular-nums; }
+.person-section > .muted { margin: 0 0 4px; font-size: 13px; }
+.person-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.person-row { display: flex; gap: 8px; align-items: baseline; width: 100%; padding: 4px 6px; border: 0; border-radius: var(--radius-chip); background: none; color: inherit; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.person-row:hover { background: var(--side); }
+.person-row > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.person-when { flex: none; font-size: 12px; }
+.person-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.lib-tile { display: flex; flex-direction: column; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.lib-tile .lib-preview { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 4px; height: 72px; overflow: hidden; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: var(--side); color: var(--muted); font-size: 11px; }
+.lib-tile .lib-preview img { width: 100%; height: 100%; object-fit: cover; }
+.lib-tile:hover .lib-preview { border-color: var(--ink); }
+.lib-tile-name { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.person-message { margin-top: 4px; }
 /* A two-person conversation (dmPanel.ts): the messages scroll, the box stays at the bottom. */
 .dm-panel .side-panel-body { display: flex; flex-direction: column; padding-bottom: 0; }
 .dm-lines { list-style: none; margin: 0; padding: 0; flex: 1; display: flex; flex-direction: column; gap: 12px; }
