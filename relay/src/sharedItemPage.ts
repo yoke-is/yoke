@@ -4,6 +4,7 @@ import codex from "../../src/assets/kinds/codex.svg";
 import gemini from "../../src/assets/kinds/gemini.svg";
 import grok from "../../src/assets/kinds/grok.svg";
 import client from "./shared-item-client.js";
+import type { SharePreview } from "./room";
 import { signInPage, type SignInEnv } from "./sign-in";
 
 const ID = /^[0-9a-f]{32}$/;
@@ -129,22 +130,31 @@ function headers(policy: string): Record<string, string> {
   };
 }
 
+const attr = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+
+const SEALED = "Open the link to read it. Its words are encrypted with a key only the link holds, so this preview can't show them.";
+
 /**
  * The card a chat app (Slack, iMessage) draws for a shared item's link. The item is sealed with a key
- * only the link's fragment holds, which no server sees, so the card can't name who shared it or quote
- * it: it says what the link is and why the words aren't shown.
+ * only the link's fragment holds, which no server sees, so by default the card can't name who shared
+ * it or quote it: it says what the link is and why the words aren't shown. When the host turned on
+ * the link's preview, its Mac sent a name and a redacted excerpt in plain text, and the card shows those.
  */
-const CARD = `<meta name="description" content="Open the link to read it. Its words are encrypted with a key only the link holds, so this preview can't show them.">
+export function card(preview: SharePreview | null = null): string {
+  const title = preview ? `Message from ${preview.name}` : "Shared with you on Yoke";
+  const description = preview ? preview.text : SEALED;
+  return `<meta name="description" content="${attr(description)}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Yoke">
-<meta property="og:title" content="Shared with you on Yoke">
-<meta property="og:description" content="Open the link to read it. Its words are encrypted with a key only the link holds, so this preview can't show them.">
+<meta property="og:title" content="${attr(title)}">
+<meta property="og:description" content="${attr(description)}">
 <meta property="og:image" content="https://yoke.is/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="The Yoke logo: five strands merging into one amber bar above the word yoke.">
 <meta name="twitter:card" content="summary_large_image">
 `;
+}
 
 function html(title: string, body: string, scripts: string, token: string, head = ""): string {
   return `<!doctype html>
@@ -154,14 +164,14 @@ ${head}<title>${title} · Yoke</title><style nonce="${token}">${STYLE}</style>
 </head><body>${body}${scripts}</body></html>`;
 }
 
-export function sharedItemPage(room: string, id: string, webApp: string): Response {
+export function sharedItemPage(room: string, id: string, webApp: string, preview: SharePreview | null = null): Response {
   if (!ID.test(room) || !ID.test(id)) return new Response(null, { status: 404 });
   const token = nonce();
   const body = `${BANNER}<main data-item="/api/rooms/${room}/shares/${id}" data-room="${room}" data-web-app="${webApp}"><header><div class="title-row"><h1>Shared item</h1></div><nav aria-label="Open in Yoke"></nav></header>
 <p role="status">Opening shared item…</p><article hidden></article>
 <noscript>Turn on JavaScript to open this shared item.</noscript></main>
 <dialog aria-labelledby="join-title"></dialog><template id="kinds">${kindMarks}</template>`;
-  return new Response(html("Shared item", body, `<script type="module" nonce="${token}">${client}</script>`, token, CARD), {
+  return new Response(html("Shared item", body, `<script type="module" nonce="${token}">${client}</script>`, token, card(preview)), {
     headers: {
       ...headers(`default-src 'none'; script-src 'nonce-${token}'; style-src 'nonce-${token}'; img-src https://img.clerk.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`),
       "cross-origin-opener-policy": "same-origin",
