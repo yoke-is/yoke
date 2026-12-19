@@ -98,6 +98,9 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
     let s = shared.clone();
     // process-lifetime: reads the node's key, waiting while the Keychain is locked.
     std::thread::spawn(move || yoked::key_loop(&s, yoked::KEY_RETRY, &QUIT));
+    let s = shared.clone();
+    // process-lifetime: the node's one outbound connection to the project server.
+    std::thread::spawn(move || yoked::uplink::uplink_loop(&s, &QUIT));
     let listener = match call::listen(dir) {
         Ok(l) => l,
         Err(e) => {

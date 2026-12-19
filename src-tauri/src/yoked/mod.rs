@@ -18,6 +18,7 @@ pub mod log;
 pub mod pairing;
 pub mod server;
 pub mod tree;
+pub mod uplink;
 pub mod watch;
 pub mod wip;
 
@@ -192,6 +193,7 @@ fn node_pairing(
             // The server revoked the old key, and never takes it again: pairing again needs a
             // new one. Made under the server's lock, so no signature uses the old key after.
             let mut s = shared.lock();
+            s.pending_pair = None;
             let new = (shared.new_key)().map_err(|e| e.to_string())?;
             s.set_key(new.public().to_string());
             s.node_key = server::KeyState::Ready(Arc::new(new));
