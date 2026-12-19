@@ -50,6 +50,9 @@ it("keeps the project's memories, each under who saved it last", () => {
       event(4, "memory", "deploy", { text: "Deploy the relay first" }, "u1", "ash"),
     ],
   }, new Date(at)));
+  // The number Vera gets in the people list is the one her memory carries; Ana was never let in,
+  // so the number she gets is first given by her memory.
+  expect(copy.people).toEqual([{ name: "Hana", role: "owner" }, { name: "Someone with no name (1)", role: "viewer" }]);
   expect(copy.memories).toEqual([
     { key: "deploy", text: "Deploy the relay first", by: "Hana", agent: "ash", at: iso },
     { key: "names", text: "Short names", by: "Someone with no name (1)", at: iso },
