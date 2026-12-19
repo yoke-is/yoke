@@ -314,3 +314,27 @@ it("ends an invite even when the address's note can't be forgotten", async () =>
   // The note left behind lists nothing: the room says there is no invite.
   expect((await list(ada)).invites).toEqual([]);
 });
+
+it("tells the creator's app how each person came in, and when one leaves", async () => {
+  const p = await project();
+  const host = await socket(p.room, p.host, undefined, false);
+  const [ada, bo, cy] = [await person("ada"), await person("bo"), await person("cy")];
+  const told = (who: Someone, more: (m: Msg) => boolean = () => true) =>
+    host.until((m) => m.type === "member" && m.member === who.user && more(m));
+  await p.invite(mail(ada), "viewer");
+  expect((await p.api(ada, "POST", "/join")).status).toBe(201);
+  expect(await told(ada)).toMatchObject({ by: "address", admitted: true, role: "viewer" });
+  const reusable = (await p.rooms("POST", "/invites", { role: "viewer", reusable: true })).body;
+  expect((await call(bo, "POST", `/api/rooms/${p.room}/redeem`, { invite: reusable.secret })).status).toBe(201);
+  expect(await told(bo)).toMatchObject({ by: "reusable", admitted: true, invite: reusable.id });
+  const single = (await p.rooms("POST", "/invites", { role: "viewer" })).body;
+  expect((await call(cy, "POST", `/api/rooms/${p.room}/redeem`, { invite: single.secret })).status).toBe(201);
+  const waiting = await told(cy);
+  expect(waiting).toMatchObject({ by: "link", invite: single.id });
+  expect(waiting).not.toHaveProperty("admitted");
+  // A leave says only that they left: no invite, so no route.
+  expect((await p.api(ada, "POST", "/leave")).status).toBe(204);
+  const left = await told(ada, (m) => m.left === true);
+  expect(left).not.toHaveProperty("by");
+  expect(left).not.toHaveProperty("invite");
+});
