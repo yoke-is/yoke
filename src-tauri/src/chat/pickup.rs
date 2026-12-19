@@ -142,7 +142,8 @@ enum Why {
 }
 
 /// Why a paused agent isn't on a message: a usage limit, in its CLI's words after the error type
-/// (`rate_limit: You've hit your weekly limit · resets …`), or else just paused.
+/// (`rate_limit: You've hit your weekly limit · resets …`, first line only, at most
+/// [`LIMIT_WORDS`] characters), or else just paused. A reason without that prefix gives no words.
 fn paused_why(reason: Option<&serde_json::Value>) -> Why {
     let text = match reason {
         Some(serde_json::Value::String(s)) => s.clone(),
@@ -152,13 +153,23 @@ fn paused_why(reason: Option<&serde_json::Value>) -> Why {
     if !crate::limit_move::is_limit_pause(&text) {
         return Why::Held("paused");
     }
-    let says = text
-        .split_once(':')
-        .filter(|(kind, _)| !kind.contains(['{', '"']))
-        .map(|(_, says)| says.trim().trim_end_matches('.').to_string())
-        .filter(|says| !says.is_empty());
+    let says = ["rate_limit", "billing_error"]
+        .iter()
+        .find_map(|t| text.strip_prefix(t)?.strip_prefix(':'))
+        .and_then(|rest| rest.lines().find(|l| !l.trim().is_empty()))
+        .map(|line| {
+            let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            let line = line.trim_end_matches('.');
+            match line.char_indices().nth(LIMIT_WORDS) {
+                Some((cut, _)) => format!("{}…", &line[..cut]),
+                None => line.to_string(),
+            }
+        });
     Why::Limit(says)
 }
+
+/// The most of a limit's own words a note quotes.
+const LIMIT_WORDS: usize = 200;
 
 /// What the recipients' Mac says of their messages.
 enum Found {
@@ -959,11 +970,34 @@ mod tests {
                 "completed",
                 format!("AP is paused on a usage limit, so it isn't working on your message “Fix the login page”. The limit says: {weekly}."),
             ),
-            // A reason that is only JSON has no words to quote.
+            // A reason that is only JSON, or that doesn't lead with the limit's type, has no words
+            // to quote: whatever follows its first colon could be anything.
             (
                 serde_json::json!({"paused": {"kind": "rate_limit"}}),
                 "queued",
                 "Not picked up: AP is paused on a usage limit, so it isn't working on your message “Fix the login page”.".to_string(),
+            ),
+            (
+                serde_json::json!({"paused": "API Error: 429 {\"type\":\"rate_limit\"} resets 8:00pm"}),
+                "queued",
+                "Not picked up: AP is paused on a usage limit, so it isn't working on your message “Fix the login page”.".to_string(),
+            ),
+            // Only the first line, its spaces collapsed, and no more than 200 characters of it.
+            (
+                serde_json::json!({"paused": format!("rate_limit:\n  resets   8:00pm.\n{}", "trace ".repeat(50))}),
+                "queued",
+                "Not picked up: AP is paused on a usage limit, so it isn't working on your message “Fix the login page”. The limit says: resets 8:00pm.".to_string(),
+            ),
+            (
+                serde_json::json!({"paused": format!("rate_limit: {}", "x".repeat(300))}),
+                "queued",
+                format!("Not picked up: AP is paused on a usage limit, so it isn't working on your message “Fix the login page”. The limit says: {}….", "x".repeat(200)),
+            ),
+            // Any other pause, as text or JSON, is only a pause.
+            (
+                serde_json::json!({"paused": {"kind": "authentication_failed"}}),
+                "queued",
+                "Not picked up: AP is paused, so it isn't working on your message “Fix the login page”. Check AP's live screen.".to_string(),
             ),
         ] {
             let s = Swarm::on(LOCAL);
