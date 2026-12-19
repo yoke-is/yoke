@@ -72,9 +72,15 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       case 'has_beads': return p.beads().length > 0;
       case 'bead_show': return p.bead(args.bead);
       case 'bead_comments': return (await p.bead(args.bead)).comments;
+      case 'bead_create': return p.create(args.title);
       case 'bead_write': return p.change(args.bead, args.write);
       case 'bead_set_priority': return p.change(args.bead, { kind: 'priority', priority: args.priority });
       case 'guest_members': return p.members();
+      case 'server_invites': return p.invites();
+      case 'server_invite': return p.write('POST', '/invites', { email: args.email, role: args.role });
+      case 'server_withdraw': await p.call('DELETE', `/invites/${args.invite}`); return undefined;
+      case 'server_admit': await p.admit(args.member); return undefined;
+      case 'server_remove': await p.remove(args.member); return undefined;
       case 'room_task_changes': return null;
       case 'guest_leave':
         if (!p.view().removed) await p.write('POST', '/leave', {});

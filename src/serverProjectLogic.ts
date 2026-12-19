@@ -1,6 +1,8 @@
 // A project whose tasks and chat are on the server rather than one person's Mac: the words the window
 // uses for it where a project on someone's Mac would speak of that Mac.
+import type { RoomRole } from "./room";
 
+export interface ServerPerson { id: string; name: string; photo: string | null; role: RoomRole; admitted: boolean; online: boolean; email?: string }
 export interface Invitation { project: string; name: string | null; role: string; host: string }
 
 /** Where a request to an agent stands, or null once its answer says so. The server keeps a request for

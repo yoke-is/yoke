@@ -24,6 +24,7 @@ import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from "./signin";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
+import { serverPeople } from "./components/serverPeople";
 import { projectAccountableGuest } from "./components/projectAccountable";
 import { browserGuest } from "./platform";
 import { invitationWords, type Invitation } from "./serverProjectLogic";
@@ -544,7 +545,7 @@ export function guestBanner(p?: Project): HTMLElement | null {
 /** The sidebar's Leave for the joined project: a press asks first, unless the guest is shut out already. */
 export function guestLeaveButton(p: Project): HTMLElement | null {
   const v = state.joined;
-  if (!v || !isGuestIn(p.id) || v.room !== p.id) return null;
+  if (!v || !isGuestIn(p.id) || v.room !== p.id || v.server?.mine) return null;
   const label = `Leave ${p.name}`;
   const go = () => void leaveRoom(p.id);
   const b = withContext(
@@ -599,13 +600,14 @@ export function guestFacts(p?: Project): HTMLElement {
     { class: "facts" },
     h("dt", {}, "You"),
     h("dd", {}, `${me?.user_id === v.member ? shownName(me) : v.name}${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ", invited to this project"}`),
+    ...(v.server && v.admitted ? [h("dt", {}, "People"), h("dd", {}, serverPeople(v.room, v.member, v.server.mine, v.server.people))] : []),
     ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member, browserGuest))] : []),
     ...(owner && !browserGuest ? [h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
     ...(p && !v.server ? projectAccountableGuest(p) : []),
     ...(v.server ? [] : [h("dt", {}, "Jobs"),
     h("dd", {}, button(owner && !browserGuest ? "Edit jobs" : "See jobs", () => p && openJobs(p.id), "link"))]),
-    h("dt", {}, "Project"),
-    h("dd", {}, leave),
+    // The person who made a project on the server can't leave it.
+    ...(v.server?.mine ? [] : [h("dt", {}, "Project"), h("dd", {}, leave)]),
   );
 }
 
