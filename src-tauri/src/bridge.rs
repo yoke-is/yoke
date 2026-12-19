@@ -2966,11 +2966,11 @@ pub(crate) const WORKER_SIGNIN_TYPED_NAME: &str = "That Mac turned down the sign
 /// sshd answers a wrong account name and a key it doesn't accept the same way, so the sign-in
 /// sentence names both.
 fn worker_unreachable(host: &str, why: &str) -> BridgeError {
-    let said = why.split_once(": ").map_or(why, |(_, said)| said);
-    let has = |words: &[&str]| words.iter().any(|w| said.contains(w));
-    let sentence = if said.starts_with(HOST_KEY_UNCONFIRMED) {
-        return BridgeError::Refused(said.into());
-    } else if has(&["Connection refused"]) {
+    if let Some(at) = why.find(HOST_KEY_UNCONFIRMED) {
+        return BridgeError::Refused(why[at..].into());
+    }
+    let has = |words: &[&str]| words.iter().any(|w| why.contains(w));
+    let sentence = if has(&["Connection refused"]) {
         WORKER_REMOTE_LOGIN_OFF
     } else if has(&["Permission denied", "Too many authentication failures"]) {
         if host.contains('@') {
@@ -6117,6 +6117,10 @@ esac
         let confirm = host_key_unconfirmed("mini", "mini.local", Some("mini"));
         assert_eq!(
             worker_unreachable("mini", &format!("mini: {confirm}")),
+            BridgeError::Refused(confirm.clone())
+        );
+        assert_eq!(
+            worker_unreachable("mini", &confirm),
             BridgeError::Refused(confirm)
         );
     }

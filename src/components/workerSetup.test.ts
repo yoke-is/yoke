@@ -198,6 +198,7 @@ it('asks for a Mac before browsing and explains a folder listing that fails',asy
  address(view).value='fake-worker.local';
  app.call.mockRejectedValueOnce(new Error('ssh failed'));click(view,'Choose a folder');await flush();
  expect(view.textContent).toContain("couldn't open folders on that Mac");
+ expect(view.querySelector('.worker-browser .worker-pic, .worker-browser .code-block')).toBeNull();
 });
 it('drops a folder listing from one Mac when another is picked, and can start again from home',async()=>{
  const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'},{name:'Studio Mac mini',host:'Studio-Mac-mini.local'}]);

@@ -22,7 +22,8 @@ function remoteLoginPicture(): HTMLElement {
 function fixFor(message: string | null, host: string): HTMLElement[] {
   const fix = workerFix(message);
   if (fix === "remote_login") return [remoteLoginPicture(), h("p", { class: "note" }, "Or, on that Mac, run this in Terminal. It asks for that Mac's password; if it says Terminal needs Full Disk Access, use System Settings instead."), codeBlock(REMOTE_LOGIN_COMMAND)];
-  if (fix === "key") return [h("p", { class: "note" }, "To let this Mac in with its key, run this once in Terminal on this Mac. It asks for that Mac's password once."), codeBlock(keyCopyCommand(host))];
+  const line = fix === "key" ? keyCopyCommand(host) : null;
+  if (line) return [h("p", { class: "note" }, "If the account name is right, let this Mac in with its key: run this once in Terminal on this Mac. It asks for that Mac's password once, so that Mac needs password sign-in on."), codeBlock(line)];
   return [];
 }
 

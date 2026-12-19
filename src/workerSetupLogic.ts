@@ -57,8 +57,11 @@ export function workerFix(message: string | null | undefined): "remote_login" | 
   if (message?.startsWith("That Mac turned down the sign-in.")) return "key";
   return null;
 }
-/** The one line, run on this Mac, that makes this Mac a key if it has none and puts it on `host`. */
-export function keyCopyCommand(host: string): string {
+/** The one line, run on this Mac, that makes this Mac a key if it has none and puts it on `host`.
+ *  None for an address ssh-copy-id would read as an option (one starting with "-", before or after
+ *  the @), which quoting doesn't stop. */
+export function keyCopyCommand(host: string): string | null {
+  if (host.split("@").some((part) => part.startsWith("-"))) return null;
   const at = /^[A-Za-z0-9_.@-]+$/.test(host) ? host : `'${host.replace(/'/g, "'\\''")}'`;
   return `test -f ~/.ssh/id_ed25519 || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519; ssh-copy-id -i ~/.ssh/id_ed25519.pub ${at}`;
 }
