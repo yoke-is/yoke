@@ -1638,6 +1638,61 @@ fn stop_ends_what_was_started_for_an_agent_but_not_the_process_given_its_pid_sin
 }
 
 #[test]
+fn an_agent_from_an_earlier_boot_is_still_told_and_stopped_by_its_tag() {
+    use super::agents::{self, Agents, Life};
+    use std::os::unix::process::CommandExt;
+    assert!(
+        super::tree::boot_id().is_some(),
+        "this machine's boot id can't be read"
+    );
+    let home = tempfile::tempdir().unwrap();
+    // The pid and its start match: only the boot says the session isn't the agent's.
+    let pid = survivor(home.path(), "sleep 60\n");
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let mut a = saved["a1"].take();
+    a["boot"] = json!("an-earlier-boot");
+    a["id"] = json!("t-earlier-boot-tagged");
+    saved = json!({"t-earlier-boot-tagged": a});
+    fs::write(&file, saved.to_string()).unwrap();
+    let mut cmd = std::process::Command::new(own_sleep(home.path()));
+    cmd.arg("60")
+        .env(super::tree::AGENT_VAR, "t-earlier-boot-tagged");
+    // SAFETY: setsid is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        })
+    };
+    let mut tagged = cmd.spawn().unwrap();
+    let theirs = tagged.id() as i32;
+    let until = Instant::now() + Duration::from_secs(10);
+    while super::tree::agent_of(theirs).is_none() {
+        assert!(
+            Instant::now() < until,
+            "the tagged sleep never showed its YOKE_AGENT"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    let life = after.list()[0].life.clone();
+    let (_, ended) = agents::stop(
+        after.get("t-earlier-boot-tagged"),
+        Duration::from_millis(500),
+    );
+    let (other, started_for_it) = (super::tree::running(pid), super::tree::running(theirs));
+    super::tree::end(pid, "", Duration::ZERO);
+    let _ = tagged.kill();
+    let _ = tagged.wait();
+    assert_eq!(life, Life::Running, "a tagged process still counts");
+    assert!(ended);
+    assert!(!started_for_it, "Stop left a process started for the agent");
+    assert!(other, "Stop ended a session from another boot");
+}
+
+#[test]
 fn an_agent_stopped_while_it_starts_is_ended_once_spawned() {
     let home = tempfile::tempdir().unwrap();
     let n = agent_node(home.path());
