@@ -98,8 +98,9 @@ export class ServerProject {
     })().finally(() => { this.reading = undefined; }));
   }
   private takePeople(members: Person[]) {
-    this.people = new Map(members.map(p => [p.id, p]));
-    for (const p of members) this.names.set(p.id, p.name);
+    const named = members.map(p => ({ ...p, name: p.name || (p.id === this.sub && this.me.name) || 'Someone with no name' }));
+    this.people = new Map(named.map(p => [p.id, p]));
+    for (const p of named) this.names.set(p.id, p.name);
   }
   /** The channels this person can read now. What was said in one they can't any more goes at once. */
   private async takeChannels(channels: { id: string; name: string; agents: string[] | null; people: string[] | null }[]) {

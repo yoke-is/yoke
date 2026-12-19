@@ -16,7 +16,9 @@ export function requestLine(request: { state: string; reason?: string } | undefi
       return request.reason === "time" ? `Never ran: ${name}'s Mac didn't take it in time`
         : request.reason === "stopped" ? `Never ran: ${name} was stopped`
         : `Never ran: ${name}'s owner left the project`;
-    case "unconfirmed": return `${name}'s owner left after taking it, so nobody can say whether it ran`;
+    case "unconfirmed":
+      return request.reason === "time" ? `${name}'s Mac took it and never said it finished, so nobody can say whether it ran`
+        : `${name}'s owner left after taking it, so nobody can say whether it ran`;
     default: return answered ? null : `Waiting for ${name}'s Mac to take it`;
   }
 }

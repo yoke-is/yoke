@@ -6,6 +6,8 @@ it("never calls a request done that may not have run", () => {
   expect(requestLine({ state: "taken" }, "Ash", false)).toBe("Ash has it");
   for (const reason of ["time", "stopped", "removed"]) expect(requestLine({ state: "expired", reason }, "Ash", false)).toMatch(/^Never ran/);
   expect(requestLine({ state: "unconfirmed" }, "Ash", true)).toMatch(/nobody can say whether it ran/);
+  expect(requestLine({ state: "unconfirmed", reason: "removed" }, "Ash", true)).toMatch(/owner left/);
+  expect(requestLine({ state: "unconfirmed", reason: "time" }, "Ash", true)).toBe("Ash's Mac took it and never said it finished, so nobody can say whether it ran");
   // Its reply under it says it is done.
   expect(requestLine({ state: "done" }, "Ash", true)).toBeNull();
 });
