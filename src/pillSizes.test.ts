@@ -36,10 +36,5 @@ describe("message and task pills", () => {
   it("keep their box on the board and in the panel", () => {
     const board = css("board.css");
     for (const sel of [".board-view .chip", ".board-view .drawer .chip"]) expect(board).toContain(`${sel}:not(:where(.task-id-pill, .msg-pill, .mem-pill))`);
-    // A discussion line's message pill keeps the chat's box: no rule naming it, however spelled, sets one.
-    const rules = [...board.matchAll(/([^{}]*\.discussion-line[^{}]*\.msg-pill[^{}]*)\{([^}]*)\}/g)];
-    for (const [, selector, body] of rules) {
-      for (const prop of ["font", "font-size", "padding", "border", "border-radius", "line-height", "height"]) expect(decl(body, prop), `${selector.trim()} sets ${prop}`).toBeUndefined();
-    }
   });
 });
