@@ -185,7 +185,12 @@ pub trait Yoked: Send + Sync {
 /// `machine.json` for the node on `host`, owned by this Mac's node key `owner`.
 fn settings(ends: &Ends, host: &str, owner: String) -> Result<String, String> {
     let projects = ends.yoked.projects(host)?;
-    serde_json::to_string(&contract::Machine { owner, projects }).map_err(|e| e.to_string())
+    serde_json::to_string(&contract::Machine {
+        owner,
+        projects,
+        stop_grace_secs: None,
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// The id of pairing's `connect` request; each `yoked call` is a connection of its own.

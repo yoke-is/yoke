@@ -55,7 +55,9 @@ pub fn serve(l: UnixListener, shared: Arc<Shared>, timing: Timing) {
         let (shared, timing) = (shared.clone(), timing.clone());
         // one-shot: one connection, which ends when either side closes it.
         std::thread::spawn(move || {
-            if same_account(&conn) {
+            // An agent runs as this account too: it reaches the node only through its own
+            // connection, never this one, so it can't start agents or resume after a Stop.
+            if same_account(&conn) && !from_an_agent(&conn, &shared) {
                 let _ = Connection::new(conn, &shared, timing).and_then(|c| c.run());
             }
         });
@@ -71,6 +73,58 @@ fn same_account(conn: &UnixStream) -> bool {
     let ok = unsafe { libc::getpeereid(conn.as_raw_fd(), &mut uid, &mut gid) } == 0;
     // SAFETY: getuid has no preconditions.
     ok && uid == unsafe { libc::getuid() }
+}
+
+/// Whether the process at the other end is in the session or process tree of an agent this node
+/// runs. One that can't be told is treated as an agent's.
+fn from_an_agent(conn: &UnixStream, shared: &Shared) -> bool {
+    let Some(pid) = peer_pid(conn) else {
+        return true;
+    };
+    let roots: Vec<i32> = shared
+        .lock()
+        .agents
+        .running()
+        .iter()
+        .filter_map(|a| a.pid)
+        .collect();
+    super::tree::in_any(pid, &roots)
+}
+
+#[cfg(target_os = "macos")]
+fn peer_pid(conn: &UnixStream) -> Option<i32> {
+    use std::os::fd::AsRawFd;
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: LOCAL_PEERPID writes one pid_t into `pid`, whose size `len` gives.
+    let r = unsafe {
+        libc::getsockopt(
+            conn.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            (&mut pid as *mut libc::pid_t).cast(),
+            &mut len,
+        )
+    };
+    (r == 0 && pid > 0).then_some(pid)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn peer_pid(conn: &UnixStream) -> Option<i32> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: a zeroed ucred is valid plain data; SO_PEERCRED writes at most its size.
+    let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let r = unsafe {
+        libc::getsockopt(
+            conn.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    (r == 0 && cred.pid > 0).then_some(cred.pid)
 }
 
 /// Elsewhere the socket's 0600 mode is the check.
@@ -232,12 +286,12 @@ impl<'a> Connection<'a> {
                 self.attached = Some(from);
                 self.stream()
             }
-            Ok(Step::Run { id, method }) => {
+            Ok(Step::Run { id, method, params }) => {
                 self.running += 1;
                 let (shared, tx) = (self.shared.clone(), self.done_tx.clone());
                 // one-shot: runs one request, then ends.
                 std::thread::spawn(move || {
-                    let (state, text) = super::server::run(&method, shared.kitchen.as_ref());
+                    let (state, text) = super::run(&shared, &id, &method, &params);
                     let end = shared.lock().finish(&id, state, text);
                     let _ = tx.send(end.unwrap_or_else(|e| {
                         let mut m = Message::error(&id, &e.to_string());

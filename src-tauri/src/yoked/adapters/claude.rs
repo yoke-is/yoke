@@ -1,0 +1,180 @@
+// Adapted from kitchen's `src/claude.rs` (https://github.com/plow-pbc/kitchen, commit
+// c57def181a3c5e33d30e038e96dfc87331bd80d1), Copyright 2026 The Plow Collective, Inc.
+// Licensed under the Apache License, Version 2.0: see LICENSES/Apache-2.0.txt and NOTICE-kitchen.
+//
+// Changes from upstream: kept only the launch's arguments, settings and environment and the
+// sign-in check (`launch`, `check_login`, `login_status`); the agent runs headless (`-p` with
+// stream-json output) instead of in a terminal UI, so kitchen's plugins, status line, remote
+// control, role prompt, mailbox and folder rules are left out; and no permission mode is passed,
+// so an agent gets nothing beyond Claude Code's defaults (kitchen's `auto` and `yolo` are for an
+// agent a person approved, which needs Touch ID on a node).
+
+use super::{Adapter, Launch, Want};
+use serde_json::{json, Value};
+use std::io::{Read, Seek};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub struct Claude;
+
+impl Adapter for Claude {
+    fn name(&self) -> &'static str {
+        "claude"
+    }
+
+    fn check(&self, path: &str) -> Result<(), String> {
+        let mut command = Command::new("claude");
+        command.env("PATH", path);
+        login_status(command, Duration::from_secs(30))
+    }
+
+    fn launch(&self, dir: &Path, want: &Want) -> Result<Launch, String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        // A long command such as a review may take its Bash call up to an hour, as an explicit
+        // timeout.
+        let settings = json!({"env": {"BASH_MAX_TIMEOUT_MS": "3600000"}});
+        let file = dir.join("settings.json");
+        std::fs::write(&file, serde_json::to_vec_pretty(&settings).expect("json"))
+            .map_err(|e| format!("couldn't write the agent's settings: {e}"))?;
+        let mut args = vec![
+            "-p".to_string(),
+            "--output-format".into(),
+            "stream-json".into(),
+            "--verbose".into(),
+            // No one is at a terminal to answer it.
+            "--disallowedTools".into(),
+            "AskUserQuestion".into(),
+            "--session-id".into(),
+            session_id(want.id),
+            "--name".into(),
+            want.name.into(),
+            "--settings".into(),
+            file.display().to_string(),
+        ];
+        for (flag, value) in [("--model", want.model), ("--effort", want.effort)] {
+            if let Some(value) = value {
+                args.extend([flag.into(), value.into()]);
+            }
+        }
+        // After `--`, a prompt such as `--settings=...` is the prompt, not an option.
+        args.extend(["--".into(), want.prompt.to_string()]);
+        let env = [
+            ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+            ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        Ok(Launch {
+            program: "claude".into(),
+            args,
+            env,
+        })
+    }
+}
+
+/// Claude Code takes a UUID for a session: one made from the agent's id, so the same agent
+/// always names the same session.
+fn session_id(agent: &str) -> String {
+    let d = ring::digest::digest(&ring::digest::SHA256, agent.as_bytes());
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&d.as_ref()[..16]);
+    // Version 8 (custom), RFC 9562 variant.
+    b[6] = (b[6] & 0x0f) | 0x80;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
+}
+
+/// Runs `claude auth status`, killing it if it hasn't finished within `timeout`.
+fn login_status(mut command: Command, timeout: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    // A file, not a pipe: a descendant that keeps its output open can't hold up the read.
+    let mut output = tempfile::tempfile().map_err(|e| e.to_string())?;
+    let mut child = command
+        .args(["auth", "status"])
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().map_err(|e| e.to_string())?)
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Claude Code isn't installed on this Mac's PATH.".to_string())?;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("claude auth status didn't finish in time".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut stdout = Vec::new();
+    output.rewind().map_err(|e| e.to_string())?;
+    output.read_to_end(&mut stdout).map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_slice(&stdout)
+        .map_err(|_| "Can't read Claude Code's sign-in status.".to_string())?;
+    if !status.success() || v["loggedIn"] != true {
+        return Err("Claude Code isn't signed in on this Mac.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_launch_is_headless_with_no_permission_beyond_the_defaults() {
+        let d = tempfile::tempdir().unwrap();
+        let want = Want {
+            id: "a1",
+            name: "Atlas",
+            prompt: "work",
+            model: Some("opus"),
+            effort: None,
+        };
+        let l = Claude.launch(d.path(), &want).unwrap();
+        assert_eq!(l.program, "claude");
+        assert_eq!(l.args[0], "-p");
+        assert_eq!(&l.args[l.args.len() - 2..], ["--", "work"]);
+        assert!(l.args.windows(2).any(|w| w == ["--model", "opus"]));
+        for risky in [
+            "--permission-mode",
+            "--dangerously-skip-permissions",
+            "--add-dir",
+        ] {
+            assert!(!l.args.iter().any(|a| a == risky), "{risky}");
+        }
+        assert!(d.path().join("settings.json").is_file());
+        let s = session_id("a1");
+        assert_eq!(s, session_id("a1"));
+        assert_eq!(s.len(), 36);
+        assert_ne!(s, session_id("a2"));
+    }
+
+    #[test]
+    fn the_sign_in_check_reads_claudes_own_answer() {
+        let d = tempfile::tempdir().unwrap();
+        let fake = |out: &str| {
+            let p = d.path().join("claude");
+            std::fs::write(&p, format!("#!/bin/sh\necho '{out}'\n")).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut c = Command::new(&p);
+            c.env("PATH", "/usr/bin:/bin");
+            c
+        };
+        assert!(login_status(fake(r#"{"loggedIn": true}"#), Duration::from_secs(5)).is_ok());
+        let e = login_status(fake(r#"{"loggedIn": false}"#), Duration::from_secs(5));
+        assert_eq!(e.unwrap_err(), "Claude Code isn't signed in on this Mac.");
+    }
+}
