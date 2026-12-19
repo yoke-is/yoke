@@ -486,7 +486,7 @@ before: then they wait for Admit, as with a single-use link. It stands for 30 da
 Addresses are compared in lower case and must be plain ASCII (400 `bad_email`), so no lookalike letter passes for another.
 The room keeps the address until then. The email names the project, who invited them and the web app's address, and
 carries no secret. It counts toward the limits on emailed invite links; past them, or with no Resend key, the
-invite stands and `emailed` is false. Sent again with the same `id`, it makes and emails nothing, and the answer has no `emailed`.
+invite stands and `emailed` is false. Sent again with the same `id`, it makes and emails nothing new, and the answer is only `{id, role, created}` as first made, even if the invite has been used since.
 
 Each person's `Directory` notes which rooms they joined, and one named for each invited address notes which rooms invited it. These only say
 which rooms to ask. Each room then answers from its own members and invites, and a line whose room says no is dropped. Someone who

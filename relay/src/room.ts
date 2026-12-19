@@ -361,7 +361,8 @@ export class Room extends DurableObject<RoomEnv> {
        ON CONFLICT (id) DO UPDATE SET role = ?2, name = coalesce(nullif(?3, ''), name), email = coalesce(nullif(?4, ''), email), checked = ?5,
          photo = CASE WHEN ?2 = '' THEN photo ELSE ?6 END, issuer = ?7, addresses = coalesce(?8, addresses)`,
       user, p?.role ?? "", p?.name ?? "", p?.email ?? "", Date.now(), p?.photo ?? null, p?.issuer ?? "",
-      p?.verified ? JSON.stringify(p.verified) : null,
+      // Only a project on the server invites addresses, so only it needs them.
+      p?.verified && this.meta("tasks_on_server") ? JSON.stringify(p.verified) : null,
     );
     return !!p && !!had && (had.name !== (p.name || had.name) || had.photo !== (p.photo ?? null));
   }
@@ -984,10 +985,15 @@ export class Room extends DurableObject<RoomEnv> {
       if (e instanceof Refused) return error(e.code, e.status);
       throw e;
     }
-    // Sent again: it was made, and emailed or not, the first time.
-    if ((answer.body as typeof invite).id !== invite.id) return json({ ...(answer.body as typeof invite), email: address }, 201);
-    await this.schedule();
-    await invitedAt(this.env, address).noteProject(this.meta("room")!);
+    const kept = answer.body as typeof invite;
+    // Noted again when sent again: the first time may have failed between keeping the invite and here.
+    const waiting = this.addressInvites().find((i) => i.id === kept.id);
+    if (waiting) {
+      await this.schedule();
+      await invitedAt(this.env, waiting.address).noteProject(this.meta("room")!);
+    }
+    // What was kept, with no word on the address or the email, which this request can't vouch for.
+    if (kept.id !== invite.id) return json(kept, 201);
     const app = webAppForRelay(origin);
     let emailed = false;
     if (app && this.env.RESEND_API_KEY && (await this.countSend(caller.user, invite.created))) {

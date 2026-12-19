@@ -18,15 +18,15 @@ export async function myProjects(request: Request, env: Env): Promise<Response> 
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `projects:${token.user}` })).success) return answer({ error: "rate_limited" }, 429);
   const room = (id: string) => env.ROOMS.get(env.ROOMS.idFromName(id));
   // One room that can't answer costs its own line, and the answer says a line may be missing.
-  let incomplete: true | undefined;
+  const missing: { incomplete?: true } = {};
   const ask = async <T>(asked: () => Promise<T>): Promise<T | "unknown"> => {
     try {
       const found = await asked();
-      if (found === "unknown") incomplete = true;
+      if (found === "unknown") missing.incomplete = true;
       return found;
     } catch (e) {
       console.error("asking a room for its listing failed:", e);
-      incomplete = true;
+      missing.incomplete = true;
       return "unknown";
     }
   };
@@ -54,7 +54,7 @@ export async function myProjects(request: Request, env: Env): Promise<Response> 
     }));
     const here = projects.filter((p) => typeof p === "object");
     const seen = new Set(here.filter((p) => p.admitted).map((p) => p.project));
-    return answer({ projects: here, invites: invites.flat().filter((i) => i && i !== "unknown" && !seen.has(i.project) && seen.add(i.project)), incomplete });
+    return answer({ projects: here, invites: invites.flat().filter((i) => i && i !== "unknown" && !seen.has(i.project) && seen.add(i.project)), ...missing });
   } catch (e) {
     if (e instanceof ClerkUnavailable) return answer({ error: "identity_unavailable" }, 503);
     throw e;

@@ -221,7 +221,7 @@ it("makes an invite once, however often it is sent", async () => {
   const body = { id: requestId(), email: mail(ada), role: "owner" };
   const first = await p.api(p.host, "POST", "/invites", body);
   await p.api(ada, "POST", "/join");
-  const { emailed: _, ...made } = first.body;
+  const { emailed: _, email: __, ...made } = first.body;
   expect(await p.api(p.host, "POST", "/invites", body)).toEqual({ status: 201, body: made });
   expect((await p.api(p.host, "GET", "/invites")).body).toEqual({ invites: [] });
   await runInDurableObject(p.stub, (_, state) => expect(JSON.stringify(state.storage.sql.exec("SELECT answer FROM request_ids").toArray())).not.toContain(mail(ada)));
@@ -236,4 +236,26 @@ it("lists the other projects when one can't answer, and says one is missing", as
   clerk.answers = 1;
   expect(await list(ada)).toMatchObject({ projects: [{ project: p.room }], invites: [], incomplete: true });
   expect(await env.DIRECTORY.get(env.DIRECTORY.idFromName(ada.user)).notedProjects()).toHaveLength(2);
+});
+
+it("still lists an invite whose first try failed after it was kept", async () => {
+  const p = await project();
+  const ada = await person("ada");
+  const body = { id: requestId(), email: mail(ada), role: "viewer" };
+  await p.api(p.host, "POST", "/invites", body);
+  // As if the relay stopped before it noted the invite for the address.
+  await runInDurableObject(env.DIRECTORY.get(env.DIRECTORY.idFromName(`email:${mail(ada)}`)), (_, state) => void state.storage.sql.exec("DELETE FROM listed"));
+  expect((await list(ada)).invites).toEqual([]);
+  // The same id with another address names the invite it made, never one for that address.
+  expect((await p.api(p.host, "POST", "/invites", { ...body, email: "else@example.com", role: "owner" })).body).toEqual({ id: expect.any(String), role: "viewer", created: expect.any(Number) });
+  expect((await list(ada)).invites).toMatchObject([{ project: p.room }]);
+  expect((await p.api(p.host, "GET", "/invites")).body.invites).toMatchObject([{ email: mail(ada) }]);
+});
+
+it("ends a member's other invites when they leave", async () => {
+  const p = await project();
+  const ada = await p.member("ada", "viewer");
+  await p.invite(mail(ada), "owner");
+  await p.api(ada, "POST", "/leave");
+  expect((await p.api(p.host, "GET", "/invites")).body).toEqual({ invites: [] });
 });
