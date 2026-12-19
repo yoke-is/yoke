@@ -109,8 +109,11 @@ trait Remote {
         Err(failed("No verified worker artifact is available."))
     }
 }
+/// Every worker script starts here. `kitchen` in it is the one the bridge runs on that Mac (found
+/// with the PATH the bridge's own lookup sees, before the worker's folders go first), so setup
+/// checks and starts the same swarm engine the app lists and calls afterwards.
 fn script(target: &Target, body: &str) -> String {
-    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n{}\n}}\n", sh_quote(&target.folder), body)
+    format!("{{\numask 077\n{}yoke_kitchen=$(yoke_find kitchen)\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n[ -z \"$yoke_kitchen\" ] || kitchen() {{ \"$yoke_kitchen\" \"$@\"; }}\n{}\n}}\n", crate::bridge::find_tool_sh!(), sh_quote(&target.folder), body)
 }
 #[cfg(test)]
 fn inspect(remote: &impl Remote, target: &Target) -> Result<Check> {
@@ -182,6 +185,8 @@ fn inspect_with(
         )
     } else if free_gb < 6.0 {
         ("blocked","At least 6 GB is needed. Setup removes only its own temporary downloads; your files were kept.")
+    } else if yes("kitchen_old") {
+        ("blocked", "This Mac's swarm engine (kitchen) is too old for Yoke: it can't list its swarms. Update it on that Mac, or remove it so Yoke can install its own, then check again.")
     } else if tools.iter().any(|t| !t.ready) {
         ("missing", "Yoke can install the missing tools on this Mac.")
     } else if !supervisor {
@@ -1777,6 +1782,58 @@ mod tests {
         let f = fake(vec![out(facts(false, false).replace("41943040", "1024"))]);
         assert_eq!(prepare(&f, &target()).unwrap().phase, "blocked");
         assert_eq!(f.scripts.lock().unwrap().len(), 1);
+    }
+    #[test]
+    fn an_old_kitchen_on_the_login_path_blocks_setup_and_installs_nothing() {
+        let f = fake(vec![out(
+            facts(true, true).replace("kitchen=1", "kitchen=0\nkitchen_old=1")
+        )]);
+        let check = prepare(&f, &target()).unwrap();
+        assert_eq!(check.phase, "blocked");
+        assert!(check.detail.contains("too old"), "{}", check.detail);
+        assert_eq!(f.scripts.lock().unwrap().len(), 1);
+        assert!(f.artifacts.lock().unwrap().is_empty());
+    }
+    /// The worker Mac of yoke-e26bf.10: Yoke's own kitchen in its folder works, but the login
+    /// shell's (the one the app lists and calls swarms with) is an old one without `ls`.
+    #[test]
+    fn setup_checks_and_runs_the_kitchen_the_login_shell_finds_not_its_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = fake_claude_worker(dir.path());
+        let tool = |path: std::path::PathBuf, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        tool(root.join("bin/kitchen"), "#!/bin/sh\necho worker-kitchen\n");
+        tool(
+            dir.path().join(".local/bin/kitchen"),
+            "#!/bin/sh\n[ \"$1\" = ls ] && exit 2\necho login-kitchen\n",
+        );
+        // Only the system folders, so the kitchen of the Mac running the test isn't found.
+        let run = |body: &str| {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &script(&target(), body)])
+                .env("HOME", dir.path())
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let probe = run(include_str!("worker/probe.sh"));
+        assert!(probe.lines().any(|l| l == "kitchen=0"), "{probe}");
+        assert!(probe.lines().any(|l| l == "kitchen_old=1"), "{probe}");
+        assert_eq!(run("kitchen status").trim(), "login-kitchen");
+        // Once the old one is gone, the shim install.sh leaves there is what both find.
+        tool(
+            dir.path().join(".local/bin/kitchen"),
+            "#!/bin/sh\nexec \"$HOME/.local/share/yoke-worker/bin/kitchen\" \"$@\"\n",
+        );
+        let probe = run(include_str!("worker/probe.sh"));
+        assert!(probe.lines().any(|l| l == "kitchen=1"), "{probe}");
+        assert!(!probe.contains("kitchen_old"), "{probe}");
+        assert_eq!(run("kitchen status").trim(), "worker-kitchen");
     }
     #[test]
     fn a_failed_installer_is_not_reported_ready() {

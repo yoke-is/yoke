@@ -1,8 +1,14 @@
 # Only machine facts and a device code leave this script; no login-status output or tokens.
 printf 'os=%s\narch=%s\n' "$(uname -s)" "$(uname -m)"
 printf 'free_kb=%s\n' "$(df -Pk "$HOME" | awk 'END {print $4}')"
+# The kitchen counts only if it is the one the app will run there and it can list its swarms,
+# which is the app's first call; an older kitchen can't, and is reported apart.
+kitchen_ls=0
+if [ -n "$yoke_kitchen" ]; then
+  if "$yoke_kitchen" ls >/dev/null 2>&1 </dev/null; then kitchen_ls=1; else printf 'kitchen_old=1\n'; fi
+fi
 for t in codex rustc node kitchen tmux claude; do
-  case "$t" in node) node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' >/dev/null 2>&1 ;; codex|rustc|claude) "$t" --version >/dev/null 2>&1 ;; *) command -v "$t" >/dev/null 2>&1 ;; esac
+  case "$t" in node) node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' >/dev/null 2>&1 ;; codex|rustc|claude) "$t" --version >/dev/null 2>&1 ;; kitchen) [ "$kitchen_ls" = 1 ] ;; *) command -v "$t" >/dev/null 2>&1 ;; esac
   if [ "$?" -eq 0 ]; then printf '%s=1\n' "$t"; else printf '%s=0\n' "$t"; fi
 done
 [ ! -d "$folder" ] || printf 'folder_real=%s\n' "$(cd "$folder" && pwd -P)"

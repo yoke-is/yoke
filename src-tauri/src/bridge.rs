@@ -2612,17 +2612,33 @@ rm -f "$pending"
 "##
 );
 
-const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
-  p=$(/bin/zsh -lc "command -v $t" 2>/dev/null </dev/null | tail -n 1)
-  case "$p" in /*) ;; *) p="" ;; esac
-  if [ -z "$p" ]; then
-    for d in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin "$HOME/.cargo/bin" "$HOME/bin" /usr/bin; do
-      if [ -x "$d/$t" ]; then p="$d/$t"; break; fi
+/// The shell function `yoke_find TOOL`: the absolute path of TOOL as the Mac's login shell finds
+/// it, else in the usual folders, else nothing. The bridge finds its tools with it, and worker setup
+/// finds the kitchen with it, so both run the same `kitchen`.
+macro_rules! find_tool_sh {
+    () => {
+        r#"yoke_find() {
+  yoke_found=$(/bin/zsh -lc "command -v $1" 2>/dev/null </dev/null | tail -n 1)
+  case "$yoke_found" in /*) ;; *) yoke_found="" ;; esac
+  if [ -z "$yoke_found" ]; then
+    for yoke_dir in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin "$HOME/.cargo/bin" "$HOME/bin" /usr/bin; do
+      if [ -x "$yoke_dir/$1" ]; then yoke_found="$yoke_dir/$1"; break; fi
     done
   fi
-  printf '%s=%s\n' "$t" "$p"
+  printf '%s' "$yoke_found"
+}
+"#
+    };
+}
+pub(crate) use find_tool_sh;
+
+const RESOLVE_SCRIPT: &str = concat!(
+    find_tool_sh!(),
+    r#"for t in kitchen bd plow ssh; do
+  printf '%s=%s\n' "$t" "$(yoke_find "$t")"
 done
-"#;
+"#
+);
 
 const POLL_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
 for f in "$d/$1".*.md "$d/$1".md; do
