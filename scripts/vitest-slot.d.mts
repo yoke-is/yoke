@@ -1,4 +1,4 @@
-/** Types for vitest-slot.mjs, which vite.config.ts and its tests import. */
+/** Types for vitest-slot.mjs, which vite.config.ts, relay/vitest.config.ts and its tests import. */
 export declare const BASE_TIMEOUT_MS: number;
 export declare function loadedTimeout(load: number, cores: number): number;
 export declare function timeoutNote(timeout: number | undefined, cores: number): string | null;
