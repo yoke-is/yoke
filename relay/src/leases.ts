@@ -87,6 +87,10 @@ export class Leases {
 
   private row(task: string): Row | undefined {
     this.sweep();
+    return this.read(task);
+  }
+
+  private read(task: string): Row | undefined {
     return this.sql.exec<Row>("SELECT * FROM leases WHERE task = ?", task).toArray()[0];
   }
 
@@ -94,7 +98,7 @@ export class Leases {
    *  node's person may work in the project and that the task is there to be done. */
   take(by: Node, task: string, agent: string, requester: string): Lease {
     const was = this.row(task);
-    if (was && was.state !== "board") throw new LeaseRefused(was.state === "leased" ? "leased" : was.state, 409);
+    if (was && was.state !== "board") throw new LeaseRefused(was.state, 409);
     const fence = (was?.fence ?? 0) + 1;
     const expires = this.now() + this.lasts();
     this.sql.exec(
@@ -102,7 +106,7 @@ export class Leases {
        ON CONFLICT (task) DO UPDATE SET state = 'leased', user = ?2, node = ?3, agent = ?4, requester = ?5, fence = ?6, expires = ?7, outcome = NULL`,
       task, by.user, by.node, agent, requester, fence, expires,
     );
-    const from = was && was.node !== by.node ? { from: { user: was.user, node: was.node, agent: was.agent } } : {};
+    const from = was && (was.user !== by.user || was.node !== by.node) ? { from: { user: was.user, node: was.node, agent: was.agent } } : {};
     this.record(by.user, "from" in from ? "lease.takeover" : "lease.taken", task, { node: by.node, agent, fence, ...from });
     return { task, fence, expires };
   }
@@ -117,8 +121,9 @@ export class Leases {
   renew(by: Node, held: readonly { task: string; fence: number }[]): { lost: string[]; stops: Pick<Lease, "task" | "fence">[] } {
     const lost: string[] = [];
     const expires = this.now() + this.lasts();
+    this.sweep();
     for (const { task, fence } of held) {
-      if (!this.holds(this.row(task), by, fence)) lost.push(task);
+      if (!this.holds(this.read(task), by, fence)) lost.push(task);
       else this.sql.exec("UPDATE leases SET expires = ? WHERE task = ?", expires, task);
     }
     return { lost, stops: this.stops(by) };
@@ -147,15 +152,16 @@ export class Leases {
     if (user !== r.requester && user !== r.user) throw new LeaseRefused("not_yours", 403);
   }
 
-  /** Stops `task` for `user`, whether or not its Mac is online. Work on a Mac has no outcome until
-   *  that Mac says how it ended. */
+  /** Stops `task` for `user`, whether or not its Mac is online. It has no outcome until that Mac says
+   *  how it ended, even when the lease ran out: an agent on a Mac that is away may still be working. */
   stop(user: string, task: string): Stopped {
     const r = this.row(task);
     if (!r) return { task, outcome: "not_found" };
     this.mayStop(user, r);
     if (r.state === "done") return { task, outcome: "already_finished" };
     if (r.state === "stopping" || r.state === "stopped") return { task, outcome: r.outcome };
-    const outcome = r.state === "board" ? "cancelled" : null;
+    // On the board with an outcome, it was stopped and allowed again, and no Mac has had it since.
+    const outcome = r.state === "board" && r.outcome ? "cancelled" : null;
     this.sql.exec("UPDATE leases SET state = ?, outcome = ? WHERE task = ?", outcome ? "stopped" : "stopping", outcome, task);
     this.record(user, "stop", task, { outcome });
     return { task, outcome };
@@ -163,9 +169,9 @@ export class Leases {
 
   /** How the node's Stop of `task` ended. However it did, the task stays stopped. */
   stopped(by: Node, task: string, fence: number, outcome: Outcome): void {
+    if (!OUTCOMES.includes(outcome)) throw new LeaseRefused("bad_outcome", 400);
     const r = this.row(task);
     if (!this.holds(r, by, fence) || r.state !== "stopping") throw new LeaseRefused("stale_lease", 409);
-    if (!OUTCOMES.includes(outcome)) throw new LeaseRefused("bad_outcome", 400);
     this.sql.exec("UPDATE leases SET state = ?, outcome = ? WHERE task = ?", outcome === "already_finished" ? "done" : "stopped", outcome, task);
     this.record(by.user, "stop", task, { outcome, node: by.node });
   }
@@ -175,7 +181,22 @@ export class Leases {
     const r = this.row(task);
     if (!r || r.state !== "stopped") throw new LeaseRefused("not_stopped", 409);
     this.mayStop(user, r);
-    this.sql.exec("UPDATE leases SET state = 'board', outcome = NULL WHERE task = ?", task);
+    this.sql.exec("UPDATE leases SET state = 'board' WHERE task = ?", task);
     this.record(user, "stop.lifted", task, {});
+  }
+
+  /** The node was removed from its person's account and will never answer: what it held goes back to
+   *  the board, and a Stop it hadn't answered ends as unconfirmed. */
+  removed(by: Node): void {
+    const held = this.sql.exec<Row>("SELECT * FROM leases WHERE state IN ('leased', 'stopping') AND user = ? AND node = ? ORDER BY task", by.user, by.node).toArray();
+    for (const r of held) {
+      if (r.state === "leased") {
+        this.sql.exec("UPDATE leases SET state = 'board' WHERE task = ?", r.task);
+        this.record(r.user, "lease.ended", r.task, { node: r.node, agent: r.agent });
+      } else {
+        this.sql.exec("UPDATE leases SET state = 'stopped', outcome = 'unconfirmed' WHERE task = ?", r.task);
+        this.record(r.user, "stop", r.task, { outcome: "unconfirmed", node: r.node });
+      }
+    }
   }
 }

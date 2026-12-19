@@ -68,7 +68,7 @@ describe("leases", () => {
     expect(thrown(() => now.take(ana, "t-1", "app", "ana"))).toEqual(refused("done"));
   }));
 
-  it("refuses a lease that ran out even when nobody took the task and no alarm has run", () => within(({ leases, clock }) => {
+  it("refuses a lease that ran out even when nobody took the task and no alarm has run", () => within(({ leases, clock, log }) => {
     const { fence } = leases.take(ana, "t-1", "app", "ana");
     clock.now += 10 * MINUTE;
     expect(thrown(() => leases.finish(ana, "t-1", fence))).toEqual(refused("stale_lease"));
@@ -78,6 +78,11 @@ describe("leases", () => {
     expect(leases.renew(ana, [{ task: "t-1", fence }]).lost).toEqual(["t-1"]);
     expect(thrown(() => leases.finish(ana, "t-1", fence))).toEqual(refused("stale_lease"));
     leases.finish(ana, "t-1", fence + 1);
+    // Two people's Macs of one name are still two Macs.
+    leases.take(ana, "t-2", "app", "ana");
+    clock.now += 10 * MINUTE;
+    leases.take({ user: "ben", node: ana.node }, "t-2", "web", "ben");
+    expect(log.at(-1)?.[1]).toBe("lease.takeover");
   }));
 });
 
@@ -118,8 +123,15 @@ describe("Stop", () => {
     const a = leases.take(ana, "t-1", "app", "ana");
     leases.finish(ana, "t-1", a.fence);
     expect(leases.stop("ana", "t-1").outcome).toBe("already_finished");
-    leases.take(ana, "t-2", "app", "ana");
+    // Its Mac is away and its lease ran out, but its agent may still be working.
+    const b = leases.take(ana, "t-2", "app", "ana");
     clock.now += 10 * MINUTE;
+    leases.sweep();
+    expect(leases.stop("ana", "t-2").outcome).toBeNull();
+    expect(thrown(() => leases.take(ben, "t-2", "web", "ben"))).toEqual(refused("stopping"));
+    leases.stopped(ana, "t-2", b.fence, "cancelled");
+    // Allowed again, it is on no Mac.
+    leases.allow("ana", "t-2");
     expect(leases.stop("ana", "t-2").outcome).toBe("cancelled");
     expect(thrown(() => leases.take(ben, "t-2", "web", "ben"))).toEqual(refused("stopped"));
     // Finished on the Mac before the Stop got there.
@@ -127,6 +139,19 @@ describe("Stop", () => {
     leases.stop("ana", "t-3");
     leases.finish(ana, "t-3", c.fence);
     expect(leases.stop("ana", "t-3").outcome).toBe("already_finished");
+  }));
+
+  it("ends as unconfirmed when its Mac is removed, whose other work goes back to the board", () => within(({ leases, log }) => {
+    leases.take(ana, "t-1", "app", "ana");
+    leases.take(ana, "t-2", "app", "ana");
+    const { fence } = leases.take(ben, "t-3", "web", "ben");
+    leases.stop("ana", "t-1");
+    leases.removed(ana);
+    expect(leases.stop("ana", "t-1").outcome).toBe("unconfirmed");
+    expect(thrown(() => leases.take(ben, "t-1", "web", "ben"))).toEqual(refused("stopped"));
+    expect(log.at(-1)).toEqual(["ana", "lease.ended", "t-2", { node: "ana-mac", agent: "app" }]);
+    leases.take(ben, "t-2", "web", "ben");
+    expect(leases.renew(ben, [{ task: "t-3", fence }]).lost).toEqual([]);
   }));
 
   it("is the requester's or the agent's owner's alone, and only they lift it", () => within(({ leases }) => {

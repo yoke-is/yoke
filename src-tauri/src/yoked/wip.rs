@@ -47,7 +47,7 @@ pub enum Pushed {
     Nothing,
     /// The remote is public, or might be, and the project's owner hasn't said yes to it.
     Ask,
-    /// The branch holds work this Mac doesn't have. It is never overwritten.
+    /// The branch holds work this Mac didn't push. It is never overwritten.
     Behind,
     /// This Mac no longer holds the task.
     Lost,
@@ -106,6 +106,21 @@ fn seen_by_anyone(out: &Output) -> Visibility {
     } else {
         Visibility::Unknown
     }
+}
+
+/// Whether the git directory takes its objects from somewhere else, by any of git's own ways or a
+/// symlink. An agent can write there, and objects from a repository it can't read would go out as
+/// this project's.
+fn borrows(git_dir: &Path) -> bool {
+    let link = |p: &Path| p.is_symlink();
+    let holds_link =
+        |p: PathBuf| fs::read_dir(p).is_ok_and(|all| all.flatten().any(|e| link(&e.path())));
+    let objects = git_dir.join("objects");
+    git_dir.join("commondir").exists()
+        || objects.join("info/alternates").exists()
+        || link(&objects)
+        || holds_link(objects.join("pack"))
+        || holds_link(objects)
 }
 
 pub struct Wip {
@@ -184,7 +199,7 @@ impl Wip {
             &self.dir,
             &nobody,
             &["ls-remote", "--", &url, "HEAD"],
-            LOCAL,
+            NETWORK,
         )
         .map_or(Visibility::Unknown, |out| seen_by_anyone(&out))
     }
@@ -198,7 +213,7 @@ impl Wip {
 
     /// The project's owner said yes to pushing work in progress to this public remote. A project
     /// whose remote changes is asked about again.
-    pub fn allow_public(&self, project: &str, remote: &str) -> io::Result<()> {
+    pub fn allow_public(&mut self, project: &str, remote: &str) -> io::Result<()> {
         let mut all = self.allowed();
         all.insert(project.into(), remote.into());
         let tmp = self.dir.join("public.json.tmp");
@@ -219,7 +234,8 @@ impl Wip {
         if !valid_id(work.project) {
             return Err("a project id is 1 to 64 of A-Z, a-z, 0-9, _ and -".into());
         }
-        if !good_remote(work.remote) && self.protocols != "file" {
+        // Tests push to a folder.
+        if !good_remote(work.remote) && !(cfg!(test) && self.protocols == "file") {
             return Err("the project's remote isn't an https or ssh address".into());
         }
         let commit = Self::ok(
@@ -236,9 +252,11 @@ impl Wip {
         }
         let repo = self.dir.join(format!("{}.git", work.project));
         let sent = format!("refs/sent/{}", work.task);
+        let mut last = None;
         if repo.exists() {
-            let last = self.git(&repo, &[], &["rev-parse", "-q", "--verify", &sent], LOCAL)?;
-            if last.success() && last.stdout.trim() == commit {
+            let out = self.git(&repo, &[], &["rev-parse", "-q", "--verify", &sent], LOCAL)?;
+            last = out.success().then(|| out.stdout.trim().to_string());
+            if last.as_deref() == Some(&commit) {
                 return Ok(Pushed::Nothing);
             }
         }
@@ -247,12 +265,10 @@ impl Wip {
         {
             return Ok(Pushed::Ask);
         }
-        // Objects borrowed from another repository would let its commits out as this project's.
-        if work.git_dir.join("objects/info/alternates").exists() {
-            return Err(
-                "the project's repository borrows another's objects, so its work isn't pushed"
-                    .into(),
-            );
+        let borrowed =
+            "the project's repository borrows another's objects, so its work isn't pushed";
+        if borrows(work.git_dir) {
+            return Err(borrowed.into());
         }
         let repo_arg = repo.to_string_lossy();
         Self::ok(
@@ -274,23 +290,31 @@ impl Wip {
             )?,
             "reading the commit from the project's repository",
         )?;
+        if borrows(work.git_dir) {
+            return Err(borrowed.into());
+        }
         if !holds() {
             return Ok(Pushed::Lost);
         }
         let over = format!("GIT_ALLOW_PROTOCOL={}", self.protocols);
         let to = format!("{commit}:refs/heads/{branch}");
-        let args = [
+        // An agent may amend what was already pushed. That replaces the branch only while it is
+        // exactly where this Mac left it.
+        let ours = last.map(|c| format!("--force-with-lease=refs/heads/{branch}:{c}"));
+        let mut args = vec![
             "push",
             "--porcelain",
             "--no-follow-tags",
             "--recurse-submodules=no",
-            "--",
-            work.remote,
-            &to,
         ];
+        args.extend(ours.as_deref());
+        args.extend(["--", work.remote, &to]);
         let out = self.git(&repo, &[&over], &args, NETWORK)?;
         let behind = |l: &str| {
-            l.starts_with('!') && (l.contains("(fetch first)") || l.contains("(non-fast-forward)"))
+            l.starts_with('!')
+                && ["(fetch first)", "(non-fast-forward)", "(stale info)"]
+                    .iter()
+                    .any(|why| l.contains(why))
         };
         if !out.success() && out.stdout.lines().any(behind) {
             return Ok(Pushed::Behind);
@@ -404,6 +428,10 @@ mod tests {
         assert_eq!(r.push(), Ok(Pushed::Nothing));
         let c = commit(&agent, "more");
         assert_eq!(r.push(), Ok(Pushed::Commit(c)));
+        git(&agent, &["commit", "-q", "--amend", "-m", "reworded"]);
+        let c = git(&agent, &["rev-parse", "HEAD"]);
+        assert_eq!(r.push(), Ok(Pushed::Commit(c.clone())));
+        assert_eq!(git(&remote, &["rev-parse", "yoke/t-1"]), c);
     }
 
     #[test]
@@ -489,7 +517,19 @@ mod tests {
         fs::create_dir_all(&info).unwrap();
         let objects = format!("{}/.git/objects\n", other.display());
         fs::write(info.join("alternates"), objects).unwrap();
-        assert!(r.push().is_err());
+        assert!(r.push().unwrap_err().contains("borrows"));
+        fs::remove_file(info.join("alternates")).unwrap();
+        let common = r.at("project/.git/commondir");
+        fs::write(&common, format!("{}/.git\n", other.display())).unwrap();
+        assert!(borrows(&r.at("project/.git")));
+        fs::remove_file(common).unwrap();
+        assert!(!borrows(&r.at("project/.git")));
+        for link in ["objects/zz", "objects/pack/pack-x.pack"] {
+            let link = r.at("project/.git").join(link);
+            std::os::unix::fs::symlink(&other, &link).unwrap();
+            assert!(r.push().unwrap_err().contains("borrows"));
+            fs::remove_file(link).unwrap();
+        }
         assert_eq!(r.branches(), "");
     }
 
@@ -506,6 +546,8 @@ mod tests {
         let theirs = commit(&r.at("next"), "theirs");
         git(&r.at("next"), &["push", "-q", "origin", "yoke/t-1"]);
         commit(&r.at("agent"), "late");
+        assert_eq!(r.push(), Ok(Pushed::Behind));
+        git(&r.at("agent"), &["commit", "-q", "--amend", "-m", "later"]);
         assert_eq!(r.push(), Ok(Pushed::Behind));
         assert_eq!(r.branches(), format!("refs/heads/yoke/t-1 {theirs}"));
     }
