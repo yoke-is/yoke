@@ -2053,6 +2053,88 @@ IFS= read -r code
         std::os::unix::fs::symlink(node, bin.join("node")).unwrap();
         root
     }
+    /// Runs a script as the worker would, in `home`, seeing only the worker's own tools and the
+    /// system's: none of this Mac's Homebrew or ~/.local tools.
+    struct LocalWorker {
+        home: std::path::PathBuf,
+    }
+    impl Remote for LocalWorker {
+        fn run(&self, body: &str, _: Duration) -> Result<Output> {
+            let body = body
+                .lines()
+                .map(|line| {
+                    if line.starts_with("export PATH=") {
+                        "export PATH=\"$root/bin:/usr/bin:/bin\""
+                    } else {
+                        line
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &body])
+                .env_clear()
+                .env("HOME", &self.home)
+                .output()
+                .unwrap();
+            Ok(Output {
+                code: out.status.code(),
+                stdout: String::from_utf8_lossy(&out.stdout).into(),
+                stderr: String::from_utf8_lossy(&out.stderr).into(),
+            })
+        }
+    }
+    #[test]
+    fn a_tool_that_is_on_path_but_does_not_run_is_needed_not_ready() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = fake_claude_worker(dir.path()).join("bin");
+        // A leftover shim whose program is gone: found on PATH, but it can't run.
+        for name in ["codex", "kitchen", "tmux"] {
+            std::fs::write(bin.join(name), "#!/bin/sh\nexit 127\n").unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        let mut t = target();
+        t.folder = dir.path().display().to_string();
+        let check = inspect(
+            &LocalWorker {
+                home: dir.path().into(),
+            },
+            &t,
+        )
+        .unwrap();
+        let ready: Vec<_> = check.tools.iter().map(|t| (t.id, t.ready)).collect();
+        assert_eq!(
+            ready,
+            [
+                ("Codex", false),
+                ("Rust", true),
+                ("Node.js", true),
+                ("Swarm engine", false),
+                ("Session host", false),
+                ("Supervisor", true),
+            ]
+        );
+        assert_eq!(check.phase, "missing");
+
+        // Each runs once it answers its own version flag, and only that one.
+        for (name, flag) in [
+            ("codex", "--version"),
+            ("kitchen", "--version"),
+            ("tmux", "-V"),
+        ] {
+            std::fs::write(bin.join(name), format!("#!/bin/sh\n[ \"$1\" = {flag} ]\n")).unwrap();
+        }
+        let check = inspect(
+            &LocalWorker {
+                home: dir.path().into(),
+            },
+            &t,
+        )
+        .unwrap();
+        assert!(check.tools.iter().all(|t| t.ready), "{:?}", check.tools);
+    }
     #[test]
     fn the_fake_worker_probe_reads_the_faked_free_space_not_the_macs() {
         let dir = tempfile::tempdir().unwrap();
