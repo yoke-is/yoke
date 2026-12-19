@@ -13,9 +13,9 @@ it("posts a message to everyone in the project, and reads a channel back in page
   const c = await socket(p.room, p.host);
   await c.until((m) => m.type === "live");
   const id = requestId();
-  expect((await p.api(ada, "POST", "/messages", { id, text: "Hello", agent: "moss" })).body).toEqual({ id, seq: 1 });
+  expect((await p.api(ada, "POST", "/messages", { id, text: "Hello", agent: "moss" })).body).toEqual({ id, seq: expect.any(Number) });
   await p.api(p.host, "POST", "/messages", { text: "Hi", re: id });
-  const got = await c.until((m) => m.seq === 1 && m.type === "event");
+  const got = await c.until((m) => m.kind === "message");
   expect(got).toMatchObject({ kind: "message", ref: "general", by: ada.user, agent: "moss", data: { id, text: "Hello" } });
   for (let i = 0; i < MESSAGES_PAGE; i++) await p.api(ada, "POST", "/messages", { text: `m${i}` });
   const last = (await p.api(ada, "GET", "/channels/general/messages")).body;

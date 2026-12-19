@@ -28,8 +28,9 @@ ends are upgraded.
 npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
+npm run test:workerd   # the project server on plain workerd, with its data in a folder
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
-npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/projects/*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
+npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/projects*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/account/photo, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
@@ -206,11 +207,19 @@ All methods below use `/api/rooms/<room>/shares/<id>` on a project room.
 
 | Method | Who | Result |
 |---|---|---|
-| POST `{visibility, sealed}` | Host | Creates an item with visibility `anyone` or `members`. A used id cannot be reused. Refused with 404 once the host's account was deleted. |
+| POST `{visibility, sealed}`, or with `preview` (below) | Host | Creates an item with visibility `anyone` or `members`. A used id cannot be reused. Refused with 404 once the host's account was deleted. |
 | PUT `{sealed}` | Host | Replaces the snapshot without changing who can read it. |
 | PATCH `{visibility}` | Host | Changes who can read the current snapshot. |
 | GET | Anyone for `anyone`, or the host and currently admitted members for `members` | Returns `{sealed}`, with `member: true` when the bearer belongs to the host or a currently admitted member. A member read can use a same-origin Clerk browser session. Room changes still require desktop OAuth. No stored content is returned when the item is revoked or access is refused. |
-| DELETE | Host | Removes the snapshot. Subsequent reads and refreshes of that link are refused. |
+| DELETE | Host | Removes the snapshot and its card preview. Subsequent reads and refreshes of that link are refused. |
+
+A message's link is created with a card preview: POST `{visibility, sealed, preview: {name, text}}`.
+Unlike the snapshot it is plain text, so the item page's `og:title` ("Message from <name>") and
+`og:description` show it to any chat app that unfurls the link. The host's Mac redacts and cuts it
+before sending: `name` 1 to 80 characters, `text` 1 to 140, trimmed, with no control, format or
+private-use character, and nothing else in `preview` (400 `bad_share` otherwise). It is set only
+with the link, kept through PUT and PATCH, and deleted with the link, by DELETE or account deletion.
+There is no read route: the preview is only ever in the card of the link's page (`/s/<room>/<id>`).
 
 Someone signed in who holds a live item's link can ask the host to let them into the project. The
 ask records who asked, from Clerk, and nothing else: it adds no member, opens no socket and reads
@@ -442,6 +451,12 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 | `POST /tasks` | 201 `{id, seq}`. Takes `title` and any of `description`, `status`, `issue_type`, `priority`, `assignee`, `labels`, `parent`, `dependencies`, `close_reason`, `defer_until`, `rank` |
 | `PATCH /tasks/<id>` | `{id, seq}`. The same fields. With `if_seq`, 409 `changed` unless that is the task's newest change, so two agents can't both claim it |
 | `POST /tasks/<id>/comments` | 201. Takes `text` |
+| `GET /members` | `{host, members, seq}`: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit |
+| `PATCH /name` | An Owner only. Takes `name`, what the project is called in everyone's list. A `project` event |
+| `GET /invites`, `POST /invites`, `DELETE /invites/<id>` | The creator only. Invites to an email address ([below](#your-projects-and-invites-to-an-address)), each `{id, email, role, created}`. `POST` takes `email` and `role`, answers 201 with `emailed`, whether the relay also emailed them, and replaces an earlier invite to that address |
+| `POST /join` | The caller takes the invite to an address of theirs. 201 `{member, name, email, role, admitted}`; 403 `not_invited` |
+| `POST /members/<id>/admit`, `DELETE /members/<id>` | The creator only: as on the room's routes, which the Mac app uses |
+| `POST /leave` | The caller leaves, unless they are the creator (409 `is_host`) |
 | `GET /channels` | `{channels, seq}`: the channels the caller can read, each `{id, name, agents, people}`. `general` is always first and for everyone |
 | `GET /channels/<id>/messages?before=<seq>` | `{messages, more}`: the newest 100 before `before`, as events, oldest first |
 | `POST /messages` | 201 `{id, seq}`. Takes `text`, `channel` (default `general`), `re`, the id of the message it answers, and `to`, `{member, agent}`, to ask an agent of that member's ([Mailbox](#mailbox)). The message's id is the request's |
@@ -463,7 +478,27 @@ Sent again by the same person it answers as it first did and does nothing; from 
 
 **An event** is `{seq, at, by, agent?, kind, ref, data}`. `seq` only goes up, and a client may see gaps in it. `task`: `ref` is the task
 and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `message`,
-`channel` and `request`: `ref` is the channel.
+`channel` and `request`: `ref` is the channel. `member`: `ref` is who, and `data` is `{role, name?}`, their role now,
+or null when they are no longer let in. What the server does by itself has `by` `server`.
+
+### Your projects, and invites to an address
+
+`GET /api/projects` (no room id) is the caller's own list, `{projects, invites}`. `projects`: each server project they made or
+are in, `{project, name, role, admitted, host}`, `name` null until an Owner names it and `host` the creator's name.
+`invites`: each project an address of theirs is invited to and they haven't joined, the same without `admitted`.
+A project that hasn't moved here isn't in it. `incomplete: true` means a room couldn't answer just now, so one may be missing.
+
+An invite is to an address, not to whoever holds a link: only someone Clerk says has **verified** that address can see
+or take it, primary or not. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
+before: then they wait for Admit, as with a single-use link. It stands for 30 days or until withdrawn.
+Addresses are compared in lower case and must be plain ASCII (400 `bad_email`), so no lookalike letter passes for another.
+The room keeps the address until then. The email names the project, who invited them and the web app's address, and
+carries no secret. It counts toward the limits on emailed invite links; past them, or with no Resend key, the
+invite stands and `emailed` is false. Sent again with the same `id`, it makes and emails nothing new, and the answer is only `{id, role, created}` as first made, even if the invite has been used since.
+
+Each person's `Directory` notes which rooms they joined, and one named for each invited address notes which rooms invited it. These only say
+which rooms to ask. Each room then answers from its own members and invites, and a line whose room says no is dropped. Someone who
+joined before the list existed is noted the next time they connect.
 
 ### Mailbox
 
@@ -504,6 +539,13 @@ project takes them out of its private channels.
 
 Keep the highest `seq` received from an event, `more` or `live`, and reconnect with it. The socket only
 reads; writes go through the routes above.
+
+### On plain workerd
+
+`npm run test:workerd` (`scripts/workerd-local.mjs`) runs the same Worker on the open-source `workerd` binary, with no
+Wrangler, Miniflare or Cloudflare account at run time, and its data in a folder that outlives a restart. The config it writes is
+the starting point for someone hosting their own: five Durable Object classes, the Clerk settings above as bindings,
+and a disk service. The rate limits (`ROOMS_RL`, `SPEECH_RL`) are Cloudflare's, so a workerd server has none.
 
 ## Agent mail (not deployed)
 
@@ -552,7 +594,8 @@ closes it when the token expires.
 ### Browser guests
 
 Only `https://app.yoke.is` and `https://app-staging.yoke.is` receive CORS access
-on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `DELETE /api/account`.
+on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `/leave`, `DELETE /api/account`, `GET /api/projects`
+and the project server routes under `/api/projects/<room>/`.
 Preflight allows only each route's method and `authorization, content-type`;
 Clerk authentication and room permissions still apply. Other routes, including
 `/api/oauth/token`, have no browser CORS grant. Room sockets reject other Origins;
@@ -805,12 +848,12 @@ Production routes `yoke.is/api/account/photo` to the relay beside `/api/account`
 
 ### Account deletion
 
-Production routes `yoke.is/api/account` to the relay (since 2026-12-14). Neither
-`SPARKLE_PARTNER_KEY` nor `CLERK_SECRET_KEY` is set on the production Worker yet
-(`wrangler secret list --env production` returned none on 2026-12-14), so a signed-in
+Production routes `yoke.is/api/account` to the relay (since 2026-12-14). Until
+`SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY` are both set on the production Worker
+(`npx wrangler secret list --env production` names the ones that are), a signed-in
 request gets 503 `account_deletion_unavailable` and nothing is deleted; without a
-token it gets 401. The desktop app's default relay is `relay-staging.yoke.is`, whose
-secrets decide what 0.1.x users see.
+token it gets 401. The desktop app's default relay is `https://yoke.is`, so
+production's secrets decide what people on the current release see.
 
 `DELETE /api/account` deletes the caller's Yoke account and cannot be undone. It
 requires a valid Clerk OAuth bearer token; the verified subject is the account,

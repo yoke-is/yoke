@@ -340,6 +340,18 @@ export class ProjectLog {
     return { status: was ? 200 : 201, body: { id: ref, seq } };
   }
 
+  /** The project is now called `name`, which the room keeps. */
+  rename(author: Author, name: string): Answer {
+    return { status: 200, body: { seq: this.append(author, "project", "name", { name }) } };
+  }
+
+  /** Records that someone's role in the project is now `role`, or that they are no longer let in. */
+  member(id: string, role: string | null, name: string | undefined) {
+    const last = this.sql.exec<{ data: string }>("SELECT data FROM events WHERE kind = 'member' AND ref = ? ORDER BY seq DESC LIMIT 1", id).toArray()[0];
+    if (last && JSON.parse(last.data).role === role) return;
+    this.commit(() => this.append(SERVER, "member", id, { role, ...(name && { name }) }));
+  }
+
   /** Takes someone who is out of the project out of its channels, so coming back doesn't put them in
    *  again, and settles their requests: nothing they asked for starts, and nothing waits for them. */
   forget(member: string) {
