@@ -6280,7 +6280,8 @@ fn next_stream_retry(wait: u64, new_work: bool) -> u64 {
 }
 
 /// Ends every stream whose stop the relay hasn't confirmed, and any a create left unsure, until
-/// each is confirmed. It waits while everything is stopped.
+/// each is confirmed. New work is tried within a second, then after 30 s, then less often. It
+/// waits while everything is stopped.
 fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
     use std::sync::atomic::Ordering;
     STREAM_RETRY_NOW.store(true, Ordering::SeqCst);
