@@ -338,12 +338,16 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   const hit = cooks.filter(isLimit);
   if (!hit.length) return null;
   const c = hit[0];
-  const id = keyOf(c);
+  // This Mac's own login folded into a saved account is that account here, as in Settings.
+  const mac = accounts.find((x) => x.same_login_as);
+  const saved = accounts.find((x) => x.mac_login);
+  const loginOf = (x: PausedCook) => (mac && saved && keyOf(x) === mac.id ? saved.id : keyOf(x));
+  const id = loginOf(c);
   const key = JSON.stringify(["paused", [...new Set(hit.map(keyOf))].sort()]);
   // Accounts lists this Mac's logins; a remote kitchen's usual login is none of them.
   const a = c.account || !remoteOf(c) ? accounts.find((x) => x.id === id) : undefined;
   const label = a?.label ?? (c.account ? "an account" : loginName(c));
-  const same = hit.filter((x) => keyOf(x) === id).length;
+  const same = hit.filter((x) => loginOf(x) === id).length;
   const waiting = same === 1 ? "1 agent on it is paused until someone resumes it" : `${same} agents on it are paused until someone resumes them`;
   const head = `Agents paused: “${label}” hit its limit. ${waiting}.`;
   const others = hit.length > same ? ` ${hit.length - same} more paused on other accounts.` : "";

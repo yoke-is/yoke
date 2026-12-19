@@ -818,7 +818,7 @@ fn list_with(
     // The saved account this Mac's own login is signed in to: one login, shown once.
     // Only on the account id, never the email alone: one email can be an account in each of two
     // organizations, one of them recorded by email only. A saved account that itself now logs in
-    // as someone else doesn't vouch for the Mac's login either.
+    // as someone else, or isn't signed in, doesn't stand for the Mac's login either.
     let same = mac.and_then(|m| {
         let me = ids[m].as_ref().filter(|i| i.account.is_some())?;
         let fits = |j: usize| {
@@ -827,6 +827,7 @@ fn list_with(
                 .filter(|o| j != m && o.account.is_some() && o.same(me))
                 .is_some()
                 && views[j].warning.is_none()
+                && views[j].logged_in
         };
         // An exact organization match first.
         let exact = |j: usize| ids[j].as_ref().is_some_and(|o| o.org == me.org);
@@ -2263,6 +2264,33 @@ mod tests {
         let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
         assert_eq!(mac_view(&views).same_login_as, None);
         assert!(mac_view(&views).warning.is_some());
+    }
+
+    #[test]
+    fn this_macs_login_keeps_its_own_card_beside_a_signed_out_account() {
+        let (d, s) = store();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        logins(&s, &[("personal", "me@x.com", Some("org1"))]);
+        with_account_id(&s, "personal", "acct-me");
+        let mut a = load(&s).unwrap();
+        a.accounts
+            .iter_mut()
+            .find(|x| x.id == "personal")
+            .unwrap()
+            .keychain = true;
+        write_json(&s.dir().join(FILE), &a).unwrap();
+        mac_signs_in(&home, "me@x.com", "acct-me", "org1");
+        // A token account with no token filed reads signed out.
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        assert!(
+            !views
+                .iter()
+                .find(|v| v.account.id == "personal")
+                .unwrap()
+                .logged_in
+        );
+        assert_eq!(mac_view(&views).same_login_as, None);
     }
 
     #[test]
