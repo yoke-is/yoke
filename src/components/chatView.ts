@@ -29,7 +29,7 @@ import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../l
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
-import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
+import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, SLOW_MS, type ChatEvent, type Mentionable, type Turn } from "../thread";
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
@@ -243,10 +243,11 @@ function groupTurns(turns: Turn[]) {
   return { groups, firstId };
 }
 
-/** Questions asked about a selection, which stay in their Ask window: all but one whose answer
- *  waits on the viewer, which the chat shows so it isn't missed once the Ask window is closed. */
-function askWindowOnly(p: Project): Set<string> {
-  const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context)).map((t) => t.id);
+/** Questions asked about a selection, which stay in their Ask window: all but one the person may
+ *  need to act on once the Ask window is closed (an answer waiting on them, or no answer past the
+ *  wait, which the chat offers to ask again). */
+function askWindowOnly(p: Project, now = Date.now()): Set<string> {
+  const asked = threadTurns(p.id).filter((t) => isSelectionBlock(t.context) && (t.answered || t.cancelled || now - t.at < SLOW_MS)).map((t) => t.id);
   if (!asked.length) return new Set();
   const waiting = new Set(waitingAsks(chat.threads.get(p.id) ?? [], viewerIn(p.id), writableAgents(p)).map((e) => e.id));
   return new Set(asked.filter((id) => !waiting.has(id)));

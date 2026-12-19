@@ -817,6 +817,22 @@ describe("a question asked about a selection", () => {
     expect(chatView(p as never).textContent).toContain("Want me to raise it to Senior?");
   });
 
+  it("shows one still unanswered past the wait, where the chat offers to ask again", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Autonomy level" }], "Settings");
+    const at = Date.now();
+    chat.threads.set("p", [
+      { type: "sent", id: "old", at: at - 3_600_000, text: "Is this still on?", to: "p", label: "Concierge", context: block },
+      { type: "sent", id: "new", at, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+    ]);
+    const text = chatView(p as never).textContent;
+    expect(text).toContain("Is this still on?");
+    expect(text).not.toContain("Tell me about this.");
+  });
+
   it("leaves an otherwise empty chat its start: what to ask, and Add agents", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
