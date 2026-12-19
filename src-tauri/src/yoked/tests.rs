@@ -1962,6 +1962,8 @@ fn the_node_signs_in_pings_and_attaches_again_from_the_last_number_it_kept() {
         not_ping(&mut ws),
         json!({"type": "attach", "project": b, "since": 0})
     );
+    // The attach for b can go before the loop reads event 9: wait for its number first.
+    wait_for("event 9 kept", &|| n.shared.lock().follow.projects[&a] == 9);
     let r = c.ask("f3", "node.follow", json!({"projects": [a]}));
     assert_eq!(body(&r)["projects"][&a], 9, "the number it kept: {r:?}");
     assert_eq!(not_ping(&mut ws), json!({"type": "detach", "project": b}));
