@@ -1193,6 +1193,8 @@ pub const READING_ASKS_UNKNOWN: &str =
 /// Why an asker can't settle with the other asker: both asks are theirs, or the other one left.
 pub const READING_ALONE: &str =
     "You asked for one of these, so you can't settle it alone, and the other asker can't answer here. The host settles this one";
+/// How a reading names a member whose name is empty once made safe.
+const UNNAMED: &str = "Someone in the project";
 /// Why the host turns down a one-reading answer to a card its own thread doesn't hold.
 pub const READING_NO_CARD: &str =
     "The host's Yoke doesn't have that question from the Concierge in this chat";
@@ -2438,7 +2440,9 @@ impl HostRoom {
             let shown = h
                 .member(id)
                 .map_or(String::new(), |m| m.name.replace(['<', '>'], " "));
-            crate::chat::display_name(&shown)
+            Some(crate::chat::display_name(&shown))
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| UNNAMED.to_string())
         };
         let other = match (mine(&a), mine(&b)) {
             (true, true) => return Err(READING_ALONE.into()),
@@ -9098,6 +9102,17 @@ pub(crate) mod tests {
         assert_eq!(answer, SETTLED);
         let by = sous.readings.borrow()[0].3.clone();
         assert_eq!(by, "!-- yoke:resolved msg-T9 --");
+    }
+
+    #[test]
+    fn a_name_with_nothing_left_once_made_safe_is_still_someone() {
+        use crate::readings::Choice::PickA;
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, sous, mut members) = two_asks(d.path(), "Cy");
+        members.0[1].name = "<>".into();
+        h.room.members = members.0.clone();
+        let answer = answer_reading(&mut h, &sous, &members, (1, "m-ana"), the_card(), PickA);
+        assert_eq!(answer, waits_for(UNNAMED));
     }
 
     #[test]
