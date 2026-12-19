@@ -353,6 +353,31 @@ it("hands on no address when Stop closes it while it makes the link", async () =
   expect(made.mock.calls).toEqual([[null]]);
 });
 
+it("says why the Mac couldn't make the link, opened to create and from Create link, and keeps Create link to try again", async () => {
+  const actions = service();
+  const why = "Sign in to Yoke again, then try once more.";
+  actions.createLink.mockRejectedValue({ kind: "failed", message: why });
+  const status = (dialog: HTMLDialogElement) => dialog.querySelector('[role="status"]')!.textContent;
+  const made = vi.fn();
+  const dialog = open(item, actions, { create: true, made });
+  await vi.waitFor(() => expect(status(dialog)).toBe(why));
+  expect(made).toHaveBeenCalledExactlyOnceWith(null);
+  const create = button(dialog, "Create link");
+  expect(create.disabled).toBe(false);
+  create.click();
+  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(status(dialog)).toBe(why));
+  expect(dialog.textContent).toContain("No link yet");
+});
+
+it("keeps its own words when what failed isn't a reason from the Mac", async () => {
+  const actions = service();
+  actions.createLink.mockRejectedValue(new TypeError("Failed to fetch at app.ts:163"));
+  const dialog = open(item, actions);
+  button(dialog, "Create link").click();
+  await vi.waitFor(() => expect(dialog.querySelector('[role="status"]')!.textContent).toBe("Couldn't create the link."));
+});
+
 it("says so when Create link makes the link but can't copy it", async () => {
   clipboard.mockRejectedValueOnce(new Error("Not allowed"));
   const dialog = open(item, service());
