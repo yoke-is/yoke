@@ -91,6 +91,11 @@ pub struct Agent {
     /// given the same pid isn't taken for it. One saved before this was kept has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<u64>,
+    /// The machine's boot id when the pid was saved: after a reboot a new session can have the same
+    /// pid, so nothing under another boot is taken for this agent. One saved before this was kept
+    /// has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
     pub at: u64,
@@ -294,6 +299,7 @@ impl Agents {
                 life: Life::Starting,
                 pid: None,
                 started: None,
+                boot: None,
                 code: None,
                 at: now_secs(),
             },
@@ -317,6 +323,7 @@ impl Agents {
                 if let Some(p) = pid {
                     a.pid = Some(p);
                     a.started = tree::started(p);
+                    a.boot = tree::boot_id().map(str::to_owned);
                 }
                 a.code = code;
             }
@@ -329,14 +336,23 @@ impl Agents {
 impl Agent {
     /// Whether anything in the session its pid leads still runs, in `procs`.
     fn session_runs(&self, procs: &[tree::Proc]) -> bool {
-        self.pid
-            .is_some_and(|p| tree::session_runs(procs, p, self.started))
+        !self.earlier_boot()
+            && self
+                .pid
+                .is_some_and(|p| tree::session_runs(procs, p, self.started))
     }
 
     /// Whether its own process still runs and leads its session, as one this node started does.
     fn leads(&self, procs: &[tree::Proc]) -> bool {
-        self.pid
-            .is_some_and(|p| tree::leads(procs, p, self.started))
+        !self.earlier_boot()
+            && self
+                .pid
+                .is_some_and(|p| tree::leads(procs, p, self.started))
+    }
+
+    /// Whether its pid was saved before the machine last started, so nothing of it can run.
+    fn earlier_boot(&self) -> bool {
+        tree::earlier_boot(self.boot.as_deref(), tree::boot_id())
     }
 }
 
