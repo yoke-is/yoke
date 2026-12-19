@@ -15,3 +15,5 @@ Stop retains prior swarm references from routing repair history for projects tha
 ## Concierge
 
 A person's chat in a project goes to its project lead, the Concierge, whose row in the Agents panel is labelled concierge. The host can rename it from that row. A Front desk agent chosen in an earlier version still takes chat that names no agent first; the Agents panel says so, and Send them to the Concierge sends it to the lead again. Reports, reply checks, work-order sweeps and lead timers keep their operations route.
+
+With another of your Macs connected, **Lead concierge** in the Agents panel picks which Concierge leads the project's agents across your Macs: the project's own (the default) or one on another Mac. The tree marks it Lead and each other Mac's Concierge as that Mac's lead. Every message Yoke sends a Concierge names the lead: the lead triages, hands tasks to research agents and coordinates the other Concierges in agent chat, and the others coordinate with it there. Concierges on other people's Macs in a shared project aren't listed.

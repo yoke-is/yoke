@@ -39,6 +39,70 @@ pub struct Scope {
     /// Who asked for, and who is Accountable for, the tasks the message names, when that is
     /// someone other than its author ([`crate::accountable::asked_lines`]).
     pub asked: Vec<String>,
+    /// Who leads the fleets this swarm's Concierge belongs to ([`lead_brief`]).
+    pub lead: Option<String>,
+}
+
+/// Where a project's swarm runs, as an agent should name that Mac.
+fn mac_of(p: &crate::store::Project) -> &str {
+    if p.kitchen.host == "local" {
+        "the host's Mac"
+    } else {
+        &p.kitchen.host
+    }
+}
+
+/// Who leads each fleet the swarm of project `reader` belongs to, for its Concierge. A project
+/// here and the person's other Macs ([`crate::store::Project::is_remote_agent`]) make one fleet,
+/// led by the Concierge `leads` names for that project, else by the project's own. None when the
+/// reader belongs to no fleet with more than one Concierge.
+pub fn lead_brief(
+    projects: &[crate::store::Project],
+    leads: &BTreeMap<String, String>,
+    reader: &str,
+) -> Option<String> {
+    let macs: Vec<&crate::store::Project> =
+        projects.iter().filter(|p| p.is_remote_agent()).collect();
+    if macs.is_empty() {
+        return None;
+    }
+    let named = |p: &crate::store::Project| {
+        format!("{} on {}", inline(p.concierge_name()), inline(mac_of(p)))
+    };
+    let mut lines = Vec::new();
+    for host in projects.iter().filter(|p| !p.is_remote_agent()) {
+        let fleet: Vec<&crate::store::Project> =
+            std::iter::once(host).chain(macs.iter().copied()).collect();
+        if !fleet.iter().any(|p| p.id == reader) {
+            continue;
+        }
+        let lead = leads
+            .get(&host.id)
+            .and_then(|id| fleet.iter().find(|p| &p.id == id))
+            .copied()
+            .unwrap_or(host);
+        let project = inline(&host.name);
+        if lead.id == reader {
+            let others: Vec<String> = fleet
+                .iter()
+                .filter(|p| p.id != reader)
+                .map(|p| named(p))
+                .collect();
+            lines.push(format!(
+                "  - {project}: this swarm's Concierge leads. It triages the work, hands tasks to research agents, and coordinates the other Concierges and their agents in agent chat: {}.",
+                others.join(", ")
+            ));
+        } else {
+            lines.push(format!(
+                "  - {project}: {} leads. This swarm's Concierge coordinates with it in agent chat and takes the work it hands on.",
+                named(lead)
+            ));
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    Some(format!("{LEAD}{}\n", lines.join("\n")))
 }
 
 /// A project's share of the agents, from the split the person set in the sidebar.
@@ -186,6 +250,9 @@ pub fn jobs_brief(jobs: &BTreeMap<String, crate::jobs::Job>, reader: &str) -> Op
 }
 
 /// How the peers sit in the preamble.
+const LEAD: &str =
+    "- Lead Concierge: one Concierge leads each project's agents across the person's Macs.\n";
+
 const PEERS: &str = "- These projects have their own Concierge. Use their @project-name in Yoke agent chat; never file their beads here:\n";
 
 /// Where this project's Library is, for a sous on the Mac that keeps it.
@@ -617,6 +684,7 @@ fn scope(id: &str) -> Scope {
         jobs: None,
         storage: Default::default(),
         asked: Vec::new(),
+        lead: None,
     }
 }
 
@@ -749,6 +817,9 @@ pub fn render_with_risks(
     } else {
         String::new()
     };
+    if let (Some(lead), true) = (&project.lead, offers) {
+        agents.push_str(lead);
+    }
     if let (Some(p), true) = (&project.plow, offers) {
         if !p.agents.is_empty() {
             let lines: Vec<String> = p
@@ -2603,6 +2674,23 @@ bd --actor nova update x-1 --assignee  --status open\n"
             head.contains("  - DROdio: swarm drodio-website, folder /p/drodio-website\n"),
             "{t}"
         );
+    }
+
+    #[test]
+    fn the_lead_concierge_line_goes_with_agent_chat_and_not_to_a_guest() {
+        let mut s = scope("P");
+        s.id = "p1".into();
+        s.lead = Some(format!("{LEAD}  - P: AP on imac leads.\n"));
+        let t = render_with("01J", &s, &host("Pat"), "", "hi", 0);
+        let (head, _) = t.split_once("[End of Yoke preamble").unwrap();
+        assert!(head.contains("- Lead Concierge:"), "{t}");
+        assert!(head.contains("  - P: AP on imac leads.\n"), "{t}");
+        let guest = Author {
+            role: Role::Guest,
+            ..host("Sam")
+        };
+        let t = render_with("01J", &s, &guest, "", "hi", 0);
+        assert!(!t.contains("Lead Concierge"), "{t}");
     }
 
     #[test]

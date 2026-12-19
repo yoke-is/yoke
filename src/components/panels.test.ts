@@ -726,6 +726,29 @@ describe("remote agents", () => {
     ]) as never;
   });
 
+  it("picks the lead concierge among this Mac's and the other Macs', and marks the lead's row", async () => {
+    const { agents } = await import("../agents");
+    agents.leadConcierges = {};
+    const { agentsPanel } = await import("./agentsPanel");
+    const view = agentsPanel(p as never);
+    const picker = view.querySelector<HTMLSelectElement>("select.lead-concierge-picker")!;
+    expect([...picker.options].map((o) => [o.value, o.textContent])).toEqual([["p", "Concierge on this Mac"], ["ph", "AP on imac"]]);
+    expect(picker.value).toBe("p");
+    // This Mac's Concierge, then the other Mac's.
+    const badges = (v: HTMLElement) => {
+      const all = [...v.querySelectorAll(".lead-badge")];
+      return [all.find((x) => !x.closest(".remote-cook-list"))?.textContent, all.find((x) => x.closest(".remote-cook-list"))?.textContent];
+    };
+    expect(badges(view)).toEqual(["Lead", "Mac lead"]);
+    picker.value = "ph";
+    picker.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => expect(agents.leadConcierges).toEqual({ p: "ph" }));
+    expect(call).toHaveBeenCalledWith("set_lead_concierge", { id: "p", lead: "ph" });
+    const after = agentsPanel(p as never);
+    expect(after.querySelector<HTMLSelectElement>("select.lead-concierge-picker")!.value).toBe("ph");
+    expect(badges(after)).toEqual(["Mac lead", "Lead"]);
+  });
+
   it("shows an unreachable remote with a disconnected mark, confirmed last seen, and one manual action", async () => {
     const { rememberRemote } = await import("../remoteStatus");
     const at = Date.now() - 30 * 60_000;

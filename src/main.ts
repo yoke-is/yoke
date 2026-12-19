@@ -41,7 +41,7 @@ import { sidebar } from "./components/sidebar";
 import { madeBeforeBar } from "./components/madeBeforeHide";
 import { closesOnEscape } from "./components/sidePanel";
 import { liveOverlay } from "./components/liveView";
-import { loadAliases, loadFrontDesks, startAutoRetire } from "./agents";
+import { loadAliases, loadFrontDesks, loadLeadConcierges, startAutoRetire } from "./agents";
 import { startLights } from "./statusLights";
 import { toolbar, withBuildBar } from "./components/toolbar";
 import { installDragToChat } from "./drag/gesture";
@@ -341,6 +341,7 @@ function startHosting(loaded: Promise<unknown>) {
   watchLimits();
   void loadAliases();
   void loadFrontDesks();
+  void loadLeadConcierges();
   // Its first sweep needs the project list.
   void loaded.then(startAutoRetire);
   watchRooms();

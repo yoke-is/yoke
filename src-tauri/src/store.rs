@@ -45,6 +45,31 @@ pub struct Project {
     pub improving: bool,
 }
 
+impl Project {
+    /// One of the person's other Macs, whose agents work for every project here, as the window
+    /// lists them (`isRemoteAgent` in src/logic.ts): a swarm on another Mac, in a Plow agent home
+    /// unless the person said otherwise.
+    pub fn is_remote_agent(&self) -> bool {
+        if self.kitchen.host == "local" {
+            return false;
+        }
+        self.remote_agent.unwrap_or_else(|| {
+            let folder = self.folder.trim_end_matches('/');
+            folder
+                .rsplit_once('/')
+                .is_some_and(|(parent, name)| !name.is_empty() && parent.ends_with("/Plow/agents"))
+        })
+    }
+
+    /// What people call this project's Concierge.
+    pub fn concierge_name(&self) -> &str {
+        match self.chief.trim() {
+            "" => "Concierge",
+            name => name,
+        }
+    }
+}
+
 /// The window's split of agents across its projects: whole-percent shares by project id
 /// that add up to 100, and the agent total the person typed, if any.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -129,6 +154,10 @@ pub struct Config {
     /// Project id to the existing cook the owner picked to handle incoming chat.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub front_desks: BTreeMap<String, String>,
+    /// Project id to the id of the Mac's project whose Concierge leads that project's fleet: one
+    /// of the person's other Macs. Unlisted, the project's own Concierge leads.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lead_concierges: BTreeMap<String, String>,
     /// Projects whose chat may be sent to Sparkle for the Memory view (off unless listed).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sparkle_projects: Vec<String>,

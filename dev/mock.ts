@@ -598,6 +598,8 @@ const accountable = new Map<string, import("../src/arciPeople").ArciEntry>();
 const pickName = (e: import("../src/arciPeople").ArciEntry | undefined) => (e === undefined ? null : typeof e === "string" ? e : e.name);
 /** Project id → the agent its person's chat goes to first, as `chat/front_desk.rs` keeps it. */
 const mockFrontDesks = new Map<string, string>();
+/** Project id → the Mac project whose Concierge leads it, as `lead_concierges` keeps them. */
+const mockLeads = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null; before_id?: string; after_id?: string }[] = [];
@@ -1671,6 +1673,12 @@ mockIPC(async (cmd, args) => {
       save(load().map((p) => (p.id === a.id ? { ...p, remote_agent: Boolean(a.agent) } : p)));
       return find(a.id);
     }
+    case "lead_concierges":
+      return Object.fromEntries(mockLeads);
+    case "set_lead_concierge":
+      if (typeof a.lead === "string") mockLeads.set(a.id, a.lead);
+      else mockLeads.delete(a.id);
+      return null;
     case "front_desks":
       return Object.fromEntries(mockFrontDesks);
     case "set_front_desk":

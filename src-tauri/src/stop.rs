@@ -1071,6 +1071,10 @@ pub const REFUSED: &[(&str, &str)] = &[
         "set_front_desk",
         "Choose a front desk after resuming the swarm.",
     ),
+    (
+        "set_lead_concierge",
+        "Choose the lead Concierge after resuming the swarm.",
+    ),
     // Read in the background as people are drawn; until Resume they show as their initials.
     ("agent_answer", "send to an agent"),
     ("agent_hire", "hire an agent"),
@@ -1281,6 +1285,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "has_beads",
     "kitchen_status",
     "kitchens_overview",
+    "lead_concierges",
     "list_kitchens",
     "list_projects",
     // Reading pairings; Unpair only revokes and removes, and starts nothing.

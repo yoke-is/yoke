@@ -1,10 +1,11 @@
 import "../agents.css";
+import { leadBadge, leadOf } from "../leadConciergeLogic";
 import { render, select, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
-import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
+import { agents, autoRetire, chooseLeadConcierge, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
-import { agentName, agentTone, guestWorkingLine, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
+import { agentName, agentTone, conciergeName, guestWorkingLine, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds } from "../chat";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
@@ -100,30 +101,32 @@ export function agentsPanel(p: Project): HTMLElement {
         const hasLead = g.agents[0]?.role === "sous";
         for (const a of g.agents) {
           const agent = row(p, a);
+          if (a.role === "sous") markLead(agent, p, p.id);
           if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
           if (onMacs) agent.classList.add("on-mac");
           ul.append(withContext(agent, agentContext(p, a)));
         }
-        if (g.you && !only) ul.append(...macRows(p, (r, a) => remoteAgentRow(r, a, p.id)));
+        if (g.you && !only) ul.append(...macRows(p, (r, a) => fleetRow(p, r, a)));
       }
       return ul;
     };
     const led = ordered[0]?.role === "sous";
     const leadsRow = (a: AgentState) => {
       const agent = row(p, a);
+      if (a.role === "sous") markLead(agent, p, p.id);
       if (led && a.role !== "sous") agent.classList.add("agent-child");
       return withContext(agent, agentContext(p, a));
     };
-    const ul = only ? (ordered.length ? everyone() : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, everyone, () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id))) ?? everyone();
+    const ul = only ? (ordered.length ? everyone() : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, everyone, () => macRows(p, (r, a) => fleetRow(p, r, a))) ?? everyone();
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
     listed = true;
   }
   // While this project's own agents can't be listed, the person's other Macs still are.
-  const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id));
+  const macsAlone = listed || only ? [] : macRows(p, (r, a) => fleetRow(p, r, a));
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`), log), makeRemoteAgent(p), keepImproving(p), only ? null : savedFrontDesk(p, st), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)));
+  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`), log), makeRemoteAgent(p), keepImproving(p), only ? null : savedFrontDesk(p, st), only ? null : leadPicker(p), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)));
 }
 
 /** The agents of a project on the server: those that have written in its chat, and whose each is. The
@@ -147,6 +150,35 @@ function personHead(g: OwnerGroup<AgentState>, guest: boolean): HTMLElement {
   const name = signedIn || (/^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded) || (g.you ? "You" : "Owner unknown");
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
   return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, h("span", { class: "owner-name" }, name));
+}
+
+/** Another Mac's agent row in `here`'s panel, its Concierge marked as that Mac's lead or the fleet's. */
+function fleetRow(here: Project, r: Project, a: AgentState): HTMLElement {
+  const agent = remoteAgentRow(r, a, here.id);
+  if (a.role === "sous") markLead(agent, here, r.id);
+  return agent;
+}
+
+/** Puts the Lead or Mac lead badge after the name of project `of`'s Concierge row in `here`'s panel. */
+function markLead(agent: HTMLElement, here: Project, of: string) {
+  if (isGuestIn(here.id)) return;
+  const badge = leadBadge(here.id, of, otherMacs(here).map((m) => m.id), agents.leadConcierges[here.id]);
+  if (badge) agent.querySelector(".name")?.after(h("span", { class: `lead-badge${badge === "Lead" ? " fleet-lead" : ""}` }, badge));
+}
+
+/** Which Concierge leads the project's fleet: its own, or one on another of the person's Macs. Shown
+ *  only when there is another Mac to choose. */
+function leadPicker(p: Project): HTMLElement | null {
+  const macs = otherMacs(p);
+  if (!macs.length || isGuestIn(p.id)) return null;
+  const picker = h("select", { class: "lead-concierge-picker", "aria-label": "Lead concierge" },
+    h("option", { value: p.id }, `${conciergeName(p)} on this Mac`),
+    ...macs.map((m) => h("option", { value: m.id }, `${conciergeName(m)} on ${m.kitchen.host}`)),
+  ) as HTMLSelectElement;
+  picker.value = leadOf(p.id, macs.map((m) => m.id), agents.leadConcierges[p.id]);
+  picker.disabled = agents.choosingLead.has(p.id);
+  picker.addEventListener("change", () => void chooseLeadConcierge(p.id, picker.value));
+  return h("label", { class: "lead-concierge" }, "Lead concierge", picker);
 }
 
 /** A Front desk an earlier version saved still takes the project's chat first: say so, with the way back
