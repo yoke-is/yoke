@@ -2,6 +2,7 @@ import { AlignLeft, Check, ChevronRight, Link, List, Mail, Shield } from "lucide
 import { button, h } from "../dom";
 import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal";
 import { LINK_COPIED_MS, writeClipboard } from "./copyButton";
+import { defaultHide, hideSensitiveControl, hideSensitiveShown, rememberHide } from "./hideSensitive";
 import { icon, type Icon } from "./icons";
 import "./secretShare.css";
 
@@ -10,6 +11,8 @@ export type SecretLinkVisibility = "anyone" | "members";
 export type SecretShareLink = Readonly<{
   url: string;
   visibility: SecretLinkVisibility;
+  /** Hide sensitive data, as the link was last made or changed with. */
+  hide?: boolean;
   pending?: "visibility" | "revoke";
 }>;
 
@@ -29,8 +32,8 @@ export type SecretShareItem = {
 /** Actions bound to the selected item. Observe cancellation before starting new work.
  * A link already committed must remain discoverable when the item is reopened. */
 export type SecretShareActions = {
-  createLink(visibility: SecretLinkVisibility, signal: AbortSignal): Promise<SecretShareLink>;
-  setVisibility(link: SecretShareLink, visibility: SecretLinkVisibility, signal: AbortSignal): Promise<SecretShareLink>;
+  createLink(visibility: SecretLinkVisibility, hide: boolean, signal: AbortSignal): Promise<SecretShareLink>;
+  setVisibility(link: SecretShareLink, visibility: SecretLinkVisibility, hide: boolean, signal: AbortSignal): Promise<SecretShareLink>;
   emailLink?(link: SecretShareLink, recipient: string, signal: AbortSignal): Promise<void>;
   revokeLink(link: SecretShareLink, signal: AbortSignal): Promise<void>;
 };
@@ -56,11 +59,15 @@ function rememberVisibility(visibility: SecretLinkVisibility, version: number) {
  *  true once that address is on the clipboard. */
 export type SecretShareOpening = { create?: boolean; made?: (url: string | null) => void; copied?: Promise<boolean> };
 
+/** An action that ended well and has already said so in the status line. */
+class Settled extends Error {}
+
 export function openSecretShare(item: SecretShareItem, actions: SecretShareActions, opening: SecretShareOpening = {}): HTMLDialogElement {
   let link = item.link;
   let justCopied = false;
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   let visibility = link?.visibility ?? defaultVisibility();
+  let hide = link?.hide ?? defaultHide(visibility);
   let busy = false;
   const lifetime = new AbortController();
   const description = h("p", { class: "secret-share-muted" });
@@ -68,6 +75,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     h("option", { value: "anyone" }, "Anyone with this link can view"),
     h("option", { value: "members" }, item.membersApart ? "Only you" : "Project members"));
   const status = h("p", { role: "status", "aria-atomic": "true", class: "secret-share-status" });
+  const hiding = hideSensitiveControl((next) => change(visibility, next));
   const address = h("input", { "aria-label": "Secret link", readonly: "", type: "url" });
   const noLink = h("span", { class: "secret-share-muted" }, "No link yet");
   const linkLabel = document.createTextNode("Create link");
@@ -81,7 +89,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       });
     } else {
       void run("creating a link", "", "Couldn't create the link.", async () => {
-        const made = actions.createLink(visibility, lifetime.signal);
+        const made = actions.createLink(visibility, hide, lifetime.signal);
         // Started inside the click, so the browser lets it finish once the link exists.
         const copied = writeClipboard(made.then((l) => {
           if (lifetime.signal.aborted) throw new Error("The dialog closed.");
@@ -89,6 +97,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
         })).then(() => true, () => false);
         link = await made;
         visibility = link.visibility;
+        hide = link.hide ?? hide;
         if (await copied) showCopied();
         else status.textContent = "Link created. Couldn't copy it: press Copy link.";
       }, true);
@@ -201,6 +210,11 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
 
   function refresh() {
     select.value = visibility;
+    // Not offered to members, who see everything in the app already: not greyed, not there.
+    if (!hideSensitiveShown(visibility)) hiding.element.remove();
+    else if (!hiding.element.isConnected) description.after(hiding.element);
+    hiding.input.checked = hide;
+    hiding.input.disabled = busy || !!link?.pending;
     const pending = link?.pending;
     description.textContent = pending === "revoke"
       ? "Revocation is unconfirmed. Try Revoke link again."
@@ -244,8 +258,8 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     try {
       await action();
       if (dialog.open && success) status.textContent = success;
-    } catch {
-      if (dialog.open) status.textContent = failure;
+    } catch (error) {
+      if (dialog.open && !(error instanceof Settled)) status.textContent = failure;
     } finally {
       busy = false;
       if (dialog.open) {
@@ -258,27 +272,43 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     }
   }
 
-  select.addEventListener("change", () => {
-    const next = select.value === "members" ? "members" : "anyone";
+  /** Choose who can open the link and whether it hides sensitive data; a link already made changes
+   *  on the Mac first. A message's link may come back as a new link. */
+  function change(nextVisibility: SecretLinkVisibility, nextHide: boolean) {
     const current = link;
-    if (next === visibility) return;
+    if (nextVisibility === visibility && nextHide === hide) return;
     const version = ++visibilityVersion;
     if (!current) {
-      visibility = next;
-      rememberVisibility(next, version);
+      visibility = nextVisibility;
+      hide = nextHide;
+      rememberVisibility(nextVisibility, version);
+      if (hideSensitiveShown(nextVisibility)) rememberHide(nextVisibility, nextHide);
       refresh();
       return;
     }
-    void run("changing link visibility", "Visibility updated.", "Couldn't change link visibility.", async () => {
+    const success = nextVisibility === visibility ? "Link updated." : "Visibility updated.";
+    void run("changing link visibility", success, "Couldn't change link visibility.", async () => {
       try {
-        link = await actions.setVisibility(current, next, lifetime.signal);
+        link = await actions.setVisibility(current, nextVisibility, nextHide, lifetime.signal);
       } catch (error) {
         link = { ...current, url: "", pending: "visibility" };
         throw error;
       }
       visibility = link.visibility;
+      hide = link.hide ?? nextHide;
       rememberVisibility(visibility, version);
+      if (hideSensitiveShown(visibility)) rememberHide(visibility, hide);
+      if (link.url !== current.url && dialog.open) {
+        status.textContent = "Made a new link for this. The old one no longer opens.";
+        throw new Settled();
+      }
     }, true);
+  }
+  select.addEventListener("change", () => {
+    const next = select.value === "members" ? "members" : "anyone";
+    if (next === visibility) return;
+    // Opening to outsiders takes the host's last Hide for them; members never need one.
+    change(next, hideSensitiveShown(next) ? defaultHide(next) : hide);
   });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -304,8 +334,9 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   const hand = () => { if (!lifetime.signal.aborted) opening.made?.(link && !link.pending ? link.url : null); };
   if (opening.create && !link) {
     void run("creating a link", "", "Couldn't create the link.", async () => {
-      link = await actions.createLink(visibility, lifetime.signal);
+      link = await actions.createLink(visibility, hide, lifetime.signal);
       visibility = link.visibility;
+      hide = link.hide ?? hide;
     }, true).finally(hand);
   } else hand();
   return dialog;
