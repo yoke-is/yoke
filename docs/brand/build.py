@@ -70,7 +70,10 @@ def main() -> None:
     readme = OUT / "README.md"
     with zipfile.ZipFile(OUT / "yoke-brand.zip", "w", zipfile.ZIP_DEFLATED) as zf:
         for f in [readme, *files]:
-            zf.write(f, f"yoke-brand/{f.name}")
+            # A fixed date keeps the ZIP's bytes the same when nothing in it changed.
+            entry = zipfile.ZipInfo(f"yoke-brand/{f.name}", date_time=(2026, 1, 1, 0, 0, 0))
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(entry, f.read_bytes())
     print(f"wrote {len(files)} files and yoke-brand.zip in {OUT.relative_to(ROOT)}")
 
 

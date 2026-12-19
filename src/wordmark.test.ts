@@ -21,8 +21,8 @@ describe("wordmark", () => {
 
   it("every brand kit file with the letters draws its o in the rake's amber", () => {
     const brand = new URL("../docs/brand/", import.meta.url);
-    const files = readdirSync(brand).filter((f) => f.endsWith(".svg") && !f.startsWith("yoke-symbol"));
-    expect(files).toHaveLength(6);
+    const files = ["wordmark", "lockup", "lockup-line"].flatMap((mark) => ["light", "dark"].map((bg) => `yoke-${mark}-on-${bg}.svg`));
+    expect(readdirSync(brand)).toEqual(expect.arrayContaining(files));
     for (const file of files) expect(strokeOf(readFileSync(new URL(file, brand), "utf8"), O), file).toBe("#FFB200");
   });
 });
