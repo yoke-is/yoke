@@ -36,6 +36,10 @@ export interface AccountView {
   spend?: { used_percent: number | null; as_of: number } | null;
   /** The label of an earlier account that looks like the same login. */
   duplicate_of?: string | null;
+  /** This Mac's own Claude login only: the saved account it is signed in to, shown in its place. */
+  same_login_as?: string | null;
+  /** A saved Claude account that this Mac's own Claude login is signed in to too. */
+  mac_login?: boolean;
   /** False once the person pressed Stop trusting projects; absent until Yoke first trusts them. */
   trust_projects?: boolean | null;
   /** Claude folder logins: what `claude auth status` says now, the check the limit mover makes.
@@ -276,7 +280,13 @@ interface TokenPanels {
   start: (a: AccountView) => void;
 }
 
-function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void, nowSec: number, r: Rename, tokens: TokenPanels): HTMLElement {
+/** The line on a saved account's card that this Mac's own login, `mac`, is folded into. */
+export function macLoginLine(mac: AccountView): string {
+  return mac.label === "This Mac's Claude login" ? "This Mac's own Claude login is signed in to this account too." : `This Mac's own Claude login (${mac.label}) is signed in to this account too.`;
+}
+
+/** `mac` is this Mac's own login when it is shown as `a`'s card, else null. */
+function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, done: string) => void, nowSec: number, r: Rename, tokens: TokenPanels, mac: AccountView | null = null): HTMLElement {
   const who = a.email ?? (a.provider === "codex" && a.logged_in ? "Signed in with ChatGPT" : null);
   const meters = a.meter && showsMeter(a)
     ? h(
@@ -295,20 +305,25 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       );
   const spend = spendLine(a);
   const token = tokenLine(a, nowSec);
+  // Sessions started with plain `claude` use this Mac's own login, so a card that stands for it
+  // offers that login's status line, not one in its own folder.
+  const tap = mac ?? a;
+  const tapLine = mac
+    ? `Swarm agents report this account's usage on their own. To also count the sessions you start yourself with plain claude on this Mac, Yoke can add a status line to this Mac's own login, ${settingsPath(mac)}.`
+    : `Swarm agents report this account's usage on their own. To also count Claude sessions you start yourself, Yoke can add a status line to ${settingsPath(a)}.`;
   return h(
     "li",
     { class: "account", "data-id": a.id },
     h("div", { class: "account-head" }, agentTypeIcon(a.provider), nameField(a, r), h("span", { class: "tag" }, a.provider === "claude" ? "Claude" : "Codex"), who ? h("span", { class: "muted" }, who) : null),
     a.warning ? h("p", { class: "warn" }, a.warning) : null,
     a.duplicate_of ? h("p", { class: "warn" }, `Looks like a duplicate of ${a.duplicate_of}.`) : null,
+    mac ? h("p", { class: "muted mac-login" }, macLoginLine(mac)) : null,
     meters,
     spend ? h("p", { class: "muted spend" }, spend) : null,
     token ? h("p", { class: token.warn ? "warn token-line" : "muted token-line" }, token.text) : null,
     a.keychain ? h("p", { class: "muted token-cancel" }, TOKEN_NOT_CANCELLED) : null,
     trustRow(a, act),
-    tapUseful(a)
-      ? h("p", { class: "muted" }, `Swarm agents report this account's usage on their own. To also count Claude sessions you start yourself, Yoke can add a status line to ${settingsPath(a)}.`)
-      : null,
+    tapUseful(tap) ? h("p", { class: "muted tap-offer" }, tapLine) : null,
     tokens.get(a),
     h(
       "div",
@@ -316,13 +331,21 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       a.sign_in === "out" && !a.pending && !a.keychain ? btn("Sign in again", () => act("account_sign_in_again", { id: a.id }, `Sign in to ${a.label} in the Terminal window that opened, then come back here.`), "sign-in-again") : null,
       offersToken(a) ? btn(a.keychain ? "Renew token" : "Use a one-year token", () => tokens.start(a), "use-token") : null,
       offersStopToken(a) ? btn("Stop using token", () => act("account_stop_token", { id: a.id }, stoppedTokenText(a)), "stop-token") : null,
-      tapUseful(a) ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
+      tapUseful(tap) ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: tap.id }, `Added a status line to ${settingsPath(tap)}.`)) : null,
       a.duplicate_of ? btn("Keep both", () => act("account_keep_duplicate", { id: a.id }, `Kept ${a.label}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
       btn("Rename", () => r.start(a)),
       a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, a.keychain ? `Removed ${a.label} and deleted its token from the Keychain. Agents already on it stop at their next restart. ${TOKEN_NOT_CANCELLED}` : `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
     ),
   );
+}
+
+/** This Mac's own Claude login, signed in to a saved account: that account's card stands for it.
+ * Only while both read signed in, so a card that must say signed out, and a login that still
+ * works beside one that doesn't, stay on screen. */
+export function shownAsSaved(a: AccountView, list: AccountView[]): boolean {
+  const signedIn = (x: AccountView) => x.logged_in && x.sign_in !== "out";
+  return !!a.same_login_as && signedIn(a) && list.some((x) => x.mac_login && signedIn(x));
 }
 
 /** The Accounts section; refreshes every 30 s while on screen. */
@@ -459,7 +482,8 @@ export function accountsSection(call: Call, now = () => Date.now(), onRead?: (ac
       h("p", { class: "help" }, "Each account signs in separately."),
       settingsHelp("Your Claude and Codex subscriptions and how much of each is used. Each account signs in with its own CLI in its own folder; Yoke never reads a login. One sign-in at a time. Claude accounts trust your projects, so each project's own Claude settings, hooks and MCP servers can run; Stop trusting projects takes that back."),
       status ? h("p", { class: "notice" }, status) : null,
-      h("ul", { class: "account-list" }, ...list.map((a) => card(a, act, nowSec, rename, tokens))),
+      // This Mac's own login on a saved account is that account's card, not a second one.
+      h("ul", { class: "account-list" }, ...list.filter((a) => !shownAsSaved(a, list)).map((a) => card(a, act, nowSec, rename, tokens, (a.mac_login && list.find((x) => shownAsSaved(x, list))) || null))),
       add,
     ];
     el.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));

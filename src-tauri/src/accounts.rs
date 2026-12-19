@@ -174,6 +174,32 @@ pub fn kitchen_meter(
     })
 }
 
+/// Two readings of one account as one: each window from the reading whose window resets latest
+/// (the current one), then the fuller, as [`kitchen_meter`] picks among one account's readings.
+fn merge_meters(a: Option<Meter>, b: Option<Meter>) -> Option<Meter> {
+    let (a, b) = match (a, b) {
+        (Some(a), Some(b)) => (a, b),
+        (a, b) => return a.or(b),
+    };
+    let newer = if b.as_of > a.as_of { &b } else { &a };
+    let mut windows: Vec<Window> = Vec::new();
+    for w in a.windows.iter().chain(&b.windows) {
+        match windows.iter_mut().find(|x| x.name == w.name) {
+            Some(x) if (w.resets_at, w.used_percent) > (x.resets_at, x.used_percent) => {
+                *x = w.clone()
+            }
+            Some(_) => {}
+            None => windows.push(w.clone()),
+        }
+    }
+    Some(Meter {
+        windows,
+        plan: newer.plan.clone(),
+        as_of: a.as_of.max(b.as_of),
+        source: newer.source,
+    })
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountView {
     #[serde(flatten)]
@@ -187,6 +213,11 @@ pub struct AccountView {
     pub pending: bool,
     /// The label of an earlier account that looks like the same login.
     pub duplicate_of: Option<String>,
+    /// This Mac's own Claude login only: the label of the saved account it is signed in to, which
+    /// Settings shows in its place, so one login isn't listed twice.
+    pub same_login_as: Option<String>,
+    /// A saved Claude account that this Mac's own Claude login is signed in to too.
+    pub mac_login: bool,
     /// What `claude auth status` says of a Claude folder login that names an email
     /// ([`check_sign_ins`]); `None` when it wasn't asked. A token past its end date is `Out`.
     pub sign_in: Option<SignIn>,
@@ -236,37 +267,64 @@ fn cli_dir(a: &Account) -> PathBuf {
 
 /// Claude Code's config file: `$HOME/.claude.json` for the default login, `<dir>/.claude.json` otherwise.
 fn claude_json(a: &Account) -> PathBuf {
+    claude_json_in(a, &home())
+}
+
+/// [`claude_json`] with this Mac's home folder passed in.
+fn claude_json_in(a: &Account, home: &Path) -> PathBuf {
     if a.dir.is_empty() {
-        home().join(".claude.json")
+        home.join(".claude.json")
     } else {
         Path::new(&a.dir).join(".claude.json")
     }
 }
 
-/// Who a Claude login is: its email (lowercased) and the organization the CLI recorded, if any.
-fn claude_identity(a: &Account) -> Option<(String, Option<String>)> {
-    let v: Value = read_json(&claude_json(a)).ok()??;
-    let o = &v["oauthAccount"];
-    Some((
-        o["emailAddress"].as_str()?.to_lowercase(),
-        o["organizationUuid"].as_str().map(str::to_string),
-    ))
+/// Who a Claude login is, from what the CLI recorded of it (never a token).
+#[derive(Debug, Clone)]
+struct Identity {
+    email: String,
+    account: Option<String>,
+    org: Option<String>,
 }
 
-/// The index of an earlier account with the same login as account `i`: the same email in the
-/// same organization, or the same email where either organization is unknown. One email in two
-/// organizations (a personal plan and a team plan) is two accounts.
-fn duplicate_of(ids: &[Option<(String, Option<String>)>], i: usize) -> Option<usize> {
-    let (email, org) = ids[i].as_ref()?;
-    (0..i).find(|&j| {
-        ids[j]
-            .as_ref()
-            .is_some_and(|(e, o)| e == email && (org.is_none() || o.is_none() || o == org))
+impl Identity {
+    /// The same login: the same account id where both are known, else the same email; and the
+    /// same organization, or either organization unknown. One person in two organizations (a
+    /// personal plan and a team plan) is two accounts.
+    fn same(&self, o: &Identity) -> bool {
+        let who = match (&self.account, &o.account) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.email == o.email,
+        };
+        who && (self.org.is_none() || o.org.is_none() || self.org == o.org)
+    }
+}
+
+/// Who a Claude login is: its email (lowercased), account id and organization, if recorded.
+fn claude_identity_in(a: &Account, home: &Path) -> Option<Identity> {
+    let v: Value = read_json(&claude_json_in(a, home)).ok()??;
+    let o = &v["oauthAccount"];
+    let id = |k: &str| o[k].as_str().map(str::to_string);
+    Some(Identity {
+        email: o["emailAddress"].as_str()?.to_lowercase(),
+        account: id("accountUuid"),
+        org: id("organizationUuid"),
     })
 }
 
+/// The index of an earlier account with the same login as account `i`.
+fn duplicate_of(ids: &[Option<Identity>], i: usize) -> Option<usize> {
+    let me = ids[i].as_ref()?;
+    (0..i).find(|&j| ids[j].as_ref().is_some_and(|o| o.same(me)))
+}
+
 fn claude_email(a: &Account) -> Option<String> {
-    let v: Value = read_json(&claude_json(a)).ok()??;
+    claude_email_in(a, &home())
+}
+
+/// [`claude_email`] with this Mac's home folder passed in.
+fn claude_email_in(a: &Account, home: &Path) -> Option<String> {
+    let v: Value = read_json(&claude_json_in(a, home)).ok()??;
     v["oauthAccount"]["emailAddress"]
         .as_str()
         .map(str::to_string)
@@ -677,15 +735,18 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
         readings,
         crate::account_launch::token_filed,
         now_secs(),
+        &home(),
     )
 }
 
-/// [`list`] with the Keychain read ([`crate::account_launch::token_filed`]) and the time passed in.
+/// [`list`] with the Keychain read ([`crate::account_launch::token_filed`]), the time and this
+/// Mac's home folder passed in.
 fn list_with(
     store: &Store,
     readings: &[(Option<String>, Value)],
     token_filed: impl Fn(&str) -> Option<Option<i64>>,
     now: i64,
+    home: &Path,
 ) -> io::Result<Vec<AccountView>> {
     let _g = store.lock();
     let mut a = load(store)?;
@@ -702,8 +763,8 @@ fn list_with(
             .map(crate::account_launch::token_ends);
         let ended = token_ends.is_some_and(|end| now >= end);
         let (email, logged_in, meter, tap) = if acc.provider == "claude" {
-            let e =
-                claude_email(acc).or_else(|| acc.expected_email.clone().filter(|_| acc.keychain));
+            let e = claude_email_in(acc, home)
+                .or_else(|| acc.expected_email.clone().filter(|_| acc.keychain));
             if folder_kept(acc) {
                 refresh_tap(&dir);
             }
@@ -756,23 +817,73 @@ fn list_with(
             tap,
             pending: false,
             duplicate_of: None,
+            same_login_as: None,
+            mac_login: false,
             sign_in: ended.then_some(SignIn::Out),
             token_ends,
         });
     }
-    let ids: Vec<_> = views
+    let ids: Vec<Option<Identity>> = views
         .iter()
         .map(|v| {
             (v.account.provider == "claude")
-                .then(|| claude_identity(&v.account))
+                .then(|| claude_identity_in(&v.account, home))
                 .flatten()
-                .or_else(|| v.email.as_ref().map(|e| (e.to_lowercase(), None)))
+                .or_else(|| {
+                    v.email.as_ref().map(|e| Identity {
+                        email: e.to_lowercase(),
+                        account: None,
+                        org: None,
+                    })
+                })
         })
+        .collect();
+    let mac = views
+        .iter()
+        .position(|v| v.account.provider == "claude" && v.account.dir.is_empty());
+    // The saved account this Mac's own login is signed in to: one login, shown once.
+    // Only on the account id, never the email alone: one email can be an account in each of two
+    // organizations, one of them recorded by email only. A saved account that itself now logs in
+    // as someone else, or isn't signed in, doesn't stand for the Mac's login either.
+    let same = mac.and_then(|m| {
+        let me = ids[m].as_ref().filter(|i| i.account.is_some())?;
+        let fits = |j: usize| {
+            ids[j]
+                .as_ref()
+                .filter(|o| j != m && o.account.is_some() && o.same(me))
+                .is_some()
+                && views[j].warning.is_none()
+                && views[j].logged_in
+        };
+        // An exact organization match first.
+        let exact = |j: usize| ids[j].as_ref().is_some_and(|o| o.org == me.org);
+        (0..views.len())
+            .find(|&j| fits(j) && exact(j))
+            .or_else(|| (0..views.len()).find(|&j| fits(j)))
+    });
+    if let (Some(m), Some(j)) = (mac, same) {
+        views[m].same_login_as = Some(views[j].account.label.clone());
+        views[j].mac_login = true;
+        // The Mac signed in to one of the person's own saved accounts, not someone else's login:
+        // no warning while it is. The email it expects stays as stored, so signing back in to
+        // that one warns of nothing, and any other account still warns (the limit mover keeps
+        // agents off a login that warns).
+        views[m].warning = None;
+        // One login has one usage: both get its windows from either reading, merged as
+        // kitchen_meter merges one account's readings, so agents on this Mac's login show on the
+        // card for it and neither name looks like room the other lacks.
+        let meter = merge_meters(views[j].meter.clone(), views[m].meter.clone());
+        views[m].meter = meter.clone();
+        views[j].meter = meter;
+    }
+    let others: Vec<Option<Identity>> = (0..ids.len())
+        .map(|i| ids[i].clone().filter(|_| Some(i) != mac || same.is_none()))
         .collect();
     for i in 0..views.len() {
         views[i].pending = a.pending.as_deref() == Some(views[i].account.id.as_str());
         if !views[i].account.keep_duplicate {
-            views[i].duplicate_of = duplicate_of(&ids, i).map(|j| views[j].account.label.clone());
+            views[i].duplicate_of =
+                duplicate_of(&others, i).map(|j| views[j].account.label.clone());
         }
     }
     write_json(&store.dir().join(FILE), &a)?;
@@ -1997,6 +2108,253 @@ mod tests {
         assert_eq!(duplicates(&s)[1], ("b".into(), Some("a".into())));
     }
 
+    /// Point this Mac's own Claude login (`home`/.claude.json) at `(email, account, org)`.
+    fn mac_signs_in(home: &Path, email: &str, account: &str, org: &str) {
+        let o = serde_json::json!({"emailAddress": email, "accountUuid": account, "organizationUuid": org});
+        write_json(
+            &home.join(".claude.json"),
+            &serde_json::json!({ "oauthAccount": o }),
+        )
+        .unwrap();
+    }
+
+    /// Give saved account `id`'s folder login an account id too.
+    fn with_account_id(s: &Store, id: &str, account: &str) {
+        let path = s.dir().join(id).join(".claude.json");
+        let mut v: Value = read_json(&path).unwrap().unwrap();
+        v["oauthAccount"]["accountUuid"] = account.into();
+        write_json(&path, &v).unwrap();
+    }
+
+    fn mac_view(views: &[AccountView]) -> &AccountView {
+        views
+            .iter()
+            .find(|v| v.account.id == "claude-default")
+            .unwrap()
+    }
+
+    #[test]
+    fn this_macs_login_doesnt_warn_on_a_saved_account_it_signs_in_to_but_does_on_any_other() {
+        let (d, s) = store();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        logins(&s, &[("personal", "second@x.com", Some("org2"))]);
+        with_account_id(&s, "personal", "acct-2");
+        mac_signs_in(&home, "first@x.com", "acct-1", "org1");
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        assert_eq!(mac_view(&views).email.as_deref(), Some("first@x.com"));
+
+        // Someone else's account: the warning stays, which keeps the limit mover off it.
+        mac_signs_in(&home, "stranger@x.com", "acct-9", "org9");
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        assert_eq!(
+            mac_view(&views).warning.as_deref(),
+            Some("This folder now logs in as stranger@x.com, not first@x.com.")
+        );
+
+        // One of the person's own saved accounts: no warning while it is, and nothing is rewritten.
+        mac_signs_in(&home, "second@x.com", "acct-2", "org2");
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        let mac = mac_view(&views);
+        assert_eq!(mac.email.as_deref(), Some("second@x.com"));
+        assert_eq!(mac.warning, None);
+        assert_eq!(
+            find(&s, "claude-default")
+                .unwrap()
+                .expected_email
+                .as_deref(),
+            Some("first@x.com")
+        );
+
+        // Back on the Mac's usual login: nothing to warn of either.
+        mac_signs_in(&home, "first@x.com", "acct-1", "org1");
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        assert_eq!(mac_view(&views).warning, None);
+        assert_eq!(mac_view(&views).same_login_as, None);
+    }
+
+    #[test]
+    fn this_macs_login_on_a_saved_account_is_listed_once() {
+        let (d, s) = store();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        logins(
+            &s,
+            &[
+                ("personal", "me@x.com", Some("org1")),
+                ("team", "me@x.com", Some("org2")),
+                ("again", "me@x.com", Some("org1")),
+            ],
+        );
+        with_account_id(&s, "personal", "acct-me");
+        with_account_id(&s, "team", "acct-me");
+        with_account_id(&s, "again", "acct-me");
+        // The Mac's config spells the email another way; the account and organization ids match.
+        mac_signs_in(&home, "Me@X.com", "acct-me", "org1");
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        let by = |id: &str| views.iter().find(|v| v.account.id == id).unwrap();
+        assert_eq!(mac_view(&views).same_login_as.as_deref(), Some("personal"));
+        assert_eq!(mac_view(&views).duplicate_of, None);
+        assert!(by("personal").mac_login);
+        assert_eq!(
+            by("personal").duplicate_of,
+            None,
+            "not a duplicate of the Mac's login"
+        );
+        assert!(
+            !by("team").mac_login,
+            "another organization is another account"
+        );
+        assert_eq!(by("team").duplicate_of, None);
+        // Two saved accounts on one login are still told apart.
+        assert_eq!(by("again").duplicate_of.as_deref(), Some("personal"));
+        assert!(!by("again").mac_login);
+    }
+
+    #[test]
+    fn the_card_for_this_macs_login_shows_its_agents_usage() {
+        let (d, s) = store();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        logins(&s, &[("personal", "me@x.com", Some("org1"))]);
+        with_account_id(&s, "personal", "acct-me");
+        mac_signs_in(&home, "me@x.com", "acct-me", "org1");
+        // A cook on this Mac's own login reported usage; none ran on the saved account.
+        let readings = [(
+            None,
+            serde_json::json!({"five_hour": {"used_percentage": 62.0, "resets_at": 9_000}}),
+        )];
+        let views = list_with(&s, &readings, |_| None, 100, &home).unwrap();
+        let personal = views.iter().find(|v| v.account.id == "personal").unwrap();
+        let meter = personal
+            .meter
+            .as_ref()
+            .expect("the Mac's reading shows on its card");
+        assert_eq!(meter.windows[0].used_percent, 62.0);
+        assert_eq!(mac_view(&views).meter, personal.meter);
+
+        // With a reading under each name, each window comes from the current one (the later
+        // reset), then the fuller: an old window under either name never hides a current one.
+        let readings = [
+            (
+                None,
+                serde_json::json!({"five_hour": {"used_percentage": 95.0, "resets_at": 9_000},
+                                   "seven_day": {"used_percentage": 20.0, "resets_at": 50_000}}),
+            ),
+            (
+                Some("personal".to_string()),
+                serde_json::json!({"five_hour": {"used_percentage": 10.0, "resets_at": 5_000},
+                                   "seven_day": {"used_percentage": 30.0, "resets_at": 60_000}}),
+            ),
+        ];
+        let views = list_with(&s, &readings, |_| None, 100, &home).unwrap();
+        let personal = views.iter().find(|v| v.account.id == "personal").unwrap();
+        let used: Vec<f64> = personal
+            .meter
+            .as_ref()
+            .unwrap()
+            .windows
+            .iter()
+            .map(|w| w.used_percent)
+            .collect();
+        assert_eq!(used, vec![95.0, 30.0]);
+        assert_eq!(mac_view(&views).meter, personal.meter);
+    }
+
+    #[test]
+    fn this_macs_login_folds_into_its_own_organizations_account() {
+        let (d, s) = store();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // Team was saved first and its login names no organization (as a token account's can).
+        logins(
+            &s,
+            &[
+                ("team", "me@x.com", None),
+                ("personal", "me@x.com", Some("org1")),
+            ],
+        );
+        with_account_id(&s, "personal", "acct-me");
+        mac_signs_in(&home, "me@x.com", "acct-me", "org1");
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        assert_eq!(mac_view(&views).same_login_as.as_deref(), Some("personal"));
+    }
+
+    #[test]
+    fn this_macs_login_doesnt_fold_by_email_alone_or_through_a_drifted_account() {
+        let (d, s) = store();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // A token account's folder can record the email but no account id.
+        logins(
+            &s,
+            &[
+                ("team", "me@x.com", None),
+                ("drifted", "x@x.com", Some("org1")),
+            ],
+        );
+        with_account_id(&s, "drifted", "acct-x");
+        mac_signs_in(&home, "me@x.com", "acct-me", "org1");
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        assert_eq!(
+            mac_view(&views).same_login_as,
+            None,
+            "email alone isn't the same login"
+        );
+
+        // Drifted's folder now logs in as someone else, and so does the Mac: no fold, the warning stays.
+        let path = s.dir().join("drifted").join(".claude.json");
+        let mut v: Value = read_json(&path).unwrap().unwrap();
+        v["oauthAccount"]["emailAddress"] = "stranger@x.com".into();
+        v["oauthAccount"]["accountUuid"] = "acct-s".into();
+        write_json(&path, &v).unwrap();
+        mac_signs_in(&home, "stranger@x.com", "acct-s", "org1");
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        assert_eq!(mac_view(&views).same_login_as, None);
+        assert!(mac_view(&views).warning.is_some());
+    }
+
+    #[test]
+    fn this_macs_login_keeps_its_own_card_beside_a_signed_out_account() {
+        let (d, s) = store();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        logins(&s, &[("personal", "me@x.com", Some("org1"))]);
+        with_account_id(&s, "personal", "acct-me");
+        let mut a = load(&s).unwrap();
+        a.accounts
+            .iter_mut()
+            .find(|x| x.id == "personal")
+            .unwrap()
+            .keychain = true;
+        write_json(&s.dir().join(FILE), &a).unwrap();
+        mac_signs_in(&home, "me@x.com", "acct-me", "org1");
+        // A token account with no token filed reads signed out.
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        assert!(
+            !views
+                .iter()
+                .find(|v| v.account.id == "personal")
+                .unwrap()
+                .logged_in
+        );
+        assert_eq!(mac_view(&views).same_login_as, None);
+    }
+
+    #[test]
+    fn one_email_on_two_account_ids_is_two_logins() {
+        let (d, s) = store();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        logins(&s, &[("personal", "me@x.com", Some("org1"))]);
+        with_account_id(&s, "personal", "acct-old");
+        mac_signs_in(&home, "me@x.com", "acct-new", "org1");
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        assert_eq!(mac_view(&views).same_login_as, None);
+        assert_eq!(mac_view(&views).duplicate_of, None);
+        assert!(!views.iter().any(|v| v.mac_login));
+    }
+
     #[test]
     fn rename_keeps_a_new_name_for_any_account_and_refuses_a_blank_one() {
         let (_d, s) = store();
@@ -2602,7 +2960,7 @@ mod tests {
         let filed = find(&s, "tok").unwrap().token_filed_at.unwrap();
         assert!(filed > 1_000);
         let now = crate::account_launch::token_ends(1_000) + 1;
-        let views = list_with(&s, &[], |_| Some(Some(1_000)), now).unwrap();
+        let views = list_with(&s, &[], |_| Some(Some(1_000)), now, &home()).unwrap();
         let v = views.iter().find(|v| v.account.id == "tok").unwrap();
         assert!(
             v.logged_in,
@@ -2621,14 +2979,14 @@ mod tests {
         (t.keychain, t.keeps_folder, t.token_filed_at) = (true, true, Some(1_000_000));
         write_json(&s.dir().join(FILE), &a).unwrap();
         // The Keychain item was touched later (an access change, a restore): its date isn't used.
-        let views = list_with(&s, &[], |_| Some(Some(5_000_000)), 0).unwrap();
+        let views = list_with(&s, &[], |_| Some(Some(5_000_000)), 0, &home()).unwrap();
         let v = views.iter().find(|v| v.account.id == "tok").unwrap();
         assert_eq!(
             v.token_ends,
             Some(crate::account_launch::token_ends(1_000_000))
         );
         // With no token in the Keychain there is no end date to show.
-        let views = list_with(&s, &[], |_| None, 0).unwrap();
+        let views = list_with(&s, &[], |_| None, 0, &home()).unwrap();
         let v = views.iter().find(|v| v.account.id == "tok").unwrap();
         assert_eq!((v.token_ends, v.logged_in), (None, false));
     }
@@ -2720,7 +3078,7 @@ mod tests {
         let filed = 1_700_000_000;
         let end = crate::account_launch::token_ends(filed);
         let view = |filed: Option<Option<i64>>, now: i64| {
-            let views = list_with(&s, &[], |_| filed, now).unwrap();
+            let views = list_with(&s, &[], |_| filed, now, &home()).unwrap();
             // A token isn't asked about with `claude auth status`: its folder's old login
             // would say signed out.
             let views = check_sign_ins_with(&s, views, |acc| {
@@ -2743,7 +3101,7 @@ mod tests {
         let v = view(None, filed);
         assert!(!v.logged_in);
         // A folder login is still asked, and has no token date.
-        let views = list_with(&s, &[], |_| Some(Some(filed)), filed).unwrap();
+        let views = list_with(&s, &[], |_| Some(Some(filed)), filed, &home()).unwrap();
         let views = check_sign_ins_with(&s, views, |_| Some(SignIn::Out)).unwrap();
         let dir = views.iter().find(|v| v.account.id == "dir").unwrap();
         assert_eq!((dir.sign_in, dir.token_ends), (Some(SignIn::Out), None));
