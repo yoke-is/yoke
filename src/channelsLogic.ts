@@ -19,7 +19,7 @@ export interface ChannelsView {
   placed: Record<string, string>;
 }
 
-/** A project before its channels are read, and an invited person's project: General alone. */
+/** A project before its channels are read: General alone. */
 export const ONLY_GENERAL: ChannelsView = { channels: [{ id: GENERAL, name: "General", at: 0 }], placed: {} };
 
 /** `channels_list`'s answer, or null when it isn't one. */
@@ -122,6 +122,23 @@ export function channelPeopleLine(c: Channel, people: readonly { id: string; lab
   const full = all.length < 2 ? all[0] : `${all.slice(0, -1).join(", ")} and ${all[all.length - 1]}`;
   return { short: names.length ? `for you + ${names.length}` : "for you", full };
 }
+
+/** An invited person's channels as the panel draws them, or null when the host hasn't shared any.
+ *  A private one is for the host and its other people, as its row says "for you + 2"; `people`
+ *  names them. A message still on its way is in the channel it was sent in. */
+export function guestChannels(
+  v: { member: string; host?: { name: string } | null; outbox: readonly { id: string; channel?: string }[]; channels?: (ChannelsView & { names: Record<string, string> }) | null },
+): { view: ChannelsView; people: { id: string; label: string }[] } | null {
+  const view = readChannels(v.channels);
+  if (!view) return null;
+  const channels = view.channels.map((c) => (c.people ? { ...c, people: [HOST_HERE, ...c.people.filter((id) => id !== v.member)] } : c));
+  const placed = { ...view.placed };
+  for (const m of v.outbox) if (m.channel) placed[m.id] = m.channel;
+  const people = Object.entries(v.channels?.names ?? {}).map(([id, label]) => ({ id, label }));
+  return { view: { channels, placed }, people: [{ id: HOST_HERE, label: v.host?.name.trim() || "the host" }, ...people] };
+}
+/** The host among a channel's people, whom its own list leaves out. */
+const HOST_HERE = "host";
 
 /** Who of a private channel's people can't read it, as a sentence; null when all can. */
 export function channelOldLine(c: Channel, people: readonly { id: string; label: string; old?: boolean }[]): string | null {

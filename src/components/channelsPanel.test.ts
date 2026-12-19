@@ -35,9 +35,10 @@ const app = {
     return null;
   }),
   render: vi.fn(),
-  state: { status: new Map<string, unknown>() },
+  state: { role: "host", joined: null as unknown, status: new Map<string, unknown>() },
 };
 vi.mock("../app", () => app);
+vi.mock("../chat", () => ({ chat: {} }));
 const flush = async () => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
 };
@@ -301,6 +302,58 @@ describe("the Channels panel", () => {
     panel.choose("t", "general");
     drawWith();
     expect(document.querySelector(".channel-agents-edit")).toBeNull();
+  });
+});
+
+describe("an invited person's Channels panel", () => {
+  const joined = (channels: unknown, outbox: unknown[] = []) => ({ room: "r", member: "sam", host: { name: "Dan" }, outbox, channels });
+  const ours = { id: "c-ours", name: "ours", at: 4, people: ["sam", "bo"] };
+  const shared = { channels: [general, launch, ours], placed: { m2: launch.id }, names: { sam: "Sam", bo: "Bo" } };
+  const r = { id: "r" } as never;
+  const drawGuest = (waiting: string[] = []) => document.body.replaceChildren(panel.channelsPanel(r, turns, new Set(waiting), [{ name: "app", label: "App" }]));
+
+  it("lists the channels the host shared, without asking for them or offering to change them", () => {
+    app.call.mockClear();
+    app.state.joined = joined(shared);
+    app.state.status.set("r", { agents: [] });
+    expect(panel.hasChannels("r")).toBe(true);
+    drawGuest(["m2"]);
+    expect(names()).toEqual([["General", "", true], ["launch", "1", false], ["ours", "", false]]);
+    expect(document.querySelector<HTMLElement>('[data-channel="c-ours"]')!.title).toBe("Only you, Dan and Bo can read what's said here.");
+    document.querySelector<HTMLButtonElement>('[data-channel="c-ours"]')!.click();
+    drawGuest();
+    expect(document.querySelector(".channel-add, .channel-agents-edit, .channel-people-edit, .channel-undo")).toBeNull();
+    expect(app.call).not.toHaveBeenCalled();
+  });
+
+  it("shows each message only in its channel, one still on its way included", () => {
+    app.state.joined = joined(shared, [{ id: "o1", channel: "c-launch" }, { id: "o2" }]);
+    const all = [...turns, { id: "o1" }, { id: "o2" }];
+    document.querySelector<HTMLButtonElement>('[data-channel="c-launch"]')!.click();
+    expect(panel.channelTurns("r", all).map((t) => t.id)).toEqual(["m2", "o1"]);
+    document.querySelector<HTMLButtonElement>('[data-channel="general"]')!.click();
+    expect(panel.channelTurns("r", all).map((t) => t.id)).toEqual(["m1", "o2"]);
+  });
+
+  it("keeps a steer in its channel until the host's app says where it is", () => {
+    app.state.joined = joined(shared);
+    panel.placeSent("r", "s1", launch.id);
+    document.querySelector<HTMLButtonElement>('[data-channel="c-launch"]')!.click();
+    expect(panel.channelTurns("r", [{ id: "s1" }])).toHaveLength(1);
+  });
+
+  it("goes back to General when the channel on screen is taken from them", () => {
+    app.state.joined = joined({ ...shared, channels: [general] });
+    expect(panel.currentChannel("r")).toBe("general");
+  });
+
+  it("isn't there when the host's Yoke doesn't share channels, and the thread is whole", () => {
+    for (const none of [undefined, null]) {
+      app.state.joined = joined(none);
+      expect(panel.hasChannels("r")).toBe(false);
+      expect(panel.channelTurns("r", turns)).toEqual(turns);
+    }
+    app.state.joined = null;
   });
 });
 

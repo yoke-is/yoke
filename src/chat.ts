@@ -364,6 +364,24 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
   return targets[0].kind === "bot" || targets[0].kind === "setup" ? [routeIn(p, text)] : targets;
 }
 
+/** Who an invited person's message goes to, and its words (as `continueHelp` has them when it goes
+ *  on with Help): the agent it starts by naming, else the Concierge. Said in a channel that holds
+ *  only some agents (`inChannel`), one of them takes the Concierge's place, as for the host. */
+function guestTarget(p: Project, text: string, recipientText: string, context: string | undefined, help: boolean, inChannel: SaidIn): { target: Target; text: string } {
+  const only = leadingMention(recipientText)?.[1].toLowerCase() !== "help" ? limitedChannel(p.id, saidIn(p, inChannel)) : null;
+  if (help && !only) text = continueHelp(text, threadTurns(p.id));
+  const target = routeIn(p, text);
+  if (!only || target.kind !== "kitchen") return { target, text };
+  const concierge = new Set(recipientMentions(p, [p]).map(({ handle }) => mentionKey(handle)));
+  if (authoredMentions(recipientText, (k) => concierge.has(k)).some((k) => concierge.has(k))) return { target, text };
+  const reply = decodeReply(context);
+  const answered = answeredCook(threadTurns(p.id), p.id, viewerIn(p.id), reply, Date.now());
+  const cooks = projectCooks(p);
+  const toThem = !!reply && !reply.source.startsWith("message|");
+  const cook = toThem ? cooks.find((c) => c.name === answered) : channelAgent(only.agents, cooks, answered);
+  return { target: cook ? { kind: "cook", project: p.id, cook: cook.name, label: cook.label, body: text } : target, text };
+}
+
 /** The agent the composer writes to in the Concierge's place, in a channel that holds only some. */
 export function composerAgent(p: Project): { name: string; label: string } | undefined {
   const only = limitedChannel(p.id);
@@ -385,7 +403,7 @@ function bodyFor(text: string, cook: string): string {
 export function draftRecipients(p: Project, text: string, context?: string, recipientText = text): string[] {
   if (!saysSomething(text) || isBareHelp(text)) return [];
   if (isGuestIn(p.id)) {
-    const g = routeIn(p, continueHelp(text, threadTurns(p.id)));
+    const { target: g } = guestTarget(p, text, recipientText, context, true, true);
     // A bare @name is refused on send, so it reaches no one.
     return g.kind === "cook" && saysSomething(g.body) ? [g.label] : [];
   }
@@ -410,17 +428,16 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
  */
 export async function sendMessage(p: Project, text: string, context?: string, help = true, recipientText = text, sketches: string[] = [], inChannel: SaidIn = false): Promise<boolean> {
   if (help && isBareHelp(text)) return startHelp(p);
-  const helpText = help ? continueHelp(text, threadTurns(p.id)) : text;
   const send = (to: string, words: string, cook?: string, attached: string[] = []) => sendTo(p, to, words, context, cook, false, attached, false, inChannel);
   if (isGuestIn(p.id)) {
-    text = helpText;
-    const g = routeIn(p, text);
-    if (g.kind !== "cook") return send(p.id, text);
-    if (saysSomething(g.body)) return send(p.id, text, g.cook);
+    const { target: g, text: words } = guestTarget(p, text, recipientText, context, help, inChannel);
+    if (g.kind !== "cook") return send(p.id, words);
+    if (saysSomething(g.body)) return send(p.id, words, g.cook);
     chat.sendError.set(p.id, `Say something after @${g.cook}.`);
     render();
     return false;
   }
+  const helpText = help ? continueHelp(text, threadTurns(p.id)) : text;
   const groups = agentGroups(p);
   if (help && goesToHelp(p, text, recipientText, groups, inChannel)) return send(p.id, helpText, undefined, sketches);
   const select = () => hostTargets(p, text, recipientText, context, groups, inChannel);
@@ -770,10 +787,8 @@ async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string,
 type SaidIn = boolean | string;
 const saidIn = (p: Project, inChannel: SaidIn): string => (inChannel === true ? currentChannel(p.id) : inChannel || GENERAL);
 
-/** The channel the host is sending in, taken when they press Send. An invited person's message
- *  goes to the whole thread. */
+/** The channel a send goes in, taken when the person presses Send; undefined for General. */
 function channelFor(p: Project, inChannel: SaidIn): string | undefined {
-  if (isGuestIn(p.id)) return undefined;
   const c = saidIn(p, inChannel);
   if (c === GENERAL) return undefined;
   sendingIn(p.id, c);

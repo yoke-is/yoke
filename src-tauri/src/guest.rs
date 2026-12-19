@@ -312,6 +312,9 @@ pub struct Pending {
     /// The project's agent this asks by name; none means the Concierge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cook: Option<String>,
+    /// The channel it is sent in; none for General.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     pub at: u64,
     /// The host's last word on it; none yet means not acked.
     #[serde(default)]
@@ -378,9 +381,13 @@ pub struct Joined {
     /// per epoch, oldest first.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     channel_keys: BTreeMap<String, Vec<String>>,
-    /// The private channel of each event read with one of those keys, by event number.
+    /// The channel of each event outside General, by event number: a private one's by the key
+    /// that read it, any other's as the event says.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     in_channel: BTreeMap<u64, String>,
+    /// The channels the host's app says this person can read; none from an older one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared: Option<crate::dm::SharedChannels>,
     /// `channel` frames none of those keys opened yet, oldest first, for keys handed later: the
     /// handout can come after the frames it opens. At most `SEALED_KEPT` and `SEALED_BYTES`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -445,6 +452,18 @@ pub struct GuestView {
     /// The host's member id, as the relay named it: whom a direct message to the host goes to.
     /// `None` until the relay has said.
     pub host_id: Option<String>,
+    /// The channels this person can read, and where each message is; `None` when the host's app
+    /// hasn't shared any, as an older Yoke never does.
+    pub channels: Option<GuestChannels>,
+}
+
+/// A joined project's channels as the window draws them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GuestChannels {
+    #[serde(flatten)]
+    pub view: crate::channels::View,
+    /// The names of the people those channels are for, by member id.
+    pub names: BTreeMap<String, String>,
 }
 
 pub struct GuestRoom {
@@ -701,6 +720,7 @@ impl GuestRoom {
             moving: None,
             channel_keys: BTreeMap::new(),
             in_channel: BTreeMap::new(),
+            shared: None,
             sealed: Vec::new(),
             reads_said: 0,
         };
@@ -816,7 +836,7 @@ impl GuestRoom {
 
     /// Put a message in the outbox; the socket sends it when it can.
     pub fn queue(&mut self, text: &str, context: Option<&str>) -> Result<(), String> {
-        self.queue_for(text, context, None, None)
+        self.queue_for(text, context, None, None, None)
     }
 
     fn queue_for(
@@ -825,10 +845,12 @@ impl GuestRoom {
         context: Option<&str>,
         canvas: Option<crate::room::CanvasRef>,
         cook: Option<&str>,
+        channel: Option<&str>,
     ) -> Result<(), String> {
         if text.trim().is_empty() {
             return Err("Say something first.".into());
         }
+        let channel = self.check_channel(channel, cook)?;
         if self.j.removed {
             return Err(self.ended().into());
         }
@@ -844,6 +866,7 @@ impl GuestRoom {
             context: context.map(str::to_string),
             canvas,
             cook: cook.map(str::to_string),
+            channel,
             at: now_ms(),
             ack: None,
         });
@@ -861,6 +884,34 @@ impl GuestRoom {
             self.j.outbox.pop();
             format!("couldn't keep the message: {e}")
         })
+    }
+
+    /// `channel` as it goes to the host, none for General, if this person can read it and it
+    /// holds `cook`. The host's app checks again.
+    fn check_channel(
+        &self,
+        channel: Option<&str>,
+        cook: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let Some(id) = channel.filter(|c| *c != crate::channels::GENERAL) else {
+            return Ok(None);
+        };
+        let shared = self.j.shared.iter().flat_map(|s| &s.channels);
+        let c = (shared.into_iter().find(|c| c.id == id)).ok_or(crate::room::CHANNEL_GONE)?;
+        match c.refusal(cook) {
+            Some(why) => Err(why),
+            None => Ok(Some(id.into())),
+        }
+    }
+
+    /// The channel of each message outside General this person has, by message id.
+    fn placed(&self) -> BTreeMap<String, String> {
+        let before = (self.j.shared.iter()).flat_map(|s| s.placed.clone());
+        let said = self.j.in_channel.iter().filter_map(|(n, channel)| {
+            let message = crate::channels::message_of(self.j.events.get(n)?)?;
+            Some((message.to_string(), channel.clone()))
+        });
+        before.chain(said).collect()
     }
 
     /// Ask the host's app to invite, admit, remove or list members for this Owner. The
@@ -1011,6 +1062,9 @@ impl GuestRoom {
         }
         if let Some(c) = &p.cook {
             body["cook"] = c.clone().into();
+        }
+        if let Some(c) = &p.channel {
+            body["channel"] = c.clone().into();
         }
         let sealed = self.key.seal(
             Sender::Guest,
@@ -1358,8 +1412,9 @@ impl GuestRoom {
             Ok(dm::Sealed::Moved { .. }) => {
                 eprintln!("yoke: a move notice from {from:?}, who isn't the host, was refused")
             }
-            Ok(dm::Sealed::Channels { keys, .. }) if sender == Sender::Host => {
+            Ok(dm::Sealed::Channels { keys, shared, .. }) if sender == Sender::Host => {
                 self.j.channel_keys = keys;
+                self.j.shared = shared;
                 for body in std::mem::take(&mut self.j.sealed) {
                     if !self.open_channel(&body) {
                         self.j.sealed.push(body);
@@ -1478,9 +1533,13 @@ impl GuestRoom {
                 return;
             }
             "event" => {
-                if let Some((id, e)) = self.open_body::<Event>("event", &body, f.seq) {
+                let opened = self.open_body::<crate::room::Placed<Event>>("event", &body, f.seq);
+                if let Some((id, e)) = opened {
                     if let Some(n) = id.strip_prefix('e').and_then(|n| n.parse().ok()) {
-                        self.j.events.entry(n).or_insert(e);
+                        self.j.events.entry(n).or_insert(e.event);
+                        if let Some(channel) = e.channel {
+                            self.j.in_channel.insert(n, channel);
+                        }
                     }
                 }
             }
@@ -1995,6 +2054,10 @@ impl GuestRoom {
             outbox: self.j.outbox.clone(),
             host: self.shared_host(),
             host_id: self.j.host.clone(),
+            channels: self.j.shared.as_ref().map(|s| GuestChannels {
+                view: crate::channels::view_from(&s.channels, self.placed()),
+                names: s.names.clone(),
+            }),
         }
     }
 
@@ -2006,9 +2069,16 @@ impl GuestRoom {
     }
 
     /// The thread as the window draws it: every message, steer and interrupt went to this room, and the host's own
-    /// go by the name they share now, not the one each was sent under.
+    /// go by the name they share now, not the one each was sent under. What was said in a channel
+    /// this person can't read any more is left out, rather than shown as said in General.
     pub fn thread(&self) -> Vec<Event> {
         let host = self.shared_host();
+        let placed = self.placed();
+        let closed = |e: &Event| {
+            let channel = crate::channels::message_of(e).and_then(|m| placed.get(m));
+            (channel.zip(self.j.shared.as_ref()))
+                .is_some_and(|(id, s)| !s.channels.iter().any(|c| &c.id == id))
+        };
         let came = |c: &str| {
             self.j
                 .events
@@ -2025,6 +2095,7 @@ impl GuestRoom {
                 at: *at,
                 deleted: false,
             }))
+            .filter(|e| !closed(e))
             .map(|mut e| {
                 if let Event::Sent { to, .. }
                 | Event::Steered { to, .. }
@@ -2732,15 +2803,17 @@ impl Guest {
         self.with(room, |r| r.queue_cursor(c))?
     }
 
-    /// Queue `text` for the host: to its agent `cook` when given, else to the Concierge.
+    /// Queue `text` for the host: to its agent `cook` when given, else to the Concierge, in
+    /// `channel` (General when `None`).
     pub fn send(
         &self,
         id: &str,
         text: &str,
         context: Option<&str>,
         cook: Option<&str>,
+        channel: Option<&str>,
     ) -> Result<(), String> {
-        self.with(id, |r| r.queue_for(text, context, None, cook))??;
+        self.with(id, |r| r.queue_for(text, context, None, cook, channel))??;
         self.wake();
         Ok(())
     }
@@ -2772,7 +2845,7 @@ impl Guest {
             bead: bead.into(),
             canvas: canvas.into(),
         };
-        self.with(id, |r| r.queue_for(&text, None, Some(c), None))??;
+        self.with(id, |r| r.queue_for(&text, None, Some(c), None, None))??;
         self.wake();
         Ok(())
     }
@@ -2869,8 +2942,14 @@ impl Guest {
 
     /// `text` typed into `cook`'s live session by the host's app, for this Owner: the host checks
     /// their role and every steer rule, and records them as its author. The steer as recorded.
-    pub fn steer(&self, room: &str, cook: &str, text: &str) -> Result<Event, String> {
-        self.steer_within(room, cook, text, ASK_WAIT)
+    pub fn steer(
+        &self,
+        room: &str,
+        cook: &str,
+        text: &str,
+        channel: Option<&str>,
+    ) -> Result<Event, String> {
+        self.steer_within(room, cook, text, channel, ASK_WAIT)
     }
 
     fn steer_within(
@@ -2878,11 +2957,13 @@ impl Guest {
         room: &str,
         cook: &str,
         text: &str,
+        channel: Option<&str>,
         wait: Duration,
     ) -> Result<Event, String> {
         let ask = OwnerAsk::Steer {
             cook: cook.into(),
             text: text.into(),
+            channel: self.with(room, |r| r.check_channel(channel, Some(cook)))??,
         };
         // An unanswered steer may still have been typed: a resend could type it twice.
         let answer = self
@@ -4769,6 +4850,7 @@ pub(crate) mod tests {
                 canvas: "c1".into(),
             }),
             None,
+            None,
         )
         .unwrap();
         let mut seq = 0;
@@ -4792,7 +4874,7 @@ pub(crate) mod tests {
         let (mut h, mut g) = pair(d.path());
         let sous = FakeSous::default();
         h.admit("m1", &sous, &sam()).1.unwrap();
-        g.queue_for("@app make it blue", None, None, Some("app"))
+        g.queue_for("@app make it blue", None, None, Some("app"), None)
             .unwrap();
         let mut seq = 0;
         let out = relayed(
@@ -5432,9 +5514,10 @@ pub(crate) mod tests {
             text: &str,
             _: Option<&str>,
             author: &crate::chat::Author,
+            message: Option<String>,
         ) -> Result<Event, String> {
             let mut t = self.0.lock().unwrap();
-            let id = format!("T{}", t.len());
+            let id = message.unwrap_or_else(|| format!("T{}", t.len()));
             let e = Event::Sent {
                 ticket: None,
                 group_id: None,
@@ -6142,7 +6225,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         };
         let talk = |guest: &Guest, rooms: &Rooms, threads: &Threads, times: usize| {
             let (say, heard) = (format!("{me} {times}"), format!("{other} {times}"));
-            guest.send(&room, &say, None, None).unwrap();
+            guest.send(&room, &say, None, None, None).unwrap();
             approve(rooms, &heard);
             let joined = || guest.with(&room, |r| r.thread()).unwrap();
             wait_for("an answer in the joined project", 90, || {
@@ -6187,7 +6270,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             done("left, and its own project goes on");
         } else {
             hear("left");
-            guest.send(&room, "Hana 3", None, None).unwrap();
+            guest.send(&room, "Hana 3", None, None, None).unwrap();
             wait_for("an answer from someone who left hers", 90, || {
                 answered(&guest.with(&room, |r| r.thread()).unwrap(), theirs) == 3
             });
@@ -7619,13 +7702,14 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         g.connect(room);
         let wait = Duration::from_millis(150);
         assert_eq!(
-            g.steer_within(&id, "eng1", "use v2", wait),
+            g.steer_within(&id, "eng1", "use v2", None, wait),
             Err(super::STEER_UNANSWERED.to_string())
         );
         assert!(!super::STEER_UNANSWERED.contains("try again"));
         // A room left while the steer waits can't say the host didn't type it either.
         std::thread::scope(|s| {
-            let steer = s.spawn(|| g.steer_within(&id, "eng1", "use v2", Duration::from_secs(30)));
+            let steer =
+                s.spawn(|| g.steer_within(&id, "eng1", "use v2", None, Duration::from_secs(30)));
             // Leave only once the steer is sent: leaving first is a plain "not joined" refusal.
             wait_for("the steer to be sent", 10, || {
                 g.with("", |r| !r.asks.is_empty()).unwrap()
@@ -7661,6 +7745,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let steer = || OwnerAsk::Steer {
             cook: "eng1".into(),
             text: "use the v2 API".into(),
+            channel: None,
         };
         let (id, _) = ask_with(&mut h, &mut g, &relay, steer(), &mut seq, &sous);
         let Some(Ok(Answer::Steered(e))) = g.answer(&id) else {
@@ -7721,6 +7806,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let other = OwnerAsk::Steer {
             cook: "eng2".into(),
             text: "use the v2 API".into(),
+            channel: None,
         };
         let (id, _) = ask_with(&mut h, &mut g, &relay, other, &mut seq, &sous);
         assert_eq!(
@@ -9417,11 +9503,12 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert_eq!(
             kinds,
             [
+                (crate::dm::KIND, Some("m1")),
                 (crate::dm::KIND, Some("m2")),
                 (crate::room::CHANNEL, None),
                 ("event", None)
             ],
-            "the key to Bo alone, then the message to everyone"
+            "what each may see to them alone, then the message to everyone"
         );
         let mut seq = 0;
         let to_sam = delivered_to(out, "m1", &mut seq);
@@ -9436,6 +9523,198 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert!(g.j.channel_keys.is_empty());
         assert_eq!(g.j.last_seq, seq, "passed over, not waited on");
         assert_eq!(g.problem, None);
+    }
+
+    /// The names of the channels `g`'s window lists.
+    fn channel_names(g: &GuestRoom) -> Vec<String> {
+        let shared = g.view(Instant::now()).channels.unwrap();
+        (shared.view.channels.into_iter()).map(|c| c.name).collect()
+    }
+
+    #[test]
+    fn a_guest_is_told_only_the_channels_they_can_read_and_which_each_message_is_in() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        let add = |name: &str, people| {
+            (crate::channels::add(&host_dir, "P", name, None, people, "Dan")
+                .unwrap()
+                .0)
+                .id
+        };
+        let launch = add("Launch", None);
+        let ours = add("Ours", Some(vec!["m1".into(), "m2".into(), "gone".into()]));
+        for (message, channel) in [("s1", &launch), ("s2", &plans), ("s3", &ours)] {
+            crate::channels::place(&host_dir, "P", message, channel).unwrap();
+        }
+        assert_eq!(g.view(Instant::now()).channels, None, "none said yet");
+        let events = [
+            said("s1", "ship it"),
+            said("s2", "secret"),
+            said("s3", "us two"),
+            said("s4", "hello all"),
+        ];
+        let mut seq = 0;
+        for f in delivered_to(h.broadcast(&events), "m1", &mut seq) {
+            // Whatever Sam's Yoke can open says nothing of the channel he isn't in.
+            let body = f.body.clone().unwrap();
+            if let Ok((_, plain)) = g.key.open(Sender::Host, &f.kind, ROOM, &body) {
+                let plain = String::from_utf8(plain).unwrap();
+                assert!(
+                    !plain.contains("Plans") && !plain.contains(&plans),
+                    "{plain}"
+                );
+            }
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(channel_names(&g), ["General", "Launch", "Ours"]);
+        assert_eq!(texts(&g), ["ship it", "us two", "hello all"]);
+        let shared = g.view(Instant::now()).channels.unwrap();
+        assert_eq!(
+            shared.view.placed,
+            [("s1".to_string(), launch), ("s3".to_string(), ours)].into()
+        );
+        let people = shared.view.channels[2].people.clone().unwrap();
+        assert_eq!(people, ["m1", "m2"], "not someone no longer let in");
+        assert_eq!(shared.names["m2"], "Bo");
+        // Unchanged, it isn't sent again.
+        assert!(h.broadcast(&events).is_empty());
+    }
+
+    #[test]
+    fn a_message_a_guest_sends_in_a_channel_lands_there_and_never_in_one_they_cant_read() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        let ours = Some(vec!["m1".to_string()]);
+        let (ours, _) = crate::channels::add(&host_dir, "P", "Ours", None, ours, "Dan").unwrap();
+        let only = Some(vec!["app".to_string()]);
+        let (desk, _) = crate::channels::add(&host_dir, "P", "Desk", only, None, "Dan").unwrap();
+        let (mut seq, mut sent) = (0, 0);
+        for f in delivered_to(h.broadcast(&[]), "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let sous = FakeSous::default();
+        h.room.auto_approve = true;
+        let mut take = |h: &mut HostRoom, g: &mut GuestRoom| {
+            let frames = g.unacked().into_iter().map(|(_, f)| f).collect();
+            for f in relayed(frames, "m1", &mut sent) {
+                let acks = h.on_frame(f, &sous, &sam());
+                for f in delivered_to(acks, "m1", &mut seq) {
+                    g.on_frame(f, Instant::now());
+                }
+            }
+            g.j.outbox.last().unwrap().ack.clone()
+        };
+
+        g.queue_for("for us", None, None, None, Some(&ours.id))
+            .unwrap();
+        let Some(Ack::Sent { message }) = take(&mut h, &mut g) else {
+            panic!("{:?}", g.j.outbox)
+        };
+        let placed = crate::channels::view(&host_dir, "P").unwrap().placed;
+        assert_eq!(placed[&message], ours.id);
+        // So the room seals it for that channel's people alone.
+        let out = h.broadcast(&[said(&message, "for us")]);
+        assert!(out.iter().any(|f| f.kind == crate::room::CHANNEL));
+        assert!(!out.iter().any(|f| f.kind == "event"));
+
+        // His own Yoke refuses a channel he isn't told of, and an agent a channel doesn't hold.
+        assert!(g.queue_for("hi", None, None, None, Some(&plans)).is_err());
+        assert!(g.queue_for("hi", None, None, None, Some(&desk.id)).is_err());
+        g.queue_for("hi", None, None, Some("app"), Some(&desk.id))
+            .unwrap();
+        assert!(matches!(take(&mut h, &mut g), Some(Ack::Sent { .. })));
+
+        // One that names them anyway is refused by the host's, which names neither.
+        let before = crate::channels::view(&host_dir, "P").unwrap().placed;
+        for (channel, cook) in [(&plans, None), (&desk.id, Some("rev"))] {
+            g.queue_for("let me in", None, None, cook, None).unwrap();
+            g.j.outbox.last_mut().unwrap().channel = Some(channel.clone());
+            let Some(Ack::Refused { error }) = take(&mut h, &mut g) else {
+                panic!("{:?}", g.j.outbox)
+            };
+            assert!(
+                !error.contains("Plans") && !error.contains("app"),
+                "{error}"
+            );
+        }
+        assert_eq!(
+            crate::channels::view(&host_dir, "P").unwrap().placed,
+            before
+        );
+    }
+
+    #[test]
+    fn a_held_message_isnt_sent_once_its_sender_is_out_of_the_channel() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m1"]);
+        let (mut seq, mut sent) = (0, 0);
+        for f in delivered_to(h.broadcast(&[]), "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        g.queue_for("wait", None, None, None, Some(&plans)).unwrap();
+        let (id, f) = g.unacked().remove(0);
+        let sous = FakeSous::default();
+        h.room.auto_approve = false;
+        let f = relayed(vec![f], "m1", &mut sent).remove(0);
+        h.on_frame(f, &sous, &sam());
+        assert_eq!(h.room.held[0].channel.as_deref(), Some(plans.as_str()));
+        let host_dir = d.path().join("host");
+        crate::channels::set_people(&host_dir, "P", &plans, Some(vec!["m2".into()]), "Dan")
+            .unwrap();
+        assert!(h.approve("m1", &id, &sous).1.is_err());
+        assert!(sous.sent.borrow().is_empty());
+    }
+
+    #[test]
+    fn someone_taken_out_of_a_channel_sees_neither_it_nor_what_was_said_there() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, plans) = private_channel(d.path(), &["m1", "m2"]);
+        let host_dir = d.path().join("host");
+        crate::channels::place(&host_dir, "P", "s1", &plans).unwrap();
+        let events = [said("s1", "first plan"), said("s2", "hello all")];
+        let mut seq = 0;
+        for f in delivered_to(h.broadcast(&events), "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(texts(&g), ["first plan", "hello all"]);
+        crate::channels::set_people(&host_dir, "P", &plans, Some(vec!["m2".into()]), "Dan")
+            .unwrap();
+        for f in delivered_to(h.broadcast(&events), "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(channel_names(&g), ["General"]);
+        // Never shown as said in General, to everyone.
+        assert_eq!(texts(&g), ["hello all"]);
+    }
+
+    #[test]
+    fn messages_sent_before_each_said_its_channel_are_placed_by_the_list() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, _) = private_channel(d.path(), &["m2"]);
+        let host_dir = d.path().join("host");
+        let (launch, _) =
+            crate::channels::add(&host_dir, "P", "Launch", None, None, "Dan").unwrap();
+        // An older Yoke sent it, without its channel.
+        let old = said("s1", "ship it");
+        let mut seq = 0;
+        for f in delivered_to(vec![h.out_event_for_test(0, &old)], "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        assert_eq!(g.view(Instant::now()).channels, None);
+        assert_eq!(
+            texts(&g),
+            ["ship it"],
+            "the whole thread, as before channels"
+        );
+        crate::channels::place(&host_dir, "P", "s1", &launch.id).unwrap();
+        h.sent_by_an_older_yoke_for_test(1);
+        for f in delivered_to(h.broadcast(&[old]), "m1", &mut seq) {
+            g.on_frame(f, Instant::now());
+        }
+        let placed = g.view(Instant::now()).channels.unwrap().view.placed;
+        assert_eq!(placed, [("s1".to_string(), launch.id)].into());
     }
 
     #[test]
@@ -9484,12 +9763,16 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         for f in delivered_to(out, "m1", &mut seq) {
             g.on_frame(f, Instant::now());
         }
-        assert_eq!(texts(&g), ["first plan"], "Sam keeps what he read");
+        assert!(
+            matches!(&g.j.events[&0], Event::Sent { text, .. } if text == "first plan"),
+            "Sam's Mac keeps what he read"
+        );
+        assert!(texts(&g).is_empty(), "and his window no longer shows it");
         assert!(g.j.channel_keys.is_empty(), "his keys are taken back");
         // Even a Yoke that kept the keys it was handed can't open what came after.
         g.j.channel_keys = held;
         assert!(!g.open_channel(&later));
-        assert_eq!(texts(&g), ["first plan"]);
+        assert_eq!(g.j.events.len(), 1);
     }
 
     #[test]

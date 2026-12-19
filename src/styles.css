@@ -415,6 +415,12 @@ input, select { font: inherit; color: inherit; }
 .thread-box { flex: 1; min-height: 0; display: flex; }
 /* Channels: General and the ones the host added, left of the thread. */
 .channels { flex: 0 0 168px; min-height: 0; overflow: auto; padding: 20px 8px 12px; border-right: 1px solid var(--rule); }
+/* An invited person's narrow window has no room beside the thread: the channels run above it. */
+.compact-guest .thread-box:has(> .channels) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }
+.compact-guest .thread-box > .channels { grid-column: 1 / -1; padding: 6px 12px; border-right: 0; border-bottom: 1px solid var(--rule); }
+.compact-guest .channels-head { display: none; }
+.compact-guest .channels ul { display: flex; gap: 4px; }
+.compact-guest .channels li { flex: 0 0 auto; max-width: 220px; }
 .channels-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 8px; margin-bottom: 4px; color: var(--muted); font-weight: 600; font-size: 12px; }
 .channel-add { width: 22px; height: 22px; border: 0; border-radius: var(--radius-control); background: none; color: var(--muted); font: 500 16px/1 var(--text); cursor: pointer; }
 .channel-add:hover, .channel-add[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }

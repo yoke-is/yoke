@@ -2554,6 +2554,7 @@ mod tests {
             _: &str,
             _: Option<&str>,
             _: &crate::chat::Author,
+            _: Option<String>,
         ) -> Result<crate::chat::Event, String> {
             Err("not sent here".into())
         }
@@ -2659,6 +2660,7 @@ mod tests {
             _: &str,
             _: Option<&str>,
             _: &crate::chat::Author,
+            _: Option<String>,
         ) -> Result<crate::chat::Event, String> {
             Err("not sent here".into())
         }
@@ -2733,6 +2735,7 @@ mod tests {
             _: &str,
             _: Option<&str>,
             _: &crate::chat::Author,
+            _: Option<String>,
         ) -> Result<crate::chat::Event, String> {
             Err("not sent here".into())
         }

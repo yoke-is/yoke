@@ -34,7 +34,8 @@ import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
 import { libraryRef, withLibraryRef } from "../libraryRefLogic";
 import { kindWord, type LibraryItem } from "../libraryLogic";
-import { ONLY_GENERAL, channelTag, readChannels, type Channel } from "../channelsLogic";
+import { channelsOf } from "./channelsPanel";
+import { channelTag, readChannels, type Channel } from "../channelsLogic";
 import { memoryId } from "../memoryIdLogic";
 import type { SavedMemory } from "../memoryLogic";
 import { matchesWords, menuGroups, menuRows, shortDate, stepRow, type MentionItem, type MentionKind, type MenuRow } from "../mentionMenuLogic";
@@ -77,8 +78,8 @@ function menuDataFor(p: Project, then: () => void): MenuData {
     menuReads.add(p.id);
     const quiet = <T,>(cmd: string, fallback: T) => call<T>(cmd, { id: p.id }).catch(() => fallback);
     void Promise.all([
-      // An invited person's project has General alone, and channels_list is the host's.
-      isGuestIn(p.id) ? Promise.resolve<unknown>(ONLY_GENERAL) : quiet<unknown>("channels_list", null),
+      // channels_list is the host's.
+      isGuestIn(p.id) ? Promise.resolve<unknown>(null) : quiet<unknown>("channels_list", null),
       quiet<LibraryItem[]>("library_list", []),
       isGuestIn(p.id) ? Promise.resolve([] as SavedMemory[]) : quiet<SavedMemory[]>("memories_list", []),
     ]).then(([channels, library, memories]) => {
@@ -93,8 +94,9 @@ function menuDataFor(p: Project, then: () => void): MenuData {
       then();
     });
   }
-  // A guest's one chat needs no reading, so it doesn't wait for the host's Library.
-  return had ?? { at: 0, chats: isGuestIn(p.id) ? ONLY_GENERAL.channels : [], library: [], memories: [] };
+  const data = had ?? { at: 0, chats: [], library: [], memories: [] };
+  // An invited person's channels need no reading: the ones shared with them now.
+  return isGuestIn(p.id) ? { ...data, chats: channelsOf(p.id).channels } : data;
 }
 
 /** A memory's row name: its first words, on one line. */

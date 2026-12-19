@@ -33,6 +33,8 @@ export interface Pending {
   id: string;
   text: string;
   context?: string;
+  /** The channel it is sent in; none for General. */
+  channel?: string;
   at: number;
   ack: { status: "sent" | "waiting" | "held" | "refused" | "failed"; message?: string; error?: string } | null;
 }
@@ -67,6 +69,9 @@ export interface GuestView {
   host?: { name: string; photo?: string | null } | null;
   /** The host's member id once the relay has named it: whom a direct message to the host goes to. */
   host_id?: string | null;
+  /** The channels this person can read, where each message is, and the names of the people the
+   *  channels are for; none until the host shares them, as an older Yoke never does. */
+  channels?: (import("./channelsLogic").ChannelsView & { names: Record<string, string> }) | null;
 }
 
 export const state = {

@@ -1,9 +1,11 @@
 // The chat's Channels panel: General, which every project starts with, the channels the host
-// added, and + to add one. The host's: an invited person sees the thread they can read.
-import { call, render, state } from "../app";
+// added, and + to add one. An invited person has the ones they can read, as the host's app shares
+// them (`state.joined.channels`), and can't change them.
+import { call, render, state, type GuestView } from "../app";
 import { button, h } from "../dom";
 import type { Project, UiError } from "../logic";
-import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, inChannel, readChannels, shownChannel, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
+import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, readChannels, shownChannel, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
+import { isGuestIn } from "../role";
 
 const views = new Map<string, ChannelsView>();
 const chosen = new Map<string, string>();
@@ -39,8 +41,33 @@ const pickOf = (list: readonly string[] | undefined): Pick => (list ? { every: f
 /** Why the last Undo in a project was refused. */
 const problems = new Map<string, string>();
 
+/** The joined project's channels, worked out once per answer from the backend. */
+let guest: { of: GuestView; shared: ReturnType<typeof guestChannels> } | null = null;
+/** Where an invited Owner's steers went, until the host's app says so. */
+const steered = new Map<string, Record<string, string>>();
+
+function guestShared(project: string) {
+  const of = state.joined;
+  if (!of || of.room !== project) return null;
+  if (guest?.of !== of) guest = { of, shared: guestChannels(of) };
+  return guest.shared;
+}
+
+/** Whether the panel shows: not for an invited person whose host hasn't shared its channels, who
+ *  has the whole thread. */
+export const hasChannels = (project: string) => !isGuestIn(project) || guestShared(project) !== null;
+
+/** What is known of the project's channels without asking for them. */
+function known(project: string): ChannelsView | undefined {
+  if (!isGuestIn(project)) return views.get(project);
+  const view = guestShared(project)?.view ?? ONLY_GENERAL;
+  const mine = steered.get(project);
+  return mine ? { ...view, placed: { ...mine, ...view.placed } } : view;
+}
+
 /** The project's channels; General alone until they are read. */
 export function channelsOf(project: string): ChannelsView {
+  if (isGuestIn(project)) return known(project)!;
   const view = views.get(project);
   if (!view && !loading.has(project) && Date.now() - (asked.get(project) ?? -Infinity) >= RETRY_MS) void loadChannels(project);
   return view ?? ONLY_GENERAL;
@@ -70,13 +97,13 @@ async function loadChannels(project: string) {
 /** The channel on screen in the project's chat. */
 export function currentChannel(project: string): string {
   // What was read already: a send doesn't start a read.
-  return shownChannel(views.get(project) ?? ONLY_GENERAL, chosen.get(project));
+  return shownChannel(known(project) ?? ONLY_GENERAL, chosen.get(project));
 }
 
 /** The channel (by default the one on screen) when it holds only some of the project's agents; null
  *  when it holds every one. */
 export function limitedChannel(project: string, current = currentChannel(project)): { name: string; agents: string[] } | null {
-  const c = views.get(project)?.channels.find((x) => x.id === current);
+  const c = known(project)?.channels.find((x) => x.id === current);
   return c?.agents ? { name: c.name, agents: c.agents } : null;
 }
 
@@ -102,6 +129,10 @@ export function forChosenPeople(project: string, id: string): boolean {
 /** Record where a message just sent went, so the chat shows it there before the next read. */
 export function placeSent(project: string, message: string, channel: string) {
   if (channel === GENERAL) return;
+  if (isGuestIn(project)) {
+    steered.set(project, { ...steered.get(project), [message]: channel });
+    return;
+  }
   const view = views.get(project);
   if (view) views.set(project, { ...view, placed: { ...view.placed, [message]: channel } });
   // Not read yet: the backend has it, so read it now rather than show the message in General.
@@ -122,7 +153,7 @@ let revealed: object | null = null;
  *  failed read doesn't hold it: the message shows in General. */
 export function revealChannel(project: string, key: string, jump: object): boolean {
   if (revealed === jump) return true;
-  if (!views.has(project)) {
+  if (!known(project)) {
     channelsOf(project);
     if (loading.has(project)) return false;
   }
@@ -204,9 +235,12 @@ async function setPart(project: string, channel: string, part: Part, list: strin
 
 /** The panel, left of the thread. `turns` and `waiting` (ids of messages waiting on the person)
  *  mark each channel that holds one, so none of them is out of sight. `cooks` are the agents a
- *  channel can hold, and `people` those admitted to the project's room, whom it can be for. */
+ *  channel can hold, and `people` those admitted to the project's room, whom it can be for. An
+ *  invited person only reads it: adding a channel and changing one are the host's. */
 export function channelsPanel(p: Project, turns: readonly { id: string; posted?: boolean }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = []): HTMLElement {
   const view = channelsOf(p.id);
+  const invited = isGuestIn(p.id);
+  if (invited) people = guestShared(p.id)?.people ?? [];
   const current = currentChannel(p.id);
   const counts = waitingByChannel(turns, view, waiting);
   const used = new Set(Object.values(view.placed));
@@ -223,12 +257,12 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
       c.id === current ? "channel-row current" : "channel-row",
     );
     row.dataset.channel = c.id;
-    const titles = [whom ? `Meant for ${whom.full}. ${ONLY_THEM}` : "", only ? `Only ${only} can be asked here.` : ""].filter(Boolean);
+    const titles = [whom ? (invited ? `Only ${whom.full} can read what's said here.` : `Meant for ${whom.full}. ${ONLY_THEM}`) : "", only ? `Only ${only} can be asked here.` : ""].filter(Boolean);
     if (titles.length) row.title = titles.join(" ");
     if (c.id === current) row.setAttribute("aria-current", "true");
     const undoable = added.get(p.id) === c.id && !used.has(c.id);
     const last = changed.get(p.id);
-    const edit = (part: Part, label: string, some: boolean) => c.id === current && c.id !== GENERAL && some && editing?.project !== p.id ? button(label, () => {
+    const edit = (part: Part, label: string, some: boolean) => !invited && c.id === current && c.id !== GENERAL && some && editing?.project !== p.id ? button(label, () => {
       editing = { project: p.id, channel: c.id, part, pick: pickOf(c[part]) };
       if (adding?.project === p.id) adding = null;
       render();
@@ -255,7 +289,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
   plus.setAttribute("aria-label", "Add a channel");
   plus.setAttribute("aria-expanded", String(open));
   return h("nav", { class: "channels", "aria-label": "Channels" },
-    h("div", { class: "channels-head" }, h("span", {}, "Channels"), plus),
+    h("div", { class: "channels-head" }, h("span", {}, "Channels"), invited ? null : plus),
     h("ul", {}, ...rows),
     form,
     editing?.project === p.id ? editForm(p, cooks, people) : null,

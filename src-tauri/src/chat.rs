@@ -975,32 +975,34 @@ impl Threads {
         )
     }
 
-    /// Ticket `cook` in `to`'s kitchen from `author`, such as a guest in the project's room, and
-    /// record the message in `thread` under the cook's name as the human sees it.
+    /// Send to `to` from a person in the project's room, `author`: to its agent `cook` when given,
+    /// else its Concierge. `intake` and `id` as in `send_from_host`.
     #[allow(clippy::too_many_arguments)]
-    pub fn send_to_cook_as(
+    pub(crate) fn send_from_room(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         to: &Project,
-        cook: &str,
+        cook: Option<&str>,
         text: &str,
         context: Option<&str>,
         author: &Author,
+        intake: bool,
+        id: Option<String>,
     ) -> Result<Event> {
         self.send_ticket(
             bridge,
             thread,
             to,
-            Some(cook),
+            cook,
             text,
             context,
             author,
             None,
             &[],
-            true,
+            intake,
             false,
-            None,
+            id,
         )
     }
 
@@ -1109,7 +1111,7 @@ impl Threads {
         cook: &str,
         text: &str,
     ) -> Result<Event> {
-        self.steer_cook_as(bridge, thread, to, cook, text, &bridge.host_author())
+        self.steer_cook_as(bridge, thread, to, cook, text, &bridge.host_author(), None)
     }
 
     /// `steer_cook`, recorded under `id`, chosen beforehand.
@@ -1126,7 +1128,8 @@ impl Threads {
     }
 
     /// `steer_cook` for `author`: the host, or an Owner guest whose steer the host's app runs
-    /// with every one of the host's checks.
+    /// with every one of the host's checks. `id` as in `send_from_host`.
+    #[allow(clippy::too_many_arguments)]
     pub fn steer_cook_as(
         &self,
         bridge: &KitchenBridge,
@@ -1135,8 +1138,9 @@ impl Threads {
         cook: &str,
         text: &str,
         author: &Author,
+        id: Option<String>,
     ) -> Result<Event> {
-        let id = crate::store::new_id();
+        let id = id.unwrap_or_else(crate::store::new_id);
         self.steer(bridge, thread, to, cook, text, author, id)
     }
 
@@ -3207,7 +3211,7 @@ mod tests {
                 name: "Sam".into(),
                 ..Author::default()
             };
-            t.steer_cook_as(&rig.bridge, &p.id, &p, "eng1", &text, &guest)
+            t.steer_cook_as(&rig.bridge, &p.id, &p, "eng1", &text, &guest, None)
                 .unwrap();
             let calls = rig.calls();
             let typed = calls.iter().rfind(|c| c[0] == "type").unwrap();
