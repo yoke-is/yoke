@@ -21,17 +21,20 @@ try {
   await page.waitForTimeout(1500);
   const shot = async (name) => { const path = join(out, `${tag}-${name}.png`); await page.screenshot({ path }); console.log('shot', path); };
   const rowsOf = (kind) => page.locator(`.mentions .mention-row[data-kind="${kind}"]`).allTextContents();
+  const detailsOf = (kind) => page.locator(`.mentions .mention-row[data-kind="${kind}"] .mention-text span`).allTextContents();
 
   await text.click();
   await text.pressSequentially('@');
   await page.waitForTimeout(600);
   const people = await rowsOf('people');
+  const peopleDetails = await detailsOf('people');
   console.log('people:', JSON.stringify(people));
   await shot('1-at-menu-people');
   await page.locator('.mentions').evaluate((e) => { e.scrollTop = e.scrollHeight; });
   await page.waitForTimeout(200);
   const memories = await rowsOf('memories');
   const projects = await rowsOf('projects');
+  const details = [...peopleDetails, ...await detailsOf('memories'), ...await detailsOf('projects')];
   console.log('memories:', JSON.stringify(memories));
   console.log('projects:', JSON.stringify(projects));
   await shot('2-at-menu-memories-projects');
@@ -46,7 +49,7 @@ try {
   await shot('3-cmd-k');
 
   if (tag === 'after') {
-    for (const r of [...people, ...memories, ...projects]) assert.doesNotMatch(r, /person here|^Memory|Memory$|Memory ·|Project ·/, r);
+    for (const d of details) assert.doesNotMatch(d, /person here|Memory|Project/, d);
     assert.ok(people.every((r) => !r.startsWith('@') || r.startsWith('@all')), 'people show their name, not their handle');
     for (const [, detail] of palette) assert.doesNotMatch(detail, /Project|This Mac/);
     assert.deepEqual(errors, []);

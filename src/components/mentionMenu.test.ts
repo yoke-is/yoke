@@ -218,6 +218,18 @@ describe("the composer's @ menu", () => {
     expect(key("Escape").defaultPrevented).toBe(false);
   });
 
+  it("tells two projects of one name apart by the handle each inserts", async () => {
+    const twin = { ...site, id: "s2", folder: "/site2", kitchen: { host: "local", name: "site2" }, chief: "Sitey2" };
+    app.state.projects.push(twin);
+    try {
+      const { type } = await load();
+      await type("@site");
+      expect([...document.querySelectorAll('.mentions .mention-row[data-kind="projects"]')].map((li) => li.textContent)).toEqual(["Site @Sitey", "Site @Sitey2"]);
+    } finally {
+      app.state.projects.pop();
+    }
+  });
+
   it("offers a guest no memories or other projects", async () => {
     const { type, groups, rows } = await load();
     app.state.role = "guest";

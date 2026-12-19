@@ -170,6 +170,8 @@ function choicesFor(query: string, leading: boolean, data: MenuData): Partial<Re
   const others = ownProjects().filter((x) => x.id !== current?.id && !isRemoteAgent(x));
   const projects: Choice[] = completions(query, others.flatMap((x) => mentionables([x]).slice(0, 1)))
     .map((c) => ({ kind: "projects", insert: `@${c.handle} `, name: state.projects.find((x) => x.id === c.project)?.name ?? `@${c.handle}`, detail: "" }));
+  // Two projects of one name are told apart by the handle each inserts.
+  for (const c of projects) if (projects.some((o) => o !== c && o.name === c.name)) c.detail = c.insert!.trim();
   return { people, agents: [...kitchens, ...cooks, ...bots], chats, epics, tasks, library, memories, projects };
 }
 
