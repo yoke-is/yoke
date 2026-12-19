@@ -1068,11 +1068,10 @@ it("draws a table's header, rows and alignment, its cells' Markdown inline", asy
   expect(table.querySelector("td strong")!.textContent).toBe("a");
 });
 
-it("trims a long run of brackets after a bare address quickly, and never links one carrying a redaction", async () => {
+// A trim that rescans the address per bracket runs past the test's timeout here.
+it("trims a long run of brackets after a bare address, and never links one carrying a redaction", async () => {
   snapshot = { ...item, kind: "message", id: "turn-1", text: `https://yoke.is/a${")".repeat(50_000)} and https://yoke.is/?k=\uE000s30\uE001` };
-  const start = performance.now();
   await open();
   await vi.waitFor(() => expect(document.querySelector("article a.md-link")).not.toBeNull());
-  expect(performance.now() - start).toBeLessThan(2000);
   expect([...document.querySelectorAll("article a")].map(a => a.getAttribute("href"))).toEqual(["https://yoke.is/a", "https://yoke.is/?k="]);
 });

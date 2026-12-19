@@ -15,6 +15,7 @@
   {"name": "a heading", "text": "## Next\nwords", "shape": ["p strong", "p"], "sharedPage": {"shape": ["heading", "p"], "why": "the page draws headings as headings, below its own title and sections; the chat draws them as bold lines"}},
   {"name": "a table", "text": "| a | b |\n|---|---|\n| 1 | 2 |", "shape": ["table"]},
   {"name": "a bare address", "text": "See https://yoke.is/docs for more", "shape": ["p link"]},
-  {"name": "a bare address in brackets", "text": "(see https://yoke.is/docs) and [https://yoke.is]", "shape": ["p link"]},
+  {"name": "a bare address in parentheses", "text": "(see https://yoke.is/docs)", "shape": ["p link"]},
+  {"name": "a bare address in square brackets", "text": "[https://yoke.is]", "shape": ["p link"]},
   {"name": "a bare http address", "text": "See http://yoke.is/docs for more", "shape": ["p link"], "sharedPage": {"shape": ["p"], "why": "a public page links only https addresses, as its [label](https://...) links do"}}
 ]
