@@ -140,6 +140,14 @@ async function launch() {
 }
 
 const quiet = (["log", "warn", "error"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
+// The app's polls and batched redraws run on Node's timers, which outlive this file's window: a
+// redraw still waiting when the file ends would reach for a requestAnimationFrame that's gone.
+const timeouts = vi.spyOn(globalThis, "setTimeout");
+const intervals = vi.spyOn(globalThis, "setInterval");
+function stopAppTimers() {
+  for (const r of timeouts.mock.results) if (r.type === "return") clearTimeout(r.value);
+  for (const r of intervals.mock.results) if (r.type === "return") clearInterval(r.value);
+}
 beforeAll(async () => {
   // Without an observer, each picture loads as soon as it is drawn.
   vi.stubGlobal("IntersectionObserver", undefined);
@@ -149,7 +157,11 @@ beforeAll(async () => {
   });
   await launch();
 }, 60_000);
-afterAll(() => (quiet.forEach((q) => q.mockRestore()), vi.unstubAllGlobals()));
+afterAll(() => {
+  stopAppTimers();
+  [...quiet, timeouts, intervals].forEach((spy) => spy.mockRestore());
+  vi.unstubAllGlobals();
+});
 
 it("keeps the Claude account picker attached and focused through a roster refresh", async () => {
   const { refreshProject } = await import("./app");
@@ -441,4 +453,17 @@ describe("a Mac that hosts a project, removed from someone else's", () => {
     await vi.waitFor(() => expect(texts("main h2")[0]).toBe("Join with a link"));
     expect(document.querySelector(".toast")?.textContent ?? "").not.toContain("before joining another project");
   });
+});
+
+it("leaves no redraw waiting to run once the file ends", async () => {
+  const { render } = await import("./app");
+  const { SOON, SOON_BATCH } = await import("./renderSoon");
+  render();
+  // Right after a redraw, a background read's redraw waits out the rest of SOON_BATCH.
+  render(SOON);
+  stopAppTimers();
+  const frame = vi.fn();
+  vi.stubGlobal("requestAnimationFrame", frame);
+  await new Promise((done) => setTimeout(done, SOON_BATCH.ms + 50));
+  expect(frame).not.toHaveBeenCalled();
 });
