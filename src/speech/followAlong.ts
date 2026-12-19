@@ -60,12 +60,11 @@ function blockOf(range: Range | null): Element | null {
 const UP_KEYS = new Set(["ArrowUp", "PageUp", "Home"]);
 const DOWN_KEYS = new Set(["ArrowDown", "PageDown", "End"]);
 
-/** One of the person's scrolls by wheel, trackpad or key, numbered in order: `path` is what a wheel
- *  turned over, as it was then (a redraw can replace the message under the pointer); a key has none. */
-type Scroll = { n: number; up: boolean; path: EventTarget[] | null };
-/** The latest scrolls heard at a place, and how many there have been. */
-type Scrolls = { count: number; recent: Scroll[] };
-const KEPT_SCROLLS = 100;
+/** A scroll by the person: its number in order, and whether it went up. */
+type Scroll = { n: number; up: boolean };
+/** The latest scroll of each box a wheel or trackpad turned (`page`: the page itself), and the
+ *  latest by key, which moves whatever the reader is looking at. */
+type Scrolls = { count: number; byBox: WeakMap<Element, Scroll>; page: Scroll | null; key: Scroll | null };
 
 /** One record for each place listened to, however many readers follow along there. */
 const heard = new WeakMap<EventTarget, Scrolls>();
@@ -73,32 +72,27 @@ const heard = new WeakMap<EventTarget, Scrolls>();
 function scrolls(input: EventTarget): Scrolls {
   const known = heard.get(input);
   if (known) return known;
-  const s: Scrolls = { count: 0, recent: [] };
-  const went = (up: boolean, path: EventTarget[] | null) => {
-    s.recent.push({ n: ++s.count, up, path });
-    if (s.recent.length > KEPT_SCROLLS) s.recent.shift();
-  };
+  const s: Scrolls = { count: 0, byBox: new WeakMap(), page: null, key: null };
+  // The box a wheel turns is found when it turns: a redraw can replace what was under the pointer.
+  // A trackpad sends many over the same element, so the last one found is kept.
+  let last: { target: EventTarget | null; box: Element | null } = { target: null, box: null };
   input.addEventListener("wheel", (e) => {
     const dy = (e as WheelEvent).deltaY;
-    if (dy) went(dy < 0, e.composedPath());
+    if (!dy) return;
+    if (e.target !== last.target) last = { target: e.target, box: e.target instanceof Element ? scrollerAt(e.target) : null };
+    const scroll = { n: ++s.count, up: dy < 0 };
+    if (last.box) s.byBox.set(last.box, scroll);
+    else s.page = scroll;
   }, { capture: true, passive: true });
   input.addEventListener("keydown", (e) => {
     const { key, target } = e as KeyboardEvent;
     // Keys in a text box move its caret, not the page.
     if (target instanceof Element && target.closest("input, textarea, [contenteditable]")) return;
-    if (UP_KEYS.has(key)) went(true, null);
-    else if (DOWN_KEYS.has(key)) went(false, null);
+    if (UP_KEYS.has(key)) s.key = { n: ++s.count, up: true };
+    else if (DOWN_KEYS.has(key)) s.key = { n: ++s.count, up: false };
   }, { capture: true });
   heard.set(input, s);
   return s;
-}
-
-/** Whether a scroll moved `box` (null: the window): a key, or a wheel over it and, for the window,
- *  over no box of its own. */
-function moved(scroll: Scroll, box: Element | null): boolean {
-  if (!scroll.path) return true;
-  if (box) return scroll.path.includes(box);
-  return !scroll.path.some((el) => el instanceof Element && el !== document.documentElement && el !== document.body && scrollsUpAndDown(el));
 }
 
 /** A player listener that paints the reading. `bodyOf(key)` finds the reply's body on the page
@@ -117,10 +111,10 @@ export function followAlong(bodyOf: (key: string) => Element | null, painter: Pa
   /** Whether the latest scroll of the box the reading is in, since the reading began, went up. */
   const scrolledAway = (reading: Element) => {
     const box = scrollerOf(reading);
-    for (let i = scrolled.recent.length - 1; i >= 0 && scrolled.recent[i].n > began; i--) {
-      if (moved(scrolled.recent[i], box)) return scrolled.recent[i].up;
-    }
-    return false;
+    const latest = [box ? scrolled.byBox.get(box) : scrolled.page, scrolled.key]
+      .filter((x): x is Scroll => !!x && x.n > began)
+      .sort((a, b) => b.n - a.n)[0];
+    return latest?.up ?? false;
   };
 
   const reset = () => {
@@ -192,7 +186,12 @@ function viewOf(el: Element): Span {
 
 /** The nearest ancestor of `el` that scrolls up and down, if any. */
 function scrollerOf(el: Element): Element | null {
-  for (let a = el.parentElement; a; a = a.parentElement) if (scrollsUpAndDown(a)) return a;
+  return el.parentElement ? scrollerAt(el.parentElement) : null;
+}
+
+/** `el` or its nearest ancestor that scrolls up and down, short of the page itself. */
+function scrollerAt(el: Element): Element | null {
+  for (let a: Element | null = el; a && a !== document.body && a !== document.documentElement; a = a.parentElement) if (scrollsUpAndDown(a)) return a;
   return null;
 }
 

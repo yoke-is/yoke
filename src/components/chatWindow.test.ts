@@ -416,7 +416,7 @@ describe("following the end", () => {
     expect(box.parentElement!.querySelector(".rail-back")).not.toBeNull();
   });
 
-  it("shows New messages for a newer message only, and not for another channel's", async () => {
+  it("shows New messages for a message not there before, whatever its time, and not for another channel's", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
     const { choose } = await import("./channelsPanel");
@@ -438,11 +438,32 @@ describe("following the end", () => {
     await redraw();
     box.scrollTop = 400;
     box.dispatchEvent(new Event("scroll"));
-    // Earlier history loaded late adds messages, none newer.
-    chat.threads.set("q", [{ type: "posted" as const, id: "old", at: 0.5, file: "old.md", text: "Older" }, ...events]);
+    // A message taken away is nothing new.
+    events.splice(0, events.length, ...events.filter((e) => e.id !== "t4"));
+    chat.threads.set("q", [...events]);
     await redraw();
     expect(pill().hidden).toBe(true);
-    events.push({ type: "posted" as const, id: "g1", at: 900, file: "g1.md", text: "In General" });
+    // One that comes with the same time as the newest, or an older one (a sender's clock behind),
+    // is new all the same.
+    events.push({ type: "posted" as const, id: "g1", at: 42, file: "g1.md", text: "Same time" });
+    chat.threads.set("q", [...events]);
+    await redraw();
+    expect(pill().hidden).toBe(false);
+    box.scrollTop = 900;
+    box.dispatchEvent(new Event("scroll"));
+    expect(pill().hidden).toBe(true);
+    box.scrollTop = 400;
+    box.dispatchEvent(new Event("scroll"));
+    events.push({ type: "posted" as const, id: "g2", at: 3, file: "g2.md", text: "Late, from a clock behind" });
+    chat.threads.set("q", [...events]);
+    await redraw();
+    expect(pill().hidden).toBe(false);
+    // One taken away as another comes, between two draws: still new.
+    box.scrollTop = 900;
+    box.dispatchEvent(new Event("scroll"));
+    box.scrollTop = 400;
+    box.dispatchEvent(new Event("scroll"));
+    events.splice(0, events.length, ...events.filter((e) => e.id !== "g1"), { type: "posted" as const, id: "g3", at: 960, file: "g3.md", text: "Swapped in" });
     chat.threads.set("q", [...events]);
     await redraw();
     expect(pill().hidden).toBe(false);

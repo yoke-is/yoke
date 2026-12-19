@@ -186,10 +186,15 @@ describe("followAlong", () => {
     Element.prototype.scrollIntoView = scrolled;
     const follow = followAlong(() => root, recorder().painter);
     follow(playing(root, 0, [0, 3]));
+    // A scroll in the panel, which a redraw then takes away before the next paragraph.
     panel.dispatchEvent(new WheelEvent("wheel", { deltaY: -30, bubbles: true }));
+    panel.remove();
     follow(playing(root, 1, [0, 3]));
     expect(scrolled).toHaveBeenCalledTimes(2);
     root.dispatchEvent(new WheelEvent("wheel", { deltaY: -30, bubbles: true }));
+    // However many scrolls in other boxes come after, the page's own scroll up stands.
+    const other = document.body.appendChild(panel);
+    for (let i = 0; i < 150; i++) other.dispatchEvent(new WheelEvent("wheel", { deltaY: i % 2 ? 30 : -30, bubbles: true }));
     follow(playing(root, 2, [0, 5]));
     expect(scrolled).toHaveBeenCalledTimes(2);
   });
