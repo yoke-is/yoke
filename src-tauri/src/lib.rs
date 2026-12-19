@@ -65,6 +65,7 @@ mod memory_credits;
 pub mod memory_store;
 pub mod moment_noise;
 pub mod nearby;
+pub mod node_local;
 pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
@@ -176,6 +177,8 @@ const HOST_ONLY: &[&str] = &[
     "knightwatch_settings",
     "knightwatch_setup",
     "nearby_macs",
+    "node_agent_start",
+    "node_agent_stop",
     "orphan_previews",
     "orphan_take_down",
     "page_preview_share",
@@ -246,6 +249,7 @@ const HOST_ONLY: &[&str] = &[
     "account_remove",
     "account_rename",
     "account_sign_in_again",
+    "account_stop_token",
     "account_trust",
     "accountable_history",
     "accountable_list",
@@ -261,6 +265,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_instructions",
     "agent_instructions_reset",
     "agent_instructions_set",
+    "agent_keep_paused",
     "agent_last_move",
     "agent_models",
     "agent_move_back",
@@ -527,6 +532,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_auto_update",
     "set_badge",
     "set_guidelines",
+    "set_move_paused",
     "set_replacements",
     "set_switch_at",
     "update_check",
@@ -3946,6 +3952,8 @@ struct SettingsView {
     auto_update: bool,
     /// The percent of an account's limit at which running agents move; 0 when off.
     switch_at: u8,
+    /// Whether the watcher moves agents paused on a limit.
+    move_paused: bool,
     backlog_sweep: bool,
     /// Whether the Shipped chart counts this Mac's Claude Code and Codex sessions.
     agent_sessions: bool,
@@ -4062,6 +4070,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             tools: c.tools,
             auto_update: !c.no_auto_update,
             switch_at,
+            move_paused: c.move_paused,
             backlog_sweep: c.backlog_sweep,
             agent_sessions: !c.no_agent_sessions,
             guidelines: b.store().guidelines_or_empty(),
@@ -4235,6 +4244,11 @@ async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn set_switch_at(b: State<'_, Bridge>, percent: u8) -> R<u8> {
     blocking(&b, move |b| Ok(b.set_switch_at(percent)?)).await
+}
+
+#[tauri::command]
+async fn set_move_paused(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| Ok(b.set_move_paused(on)?)).await
 }
 
 /// The host's own Claude Code and Codex sessions in a project's folder on this Mac, for the
@@ -5443,6 +5457,16 @@ async fn account_remove(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::remove(b.store(), &id)?)).await
 }
 
+/// Settings → Accounts' Stop using token: back to the account's folder login.
+#[tauri::command]
+async fn account_stop_token(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| {
+        accounts::stop_token(b.store(), &id)?;
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn account_meter_on(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::meter_on(b.store(), &id)?)).await
@@ -5450,10 +5474,19 @@ async fn account_meter_on(b: State<'_, Bridge>, id: String) -> R<()> {
 
 /// Add agent: sign in to a new Claude or Codex subscription, with the CLI's own sign-in.
 #[tauri::command]
-async fn account_signin_start(b: State<'_, Bridge>, provider: String) -> R<account_signin::Signin> {
+async fn account_signin_start(
+    b: State<'_, Bridge>,
+    provider: String,
+    account: Option<String>,
+) -> R<account_signin::Signin> {
     blocking(&b, move |b| {
         let path = b.local_search_path()?;
-        Ok(account_signin::start(b.store(), &provider, &path)?)
+        Ok(account_signin::start(
+            b.store(),
+            &provider,
+            &path,
+            account.as_deref(),
+        )?)
     })
     .await
 }
@@ -6582,9 +6615,11 @@ async fn agent_move_paused(
 #[tauri::command]
 async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
     blocking(&b, |b| {
+        let c = b.config();
         Ok(limit_move::move_state(
             b.store(),
-            b.config().switch_at().unwrap_or(0),
+            c.switch_at().unwrap_or(0),
+            c.move_paused,
             limit_move::now_secs(),
         )?)
     })
@@ -6595,6 +6630,20 @@ async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
 #[tauri::command]
 async fn agent_move_plan(b: State<'_, Bridge>) -> R<Vec<limit_move::Planned>> {
     blocking(&b, |b| Ok(limit_move::move_plan(b)?)).await
+}
+
+/// Keep an agent paused on its limit, so no move takes it, or let it move again (its ⋯ menu).
+#[tauri::command]
+async fn agent_keep_paused(
+    b: State<'_, Bridge>,
+    project: String,
+    cook: String,
+    keep: bool,
+) -> R<bool> {
+    blocking(&b, move |b| {
+        Ok(limit_move::set_kept(b.store(), &project, &cook, keep)?)
+    })
+    .await
 }
 
 /// Move back: undo the latest move, if it is still the one the window showed.
@@ -6658,6 +6707,90 @@ async fn agent_hire(
             }
         }
         Ok(hire)
+    })
+    .await
+}
+
+/// Add agent on this Mac's node: start a Claude Code agent in a local project's folder through
+/// the node, without kitchen, with the default instructions. The agent's id.
+#[tauri::command]
+async fn node_agent_start(
+    b: State<'_, Bridge>,
+    id: String,
+    name: String,
+    folder: String,
+    model: Option<String>,
+    effort: Option<String>,
+) -> R<String> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        let invalid = |m: &str| -> R<String> { Err(BridgeError::Invalid(m.into()).into()) };
+        if !project.is_local() {
+            return invalid("Only a project on this Mac runs agents on this Mac's node.");
+        }
+        let folder = folder.trim();
+        if !node_local::inside(
+            std::path::Path::new(folder),
+            std::path::Path::new(&project.folder),
+        ) {
+            return invalid("Choose the project's folder or a folder inside it.");
+        }
+        let prompt = instructions::default_text(b.store())?;
+        let started = node_local::start_agent(
+            &store::home(),
+            &id,
+            &name,
+            folder,
+            &prompt,
+            model.as_deref(),
+            effort.as_deref(),
+        )
+        .map_err(BridgeError::Failed)?;
+        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
+        let mut fact = audit::Fact::new(
+            yoked::log::now_secs(),
+            "start",
+            format!("Started {name} on this Mac's node; Stop it ends it"),
+            audit::Actor {
+                name: host,
+                kind: "person".into(),
+                id: None,
+            },
+        );
+        fact.agent = Some(name.clone());
+        fact.workspace = Some(folder.to_string());
+        fact.link = Some(format!("node-agent:{started}"));
+        if let Err(e) = audit::record(b.store().dir(), &id, &[fact]) {
+            applog::write(&format!("audit log for {id} not written: {e}"));
+        }
+        Ok(started)
+    })
+    .await
+}
+
+/// Undo of [`node_agent_start`]: end that agent's whole process tree on this Mac's node. The
+/// node's outcome: cancelled, already_finished, not_found or unconfirmed.
+#[tauri::command]
+async fn node_agent_stop(b: State<'_, Bridge>, id: String, agent: String) -> R<String> {
+    blocking(&b, move |b| {
+        let outcome =
+            node_local::stop_agent(&store::home(), &agent).map_err(BridgeError::Failed)?;
+        let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
+        let mut fact = audit::Fact::new(
+            yoked::log::now_secs(),
+            "stop",
+            format!("Stopped an agent on this Mac's node ({outcome})"),
+            audit::Actor {
+                name: host,
+                kind: "person".into(),
+                id: None,
+            },
+        );
+        fact.link = Some(format!("node-agent:{agent}"));
+        if let Err(e) = audit::record(b.store().dir(), &id, &[fact]) {
+            applog::write(&format!("audit log for {id} not written: {e}"));
+        }
+        Ok(outcome)
     })
     .await
 }
@@ -7260,6 +7393,12 @@ pub fn run() {
         )
     };
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
+    // This Mac's node runs agents of its own: one key stops them too, from launch on.
+    let follower = node_local::Follower::new(yoked::contract::dir(&store::home()));
+    if stop.is_stopped() {
+        follower.set(true);
+    }
+    stop.subscribe(move |stopped| follower.set(stopped));
     let cleanup_bridge = Arc::clone(&bridge);
     let cleanup_stop = Arc::downgrade(&stop);
     stop.subscribe(move |stopped| {
@@ -7816,6 +7955,7 @@ pub fn run() {
             account_add,
             account_sign_in_again,
             account_remove,
+            account_stop_token,
             account_meter_on,
             account_trust,
             account_pending_done,
@@ -7829,6 +7969,7 @@ pub fn run() {
             account_signin_cancel,
             set_auto_update,
             set_switch_at,
+            set_move_paused,
             set_backlog_sweep,
             agent_sessions,
             set_agent_sessions,
@@ -7857,11 +7998,14 @@ pub fn run() {
             agent_answer,
             agent_retire,
             agent_hire,
+            node_agent_start,
+            node_agent_stop,
             agent_models,
             agent_move_paused,
             agent_last_move,
             agent_move_plan,
             agent_move_back,
+            agent_keep_paused,
             agent_instructions,
             agent_instructions_set,
             agent_autonomy,

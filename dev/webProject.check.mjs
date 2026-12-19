@@ -1,0 +1,192 @@
+// npm run build:web && node dev/webProject.check.mjs [evidence/web/project]
+// Someone with only an email address, start to finish: invited, signed in at app.yoke.is, joined, and at
+// work in a project that is on the server, in Chromium and WebKit at desktop and phone width. The web app
+// is the built one and the relay is the real Worker under `wrangler dev`, both on their production
+// addresses; only Clerk is stood in for. YOKE_RELAY_DIR runs another checkout's relay/.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { extname, join, resolve, sep } from 'node:path';
+import { chromium, webkit } from 'playwright-core';
+import worker, { WEB_ORIGINS } from '../web/worker.mjs';
+
+const dist = resolve('dist-web'), relayDir = resolve(process.env.YOKE_RELAY_DIR ?? 'relay');
+const out = process.argv[2] ?? 'evidence/web/project';
+const { relay, issuer } = WEB_ORIGINS.production;
+const app = 'https://app.yoke.is';
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json' };
+const env = { RELAY_ORIGIN: relay, CLERK_ISSUER: issuer, CLERK_CLIENT_ID: 'project-client', ASSETS: { async fetch(request) {
+  const file = resolve(dist, `.${decodeURIComponent(new URL(request.url).pathname)}`);
+  if (!file.startsWith(`${dist}${sep}`)) return new Response('Not found', { status: 404 });
+  try { return new Response(await readFile(file), { headers: { 'content-type': types[extname(file)] ?? 'application/octet-stream' } }); }
+  catch { return new Response('Not found', { status: 404 }); }
+} } };
+
+const dir = await mkdtemp(join(tmpdir(), 'yoke-web-project-'));
+const children = [];
+let log = '';
+const run = (command, args) => {
+  const child = spawn(command, args, { cwd: relayDir, detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  for (const s of [child.stdout, child.stderr]) s.on('data', c => { log += c; });
+  children.push(child);
+};
+const freePort = async () => {
+  const probe = createServer();
+  await new Promise(r => probe.listen(0, '127.0.0.1', r));
+  const { port } = probe.address();
+  await new Promise(r => probe.close(r));
+  return port;
+};
+async function until(what, check) {
+  for (let i = 0; i < 300; i++) {
+    const got = await check().catch(() => undefined);
+    if (got) return got;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  throw new Error(`timed out waiting for ${what}\n${log.slice(-4000)}`);
+}
+
+const [port, clerkPort] = [await freePort(), await freePort()];
+const local = `http://127.0.0.1:${port}`;
+const api = async (who, method, path, body) => {
+  const r = await fetch(`${local}/api/${path}`, { method, headers: { authorization: `Bearer ${who.token}` }, ...(body && { body: JSON.stringify({ id: randomUUID(), ...body }) }) });
+  const text = await r.text();
+  assert.ok(r.ok, `${method} ${path}: ${r.status} ${text}`);
+  return text ? JSON.parse(text) : {};
+};
+
+/** A project Hana made, with tasks, a channel and some talk in it, and Vera's address invited. */
+async function project(host, role) {
+  const { room } = await api(host, 'POST', 'rooms', { org: host.org, guest_scope: 'project' });
+  const at = `projects/${room}`;
+  const { tasks, comments } = await api(host, 'POST', `${at}/import`, { tasks: [], first: true });
+  await api(host, 'POST', `${at}/import/finish`, { tasks, comments });
+  await api(host, 'PATCH', `${at}/name`, { name: 'Garden' });
+  for (const t of [{ title: 'Order the seeds', priority: 1 }, { title: 'Plan the beds', priority: 2 }]) await api(host, 'POST', `${at}/tasks`, t);
+  const { id: design } = await api(host, 'POST', `${at}/channels`, { name: 'Design' });
+  await api(host, 'POST', `${at}/messages`, { text: 'Welcome. The beds go in on Monday.', channel: 'general' });
+  await api(host, 'POST', `${at}/messages`, { text: 'Drawings go here.', channel: design });
+  await api(host, 'POST', `${at}/invites`, { email: 'vera@example.com', role });
+  return { room, at, design };
+}
+
+async function browserFor(type, viewport, who) {
+  const browser = await type.launch();
+  const context = await browser.newContext({ viewport });
+  const problems = [];
+  const cors = { 'access-control-allow-origin': app, 'access-control-allow-headers': 'authorization, content-type', 'access-control-allow-methods': 'GET, POST, OPTIONS' };
+  await context.routeWebSocket(url => url.href.startsWith(relay.replace('https', 'wss')), ws => {
+    const up = new WebSocket(ws.url().replace(relay.replace('https', 'wss'), local.replace('http', 'ws')));
+    const queue = [];
+    ws.onMessage(m => up.readyState === 1 ? up.send(m) : queue.push(m));
+    up.onopen = () => queue.splice(0).forEach(m => up.send(m));
+    up.onmessage = e => ws.send(e.data);
+    up.onclose = e => ws.close({ code: e.code === 1006 ? 1011 : e.code, reason: e.reason });
+    ws.onClose(() => up.close());
+  });
+  await context.route('**/*', async route => {
+    const request = route.request(), url = new URL(request.url());
+    if (url.origin === app) {
+      const r = await worker.fetch(new Request(url, { method: request.method() }), env);
+      return route.fulfill({ status: r.status, headers: Object.fromEntries(r.headers), body: Buffer.from(await r.arrayBuffer()) });
+    }
+    // yoke.is's sign-in page is checked in webArrival.check.mjs. Here it passes straight on to the OAuth step.
+    if (url.origin === relay && url.pathname === '/sign-in')
+      return route.fulfill({ contentType: 'text/html', body: `<script>location.replace(${JSON.stringify([...url.searchParams.values()].find(v => v.startsWith(issuer)) ?? app)})</script>` });
+    if (url.origin === relay) {
+      const body = request.postDataBuffer();
+      const r = await fetch(local + url.pathname + url.search, { method: request.method(), headers: { ...request.headers(), origin: app }, ...(body && { body }) });
+      return route.fulfill({ status: r.status, headers: Object.fromEntries([...r.headers].filter(([k]) => !/^content-(encoding|length)|^transfer/.test(k))), body: Buffer.from(await r.arrayBuffer()) });
+    }
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    if (url.origin === issuer && url.pathname === '/oauth/authorize') {
+      const back = new URL(url.searchParams.get('redirect_uri'));
+      back.searchParams.set('state', url.searchParams.get('state')); back.searchParams.set('code', 'code');
+      return route.fulfill({ contentType: 'text/html', body: `<script>location.replace(${JSON.stringify(back.href)})</script>` });
+    }
+    if (url.origin === issuer && url.pathname === '/oauth/token') return route.fulfill({ headers: cors, json: { access_token: who.token, refresh_token: 'refresh', expires_in: 3600 } });
+    if (url.origin === issuer && url.pathname === '/oauth/userinfo') return route.fulfill({ headers: cors, json: { sub: JSON.parse(Buffer.from(who.token.split('.')[1], 'base64url')).sub, name: 'Vera Visitor' } });
+    if (url.origin === issuer) return route.fulfill({ headers: cors, json: {} });
+    problems.push(`unexpected request: ${url.origin}${url.pathname}`);
+    return route.abort();
+  });
+  const page = await context.newPage();
+  page.on('pageerror', e => problems.push(e.message));
+  return { browser, page, problems };
+}
+
+async function check(name, type, viewport, host, visitor) {
+  const size = `${viewport.width}x${viewport.height}`;
+  const p = await project(host, 'collaborator');
+  const { browser, page, problems } = await browserFor(type, viewport, visitor);
+  const shot = what => page.screenshot({ path: `${out}/${name}-${size}-${what}.png` });
+  const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing is wider than the window');
+  const chat = page.locator('.thread, .messages, main').first();
+  try {
+    await page.goto(app);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('button', { name: 'Log in', exact: true }).click();
+    const invite = page.locator('.web-invites');
+    await invite.getByText('Hana Host invited you to Garden as a Collaborator.').waitFor({ timeout: 20_000 });
+    await fits(); await shot('1-invited');
+    await invite.getByRole('button', { name: 'Join Garden' }).click();
+    await chat.getByText('Welcome. The beds go in on Monday.').waitFor({ timeout: 20_000 });
+    await invite.waitFor({ state: 'detached' });
+
+    const composer = page.locator('.vc-box [contenteditable]').first();
+    await composer.fill('Hello from a browser'); await composer.press('Enter');
+    await until('the message on the server', async () => (await api(host, 'GET', `${p.at}/channels/general/messages`)).messages.some(m => m.data.text === 'Hello from a browser'));
+    await page.locator('.msg.me:not(.pending)').getByText('Hello from a browser').waitFor();
+    // What someone else writes shows without a reload.
+    await api(host, 'POST', `${p.at}/messages`, { text: 'Good to have you here.', channel: 'general' });
+    await chat.getByText('Good to have you here.').waitFor();
+    assert.equal(await page.getByText(/Waiting for|Not filed yet/).count(), 0, 'a message to people waits on nobody');
+    await fits(); await shot('2-chat');
+
+    await page.locator(`[data-channel="${p.design}"]`).click();
+    await chat.getByText('Drawings go here.').waitFor();
+    assert.equal(await page.getByText('Hello from a browser').count(), 0);
+    await fits(); await shot('3-channel');
+
+    await page.getByRole('button', { name: 'Board', exact: true }).first().click();
+    await page.getByText('Order the seeds').first().waitFor();
+    await api(host, 'POST', `${p.at}/tasks`, { title: 'Water the lawn' });
+    await page.getByText('Water the lawn').first().waitFor();
+    await fits(); await shot('4-board');
+
+    // A new window has it under the person's own projects, on this account alone.
+    await page.reload();
+    await page.getByText('Garden').first().waitFor({ timeout: 20_000 });
+
+    await api(host, 'DELETE', `${p.at}/members/user_visitor`);
+    await page.getByText("You're no longer in Garden.").waitFor({ timeout: 20_000 });
+    assert.equal(await page.getByText('Welcome. The beds go in on Monday.').count(), 0);
+    await shot('5-removed');
+    assert.deepEqual(problems, []);
+    console.log(`${name} ${size}: invited, joined, chat, channel, board, reload and removal passed.`);
+  } catch (e) { await shot('failed').catch(() => {}); throw Object.assign(e, { message: `${name} ${size}: ${e.message}\n${problems.join('\n')}` }); } finally { await browser.close(); }
+}
+
+await mkdir(out, { recursive: true });
+try {
+  run(process.execPath, ['scripts/fake-clerk.mjs', dir, String(clerkPort)]);
+  const [host, visitor] = await until('the stand-in Clerk', () => Promise.all(['host.json', 'visitor.json'].map(async f => JSON.parse(await readFile(join(dir, f), 'utf8')))));
+  run(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'dev', '--env=', '--env-file', join(dir, 'relay.env'), '--port', String(port), '--ip', '127.0.0.1', '--persist-to', join(dir, 'state'), '--show-interactive-dev-session=false']);
+  await until('the relay', async () => (await fetch(`${local}/api/health`)).ok);
+  const only = process.env.ONLY;
+  let first = true;
+  for (const [name, type] of Object.entries({ chromium, webkit }))
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }])
+      if (!only || only === `${name}-${viewport.width}`) {
+        // One person asks for their projects in every round, and the relay takes 10 asks a minute.
+        if (!first) await new Promise(r => setTimeout(r, 61_000));
+        first = false;
+        await check(name, type, viewport, host, visitor);
+      }
+} catch (e) { console.error(e.stack); console.error(log.slice(-1500)); process.exitCode = 1; } finally {
+  for (const c of children) { try { process.kill(-c.pid, 'SIGTERM'); } catch { /* already gone */ } }
+  await rm(dir, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+}
