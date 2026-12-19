@@ -41,6 +41,8 @@ export async function createWebClient(config: WebAuthConfig, authEnv: WebAuthEnv
   let selectedInvite: string | null = null;
   const invoke = async <T = unknown>(cmd: string, args: Record<string, unknown> = {}): Promise<T> => {
     if (cmd === 'take_join_link') { const link = joinLink; joinLink = null; return link as T; }
+    // An invite link being opened comes before the project last open here.
+    if (cmd === 'app_mode' && joinLink) return bridge.invoke<T>(cmd, { ...args, stay: true });
     if (cmd === 'web_prepare_invite') {
       selectedInvite = null;
       const link = String(args.link).trim();

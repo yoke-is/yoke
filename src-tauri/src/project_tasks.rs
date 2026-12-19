@@ -701,6 +701,7 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
         if !differs && said.is_empty() {
             continue;
         }
+        own_ids(&task.id, &mut said, &here);
         if differs {
             let forced = match held {
                 Some(held) if changed => !versions(&ask()?, &names)?.iter().any(|v| v.same(held)),
@@ -781,6 +782,34 @@ fn comment_of(e: &Value, names: &BTreeMap<String, String>) -> Value {
     let name = names.get(by).map(String::as_str);
     let author = e["agent"].as_str().or(name).unwrap_or(by);
     json!({ "author": author, "text": said["text"], "created_at": utc(e["at"].as_u64().unwrap_or_default()) })
+}
+
+/// Give each comment in `said` that bd already holds under another task (one renamed in bd) an
+/// id of its own. bd 1.4 makes a comment's id from the task it was first written on and keeps it
+/// through a rename, and ids are unique across tasks, so putting it back on its first task
+/// otherwise fails as a duplicate. The id comes from the comment and the tasks that hold it, so
+/// the next mirror gives the same one, and a second rename a new one.
+fn own_ids(task: &str, said: &mut [Value], here: &BTreeMap<String, Task>) {
+    use sha2::{Digest, Sha256};
+    for c in said.iter_mut() {
+        let holders: Vec<&str> = (here.values())
+            .filter(|t| t.id != task && t.comments.iter().any(|h| same_comment(h, c)))
+            .map(|t| t.id.as_str())
+            .collect();
+        if holders.is_empty() {
+            continue;
+        }
+        let h = Sha256::digest(format!("{task}\n{c}\n{}", holders.join("\n")));
+        let x: String = h[..16].iter().map(|b| format!("{b:02x}")).collect();
+        c["id"] = json!(format!(
+            "{}-{}-8{}-a{}-{}",
+            &x[..8],
+            &x[8..12],
+            &x[13..16],
+            &x[17..20],
+            &x[20..32]
+        ));
+    }
 }
 
 /// Whether bd's comment `held` is the server's `c`. Its author may have a new name since, and bd still has

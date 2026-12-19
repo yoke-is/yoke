@@ -14,7 +14,11 @@ use std::time::Duration;
 /// The key kitchen's releases are signed with (the one kitchen's own updater trusts).
 const KITCHEN_KEY: &str = "RWSedcUWMQFtSqUudjZcwrlSNZhdpiJg41KYmGVXvc9oR1B8+ww7f4eF";
 const KITCHEN_RELEASES: &str = "https://github.com/plow-pbc/kitchen/releases/latest/download";
-const BD_RELEASES: &str = "https://github.com/gastownhall/beads/releases/latest/download";
+/// The bd setup installs: the one CI runs the read-only bd copy's tests against. A newer bd can
+/// change what that copy depends on (bd 1.4 refuses writes and keys comments differently from
+/// 1.2), so move it only with CI's.
+const BD_VERSION: &str = "1.4.0";
+const BD_RELEASES: &str = "https://github.com/gastownhall/beads/releases/download/v";
 const CLAUDE_INSTALLER: &str = "curl -fsSL https://claude.ai/install.sh | bash";
 /// Where claude and tmux are looked for after kitchen's own folder.
 const TOOL_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
@@ -864,10 +868,10 @@ fn bd_asset(sums: &str) -> Option<&str> {
 }
 
 pub fn install_bd(dir: &Path) -> Result<String, String> {
-    let sums = String::from_utf8(get(&format!("{BD_RELEASES}/checksums.txt"))?)
+    let sums = String::from_utf8(get(&format!("{BD_RELEASES}{BD_VERSION}/checksums.txt"))?)
         .map_err(|e| e.to_string())?;
     let asset = bd_asset(&sums).ok_or("bd's release has no build for this Mac")?;
-    let tarball = get(&format!("{BD_RELEASES}/{asset}"))?;
+    let tarball = get(&format!("{BD_RELEASES}{BD_VERSION}/{asset}"))?;
     if Some(sha256(&tarball).as_str()) != sum_for(&sums, asset) {
         return Err(format!("{asset} doesn't match its checksum"));
     }
@@ -993,6 +997,23 @@ mod tests {
             "The swarm runtime's SHA256SUMS isn't signed by its release key"
         );
         assert_eq!(sum_for(&sums, "kitchen-darwin"), None, "whole names only");
+    }
+
+    #[test]
+    fn ci_tests_the_bd_setup_installs() {
+        let ci =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/ci.yml");
+        let ci = std::fs::read_to_string(ci).expect("read .github/workflows/ci.yml");
+        let pins: Vec<&str> = ci
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("BD_VERSION:"))
+            .map(str::trim)
+            .collect();
+        assert_eq!(
+            pins,
+            [BD_VERSION],
+            "ci.yml pins BD_VERSION once, unquoted, to setup.rs's BD_VERSION"
+        );
     }
 
     /// Live: the real releases, verified and run. `cargo test -- --ignored setup::`
