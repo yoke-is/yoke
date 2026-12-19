@@ -33,9 +33,10 @@ try {
     const sent = page.locator('.msg.me').filter({ hasText: below });
     await page.locator('.vc-send').click();
     await sent.last().waitFor();
-    const drawn = await sent.last().evaluate((m) => [...m.querySelectorAll('.md-quote, p')].filter((e) => !e.closest('.md-quote') || e.matches('.md-quote')).map((e) => e.tagName.toLowerCase()));
+    const body = sent.last().locator('.md-quote').locator('xpath=..');
+    const drawn = await body.evaluate((b) => [...b.children].map((e) => e.tagName.toLowerCase()).filter((t) => t === 'p' || t === 'blockquote'));
     console.log(name, drawn);
-    assert.deepEqual(drawn.filter((t) => t === 'blockquote').length, 1, `${name}: one quote in the sent message`);
+    assert.deepEqual(drawn, ['p', 'blockquote', 'p'], `${name}: own words, one quote, own words`);
     assert.equal(await sent.last().locator('.md-quote').evaluate((q) => getComputedStyle(q).borderLeftColor), 'rgb(255, 178, 0)');
     await sent.last().scrollIntoViewIfNeeded();
     await sent.last().screenshot({ path: `${out}/${name}-sent${tag}.png` });

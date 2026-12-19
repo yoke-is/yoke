@@ -134,8 +134,9 @@ const FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
-/** A quote line: up to three spaces, `>`, then one optional space before its words. */
-const QUOTE = /^ {0,3}> ?/;
+/** A quote line: up to three spaces, `>`, then a space before its words or nothing after it. A
+ *  `>` with anything else after it (`>= 5`, a `>>>` prompt) stays text. */
+const QUOTE = /^ {0,3}>(?: |$)/;
 /** Quotes in quotes past this depth stay as their `>` text. */
 const QUOTE_DEPTH = 8;
 
@@ -224,7 +225,14 @@ export function codeRanges(text: string): CodeRange[] {
     const end = start + line.length;
     // A block's lines take their line breaks, so the block draws as one piece.
     const withBreak = Math.min(end + 1, text.length);
-    if (fence) {
+    const quote = !fence && QUOTE.test(line);
+    if (quote) {
+      // A quote line is a paragraph of its own here: the sent message reads its words without the
+      // markers, so a code span reaching over a quote's edge or its markers doesn't show as one.
+      flush();
+      para = { start, end };
+      flush();
+    } else if (fence) {
       const closes = closesCodeFence(line, fence);
       add(start, closes ? end : withBreak, closes ? "tick" : "code");
       if (closes) fence = undefined;
@@ -309,6 +317,12 @@ function parseBlocks(src: string, depth: number): Block[] {
     if (image) {
       flushPara();
       flushList();
+      // A quoted message's pictures aren't this message's own: they show by name, and only the
+      // message's own top-level images are counted, numbered and offered as media.
+      if (depth > 0) {
+        blocks.push({ kind: "p", inline: [{ kind: "text", text: image[1] ? `Picture: ${image[1]}` : "Picture" }] });
+        continue;
+      }
       blocks.push((image[3] ? Number(image[3]) : image[2].length) <= 6 * 1024 * 1024
         ? { kind: "image", alt: image[1], src: image[2] }
         : { kind: "p", inline: [{ kind: "text", text: "Image too large to display." }] });
@@ -321,7 +335,8 @@ function parseBlocks(src: string, depth: number): Block[] {
       const marker = fence[1] ?? "```";
       const body: string[] = [];
       for (i++; i < lines.length && !closesCodeFence(lines[i] ?? "", marker); i++) body.push(lines[i] ?? "");
-      const lang = fence[2] ?? "";
+      // In a quote, code is only code: a pasted text or a page preview there isn't this message's.
+      const lang = depth > 0 ? "" : fence[2] ?? "";
       blocks.push({ kind: "code", text: body.join("\n"), ...(lang ? { lang } : {}) });
       continue;
     }

@@ -127,6 +127,21 @@ describe("@-mentions in the composer", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(call.mock.calls.find(([cmd]) => cmd === "chat_send")?.[1]?.text).toBe("Hello world.\n> I can't approve `held` messages\n> for you.\nAssuming it's fixed.");
   });
+  it("leaves a name in a quote plain, since it asks no one, and draws one below the quote as a pill", async () => {
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    text.value = "> @improver said so\n@improver ok";
+    text.selectionStart = text.selectionEnd = text.value.length;
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    const quote = text.querySelector(".vc-quote")!;
+    expect(quote.textContent).toBe("> @improver said so");
+    expect(quote.querySelectorAll(".vc-mark")).toHaveLength(0);
+    expect([...text.querySelectorAll(".vc-mark")].map((m) => m.textContent)).toEqual(["@improver"]);
+    expect(text.textContent).toBe(text.value);
+  });
   it("quotes words chosen from a message below what's written, as a quote with room to write under it", async () => {
     const { composer, replyQuoting } = await import("./composer");
     const draw = () => document.body.replaceChildren(composer(p as never));

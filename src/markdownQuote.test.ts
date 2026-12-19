@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { parseMarkdown, quoteRanges } from "./markdown";
+import { codeRanges, parseMarkdown, quoteRanges } from "./markdown";
 import { quoteText } from "./replyLogic";
 
 vi.mock("./app", () => ({ call: vi.fn(async () => null) }));
@@ -24,14 +24,23 @@ describe("quotes in a message", () => {
     ]);
   });
 
-  it("take the marker with or without its space, and quote a quote", () => {
-    expect(parseMarkdown(">close\n> > deeper")).toEqual([{ kind: "quote", blocks: [words("close"), { kind: "quote", blocks: [words("deeper")] }] }]);
+  it("take a marker with its space or alone on its line, and quote a quote", () => {
+    expect(parseMarkdown("> close\n>\n> > deeper")).toEqual([{ kind: "quote", blocks: [words("close"), { kind: "quote", blocks: [words("deeper")] }] }]);
   });
 
-  it("leave > in code, mid-line and after four spaces as text", () => {
+  it("leave > in code, mid-line, after four spaces and before anything but a space as text", () => {
+    expect(parseMarkdown(">= 5 passed")).toEqual([words(">= 5 passed")]);
+    expect(parseMarkdown(">>> print(x)")).toEqual([words(">>> print(x)")]);
     expect(parseMarkdown("```\n> not a quote\n```")).toEqual([{ kind: "code", text: "> not a quote" }]);
     expect(parseMarkdown("a > b")).toEqual([words("a > b")]);
     expect(parseMarkdown("    > indented")).toEqual([words("    > indented")]);
+  });
+
+  it("show a quoted message's pictures, pasted texts and page previews as what they are, not as this message's own", () => {
+    expect(parseMarkdown("> ![the chart](yoke-image:abc.1.2.3)\n> ```preview\n> https://x.test\n> ```")).toEqual([
+      { kind: "quote", blocks: [words("Picture: the chart"), { kind: "code", text: "https://x.test" }] },
+    ]);
+    expect(parseMarkdown("![the chart](yoke-image:abc.1.2.3)")).toEqual([{ kind: "image", alt: "the chart", src: "yoke-image:abc.1.2.3" }]);
   });
 
   it("stop reading quotes in quotes past eight deep", () => {
@@ -53,13 +62,21 @@ describe("quotes in a message", () => {
 describe("where a draft's quotes are", () => {
   const show = (s: string) => quoteRanges(s).map((r) => [r.kind, s.slice(r.start, r.end)]);
   it("give each run of > lines once, and each line's marker", () => {
-    expect(show("Hello\n> one\n>two\nafter\n> again")).toEqual([
-      ["quote", "> one\n>two"],
+    expect(show("Hello\n> one\n>\n> two\n>three\n> again")).toEqual([
+      ["quote", "> one\n>\n> two"],
       ["marker", "> "],
       ["marker", ">"],
+      ["marker", "> "],
       ["quote", "> again"],
       ["marker", "> "],
     ]);
+  });
+  it("show code only within one quote line, as the sent message does", () => {
+    const code = (s: string) => codeRanges(s).filter((r) => r.kind === "code").map((r) => s.slice(r.start, r.end));
+    expect(code("> run `npm test` now")).toEqual(["npm test"]);
+    expect(code("`foo\n> bar`")).toEqual([]);
+    expect(code("> `a\n> b`")).toEqual([]);
+    expect(code("> quoted\nthen `ls`")).toEqual(["ls"]);
   });
   it("skip > lines in fenced code", () => {
     expect(show("```\n> code\n```\n> real")).toEqual([["quote", "> real"], ["marker", "> "]]);
