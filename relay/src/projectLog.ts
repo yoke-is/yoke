@@ -143,6 +143,27 @@ function checked(body: Fields, allowed: typeof TASK_FIELDS): Fields {
   return body;
 }
 
+/** Everything the log keeps. Each table it makes is made here, so erasing the log drops every one. */
+export const LOG_SCHEMA = `
+    CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, agent TEXT, kind TEXT NOT NULL, ref TEXT NOT NULL, data TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS events_by_ref ON events (kind, ref, seq);
+    CREATE TABLE IF NOT EXISTS request_ids (id TEXT PRIMARY KEY, by TEXT NOT NULL, at INTEGER NOT NULL, answer TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS request_ids_by_time ON request_ids (at);
+    CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, task TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS import_tasks (id TEXT PRIMARY KEY, task TEXT NOT NULL, comments INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT NOT NULL, agents TEXT, people TEXT);
+    CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT, taken INTEGER);
+    CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
+`;
+
+/** The tables `LOG_SCHEMA` makes. */
+export const logTables = () => [...LOG_SCHEMA.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/gi)].map((m) => m[1]);
+
+/** Erases a project's log: every table its schema makes goes, and the room's own tables stay. */
+export function eraseLog(sql: SqlStorage) {
+  for (const table of logTables()) sql.exec(`DROP TABLE IF EXISTS "${table}"`);
+}
+
 export class ProjectLog {
   private sql: SqlStorage;
   /** Events of the write under way, told to clients once it is stored. */
@@ -151,17 +172,7 @@ export class ProjectLog {
   /** `host` is the project's creator, who reads every channel. */
   constructor(private storage: DurableObjectStorage, private env: LogEnv, private host: string, private publish: (event: Event) => void) {
     this.sql = storage.sql;
-    this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, agent TEXT, kind TEXT NOT NULL, ref TEXT NOT NULL, data TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS events_by_ref ON events (kind, ref, seq);
-      CREATE TABLE IF NOT EXISTS request_ids (id TEXT PRIMARY KEY, by TEXT NOT NULL, at INTEGER NOT NULL, answer TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS request_ids_by_time ON request_ids (at);
-      CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, task TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS import_tasks (id TEXT PRIMARY KEY, task TEXT NOT NULL, comments INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT NOT NULL, agents TEXT, people TEXT);
-      CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT, taken INTEGER);
-      CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
-    `);
+    this.sql.exec(LOG_SCHEMA);
     // When it was taken. A project log made before the column gets it, and what it holds taken has
     // the whole wait from now, since when it was taken wasn't kept.
     // Asked of the column itself, as room.ts does, since this runs on every wake.
