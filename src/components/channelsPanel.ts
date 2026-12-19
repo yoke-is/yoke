@@ -214,12 +214,14 @@ async function undo(project: string, channel: string) {
   render();
 }
 
+/** The same choice: both every one, or the same ids in any order. */
+const same = (a: readonly string[] | null, b: readonly string[] | null) => (a === null || b === null ? a === b : a.length === b.length && a.every((x) => b.includes(x)));
+
 /** Make `channel` hold the agents, or be for the people, in `list` (every one when null). `undoing`
  *  sets back the last change, which then has no Undo of its own. */
 async function setPart(project: string, channel: string, part: Part, list: string[] | null, undoing = false, shown = false): Promise<string | null> {
   problems.delete(project);
   const now = views.get(project)?.channels.find((c) => c.id === channel)?.[part] ?? null;
-  const same = (a: readonly string[] | null, b: readonly string[] | null) => (a === null || b === null ? a === b : a.length === b.length && a.every((x) => b.includes(x)));
   // Nothing to change: no log line, and the last real change keeps its Undo.
   if (!undoing && same(now, list)) {
     editing = null;
@@ -457,23 +459,30 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
     now.saving = true;
     delete now.error;
     render();
-    const parts: [Part, string[] | null][] = [["people", chosenOf(now.people)], ["agents", chosenOf(now.agents)]];
+    const people = chosenOf(now.people);
+    const parts: [Part, string[] | null][] = [["people", people], ["agents", chosenOf(now.agents)]];
+    // Said only when who can see it really changed before the agents were refused.
+    const peopleChange = !same(channel.people ?? null, people);
     let savedPeople = false;
-    for (const [part, list] of parts) {
-      const why = await setPart(p.id, now.channel, part, list, false, true);
-      if (why) {
-        now.saving = false;
-        now.error = savedPeople ? `Saved who can see it, but not its agents: ${why}` : why;
-        render();
-        return;
+    try {
+      for (const [part, list] of parts) {
+        const why = await setPart(p.id, now.channel, part, list, false, true);
+        if (why) {
+          now.error = savedPeople ? `Saved who can see it, but not its agents: ${why}` : why;
+          return;
+        }
+        if (part === "people") savedPeople = peopleChange;
       }
-      if (part === "people") savedPeople = true;
+      if (settings === now) settings = null;
+    } catch {
+      now.error = "Couldn't save the channel's settings.";
+    } finally {
+      now.saving = false;
+      render();
     }
-    if (settings === now) settings = null;
-    render();
   };
   const form = h("form", { class: "channel-settings-form" }, access, whom, agents,
-    h("div", { class: "channel-settings-actions" }, saveButton(now.saving === true, () => void save()), button("Cancel", closeChannelSettings, "btn channel-settings-cancel")),
+    h("div", { class: "channel-settings-actions" }, saveButton(now.saving === true, () => void save()), cancelButton(now.saving === true)),
     now.error ? h("p", { class: "channel-error", role: "alert" }, now.error) : null);
   form.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -486,6 +495,13 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
 
 function saveButton(saving: boolean, save: () => void): HTMLElement {
   const b = button(saving ? "Saving…" : "Save", save, "btn primary channel-settings-save");
+  if (saving) b.setAttribute("disabled", "");
+  return b;
+}
+
+/** Cancel waits while a save is under way: what has been sent can't be called back. */
+function cancelButton(saving: boolean): HTMLElement {
+  const b = button("Cancel", closeChannelSettings, "btn channel-settings-cancel");
   if (saving) b.setAttribute("disabled", "");
   return b;
 }

@@ -534,4 +534,57 @@ describe("a channel's settings panel, when things go wrong", () => {
     expect(document.querySelectorAll(".channel-error").length).toBe(1);
     expect(document.querySelector<HTMLButtonElement>(".channel-settings-save")!.disabled).toBe(false);
   });
+
+  it("says who can see it was saved only when it changed and the agents were then refused", async () => {
+    const cooks = [{ name: "ana", label: "Ana" }, { name: "eng1", label: "eng1" }];
+    const drawCooks = () => {
+      const list = panel.channelsPanel(p, turns, new Set(), cooks, people);
+      const side = panel.channelSettingsPanel(p);
+      document.body.replaceChildren(list, ...(side ? [side] : []));
+    };
+    const refuseAgents = () => app.call.mockImplementationOnce(async (cmd: string) => {
+      if (cmd === "channel_agents") throw { kind: "invalid", message: "Choose at least one agent." };
+      return null;
+    });
+    const pickAna = () => {
+      const every = document.querySelector<HTMLInputElement>(".channel-settings-panel .channel-every")!;
+      every.checked = false;
+      every.dispatchEvent(new Event("change"));
+      drawCooks();
+      // eng1 is in no channel yet, so this is a change whatever an earlier test left.
+      const eng = document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-agent[value="eng1"]')!;
+      eng.checked = true;
+      eng.dispatchEvent(new Event("change"));
+    };
+    saved = { channels: [general, launch], placed: {} };
+    panel.choose("p", launch.id);
+    drawCooks();
+    // Only the agents change, and they're refused: nothing else is claimed.
+    document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
+    drawCooks();
+    pickAna();
+    refuseAgents();
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    await flush();
+    drawCooks();
+    expect(document.querySelector(".channel-settings-panel .channel-error")?.textContent).toBe("Choose at least one agent.");
+    // Private for Bo goes through, then the agents are refused: the panel says so.
+    document.querySelector<HTMLButtonElement>(".channel-access-private")!.click();
+    drawCooks();
+    const bo = document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-person[value="m1"]')!;
+    bo.checked = true;
+    bo.dispatchEvent(new Event("change"));
+    app.call.mockImplementationOnce(async (_cmd: string, a?: Record<string, unknown>) => {
+      saved = { ...saved, channels: saved.channels.map((c) => (c.id === a!.channel ? { ...c, people: a!.people as string[] } : c)) };
+      return { view: saved, before: null };
+    });
+    refuseAgents();
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    drawCooks();
+    expect(document.querySelector<HTMLButtonElement>(".channel-settings-cancel")!.disabled).toBe(true);
+    await flush();
+    drawCooks();
+    expect(document.querySelector(".channel-settings-panel .channel-error")?.textContent).toBe("Saved who can see it, but not its agents: Choose at least one agent.");
+    expect(document.querySelector<HTMLButtonElement>(".channel-settings-cancel")!.disabled).toBe(false);
+  });
 });
