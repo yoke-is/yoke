@@ -503,6 +503,45 @@ describe("a channel's settings panel", () => {
     expect(document.querySelector('.channel-row[data-channel="c-launch"] .channel-people')).toBeNull();
     expect([...document.querySelectorAll("button")].some((b) => b.textContent === "Undo change")).toBe(false);
   });
+  it("keeps Undo of who can see it when setting that back is refused after the agents were", async () => {
+    saved = { channels: [general, launch], placed: {} };
+    panel.choose("p", launch.id);
+    drawBoth();
+    document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
+    drawBoth();
+    document.querySelector<HTMLButtonElement>(".channel-access-private")!.click();
+    drawBoth();
+    const bo = document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-person[value="m1"]')!;
+    bo.checked = true;
+    bo.dispatchEvent(new Event("change"));
+    const every = document.querySelector<HTMLInputElement>(".channel-settings-panel .channel-every")!;
+    every.checked = false;
+    every.dispatchEvent(new Event("change"));
+    drawBoth();
+    const ana = document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-agent[value="ana"]')!;
+    ana.checked = true;
+    ana.dispatchEvent(new Event("change"));
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    await flush();
+    drawBoth();
+    const now = () => saved.channels.find((c) => c.id === launch.id) as { people?: string[]; agents?: string[] };
+    const undo = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Undo change");
+    const real = app.call.getMockImplementation()!;
+    app.call.mockImplementationOnce(real).mockImplementationOnce(async () => {
+      throw { message: "The project's Mac didn't answer." };
+    });
+    undo()!.click();
+    await flush();
+    expect([now().people, now().agents]).toEqual([["m1"], undefined]);
+    drawBoth();
+    expect(document.body.textContent).toContain("The project's Mac didn't answer.");
+    expect([undo()?.classList.contains("channel-people-undo"), undo()?.classList.contains("channel-agents-undo")]).toEqual([true, false]);
+    undo()!.click();
+    await flush();
+    expect([now().people, now().agents]).toEqual([undefined, undefined]);
+    drawBoth();
+    expect(undo()).toBeUndefined();
+  });
 });
 
 describe("a channel's settings panel, when things go wrong", () => {

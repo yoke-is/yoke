@@ -221,7 +221,7 @@ const same = (a: readonly string[] | null, b: readonly string[] | null) => (a ==
 
 /** Make `channel` hold the agents, or be for the people, in `list` (every one when null). `undoing`
  *  sets back the last change, which then has no Undo of its own. A change made into `into` joins the
- *  others of the same save, so one Undo sets them all back. */
+ *  others of the same save, which offers them as one Undo once it has finished. */
 async function setPart(project: string, channel: string, part: Part, list: string[] | null, undoing = false, shown = false, into?: Change): Promise<string | null> {
   problems.delete(project);
   const now = views.get(project)?.channels.find((c) => c.id === channel)?.[part] ?? null;
@@ -235,11 +235,8 @@ async function setPart(project: string, channel: string, part: Part, list: strin
     const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) });
     const view = readChannels(r.view);
     if (view) views.set(project, view);
-    if (!undoing) {
-      const change = into ?? { channel, parts: [] };
-      change.parts.push({ part, before: r.before ?? null });
-      changed.set(project, change);
-    }
+    if (into) into.parts.push({ part, before: r.before ?? null });
+    else if (!undoing) changed.set(project, { channel, parts: [{ part, before: r.before ?? null }] });
     editing = null;
   } catch (e) {
     const why = (e as UiError | null)?.message ?? (part === "agents" ? "Couldn't change the channel's agents." : "Couldn't change who the channel is for.");
@@ -259,7 +256,8 @@ async function undoChange(project: string, last: Change) {
   for (let i = last.parts.length - 1; i >= 0; i--) {
     const { part, before } = last.parts[i];
     if (await setPart(project, last.channel, part, before, true)) {
-      if (changed.get(project) === last) changed.set(project, { channel: last.channel, parts: last.parts.slice(0, i + 1) });
+      last.parts.splice(i + 1);
+      render();
       return;
     }
   }
@@ -507,6 +505,8 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
       console.warn("channel settings save failed", e);
       fail("Couldn't save the channel's settings.");
     } finally {
+      // Even a save refused halfway offers Undo of the part it made.
+      if (change.parts.length) changed.set(p.id, change);
       now.saving = false;
       render();
     }
