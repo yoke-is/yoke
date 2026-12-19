@@ -394,7 +394,10 @@ export class Room extends DurableObject<RoomEnv> {
     const owner = this.meta("owner");
     if (!owner) return false;
     if (this.meta("shares_closed")) return true;
-    if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) return false;
+    if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) {
+      // Read again: a deletion that landed while the directory answered counts.
+      return !!this.meta("shares_closed");
+    }
     await this.closeItemShares(owner);
     return true;
   }
