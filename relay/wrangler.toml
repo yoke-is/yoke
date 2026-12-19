@@ -116,7 +116,7 @@ routes = [
   { pattern = "yoke.is/preview-open/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/preview-*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/rooms*", zone_name = "yoke.is" },
-  { pattern = "yoke.is/api/projects/*", zone_name = "yoke.is" },
+  { pattern = "yoke.is/api/projects*", zone_name = "yoke.is" },
   { pattern = "yoke.is/s/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/health", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/orgs/*", zone_name = "yoke.is" },
