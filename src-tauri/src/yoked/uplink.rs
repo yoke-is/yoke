@@ -123,10 +123,10 @@ pub fn uplink_loop(shared: &Shared, quit: &AtomicBool) {
             let s = shared.lock();
             (s.dir().to_path_buf(), s.signer())
         };
-        let paired = Paired::read(&dir);
+        let paired = key.as_ref().ok().and_then(|k| Paired::read(&dir, k));
         let state = match (&paired, &key) {
+            (_, Err(_)) => Some("waiting_for_key"),
             (None, _) => Some("unpaired"),
-            (Some(_), Err(_)) => Some("waiting_for_key"),
             (Some(p), Ok(_)) if revoked.as_ref() == Some(p) => Some("revoked"),
             _ => None,
         };
@@ -234,6 +234,8 @@ fn session(
     quit: &AtomicBool,
     backoff: &mut Backoff,
 ) -> End {
+    // Ends the connection when the node quits or its pairing changes.
+    let over = || quit.load(Ordering::SeqCst) || Paired::read(dir, key).as_ref() != Some(p);
     let mut up: Option<Instant> = None;
     let mut run = || -> Result<End, End> {
         let base = p
@@ -252,7 +254,7 @@ fn session(
         let ping = ms("ping_ms", 15_000).clamp(Duration::from_millis(50), Duration::from_secs(60));
         let dead = ms("offline_ms", 45_000).max(ping * 2);
         set_state(shared, "online", None);
-        follow_loop(shared, dir, p, &mut ws, ping, dead, quit)
+        follow_loop(shared, dir, &mut ws, ping, dead, &over)
     };
     let end = run().unwrap_or_else(|e| e);
     if up.is_some_and(|t| t.elapsed() >= STEADY) {
@@ -284,11 +286,10 @@ fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
 fn follow_loop(
     shared: &Shared,
     dir: &Path,
-    p: &Paired,
     ws: &mut Socket,
     ping: Duration,
     dead: Duration,
-    quit: &AtomicBool,
+    over: &dyn Fn() -> bool,
 ) -> Result<End, End> {
     let mut attached: BTreeMap<String, bool> = BTreeMap::new();
     {
@@ -304,7 +305,7 @@ fn follow_loop(
     }
     let (mut pinged, mut heard) = (Instant::now(), Instant::now());
     loop {
-        if quit.load(Ordering::SeqCst) || Paired::read(dir).as_ref() != Some(p) {
+        if over() {
             let _ = ws.close(None);
             return Ok(End::Again);
         }
