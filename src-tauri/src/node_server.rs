@@ -161,6 +161,13 @@ pub fn hosted_rooms(app_dir: &std::path::Path, server: &str) -> Vec<String> {
 /// [`follow`] on a thread of its own, for a change in this Mac's rooms. The node keeps what it
 /// was told in `follow.json`; one that isn't running is told at the next change or pairing.
 pub fn follow_later(app_dir: std::path::PathBuf) {
+    // A test's rooms are in a temporary folder, but the node is the real one: a test only notes
+    // that it would be told.
+    #[cfg(test)]
+    {
+        TOLD.lock().unwrap_or_else(|e| e.into_inner()).push(app_dir);
+    }
+    #[cfg(not(test))]
     // one-shot: one node.follow, ended by the node's answer or its timeout.
     std::thread::spawn(move || {
         if let Err(e) = follow(&app_dir, &crate::store::home()) {
@@ -173,9 +180,16 @@ pub fn follow_later(app_dir: std::path::PathBuf) {
     });
 }
 
+/// The app folders [`follow_later`] was called for, in tests.
+#[cfg(test)]
+pub static TOLD: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 /// Tell this Mac's node to follow the projects this Mac hosts on the server it is paired with,
-/// so it receives their events. Nothing when it isn't paired.
+/// so it receives their events. Nothing when it isn't paired. One at a time, so an older set
+/// never arrives after a newer one.
 pub fn follow(app_dir: &std::path::Path, home: &std::path::Path) -> Result<(), String> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = crate::yoked::contract::dir(home);
     let Some(paired) = crate::yoked::pairing::Paired::read(&dir) else {
         return Ok(());
