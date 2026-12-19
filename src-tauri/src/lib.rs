@@ -6225,27 +6225,24 @@ fn stream_api(streams: &streams::Streams, project: &str, id: &str) -> Result<rel
 fn end_streams(
     streams: &Arc<streams::Streams>,
     stop: &Arc<stop::Stop>,
-    marked: Result<usize, String>,
+    marked: Result<Vec<(String, String)>, String>,
 ) {
-    match marked {
-        Ok(0) => {}
-        Ok(_) => {
-            let (streams, stop) = (Arc::clone(streams), Arc::clone(stop));
-            // one-shot: one try at each marked stream's end
-            std::thread::spawn(move || {
-                let mut left = false;
-                for (project, id) in streams.unfinished().unwrap_or_default() {
-                    let ended = stream_api(&streams, &project, &id)
-                        .and_then(|api| streams.stop(&project, &id, &api));
-                    left |= !matches!(ended, Ok(None));
-                }
-                if left {
-                    retry_stream_stops(streams, stop);
-                }
-            });
+    let marked = match marked {
+        Ok(m) if m.is_empty() => return,
+        Ok(m) => m,
+        Err(e) => {
+            // Some may have been marked before the save failed: the retry finds any that were.
+            eprintln!("yoke: ending live streams: {e}");
+            return retry_stream_stops(Arc::clone(streams), Arc::clone(stop));
         }
-        Err(e) => eprintln!("yoke: ending live streams: {e}"),
-    }
+    };
+    let (streams, stop) = (Arc::clone(streams), Arc::clone(stop));
+    // one-shot: one try at each marked stream's end
+    std::thread::spawn(move || {
+        if streams.try_ends(&marked, |project, id| stream_api(&streams, project, id)) {
+            retry_stream_stops(streams, stop);
+        }
+    });
 }
 
 /// Start a live stream of project `id` in the room its secret links go to, and give the window

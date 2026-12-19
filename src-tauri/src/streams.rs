@@ -32,6 +32,30 @@ const MEMBERS_ONLY: &str =
 const WIDEN_STOPPED: &str =
     "Everything is stopped. Resume to open this live stream to more people.";
 
+impl<T: StreamApi + ?Sized> StreamApi for &T {
+    fn create_stream(
+        &self,
+        id: &str,
+        visibility: Visibility,
+        hide: bool,
+        level: Level,
+        publish_hash: &str,
+    ) -> Result<(), CreateError> {
+        (**self).create_stream(id, visibility, hide, level, publish_hash)
+    }
+    fn set_stream_visibility(
+        &self,
+        id: &str,
+        visibility: Visibility,
+        publish_secret: Option<&str>,
+    ) -> Result<(), String> {
+        (**self).set_stream_visibility(id, visibility, publish_secret)
+    }
+    fn end_stream(&self, id: &str) -> Result<(), String> {
+        (**self).end_stream(id)
+    }
+}
+
 /// Why the relay didn't make a stream: it answered no, or no answer came, so it may have.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CreateError {
@@ -322,29 +346,47 @@ impl Streams {
 
     /// Mark every stream of `project` to be ended, as when its sharing stops or it is forgotten:
     /// one save, so each is only ever ended from then on, even if Yoke quits first. The ending is
-    /// `unfinished`'s and `stop`'s: the key and secret stay until the relay confirms. Gives how
-    /// many it marked.
-    pub fn end_project(&self, project: &str) -> Result<usize, String> {
+    /// `unfinished`'s and `stop`'s: the key and secret stay until the relay confirms. Gives the
+    /// (project, id) of each it marked.
+    pub fn end_project(&self, project: &str) -> Result<Vec<(String, String)>, String> {
         self.end_where(|s| s.project == project)
     }
 
     /// Mark every stream made in relay room `room` to be ended, as when that room is deleted.
-    pub fn end_in_room(&self, room: &str) -> Result<usize, String> {
+    pub fn end_in_room(&self, room: &str) -> Result<Vec<(String, String)>, String> {
         self.end_where(|s| s.room == room)
     }
 
-    fn end_where(&self, ours: impl Fn(&Saved) -> bool) -> Result<usize, String> {
+    fn end_where(&self, ours: impl Fn(&Saved) -> bool) -> Result<Vec<(String, String)>, String> {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         let mut streams = self.load()?;
-        let mut marked = 0;
+        let mut marked = Vec::new();
         for s in streams.iter_mut().filter(|s| ours(s)) {
             s.stopping = true;
-            marked += 1;
+            marked.push((s.project.clone(), s.id.clone()));
         }
-        if marked > 0 {
+        if !marked.is_empty() {
             self.save(&streams)?;
         }
         Ok(marked)
+    }
+
+    /// Try once to end each of `marked`, through the API `api_for(project, id)` gives for it.
+    /// True when any is still waiting on the relay, or couldn't be tried.
+    pub fn try_ends<A: StreamApi>(
+        &self,
+        marked: &[(String, String)],
+        api_for: impl Fn(&str, &str) -> Result<A, String>,
+    ) -> bool {
+        let mut left = false;
+        for (project, id) in marked {
+            let ended = api_for(project, id).and_then(|api| self.stop(project, id, &api));
+            if let Err(e) = &ended {
+                eprintln!("yoke: ending a live stream: {e}");
+            }
+            left |= !matches!(ended, Ok(None));
+        }
+        left
     }
 
     /// Change who can open stream `id`. Narrowing ends exposure, so it is allowed while everything
@@ -663,7 +705,7 @@ mod tests {
         let other = s
             .create("q", PLACE, Visibility::Members, false, &api, &|| true)
             .unwrap();
-        assert_eq!(s.end_project("p").unwrap(), 2);
+        assert_eq!(s.end_project("p").unwrap().len(), 2);
         // Marked before any call to the relay: a quit now leaves both for the next launch.
         assert!(api.sent.borrow().iter().all(|c| !c.starts_with("DELETE")));
         let states: Vec<_> = s.list("p").unwrap().into_iter().map(|v| v.state).collect();
@@ -694,6 +736,49 @@ mod tests {
     }
 
     #[test]
+    fn the_first_try_ends_only_what_was_marked_and_says_when_one_is_left() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        let one = s
+            .create("p", PLACE, Visibility::Members, false, &api, &|| true)
+            .unwrap();
+        let two = s
+            .create("p", PLACE, Visibility::Members, false, &api, &|| true)
+            .unwrap();
+        // Another project's stop, waiting on the relay: this close leaves it to the retry.
+        let other = s
+            .create("q", PLACE, Visibility::Members, false, &api, &|| true)
+            .unwrap();
+        *api.end_fails.borrow_mut() = true;
+        assert!(s.stop("q", &other.id, &api).unwrap().is_some());
+        *api.end_fails.borrow_mut() = false;
+        api.sent.borrow_mut().clear();
+        let marked = s.end_project("p").unwrap();
+        assert!(!s.try_ends(&marked, |_, _| Ok(&api)));
+        let mut sent = api.sent.borrow().clone();
+        sent.sort();
+        let mut want = vec![format!("DELETE {}", one.id), format!("DELETE {}", two.id)];
+        want.sort();
+        assert_eq!(sent, want);
+        assert_eq!(
+            s.unfinished().unwrap(),
+            vec![("q".to_string(), other.id.clone())]
+        );
+        // An end the relay doesn't confirm, or one that can't be tried, is left for the retry.
+        let three = s
+            .create("p", PLACE, Visibility::Members, false, &api, &|| true)
+            .unwrap();
+        let marked = s.end_project("p").unwrap();
+        *api.end_fails.borrow_mut() = true;
+        assert!(s.try_ends(&marked, |_, _| Ok(&api)));
+        assert!(s.try_ends(&marked, |_, _| Err::<&Fake, _>("signed out".to_string())));
+        assert!(s
+            .unfinished()
+            .unwrap()
+            .contains(&("p".to_string(), three.id)));
+    }
+
+    #[test]
     fn deleting_a_room_marks_only_the_streams_made_in_it() {
         let (_dir, s) = streams();
         let api = Fake::default();
@@ -707,7 +792,10 @@ mod tests {
         let kept = s
             .create("p", elsewhere, Visibility::Members, false, &api, &|| true)
             .unwrap();
-        assert_eq!(s.end_in_room(PLACE.room).unwrap(), 1);
+        assert_eq!(
+            s.end_in_room(PLACE.room).unwrap(),
+            vec![("p".to_string(), here.id.clone())]
+        );
         assert_eq!(
             s.unfinished().unwrap(),
             vec![("p".to_string(), here.id.clone())]
@@ -726,8 +814,7 @@ mod tests {
         *api.unsure.borrow_mut() = true;
         let _ = s.create("p", PLACE, Visibility::Anyone, true, &api, &|| true);
         *api.unsure.borrow_mut() = false;
-        assert_eq!(s.end_project("p").unwrap(), 1);
-        let (project, id) = s.unfinished().unwrap().remove(0);
+        let (project, id) = s.end_project("p").unwrap().remove(0);
         assert_eq!(s.stop(&project, &id, &api).unwrap(), None);
         assert!(s.unfinished().unwrap().is_empty());
     }
