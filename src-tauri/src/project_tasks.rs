@@ -1,6 +1,7 @@
 //! Moves a project's tasks and memories from bd on its creator's Mac to the project server, once, and from then on
 //! keeps bd there as a read-only copy of the server's log. bd refuses direct writes; what gets into it
-//! some other way is put back to what the server says, and named. Nothing in the app calls this yet.
+//! some other way is put back to what the server says, and named. The app doesn't move a project
+//! yet; it uses only [`moved`] and [`remember`], so agents save memories once one has moved.
 
 use crate::exec::{self, Spec};
 use serde_json::{json, Map, Value};
@@ -16,7 +17,7 @@ const BATCH_BYTES: usize = 1_500_000;
 /// The most UTF-16 units the server keeps of one comment.
 const COMMENT_MAX: usize = 1024 * 1024;
 /// The line that makes bd refuse writes, marked so only Yoke's own is ever taken out again.
-const LOCK: &str =
+pub(crate) const LOCK: &str =
     "readonly: true # Yoke: the project server holds these tasks, and bd is a copy of it";
 
 type Row = Map<String, Value>;
@@ -96,8 +97,11 @@ impl Server for Project {
         let unasked = |why: String| Refusal { code: None, why };
         let agent = ureq::AgentBuilder::new().timeout(SERVER_TIMEOUT).build();
         // A write carries an id the server runs once, so one whose answer was lost can go again.
+        // A caller that may send the same write again later names its own.
         let body = body.map(|mut b| {
-            b["id"] = json!(crate::store::new_id());
+            if b.get("id").is_none() {
+                b["id"] = json!(crate::store::new_id());
+            }
             b
         });
         let mut tries = 0;
@@ -783,6 +787,44 @@ fn prepare(bd: &Bd, held: &Task, next: &Task) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Whether the project in `folder` has moved to the server: its bd carries Yoke's read-only line,
+/// so `bd remember` is refused there. It follows a `.beads/redirect` as bd does.
+pub fn moved(folder: &Path) -> bool {
+    let mut beads = folder.join(".beads");
+    if let Ok(to) = std::fs::read_to_string(beads.join("redirect")) {
+        let to = Path::new(to.trim());
+        beads = if to.is_absolute() {
+            to.to_path_buf()
+        } else {
+            folder.join(to)
+        };
+    }
+    std::fs::read_to_string(beads.join("config.yaml"))
+        .is_ok_and(|c| c.lines().any(|l| l.trim_end() == LOCK))
+}
+
+/// Saves `text` under `key` on the project server for `agent`, or forgets the memory under `key`
+/// when `text` is none. `id` names the write, so the same request sent again is run once.
+pub fn remember(
+    server: &dyn Server,
+    id: &str,
+    agent: &str,
+    key: &str,
+    text: Option<&str>,
+) -> Result<(), String> {
+    let body = json!({ "id": id, "agent": agent, "key": key, "text": text });
+    match server.ask("POST", "/memories", Some(body)) {
+        Ok(_) => Ok(()),
+        Err(r) => Err(match r.code.as_deref() {
+            Some("no_memory") => format!("No memory is saved under mem-{key}."),
+            Some("bad_text") => "The project server can't keep a memory that long.".into(),
+            Some("viewer") => "Viewers can't save memories.".into(),
+            Some("tasks_not_here") => "This project's memories aren't on its server yet.".into(),
+            _ => r.why,
+        }),
+    }
 }
 
 #[cfg(test)]

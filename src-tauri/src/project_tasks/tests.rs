@@ -599,3 +599,84 @@ fn a_whole_tracker_moves_to_a_live_server() {
     let refused = bd.run(&["create", "x"], None).unwrap_err();
     assert!(refused.contains("read-only"), "{refused}");
 }
+
+/// Records each write and answers it as `answer` says.
+struct Records {
+    sent: RefCell<Vec<(String, String, Value)>>,
+    answer: Result<Value, Refusal>,
+}
+
+impl Server for Records {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        self.sent
+            .borrow_mut()
+            .push((method.into(), path.into(), body.unwrap_or_default()));
+        self.answer.clone()
+    }
+}
+
+fn records(answer: Result<Value, Refusal>) -> Records {
+    Records {
+        sent: RefCell::default(),
+        answer,
+    }
+}
+
+#[test]
+fn remember_saves_a_memory_on_the_server_as_the_agent_under_the_given_id() {
+    let server = records(Ok(json!({ "key": "deploy-day", "seq": 7 })));
+    remember(
+        &server,
+        "memory-0123456789abcdef",
+        "atlas",
+        "deploy-day",
+        Some("Fridays"),
+    )
+    .unwrap();
+    let sent = server.sent.take();
+    assert_eq!(sent.len(), 1);
+    let (method, path, body) = &sent[0];
+    assert_eq!((method.as_str(), path.as_str()), ("POST", "/memories"));
+    assert_eq!(
+        body,
+        &json!({ "id": "memory-0123456789abcdef", "agent": "atlas", "key": "deploy-day", "text": "Fridays" })
+    );
+}
+
+#[test]
+fn remember_forgets_with_a_null_text_and_names_a_missing_memory() {
+    let server = records(Err(Refusal {
+        code: Some("no_memory".into()),
+        why: "The project server refused (404 no_memory).".into(),
+    }));
+    let why = remember(&server, "memory-0123456789abcdef", "atlas", "gone", None).unwrap_err();
+    assert_eq!(why, "No memory is saved under mem-gone.");
+    assert_eq!(server.sent.take()[0].2["text"], Value::Null);
+}
+
+#[test]
+fn moved_reads_yokes_read_only_line_and_follows_a_redirect() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("p");
+    std::fs::create_dir_all(project.join(".beads")).unwrap();
+    assert!(!moved(&project), "no config: not moved");
+    std::fs::write(project.join(".beads/config.yaml"), "readonly: true\n").unwrap();
+    assert!(
+        !moved(&project),
+        "someone else's read-only line isn't a move"
+    );
+    std::fs::write(
+        project.join(".beads/config.yaml"),
+        format!("issue-prefix: p\n{LOCK}\n"),
+    )
+    .unwrap();
+    assert!(moved(&project));
+
+    let elsewhere = dir.path().join("shared/.beads");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("config.yaml"), format!("{LOCK}\n")).unwrap();
+    let other = dir.path().join("q");
+    std::fs::create_dir_all(other.join(".beads")).unwrap();
+    std::fs::write(other.join(".beads/redirect"), "../shared/.beads\n").unwrap();
+    assert!(moved(&other));
+}

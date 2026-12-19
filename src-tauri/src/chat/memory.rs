@@ -1,0 +1,314 @@
+//! An agent's memory request: once a project has moved to its server, bd there refuses
+//! `bd remember`, so an agent asks Yoke through the outbox and Yoke saves or forgets the memory on
+//! the server with the host's sign-in, naming the agent. The chat says how each request ended.
+
+use super::*;
+use sha2::{Digest, Sha256};
+
+/// The first line of an outbox file that is an agent's memory request.
+pub(super) const MARKER: &str = "<!-- yoke:memory -->";
+
+/// A memory request, as its outbox file states it after the marker: `text` to save, or `forget`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    from: String,
+    key: String,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    forget: bool,
+}
+
+/// Saves `text` under `key` for `agent`, or forgets `key` when `text` is none, as one write named by
+/// `id`. Errs with what to tell the chat.
+pub(super) type Save<'a> =
+    dyn Fn(&str, &str, &str, Option<&str>) -> std::result::Result<(), String> + 'a;
+
+/// The request id for an outbox file: the same file read again is the same write.
+fn request_id(project: &str, post: &Outgoing) -> String {
+    let mut h = Sha256::new();
+    for part in [project, &post.file, &post.text] {
+        h.update(part.as_bytes());
+        h.update([0]);
+    }
+    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    format!("memory-{}", &hex[..40])
+}
+
+impl Threads {
+    /// Carries out an agent's memory request from `project`'s outbox and says in `thread` how it
+    /// ended. `known` says whether its `from` is an agent of the project (`agent::member`); an error
+    /// is "couldn't check", returned so the file waits for the next read.
+    pub(super) fn agent_memory(
+        &self,
+        thread: &str,
+        project: &str,
+        post: &Outgoing,
+        known: &dyn Fn(&str) -> io::Result<bool>,
+        save: &Save,
+    ) -> Result<()> {
+        let note = format!("memory-{}", post.file);
+        let said = match post
+            .text
+            .strip_prefix(MARKER)
+            .map(|b| serde_json::from_str::<Request>(b.trim()))
+        {
+            Some(Ok(r)) => {
+                let from = r.from.trim().to_string();
+                let key = r.key.trim().to_string();
+                let text = r.text.filter(|t| !t.trim().is_empty());
+                if from.is_empty() || !known(&from)? {
+                    "Not saved: a memory request came from someone who isn't an agent of this project.".to_string()
+                } else if !crate::beads::is_memory_key(&key) {
+                    format!("Not saved: @{from} asked for a memory under a key Yoke can't use. Keys are lowercase letters, digits, - . _")
+                } else {
+                    match (text, r.forget) {
+                        (Some(text), false) => {
+                            match save(&request_id(project, post), &from, &key, Some(&text)) {
+                                Ok(()) => format!("Saved mem-{key} for @{from}."),
+                                Err(why) => format!("Not saved: mem-{key} for @{from}. {why}"),
+                            }
+                        }
+                        (None, true) => match save(&request_id(project, post), &from, &key, None) {
+                            Ok(()) => format!("Forgot mem-{key} for @{from}."),
+                            Err(why) => format!("Not forgotten: mem-{key} for @{from}. {why}"),
+                        },
+                        _ => format!("Not saved: @{from}'s memory request needs either text or \"forget\": true."),
+                    }
+                }
+            }
+            _ => "Not saved: a memory request in this project's outbox isn't one Yoke can read."
+                .to_string(),
+        };
+        self.agent_note(thread, &note, &said)
+    }
+}
+
+/// The server of `project`, whose room this Mac keeps, asked with the signed-in person's token.
+/// Errs unless the project kept its memories in bd and has moved, so nothing goes to a server that
+/// doesn't hold them.
+pub(super) fn server_of(
+    dir: &Path,
+    project: &str,
+    brief: &crate::storage::Brief,
+) -> std::result::Result<crate::project_tasks::Project, String> {
+    if !brief.server_memory {
+        return Err("This project's memories aren't on its server.".into());
+    }
+    #[derive(Deserialize)]
+    struct Saved {
+        relay: String,
+        room: String,
+    }
+    let saved = crate::store::read_json::<Saved>(&crate::room::path(dir, project))
+        .ok()
+        .flatten()
+        .ok_or("This Mac doesn't keep the project's room, so Yoke can't reach its server.")?;
+    let token: crate::relay::Token =
+        std::sync::Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()));
+    Ok(crate::project_tasks::Project::new(
+        &saved.relay,
+        &saved.room,
+        token,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    type Calls = RefCell<Vec<(String, String, String, Option<String>)>>;
+
+    fn post(file: &str, body: &str) -> Outgoing {
+        Outgoing {
+            file: file.into(),
+            text: format!("{MARKER}\n{body}\n"),
+        }
+    }
+
+    fn notes(t: &Threads) -> Vec<String> {
+        t.load("P")
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Posted { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn run(t: &Threads, post: &Outgoing, calls: &Calls, answer: std::result::Result<(), String>) {
+        let atlas = |name: &str| Ok(name == "atlas");
+        let save = |id: &str, agent: &str, key: &str, text: Option<&str>| {
+            calls.borrow_mut().push((
+                id.into(),
+                agent.into(),
+                key.into(),
+                text.map(str::to_string),
+            ));
+            answer.clone()
+        };
+        t.agent_memory("P", "P", post, &atlas, &save).unwrap();
+    }
+
+    #[test]
+    fn an_agent_saves_a_memory_and_the_chat_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Threads::new(dir.path());
+        let calls = Calls::default();
+        let p = post(
+            "memory.a1.md",
+            r#"{"from":"atlas","key":"deploy-day","text":"We deploy on Fridays (said by Pat)"}"#,
+        );
+        run(&t, &p, &calls, Ok(()));
+        let calls = calls.take();
+        assert_eq!(calls.len(), 1);
+        let (id, agent, key, text) = &calls[0];
+        assert!(id.starts_with("memory-") && id.len() <= 64, "{id}");
+        assert_eq!((agent.as_str(), key.as_str()), ("atlas", "deploy-day"));
+        assert_eq!(text.as_deref(), Some("We deploy on Fridays (said by Pat)"));
+        assert_eq!(notes(&t), ["Saved mem-deploy-day for @atlas."]);
+    }
+
+    #[test]
+    fn an_agent_forgets_a_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Threads::new(dir.path());
+        let calls = Calls::default();
+        let p = post(
+            "memory.f1.md",
+            r#"{"from":"atlas","key":"deploy-day","forget":true}"#,
+        );
+        run(&t, &p, &calls, Ok(()));
+        assert_eq!(calls.take()[0].3, None);
+        assert_eq!(notes(&t), ["Forgot mem-deploy-day for @atlas."]);
+    }
+
+    #[test]
+    fn the_same_file_read_again_is_the_same_write_and_one_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Threads::new(dir.path());
+        let calls = Calls::default();
+        let p = post("memory.a1.md", r#"{"from":"atlas","key":"k","text":"v"}"#);
+        run(&t, &p, &calls, Ok(()));
+        run(&t, &p, &calls, Ok(()));
+        let calls = calls.take();
+        assert_eq!(calls[0].0, calls[1].0);
+        assert_eq!(notes(&t).len(), 1);
+        let other = post("memory.a2.md", r#"{"from":"atlas","key":"k","text":"v"}"#);
+        assert_ne!(request_id("P", &p), request_id("P", &other));
+    }
+
+    #[test]
+    fn a_refusal_is_named_and_nothing_is_claimed() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Threads::new(dir.path());
+        let calls = Calls::default();
+        let p = post(
+            "memory.f2.md",
+            r#"{"from":"atlas","key":"gone","forget":true}"#,
+        );
+        run(
+            &t,
+            &p,
+            &calls,
+            Err("No memory is saved under mem-gone.".into()),
+        );
+        assert_eq!(
+            notes(&t),
+            ["Not forgotten: mem-gone for @atlas. No memory is saved under mem-gone."]
+        );
+    }
+
+    #[test]
+    fn what_isnt_a_clear_request_from_an_agent_here_saves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Threads::new(dir.path());
+        let calls = Calls::default();
+        for (file, body) in [
+            ("m1.md", r#"{"from":"mallory","key":"k","text":"v"}"#),
+            ("m2.md", r#"{"from":"atlas","key":"Bad Key","text":"v"}"#),
+            (
+                "m3.md",
+                r#"{"from":"atlas","key":"k","text":"v","forget":true}"#,
+            ),
+            ("m4.md", r#"{"from":"atlas","key":"k"}"#),
+            (
+                "m5.md",
+                r#"{"from":"atlas","key":"k","text":"v","extra":1}"#,
+            ),
+            ("m6.md", "not json"),
+        ] {
+            run(&t, &post(file, body), &calls, Ok(()));
+        }
+        assert!(calls.take().is_empty());
+        let n = notes(&t);
+        assert_eq!(n.len(), 6, "{n:?}");
+        assert!(n.iter().all(|s| s.starts_with("Not saved:")), "{n:?}");
+    }
+
+    /// AD's memory request read from the outbox of a project in `folder` on the rig's other Mac: the notes it left in the
+    /// thread, and whether the file is still waiting.
+    fn from_the_outbox(folder: &std::path::Path) -> (Vec<String>, bool) {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "ad", folder.to_str().unwrap());
+        let p = rig.bridge.store().set_chief(&p.id, "AD").unwrap();
+        let t = Threads::new(rig.bridge.store().dir());
+        let out = rig.dir.path().join(".yoke/outbox").join(&p.id);
+        fs::create_dir_all(&out).unwrap();
+        let body = serde_json::json!({"from": "AD", "key": "deploy-day", "text": "Fridays"});
+        fs::write(out.join("memory.a1.md"), format!("{MARKER}\n{body}")).unwrap();
+        t.outbox(&rig.bridge, &p.id).unwrap();
+        let notes = t
+            .load(&p.id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Posted { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        (notes, out.join("memory.a1.md").exists())
+    }
+
+    #[test]
+    fn the_outbox_says_why_an_unmoved_project_saved_nothing_and_takes_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (notes, waiting) = from_the_outbox(dir.path());
+        assert_eq!(
+            notes,
+            ["Not saved: mem-deploy-day for @AD. This project's memories aren't on its server."]
+        );
+        assert!(!waiting);
+    }
+
+    #[test]
+    fn a_moved_project_reaches_its_server_only_through_the_room_this_mac_keeps() {
+        let dir = tempfile::tempdir().unwrap();
+        let moved = crate::storage::Brief {
+            server_memory: true,
+            ..Default::default()
+        };
+        let why = server_of(dir.path(), "P", &moved).err().unwrap();
+        assert!(why.contains("doesn't keep the project's room"), "{why}");
+        let room = crate::room::path(dir.path(), "P");
+        fs::create_dir_all(room.parent().unwrap()).unwrap();
+        fs::write(
+            &room,
+            r#"{"project":"P","relay":"https://relay.example","room":"r1"}"#,
+        )
+        .unwrap();
+        assert!(server_of(dir.path(), "P", &moved).is_ok());
+    }
+
+    #[test]
+    fn no_server_is_asked_for_a_project_that_hasnt_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let why = server_of(dir.path(), "P", &Default::default())
+            .err()
+            .unwrap();
+        assert!(why.contains("aren't on its server"), "{why}");
+    }
+}
