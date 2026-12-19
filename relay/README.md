@@ -30,7 +30,7 @@ npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
-npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/projects/*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
+npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/projects*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/account/photo, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
@@ -443,7 +443,12 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 | `POST /tasks` | 201 `{id, seq}`. Takes `title` and any of `description`, `status`, `issue_type`, `priority`, `assignee`, `labels`, `parent`, `dependencies`, `close_reason`, `defer_until`, `rank` |
 | `PATCH /tasks/<id>` | `{id, seq}`. The same fields. With `if_seq`, 409 `changed` unless that is the task's newest change, so two agents can't both claim it |
 | `POST /tasks/<id>/comments` | 201. Takes `text` |
-| `GET /members` | `{host, members, seq}`: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit. Inviting, admitting and removing stay the creator's, on the room's routes under `/api/rooms/<room id>` |
+| `GET /members` | `{host, members, seq}`: everyone let in, the creator first, each `{id, name, photo, role, admitted, online}`. An Owner also gets `email`, and who is waiting for Admit |
+| `PATCH /name` | An Owner only. Takes `name`, what the project is called in everyone's list. A `project` event |
+| `GET /invites`, `POST /invites`, `DELETE /invites/<id>` | The creator only. Invites to an email address ([below](#your-projects-and-invites-to-an-address)), each `{id, email, role, created}`. `POST` takes `email` and `role`, answers 201 with `emailed`, whether the relay also emailed them, and replaces an earlier invite to that address |
+| `POST /join` | The caller takes the invite to an address of theirs. 201 `{member, name, email, role, admitted}`; 403 `not_invited` |
+| `POST /members/<id>/admit`, `DELETE /members/<id>` | The creator only: as on the room's routes, which the Mac app uses |
+| `POST /leave` | The caller leaves, unless they are the creator (409 `is_host`) |
 | `GET /channels` | `{channels, seq}`: the channels the caller can read, each `{id, name, agents, people}`. `general` is always first and for everyone |
 | `GET /channels/<id>/messages?before=<seq>` | `{messages, more}`: the newest 100 before `before`, as events, oldest first |
 | `POST /messages` | 201 `{id, seq}`. Takes `text`, `channel` (default `general`), `re`, the id of the message it answers, and `to`, `{member, agent}`, to ask an agent of that member's ([Mailbox](#mailbox)). The message's id is the request's |
@@ -467,6 +472,25 @@ Sent again by the same person it answers as it first did and does nothing; from 
 and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `message`,
 `channel` and `request`: `ref` is the channel. `member`: `ref` is who, and `data` is `{role, name?}`, their role now,
 or null when they are no longer let in. What the server does by itself has `by` `server`.
+
+### Your projects, and invites to an address
+
+`GET /api/projects` (no room id) is the caller's own list, `{projects, invites}`. `projects`: each server project they made or
+are in, `{project, name, role, admitted, host}`, `name` null until an Owner names it and `host` the creator's name.
+`invites`: each project an address of theirs is invited to and they haven't joined, the same without `admitted`.
+A project that hasn't moved here isn't in it.
+
+An invite is to an address, not to whoever holds a link: only someone Clerk says has **verified** that address can see
+or take it, primary or not, and it is spent when they do. They are let in at once, with no Admit, unless the creator removed them
+before: then they wait for Admit, as with a single-use link. It stands for 30 days or until withdrawn.
+Addresses are compared in lower case and must be plain ASCII (400 `bad_email`), so no lookalike letter passes for another.
+The room keeps the address until then. The email names the project, who invited them and the web app's address, and
+carries no secret. It counts toward the limits on emailed invite links; past them, or with no Resend key, the
+invite stands and `emailed` is false.
+
+Each person's `Directory` notes which rooms they joined, and one named for each invited address notes which rooms invited it. These only say
+which rooms to ask. Each room then answers from its own members and invites, and a line whose room says no is dropped. Someone who
+joined before the list existed is noted the next time they connect.
 
 ### Mailbox
 
@@ -562,7 +586,8 @@ closes it when the token expires.
 ### Browser guests
 
 Only `https://app.yoke.is` and `https://app-staging.yoke.is` receive CORS access
-on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `DELETE /api/account`.
+on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `/leave`, `DELETE /api/account`, `GET /api/projects`
+and the project server routes under `/api/projects/<room>/`.
 Preflight allows only each route's method and `authorization, content-type`;
 Clerk authentication and room permissions still apply. Other routes, including
 `/api/oauth/token`, have no browser CORS grant. Room sockets reject other Origins;

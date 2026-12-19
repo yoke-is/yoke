@@ -1,17 +1,20 @@
 import { DurableObject } from "cloudflare:workers";
-import { askedOf, ClerkUnavailable, membership, profile, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
+import { askedOf, ClerkUnavailable, inviteAddress, membership, profile, verifyPreviewSession, verifyToken, type ClerkEnv, type Person, type Verified } from "./clerk";
 import type { Directory } from "./mail";
 import { pushAll, type Device, type PushEnv } from "./push";
 import { jsonWithin } from "./body";
 import { EPOCHS_TABLE, ROOM_KEYS_TABLE, announcement, forgetMemberKeys, isDevice, isEpoch, isMember, keyRows, putEpoch, readEpochs, readKeyRows, writeKeyRows } from "./roomKeys";
 import { ProjectLog, Refused, authored, type Answer, type Event, type LogEnv } from "./projectLog";
 import { cleanName } from "./text";
+import { invitedAt } from "./projects";
+import { webAppForRelay } from "./join";
 export { cleanName };
 import {
   LINK_ORIGINS,
   PERSON_SENDS_PER_DAY,
   ROOM_SENDS_PER_DAY,
   ROOM_SENDS_PER_HOUR,
+  addressInviteMail,
   inviteMail,
   isEmail,
   linkSecret,
@@ -163,6 +166,16 @@ interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv {
   DIRECTORY: DurableObjectNamespace<Directory>;
 }
 
+/** Invites to an address, one each, until someone Clerk says owns it joins. No link lets anyone use one. */
+const ADDRESS_INVITES_TABLE =
+  "CREATE TABLE IF NOT EXISTS address_invites (address TEXT PRIMARY KEY, id TEXT NOT NULL, role TEXT NOT NULL, created INTEGER NOT NULL)";
+/** Invites to addresses one project may have waiting. */
+const ADDRESS_INVITES_MAX = 200;
+type AddressInvite = { address: string; id: string; role: RoomRole; created: number };
+
+/** A project as someone in it, or waiting for Admit, sees it in their list. */
+export interface ListedProject { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string }
+
 export function randomToken(bytes = 32): string {
   const b = crypto.getRandomValues(new Uint8Array(bytes));
   return btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -239,6 +252,7 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec(JOIN_REQUESTS_TABLE);
     this.sql.exec(ROOM_KEYS_TABLE);
     this.sql.exec(EPOCHS_TABLE);
+    this.sql.exec(ADDRESS_INVITES_TABLE);
     const table = this.has("SELECT 1 FROM frames LIMIT 0");
     if (table && !this.has("SELECT yjs FROM frames LIMIT 0")) {
       this.ctx.storage.transactionSync(() => {
@@ -326,6 +340,7 @@ export class Room extends DurableObject<RoomEnv> {
       ${JOIN_REQUESTS_TABLE};
       ${ROOM_KEYS_TABLE};
       ${EPOCHS_TABLE};
+      ${ADDRESS_INVITES_TABLE};
     `);
     this.initBacklog();
     this.setMeta("kind", kind);
@@ -743,30 +758,38 @@ export class Room extends DurableObject<RoomEnv> {
     }
     m = pathname.match(/^\/members\/(user_\w+)$/);
     if (m && method === "DELETE") {
-      // Removed until the host admits them again: a reusable link they still hold is refused, and a
-      // new invite only lets them wait for that Admit. Recorded even when they just left, so a
-      // leave that lands first doesn't undo the Remove.
-      this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", m[1]);
-      const had = this.access(m[1]);
-      const n = this.sql.exec("DELETE FROM members WHERE id = ?", m[1]).rowsWritten;
-      // `removed` tells the host's Mac the removal is recorded: a relay from before it wasn't.
-      if (!n) return json({ error: "no_member", removed: true }, 404);
-      this.sql.exec("DELETE FROM people WHERE id = ?", m[1]);
-      forgetMemberKeys(this.sql, m[1]);
-      this.sql.exec(
-        "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1",
-        m[1],
-      );
-      // Every socket of theirs, including one already closing whose client withholds the close reply.
-      for (const ws of this.ctx.getWebSockets()) {
-        if ((ws.deserializeAttachment() as Attachment).member !== m[1]) continue;
-        shut(ws, 4003, "revoked");
-      }
-      this.openLog()?.forget(m[1]);
-      this.noteRole(m[1], had);
-      return new Response(null, { status: 204 });
+      return this.remove(m[1]);
     }
     return error("not_found", 404);
+  }
+
+  /** The host removes someone: out until the host admits them again. A reusable link they still hold
+   *  lets them back in marked `returning`, and a new invite only lets them wait for that Admit.
+   *  Recorded even when they just left, so a leave that lands first doesn't undo the Remove. */
+  private remove(member: string): Response {
+    this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", member);
+    // `removed` tells the host's Mac the removal is recorded: a relay from before it wasn't.
+    if (!this.takeOut(member, 4003, "revoked")) return json({ error: "no_member", removed: true }, 404);
+    return new Response(null, { status: 204 });
+  }
+
+  /** Ends someone's membership and everything the room held of it. False when they had none. */
+  private takeOut(member: string, code: number, reason: string): boolean {
+    const had = this.access(member);
+    if (!this.sql.exec("DELETE FROM members WHERE id = ?", member).rowsWritten) return false;
+    this.sql.exec("DELETE FROM people WHERE id = ?", member);
+    forgetMemberKeys(this.sql, member);
+    this.sql.exec(
+      "DELETE FROM frames WHERE json_extract(frame, '$.from') = ?1 OR json_extract(frame, '$.member') = ?1 OR json_extract(frame, '$.to') = ?1",
+      member,
+    );
+    // Every socket of theirs, including one already closing whose client withholds the close reply.
+    for (const ws of this.ctx.getWebSockets()) {
+      if ((ws.deserializeAttachment() as Attachment).member === member) shut(ws, code, reason);
+    }
+    this.openLog()?.forget(member);
+    this.noteRole(member, had);
+    return true;
   }
 
   /** The project's log, made when the project first uses it. */
@@ -820,6 +843,7 @@ export class Room extends DurableObject<RoomEnv> {
       if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return error("upgrade_required", 426);
       return this.accept("behind");
     }
+    if (path === "/join" && method === "POST") return this.join(request);
     const caller = await this.caller(request);
     if (caller instanceof Response) return caller;
     const read = method === "GET" ? null : await jsonWithin<unknown>(request, MAX_BODY);
@@ -827,6 +851,26 @@ export class Room extends DurableObject<RoomEnv> {
     // No await from here on, so a Remove or a new role that landed meanwhile counts.
     const role = this.access(caller.user);
     if (!role) return error("not_member", 403);
+    const people = /^\/(invites)(?:\/([0-9a-f]{16}))?$|^\/(members)\/(user_\w+)(\/admit)?$/.exec(path);
+    if (people) {
+      if (caller.user !== this.meta("owner")) return error("host_only", 403);
+      const [, invites, invite, , member, admit] = people;
+      if (method === "GET" && invites && !invite) return json({ invites: this.addressInvites().map(({ address, ...i }) => ({ ...i, email: address })) });
+      if (method === "POST" && invites && !invite) return this.inviteAddress(caller, read?.body, new URL(request.url).origin);
+      if (method === "DELETE" && invite) {
+        return this.sql.exec("DELETE FROM address_invites WHERE id = ?", invite).rowsWritten ? new Response(null, { status: 204 }) : error("no_invite", 404);
+      }
+      if (method === "POST" && admit) return this.admit(member);
+      if (method === "DELETE" && member && !admit) return this.remove(member);
+      return error("not_found", 404);
+    }
+    if (path === "/leave" && method === "POST") {
+      if (caller.user === this.meta("owner")) return error("is_host", 409);
+      this.takeOut(caller.user, 4001, "unauthorized");
+      this.forward({ v: 1, from: RELAY, type: "member", body: "", member: caller.user, left: true });
+      await this.schedule();
+      return new Response(null, { status: 204 });
+    }
     try {
       this.log.expire(Date.now());
       const { status, body } = method === "GET"
@@ -877,6 +921,15 @@ export class Room extends DurableObject<RoomEnv> {
     if (route === "POST /requests/stop") return this.log.once(author, id, () => this.log.stopRequests(author, fields));
     const request = /^PATCH \/requests\/([\w-]+)$/.exec(route);
     if (request) return this.log.once(author, id, () => this.log.setRequest(author, request[1], fields));
+    if (route === "PATCH /name") {
+      if (role !== "owner") throw new Refused("owner_only", 403);
+      const name = typeof fields.name === "string" ? cleanName(fields.name) : "";
+      if (!name) throw new Refused("bad_name", 400);
+      return this.log.once(author, id, () => {
+        this.setMeta("name", name);
+        return this.log.rename(author, name);
+      });
+    }
     const channel = /^POST \/channels$|^PATCH \/channels\/([\w-]+)$/.exec(route);
     if (channel) {
       if (role !== "owner") throw new Refused("owner_only", 403);
@@ -893,6 +946,92 @@ export class Room extends DurableObject<RoomEnv> {
     if (!run) throw new Refused("not_found", 404);
     if (!this.meta("tasks_on_server")) throw new Refused("tasks_not_here", 409);
     return this.log.once(author, id, run);
+  }
+
+  /** The invites to addresses still waiting, newest first. */
+  private addressInvites(): AddressInvite[] {
+    return this.sql.exec<AddressInvite>("SELECT * FROM address_invites WHERE created > ? ORDER BY created DESC, rowid DESC", Date.now() - INVITE_KEEP_MS).toArray();
+  }
+
+  /** Invites whoever owns an address, at a role, replacing an earlier invite to it, and emails them
+   *  when the relay can. */
+  private async inviteAddress(caller: { user: string; person: Person }, body: unknown, origin: string): Promise<Response> {
+    // A member of a project that isn't here would be let in to sealed frames with no key to open them.
+    if (!this.meta("tasks_on_server")) return error("tasks_not_here", 409);
+    const { email, role = DEFAULT_ROLE } = (body ?? {}) as { email?: unknown; role?: unknown };
+    const address = inviteAddress(email);
+    if (!address) return error("bad_email", 400);
+    if (!ROOM_ROLES.includes(role as RoomRole)) return error("bad_role", 400);
+    const waiting = this.addressInvites();
+    if (waiting.length >= ADDRESS_INVITES_MAX && !waiting.some((i) => i.address === address)) return error("too_many_invites", 409);
+    const invite = { address, id: randomHex(8), role: role as RoomRole, created: Date.now() };
+    this.sql.exec("INSERT OR REPLACE INTO address_invites (address, id, role, created) VALUES (?, ?, ?, ?)", invite.address, invite.id, invite.role, invite.created);
+    await this.schedule();
+    await invitedAt(this.env, address).noteProject(this.meta("room")!);
+    const app = webAppForRelay(origin);
+    let emailed = false;
+    if (app && this.env.RESEND_API_KEY && (await this.countSend(caller.user, invite.created))) {
+      const mail = addressInviteMail({ inviter: caller.person.name, project: this.meta("name") ?? "", role: invite.role, to: address, app });
+      emailed = (await sendInviteEmail(this.env, { to: address, replyTo: caller.person.email, ...mail })).ok;
+    }
+    return json({ id: invite.id, email: address, role, created: invite.created, emailed }, 201);
+  }
+
+  /** Someone takes the invite to an address of theirs. Clerk's word that the address is verified is
+   *  what lets them in, so there is no Admit to wait for, unless the host removed them before. */
+  private async join(request: Request): Promise<Response> {
+    const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
+    if (!token) return error("unauthorized", 401);
+    if (token.user === this.meta("owner")) return error("is_host", 409);
+    let person: Person | null;
+    let addresses: string[];
+    try {
+      person = await profile(this.env, token.user, token.issuer);
+      addresses = person?.verified ?? [];
+      if (person && this.meta("guest_scope") !== "project") person = await membership(this.env, this.meta("org")!, token.user, token.issuer);
+    } catch (e) {
+      if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
+      throw e;
+    }
+    if (!person) return error("not_member", 403);
+    if (await this.ownerDeleted()) return error("not_invited", 403);
+    // No await from here until they are let in, so a withdrawn invite or a Remove that landed meanwhile counts.
+    const invite = this.addressInvites().find((i) => addresses.includes(i.address));
+    if (!invite) return error("not_invited", 403);
+    this.sql.exec("DELETE FROM address_invites WHERE address = ?", invite.address);
+    return this.letIn(token.user, person, invite, "address");
+  }
+
+  /** This project in `user`'s list. Why not, when it isn't: they aren't in it, or it isn't on the server. */
+  async projectFor(user: string, issuer: string): Promise<ListedProject | "not_member" | "not_here"> {
+    const place = () => user === this.meta("owner") ? { role: "owner" as RoomRole, admitted: 1 }
+      : this.exists() ? this.sql.exec<{ role: RoomRole; admitted: number }>("SELECT role, admitted FROM members WHERE id = ?", user).toArray()[0] : undefined;
+    if (!place() || (await this.ownerDeleted())) return "not_member";
+    if (this.meta("kind") !== "project" || !this.meta("tasks_on_server") || !(await this.person(user, issuer))) return "not_here";
+    const now = place();
+    if (!now) return "not_member";
+    return { project: this.meta("room")!, name: this.meta("name") ?? null, role: now.role, admitted: now.admitted === 1, host: this.hostName() };
+  }
+
+  /** The invite to `address` waiting here, as whoever owns it sees it. */
+  async inviteFor(address: string): Promise<{ project: string; name: string | null; role: RoomRole; host: string } | null> {
+    if (!this.exists() || (await this.ownerDeleted())) return null;
+    const invite = this.exists() && this.addressInvites().find((i) => i.address === address);
+    return invite ? { project: this.meta("room")!, name: this.meta("name") ?? null, role: invite.role, host: this.hostName() } : null;
+  }
+
+  private hostName(): string {
+    return this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", this.meta("owner")!).toArray()[0]?.name ?? "";
+  }
+
+  /** Notes this project in someone's own list. Missing it costs them a line there, never access, and
+   *  it is noted again whenever they connect. */
+  private async listFor(member: string) {
+    try {
+      await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(member)).noteProject(this.meta("room")!);
+    } catch (e) {
+      console.error("listing a project failed:", e);
+    }
   }
 
   /** Passes an event to every client of the log that is up to date; the others get it as they catch up. */
@@ -964,6 +1103,20 @@ export class Room extends DurableObject<RoomEnv> {
     return error(why[written], 409);
   }
 
+  /** Counts an email `user` sends from this room at `now`, unless it is over the room's limits or theirs. */
+  private async countSend(user: string, now: number): Promise<boolean> {
+    const sends = underLimits(JSON.parse(this.meta("email_sends") ?? "[]") as number[], now, ROOM_SENDS_PER_HOUR, ROOM_SENDS_PER_DAY);
+    if (!sends) return false;
+    // Counted before the next await, so requests running at once can't all pass the room's limits.
+    this.setMeta("email_sends", JSON.stringify([...sends, now]));
+    if (await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(user)).countInviteEmail(now, PERSON_SENDS_PER_DAY)) return true;
+    const mine = JSON.parse(this.meta("email_sends") ?? "[]") as number[];
+    const at = mine.lastIndexOf(now);
+    if (at >= 0) mine.splice(at, 1);
+    this.setMeta("email_sends", JSON.stringify(mine));
+    return false;
+  }
+
   /** Email one of this room's live single-use invite links to one address, through Resend. The
    *  address and the link are used for this send only; the room keeps when it sent, for its limits. */
   private async inviteEmail(request: Request, user: string, person: Person): Promise<Response> {
@@ -988,17 +1141,7 @@ export class Room extends DurableObject<RoomEnv> {
       .toArray()[0];
     if (!invite) return error("invite_used_or_unknown", 403);
     const now = Date.now();
-    const sends = underLimits(JSON.parse(this.meta("email_sends") ?? "[]") as number[], now, ROOM_SENDS_PER_HOUR, ROOM_SENDS_PER_DAY);
-    if (!sends) return error("rate_limited", 429);
-    // Counted before the next await, so requests running at once can't all pass the room's limits.
-    this.setMeta("email_sends", JSON.stringify([...sends, now]));
-    if (!(await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(user)).countInviteEmail(now, PERSON_SENDS_PER_DAY))) {
-      const mine = JSON.parse(this.meta("email_sends") ?? "[]") as number[];
-      const at = mine.lastIndexOf(now);
-      if (at >= 0) mine.splice(at, 1);
-      this.setMeta("email_sends", JSON.stringify(mine));
-      return error("rate_limited", 429);
-    }
+    if (!(await this.countSend(user, now))) return error("rate_limited", 429);
     const mail = inviteMail({
       inviter: person.name,
       project: typeof body?.project === "string" ? body.project : "",
@@ -1055,11 +1198,6 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     const member = caller.user;
     if (member === this.meta("owner")) return error("is_host", 409);
-    // Removed by the host: a reusable link lets them back in, as it does anyone who opens it (they
-    // hold its room key already: a removal doesn't change it); a single-use invite lets them wait
-    // for the host's Admit. Either way the mark stays until the host's app takes them in, so the
-    // host hears they're back even after missing this frame.
-    const removed = this.isRemoved(member);
     // Checked again: another redeem or a revoke may have landed while Clerk was being asked.
     // A reusable link stays valid until the host revokes it; a single-use invite is spent here.
     const won = reusable
@@ -1074,22 +1212,34 @@ export class Room extends DurableObject<RoomEnv> {
         member,
       );
     }
-    const changed = this.remember(member, caller.person);
+    return this.letIn(member, caller.person, invite, reusable ? "reusable" : "link");
+  }
+
+  /** Makes `member` a member at their invite's role, let in or waiting for the host's Admit.
+   *  `by`: a single-use `link` waits for Admit, as whoever holds it could have used it. A `reusable`
+   *  one lets in whoever opens it. An `address` is its owner's alone, so it lets them in too. */
+  private async letIn(member: string, person: Person, invite: { id: string; role: RoomRole }, by: "link" | "reusable" | "address"): Promise<Response> {
+    // Removed by the host: a reusable link lets them back in, as it does anyone who opens it (they
+    // hold its room key already: a removal doesn't change it); any other invite lets them wait
+    // for the host's Admit. Either way the mark stays until the host's app takes them in, so the
+    // host hears they're back even after missing this frame.
+    const removed = this.isRemoved(member);
+    const changed = this.remember(member, person);
     this.sql.exec("DELETE FROM join_requests WHERE id = ?", member);
     const role = invite.role;
     const was = this.sql.exec<{ role: RoomRole; admitted: number; invite: string | null }>("SELECT role, admitted, invite FROM members WHERE id = ?", member).toArray()[0];
     // A member redeeming another invite takes the role the host gave that one, up or down. Going up
-    // through a single-use invite (a link meant for someone else, perhaps) waits for the host's Admit
-    // again; going down keeps it. A reusable link adds them at once: the host made it to let in whoever
-    // opens it, and can still remove them.
+    // through a single-use link (meant for someone else, perhaps) waits for the host's Admit
+    // again; going down keeps it.
     const had = this.access(member);
-    const raised = !reusable && !!was && power(role) > power(was.role);
+    const raised = by === "link" && !!was && power(role) > power(was.role);
+    const hold = raised || (removed && by !== "reusable");
     this.sql.exec(
       "INSERT INTO members (id, created, role, invite) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO UPDATE SET role = ?3, invite = ?4, admitted = CASE WHEN ?5 THEN 0 ELSE admitted END",
-      member, Date.now(), role, invite.id, raised || (removed && !reusable) ? 1 : 0,
+      member, Date.now(), role, invite.id, hold ? 1 : 0,
     );
-    const admitted = reusable || (!removed && was?.admitted === 1 && !raised);
-    const { name, email, photo } = caller.person;
+    const admitted = !hold && (by !== "link" || was?.admitted === 1);
+    const { name, email, photo } = person;
     const moved = !was || was.role !== role || admitted !== (was.admitted === 1);
     if (moved) {
       // Their open sockets take the new role at once, and are told it.
@@ -1097,7 +1247,7 @@ export class Room extends DurableObject<RoomEnv> {
         const att = ws.deserializeAttachment() as Attachment;
         const told = att.admitted;
         att.access = role;
-        if (raised && att.admitted) {
+        if (hold && att.admitted) {
           att.admitted = false;
           // On the next Admit, replay only what they didn't get while admitted.
           if (!att.log) att.since = this.seq;
@@ -1119,6 +1269,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member, name, email, role, invite: invite.id, ...(photo && { photo }), ...(admitted && (moved || changed) && { admitted: true }), ...(removed && { returning: true }) });
       await this.schedule();
     }
+    await this.listFor(member);
     return json({ member, name, email, role, admitted }, 201);
   }
 
@@ -1223,20 +1374,22 @@ export class Room extends DurableObject<RoomEnv> {
     this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
     this.sql.exec("DELETE FROM invites WHERE reusable = 0 AND expires < ?", now - INVITE_KEEP_MS);
     this.sql.exec("DELETE FROM join_requests WHERE created < ?", now - INVITE_KEEP_MS);
+    this.sql.exec("DELETE FROM address_invites WHERE created < ?", now - INVITE_KEEP_MS);
   }
 
   /** When the oldest frame or expired invite becomes due for prune(), or Infinity if nothing will. */
   private cleanupDue(): number {
     const row = this.sql
       // Frames are stored in time order, so the lowest seq is the oldest; invites are found through their index.
-      .exec<{ f: number | null; i: number | null; j: number | null }>(
-        "SELECT (SELECT ts FROM frames ORDER BY seq LIMIT 1) f, (SELECT expires FROM invites WHERE reusable = 0 ORDER BY expires LIMIT 1) i, (SELECT min(created) FROM join_requests) j",
+      .exec<{ f: number | null; i: number | null; j: number | null; a: number | null }>(
+        "SELECT (SELECT ts FROM frames ORDER BY seq LIMIT 1) f, (SELECT expires FROM invites WHERE reusable = 0 ORDER BY expires LIMIT 1) i, (SELECT min(created) FROM join_requests) j, (SELECT min(created) FROM address_invites) a",
       )
       .one();
     const due = Math.min(
       row.f === null ? Infinity : row.f + BACKLOG_MS,
       row.i === null ? Infinity : row.i + INVITE_KEEP_MS,
       row.j === null ? Infinity : row.j + INVITE_KEEP_MS,
+      row.a === null ? Infinity : row.a + INVITE_KEEP_MS,
     );
     return due + CLEANUP_SLACK_MS;
   }
@@ -1379,6 +1532,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.hello(ws, att);
       this.replay(ws, att);
       await this.schedule();
+      if (!owner) await this.listFor(token.user);
       return;
     }
 

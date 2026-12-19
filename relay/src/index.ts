@@ -17,6 +17,7 @@ import { ClerkUnavailable, OrgRefused, membership, ownOrg, verifyToken, type Cle
 import { Room, randomHex } from "./room";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
 import { jsonWithin } from "./body";
+import { myProjects } from "./projects";
 
 export { Room, CreditAccount, Directory, Mailbox, DeployMeter };
 
@@ -199,6 +200,8 @@ const handler = {
     if (pathname === "/api/speech" || pathname.startsWith("/api/speech/")) return speech(request, env, pathname.slice("/api/speech".length));
 
     if (pathname === "/api/deploys" || pathname.startsWith("/api/deploys/")) return deploys(request, env, pathname.slice("/api/deploys".length), ctx);
+
+    if (pathname === "/api/projects") return request.method === "GET" ? myProjects(request, env) : json({ error: "method_not_allowed" }, 405);
 
     // A project's log is kept by its room, which knows who is let in.
     const project = pathname.match(/^\/api\/projects\/([0-9a-f]{32})(\/.*)$/);
