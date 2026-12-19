@@ -612,6 +612,25 @@ if [ -f sock.txt ]; then
   echo done >> sock-done.txt
   wait; exit 0
 fi
+if [ -f escape.txt ]; then
+  perl -MPOSIX -MIO::Socket::UNIX -e '
+      $p = $$; exit 0 if fork; select(undef, undef, undef, 0.05) while getppid() == $p;
+      POSIX::setsid();
+      open F, ">asker.pid"; print F "$$\n"; close F;
+      select(undef, undef, undef, 0.05) until -e "go";
+      $s = IO::Socket::UNIX->new(Peer => $ARGV[0]);
+      if ($s) { print $s qq({"request":"c0","method":"connect","versions":[1,1]}\n{"request":"r1","method":"stop"}\n);
+        shutdown($s, 1); open A, ">sock-answer.txt"; print A $_ while <$s>; close A; }
+      open D, ">sock-done.txt"; print D "done\n"; close D;
+      sleep 1000' "$(cat escape.txt)" >/dev/null 2>&1 </dev/null &
+  perl -MPOSIX -e '
+      $p = $$; exit 0 if fork; select(undef, undef, undef, 0.05) while getppid() == $p;
+      POSIX::setsid();
+      open F, ">escaped.pid"; print F "$$\n"; close F;
+      exec $ARGV[0], "1000"' "$(cat sleep.txt)" >/dev/null 2>&1 </dev/null &
+  sleep 1000 & echo $$ > root.pid
+  wait; exit 0
+fi
 if [ -f start.txt ]; then
   mv start.txt started.txt
   printf '%s\n' '{"request":"g1","method":"start_agent","name":"helper","prompt":"help"}' >&3
@@ -640,8 +659,10 @@ struct EndAgents(Arc<Shared>);
 impl Drop for EndAgents {
     fn drop(&mut self) {
         let running = self.0.lock().agents.running();
-        for pid in running.iter().filter_map(|a| a.pid) {
-            super::tree::end(pid, Duration::ZERO);
+        for a in &running {
+            if let Some(pid) = a.pid {
+                super::tree::end(pid, &a.id, Duration::ZERO);
+            }
         }
     }
 }
@@ -1002,6 +1023,85 @@ fn an_agent_cant_use_the_apps_socket() {
     assert_eq!(body(&r)["stopped"], true);
 }
 
+/// A copy of `sleep` that isn't one of Apple's own programs, whose environment other processes
+/// can read: Apple's own hide theirs.
+fn own_sleep(dir: &Path) -> PathBuf {
+    let copy = dir.join("own-sleep");
+    fs::copy("/bin/sleep", &copy).unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        let signed = std::process::Command::new("codesign")
+            .args(["-f", "-s", "-"])
+            .arg(&copy)
+            .output()
+            .unwrap();
+        assert!(signed.status.success(), "{signed:?}");
+    }
+    copy
+}
+
+#[test]
+fn a_double_forked_setsid_process_ends_with_stop_and_cant_use_the_apps_socket() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("w");
+    fs::create_dir_all(&work).unwrap();
+    let sock = call::socket_path(&n.dir);
+    fs::write(work.join("escape.txt"), sock.to_string_lossy().as_bytes()).unwrap();
+    let sleep = own_sleep(home.path());
+    fs::write(work.join("sleep.txt"), sleep.to_string_lossy().as_bytes()).unwrap();
+    let mut c = Client::connected(&n);
+    start(&mut c, "a1", &work);
+    let root = pid_in(&work.join("root.pid"));
+    let asker = pid_in(&work.join("asker.pid"));
+    let escaped = pid_in(&work.join("escaped.pid"));
+    struct Kill(i32);
+    impl Drop for Kill {
+        fn drop(&mut self) {
+            unsafe { libc::kill(self.0, libc::SIGKILL) };
+        }
+    }
+    let (_asker, _escaped) = (Kill(asker), Kill(escaped));
+    // Each left the agent's session and its tree: neither the session nor the parent links
+    // find it.
+    let procs = super::tree::snapshot();
+    let tree = super::tree::walk(&procs, root, "", &std::collections::BTreeSet::from([root]));
+    for p in [asker, escaped] {
+        assert_eq!(unsafe { libc::getsid(p) }, p);
+        assert!(!tree.contains(&p), "{p} is still in the agent's tree");
+    }
+    let until = Instant::now() + Duration::from_secs(10);
+    while super::tree::agent_of(escaped).is_none() {
+        assert!(
+            Instant::now() < until,
+            "the escaped sleep never showed its YOKE_AGENT"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(super::tree::agent_of(escaped).as_deref(), Some("a1"));
+
+    fs::write(work.join("go"), "").unwrap();
+    file_when_written(&work.join("sock-done.txt"));
+    assert_eq!(
+        fs::read_to_string(work.join("sock-answer.txt")).unwrap_or_default(),
+        ""
+    );
+    let r = c.ask("x1", "node.status", json!({}));
+    assert_eq!(
+        body(&r)["stopped"],
+        false,
+        "the escaped process stopped the node"
+    );
+
+    let r = c.ask("s1", "agent.stop", json!({"agent": "a1"}));
+    assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
+    assert!(
+        !super::tree::running(escaped),
+        "the escaped sleep outlived Stop"
+    );
+}
+
 #[test]
 fn nothing_from_a_start_can_pass_as_a_flag() {
     let home = tempfile::tempdir().unwrap();
@@ -1102,7 +1202,7 @@ fn global_stop_ends_an_agent_from_before_a_restart() {
     assert_eq!(body(&listed)["agents"][0]["life"], "running");
     let r = c.ask("x1", "stop", json!({"agents_only": true}));
     let alive = super::tree::running(pid);
-    super::tree::end(pid, Duration::ZERO);
+    super::tree::end(pid, "a1", Duration::ZERO);
     assert!(!alive, "survived global Stop, which answered {r:?}");
 }
 
@@ -1135,7 +1235,7 @@ sleep 60
         std::thread::sleep(Duration::from_millis(50));
     }
     let answer = fs::read_to_string(home.path().join("answer.txt")).unwrap_or_default();
-    super::tree::end(pid, Duration::ZERO);
+    super::tree::end(pid, "a1", Duration::ZERO);
     assert!(
         home.path().join("done.txt").exists(),
         "the survivor never asked"

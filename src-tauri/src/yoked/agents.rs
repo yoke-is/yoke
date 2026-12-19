@@ -178,10 +178,11 @@ impl Agents {
             Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e),
         };
+        let procs = tree::snapshot();
         for a in by_id.values_mut() {
             match a.life {
                 Life::Starting => a.life = Life::Unconfirmed,
-                Life::Running if !a.session_runs() => a.life = Life::Exited,
+                Life::Running if !a.runs(&procs) => a.life = Life::Exited,
                 _ => {}
             }
         }
@@ -202,15 +203,16 @@ impl Agents {
         self.by_id.get(id)
     }
 
-    /// Every agent, one `running` shown as `exited` once nothing in its session runs. One still
+    /// Every agent, one `running` shown as `exited` once nothing of it runs. One still
     /// running from before the node restarted stays `running`, with Stop, until it ends: the node
     /// can't talk to it, but global Stop and the socket's agent check still count it.
     pub fn list(&self) -> Vec<Agent> {
+        let procs = tree::snapshot();
         self.by_id
             .values()
             .cloned()
             .map(|mut a| {
-                if a.life == Life::Running && !a.session_runs() {
+                if a.life == Life::Running && !a.runs(&procs) {
                     a.life = Life::Exited;
                 }
                 a
@@ -275,9 +277,9 @@ impl Agents {
 
 /// Whether `pid` still runs and leads a session of its own, as an agent this node started does.
 impl Agent {
-    /// Whether anything in the session its pid leads still runs.
-    fn session_runs(&self) -> bool {
-        self.pid.is_some_and(tree::session_runs)
+    /// Whether anything in the session its pid leads, or started for it, still runs.
+    fn runs(&self, procs: &[tree::Proc]) -> bool {
+        self.pid.is_some_and(|pid| tree::runs(procs, pid, &self.id))
     }
 }
 
@@ -348,7 +350,7 @@ pub fn spawn(
         .current_dir(folder)
         .env("PATH", path)
         .env("YOKE_NODE_FD", AGENT_FD.to_string())
-        .env("YOKE_AGENT", agent)
+        .env(tree::AGENT_VAR, agent)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(out);
@@ -487,10 +489,10 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
         return (Outcome::AlreadyFinished, true);
     };
     if a.life == Life::Running && still_ours(pid) {
-        return (Outcome::Cancelled, tree::end(pid, grace));
+        return (Outcome::Cancelled, tree::end(pid, &a.id, grace));
     }
     // The kernel never gives out a pid still in use as a session's id, so the session `pid`
     // is still this agent's.
-    let ended = !tree::session_runs(pid) || tree::end(pid, grace);
+    let ended = !a.runs(&tree::snapshot()) || tree::end(pid, &a.id, grace);
     (Outcome::AlreadyFinished, ended)
 }
