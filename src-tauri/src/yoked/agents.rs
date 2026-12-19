@@ -125,6 +125,13 @@ pub struct Start {
     pub autonomy: Option<Autonomy>,
 }
 
+/// A model or effort as runtimes and providers write them (`opus[1m]`, `provider/model`, a
+/// Bedrock id ending `:0`): 1 to 128 of letters, digits and `._-:/[]@`, not starting like a flag.
+fn runtime_word(v: &str) -> bool {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"._-:/[]@".contains(&b);
+    (1..=128).contains(&v.len()) && !v.starts_with('-') && v.bytes().all(allowed)
+}
+
 fn claude() -> String {
     "claude".into()
 }
@@ -138,7 +145,7 @@ impl Start {
             );
         }
         for v in [&self.model, &self.effort].into_iter().flatten() {
-            if !contract::valid_id(v.replace('.', "_").as_str()) || v.starts_with('-') {
+            if !runtime_word(v) {
                 return Err(format!("{v:?} isn't a model or effort the node takes"));
             }
         }
@@ -257,6 +264,14 @@ impl Agents {
         self.list()
             .into_iter()
             .filter(|a| a.life == Life::Running)
+            .collect()
+    }
+
+    /// Every agent starting or running.
+    pub fn live(&self) -> Vec<&Agent> {
+        self.by_id
+            .values()
+            .filter(|a| matches!(a.life, Life::Starting | Life::Running))
             .collect()
     }
 
@@ -382,6 +397,9 @@ pub fn spawn(
         agent_end.as_raw_fd()
     };
     let mut cmd = Command::new(&launch.program);
+    for var in &launch.env_remove {
+        cmd.env_remove(var);
+    }
     cmd.args(&launch.args)
         .envs(&launch.env)
         .current_dir(folder)
@@ -452,7 +470,8 @@ pub(super) fn keep_output(from: &mut impl io::Read, mut to: impl Write, max: u64
 pub trait Tools {
     /// Add `event` to the node's log.
     fn report(&self, event: Value);
-    /// Start an agent in `by`'s own project and folder as request `id`: the new agent's id.
+    /// Start an agent in `by`'s own project and folder as request `id`, within the node's start
+    /// budget: the new agent's id.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String>;
 }
 
@@ -515,13 +534,21 @@ pub fn answer(
     }
 }
 
-/// Serve `agent`'s per-agent connection until the agent closes it.
-pub fn serve_agent(conn: UnixStream, agent: Agent, tools: &dyn Tools) {
-    let Ok(mut out) = conn.try_clone() else {
+/// Starts one agent's connection may have under way at once; each runs on a thread of its own.
+pub const STARTS_AT_ONCE: usize = 2;
+
+/// Serve `agent`'s per-agent connection until the agent closes it. A start, which checks the
+/// runtime's sign-in first, is answered on a thread of its own, so the connection goes on
+/// answering meanwhile.
+pub fn serve_agent(conn: UnixStream, agent: Agent, tools: Arc<dyn Tools + Send + Sync>) {
+    let Ok(out) = conn.try_clone() else {
         return;
     };
     let _ = conn.set_read_timeout(None);
     let _ = out.set_write_timeout(Some(contract::OFFLINE_AFTER));
+    let out = Arc::new(Mutex::new(out));
+    let starting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let agent = Arc::new(agent);
     let mut reader = BufReader::new(conn);
     let mut line = String::new();
     let mut reported = 0;
@@ -538,6 +565,28 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: &dyn Tools) {
             Ok(_) => {}
         }
         let reply = match Message::parse(line.trim()) {
+            Ok(Message::Request { id, method, params }) if method == "start_agent" => {
+                use std::sync::atomic::Ordering;
+                if starting.fetch_add(1, Ordering::SeqCst) >= STARTS_AT_ONCE {
+                    starting.fetch_sub(1, Ordering::SeqCst);
+                    Message::error(
+                        &id,
+                        "The Concierge is already starting agents; ask again once one has started.",
+                    )
+                } else {
+                    let (agent, tools, out, starting) =
+                        (agent.clone(), tools.clone(), out.clone(), starting.clone());
+                    // one-shot: answers one start, then ends.
+                    std::thread::spawn(move || {
+                        let reply = {
+                            let _under_way = UnderWay(starting);
+                            answer(&agent, &id, &method, &params, tools.as_ref())
+                        };
+                        let _ = send(&out, &reply);
+                    });
+                    continue;
+                }
+            }
             Ok(Message::Request { id, method, params }) => {
                 let text = params
                     .get("text")
@@ -547,7 +596,7 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: &dyn Tools) {
                 if method == "report" && reported + text > REPORTS_MAX {
                     Message::error(&id, "This agent has reported all the node keeps of it.")
                 } else {
-                    let reply = answer(&agent, &id, &method, &params, tools);
+                    let reply = answer(&agent, &id, &method, &params, tools.as_ref());
                     if method == "report" && matches!(reply, Message::Response { ok: true, .. }) {
                         reported += text;
                     }
@@ -557,12 +606,27 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: &dyn Tools) {
             Ok(_) => continue,
             Err(e) => Message::error("-", &e),
         };
-        let mut l = reply.to_line();
-        l.push('\n');
-        if out.write_all(l.as_bytes()).is_err() {
+        if send(&out, &reply).is_err() {
             return;
         }
     }
+}
+
+/// One start under way on a connection, counted until it ends, however it ends.
+struct UnderWay(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn send(out: &Mutex<UnixStream>, reply: &Message) -> io::Result<()> {
+    let mut l = reply.to_line();
+    l.push('\n');
+    out.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .write_all(l.as_bytes())
 }
 
 /// End `a`'s whole process tree: its four-way outcome, and whether nothing of it runs after.
