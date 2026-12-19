@@ -48,7 +48,8 @@ export interface VoiceComposerOptions {
   /** Listen only while `el` is on the page, as well as in front; see {@link VoiceComposer.refreshFront}. */
   onlyOnScreen?: boolean;
   /** The draft split into runs, drawn over the words: `pill` ones as pills (the chat's @-mentions),
-   *  `code` and `tick` ones as code and its dimmed backticks. The runs' texts must join back into the draft. */
+   *  `code` and `tick` ones as code and its dimmed backticks, `quote` ones (with their `>` marked)
+   *  as a quote. The runs' texts must join back into the draft. */
   marks?: (draft: string) => Run[];
   /** The icon an agent's pill in the draft shows for what runs it. */
   agentIcon?: AgentIcon;

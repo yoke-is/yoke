@@ -9,7 +9,7 @@ import { roleIn } from "../role";
 import { prPill, prText } from "./prPill";
 import { prReferences, saysPr } from "../prReferenceLogic";
 import { h, type Child } from "../dom";
-import { parseMarkdown, type Inline } from "../markdown";
+import { parseMarkdown, type Block, type Inline } from "../markdown";
 import { markdownTable } from "./markdownTable";
 import { messageImage, type ImageTools } from "./messageImage";
 import { codeBlock, codeChip, codeText } from "./codeSnippet";
@@ -31,7 +31,8 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
   };
   let images = 0;
   let pastes = 0;
-  const rendered = parseMarkdown(text).map((b, index) => {
+  const draw = (b: Block, index: number | string): HTMLElement => {
+    if (b.kind === "quote") return h("blockquote", { class: "md-quote" }, ...b.blocks.map((inner, n) => draw(inner, `${index}.${n}`)));
     if (b.kind === "code" && b.lang === PASTED) return sentPaste(b.text, ++pastes, scope);
     if (b.kind === "table") return markdownTable(b, inl);
     if (b.kind === "image") return messageImage(b.src, literal(b.alt), project, imageTools, ++images);
@@ -45,7 +46,8 @@ export function markdown(text: string, decorate: Decorate = (t) => [t], codeActi
     if (b.kind === "code") return codeBlock(b.text, codeAction?.(b.text, b.lang));
     const items = b.items.map((it) => h("li", {}, ...inl(it)));
     return b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items);
-  });
+  };
+  const rendered = parseMarkdown(text).map((b, index) => draw(b, index));
   const grouped: HTMLElement[] = [];
   for (let i = 0; i < rendered.length;) {
     if (!rendered[i].classList.contains("message-media")) { grouped.push(rendered[i++]); continue; }
