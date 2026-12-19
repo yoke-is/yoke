@@ -387,3 +387,68 @@ fn a_codex_agent_leaves_out_its_callers_session_but_keeps_its_own_home_and_sign_
         .iter()
         .any(|v| v == "CODEX_HOME" || v == "OPENAI_API_KEY"));
 }
+
+/// An agent's stdin that fails every write while `fail` is set.
+#[derive(Clone, Default)]
+struct Flaky {
+    wrote: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl std::io::Write for Flaky {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        self.wrote.lock().unwrap().write(b)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A [`Live`] Codex past its handshake, ready for a turn.
+fn live_ready(stdin: &Flaky) -> Live<Flaky> {
+    let live = Live::open(session(&want()), stdin.clone()).unwrap();
+    let out = format!(
+        "{}\n{}\n{THREAD}\n",
+        r#"{"id":1,"result":{}}"#, r#"{"id":2,"result":{"config":{}}}"#
+    );
+    live.pump(out.as_bytes(), |_| {}).unwrap();
+    live
+}
+
+#[test]
+fn a_message_that_didnt_reach_the_agent_leaves_none_queued_behind_it() {
+    let stdin = Flaky::default();
+    let live = live_ready(&stdin);
+    stdin.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(live.send("hi").is_err());
+    stdin.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    let before = stdin.wrote.lock().unwrap().len();
+    assert!(
+        live.send("again").is_err(),
+        "taken as sent, but it waits on a turn the agent never got"
+    );
+    assert_eq!(stdin.wrote.lock().unwrap().len(), before);
+}
+
+#[test]
+fn a_broken_agent_takes_no_more_messages() {
+    let stdin = Flaky::default();
+    let live = Live::open(session(&want()), stdin.clone()).unwrap();
+    let out = format!(
+        "{}\n{}\n{}\n",
+        r#"{"id":1,"result":{}}"#,
+        r#"{"id":2,"result":{"config":{}}}"#,
+        r#"{"id":3,"error":{"code":5,"message":"no"}}"#
+    );
+    let mut events = Vec::new();
+    live.pump(out.as_bytes(), |e| events.push(e)).unwrap();
+    assert!(matches!(events[..], [Event::Broken(_)]), "{events:?}");
+    assert!(
+        live.send("hi").is_err(),
+        "queued for an agent that can't take it"
+    );
+    assert!(live.interrupt().is_ok(), "nothing to end is no failure");
+}

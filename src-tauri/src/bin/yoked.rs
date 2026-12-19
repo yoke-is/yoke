@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use yoke_lib::yoked::{self, call, contract, key, kitchen, server::Server, Machine, Shared};
+use yoke_lib::yoked::{self, call, contract, kitchen, server::Server, Machine, Shared};
 
 const USAGE: &str = "Usage: yoked [run | call | --version]";
 
@@ -94,6 +94,7 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
         kitchen,
         path: agents_path,
         grace: Duration::from_secs(machine.stop_grace_secs.unwrap_or(contract::STOP_GRACE_SECS)),
+        confirm: Arc::new(yoked::confirm::Owner),
         budget: Mutex::new(yoked::budget::Budget::new(mac_capacity())),
     });
     static QUIT: AtomicBool = AtomicBool::new(false);
@@ -109,12 +110,12 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    // Under the lock, so two nodes starting at once don't each make a key.
+    // Under the lock, so two nodes starting at once don't each make a key. Never a Keychain
+    // prompt: while the Keychain is locked the node waits for it.
     yoke_lib::keychain::never_ask();
-    match key::own() {
-        Ok(k) => shared.lock().set_key(k),
-        Err(e) => eprintln!("yoked: {e}; SSH's host check alone says which Mac this is"),
-    }
+    let s = shared.clone();
+    // process-lifetime: reads the node's key, waiting while the Keychain is locked.
+    std::thread::spawn(move || yoked::key_loop(&s, yoked::KEY_RETRY, &QUIT));
     let listener = match call::listen(dir) {
         Ok(l) => l,
         Err(e) => {
