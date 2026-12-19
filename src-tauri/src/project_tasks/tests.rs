@@ -120,13 +120,17 @@ impl Server for Fake {
                 Ok(json!({ "tasks": page, "next": next }))
             }
             ("POST", "/import/finish") => {
+                // As relay/src/projectLog.ts finishImport: a refused finish leaves the import as it was.
                 let body = body.unwrap();
-                let run = self.run.take();
+                let run = self.run.borrow().clone();
                 if run.is_none() || body["import"] != json!(run) {
                     return refuse("import_unknown");
                 }
-                assert_eq!(body["tasks"], count()["tasks"]);
-                assert_eq!(body["comments"], count()["comments"]);
+                let held = count();
+                if body["tasks"] != held["tasks"] || body["comments"] != held["comments"] {
+                    return refuse("import_differs");
+                }
+                self.run.take();
                 for mut t in self.staged.take() {
                     let id = t["id"].as_str().unwrap().to_string();
                     let comments = t.as_object_mut().unwrap().remove("comments").unwrap();
@@ -143,7 +147,9 @@ impl Server for Fake {
                         why: "lost".into(),
                     });
                 }
-                Ok(json!({ "seq": self.events.borrow().len() }))
+                let mut done = held;
+                done["seq"] = json!(self.events.borrow().len());
+                Ok(done)
             }
             ("GET", "/members") => Ok(json!({ "members": [{ "id": "user_ada", "name": "Ada" }] })),
             ("GET", "/tasks") => {
@@ -171,6 +177,40 @@ impl Server for Fake {
             other => panic!("{other:?}"),
         }
     }
+}
+
+/// The relay's own answers to an import, which relay/test/importContract.test.ts checks against the
+/// real relay: the stand-in must give the same ones, so a change to the relay's rules fails here too.
+#[test]
+fn the_stand_in_answers_an_import_as_the_relay_does() {
+    let text = include_str!("../../../relay/test/fixtures/import-contract.json");
+    let contract: Value = serde_json::from_str(text).unwrap();
+    fn fill(v: &Value, run: &Value) -> Value {
+        match v {
+            Value::String(s) if s == "$import" => run.clone(),
+            Value::Array(a) => a.iter().map(|v| fill(v, run)).collect(),
+            Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), fill(v, run))).collect(),
+            v => v.clone(),
+        }
+    }
+    let server = Fake::default();
+    let mut run = Value::Null;
+    for step in contract["steps"].as_array().unwrap() {
+        let body = step.get("body").map(|b| fill(b, &run));
+        let got = match server.ask(
+            step["method"].as_str().unwrap(),
+            step["path"].as_str().unwrap(),
+            body,
+        ) {
+            Ok(answer) => answer,
+            Err(refusal) => json!({ "error": refusal.code }),
+        };
+        if run.is_null() && got["import"].is_string() {
+            run = got["import"].clone();
+        }
+        assert_eq!(got, fill(&step["answer"], &run), "{}", step["say"]);
+    }
+    assert!(run.is_string());
 }
 
 fn row(v: Value) -> Row {
