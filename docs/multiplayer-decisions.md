@@ -66,8 +66,11 @@ What the server stores for a moved project in plain text, and which members can 
 | Tasks: every field the server takes (not the email bd records as a task's owner), every comment and every earlier version of each | Everyone let in | Until the project is deleted |
 | Channels and messages: the words, who sent them and when | Everyone let in; for a private channel, its people and the project's creator | Until the project is deleted |
 | Requests to agents: the message, whose agent it is for and how it ended | Whoever can read its channel | The message and each change stay until the project is deleted; once it has ended, its entry in the mailbox, with who sent it and the ids its answer named, stays at least 14 days (`PROJECT_ID_DAYS`) and goes at a later write |
-| Members: name, email, photo and role | Everyone let in, except emails and who still waits for Admit: those are for Owners, invited ones included | Until the creator removes them, or they give up waiting; the log keeps their id, name and each change of role |
+| Members: name, email, photo and role | Everyone let in, except emails and who still waits for Admit: those are for Owners, invited ones included | Until the creator removes them, they leave, or they give up waiting; the log keeps their id, name and each change of role |
+| Members' verified email addresses, as Clerk lists them | No one: the server only matches them against invites | Until they leave or are removed |
+| Invites to an email address: the address, role and when | The creator | Until the person joins, the creator withdraws it, or 30 days |
 | People who asked to join, kept by the project's room: name, email and photo | The creator | Until they join, or 30 days (`INVITE_KEEP_MS` in `relay/src/room.ts`) |
+| An unfinished import: its tasks and their comments | The creator | Until the import finishes or is tried again from the start, or the project is deleted |
 
 Nothing in the log is edited or removed on its own: changing a task adds a version and keeps the old one.
 Only deleting the project erases it, for everyone at once. Deleting the creator's account is to do the
@@ -121,7 +124,8 @@ is turned on there (`src/voicePrefs.ts`).
 
 A person who redeems an invite waits until the host presses Admit. Only the host's own Admit sets
 it, whatever the relay says (`src-tauri/src/room.rs`). Someone the host removed waits for Admit
-again when they come back.
+again when they come back. On the server, someone invited by email address is let in without Admit when
+they take the invite, since Clerk has verified that address is theirs, unless the creator removed them before.
 
 ## D14. Identity comes from the server, never from what is sent
 
