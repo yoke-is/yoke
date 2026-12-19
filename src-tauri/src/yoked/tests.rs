@@ -1230,6 +1230,7 @@ fn an_agent(id: &str) -> Agent {
         autonomy: None,
         life: Life::Running,
         pid: None,
+        started: None,
         code: None,
         at: 0,
     }
