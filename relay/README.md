@@ -500,10 +500,12 @@ or null when they are no longer let in. What the server does by itself has `by` 
 
 ### Your projects, and invites to an address
 
-`GET /api/projects` (no room id) is the caller's own list, `{projects, invites}`. `projects`: each server project they made or
+`GET /api/projects` (no room id) is the caller's own list, `{projects, invites}`. `projects`: each project they made or
 are in, `{project, name, role, admitted, host}`, `name` null until an Owner names it and `host` the creator's name.
-`invites`: each project an address of theirs is invited to and they haven't joined, the same without `admitted`.
-A project that hasn't moved here isn't in it. `incomplete: true` means a room couldn't answer just now, so one may be missing.
+A project that hasn't moved here is in it too, with `onServer: false`, once its creator's app has connected to its room
+or someone is in it (a room kept only for a project's shared links is not); its name stays on the Mac, so `name` is null.
+`invites`: each server project an address of theirs is invited to and they haven't joined, the same without `admitted`.
+`incomplete: true` means a room couldn't answer just now, so one may be missing.
 
 An invite is to an address, not to whoever holds a link: only someone Clerk says has **verified** that address can see
 or take it, primary or not. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them

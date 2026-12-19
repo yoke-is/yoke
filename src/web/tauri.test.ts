@@ -436,6 +436,19 @@ describe('projects on the server', () => {
     } finally { f.end(); }
   });
 
+  it("lists a project still on its creator's Mac, and says why it doesn't open yet", async () => {
+    const f = await serverBridge();
+    const kept = { project: 'k'.repeat(32), name: null, role: 'owner', admitted: true, host: 'Alice', onServer: false };
+    f.net.list = async () => ({ projects: [kept], invites: [] });
+    try {
+      // Arriving opens no project: the only one listed can't open here yet.
+      expect(await f.bridge.invoke('app_mode', {})).toMatchObject({ room: null });
+      expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: kept.project, name: "Project on Alice's Mac", on_mac: true, subtitle: "Opens fully here once it moves to Yoke's server" }]);
+      await expect(f.bridge.invoke('guest_open', { room: kept.project })).rejects.toMatchObject({ message: "This project is still on Alice's Mac. It opens fully here once it moves to Yoke's server." });
+      expect(await f.bridge.invoke('guest_view', {})).toBeNull();
+    } finally { f.end(); }
+  });
+
   it('says the invite is gone, and opens nothing, when the server refuses it', async () => {
     const f = await serverBridge();
     f.net.join = 403;

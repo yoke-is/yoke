@@ -121,15 +121,33 @@ it("lists what the creator made and each project someone is in, however they joi
   const ada = await p.member("ada", "viewer");
   await unmoved.join(ada, "viewer");
   const eve = await person("eve");
-  expect((await list(p.host)).projects).toMatchObject([{ project: p.room, role: "owner", admitted: true }]);
-  expect((await list(unmoved.host)).projects).toEqual([]);
-  expect((await list(ada)).projects).toMatchObject([{ project: p.room, name: null, role: "viewer" }]);
+  expect((await list(p.host)).projects).toEqual([{ project: p.room, name: null, role: "owner", admitted: true, host: p.host.user.slice(5) }]);
+  // A project still kept on its creator's Mac is listed too, saying it can't open here yet.
+  expect((await list(unmoved.host)).projects).toEqual([{ project: unmoved.room, name: null, role: "owner", admitted: true, host: unmoved.host.user.slice(5), onServer: false }]);
+  expect((await list(ada)).projects).toEqual([
+    { project: p.room, name: null, role: "viewer", admitted: true, host: p.host.user.slice(5) },
+    { project: unmoved.room, name: null, role: "viewer", admitted: true, host: unmoved.host.user.slice(5), onServer: false },
+  ]);
   expect(await list(eve)).toEqual({ projects: [], invites: [] });
   // A line left in someone's directory lets them see nothing: the room answers.
   await env.DIRECTORY.get(env.DIRECTORY.idFromName(eve.user)).noteProject(other.room);
   expect(await list(eve)).toEqual({ projects: [], invites: [] });
   expect(await env.DIRECTORY.get(env.DIRECTORY.idFromName(eve.user)).notedProjects()).toEqual([]);
   expect((await call(null, "GET", "/api/projects")).status).toBe(401);
+});
+
+it("lists a room still on a Mac only once its creator's app has used it, never one kept for shared links alone", async () => {
+  const [links, used] = [await project({ moved: false }), await project({ moved: false })];
+  expect((await list(links.host)).projects).toEqual([]);
+  const res = await SELF.fetch(`${BASE}/api/rooms/${used.room}/ws`, { headers: { upgrade: "websocket" } });
+  const ws = res.webSocket!;
+  ws.accept();
+  const got: Msg[] = [];
+  ws.addEventListener("message", (e) => void got.push(JSON.parse(e.data as string)));
+  ws.send(JSON.stringify({ type: "auth", token: used.host.token, shareReplies: true }));
+  await vi.waitFor(() => { if (!got.some((m) => m.type === "hello")) throw new Error("no hello yet"); }, { timeout: 3000, interval: 10 });
+  expect((await list(used.host)).projects).toEqual([{ project: used.room, name: null, role: "owner", admitted: true, host: used.host.user.slice(5), onServer: false }]);
+  ws.close();
 });
 
 it("never names the host by an email address in anyone's list", async () => {

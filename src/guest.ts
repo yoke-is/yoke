@@ -335,13 +335,14 @@ export function welcome(start: () => void): HTMLElement {
     return h("main", { class: "form-view welcome web-welcome" }, img(logoUrl, "lockup", "Yoke"),
       person && state.projects.length ? h("section", { class: "add-form" },
         h("h2", {}, "Your projects"),
-        h("ul", { class: "web-room-list" }, ...state.projects.map(p => h("li", {}, button(p.name, () => void openBrowserRoom(p.id, enter), "btn"))))) : null,
+        h("ul", { class: "web-room-list" }, ...state.projects.map(p => h("li", {}, button(p.name, () => void openBrowserRoom(p.id, enter), "btn"),
+          p.on_mac ? h("span", { class: "note web-room-later" }, p.subtitle ?? "") : null)))) : null,
       person && !state.projects.length ? h("section", { class: "add-form web-no-projects" },
         h("h2", {}, listFailed ? "Couldn't load your projects" : "No projects yet"),
         h("p", { class: "note" }, listFailed
           ? "Yoke couldn't load them from the server just now. Reload in a minute to try again."
           : `You're signed in as ${shownName(person)}. Projects you make or join show here. Someone can invite you by the email address you signed in with.`),
-        listFailed ? null : h("p", { class: "note" }, "A project kept on your own Mac shows only in Yoke on that Mac.")) : null,
+        listFailed ? null : h("p", { class: "note" }, "A project on your Mac shows here once you share it from Yoke on that Mac. It opens fully here once it moves to Yoke's server.")) : null,
       joinForm(enter),
       person
         ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))

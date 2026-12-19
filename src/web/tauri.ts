@@ -2,7 +2,7 @@ import { BrowserStore, RoomChangedError, sameJoin, type RoomRecord } from './sto
 import { GuestRoom, parseLink, type GuestEnv } from './guest';
 import { newSecret } from './keywrap';
 import { itemContent, listedItems } from './library';
-import { ProjectApi, ServerProject, UNNAMED, type Listed, type MyProjects } from './project';
+import { ProjectApi, ServerProject, UNNAMED, OPENS_LATER, onMacOf, type Listed, type MyProjects } from './project';
 
 /** sessionStorage: the server project this tab last had open, for a reload. */
 const LAST = 'yoke.web.project';
@@ -204,7 +204,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         if (!room && !server && !args.stay) {
           const { projects, invites } = await listMine(person);
           const last = typeof sessionStorage === 'undefined' ? null : sessionStorage.getItem(LAST);
-          const first = projects.find(p => p.project === last) ?? (invites.length ? undefined : projects.find(p => p.admitted));
+          const here = projects.filter(p => p.onServer !== false);
+          const first = here.find(p => p.project === last) ?? (invites.length ? undefined : here.find(p => p.admitted));
           if (first) await openServer(first, person).catch(() => {});
         }
         result = { mode: 'guest', room: server?.view() ?? room?.view() ?? null }; break;
@@ -245,7 +246,8 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         const record = records.find(r => r.room === args.room && r.member && !r.secret);
         // One kept here opens without waiting to hear whether it has moved to the server since.
         const listed = (record && mine?.person === person ? mine.list : record ? null : await listMine(person))?.projects.find(p => p.project === args.room);
-        if (listed) { result = (await openServer(listed, person)).view(); break; }
+        if (listed && listed.onServer !== false) { result = (await openServer(listed, person)).view(); break; }
+        if (listed && !record) throw { kind: 'project', message: `This project is still on ${onMacOf(listed.host)}. It opens fully here once it moves to Yoke's server.` };
         if (!record) throw new Error('This browser no longer has the key to this project. Ask the host for a new link.');
         result = (await openStored(record, person)).view(); break;
       }
@@ -263,10 +265,15 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         break;
       }
       case 'list_projects': {
-        const { projects } = await listMine(person);
+        const listedNow = (await listMine(person)).projects;
+        const keyHere = (room: string) => records.some(r => r.room === room && r.member && !r.secret && trusted.includes(r.relay));
+        // One still on a Mac whose room key this browser holds opens through that key, as before.
+        const projects = listedNow.filter(p => p.onServer !== false || !keyHere(p.project));
         const here = new Set(projects.map(p => p.project));
         // A project moved to the server is opened there, even if this browser still holds its old room key.
-        result = [...projects.map(p => ({ id: p.project, name: (server?.id === p.project ? server.listed.name : p.name) || UNNAMED, folder: '', kitchen: { host: 'the server', name: 'kitchen' }, chief: '', subtitle: p.host ? `${p.host}'s project` : '', remote_agent: null, improving: false })),
+        result = [...projects.map(p => p.onServer === false
+            ? { id: p.project, name: p.name || `Project on ${onMacOf(p.host)}`, folder: '', kitchen: { host: onMacOf(p.host), name: 'kitchen' }, chief: '', subtitle: OPENS_LATER, remote_agent: null, improving: false, on_mac: true as const }
+            : { id: p.project, name: (server?.id === p.project ? server.listed.name : p.name) || UNNAMED, folder: '', kitchen: { host: 'the server', name: 'kitchen' }, chief: '', subtitle: p.host ? `${p.host}'s project` : '', remote_agent: null, improving: false }),
           ...records.filter(r => r.member && !r.secret && !here.has(r.room) && trusted.includes(r.relay)).map(r => ({ id: r.room, name: r.projectName || 'Shared project', folder: '', kitchen: { host: "the host's Mac", name: 'kitchen' }, chief: (r.agents as any)?.chief ?? '', subtitle: '', remote_agent: null, improving: false }))]; break;
       }
       case 'guest_leave': {
