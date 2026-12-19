@@ -19,6 +19,7 @@ const app = {
   loadProjects: vi.fn(),
   renameProject: vi.fn(),
   removeProject: vi.fn(),
+  forgetMac: vi.fn(),
   selectedProject: () => app.state.projects[0],
   setView: vi.fn(),
   state: { role: "host", projects: [] as unknown[], selected: "p", view: "chat", mode: { kind: "view" } as { kind: string; id?: string }, status: new Map(), loadError: null },
@@ -882,7 +883,7 @@ describe("remote agents", () => {
     const ask = agentsPanel(p as never).querySelector(".remote-mac .ask-del")!;
     expect(ask.textContent).toContain("Forget Pool House iMac?");
     click([...ask.querySelectorAll("button")].find((b) => b.textContent === "Forget")!);
-    await vi.waitFor(() => expect(app.removeProject).toHaveBeenCalledWith(ph));
+    await vi.waitFor(() => expect(app.forgetMac).toHaveBeenCalledWith(ph));
   });
 
   it("renames a remote agent from its Mac's row", async () => {

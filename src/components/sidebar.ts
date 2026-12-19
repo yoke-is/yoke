@@ -129,7 +129,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
           if (ev.key === "F2") setMode({ kind: "rename", id: p.id });
         });
         const preview = p.kitchen.host === "local" ? " Yoke takes down any previews with the account that deployed them. It retries on launch or sign-in." : "";
-        li.append(trashDialogButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}?`, `Its folder stays and its Library is deleted. Links you shared from it stop working.${preview}`, "Forget", async () => { await removeProject(p); }));
+        li.append(trashDialogButton(`remove:${p.id}`, `Remove ${p.name}`, `Forget ${p.name}?`, `Its folder stays and its Library is deleted. Links you shared from it stop working.${preview}`, "Forget", () => removeProject(p)));
       } else if (!rail) {
         // Leaving is the guest's own, from any of the project's views.
         const leave = guestLeaveButton(p);

@@ -1310,21 +1310,14 @@ pub fn act(
                 } else {
                     // A Mac, not a project: it shows with the person's Macs in every project,
                     // whatever its folder, and only New project makes a project.
-                    let p = b.store().add_project(
+                    b.store().add_mac(
                         &target.name,
                         &target.folder,
                         KitchenRef {
                             host: target.host.clone(),
                             name: engine.id.clone(),
                         },
-                    )?;
-                    match b.store().set_remote_agent(&p.id, true) {
-                        Ok(p) => p,
-                        Err(e) => {
-                            let _ = b.store().remove_project(&p.id);
-                            return Err(e.into());
-                        }
-                    }
+                    )?
                 };
                 all.push(Connection {
                     host: target.host.clone(),

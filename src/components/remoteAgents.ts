@@ -1,7 +1,7 @@
 // The agents panel's other Macs: each of the host's other Macs, with its lead and its agents,
 // shown in every project this Mac hosts. Opening one shows its chat, as selecting a project does.
 
-import { removeProject, select, setMode, state } from "../app";
+import { forgetMac, select, setMode, state } from "../app";
 import { conciergeName } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -86,7 +86,7 @@ function remoteRow(r: Project, here: Project): HTMLElement {
   // Renamed here because the sidebar, where projects are renamed, doesn't list it.
   const renaming = host && state.mode.kind === "rename" && state.mode.id === r.id;
   // The sidebar doesn't list it, so forgetting it is here; its question takes a line of its own.
-  const forget = host ? trashButton(`remove:${r.id}`, `Remove ${r.name}`, `Forget ${r.name}?`, "Forget", async () => { await removeProject(r); }) : null;
+  const forget = host ? trashButton(`remove:${r.id}`, `Remove ${r.name}`, `Forget ${r.name}?`, "Forget", async () => { await forgetMac(r); }) : null;
   const asking = !!forget?.classList.contains("ask-del");
   // Its name opens the chat, so Rename is in the ⋯ menu, which leaves the name as it is on hover.
   const more =

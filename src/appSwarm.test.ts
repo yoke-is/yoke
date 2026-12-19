@@ -103,3 +103,17 @@ it("works in the project this Mac joined whatever its own swarms are doing, and 
   expect(invoke.mock.calls.filter(([cmd])=>cmd==="ensure_project_swarms").map(([,a])=>a)).toEqual([{host:"local"}]);
  } finally {state.joined=null;state.preparingSwarms=false;}
 });
+
+it("forgetMac leaves the person where they are, says the agents keep running, and resolves after the list drops it", async()=>{
+ const mac={id:"mini",name:"Mac mini",folder:"/Users/me/Projects",kitchen:{host:"mini.local",name:"k"},remote_agent:true};
+ let listed:unknown[]=[...projects,mac];
+ invoke.mockImplementation(async(cmd:string)=>{ if(cmd==="remove_project"){listed=projects;return null;} return cmd==="list_projects"||cmd==="ensure_project_swarms"?listed:cmd==="has_beads"?true:{agents:[]}; });
+ state.role="host";state.projects=listed as never;state.mode={kind:"settings"} as never;
+ const {forgetMac}=await import("./app");
+ expect(await forgetMac(mac as never)).toBe(true);
+ expect(state.projects.map(p=>p.id)).toEqual(["p"]);
+ expect(state.mode).toEqual({kind:"settings"});
+ expect(state.notice).toBe("Forgot “Mac mini”. Its agents keep running on mini.local.");
+ invoke.mockImplementation(async(cmd:string)=>{ if(cmd==="remove_project") throw {kind:"failed",message:"No such project."}; return projects; });
+ expect(await forgetMac(mac as never)).toBe(false);
+});

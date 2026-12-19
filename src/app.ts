@@ -318,21 +318,34 @@ export async function renameProject(id: string, name: string, subtitle: string, 
   loadProjects();
 }
 
-/** Forget a project (or one of the person's Macs) in Yoke; false when it couldn't. `stay` keeps the
- *  person where they are, as Settings does when they forget a Mac there. */
-export async function removeProject(p: Project, stay = false): Promise<boolean> {
+export async function removeProject(p: Project) {
   // Forget only: the folder and its files are never touched.
   let note: string | null;
   try {
     note = await call<string | null>("remove_project", { id: p.id });
   } catch (e) {
     showNotice((e as UiError).message);
-    return false;
+    return;
   }
-  if (!stay) state.mode = { kind: "view" };
+  state.mode = { kind: "view" };
   state.notice = `Removed “${p.name}” from Yoke. Its folder is untouched.${note ? ` ${note}` : ""}`;
   state.status.delete(p.id);
   loadProjects();
+}
+
+/** Forget one of the person's other Macs in Yoke, leaving the person where they are; resolves once
+ *  the project list no longer has it, or false when it couldn't (the notice says why). Its agents
+ *  keep running on that Mac. */
+export async function forgetMac(p: Project): Promise<boolean> {
+  try {
+    await call<string | null>("remove_project", { id: p.id });
+  } catch (e) {
+    showNotice((e as UiError).message);
+    return false;
+  }
+  state.notice = `Forgot “${p.name}”. Its agents keep running on ${p.kitchen.host}.`;
+  state.status.delete(p.id);
+  await loadProjects();
   return true;
 }
 
