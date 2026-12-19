@@ -86,3 +86,23 @@ it("closes when another project is on screen, so coming back doesn't reopen it",
   expect(agentPanel({ ...project, id: "q" } as never)).toBeNull();
   expect(agentPanel(project as never)).toBeNull();
 });
+
+it("takes the column from the agents' log and a conversation, and gives it to either opened later", async () => {
+  await setUp();
+  const { agentPanel, openAgentPanel } = await import("./agentPanel");
+  const { agentChatLogOpen, openAgentChatLog } = await import("./agentChatLogPanel");
+  const { closeDm, dmOpen, openDm } = await import("../dm");
+  openAgentChatLog("p");
+  openAgentPanel(project as never, "Atlas");
+  expect(agentChatLogOpen("p")).toBe(false);
+  expect(agentPanel(project as never)).not.toBeNull();
+  openAgentChatLog("p");
+  expect(agentPanel(project as never)).toBeNull();
+  openDm("p", "m1");
+  openAgentPanel(project as never, "Atlas");
+  expect(dmOpen("p")).toBeNull();
+  expect(agentPanel(project as never)).not.toBeNull();
+  openDm("p", "m1");
+  expect(agentPanel(project as never)).toBeNull();
+  closeDm();
+});

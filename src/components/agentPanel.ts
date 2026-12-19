@@ -9,13 +9,14 @@ import { agentName, heldDetails, heldLine, stateWord } from "../agentLogic";
 import { recentActivity } from "../agentPanelLogic";
 import { firstLine } from "../attention";
 import { chat } from "../chat";
+import { closeDm, dmOpen } from "../dm";
 import { button, h } from "../dom";
 import type { AgentState, Project } from "../logic";
 import { modelText } from "../addAgent";
 import { isGuestIn } from "../role";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 import { agentWork, taskPill } from "./agentsPanel";
-import { openAgentChatLog } from "./agentChatLogPanel";
+import { agentChatLogOpen, hideAgentChatLog, openAgentChatLog } from "./agentChatLogPanel";
 import { openLive } from "./liveView";
 import { sidePanel } from "./sidePanel";
 
@@ -25,11 +26,16 @@ const ACTIVITY_SHOWN = 8;
 /** The agent whose panel is open: `cook` of `project`, opened while `view` was the selected project. */
 let openFor: { view: string; project: string; cook: string } | null = null;
 
-/** Opens `cook`'s panel beside the project on screen; pressing the same agent's pill again closes it. */
+/** Opens `cook`'s panel beside the project on screen, in place of the agents' log or a conversation
+ *  open there; pressing the same agent's pill again closes it. */
 export function openAgentPanel(p: Project, cook: string): void {
   const view = state.selected ?? p.id;
   const same = openFor?.view === view && openFor.project === p.id && openFor.cook === cook;
   openFor = same ? null : { view, project: p.id, cook };
+  if (openFor) {
+    hideAgentChatLog();
+    if (dmOpen(view)) return closeDm();
+  }
   render();
 }
 
@@ -52,6 +58,8 @@ function rosterIn(id: string): AgentState[] {
 export function agentPanel(view: Project): HTMLElement | null {
   // Another project on screen closes it, so coming back doesn't reopen a panel left behind.
   if (openFor && openFor.view !== view.id) openFor = null;
+  // Opening it closed the log and any conversation: one open since is newer, and takes its place.
+  if (agentChatLogOpen(view.id) || dmOpen(view.id)) openFor = null;
   const open = agentPanelFor(view.id);
   if (!open) return null;
   const p = state.projects.find((x) => x.id === open.project);

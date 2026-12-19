@@ -49,6 +49,11 @@ export function agentChatLogButton(p: Project, label = AGENT_CHAT_LOG_TITLE, unr
   return withContext(focusKeyed(b, `agent-log:${p.id}`), controlContext("Show what the agents in this project said to each other", p));
 }
 
+/** Closes the log without drawing, for a panel that takes the column in its place. */
+export function hideAgentChatLog(): void {
+  openFor = null;
+}
+
 function closeAgentChatLog(): void {
   const project = openFor;
   openFor = null;
