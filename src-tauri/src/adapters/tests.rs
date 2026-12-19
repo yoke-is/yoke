@@ -334,6 +334,24 @@ fn a_resumed_claude_code_agent_goes_on_with_its_conversation() {
     assert!(!l.args.iter().any(|a| a == "--session-id"));
 }
 
+#[test]
+fn a_codex_agent_leaves_out_its_callers_session_but_keeps_its_own_home_and_sign_in() {
+    let d = tempfile::tempdir().unwrap();
+    let launch = adapter("codex").unwrap().launch(d.path(), &want()).unwrap();
+    for var in [
+        "CODEX_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CODEX_TOOL_CALL_ID",
+        "CODEX_SANDBOX",
+    ] {
+        assert!(launch.env_remove.iter().any(|v| v == var), "{var}");
+    }
+    assert!(!launch
+        .env_remove
+        .iter()
+        .any(|v| v == "CODEX_HOME" || v == "OPENAI_API_KEY"));
+}
+
 /// An agent's stdin that fails every write while `fail` is set.
 #[derive(Clone, Default)]
 struct Flaky {
