@@ -3,6 +3,7 @@
 //! challenge with its key, pings at the interval the server's `hello` names, and follows each of
 //! its projects from the last event number it saved ("attach, since N"), so a dropped connection
 //! loses nothing. It reconnects with backoff; a revoked key doesn't, until it is paired again.
+//! Stop closes it, and only Resume opens it again.
 
 use super::key::NodeKey;
 use super::pairing::{connecting, Paired};
@@ -136,7 +137,7 @@ impl Backoff {
 enum End {
     /// The server revoked this key: no reconnect until the node is paired again.
     Revoked,
-    /// The pairing changed or the node is quitting: look again at once.
+    /// Everything was stopped, the pairing changed or the node is quitting: look again at once.
     Again,
     /// Dropped or refused: reconnect after the backoff.
     Dropped(String),
@@ -187,14 +188,15 @@ pub fn uplink_with(shared: &Shared, quit: &AtomicBool, waits: Waits) {
     };
     let mut revoked: Option<Paired> = None;
     while !quit.load(Ordering::SeqCst) {
-        let (dir, key) = {
+        let (dir, key, stopped) = {
             let s = shared.lock();
-            (s.dir().to_path_buf(), s.signer())
+            (s.dir().to_path_buf(), s.signer(), s.stopped())
         };
-        let paired = Paired::read(&dir);
+        let paired = key.as_ref().ok().and_then(|k| Paired::read(&dir, k));
         let state = match (&paired, &key) {
+            _ if stopped => Some("stopped"),
+            (_, Err(_)) => Some("waiting_for_key"),
             (None, _) => Some("unpaired"),
-            (Some(_), Err(_)) => Some("waiting_for_key"),
             (Some(p), Ok(_)) if revoked.as_ref() == Some(p) => Some("revoked"),
             _ => None,
         };
@@ -257,10 +259,14 @@ enum Frame {
     Json(Value),
 }
 
-/// Read frames until one of `kind`; a close ends it with its code.
-fn expect(ws: &mut Socket, kind: &str) -> Result<Value, End> {
+/// Read frames until one of `kind`; a close ends it with its code, and `over` ends it early.
+fn expect(ws: &mut Socket, kind: &str, over: &dyn Fn() -> bool) -> Result<Value, End> {
     let until = Instant::now() + AUTH_WAIT;
     while Instant::now() < until {
+        if over() {
+            let _ = ws.close(None);
+            return Err(End::Again);
+        }
         if let Frame::Json(v) = read(ws)? {
             if v["type"] == kind {
                 return Ok(v);
@@ -311,6 +317,12 @@ fn session(
     (backoff, steady): (&mut Backoff, Duration),
     unread: &mut Unread,
 ) -> End {
+    // Ends the connection when everything is stopped, the node quits or its pairing changes.
+    let over = || {
+        quit.load(Ordering::SeqCst)
+            || shared.lock().stopped()
+            || Paired::read(dir, key).as_ref() != Some(p)
+    };
     let mut up: Option<Instant> = None;
     let mut run = || -> Result<End, End> {
         let base = p
@@ -319,17 +331,17 @@ fn session(
             .replacen("http://", "ws://", 1);
         let mut ws = crate::relay::connect(&format!("{base}/api/nodes/connect?user={}", p.user))
             .map_err(End::Dropped)?;
-        let challenge = expect(&mut ws, "challenge")?;
+        let challenge = expect(&mut ws, "challenge", &over)?;
         let nonce = challenge["nonce"].as_str().unwrap_or_default();
-        let sig = key.sign(&connecting(&p.user, &p.node, nonce));
+        let sig = key.sign(&connecting(&p.server, &p.user, &p.node, nonce));
         send(&mut ws, json!({"type": "auth", "node": p.node, "sig": sig}))?;
-        let hello = expect(&mut ws, "hello")?;
+        let hello = expect(&mut ws, "hello", &over)?;
         up = Some(Instant::now());
         let ms = |k: &str, d: u64| Duration::from_millis(hello[k].as_u64().unwrap_or(d));
         let ping = ms("ping_ms", 15_000).clamp(Duration::from_millis(50), Duration::from_secs(60));
         let dead = ms("offline_ms", 45_000).max(ping * 2);
         set_state(shared, "online", None);
-        follow_loop(shared, dir, p, &mut ws, (ping, dead), quit, unread)
+        follow_loop(shared, dir, &mut ws, (ping, dead), &over, unread)
     };
     let end = run().unwrap_or_else(|e| e);
     if up.is_some_and(|t| t.elapsed() >= steady) {
@@ -359,17 +371,16 @@ fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
 fn follow_loop(
     shared: &Shared,
     dir: &Path,
-    p: &Paired,
     ws: &mut Socket,
     (ping, dead): (Duration, Duration),
-    quit: &AtomicBool,
+    over: &dyn Fn() -> bool,
     unread: &mut Unread,
 ) -> Result<End, End> {
     let mut attached: BTreeMap<String, bool> = BTreeMap::new();
     shared.lock().refollow = true;
     let (mut pinged, mut heard) = (Instant::now(), Instant::now());
     loop {
-        if quit.load(Ordering::SeqCst) || Paired::read(dir).as_ref() != Some(p) {
+        if over() {
             let _ = ws.close(None);
             return Ok(End::Again);
         }
