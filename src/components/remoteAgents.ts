@@ -2,7 +2,7 @@
 // shown in every project this Mac hosts. Opening one shows its chat, as selecting a project does.
 
 import { call, loadProjects, removeProject, select, setMode, showNotice, state } from "../app";
-import { conciergeName } from "../agentLogic";
+import { conciergeName, heldLine } from "../agentLogic";
 import { owesPerson } from "./agentColor";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
@@ -54,7 +54,7 @@ export function thisMacHead(p: Project): HTMLElement {
 }
 
 /** Status is already polled for every project; read task facts without opening its chat. Folded,
- *  only its agents marked red or amber, or why its agents can't be read, are listed, and nothing
+ *  only its held agents and those marked red or amber, or why its agents can't be read, are listed, and nothing
  *  otherwise. */
 function remoteCooks(r: Project, agentRow: AgentRowOf, folded = false): HTMLElement | null {
   const st = state.status.get(r.id);
@@ -70,7 +70,7 @@ function remoteCooks(r: Project, agentRow: AgentRowOf, folded = false): HTMLElem
   const lead = all.some((a) => a.role === "sous");
   const rows = all.flatMap((a) => {
     const row = agentRow(r, a);
-    if (folded && !owesPerson(row)) return [];
+    if (folded && !heldLine(a) && !owesPerson(row)) return [];
     const child = lead && a.role !== "sous";
     if (child) row.classList.add("agent-child");
     return [atDepth(row, child ? 1 : 0)];

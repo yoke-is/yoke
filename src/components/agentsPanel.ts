@@ -96,8 +96,8 @@ export function agentsPanel(p: Project): HTMLElement {
       // Another Mac's agents, and the jobs below, are the project's, never a channel's.
       const macs = only ? [] : otherMacs(p);
       if (macs.length && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
-      // A person and each Mac fold from their row; folded, only the agents whose mark is red or amber
-      // (held, asking, or on a task that needs someone) are still listed, each where it would be.
+      // A person and each Mac fold from their row; folded, only the agents held on something, or whose mark
+      // is red or amber (asking, or on a task that needs someone), are still listed, each where it would be.
       for (const g of groups) {
         const headed = groups.length > 1 || macs.length > 0;
         const personOpen = !headed || !isFolded(personLevel(g.key));
@@ -109,7 +109,7 @@ export function agentsPanel(p: Project): HTMLElement {
         const hasLead = g.agents[0]?.role === "sous";
         for (const a of g.agents) {
           const agent = row(p, a);
-          if (!(personOpen && hereOpen) && !owesPerson(agent)) continue;
+          if (!(personOpen && hereOpen) && !heldLine(a) && !owesPerson(agent)) continue;
           const child = hasLead && a.role !== "sous";
           if (child) agent.classList.add("agent-child");
           if (onMacs) agent.classList.add("on-mac");

@@ -805,6 +805,13 @@ describe("remote agents", () => {
       expect([...folded.querySelectorAll(".agent .now")].map((n) => n.textContent)).toEqual(["Blocked: permission prompt", "Blocked: permission prompt"]);
     });
 
+    it("keeps a stopped agent that is still held shown under a folded person or Mac", async () => {
+      Object.assign(app.state.status.get("p")!.agents[1], { state: "stopped", blocked: { reason: "permission prompt" } });
+      const { agentsPanel } = await import("./agentsPanel");
+      click(toggle(agentsPanel(p as never), "DROdio's agents"));
+      expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "  ada"]);
+    });
+
     it("keeps an agent waiting on the person's answer shown under a folded person or Mac", async () => {
       const { chat } = await import("../chat");
       chat.threads.set("p", [{ type: "posted", id: "o1", at: 1, file: "o1.md", text: "<!-- yoke:needs-answer -->\nWhich account should I bill?" }] as never);

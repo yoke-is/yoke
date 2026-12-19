@@ -46,6 +46,7 @@ try {
     const extra = folded.filter((l) => l.kind !== 'person' && !l.owes);
     assert.deepEqual(extra, [], `rows other than people, or agents asking for someone, under folded people: ${extra.map((l) => l.name)}`);
     const kept = all.filter((l) => l.owes).map((l) => l.name);
+    assert.ok(kept.length > 0, 'the mock has no agent marked red or amber to keep');
     assert.deepEqual(folded.filter((l) => l.owes).map((l) => l.name), kept, 'a folded person hides an agent whose mark asks for someone');
     assert.ok(folded.length >= 1);
     await panel.screenshot({ path: `${out}/agents-tree-closed${tag}.png` });
