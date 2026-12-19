@@ -30,3 +30,20 @@ body { display: flex; flex-direction: column; height: 100dvh; }
   .web-mac-banner .banner-close { width: 44px; height: 44px; }
   .web-mac-banner a { display: inline-block; padding-block: 12px; margin-block: -12px; }
 }
+
+.web-invites { padding: .5rem 1rem; background: var(--side); border-bottom: 1px solid var(--line); }
+.web-invites > div { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: .5rem .8rem; padding-block: .2rem; }
+@media (pointer: coarse) { .web-invites .btn { min-width: 44px; min-height: 44px; } }
+
+.server-people ul { display: grid; gap: .35rem; margin: 0 0 .5rem; padding: 0; list-style: none; }
+.server-people li, .server-people form, .new-task { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem .6rem; }
+.server-people form { margin-bottom: .5rem; }
+.server-people input, .new-task-title { flex: 1 1 12rem; min-width: 0; }
+.server-people input, .server-invite-role, .new-task-title, .server-task-status, .server-task-holder {
+  padding: .35rem .5rem; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; font: inherit;
+}
+.board-view .new-task { max-width: 32rem; margin: 12px 22px 0; }
+@media (pointer: coarse) {
+  .server-people input, .server-people .btn, .server-invite-role, .new-task-title, .new-task .btn, .server-task-status, .server-task-holder { min-height: 44px; font-size: 16px; }
+  .server-people .link { min-height: 44px; }
+}
