@@ -169,19 +169,18 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
     // Give each answer its own target, even where ordinary prompt marks would cluster.
     const gap = Math.min(16, view / Math.max(1, answers.length));
     let y = -gap / 2;
+    // The line fades out by the top of its lowest mark, so that mark stands below it on its own.
+    // A prompt's mark is at most the current one's 8 px dot; an answer's bar is 3 px tall. The back
+    // mark fades away by itself, so the line doesn't stop short for it.
+    let end = dots.length ? dots[dots.length - 1].y - 4 : -Infinity;
     for (let i = 0; i < answers.length; i++) {
       const pos = (answers[i].el.offsetTop / (total || 1)) * view;
       y = Math.min(view - gap * (answers.length - i - 0.5), Math.max(y + gap, pos));
       answerEls[i].style.top = `${y}px`;
       answerEls[i].style.height = `${gap}px`;
+      end = Math.max(end, y - 1.5);
     }
     if (backMark && backEl) backEl.style.top = `${(backMark.el.offsetTop / (total || 1)) * view}px`;
-    // The line fades out by the top of its lowest mark, so that mark stands below it on its own.
-    // A prompt's mark is at most the current one's 8 px dot; an answer's bar is 3 px tall. The back
-    // mark fades away by itself, so the line doesn't stop short for it.
-    let end = -Infinity;
-    if (dots.length) end = dots[dots.length - 1].y - 4;
-    answerEls.forEach((tick) => (end = Math.max(end, parseFloat(tick.style.top) - 1.5)));
     if (end > -Infinity) line.style.setProperty("--rail-end", `${Math.max(0, end)}px`);
     else line.style.removeProperty("--rail-end");
     mark();

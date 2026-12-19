@@ -23,7 +23,7 @@ try {
     await page.waitForTimeout(500);
     const g = await page.evaluate(() => {
       const box = (s) => document.querySelector(s).getBoundingClientRect();
-      const line = box('.rail-line');
+      const line = box('.rail-line:not(.rail-answers)');
       return {
         panelBorder: getComputedStyle(document.querySelector('aside.panel')).borderLeftWidth,
         // The panel's column starts where its negative margin pulls it back from.
@@ -33,7 +33,7 @@ try {
         top: line.y,
         bottom: line.bottom,
         // Where the line is drawn to: the rail sets it at its lowest mark's top.
-        end: (() => { const v = getComputedStyle(document.querySelector('.rail-line')).getPropertyValue('--rail-end').trim(); return v ? line.y + parseFloat(v) : line.bottom; })(),
+        end: (() => { const v = getComputedStyle(document.querySelector('.rail-line:not(.rail-answers)')).getPropertyValue('--rail-end').trim(); return v ? line.y + parseFloat(v) : line.bottom; })(),
         // The marks that show at rest: the current prompt's dot and the answer bars.
         marks: [...document.querySelectorAll('.rail-line i.cur, .rail-answer')].map((m) => { const b = m.getBoundingClientRect(); const mid = b.y + b.height / 2, half = m.classList.contains('rail-answer') ? 1.5 : b.height / 2; return [mid - half, mid + half]; }),
         composerTop: box('.composer-wrap').y,
@@ -86,12 +86,12 @@ try {
       const inPanelEnd = await shade(column[column.length - 1][0], g.panelInner);
       assert.ok(darkest >= 253 && inPanelEnd >= 253, `${width}x${height}: a shade shows though the whole list fits (${darkest} under the line, ${inPanelEnd} in the panel)`);
     } else {
-    const firstShaded = column.findIndex(([, v]) => v < 253);
-    assert.ok(firstShaded > 0, `${width}x${height}: no shade under the line at the bottom`);
-    const gap = column[firstShaded][0] - g.end;
-    assert.ok(gap >= 16, `${width}x${height}: only ${gap}px of white between the line's end and the shade under it`);
-    for (let i = firstShaded + 1; i < column.length; i++) {
-      assert.ok(column[i][1] <= column[i - 1][1] + 2, `${width}x${height}: the shade under the line has an edge at ${column[i - 1][0]}px (${column[i - 1][1]}, then ${column[i][1]})`);
+      const firstShaded = column.findIndex(([, v]) => v < 253);
+      assert.ok(firstShaded > 0, `${width}x${height}: no shade under the line at the bottom`);
+      const gap = column[firstShaded][0] - g.end;
+      assert.ok(gap >= 16, `${width}x${height}: only ${gap}px of white between the line's end and the shade under it`);
+      for (let i = firstShaded + 1; i < column.length; i++) {
+        assert.ok(column[i][1] <= column[i - 1][1] + 2, `${width}x${height}: the shade under the line has an edge at ${column[i - 1][0]}px (${column[i - 1][1]}, then ${column[i][1]})`);
     }
     const bottom = column[column.length - 1][1];
     assert.ok(bottom < 240, `${width}x${height}: the shade under the line is too faint at the bottom (${bottom})`);
