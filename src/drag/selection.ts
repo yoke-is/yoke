@@ -146,6 +146,11 @@ export function contextBlock(items: YokeContext[], where: string, source: "selec
   ].join("\n");
 }
 
+/** Whether a message's context is a selection block: asked about in the Ask window, not the main chat. */
+export function isSelectionBlock(context: string | undefined | null): boolean {
+  return !!context && context.split("\n", 1)[0] === OPEN;
+}
+
 /** The elements a context block lists; empty if it isn't one. */
 export function parseContextBlock(block: string | undefined | null): YokeContext[] {
   if (!block) return [];

@@ -9,3 +9,8 @@ License: https://github.com/tabler/tabler-icons/blob/652b8a72d96705a6f975cef1ba1
 The three path definitions are unchanged. src/assets/swarm.svg supplies Yoke's
 1.75 stroke weight and embeds the MIT notice in SVG metadata so it travels
 with the bundled icon. icon() supplies size and decorative accessibility attributes.
+
+HelpAskIcon uses Tabler Icons, exact icon name: outline/help-square (IconHelpSquare).
+Source: https://github.com/tabler/tabler-icons/blob/652b8a72d96705a6f975cef1ba1552953af001aa/icons/outline/help-square.svg
+The three path definitions are unchanged. src/assets/help-square.svg supplies
+Yoke's 1.75 stroke weight and embeds the MIT notice in SVG metadata.

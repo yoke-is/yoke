@@ -12,6 +12,7 @@ import { CONTEXT_ATTR, readContext, type YokeContext } from "../context";
 import { h } from "../dom";
 import type { Project } from "../logic";
 import { openPopover, type Popover } from "./popover";
+import { setAskAbout } from "./askAbout";
 import { attachQuestionImage } from "./questionImage";
 import { installTextSelection } from "./textSelection";
 import { guestHere, isGuestIn } from "../role";
@@ -98,6 +99,11 @@ function where(): string {
   return p ? `Project “${p.name}”, ${screen}` : screen;
 }
 
+/** How long the help icon's box takes to draw around its control before the Ask window opens. */
+export const HELP_BOX_MS = 500;
+/** Room left around the control, as a person drawing the box by hand would leave. */
+const HELP_PAD = 6;
+
 export function installDragToChat(): void {
   let start: (Point & { project: string }) | null = null;
   let box: HTMLElement | null = null;
@@ -105,6 +111,8 @@ export function installDragToChat(): void {
   let capture: Rect | null = null;
   /** Esc ended a drag with the button still down: its release mustn't click. */
   let cancelled = false;
+  /** The help icon's box while it draws: a press elsewhere or Esc takes it away and asks nothing. */
+  let drawing: HTMLElement | null = null;
 
   installTextSelection((text, rect, origin) => {
     const project = selectedProject();
@@ -128,6 +136,47 @@ export function installDragToChat(): void {
         if (selectedProject()?.id === project.id && state.view === "chat") replyQuoting(project, text);
       }, (e) => console.warn("quote reply: the composer didn't load", e));
     };
+  });
+
+  setAskAbout((control) => {
+    const project = selectedProject();
+    if (!project || !control.isConnected || !inAskScope(control, project.id)) return false;
+    dismiss();
+    const b = visibleRect(control);
+    const sel: Rect = {
+      left: Math.max(0, b.left - HELP_PAD),
+      top: Math.max(0, b.top - HELP_PAD),
+      right: Math.min(window.innerWidth, b.right + HELP_PAD),
+      bottom: Math.min(window.innerHeight, b.bottom + HELP_PAD),
+    };
+    if (sel.right <= sel.left || sel.bottom <= sel.top) return false;
+    // Read now: what the control says when the person pressed, not after the box is drawn.
+    const items = collect(sel);
+    const picked = selectionFor(items, items.length ? "" : visibleText(sel));
+    const block = contextBlock(picked.length ? picked : [{ kind: "region", text: control.textContent?.replace(/\s+/g, " ").trim() || "A control in the Yoke window" }], where());
+    const { view, mode } = state;
+    const outline = h("div", { class: "yk-box yk-box-help", "aria-hidden": "true" });
+    outline.style.left = `${sel.left}px`;
+    outline.style.top = `${sel.top}px`;
+    outline.style.width = `${sel.right - sel.left}px`;
+    outline.style.height = `${sel.bottom - sel.top}px`;
+    outline.style.setProperty("--yk-help-ms", `${HELP_BOX_MS}ms`);
+    document.body.append(outline);
+    drawing = outline;
+    window.setTimeout(() => {
+      if (drawing === outline) drawing = null;
+      // Moved on while the box drew: ask nothing.
+      if (selectedProject()?.id !== project.id || state.view !== view || state.mode.kind !== mode.kind || !outline.isConnected) {
+        outline.remove();
+        return;
+      }
+      const pop = openPopover(project, sel, block, () => {
+        outline.remove();
+        if (popover === pop) popover = null;
+      });
+      popover = pop;
+    }, HELP_BOX_MS);
+    return true;
   });
 
   const drawn = (r: Rect) => {
@@ -207,6 +256,8 @@ export function installDragToChat(): void {
       // A new press: an Esc-cancelled drag's release, if it never came here, is gone.
       cancelled = false;
       capture = null;
+      drawing?.remove();
+      drawing = null;
       if (target?.closest(".image-scrim")) return;
       if (popover && !target?.closest(".yk-pop")) dismiss();
       const project = selectedProject();
@@ -277,6 +328,12 @@ export function installDragToChat(): void {
     "keydown",
     (e) => {
       if (e.key !== "Escape") return;
+      if (drawing) {
+        e.preventDefault();
+        drawing.remove();
+        drawing = null;
+        return;
+      }
       // From the press on, before a box shows as well as after: the release then does nothing.
       if (start) {
         e.preventDefault();

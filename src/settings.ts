@@ -29,6 +29,7 @@ import { momentNoise } from "./momentNoise";
 import { otherMemory } from "./otherMemory";
 import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
+import { withHelpAsk } from "./components/helpAsk";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -351,8 +352,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     docsNote.textContent = "";
     void call("open_url", { url: AUTONOMY_DOCS_URL }).catch(() => (docsNote.textContent = ` Couldn't open it: ${AUTONOMY_DOCS_URL.replace("https://", "")}`));
   }, "link");
+  // Not a label: a click on the field's name would press its ? rather than reach the slider.
+  const autonomyName = h("span", { class: "field-name" }, "Autonomy level");
+  const autonomyField = withHelpAsk(h("div", { class: "field" }, autonomyName, autonomyTitle, track), autonomyName, "the autonomy level");
   const autonomySection = h("section", { class: "autonomy" },
-    h("h2", {}, "Autonomy"), h("label", { class: "field" }, "Autonomy level", autonomyTitle, track),
+    h("h2", {}, "Autonomy"), autonomyField,
     h("div", { class: "autonomy-levels", "aria-hidden": "true" }, ...AUTONOMY_LEVELS.map(p => h("span", {}, p.name))),
     autonomyDescription, overrides,
     h("label", { class: "field autonomy-instructions" }, levelInstructionsLabel, levelInstructions),

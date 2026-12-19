@@ -105,6 +105,34 @@ describe("selection popover", () => {
     await pop.close();
   });
 
+  it("opened again on the same selection, shows what was asked before and doesn't ask it again", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    const block = "[Selected] autonomy";
+    // Asked an hour ago, in an Ask window since closed.
+    const at = Date.now() - 3_600_000;
+    chat.threads.set("p", [
+      { type: "sent", id: "h1", at, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "h1", at: at + 1, file: "h1.md", seq: null, is_final: true, text: "It sets how freely agents act." },
+      { type: "sent", id: "h2", at, text: "Tell me about this.", to: "p", label: "Concierge", context: "[Selected] other" },
+      { type: "reply", id: "h2", at: at + 1, file: "h2.md", seq: null, is_final: true, text: "About something else." },
+    ]);
+    vi.useFakeTimers();
+    try {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, block, () => {});
+      expect(pop.el.textContent).toContain("It sets how freely agents act.");
+      expect(pop.el.textContent).not.toContain("About something else.");
+      await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS * 2);
+      expect(sent).not.toHaveBeenCalled();
+      await pop.close();
+    } finally {
+      vi.useRealTimers();
+      chat.threads.delete("p");
+    }
+  });
+
   it("opened over the chat, asks in the channel on screen then, even once another is shown", async () => {
     const { openPopover } = await import("./popover");
     const { channelsOf, choose } = await import("../components/channelsPanel");

@@ -19,6 +19,7 @@ import { markIcon } from "./beadMark";
 import { agentGroupsFrom, askAgain, askInterrupt, cancelMessage, chat, deleteMessage, goOn, inWindow, interruptCook, interruptState, isCancelling, projectCooks, threadTurns, writableAgents } from "../chat";
 import { controlContext, factsContext, withContext } from "../context";
 import { inCardOnly } from "../cardChatLogic";
+import { isSelectionBlock } from "../drag/selection";
 import { channelTurns, channelsOf, channelsPanel, choose as openChannel, hasChannels, revealChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, type Child } from "../dom";
@@ -242,8 +243,9 @@ function groupTurns(turns: Turn[]) {
   return { groups, firstId };
 }
 
-/** The thread the chat shows: everything but what was said inside an Inbox card and not moved here. */
-const chatTurns = (id: string) => threadTurns(id).filter((t) => !inCardOnly(t));
+/** The thread the chat shows: everything but what was said inside an Inbox card and not moved
+ *  here, and what was asked about a selection, which stays in its Ask window. */
+const chatTurns = (id: string) => threadTurns(id).filter((t) => !inCardOnly(t) && !isSelectionBlock(t.context));
 
 /** What the chat shows: the channel on screen. */
 const mainTurns = (id: string) => channelTurns(id, chatTurns(id));
@@ -1152,7 +1154,11 @@ export function memoryChip(key: string, project: string): HTMLElement {
 
 /** A new project's empty chat: what to ask, and the host's ways to bring in agents and people. */
 function startHere(p: Project): HTMLElement | null {
-  if (isGuestIn(p.id) || chat.threads.get(p.id)?.length !== 0) return null;
+  const events = chat.threads.get(p.id);
+  if (isGuestIn(p.id) || !events) return null;
+  // Questions asked about a selection stay in their Ask window, so they leave the chat empty.
+  const asked = new Set(threadTurns(p.id).filter((t) => isSelectionBlock(t.context)).map((t) => t.id));
+  if (events.some((e) => !asked.has((e as { id?: string }).id ?? ""))) return null;
   return h(
     "div",
     { class: "chat-start" },

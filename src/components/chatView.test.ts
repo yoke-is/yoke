@@ -783,3 +783,36 @@ describe("deleting a message from its menu", () => {
     expect(menuOf(chatView(p as never)).querySelector<HTMLButtonElement>("button.delete-message")!.hidden).toBe(true);
   });
 });
+
+describe("a question asked about a selection", () => {
+  it("stays in its Ask window: the main chat shows neither it nor its answer", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Autonomy level" }], "Settings");
+    chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, text: "Plain question in General", to: "p", label: "Concierge" },
+      { type: "sent", id: "m2", at: 2, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: "Autonomy sets how freely agents act." },
+    ]);
+    const view = chatView(p as never);
+    expect(view.textContent).toContain("Plain question in General");
+    expect(view.textContent).not.toContain("Tell me about this.");
+    expect(view.textContent).not.toContain("Autonomy sets how freely agents act.");
+    expect(view.querySelector('[data-msg="m2"]')).toBeNull();
+  });
+
+  it("leaves an otherwise empty chat its start: what to ask, and Add agents", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Autonomy level" }], "Settings");
+    chat.threads.set("p", [
+      { type: "sent", id: "m2", at: 2, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: "Autonomy sets how freely agents act." },
+    ]);
+    expect(chatView(p as never).querySelector(".chat-start h2")?.textContent).toBe("Ask the Concierge for something");
+  });
+});
