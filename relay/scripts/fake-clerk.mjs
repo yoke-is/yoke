@@ -73,7 +73,7 @@ const server = createServer((req, res) => {
     const p = person(id);
     console.log(`profile ${id}: ${p ? "found" : "not found"}`);
     if (!p) return send(404, { errors: [{ code: "resource_not_found" }] });
-    const email = { id: `idn_${id}`, email_address: p.identifier };
+    const email = { id: `idn_${id}`, email_address: p.identifier, verification: { status: "verified" } };
     return send(200, { id, first_name: p.first_name, last_name: p.last_name, primary_email_address_id: email.id, email_addresses: [email] });
   }
   if (!m) return send(404, { errors: [{ code: "resource_not_found" }] });

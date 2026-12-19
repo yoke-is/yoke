@@ -10,21 +10,26 @@ export interface Someone { user: string; token: string }
 
 let n = 0;
 export const gone = new Set<string>();
-/** While set, Clerk's answers wait on it, so a test can act while a request is mid-await. */
-export const clerk = { gate: null as Promise<void> | null, asked: 0 };
+/** More addresses Clerk has for someone, besides their verified primary one. */
+export const addresses = new Map<string, { id: string; email_address: string; verification: { status: string } | null }[]>();
+/** `gate`: while set, Clerk's answers wait on it, so a test can act while a request is mid-await.
+ *  `answers`: how many more requests Clerk answers before it only says 429. */
+export const clerk = { gate: null as Promise<void> | null, asked: 0, answers: Infinity };
 
 export function mockClerk() {
   clerk.gate = null;
+  clerk.answers = Infinity;
   const real = globalThis.fetch;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.origin !== "https://api.clerk.test") return real(input, init);
     clerk.asked++;
     if (clerk.gate) await clerk.gate;
+    if (clerk.answers-- <= 0) return Response.json({}, { status: 429 });
     const user = url.searchParams.get("user_id") ?? url.pathname.split("/").pop()!;
     const here = !gone.has(user);
     if (url.pathname.startsWith("/v1/users/")) {
-      return here ? Response.json({ id: user, first_name: user.slice(5), email_addresses: [{ id: "e", email_address: `${user}@example.com` }], primary_email_address_id: "e" }) : Response.json({}, { status: 404 });
+      return here ? Response.json({ id: user, first_name: user.slice(5), email_addresses: [{ id: "e", email_address: `${user}@example.com`, verification: { status: "verified" } }, ...(addresses.get(user) ?? [])], primary_email_address_id: "e" }) : Response.json({}, { status: 404 });
     }
     return Response.json({ data: here ? [{ role: "org:admin", public_user_data: { user_id: user, first_name: user.slice(5), identifier: `${user}@example.com` } }] : [] });
   });
@@ -68,7 +73,9 @@ export async function project({ moved = true } = {}) {
     await join(who, role, admit);
     return who;
   };
-  return { room: room as string, host, api, rooms, join, member, stub: env.ROOMS.get(env.ROOMS.idFromName(room)) };
+  /** `host` invites an address; the body and status as the route answers them. */
+  const invite = (email: string, role = "collaborator") => api(host, "POST", "/invites", { email, role });
+  return { invite, room: room as string, host, api, rooms, join, member, stub: env.ROOMS.get(env.ROOMS.idFromName(room)) };
 }
 
 /** A socket that keeps what it is sent. `log` connects to the project's log, else to the room's frames. */
