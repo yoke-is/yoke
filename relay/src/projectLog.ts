@@ -36,7 +36,8 @@ export interface Answer { status: number; body: unknown }
 export interface LogEnv {
   /** Days a request's id is remembered, so sending it again doesn't run it twice. */
   PROJECT_ID_DAYS?: string;
-  /** Days a request to an agent waits to be taken before it expires. */
+  /** Days a request to an agent waits to be taken before it expires, and has once taken to be done
+   *  before it ends unconfirmed. */
   PROJECT_REQUEST_DAYS?: string;
 }
 
@@ -63,18 +64,20 @@ export function days(setting: string | undefined, fallback: number): number {
   return (setting && Number.isFinite(n) && n > 0 ? n : fallback) * DAY_MS;
 }
 
-/** How long a request waits and how long ids are kept, in ms. Ids are always kept longer: were one
- *  forgotten first, a late resend would run a request that had already expired. */
+/** How long a request waits and how long ids are kept, in ms. A request lives at most twice the wait
+ *  (waiting, then taken), and its id is kept at least that long: were one forgotten first, a late
+ *  resend would run a request that had already expired or may have run. */
 export function limits(env: LogEnv): { wait: number; ids: number } {
   const wait = days(env.PROJECT_REQUEST_DAYS, REQUEST_DAYS);
   const ids = days(env.PROJECT_ID_DAYS, ID_DAYS);
-  return { wait, ids: ids > wait ? ids : 2 * wait };
+  return { wait, ids: ids > 2 * wait ? ids : 2 * wait };
 }
 
 /** Where a request to an agent is. It waits until the agent's owner's Mac takes it, or it expires or is
- *  cancelled. `unconfirmed`: taken by someone since removed, so nobody can say whether it ran. */
+ *  cancelled. `unconfirmed`: taken by someone since removed, or taken and not done within the wait,
+ *  so nobody can say whether it ran. */
 export type RequestState = "waiting" | "taken" | "done" | "cancelled" | "expired" | "unconfirmed";
-type RequestRow = { id: string; seq: number; channel: string; by: string; member: string; agent: string; at: number; state: RequestState; reason: string | null };
+type RequestRow = { id: string; seq: number; channel: string; by: string; member: string; agent: string; at: number; taken: number | null; state: RequestState; reason: string | null };
 
 type Fields = Record<string, unknown>;
 const text = (max: number, min = 0) => (v: unknown) => typeof v === "string" && v.length <= max && v.trim().length >= min;
@@ -156,9 +159,24 @@ export class ProjectLog {
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, task TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS import_tasks (id TEXT PRIMARY KEY, task TEXT NOT NULL, comments INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT NOT NULL, agents TEXT, people TEXT);
-      CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT);
+      CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT, taken INTEGER);
       CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
     `);
+    // When it was taken. A project log made before the column gets it, and what it holds taken has
+    // the whole wait from now, since when it was taken wasn't kept.
+    // Asked of the column itself, as room.ts does, since this runs on every wake.
+    let has = true;
+    try {
+      this.sql.exec("SELECT taken FROM requests LIMIT 0");
+    } catch {
+      has = false;
+    }
+    if (!has) {
+      storage.transactionSync(() => {
+        this.sql.exec("ALTER TABLE requests ADD COLUMN taken INTEGER");
+        this.sql.exec("UPDATE requests SET taken = ? WHERE state = 'taken'", Date.now());
+      });
+    }
   }
 
   /** The number of the newest event. */
@@ -280,10 +298,11 @@ export class ProjectLog {
       .exec<RequestRow & { message: string }>("SELECT r.*, e.data AS message FROM requests r JOIN events e USING (seq) WHERE r.by = ?1 OR r.member = ?1 ORDER BY r.seq", user)
       .toArray()
       .filter((r) => sees({ kind: "request", ref: r.channel } as Event))
-      .map(({ message, reason, member, agent, ...r }) => ({ ...r, to: { member, agent }, text: JSON.parse(message).text, ...(reason && { reason }), ...(r.state === "waiting" && { expires: r.at + wait }) }));
+      .map(({ message, reason, member, agent, taken: _taken, ...r }) => ({ ...r, to: { member, agent }, text: JSON.parse(message).text, ...(reason && { reason }), ...(r.state === "waiting" && { expires: r.at + wait }) }));
   }
 
   private settle(author: Author, r: RequestRow, state: RequestState, reason?: string): number {
+    if (state === "taken") this.sql.exec("UPDATE requests SET taken = ? WHERE id = ?", Date.now(), r.id);
     this.sql.exec("UPDATE requests SET state = ?, reason = ? WHERE id = ?", state, reason ?? null, r.id);
     return this.append(author, "request", r.channel, { id: r.id, state, ...(reason && { reason }) });
   }
@@ -312,15 +331,19 @@ export class ProjectLog {
     return { status: 200, body: { expired: waiting.map((r) => r.id) } };
   }
 
-  /** Expires what has waited too long. */
+  /** Expires what has waited too long, and ends as unconfirmed what was taken as long ago and
+   *  never done: its Mac may have stopped before saying so. Neither is ever sent again. */
   expire(now: number) {
-    const late = this.each("state = 'waiting' AND at <= ?", now - limits(this.env).wait);
-    if (late.length) this.commit(() => late.forEach((r) => this.settle(SERVER, r, "expired", "time")));
+    const since = now - limits(this.env).wait;
+    const late = this.each("(state = 'waiting' AND at <= ?1) OR (state = 'taken' AND coalesce(taken, at) <= ?1)", since);
+    if (late.length) this.commit(() => late.forEach((r) => this.settle(SERVER, r, r.state === "taken" ? "unconfirmed" : "expired", "time")));
   }
 
-  /** When the oldest waiting request expires, or Infinity. */
+  /** When the oldest waiting or taken request runs out of time, or Infinity. */
   due(): number {
-    const { at } = this.sql.exec<{ at: number | null }>("SELECT min(at) AS at FROM requests WHERE state = 'waiting'").one();
+    const { at } = this.sql
+      .exec<{ at: number | null }>("SELECT min(CASE state WHEN 'taken' THEN coalesce(taken, at) ELSE at END) AS at FROM requests WHERE state IN ('waiting', 'taken')")
+      .one();
     return at === null ? Infinity : at + limits(this.env).wait;
   }
 
