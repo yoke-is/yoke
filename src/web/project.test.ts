@@ -16,7 +16,7 @@ function fixture(over: Partial<Listed> = {}) {
   };
   const writes: { path: string; body: any }[] = [];
   const sockets: any[] = [];
-  const net = { refuse: null as null | { status: number; error: string }, down: false, mine: { projects: [] as object[], invites: [] } };
+  const net = { refuse: null as null | { status: number; error: string }, down: false, reply: {}, mine: { projects: [] as object[], invites: [] } };
   const env = {
     token: async () => 'token', now: () => 1000, changed: vi.fn(), persist: async () => {}, stale: () => {},
     socket: () => { const s = { send: vi.fn(), close: vi.fn() }; sockets.push(s); return s as unknown as WebSocket; },
@@ -26,7 +26,7 @@ function fixture(over: Partial<Listed> = {}) {
       if (init.method === 'GET') return Response.json(answers[path]);
       writes.push({ path, body: JSON.parse(String(init.body)) });
       if (net.down) throw new Error('offline');
-      return net.refuse ? Response.json({ error: net.refuse.error }, { status: net.refuse.status }) : Response.json({}, { status: 201 });
+      return net.refuse ? Response.json({ error: net.refuse.error }, { status: net.refuse.status }) : Response.json(net.reply, { status: 201 });
     }) as typeof fetch,
   };
   const p = new ServerProject(new ProjectApi(env as any, RELAY), { id: ME, name: 'Me Myself' }, { ...listed, ...over }, env as any);
@@ -152,4 +152,23 @@ it("never sends to one of two agents with the same name", async () => {
   await f.p.send('@ash plant', undefined, 'ash');
   expect(f.writes).toEqual([]);
   expect(f.p.view().outbox[0].ack).toMatchObject({ status: 'refused', error: expect.stringContaining('Two people here') });
+});
+
+it("shows a change at once, and still takes someone else's from just before it", async () => {
+  const f = fixture(); await f.start();
+  f.net.reply = { id: 't1', seq: 8 };
+  await f.p.change('t1', { kind: 'status', status: 'in_progress' });
+  expect(f.p.beads()[0]).toMatchObject({ status: 'in_progress' });
+  f.say({ type: 'event', seq: 7, at: 7, by: 'user_hana', kind: 'task', ref: 't1', data: { title: 'Plant roses' } });
+  f.say({ type: 'event', seq: 8, at: 8, by: ME, kind: 'task', ref: 't1', data: { status: 'in_progress' } });
+  await vi.waitFor(() => expect(f.p.beads()[0]).toMatchObject({ title: 'Plant roses', status: 'in_progress' }));
+});
+
+it('adds a task once, whole when its event comes', async () => {
+  const f = fixture(); await f.start();
+  f.net.reply = { id: 't2', seq: 9 };
+  expect(await f.p.create('Water')).toBe('t2');
+  expect(f.writes.at(-1)).toMatchObject({ path: '/tasks', body: { title: 'Water' } });
+  f.say({ type: 'event', seq: 9, at: 9, by: ME, kind: 'task', ref: 't2', data: { title: 'Water', status: 'open', created_at: '2026-12-18T00:00:00Z' } });
+  await vi.waitFor(() => expect(f.p.beads().filter(b => b.id === 't2')).toMatchObject([{ created_at: '2026-12-18T00:00:00Z' }]));
 });
