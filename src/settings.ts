@@ -131,6 +131,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let sections: HTMLElement[] = [];
   const updateNav = () => {
     const next = [...content.children].filter((part): part is HTMLElement => part instanceof HTMLElement && part.tagName === "SECTION" && !part.hidden && !!part.querySelector("h2"));
+    // Integrations draw their sections later, so each heading gets its ? the first time it shows.
+    for (const section of next) {
+      const heading = section.querySelector("h2")!;
+      if (!heading.querySelector(":scope > .help-ask")) withHelpAsk(section, heading, `the ${heading.textContent} settings`);
+    }
     if (next.length === sections.length && next.every((section, index) => section === sections[index])) return;
     sections = next;
     if (!sections.some((section) => section.querySelector("h2")!.textContent === currentSection)) currentSection = sections[0]?.querySelector("h2")!.textContent ?? "";
@@ -167,7 +172,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       requestedSection = null;
       target.scrollIntoView({ block: "start" });
       highlight(label);
-      const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled]), select:not([disabled])") ?? target;
+      const focus = target.querySelector<HTMLElement>("input:not([disabled]), textarea:not([disabled]), button:not([disabled], .help-ask), select:not([disabled])") ?? target;
       if (focus === target) target.setAttribute("tabindex", "-1");
       for (let parent = focus.parentElement; parent && parent !== target; parent = parent.parentElement) {
         if (parent instanceof HTMLDetailsElement) parent.open = true;

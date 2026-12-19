@@ -70,6 +70,7 @@ function indexSection(section: HTMLElement): Result[] {
     if (target.closest(unavailable)) continue;
     if (target.matches('details.settings-more > summary[aria-label]')) continue;
     if (target.matches("button") && target.closest("label")) continue;
+    if (target.matches("button.help-ask")) continue;
     if (target.matches(".field:not(label)") && target.querySelector(fields)) continue;
     const label = target instanceof HTMLInputElement || target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement
       ? target.labels?.[0] ?? null : null;

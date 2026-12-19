@@ -36,10 +36,13 @@ describe("Settings section navigation", () => {
       inner.append(loadedHeading);
       await flush();
       expect(buttons().some((b) => b.textContent === "Integration ready")).toBe(true);
+      expect(loadedHeading.querySelector("button.help-ask")?.getAttribute("aria-label"), "a section drawn later gets its ? too").toBe("Ask about the Integration ready settings");
       loadingSection.remove();
       await flush();
       expect(buttons().map((b) => b.textContent)).toEqual(sections().map((s) => s.querySelector("h2")!.textContent));
       expect(buttons().length).toBeGreaterThan(10);
+      expect(sections().map((s) => s.querySelectorAll(":scope h2 > button.help-ask").length), "one ? on each section heading").toEqual(sections().map(() => 1));
+      expect(sections().every((s) => s.classList.contains("help-ask-host"))).toBe(true);
       expect(buttons()[0].getAttribute("aria-current")).toBe("location");
       const agents = sections().find((s) => s.querySelector("h2")!.textContent === "Agents")!;
       const jump = vi.fn();
@@ -48,7 +51,7 @@ describe("Settings section navigation", () => {
       expect(jump).toHaveBeenCalledWith({ block: "start" });
       expect(el.querySelector('[aria-current="location"]')?.textContent).toBe("Agents");
       // Saving rebuilds the sections, but must preserve navigation state and handlers.
-      agents.querySelector<HTMLButtonElement>("button")!.click();
+      agents.querySelector<HTMLButtonElement>("button:not(.help-ask)")!.click();
       await flush();
       expect(el.querySelector('[aria-current="location"]')?.textContent).toBe("Agents");
       for (const s of sections()) vi.spyOn(s, "getBoundingClientRect").mockReturnValue({ top: s.querySelector("h2")!.textContent === "Memory" ? 10 : 100 } as DOMRect);

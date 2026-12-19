@@ -67,6 +67,9 @@ describe("the Library page at each role", () => {
   it("lets an Owner add, edit and remove", async () => {
     const el = await page("guest", "owner");
     expect(el.querySelector(".lib-adders")).not.toBeNull();
+    expect([...el.querySelectorAll(".help-ask-host")].map((host) => [host.className, host.querySelector("button.help-ask")?.getAttribute("aria-label")]), "a ? on the add buttons and on View").toEqual([
+      ["lib-adders help-ask-host", "Ask about adding to the Library"], ["lib-tools help-ask-host", "Ask about the Library's views"],
+    ]);
     expect(el.querySelector('[aria-label="Edit Meeting notes"]')).not.toBeNull();
     expect(el.querySelector('[aria-label="Remove Meeting notes"]')).not.toBeNull();
     expect(el.textContent).toContain("as an Owner you can also edit and remove items");

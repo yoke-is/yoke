@@ -46,11 +46,23 @@ describe("the board's layout", () => {
     { ...beads[0], id: "e-1.3", parent: "e-1", status: "in_progress", assignee: "eng1" },
   ];
 
+  it("puts a ? in each lane's heading and the Epics heading, asking about the whole of it", async () => {
+    const el = boardView(room, vi.fn(async () => [epic, ...kids, beads[0]]) as never, true);
+    await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
+    const asks = [...el.querySelectorAll<HTMLButtonElement>("h3 > button.help-ask")];
+    expect(asks.map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Ask about the Epics list", "Ask about the Backlog lane", "Ask about the Blocked lane", "Ask about the In progress lane", "Ask about the Done lane",
+    ]);
+    expect(asks.map((b) => b.closest(".help-ask-host")!.matches("nav.epics, section.lane"))).toEqual(asks.map(() => true));
+    expect([...el.querySelectorAll(".lane h3")].map((h) => h.textContent), "the ? adds nothing to the heading's words").toEqual(
+      [...el.querySelectorAll(".lane h3")].map((h) => `${h.firstChild!.textContent}${h.querySelector("span")!.textContent}`));
+  });
+
   it("stacks the epics in a column left of the status lanes, and an epic filters them", async () => {
     const el = boardView(room, vi.fn(async () => [epic, ...kids, beads[0]]) as never, true);
     await vi.waitFor(() => expect(el.querySelector(".epic")).not.toBeNull());
     const main = el.querySelector(".board-main")!;
-    expect([...main.children].map((c) => c.className)).toEqual(["epics", "lanes"]);
+    expect([...main.children].map((c) => c.classList[0])).toEqual(["epics", "lanes"]);
     // Only the Show: Epics, Tasks row comes before them.
     expect(el.querySelector(".board-main")!.previousElementSibling!.className).toBe("board-facets");
     expect(el.querySelector(".board-facets")!.previousElementSibling!.className).toBe("board-kinds");
