@@ -880,7 +880,7 @@ impl Threads {
             .remove(&held_key(thread, post));
     }
 
-    fn agent_note(&self, thread: &str, file: &str, text: &str) -> Result<()> {
+    pub(super) fn agent_note(&self, thread: &str, file: &str, text: &str) -> Result<()> {
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         if self.load(thread)?.iter().any(|e| matches!(e, Event::Posted { file: old_file, text: old_text, .. } if old_file == file && old_text == text)) { return Ok(()); }
         self.append(
