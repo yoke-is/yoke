@@ -122,7 +122,8 @@ jobs:
         with:
           name: yoke-binaries
           path: ${{ runner.temp }}/yoke-binaries
-      # Allow exactly the three regular Cargo binaries across from the build job.
+      # Allow exactly the three regular Cargo binaries across from the build job. `tauri bundle`
+      # signs each one it puts in Contents/MacOS; verify-bundle.sh checks yoke-session and yoked.
       - name: Put the Yoke binaries in place
         run: |
           set -euo pipefail
