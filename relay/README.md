@@ -207,11 +207,19 @@ All methods below use `/api/rooms/<room>/shares/<id>` on a project room.
 
 | Method | Who | Result |
 |---|---|---|
-| POST `{visibility, sealed}` | Host | Creates an item with visibility `anyone` or `members`. A used id cannot be reused. Refused with 404 once the host's account was deleted. |
+| POST `{visibility, sealed}`, or with `preview` (below) | Host | Creates an item with visibility `anyone` or `members`. A used id cannot be reused. Refused with 404 once the host's account was deleted. |
 | PUT `{sealed}` | Host | Replaces the snapshot without changing who can read it. |
 | PATCH `{visibility}` | Host | Changes who can read the current snapshot. |
 | GET | Anyone for `anyone`, or the host and currently admitted members for `members` | Returns `{sealed}`, with `member: true` when the bearer belongs to the host or a currently admitted member. A member read can use a same-origin Clerk browser session. Room changes still require desktop OAuth. No stored content is returned when the item is revoked or access is refused. |
-| DELETE | Host | Removes the snapshot. Subsequent reads and refreshes of that link are refused. |
+| DELETE | Host | Removes the snapshot and its card preview. Subsequent reads and refreshes of that link are refused. |
+
+A message's link is created with a card preview: POST `{visibility, sealed, preview: {name, text}}`.
+Unlike the snapshot it is plain text, so the item page's `og:title` ("Message from <name>") and
+`og:description` show it to any chat app that unfurls the link. The host's Mac redacts and cuts it
+before sending: `name` 1 to 80 characters, `text` 1 to 140, trimmed, with no control, format or
+private-use character, and nothing else in `preview` (400 `bad_share` otherwise). It is set only
+with the link, kept through PUT and PATCH, and deleted with the link, by DELETE or account deletion.
+There is no read route: the preview is only ever in the card of the link's page (`/s/<room>/<id>`).
 
 Someone signed in who holds a live item's link can ask the host to let them into the project. The
 ask records who asked, from Clerk, and nothing else: it adds no member, opens no socket and reads
