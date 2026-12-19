@@ -822,8 +822,11 @@ fn sync_tasks_at(
                             crate::applog::write(&format!("Reading the review of {source}: {e}"));
                             None
                         });
+                // A correction that didn't go yet keeps the task unsettled, so a later sweep
+                // reads it again and tries once more.
+                let mut again = false;
                 if let Some(replacement) = replacement {
-                    if let Err(e) = crate::unblock_replacement::pass_on(
+                    let passed = crate::unblock_replacement::pass_on(
                         bridge,
                         &threads,
                         &project,
@@ -832,12 +835,14 @@ fn sync_tasks_at(
                         &detail.comments,
                         &replacement,
                         &stopped,
-                    ) {
+                    );
+                    if let Err(e) = &passed {
                         crate::applog::write(&format!("Unblock replacement for {source}: {e}"));
                     }
+                    again = !matches!(passed, Ok(true));
                 }
                 // Only a verdict is final: a review that ran out of time can still get a late one.
-                if let (Some(seen), true) = (seen, decided) {
+                if let (Some(seen), true, false) = (seen, decided, again) {
                     let hash = hash.clone();
                     let mut settled = settled_tasks.lock().unwrap_or_else(|e| e.into_inner());
                     settled.insert(remembered, Settled { seen, hash, urgent });
@@ -1163,6 +1168,57 @@ mod task_intake_tests {
             "{}",
             asks[0].1
         );
+    }
+
+    #[test]
+    fn a_correction_the_swarm_refused_goes_at_a_later_sweep_once() {
+        let _sweep = lock_task_sweeps();
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle","active":null},{"name":"cook","role":"eng","state":"idle","active":null}]}"#,
+        );
+        let (rig, _) = sign_in_task_in(rig);
+        // Unchanged since it was read, so a sweep that has settled it doesn't read it again.
+        let task = serde_json::json!({"id":"yoke-human","title":"Finish sign-in","status":"blocked","issue_type":"task","labels":["needs-you"],"updated_at":"2026-12-16T00:00:00Z","comment_count":1});
+        fs::write(
+            rig.dir.path().join("list.json"),
+            serde_json::json!([task]).to_string(),
+        )
+        .unwrap();
+        let now = Instant::now();
+        sync_tasks_at(&rig.bridge, &|| true, now).unwrap();
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":false,"reason":"no recommendation","replacement":"Unblock:\nThe blocker: sign-in.\nProposed fix: sign in from Accounts.\nWhat you can do: press Sign in."}),
+        );
+        let refused = rig.dir.path().join("ticket-refused");
+        fs::write(&refused, "ERR_USAGE bad\n").unwrap();
+        // The verdict is read at the first sweep and final from the second.
+        for minute in 1..3 {
+            sync_tasks_at(
+                &rig.bridge,
+                &|| true,
+                now + Duration::from_secs(61 * minute),
+            )
+            .unwrap();
+        }
+        let tried = asks(&rig).len();
+        assert!(tried > 0, "the sweeps tried to send it");
+        fs::remove_file(&refused).unwrap();
+        for minute in 3..6 {
+            sync_tasks_at(
+                &rig.bridge,
+                &|| true,
+                now + Duration::from_secs(61 * minute),
+            )
+            .unwrap();
+        }
+        let asks = asks(&rig);
+        assert_eq!(
+            asks.len(),
+            tried + 1,
+            "sent once after the refusal: {asks:?}"
+        );
+        assert_eq!(asks[tried].0, "cook");
     }
 
     #[test]

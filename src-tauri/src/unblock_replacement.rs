@@ -7,7 +7,8 @@
 //! ticket goes, so a crash mid-send never sends it twice; a send the swarm refused outright is
 //! forgotten again, so the next sweep tries it once more.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::sync::{LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +20,9 @@ use crate::store::{read_json, write_json, Project};
 const FILE: &str = "unblock-replacements.json";
 /// Reviews remembered as passed on, newest last. A review older than this many is long settled.
 const KEEP: usize = 1_000;
+
+/// Reviews whose refused send is already in the app log, so a swarm that stays down is noted once.
+static REFUSED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 
 #[derive(Default, Deserialize, Serialize)]
 struct Passed {
@@ -56,7 +60,8 @@ fn ticket_text(task: &str, replacement: &str) -> String {
 
 /// Pass on a rejected review's `replacement` for `task`, once per review `hash`: to the author of
 /// the latest Unblock, or the chief of staff when that author isn't an agent or can't be sent to.
-/// Under Stop nothing is read, sent or remembered.
+/// Under Stop nothing is read, sent or remembered. `Ok(true)` once the review needs nothing more
+/// (passed on, or maybe passed on); `Ok(false)` when a later sweep should try again.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pass_on(
     bridge: &KitchenBridge,
@@ -67,11 +72,14 @@ pub(crate) fn pass_on(
     comments: &[Comment],
     replacement: &str,
     stopped: &dyn Fn() -> bool,
-) -> Result<()> {
+) -> Result<bool> {
     let path = bridge.store().dir().join(FILE);
     let mut passed: Passed = read_json(&path)?.unwrap_or_default();
-    if passed.hashes.iter().any(|h| h == hash) || stopped() {
-        return Ok(());
+    if passed.hashes.iter().any(|h| h == hash) {
+        return Ok(true);
+    }
+    if stopped() {
+        return Ok(false);
     }
     let agents: Vec<String> = (bridge.status(project)?.agents.into_iter())
         .map(|a| a.name)
@@ -88,7 +96,7 @@ pub(crate) fn pass_on(
     }
     write_json(&path, &passed)?;
     let line = text(task, replacement);
-    let mut refused = None;
+    let mut refused = Vec::new();
     for cook in cooks {
         if stopped() {
             break;
@@ -100,19 +108,18 @@ pub(crate) fn pass_on(
                         "Unblock replacement for {task}: sent to {cook}, but the chat couldn't keep it: {e}"
                     ));
                 }
-                return Ok(());
+                REFUSED
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(hash);
+                return Ok(true);
             }
             // Refused before anything was queued: the next one in line is tried.
             Err(
                 error @ (BridgeError::NotDelivered(_)
                 | BridgeError::Invalid(_)
                 | BridgeError::MissingTool(_)),
-            ) => {
-                crate::applog::write(&format!(
-                    "Unblock replacement for {task} to {cook}: {error}"
-                ));
-                refused = Some(error);
-            }
+            ) => refused.push(format!("{cook}: {error}")),
             // Anything else (Unconfirmed above all) may have come after the ticket was queued,
             // so it counts as sent and is never sent again.
             Err(error) => {
@@ -125,7 +132,17 @@ pub(crate) fn pass_on(
     // Nothing went: the next sweep tries again.
     passed.hashes.retain(|h| h != hash);
     write_json(&path, &passed)?;
-    refused.map_or(Ok(()), Err)
+    let first = REFUSED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(hash.to_string());
+    if first && !refused.is_empty() {
+        crate::applog::write(&format!(
+            "Unblock replacement for {task} refused, tried again each sweep: {}",
+            refused.join("; ")
+        ));
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -226,9 +243,9 @@ mod tests {
         };
         let refused = rig.dir.path().join("ticket-refused");
         std::fs::write(&refused, "ERR_USAGE bad\n").unwrap();
-        assert!(matches!(pass("h1"), Err(BridgeError::NotDelivered(_))));
+        assert!(!pass("h1").unwrap(), "refused: wants another try");
         std::fs::remove_file(&refused).unwrap();
-        pass("h1").unwrap();
+        assert!(pass("h1").unwrap());
         assert_eq!(asks(&rig).len(), 2, "tried again once it can go");
 
         std::fs::write(rig.dir.path().join("ticket-fails"), "lost\n").unwrap();
