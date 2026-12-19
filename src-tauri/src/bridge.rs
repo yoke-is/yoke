@@ -688,6 +688,21 @@ impl KitchenBridge {
         Ok(on)
     }
 
+    /// Let the watcher move agents paused on a limit, or not (from Settings).
+    pub fn set_move_paused(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Moving paused agents wasn't changed.".into(),
+            ));
+        }
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.move_paused = on;
+        self.save_config(&next)?;
+        *config = next;
+        Ok(on)
+    }
+
     pub fn set_backlog_sweep(&self, enabled: bool) -> Result<bool> {
         if !self.persist {
             return Err(BridgeError::Invalid(
@@ -3046,12 +3061,42 @@ pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
         kitchen_id: String,
         agents: Vec<AgentState>,
     }
-    serde_json::from_str::<St>(stdout)
-        .map(|s| KitchenStatus {
-            kitchen_id: s.kitchen_id,
-            agents: s.agents,
-        })
-        .map_err(|e| BridgeError::Parse(format!("kitchen status: {e}")))
+    let parse = |e: serde_json::Error| BridgeError::Parse(format!("kitchen status: {e}"));
+    let raw: serde_json::Value = serde_json::from_str(stdout).map_err(parse)?;
+    let mut s = St::deserialize(&raw).map_err(parse)?;
+    let rows = raw["agents"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for (a, row) in s.agents.iter_mut().zip(rows) {
+        if a.state == "paused" && a.paused.is_none() {
+            a.paused = window_used_up(&row["rate_limits"]);
+        }
+    }
+    Ok(KitchenStatus {
+        kitchen_id: s.kitchen_id,
+        agents: s.agents,
+    })
+}
+
+/// Plain `kitchen status` says an agent is paused but not why: only `--full` carries the reason,
+/// in an output many megabytes long. It does carry the agent's plan windows, so a paused agent
+/// with one used up is read as paused on that limit, in the words its CLI uses.
+fn window_used_up(rate_limits: &serde_json::Value) -> Option<String> {
+    let (window, _) = rate_limits.as_object()?.iter().find(|(_, w)| {
+        w["used_percentage"]
+            .as_f64()
+            .is_some_and(|used| used >= 100.0)
+    })?;
+    let name = match window.as_str() {
+        "five_hour" => "5-hour".to_string(),
+        "seven_day" => "weekly".to_string(),
+        other => match other.strip_prefix("seven_day_") {
+            Some(model) => format!("weekly {model}"),
+            None => other.replace('_', " "),
+        },
+    };
+    Some(format!("rate_limit: You've hit your {name} limit"))
 }
 
 /// The script a remote login shell runs (fed on stdin) to save `bytes` to a
@@ -3426,6 +3471,50 @@ pub(crate) mod tests {
             st.agents[0].paused.as_deref(),
             Some("rate_limit: You've hit your limit")
         );
+        assert_eq!(st.agents[1].paused, None);
+    }
+
+    #[test]
+    fn plain_status_reads_a_paused_agent_with_a_used_up_window_as_limit_paused() {
+        // As this Mac's Kitchen printed it: paused, with no reason, and its week used up.
+        let plain = include_str!("../../test-fixtures/kitchen-status-plain.json");
+        let st = parse_status(plain).unwrap();
+        let reasons: Vec<_> = (st.agents.iter())
+            .map(|a| (a.name.as_str(), a.paused.as_deref()))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                ("iris", Some("rate_limit: You've hit your weekly limit")),
+                ("sous", None)
+            ]
+        );
+        assert!(crate::limit_move::is_limit_pause(
+            st.agents[0].paused.as_deref().unwrap()
+        ));
+        let paused = |limits: &str| {
+            parse_status(&format!(
+                r#"{{"agents":[{{"name":"a","state":"paused","rate_limits":{limits}}}]}}"#
+            ))
+            .unwrap()
+            .agents[0]
+                .paused
+                .clone()
+        };
+        assert_eq!(
+            paused(r#"{"five_hour":{"used_percentage":100},"seven_day":{"used_percentage":60}}"#)
+                .as_deref(),
+            Some("rate_limit: You've hit your 5-hour limit")
+        );
+        // Paused with room left on every window: not a limit Yoke can name.
+        assert_eq!(paused(r#"{"seven_day":{"used_percentage":99}}"#), None);
+        assert_eq!(paused("null"), None);
+        // Kitchen's own reason, when it gives one, wins; an agent at 100% that isn't paused has none.
+        let st = parse_status(
+            r#"{"agents":[{"name":"a","state":"paused","paused":"billing_error: low","rate_limits":{"seven_day":{"used_percentage":100}}},{"name":"b","state":"busy","rate_limits":{"seven_day":{"used_percentage":100}}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(st.agents[0].paused.as_deref(), Some("billing_error: low"));
         assert_eq!(st.agents[1].paused, None);
     }
 
@@ -5929,6 +6018,17 @@ esac
         assert!(!kept.exists());
         assert!(bridge.set_agent_sessions(true).unwrap());
         assert!(!bridge.store().load_config().unwrap().no_agent_sessions);
+    }
+
+    #[test]
+    fn moving_paused_agents_defaults_off_and_is_saved() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().move_paused);
+        assert!(bridge.set_move_paused(true).unwrap());
+        assert!(bridge.store().load_config().unwrap().move_paused);
+        assert!(!bridge.set_move_paused(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().move_paused);
     }
 
     #[test]

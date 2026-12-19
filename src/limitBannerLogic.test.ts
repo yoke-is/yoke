@@ -381,6 +381,24 @@ describe("pauseBanner with agents Yoke holds", () => {
   const accounts = [acct("claude-default", "Main", 100), acct("w", "Work", 5)];
   const cook = (name: string) => ({ paused: "rate_limit: monthly spend limit", project: "p1", name });
 
+  it("never offers to move an agent the person keeps paused, and says so", () => {
+    const both = [cook("eng"), cook("qa")];
+    const one = pauseBanner(accounts, both, NOW, [], 90, false, [{ project: "p1", cook: "eng" }])!;
+    expect(one.text).toContain("You keep 1 of them paused.");
+    expect(one.text).toContain("Yoke is moving its agents to “Work”");
+    expect(one.moveTo).toBe("Work");
+    const all = pauseBanner(accounts, both, NOW, [], 90, false, [{ project: "p1", cook: "eng" }, { project: "p1", cook: "qa" }])!;
+    expect(all.text).toBe("Agents paused: “Main” hit its limit. 2 agents on it are paused until someone resumes them. You keep 2 of them paused. Yoke won't move them.");
+    expect(all.moveTo).toBeUndefined();
+  });
+
+  it("with moving paused agents off, promises no move of its own and offers the button", () => {
+    const b = pauseBanner(accounts, [cook("eng")], NOW, [], 90, false, [], false)!;
+    expect(b.text).not.toContain("Yoke is moving");
+    expect(b.text).toContain("Press Move paused agents to move them to “Work”. Yoke moves paused agents on its own only if you turn that on in Settings → Usage limits.");
+    expect(b.moveTo).toBe("Work");
+  });
+
   it("says Yoke is moving them only while one of them isn't held, and else to press the button", () => {
     const both = [cook("eng"), cook("qa")];
     expect(pauseBanner(accounts, both, NOW, [{ project: "p1", cook: "eng" }])!.text).toContain("Yoke is moving its agents to “Work”, one at a time.");

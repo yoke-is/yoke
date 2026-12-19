@@ -260,6 +260,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_instructions",
     "agent_instructions_reset",
     "agent_instructions_set",
+    "agent_keep_paused",
     "agent_last_move",
     "agent_models",
     "agent_move_back",
@@ -526,6 +527,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_auto_update",
     "set_badge",
     "set_guidelines",
+    "set_move_paused",
     "set_replacements",
     "set_switch_at",
     "update_check",
@@ -3945,6 +3947,8 @@ struct SettingsView {
     auto_update: bool,
     /// The percent of an account's limit at which running agents move; 0 when off.
     switch_at: u8,
+    /// Whether the watcher moves agents paused on a limit.
+    move_paused: bool,
     backlog_sweep: bool,
     /// Whether the Shipped chart counts this Mac's Claude Code and Codex sessions.
     agent_sessions: bool,
@@ -4061,6 +4065,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             tools: c.tools,
             auto_update: !c.no_auto_update,
             switch_at,
+            move_paused: c.move_paused,
             backlog_sweep: c.backlog_sweep,
             agent_sessions: !c.no_agent_sessions,
             guidelines: b.store().guidelines_or_empty(),
@@ -4234,6 +4239,11 @@ async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn set_switch_at(b: State<'_, Bridge>, percent: u8) -> R<u8> {
     blocking(&b, move |b| Ok(b.set_switch_at(percent)?)).await
+}
+
+#[tauri::command]
+async fn set_move_paused(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| Ok(b.set_move_paused(on)?)).await
 }
 
 /// The host's own Claude Code and Codex sessions in a project's folder on this Mac, for the
@@ -6554,9 +6564,11 @@ async fn agent_move_paused(
 #[tauri::command]
 async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
     blocking(&b, |b| {
+        let c = b.config();
         Ok(limit_move::move_state(
             b.store(),
-            b.config().switch_at().unwrap_or(0),
+            c.switch_at().unwrap_or(0),
+            c.move_paused,
             limit_move::now_secs(),
         )?)
     })
@@ -6567,6 +6579,20 @@ async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
 #[tauri::command]
 async fn agent_move_plan(b: State<'_, Bridge>) -> R<Vec<limit_move::Planned>> {
     blocking(&b, |b| Ok(limit_move::move_plan(b)?)).await
+}
+
+/// Keep an agent paused on its limit, so no move takes it, or let it move again (its ⋯ menu).
+#[tauri::command]
+async fn agent_keep_paused(
+    b: State<'_, Bridge>,
+    project: String,
+    cook: String,
+    keep: bool,
+) -> R<bool> {
+    blocking(&b, move |b| {
+        Ok(limit_move::set_kept(b.store(), &project, &cook, keep)?)
+    })
+    .await
 }
 
 /// Move back: undo the latest move, if it is still the one the window showed.
@@ -7801,6 +7827,7 @@ pub fn run() {
             account_signin_cancel,
             set_auto_update,
             set_switch_at,
+            set_move_paused,
             set_backlog_sweep,
             agent_sessions,
             set_agent_sessions,
@@ -7834,6 +7861,7 @@ pub fn run() {
             agent_last_move,
             agent_move_plan,
             agent_move_back,
+            agent_keep_paused,
             agent_instructions,
             agent_instructions_set,
             agent_autonomy,
