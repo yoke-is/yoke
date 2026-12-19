@@ -2637,3 +2637,16 @@ fn a_roster_that_doesnt_read_is_kept_aside_not_saved_over() {
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(fs::read_to_string(dir.join(&kept[0])).unwrap(), "{not json");
 }
+
+#[test]
+fn an_agent_whose_escaped_process_still_runs_may_still_run() {
+    let agent: super::agents::Agent = serde_json::from_value(json!({
+        "id": "a-escaped", "name": "n", "project": "p", "folder": "/f", "runtime": "claude",
+        "life": "running", "pid": 999_990, "at": 0,
+    }))
+    .unwrap();
+    // Its session is gone; one process started for it, in a session of its own, still runs.
+    let escaped = super::tree::Proc::tagged(999_991, 1, 999_991, 0, Some("a-escaped"));
+    assert!(agent.may_run(std::slice::from_ref(&escaped)));
+    assert!(!agent.may_run(&[]));
+}
