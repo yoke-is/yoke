@@ -34,6 +34,7 @@ export function buildExport(p: LostProject, read: ProjectRead, now: Date): strin
   const when = (at: number) => new Date(at).toISOString();
   const who = (e: LogEvent) => ({ by: name(e.by), ...(e.agent && { agent: e.agent }), at: when(e.at) });
   const of = (kind: string, ref: string) => read.events.filter((e) => e.kind === kind && e.ref === ref);
+  const bySeq = new Map(read.events.map((e) => [e.seq, e]));
   const states = new Map(read.events.filter((e) => e.kind === "request").map((e) => [e.data.id as string, e.data.state as string]));
   const message = (e: LogEvent) => {
     const { id, text, re, to } = e.data;
@@ -54,7 +55,7 @@ export function buildExport(p: LostProject, read: ProjectRead, now: Date): strin
     channels: read.channels.map((c) => ({ name: c.name, only_for: c.people && c.people.map(name), messages: of("message", c.id).map(message) })),
     // A memory's seq is that of the event that last saved it, which names who did.
     memories: read.memories.map((m) => {
-      const saved = read.events.find((e) => e.seq === m.seq);
+      const saved = bySeq.get(m.seq);
       return { key: m.key, text: m.text, ...(saved && who(saved)) };
     }),
   }, null, 2);

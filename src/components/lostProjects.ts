@@ -35,6 +35,8 @@ async function save(lost: Lost, p: LostProject) {
   render();
   try {
     const part = <T>(part: string, since = 0) => call<T>("auth_project_read", { expectedUser: lost.owner, project: p.project, part, since });
+    // Read before the log, so the event that saved each memory is in what the log answers.
+    const [{ tasks }, { channels }, { members }, { memories }] = await Promise.all([part<ProjectRead>("tasks"), part<ProjectRead>("channels"), part<ProjectRead>("members"), part<ProjectRead>("memories")]);
     const events: LogEvent[] = [];
     for (let since = 0, more = true; more;) {
       const page = await part<{ events: LogEvent[]; seq: number; more: boolean }>("events", since);
@@ -42,7 +44,6 @@ async function save(lost: Lost, p: LostProject) {
       if (page.more && page.seq <= since) throw new Error("the log didn't move on");
       ({ seq: since, more } = page);
     }
-    const [{ tasks }, { channels }, { members }, { memories }] = await Promise.all([part<ProjectRead>("tasks"), part<ProjectRead>("channels"), part<ProjectRead>("members"), part<ProjectRead>("memories")]);
     const now = new Date();
     const file = await call<string>("auth_save_export", { name: exportFile(p, now), text: buildExport(p, { events, tasks, channels, members, memories }, now) });
     lost.copies.set(p.project, { busy: false, note: browserGuest ? `Your browser is saving ${file}.` : `Saved ${file} to Downloads.`, failed: false });

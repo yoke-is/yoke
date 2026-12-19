@@ -53,6 +53,9 @@ it("keeps the project's memories, each under who saved it last", () => {
     { key: "deploy", text: "Deploy the relay first", by: "Hana", agent: "ash", at: iso },
     { key: "names", text: "Short names", by: "Someone with no name", at: iso },
   ]);
+  // One whose saving event the copy didn't read is kept, without who saved it.
+  const unread = JSON.parse(buildExport(garden, { tasks: [], channels: [], members: [], events: [], memories: [{ key: "k", seq: 9, text: "T" }] }, new Date(at)));
+  expect(unread.memories).toEqual([{ key: "k", text: "T" }]);
 });
 
 it("counts the people who lose a project, and puts the projects in what is agreed to", () => {

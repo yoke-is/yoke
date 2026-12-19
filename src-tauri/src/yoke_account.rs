@@ -138,20 +138,30 @@ pub fn project_part(
         "events" => format!("?since={since}"),
         _ => String::new(),
     };
-    read(
-        base,
-        token,
-        &format!("/api/projects/{project}/{part}{from}"),
-    )
+    let path = format!("/api/projects/{project}/{part}{from}");
+    if part == "memories" {
+        // A relay from before the project server kept memories has none, and answers 404.
+        return Ok(
+            read_some(base, token, &path)?.unwrap_or_else(|| serde_json::json!({ "memories": [] }))
+        );
+    }
+    read(base, token, &path)
 }
 
 fn read(base: &str, token: &str, path: &str) -> Result<serde_json::Value, String> {
+    read_some(base, token, path)?.ok_or_else(|| NOT_READ.into())
+}
+
+/// `read`, with a 404 answered as `None`.
+fn read_some(base: &str, token: &str, path: &str) -> Result<Option<serde_json::Value>, String> {
     match request("GET", base, path, token)?.call() {
         Ok(r) if r.status() == 200 => {
             serde_json::from_reader(std::io::Read::take(r.into_reader(), READ_MAX_BYTES))
+                .map(Some)
                 .map_err(|_| NOT_READ.into())
         }
         Ok(_) => Err(NOT_READ.into()),
+        Err(ureq::Error::Status(404, _)) => Ok(None),
         Err(ureq::Error::Status(401, _)) => Err(SIGN_IN_AGAIN.into()),
         Err(ureq::Error::Status(429, _)) => Err(TOO_MANY.into()),
         Err(ureq::Error::Status(..)) => Err(NOT_READ.into()),
@@ -374,6 +384,16 @@ mod tests {
             head.starts_with(&format!("GET /api/projects/{room}/memories HTTP/1.1\r\n")),
             "{head}"
         );
+        // A relay without memories has none; any other part it can't find is an error.
+        let (base, _got) = serve("404 Not Found", r#"{"error":"not_found"}"#);
+        assert_eq!(
+            project_part(&base, "at", &room, "memories", 0).unwrap(),
+            serde_json::json!({ "memories": [] })
+        );
+        let (base, _got) = serve("404 Not Found", r#"{"error":"not_found"}"#);
+        assert!(project_part(&base, "at", &room, "tasks", 0).is_err());
+        let (base, _got) = serve("503 Service Unavailable", "");
+        assert!(project_part(&base, "at", &room, "memories", 0).is_err());
         for (project, part) in [
             (room.as_str(), "ws"),
             ("../account", "tasks"),

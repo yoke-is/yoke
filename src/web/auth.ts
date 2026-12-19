@@ -262,9 +262,11 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
   }
 
   /** Reads the relay as `expected`, for Delete account's warning and the copies it offers. */
-  async function read(expected: string, path: string): Promise<unknown> {
+  /** `absent`: the answer when the relay has no such part (404). */
+  async function read(expected: string, path: string, absent?: unknown): Promise<unknown> {
     await mustBe(expected);
     const r = await reach(`${cfg.relay.replace(/\/$/, "")}${path}`, { method: "GET", headers: { authorization: `Bearer ${await getAccessToken()}` } });
+    if (r.status === 404 && absent !== undefined) return absent;
     if (!r.ok) throw fail("account", "Yoke couldn't read that project. Try again.");
     return r.json();
   }
@@ -292,7 +294,8 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
       case "auth_project_read": {
         const { project, part } = args as { project: string; part: string };
         if (!/^[0-9a-f]{32}$/.test(project) || !["tasks", "channels", "members", "memories", "events"].includes(part)) throw fail("invalid", "That isn't a project.");
-        return read(String(args.expectedUser), `/api/projects/${project}/${part}${part === "events" ? `?since=${Number(args.since)}` : ""}`);
+        // A relay from before the project server kept memories has none, and answers 404.
+        return read(String(args.expectedUser), `/api/projects/${project}/${part}${part === "events" ? `?since=${Number(args.since)}` : ""}`, part === "memories" ? { memories: [] } : undefined);
       }
       default: throw fail("not_in_browser", "This isn't available in the browser. Use Yoke for Mac.");
     }
