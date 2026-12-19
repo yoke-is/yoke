@@ -192,6 +192,8 @@ impl Mover for Remote<'_> {
     /// lead paused on a limit counts its account as paused, and stays.
     fn read(&self) -> Result<(Vec<Cook>, Vec<Listed>, Option<Who>)> {
         let store = self.b.store();
+        // Read first: a Mac that doesn't answer costs one timeout, not one per project.
+        let config = self.sh(KITCHEN_JSON.into(), crate::bridge::CALL_TIMEOUT)?;
         let mut cooks = Vec::new();
         let mut statuses = Vec::new();
         let projects = store.load_projects()?.unwrap_or_default();
@@ -220,7 +222,6 @@ impl Mover for Remote<'_> {
             }
             statuses.push(raw);
         }
-        let config = self.sh(KITCHEN_JSON.into(), crate::bridge::CALL_TIMEOUT)?;
         let (accts, launchers) =
             remote_accounts(&self.host, &config.stdout, &statuses, super::now_secs());
         *self.launchers.borrow_mut() = launchers;
@@ -445,6 +446,22 @@ mod tests {
                 &"box: spare".into()
             )
         );
+    }
+
+    #[test]
+    fn a_remote_kitchen_without_move_account_moves_nothing_and_says_so() {
+        let (rig, _) = remote_rig(true);
+        fs::remove_file(rig.dir.path().join("kitchen-move")).unwrap();
+        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        let e = super::super::move_next(&remote, super::super::now_secs(), "button").unwrap_err();
+        assert!(e.to_string().contains("update Kitchen there"), "{e}");
+        assert!(!rig
+            .calls()
+            .iter()
+            .any(|c| c.iter().any(|a| a == "--account")));
+        let log = fs::read_to_string(rig.bridge.store().dir().join("limit-moves.jsonl")).unwrap();
+        assert!(log.contains("\"how\":\"failed\""), "{log}");
     }
 
     #[test]

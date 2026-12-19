@@ -6930,7 +6930,13 @@ async fn agent_move_paused(
         let mut moved = limit_move::move_all(&live, limit_move::now_secs(), 50)?;
         // Then each other Mac's kitchens, among their own accounts.
         let me = owners::current(b);
-        for host in limit_move::remote_hosts(b)? {
+        let hosts = limit_move::remote_hosts(b).unwrap_or_else(|e| {
+            applog::write(&format!(
+                "Listing the other Macs for moving agents failed: {e}"
+            ));
+            Default::default()
+        });
+        for host in hosts {
             let remote = limit_move::Remote::new(b, &s, &host, me.clone());
             match limit_move::move_all(&remote, limit_move::now_secs(), 50) {
                 Ok(more) => moved.extend(more),
