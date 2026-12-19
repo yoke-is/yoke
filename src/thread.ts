@@ -771,33 +771,60 @@ const settledCache = new WeakMap<ChatEvent[], ReadonlyMap<string, string>>();
 
 /**
  * The questions their own agent later marked settled (`<!-- yoke:resolved msg-<id> -->`), by
- * their `eventKey`, each with the id of the message that did, so the question can say so where it stands. Unlike
- * waitingAsks it doesn't depend on who reads or whether they wrote since: a settled question
- * stays settled.
+ * their `eventKey`, each with the chat key of the message that did (`id#n` for a turn's reply), so
+ * the question can say so where it stands. Unlike waitingAsks it doesn't depend on who reads or
+ * whether they wrote since: a settled question stays settled.
  */
 export function settledAsks(events: ChatEvent[]): ReadonlyMap<string, string> {
   const cached = settledCache.get(events);
   if (cached) return cached;
   const recipients = recipientsOf(events);
-  const by = new Map<string, string>();
+  const drawn = drawnReplies(events);
+  const by = new Map<string, Drawn>();
   const settled = new Map<string, string>();
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
     const asker = finalWordBy(recipients, e);
     if (asker === undefined || !("text" in e)) continue;
-    const resolver = by.get(`${asker}\0${e.id}`);
-    // Keyed by the event itself: the replies of one turn share its id, and a later question there
+    const at = drawn.get(eventKey(e)) ?? { key: eventKey(e), id: e.id, show: e.id, text: e.text };
+    const resolver = by.get(`${asker}\0${at.id}`);
+    // Keyed by the reply as drawn: the replies of one turn share its id, and a later question there
     // isn't settled by a marker that named an earlier one. A later reply to the same message can't
     // point at itself as what settled it.
-    if (resolver !== undefined && resolver !== e.id && needsAnswer(e.text)) settled.set(eventKey(e), resolver);
+    if (resolver !== undefined && resolver.id !== at.id && needsAnswer(at.text)) settled.set(at.key, resolver.show);
     for (const line of markerLines(e.text)) {
       const id = RESOLVED.exec(line)?.[1];
       // Walking back, the last one set is the first to settle it.
-      if (id) by.set(`${asker}\0${id}`, e.id);
+      if (id) by.set(`${asker}\0${id}`, at);
     }
   }
   settledCache.set(events, settled);
   return settled;
+}
+
+/** A reply as the chat draws it: its `eventKey`, its message id, the key that shows it (a posted
+ *  message's id, else `id#n`) and its text after any reviewer's edit. */
+type Drawn = { key: string; id: string; show: string; text: string };
+
+/** Each event that `turns` draws as a reply, by its `eventKey`. A reviewer's edit folded into the
+ *  reply it corrects stands for that reply. */
+function drawnReplies(events: ChatEvent[]): Map<string, Drawn> {
+  const drawn = new Map<string, Drawn>();
+  for (const t of turns(events)) {
+    t.replies.forEach((r, n) => {
+      const key = r.key.replace(/#\d+$/, "");
+      if (!drawn.has(key)) drawn.set(key, { key, id: t.id, show: t.posted ? t.id : `${t.id}#${n}`, text: r.text });
+    });
+  }
+  for (const e of events) {
+    if (drawn.has(eventKey(e)) || !("text" in e)) continue;
+    const posted = e.type === "posted" ? POSTED_EDIT.exec(e.text) : null;
+    const reviews = e.type === "reply" ? REVIEWS.exec(e.text) : null;
+    const target = posted ? `posted|${posted[2]}` : reviews ? `reply|${e.id}|${reviews[1]}` : undefined;
+    const into = target === undefined ? undefined : drawn.get(target);
+    if (into) drawn.set(eventKey(e), into);
+  }
+  return drawn;
 }
 
 /** Who said `e`, when it is an agent's or bot's final word to people: a final answer (to a message

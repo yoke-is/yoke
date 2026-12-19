@@ -588,10 +588,16 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       const mark = settledNote(p, settledBy, "span", "agent-chat-settled", (id) => {
         const line = row!.parentElement?.querySelector<HTMLElement>(`:scope > [data-msg="${CSS.escape(id)}"]`);
         if (!line) return;
-        // A settling line that asks something new is drawn open, as a "Needs you" row.
-        if (line instanceof HTMLDetailsElement) line.open = true;
         line.scrollIntoView({ block: "nearest" });
-        (line.querySelector<HTMLElement>("summary") ?? line).focus();
+        if (line instanceof HTMLDetailsElement) {
+          line.open = true;
+          line.querySelector<HTMLElement>(":scope > summary")!.focus();
+        } else {
+          // A settling line that asks something new is a "Needs you" row, which holds controls
+          // of its own: the keyboard goes to the row itself.
+          line.tabIndex = -1;
+          line.focus();
+        }
       });
       mark.dataset.by = settledBy;
       summary.append(mark);
