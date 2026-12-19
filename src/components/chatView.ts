@@ -32,7 +32,7 @@ import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handle
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
-import { isPersonMention, type PersonMention } from "../peopleMentionLogic";
+import { isPersonMention, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
@@ -1118,18 +1118,43 @@ function agentRuns(p: Project, runs: (Node | string)[]): (Node | string)[] {
     .flatMap(run => typeof run === "string" ? agentReferences(p, run, roster, agents.aliases[p.id], openLive) : [run]);
 }
 
+/** Text an agent wrote, with each @-mention the chat knows drawn as a typed message draws it:
+ *  a person's pill, an agent's pill, a group's name. Agents write people's names as they read
+ *  them, so "@Mark Ku" is Mark Ku's pill. `known` is read once per message, when first needed. */
+function mentionRuns(p: Project, runs: (Node | string)[], known: () => Mentionable[]): (Node | string)[] {
+  return runs.flatMap((run) => {
+    if (typeof run !== "string" || !run.includes("@")) return [run];
+    const people = known().filter(isPersonMention);
+    return spacedNameRuns(run, people).flatMap((spaced) => {
+      if (typeof spaced !== "string") return [personMentionPill(p, spaced.mention, spaced.text)];
+      return splitMentions(spaced, known()).map(({ text, mention }) => {
+        if (!mention) return text;
+        const handle = text.slice(1);
+        const person = people.find((k) => handleKey(k.handle) === handleKey(handle));
+        if (person) return personMentionPill(p, person, text);
+        const group = known().filter(isGroupMention).find((k) => k.handle === handle.toLowerCase());
+        if (group) return h("span", { class: "mention", title: group.label }, text);
+        // An agent the roster names is drawn below, by name with or without its @.
+        return agentMentionPill(p, text) ?? text;
+      });
+    });
+  });
+}
+
 /** Reply text as Markdown, with the project's bead ids as chips that open the card and
  *  `mem:<key>` as memory pills that open it in the Memory view. An agent wrote it, so a bare
  *  `#1234` that GitHub confirms is a pull request becomes its pill. */
 function paragraphs(p: Project, text: string, scope: string, images?: ImageTools): HTMLElement[] {
+  let mentions: Mentionable[] | undefined;
+  const known = () => (mentions ??= knownMentions(p));
   return markdown(
     text,
     withArci((t) =>
       // Memory keys first: a key may be a bead id (mem:srch-44), and then it's the key.
       // Plain confirmation phrases only; Markdown code remains literal.
-      agentRuns(p, unwrapPills(splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => savedMemory(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
+      agentRuns(p, mentionRuns(p, unwrapPills(splitMemoryKeys(t.replace(/(?:Saved as|added to memory)\s+(mem:([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?))/gi, (whole, ref: string, key: string) => savedMemory(p.id, key) ? `Memory saved ${ref}` : whole)).flatMap((m) =>
         m.key ? [memoryChip(m.key, p.id)] : beadRuns(p, m.text),
-      )))),
+      )), known))),
     runAction(p),
     scope,
     images,

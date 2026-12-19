@@ -76,6 +76,7 @@
 //   madebefore          a message link and a task link for anyone were made before Hide sensitive data
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
+//   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
 //   members=N           the first room is open with N admitted people and one waiting; the Share
 //                       dialog also needs relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
@@ -1177,6 +1178,13 @@ if (params.has("bareprs") && !thread(seed[0].id).some(e => e.id === "01BAREPRS")
   const at = Date.now() - 60_000;
   record(seed[0].id, { type: "sent", id: "01BAREPRS", at, text: "What's left on Mark's two PRs?", to: seed[0].id, label: "AD" });
   record(seed[0].id, { type: "reply", id: "01BAREPRS", at: at + 1000, file: "bareprs.md", seq: null, is_final: true, text: "Both need a merge with main:\n\n- **#1062** Someone who stopped waiting to join no longer shows as waiting\n- **#1247** waits on review\n\nStep #12 of the plan stays text." });
+}
+
+// `?replymentions` (with `members=N`): an agent writes people's names as it reads them.
+if (params.has("replymentions") && !thread(seed[0].id).some((e) => e.id === "01REPLYMENTIONS")) {
+  const at = Date.now() - 60_000;
+  record(seed[0].id, { type: "sent", id: "01REPLYMENTIONS", at, text: "Who can check the launch copy?", to: seed[0].id, label: "AD" });
+  record(seed[0].id, { type: "reply", id: "01REPLYMENTIONS", at: at + 1000, file: "replymentions.md", seq: null, is_final: true, text: "@Sam Ortiz can check the copy, and @Priya has the screenshots. I asked @reviewer to run the tests." });
 }
 
 // `?arci`: a reply that addresses people with all four ARCI letters.
