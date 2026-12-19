@@ -11,7 +11,7 @@
 // is. A change to a package, a build setting or the test setup picks everything. The rest is left
 // to CI.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, posix as path } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -123,20 +123,23 @@ function changedSince(root, base) {
   return { from, changed, files: [...new Set([...names("ls-files", "-co", "--exclude-standard", "-z"), ...changed])].sort() };
 }
 
-/** What to do when this checkout has no packages installed: `npm ci`, or, as that installs software,
- *  a link to the packages of another worktree whose lockfile is byte for byte the same. */
-function installAdvice(root) {
+/** What to do when `folder` ("" or "relay/") has no packages installed: `npm ci`, or, as that installs
+ *  software, a link to the packages of another worktree whose lockfile is byte for byte the same.
+ *  Where those are a link too, it names the folder they lead to, which outlasts that worktree. */
+function installAdvice(root, folder = "") {
   const lockOf = (dir) => (existsSync(join(dir, "package-lock.json")) ? readFileSync(join(dir, "package-lock.json")) : null);
-  const own = lockOf(root);
+  const own = lockOf(join(root, folder));
   let twin;
   if (own) {
     let listed = "";
     try { listed = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch {}
     twin = listed.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length))
-      .find((dir) => dir !== root && existsSync(join(dir, "node_modules")) && lockOf(dir)?.equals(own));
+      .filter((dir) => dir !== root).map((dir) => join(dir, folder))
+      .find((dir) => existsSync(join(dir, "node_modules")) && lockOf(dir)?.equals(own));
   }
-  const link = twin ? ` Or link the packages of a worktree with the same package-lock.json, and remove the link before you commit: ln -s '${twin}/node_modules' node_modules` : "";
-  return `\nThis checkout has no node_modules, so the UI tests can't load: run \`npm ci\` here, then this again.${link}`;
+  const link = twin ? ` Or link the packages of a worktree with the same package-lock.json, and remove the link before you commit: ln -s '${realpathSync(join(twin, "node_modules"))}' ${folder}node_modules` : "";
+  const missing = folder ? "The relay has packages of its own, which aren't installed" : "This checkout has no node_modules, so the UI tests can't load";
+  return `\n${missing}: run \`npm ci\` ${folder ? `in ${folder}` : "here"}, then this again.${link}`;
 }
 
 function main() {
@@ -191,7 +194,7 @@ function main() {
   for (const f of shell) run(f, "", "bash", f);
   if (picked.relay && existsSync(join(root, "relay/node_modules"))) run("relay tests", "relay", "../scripts/slot.sh", "--", "npm", "test");
   else if (picked.relay) {
-    console.log("\nThe relay has packages of its own, which aren't installed: run `npm ci` in relay/, then this again.");
+    console.log(installAdvice(root, "relay/"));
     failed.push("relay tests");
   }
   if (picked.rust === "all") cargo("Rust tests", usual);
