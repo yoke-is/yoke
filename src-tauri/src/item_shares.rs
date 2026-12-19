@@ -2351,7 +2351,7 @@ mod tests {
                 .made_before
         );
         assert!(store
-            .refresh(PROJECT, &target, &snapshot, &room, &api, &|| true)
+            .refresh(PROJECT, &target, &snapshot, &[], &room, &api, &|| true)
             .unwrap());
         assert_eq!(body(&incoming(&requests))["level"], "floor");
         assert!(store.made_before().unwrap().is_empty());
