@@ -87,6 +87,10 @@ pub struct Agent {
     pub life: Life,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<i32>,
+    /// This spawn's own `YOKE_AGENT` value: the id and a random token, so no other node's agent
+    /// and no earlier agent with this id carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
     /// When the process `pid` names started, read when the pid was saved, so a later process
     /// given the same pid isn't taken for it. One saved before this was kept has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,8 +283,13 @@ impl Agents {
         self.dir.join(id).join("output.log")
     }
 
-    /// Record `id` as `starting`, flushed, before anything is spawned.
-    pub fn begin(&mut self, id: &str, s: &Start) -> io::Result<()> {
+    /// Record `id` as `starting`, flushed, before anything is spawned, with the tag its spawn
+    /// is started with, which this returns.
+    pub fn begin(&mut self, id: &str, s: &Start) -> io::Result<String> {
+        let mut b = [0u8; 16];
+        getrandom::getrandom(&mut b).map_err(io::Error::other)?;
+        let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
+        let tag = format!("{id}.{token}");
         self.by_id.insert(
             id.into(),
             Agent {
@@ -293,12 +302,14 @@ impl Agents {
                 autonomy: s.autonomy,
                 life: Life::Starting,
                 pid: None,
+                tag: Some(tag.clone()),
                 started: None,
                 code: None,
                 at: now_secs(),
             },
         );
-        self.save()
+        self.save()?;
+        Ok(tag)
     }
 
     pub fn set(
@@ -330,7 +341,14 @@ impl Agent {
     /// Whether anything in the session its pid leads, or started for it, still runs, in `procs`.
     fn runs(&self, procs: &[tree::Proc]) -> bool {
         self.pid
-            .is_some_and(|p| tree::runs(procs, p, self.started, &self.id))
+            .is_some_and(|p| tree::runs(procs, p, self.started, Some(self.tag())))
+    }
+
+    /// The `YOKE_AGENT` its spawn was started with. Only an agent saved before each spawn had a
+    /// token of its own has none, and it was started with its bare id, which another node's agent
+    /// of that era with the same id shares; that mix-up ends with those agents.
+    pub fn tag(&self) -> &str {
+        self.tag.as_deref().unwrap_or(&self.id)
     }
 
     /// Whether its own process still runs and leads its session, as one this node started does.
@@ -377,13 +395,13 @@ impl Write for Stdin {
 
 /// Start `launch` in `folder` as the leader of a new session, with its stdin and stdout piped to
 /// the node, the first [`OUTPUT_MAX`] of its stderr appended to `output`, its per-agent connection
-/// on fd 3, and `path` as its PATH.
+/// on fd 3, `path` as its PATH, and `tag` as its `YOKE_AGENT`.
 pub fn spawn(
     launch: &Launch,
     folder: &Path,
     output: &Path,
     path: &str,
-    agent: &str,
+    tag: &str,
 ) -> io::Result<Spawned> {
     fs::create_dir_all(output.parent().expect("output is in a folder"))?;
     let out = fs::OpenOptions::new()
@@ -405,7 +423,7 @@ pub fn spawn(
         .current_dir(folder)
         .env("PATH", path)
         .env("YOKE_NODE_FD", AGENT_FD.to_string())
-        .env(tree::AGENT_VAR, agent)
+        .env(tree::AGENT_VAR, tag)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -643,19 +661,19 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
     };
     let procs = tree::snapshot();
     if a.life == Life::Running && a.leads(&procs) {
-        return (Outcome::Cancelled, tree::end(pid, &a.id, grace));
+        return (Outcome::Cancelled, tree::end(pid, Some(a.tag()), grace));
     }
     // The kernel never gives out a pid still in use as a session's id, so while anything of
     // the session runs it is still this agent's; a pid given out since is told by its start.
     // Once it isn't, what was started for the agent is ended from one of those processes, never
     // from the old pid, whose process and session are someone else's now.
     let ended = if tree::session_runs(&procs, pid, a.started) {
-        tree::end(pid, &a.id, grace)
+        tree::end(pid, Some(a.tag()), grace)
     } else if let Some(p) = procs
         .iter()
-        .find(|p| p.agent.as_deref() == Some(a.id.as_str()) && !tree::zombie(p.pid))
+        .find(|p| p.tag() == Some(a.tag()) && !tree::zombie(p.pid))
     {
-        tree::end(p.pid, &a.id, grace)
+        tree::end(p.pid, Some(a.tag()), grace)
     } else {
         true
     };
