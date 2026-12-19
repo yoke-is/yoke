@@ -275,7 +275,6 @@ impl Agents {
     }
 }
 
-/// Whether `pid` still runs and leads a session of its own, as an agent this node started does.
 impl Agent {
     /// Whether anything in the session its pid leads, or started for it, still runs.
     fn runs(&self, procs: &[tree::Proc]) -> bool {
@@ -283,6 +282,7 @@ impl Agent {
     }
 }
 
+/// Whether `pid` still runs and leads a session of its own, as an agent this node started does.
 fn still_ours(pid: i32) -> bool {
     // SAFETY: getsid has no preconditions.
     tree::running(pid) && unsafe { libc::getsid(pid) } == pid

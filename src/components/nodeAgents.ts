@@ -8,7 +8,7 @@ import type { Project, UiError } from "../logic";
 import { nodeLife, stoppable, type NodeAgent } from "../nodeAgentsLogic";
 
 const READ_EVERY_MS = 5_000;
-const read = new Map<string, { at: number; agents: NodeAgent[] }>();
+const read = new Map<string, { at: number; agents: NodeAgent[]; unanswered?: boolean }>();
 const reading = new Set<string>();
 const next = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -18,16 +18,17 @@ const showing = (project: string) =>
 
 async function load(project: string) {
   reading.add(project);
-  const before = JSON.stringify(read.get(project)?.agents ?? null);
+  const before = JSON.stringify(read.get(project) ? { ...read.get(project), at: 0 } : null);
   try {
     const agents = await call<NodeAgent[] | null>("node_agents", { id: project });
     read.set(project, { at: Date.now(), agents: Array.isArray(agents) ? agents : [] });
   } catch {
-    // The node can't be asked now: keep what was read, and ask again later.
-    read.set(project, { at: Date.now(), agents: read.get(project)?.agents ?? [] });
+    // The node can't be asked now: keep what was read, with Stop, but not its states, and ask
+    // again later.
+    read.set(project, { at: Date.now(), agents: read.get(project)?.agents ?? [], unanswered: true });
   } finally {
     reading.delete(project);
-    if (JSON.stringify(read.get(project)?.agents) !== before) render();
+    if (JSON.stringify({ ...read.get(project), at: 0 }) !== before) render();
     clearTimeout(next.get(project));
     next.set(project, setTimeout(() => {
       next.delete(project);
@@ -47,14 +48,14 @@ export function nodeAgents(p: Project): HTMLElement | null {
     "div",
     { class: "node-agents", "data-project": p.id },
     h("h3", {}, "On this Mac's node"),
-    h("ul", {}, ...agents.map((a) => row(p, a))),
+    h("ul", {}, ...agents.map((a) => row(p, a, !!got?.unanswered))),
   );
   el.hidden = !agents.length;
   return el;
 }
 
-function row(p: Project, a: NodeAgent): HTMLElement {
-  const life = nodeLife(a.life);
+function row(p: Project, a: NodeAgent, unanswered: boolean): HTMLElement {
+  const life = nodeLife(unanswered ? "unanswered" : a.life);
   const stop = stoppable(a)
     ? button("Stop", async () => {
         stop!.disabled = true;

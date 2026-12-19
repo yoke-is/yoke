@@ -47,3 +47,26 @@ it("reads the node again every 5 seconds while it shows, and redraws only on a c
   await vi.advanceTimersByTimeAsync(15_000);
   expect(reads()).toBe(3);
 });
+
+it("doesn't keep saying Running once the node stops answering", async () => {
+  const { nodeAgents } = await import("./nodeAgents");
+  listed.agents = [{ id: "a1", name: "Atlas", life: "running", at: 1 }];
+  document.body.append(nodeAgents(p)!);
+  await settle();
+  document.body.replaceChildren(nodeAgents(p)!);
+  expect(document.querySelector(".node-agent-state")!.textContent).toBe("Running");
+
+  app.call.mockImplementationOnce(async () => {
+    throw new Error("no answer");
+  });
+  await vi.advanceTimersByTimeAsync(5_000);
+  document.body.replaceChildren(nodeAgents(p)!);
+  expect(document.querySelector(".node-agent-state")!.textContent).toBe("Node not answering");
+  expect(document.querySelector(".node-life.green")).toBeNull();
+  // The agent may still run, so its Stop stays.
+  expect(document.querySelector(".node-agent-row-stop")).not.toBeNull();
+
+  await vi.advanceTimersByTimeAsync(5_000);
+  document.body.replaceChildren(nodeAgents(p)!);
+  expect(document.querySelector(".node-agent-state")!.textContent).toBe("Running");
+});

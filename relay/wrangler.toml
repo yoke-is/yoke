@@ -33,8 +33,12 @@ routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]
 # Google Neural2 speech is off unless SPEECH_ENABLED=true, SPEECH_MONTHLY_CHARS and
 # SPEECH_UNITS_PER_CHAR are positive integers, and the GOOGLE_TTS_API_KEY Worker secret is set.
 # A project's log (optional vars): PROJECT_REQUEST_DAYS (default 7) is how long a request to an agent
-# waits before it expires, PROJECT_ID_DAYS (default 14) how long an id is remembered. Ids are kept longer
-# than requests wait: one set no longer than the wait becomes twice the wait.
+# waits before it expires, and how long one taken has to be done before it ends unconfirmed,
+# PROJECT_ID_DAYS (default 14) how long an id is remembered. Ids are kept as long
+# as a request can last, waiting then taken: one set under twice the wait becomes twice the wait.
+# A person's Macs (optional vars): NODE_PING_SECONDS (default 15) is how often a node pings,
+# NODE_OFFLINE_SECONDS (default 45) the silence after which it is offline. One shorter than two pings
+# becomes three.
 # Memory provisioning: SPARKLE_PARTNER_KEY is a Worker secret (owner role with
 # partner_member:manage). Never put it in vars or the desktop app. Optional vars:
 # SPARKLE_API_URL (default https://api.sparkle.ai/public/v1),
@@ -78,6 +82,10 @@ class_name = "Mailbox"
 name = "DEPLOY_METERS"
 class_name = "DeployMeter"
 
+[[durable_objects.bindings]]
+name = "NODES"
+class_name = "NodeHub"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room"]
@@ -93,6 +101,10 @@ new_sqlite_classes = ["Directory", "Mailbox"]
 [[migrations]]
 tag = "v4-deploy-meters"
 new_sqlite_classes = ["DeployMeter"]
+
+[[migrations]]
+tag = "v5-nodes"
+new_sqlite_classes = ["NodeHub"]
 
 # POST /api/rooms, per client IP (per Cloudflare location, best effort).
 [[ratelimits]]
@@ -117,6 +129,8 @@ routes = [
   { pattern = "yoke.is/api/preview-*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/rooms*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/projects*", zone_name = "yoke.is" },
+  # A person's Macs: the reads and changes take no query, but /connect names the person in one.
+  { pattern = "yoke.is/api/nodes*", zone_name = "yoke.is" },
   { pattern = "yoke.is/s/*", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/health", zone_name = "yoke.is" },
   { pattern = "yoke.is/api/orgs/*", zone_name = "yoke.is" },
@@ -141,6 +155,7 @@ durable_objects.bindings = [
   { name = "DIRECTORY", class_name = "Directory" },
   { name = "MAILBOX", class_name = "Mailbox" },
   { name = "DEPLOY_METERS", class_name = "DeployMeter" },
+  { name = "NODES", class_name = "NodeHub" },
 ]
 ratelimits = [
   { name = "ROOMS_RL", namespace_id = "1003", simple = { limit = 10, period = 60 } },

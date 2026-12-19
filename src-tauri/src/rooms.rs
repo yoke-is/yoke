@@ -870,7 +870,7 @@ impl Rooms {
             members: h.room.members.clone(),
             member_names: h.room.member_names.clone(),
             channel_readers: h.channel_readers(),
-            held: h.room.held.clone(),
+            held: h.room.held.iter().map(Held::for_window).collect(),
             requests: shown_requests(&h)
                 .map(|r| RequestView {
                     item: crate::item_shares::shared_item(&self.dir, &r.share),
@@ -2031,6 +2031,8 @@ mod tests {
             text: "Only this message".into(),
             who: Vec::new(),
             preview: None,
+            host: None,
+            names: Vec::new(),
             more: Default::default(),
         };
         let link = Shares::new(d.path().into())
@@ -2039,6 +2041,7 @@ mod tests {
                 &target,
                 &snapshot,
                 Visibility::Anyone,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2368,6 +2371,8 @@ mod tests {
             text: "First task sample.".into(),
             who: Vec::new(),
             preview: None,
+            host: None,
+            names: Vec::new(),
             more: Default::default(),
         };
         let mut message = Snapshot {
@@ -2377,6 +2382,8 @@ mod tests {
             text: "Members-only reply sample.".into(),
             who: Vec::new(),
             preview: None,
+            host: None,
+            names: Vec::new(),
             more: Default::default(),
         };
         let public = shares
@@ -2385,6 +2392,7 @@ mod tests {
                 &task,
                 &snapshot,
                 Visibility::Anyone,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2396,6 +2404,7 @@ mod tests {
                 &reply,
                 &message,
                 Visibility::Members,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2422,11 +2431,11 @@ mod tests {
         browser(Some(&snapshot.text));
         snapshot.text = "Updated task sample.".into();
         assert!(shares
-            .refresh("p", &task, &snapshot, &room, &api, &|| true)
+            .refresh("p", &task, &snapshot, &[], &room, &api, &|| true)
             .unwrap());
         message.text = "A later edit".into();
         assert!(!shares
-            .refresh("p", &reply, &message, &room, &api, &|| true)
+            .refresh("p", &reply, &message, &[], &room, &api, &|| true)
             .unwrap());
         browser(Some(&snapshot.text));
         shares.revoke("p", &task, &room, &api).unwrap();
@@ -2496,6 +2505,7 @@ mod tests {
                 &target,
                 &snapshot,
                 Visibility::Anyone,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2595,6 +2605,8 @@ mod tests {
             text: "Anyone with this link can read this staging task.".into(),
             who: Vec::new(),
             preview: None,
+            host: None,
+            names: Vec::new(),
             more: Default::default(),
         };
         let reply_snapshot = Snapshot {
@@ -2604,6 +2616,8 @@ mod tests {
             text: "Only admitted project members can read this staging reply.".into(),
             who: Vec::new(),
             preview: None,
+            host: None,
+            names: Vec::new(),
             more: Default::default(),
         };
         let public = shares
@@ -2612,6 +2626,7 @@ mod tests {
                 &task,
                 &task_snapshot,
                 Visibility::Anyone,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2623,6 +2638,7 @@ mod tests {
                 &reply,
                 &reply_snapshot,
                 Visibility::Members,
+                false,
                 &room,
                 &api,
                 &|| true,

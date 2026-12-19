@@ -1,0 +1,149 @@
+import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { beforeEach, describe, expect, it } from "vitest";
+import { BASE, call, mockClerk, person, type Msg, type Someone } from "./projectFixture";
+import { connect, machine, nodeKey, pair, upgrade } from "./nodeFixture";
+import { connecting, pairing, serverOrigin, timing } from "../src/nodes";
+
+beforeEach(mockClerk);
+
+const hub = (user: string) => env.NODES.get(env.NODES.idFromName(user));
+const listed = async (who: Someone) => (await call(who, "GET", "/api/nodes")).body.nodes as Msg[];
+
+describe("pairing", () => {
+  it("ties a key to the signed-in person only with the node's signature over a fresh challenge", async () => {
+    const ana = await person("ana"), k = await nodeKey(), other = await nodeKey();
+    // Signed with another key, or not signed at all.
+    const { body: { nonce } } = await call(ana, "POST", "/api/nodes/challenge");
+    const mac = machine();
+    const forged = await call(ana, "POST", "/api/nodes", { key: k.key, machine: mac, name: "x", nonce, sig: await other.sign(pairing(ana.user, nonce, mac, k.key)) });
+    expect(forged).toEqual({ status: 403, body: { error: "bad_signature" } });
+    // The challenge was spent by that try, so the real key can't use it either.
+    expect((await call(ana, "POST", "/api/nodes", { key: k.key, machine: mac, name: "x", nonce, sig: await k.sign(pairing(ana.user, nonce, mac, k.key)) })).body.error).toBe("bad_nonce");
+    expect(await listed(ana)).toEqual([]);
+
+    const paired = await pair(ana, k);
+    expect(paired.status).toBe(201);
+    expect(paired.body).toMatchObject({ node: { key: k.key, name: "Ana's MacBook", online: false, seen: null }, ping_ms: 15_000, offline_ms: 45_000 });
+    expect(paired.body.node.id).toMatch(/^n-[0-9a-f]{16}$/);
+    expect(await listed(ana)).toEqual([paired.body.node]);
+    expect((await call(null, "POST", "/api/nodes/challenge")).status).toBe(401);
+  });
+
+  it("is for the person the node signed for, and no one else sees or changes it", async () => {
+    const ana = await person("ana"), ben = await person("ben"), k = await nodeKey();
+    // Ana's node's signature, carried in Ben's sign-in.
+    expect((await pair(ben, k, machine(), ana.user)).body.error).toBe("bad_signature");
+    const { body: { node } } = await pair(ana, k);
+    expect(await listed(ben)).toEqual([]);
+    expect((await call(ben, "DELETE", `/api/nodes/${node.id}`)).body.error).toBe("no_node");
+    expect((await listed(ana))[0].revoked).toBeUndefined();
+  });
+
+  it("revokes the old key when a reinstalled Mac pairs a new one, and the old key never comes back", async () => {
+    const ana = await person("ana"), old = await nodeKey(), fresh = await nodeKey(), mac = machine();
+    const { body: { node: was } } = await pair(ana, old, mac);
+    const conn = await connect(ana.user, was.id, old);
+    await conn.until("hello");
+    const { body: { node: now } } = await pair(ana, fresh, mac);
+    expect(await conn.closed).toBe(4003);
+    const nodes = await listed(ana);
+    expect(nodes.find((n) => n.id === now.id)?.revoked).toBeUndefined();
+    expect(nodes.find((n) => n.id === was.id)?.revoked).toMatchObject({ reason: "replaced" });
+    expect((await pair(ana, old, mac)).body.error).toBe("key_revoked");
+    expect(await (await connect(ana.user, was.id, old)).closed).toBe(4003);
+    // Another Mac's key is left alone.
+    const { body: { node: laptop } } = await pair(ana, await nodeKey());
+    await pair(ana, await nodeKey(), mac);
+    expect((await listed(ana)).find((n) => n.id === laptop.id)?.revoked).toBeUndefined();
+    expect((await call(ana, "GET", "/api/nodes/changes")).body.changes.map((c: Msg) => c.kind)).toEqual(["paired", "replaced", "paired", "paired", "replaced", "paired"]);
+  });
+
+  it("is revoked by its person, which ends its connection", async () => {
+    const ana = await person("ana"), k = await nodeKey();
+    const { body: { node } } = await pair(ana, k);
+    const conn = await connect(ana.user, node.id, k);
+    await conn.until("hello");
+    expect((await call(ana, "DELETE", `/api/nodes/${node.id}`)).body.node.revoked).toMatchObject({ reason: "revoked" });
+    expect(await conn.closed).toBe(4003);
+    expect(await (await connect(ana.user, node.id, k)).closed).toBe(4003);
+    expect((await pair(ana, k)).body.error).toBe("key_revoked");
+  });
+});
+
+describe("a node's connection", () => {
+  it("signs in with its paired key alone, for its own person", async () => {
+    const ana = await person("ana"), ben = await person("ben"), k = await nodeKey(), stranger = await nodeKey();
+    const { body: { node } } = await pair(ana, k);
+    expect(await (await connect(ana.user, node.id, stranger)).closed).toBe(4001);
+    // Ana's node, signing a connection to Ben's Macs, or naming a node Ben doesn't have.
+    expect(await (await connect(ben.user, node.id, k)).closed).toBe(4001);
+    expect(await (await connect(ana.user, node.id, k, ben.user)).closed).toBe(4001);
+    const conn = await connect(ana.user, node.id, k);
+    expect(await conn.until("hello")).toEqual({ type: "hello", node: node.id, ping_ms: 15_000, offline_ms: 45_000 });
+    expect((await listed(ana))[0]).toMatchObject({ online: true });
+    conn.send({ type: "ping" });
+    await conn.until("pong");
+    // A second connection from the same node takes over: there is one per node.
+    const again = await connect(ana.user, node.id, k);
+    await again.until("hello");
+    expect(await conn.closed).toBe(4009);
+  });
+
+  it("refuses its challenge signed for another server, so no server can sign in here as the node", async () => {
+    const ana = await person("ana"), k = await nodeKey();
+    const { body: { node } } = await pair(ana, k);
+    // The node dialed another server, which passed on the challenge it got from this one.
+    expect(await (await connect(ana.user, node.id, k, ana.user, "https://evil.example")).closed).toBe(4001);
+    expect((await listed(ana))[0]).toMatchObject({ online: false, seen: null });
+    // src-tauri/src/yoked/pairing.rs `connecting` gives the same text.
+    expect(connecting("https://yoke.is", "user_abc", "n-0123456789abcdef", "nonce")).toBe("yoke-node-connect/1\nhttps://yoke.is\nuser_abc\nn-0123456789abcdef\nnonce");
+  });
+
+  it("is named by NODE_SERVER_ORIGIN where that is set, whatever host a caller asks for", () => {
+    const asked = new Request("http://evil.example/api/nodes/connect?user=user_abc");
+    expect(serverOrigin(asked, {})).toBe("http://evil.example");
+    expect(serverOrigin(asked, { NODE_SERVER_ORIGIN: "https://Yoke.example/" })).toBe("https://yoke.example");
+  });
+
+  it("is offline after 45 seconds without a ping, and each ping keeps it online", async () => {
+    const ana = await person("ana"), k = await nodeKey();
+    const { body: { node } } = await pair(ana, k);
+    const conn = await connect(ana.user, node.id, k);
+    await conn.until("hello");
+    const age = (ms: number) => runInDurableObject(hub(ana.user), async (_, state) => {
+      for (const ws of state.getWebSockets()) ws.serializeAttachment({ ...ws.deserializeAttachment(), seen: Date.now() - ms });
+    });
+    const alarm = () => runInDurableObject(hub(ana.user), (_, state) => state.storage.getAlarm());
+    conn.send({ type: "ping" });
+    await conn.until("pong");
+    const due = (await alarm())! - Date.now();
+    expect(due).toBeGreaterThan(44_000);
+    expect(due).toBeLessThanOrEqual(45_000);
+    await age(44_000);
+    await runDurableObjectAlarm(hub(ana.user));
+    expect((await listed(ana))[0].online).toBe(true);
+    await age(45_000);
+    await runDurableObjectAlarm(hub(ana.user));
+    expect(await conn.closed).toBe(4008);
+    expect((await listed(ana))[0]).toMatchObject({ online: false, seen: expect.any(Number) });
+  });
+
+  it("closes a connection that never signs in", async () => {
+    const res = await SELF.fetch(`${BASE}/api/nodes/connect?user=user_nobody`, { headers: upgrade() });
+    const ws = res.webSocket!;
+    ws.accept();
+    const closed = new Promise<number>((r) => ws.addEventListener("close", (e) => r(e.code)));
+    await runInDurableObject(hub("user_nobody"), (_, state) => {
+      for (const s of state.getWebSockets()) s.serializeAttachment({ ...s.deserializeAttachment(), deadline: 0 });
+    });
+    await runDurableObjectAlarm(hub("user_nobody"));
+    expect(await closed).toBe(4001);
+  });
+});
+
+it("keeps offline at least two pings long, whatever it is set to", () => {
+  expect(timing({})).toEqual({ ping: 15_000, offline: 45_000 });
+  expect(timing({ NODE_PING_SECONDS: "5", NODE_OFFLINE_SECONDS: "20" })).toEqual({ ping: 5_000, offline: 20_000 });
+  expect(timing({ NODE_PING_SECONDS: "15", NODE_OFFLINE_SECONDS: "20" })).toEqual({ ping: 15_000, offline: 45_000 });
+  expect(timing({ NODE_PING_SECONDS: "soon" })).toEqual({ ping: 15_000, offline: 45_000 });
+});
