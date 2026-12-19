@@ -70,11 +70,13 @@ export const MADE_BEFORE_HIDE = "Made before Hide sensitive data. This link stil
 class Settled extends Error {}
 
 /** The reason the Mac gave for refusing a command, written for the person, as a command's error
- *  reaches the window (`{ kind, message }`); anything else, such as a script error, has none. */
+ *  reaches the window (`{ kind, message }`); anything else, such as a script error, has none. A
+ *  sentence or two fits the status line: a longer one is no reason written for it. */
 function macReason(error: unknown): string | null {
-  if (!error || typeof error !== "object" || error instanceof Error) return null;
+  if (!error || typeof error !== "object") return null;
   const { kind, message } = error as { kind?: unknown; message?: unknown };
-  return typeof kind === "string" && typeof message === "string" && message.trim() ? message.trim() : null;
+  const said = typeof kind === "string" && typeof message === "string" ? message.trim() : "";
+  return said && said.length <= 300 ? said : null;
 }
 
 export function openSecretShare(item: SecretShareItem, actions: SecretShareActions, opening: SecretShareOpening = {}): HTMLDialogElement {
