@@ -405,6 +405,7 @@ export function openChannelSettings(project: string, channel: string) {
   const c = channelsOf(project).channels.find((x) => x.id === channel);
   if (!c) return;
   settings = { project, channel, agents: pickOf(c.agents), people: pickOf(c.people) };
+  chosen.set(project, channel);
   editing = null;
   render();
 }
@@ -428,11 +429,15 @@ export const PRIVATE_NOTE = "Only the people chosen here, and you, can see this 
 export function channelSettingsPanel(p: Project): HTMLElement | null {
   const now = settings;
   if (!now) return null;
-  const channel = now.project === p.id && !isGuestIn(p.id) ? channelsOf(p.id).channels.find((c) => c.id === now.channel) : undefined;
-  if (!channel) {
+  // Another project, or another channel brought on screen (chosen, jumped to or just added): the
+  // panel is for the channel it was opened on. A save under way keeps it open to tell how it went.
+  if (!now.saving && (now.project !== p.id || isGuestIn(p.id) || chosen.get(p.id) !== now.channel)) {
     settings = null;
     return null;
   }
+  // A list still being read may not hold it yet; the Channels panel closes this once it's gone.
+  const channel = channelsOf(p.id).channels.find((c) => c.id === now.channel);
+  if (!channel) return null;
   const { cooks, people } = offered.get(p.id) ?? { cooks: [], people: [] };
   const isPrivate = !now.people.every;
   const side = (kind: "public" | "private", label: string, glyph: typeof Hash, disabled: boolean) => {
@@ -469,6 +474,8 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
         const why = await setPart(p.id, now.channel, part, list, false, true);
         if (why) {
           now.error = savedPeople ? `Saved who can see it, but not its agents: ${why}` : why;
+          // Closed meanwhile: the reason shows under the Channels list instead.
+          if (settings !== now) problems.set(p.id, now.error);
           return;
         }
         if (part === "people") savedPeople = peopleChange;

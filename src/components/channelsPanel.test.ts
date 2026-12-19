@@ -499,6 +499,41 @@ describe("a channel's settings panel, when things go wrong", () => {
     expect(document.querySelector(".channel-settings-panel")).toBeNull();
   });
 
+  it("closes when a jump or a new channel brings another channel on screen", async () => {
+    saved = { channels: [general, launch], placed: { m2: launch.id } };
+    panel.choose("p", launch.id);
+    drawBoth();
+    document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
+    drawBoth();
+    expect(document.querySelector(".channel-settings-panel")).not.toBeNull();
+    // A jump from the Inbox to a message in General.
+    panel.revealChannel("p", "m1", {});
+    drawBoth();
+    expect(document.querySelector(".channel-settings-panel")).toBeNull();
+  });
+
+  it("shows a refused save's reason under the list when its panel was closed meanwhile", async () => {
+    saved = { channels: [general, launch], placed: {} };
+    panel.choose("p", launch.id);
+    drawBoth();
+    document.querySelector<HTMLButtonElement>(".channel-settings")!.click();
+    drawBoth();
+    document.querySelector<HTMLButtonElement>(".channel-access-private")!.click();
+    drawBoth();
+    const bo = document.querySelector<HTMLInputElement>('.channel-settings-panel .channel-person[value="m1"]')!;
+    bo.checked = !bo.checked;
+    bo.dispatchEvent(new Event("change"));
+    let refuse: (e: unknown) => void = () => {};
+    app.call.mockImplementationOnce(() => new Promise((_, no) => { refuse = no; }));
+    document.querySelector<HTMLButtonElement>(".channel-settings-save")!.click();
+    panel.choose("p", "general");
+    refuse({ kind: "invalid", message: "That channel is gone." });
+    await flush();
+    drawBoth();
+    expect(document.querySelector(".channel-settings-panel")).toBeNull();
+    expect(document.querySelector(".channels .channel-error")?.textContent).toBe("That channel is gone.");
+  });
+
   it("can't make a channel private before anyone is invited", () => {
     saved = { channels: [general, launch], placed: {} };
     panel.choose("p", launch.id);
