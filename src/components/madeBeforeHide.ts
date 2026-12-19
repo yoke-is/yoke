@@ -75,7 +75,7 @@ async function revoke(l: MadeBefore) {
 /** What the row calls the item: its kind and short id, in the project it was shared from. */
 export function madeBeforeLabel(l: MadeBefore, projectName: string): string {
   const { kind, id } = l.target;
-  const item = kind === "message" ? `message msg-${id.split("#")[0].slice(-7)}` : beadLabel(id, kind === "epic");
+  const item = kind === "message" ? `message msg-${id.split("#")[0]}` : beadLabel(id, kind === "epic");
   return `${projectName}: ${item}`;
 }
 
@@ -101,7 +101,7 @@ export function madeBeforeBar(): HTMLElement | null {
       const busy = revoking.has(keyOf(l));
       const go = withContext(button(busy ? "Revoking…" : "Revoke", () => void revoke(l), "link"), controlContext(`Revoke the link to ${label}`));
       (go as HTMLButtonElement).disabled = busy;
-      return h("div", { class: "made-before-row" }, h("span", { title: l.target.id }, label), go);
+      return h("div", { class: "made-before-row" }, h("span", {}, label), go);
     }),
     note ? h("p", { role: "status" }, note) : null,
   );

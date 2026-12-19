@@ -36,7 +36,7 @@ it("lists each link made before Hide sensitive data with Revoke, and revokes onl
   expect(madeBeforeBar()).toBeNull();
   await settle();
   expect(madeBeforeBar()!.textContent).toContain("These 2 links were made before Hide sensitive data and still show their original text");
-  expect(rows()).toEqual(["Garden: message msg-000HIDERevoke", "Garden: task-mb1Revoke"]);
+  expect(rows()).toEqual(["Garden: message msg-01MADEBEFORE0000000000HIDERevoke", "Garden: task-mb1Revoke"]);
   // Listing revokes nothing.
   expect(call.mock.calls.map(([cmd]) => cmd)).toEqual(["item_shares_made_before"]);
   press(0);
@@ -115,5 +115,5 @@ it("leaves out links of a project no longer on the list", async () => {
   madeBeforeBar();
   await settle();
   expect(madeBeforeBar()!.textContent).toContain("This link was made before");
-  expect(rows()).toEqual(["Garden: message msg-000HIDERevoke"]);
+  expect(rows()).toEqual(["Garden: message msg-01MADEBEFORE0000000000HIDERevoke"]);
 });

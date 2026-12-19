@@ -34,7 +34,7 @@ try {
   const notice = page.getByRole('region', { name: 'Links made before Hide sensitive data' });
   await notice.getByText('These 2 links were made before Hide sensitive data and still show their original text', { exact: false }).waitFor();
   const rows = notice.locator('.made-before-row');
-  assert.deepEqual(await rows.allTextContents(), [`${await page.evaluate(async () => (await import('/src/app.ts')).state.projects[0].name)}: message msg-000HIDERevoke`, `${await page.evaluate(async () => (await import('/src/app.ts')).state.projects[0].name)}: task-mb1Revoke`]);
+  assert.deepEqual(await rows.allTextContents(), [`${await page.evaluate(async () => (await import('/src/app.ts')).state.projects[0].name)}: message msg-01MADEBEFORE0000000000HIDERevoke`, `${await page.evaluate(async () => (await import('/src/app.ts')).state.projects[0].name)}: task-mb1Revoke`]);
   await shot('made-before-notice.png');
 
   // The message's own Share dialog says so instead of offering the checkbox.
