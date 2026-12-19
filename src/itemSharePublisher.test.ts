@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import type { SecretShareActions, SecretShareItem, SecretShareLink, SecretShareOpening } from "./components/secretShare";
 import { itemSharePublisher } from "./itemSharePublisher";
 
-const { state, auth, call, apart, showDialog, clipboard, signInAgain, signedIn } = vi.hoisted(() => ({
+const { state, auth, call, apart, showDialog, clipboard, signInAgain, signedIn, reread } = vi.hoisted(() => ({
   signInAgain: vi.fn((_e: unknown, _what: string, _then: () => void) => false),
   signedIn: vi.fn((_title: string, then: () => void) => then()),
   state: {
@@ -16,6 +16,7 @@ const { state, auth, call, apart, showDialog, clipboard, signInAgain, signedIn }
   call: vi.fn(),
   apart: vi.fn(async (_args: { id: string }) => false),
   showDialog: vi.fn<(_item: SecretShareItem, _actions: SecretShareActions, _opening?: SecretShareOpening) => void>(),
+  reread: vi.fn(async () => {}),
 }));
 // Whether the project's links are apart is asked beside every read; `call` sees only the link's own requests.
 vi.mock("./app", () => ({
@@ -32,6 +33,7 @@ vi.mock("./people", () => ({
   ],
 }));
 vi.mock("./components/secretShare", () => ({ openSecretShare: showDialog }));
+vi.mock("./components/madeBeforeHide", () => ({ rereadMadeBefore: reread }));
 vi.mock("./signin", () => ({
   signedIn,
   signedInPerson: () => auth.current,
@@ -98,6 +100,8 @@ it("loads the selected item before opening and dispatches narrow native requests
     }],
     ["item_share_revoke", request],
   ]);
+  // The notice of links made before Hide sensitive data reads the Mac's list after each change.
+  expect(reread).toHaveBeenCalledTimes(3);
 });
 
 it("makes a message's link with its sender, for the card the Mac builds, and says so", async () => {
