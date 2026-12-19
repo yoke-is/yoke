@@ -820,23 +820,25 @@ export class Room extends DurableObject<RoomEnv> {
   /** The host removes someone: out until the host admits them again. A reusable link they still hold
    *  lets them back in marked `returning`, and a new invite only lets them wait for that Admit.
    *  Recorded even when they just left, so a leave that lands first doesn't undo the Remove. */
-  private remove(member: string): Response {
+  private async remove(member: string): Promise<Response> {
     this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", member);
     // `removed` tells the host's Mac the removal is recorded: a relay from before it wasn't.
-    if (!this.takeOut(member, 4003, "revoked")) return json({ error: "no_member", removed: true }, 404);
+    const ended = this.takeOut(member, 4003, "revoked");
+    if (!ended) return json({ error: "no_member", removed: true }, 404);
+    await this.unnote(ended);
     return new Response(null, { status: 204 });
   }
 
-  /** Ends someone's membership and everything the room held of it. False when they had none. */
-  private takeOut(member: string, code: number, reason: string): boolean {
+  /** Ends someone's membership and everything the room held of it. The addresses whose invites it
+   *  ended, for `unnote`, or null when they had no membership. */
+  private takeOut(member: string, code: number, reason: string): string[] | null {
     const had = this.access(member);
-    if (!this.sql.exec("DELETE FROM members WHERE id = ?", member).rowsWritten) return false;
+    if (!this.sql.exec("DELETE FROM members WHERE id = ?", member).rowsWritten) return null;
     // An invite still waiting for an address of theirs would let them straight back in from another account.
     const ended = this.sql.exec<{ address: string }>(
       "DELETE FROM address_invites WHERE address IN (SELECT lower(email) FROM people WHERE id = ?1 UNION SELECT value FROM people, json_each(people.addresses) WHERE people.id = ?1) RETURNING address",
       member,
     ).toArray();
-    if (ended.length) this.ctx.waitUntil(this.unnote(ended.map((r) => r.address)));
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     forgetMemberKeys(this.sql, member);
     this.sql.exec(
@@ -849,7 +851,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     this.openLog()?.forget(member);
     this.noteRole(member, had);
-    return true;
+    return ended.map((r) => r.address);
   }
 
   /** The project's log, made when the project first uses it. */
@@ -931,9 +933,10 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (path === "/leave" && method === "POST") {
       if (caller.user === this.meta("owner")) return error("is_host", 409);
-      this.takeOut(caller.user, 4001, "unauthorized");
+      const ended = this.takeOut(caller.user, 4001, "unauthorized");
       this.forward({ v: 1, from: RELAY, type: "member", body: "", member: caller.user, left: true });
       await this.schedule();
+      await this.unnote(ended ?? []);
       return new Response(null, { status: 204 });
     }
     try {
@@ -1107,9 +1110,11 @@ export class Room extends DurableObject<RoomEnv> {
     if (!invite) return error("not_invited", 403);
     // Every invite to them ends here: an older one left waiting could raise their role later.
     const ended = addresses.filter((address) => this.sql.exec("DELETE FROM address_invites WHERE address = ?", address).rowsWritten);
-    const joined = await this.letIn(token.user, person, invite, "address");
-    await this.unnote(ended);
-    return joined;
+    try {
+      return await this.letIn(token.user, person, invite, "address");
+    } finally {
+      await this.unnote(ended);
+    }
   }
 
   /** This project in `user`'s list. Why not, when it isn't: they aren't in it, it isn't on the server,
@@ -1152,6 +1157,8 @@ export class Room extends DurableObject<RoomEnv> {
       if (waits() === want) return;
       want = !want;
     }
+    // Left out of step, it is set right by the next invite or end here, or by a list of the address's.
+    console.warn("an address's invite note kept changing; left as it was");
   }
 
   /** Settles the notes of addresses whose invites ended. A note left behind grants nothing, so a
@@ -1511,13 +1518,13 @@ export class Room extends DurableObject<RoomEnv> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /** Deletes what nobody can read any more: frames past the backlog window and long-expired invites. */
-  private async prune(now: number) {
+  /** Deletes what nobody can read any more: frames past the backlog window and long-expired invites.
+   *  The addresses whose invites ran out, for `unnote`. */
+  private prune(now: number): string[] {
     this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
     this.sql.exec("DELETE FROM invites WHERE reusable = 0 AND expires < ?", now - INVITE_KEEP_MS);
     this.sql.exec("DELETE FROM join_requests WHERE created < ?", now - INVITE_KEEP_MS);
-    const ended = this.sql.exec<{ address: string }>("DELETE FROM address_invites WHERE created < ? RETURNING address", now - INVITE_KEEP_MS).toArray();
-    await this.unnote(ended.map((r) => r.address));
+    return this.sql.exec<{ address: string }>("DELETE FROM address_invites WHERE created < ? RETURNING address", now - INVITE_KEEP_MS).toArray().map((r) => r.address);
   }
 
   /** When the oldest frame or expired invite becomes due for prune(), or Infinity if nothing will. */
@@ -1557,7 +1564,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** Closes sockets that never authenticated, whose token expired, or whose person left the org. */
   async alarm(): Promise<void> {
     const now = Date.now();
-    if (this.exists()) await this.prune(now);
+    const ranOut = this.exists() ? this.prune(now) : [];
     this.openLog()?.expire(now);
     const recheck = new Map<string, string | undefined>();
     for (const ws of this.ctx.getWebSockets()) {
@@ -1581,6 +1588,8 @@ export class Room extends DurableObject<RoomEnv> {
       for (const ws of this.sockets(user)) shut(ws, 4004, "not a member");
     }
     await this.schedule();
+    // Last, so a slow directory never holds up closing sockets.
+    await this.unnote(ranOut);
   }
 
   private sockets(member: string): WebSocket[] {

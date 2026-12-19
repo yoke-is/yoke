@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BASE, addresses, call, clerk, gone, mockClerk, person, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
 import { inviteAddress } from "../src/clerk";
 import { INVITE_KEEP_MS } from "../src/room";
+import { Directory } from "../src/mail";
 
 beforeEach(mockClerk);
 afterEach(() => { vi.restoreAllMocks(); addresses.clear(); gone.clear(); });
@@ -290,11 +291,26 @@ it("forgets which project an address was invited to once its invite ends, and ke
   // Ended by a Remove, and by leaving.
   await p.invite("ada@home.example", "owner");
   expect((await p.api(p.host, "DELETE", `/members/${ada.user}`)).status).toBe(204);
-  await vi.waitFor(async () => expect(await noted("ada@home.example")).toEqual([]));
+  expect(await noted("ada@home.example")).toEqual([]);
   const bea = await p.member("bea", "viewer");
   await p.invite(mail(bea), "owner");
   expect(await noted(mail(bea))).toEqual([p.room]);
   expect((await p.api(bea, "POST", "/leave")).status).toBe(204);
-  await vi.waitFor(async () => expect(await noted(mail(bea))).toEqual([]));
+  expect(await noted(mail(bea))).toEqual([]);
   expect(await noted(mail(ada))).toEqual([other.room]);
+});
+
+it("ends an invite even when the address's note can't be forgotten", async () => {
+  const p = await project();
+  const ada = await person("ada");
+  const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(Directory.prototype, "forgetProject").mockRejectedValue(new Error("directory down"));
+  const { body: { id } } = await p.invite(mail(ada));
+  expect((await p.api(p.host, "DELETE", `/invites/${id}`)).status).toBe(204);
+  await p.invite(mail(ada));
+  expect((await p.api(ada, "POST", "/join")).status).toBe(201);
+  expect((await p.api(p.host, "GET", "/invites")).body).toEqual({ invites: [] });
+  expect(quiet).toHaveBeenCalledWith("forgetting an address's invite failed:", expect.any(Error));
+  // The note left behind lists nothing: the room says there is no invite.
+  expect((await list(ada)).invites).toEqual([]);
 });
