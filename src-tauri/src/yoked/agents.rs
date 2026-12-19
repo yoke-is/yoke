@@ -78,6 +78,10 @@ pub struct Agent {
     pub life: Life,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<i32>,
+    /// This spawn's own `YOKE_AGENT` value: the id and a random token, so no other node's agent
+    /// and no earlier agent with this id carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
     pub at: u64,
@@ -232,8 +236,13 @@ impl Agents {
         self.dir.join(id).join("output.log")
     }
 
-    /// Record `id` as `starting`, flushed, before anything is spawned.
-    pub fn begin(&mut self, id: &str, s: &Start) -> io::Result<()> {
+    /// Record `id` as `starting`, flushed, before anything is spawned, with the tag its spawn
+    /// is started with, which this returns.
+    pub fn begin(&mut self, id: &str, s: &Start) -> io::Result<String> {
+        let mut b = [0u8; 16];
+        getrandom::getrandom(&mut b).map_err(io::Error::other)?;
+        let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
+        let tag = format!("{id}.{token}");
         self.by_id.insert(
             id.into(),
             Agent {
@@ -246,11 +255,13 @@ impl Agents {
                 autonomy: s.autonomy,
                 life: Life::Starting,
                 pid: None,
+                tag: Some(tag.clone()),
                 code: None,
                 at: now_secs(),
             },
         );
-        self.save()
+        self.save()?;
+        Ok(tag)
     }
 
     pub fn set(
@@ -278,7 +289,8 @@ impl Agents {
 impl Agent {
     /// Whether anything in the session its pid leads, or started for it, still runs.
     fn runs(&self, procs: &[tree::Proc]) -> bool {
-        self.pid.is_some_and(|pid| tree::runs(procs, pid, &self.id))
+        self.pid
+            .is_some_and(|pid| tree::runs(procs, pid, self.tag.as_deref()))
     }
 }
 
@@ -325,13 +337,13 @@ impl Write for Stdin {
 
 /// Start `launch` in `folder` as the leader of a new session, with its stdin and stdout piped to
 /// the node, its stderr appended to `output`, its per-agent connection
-/// on fd 3, and `path` as its PATH.
+/// on fd 3, `path` as its PATH, and `tag` as its `YOKE_AGENT`.
 pub fn spawn(
     launch: &Launch,
     folder: &Path,
     output: &Path,
     path: &str,
-    agent: &str,
+    tag: &str,
 ) -> io::Result<Spawned> {
     fs::create_dir_all(output.parent().expect("output is in a folder"))?;
     let out = fs::OpenOptions::new()
@@ -350,7 +362,7 @@ pub fn spawn(
         .current_dir(folder)
         .env("PATH", path)
         .env("YOKE_NODE_FD", AGENT_FD.to_string())
-        .env(tree::AGENT_VAR, agent)
+        .env(tree::AGENT_VAR, tag)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(out);
@@ -489,10 +501,10 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
         return (Outcome::AlreadyFinished, true);
     };
     if a.life == Life::Running && still_ours(pid) {
-        return (Outcome::Cancelled, tree::end(pid, &a.id, grace));
+        return (Outcome::Cancelled, tree::end(pid, a.tag.as_deref(), grace));
     }
     // The kernel never gives out a pid still in use as a session's id, so the session `pid`
     // is still this agent's.
-    let ended = !a.runs(&tree::snapshot()) || tree::end(pid, &a.id, grace);
+    let ended = !a.runs(&tree::snapshot()) || tree::end(pid, a.tag.as_deref(), grace);
     (Outcome::AlreadyFinished, ended)
 }
