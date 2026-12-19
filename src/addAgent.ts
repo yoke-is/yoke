@@ -208,12 +208,18 @@ export interface PickableAccount {
 
 type Linkable = Pick<PickableAccount, "logged_in" | "sign_in" | "same_login_as" | "mac_login">;
 
-/** This Mac's own Claude login, signed in to a saved account: that account's card stands for it.
+/** The saved account whose card stands for `a`, this Mac's own Claude login signed in to it.
  * Only while both read signed in, so a card that must say signed out, and a login that still
- * works beside one that doesn't, stay on screen. */
-export function shownAsSaved(a: Linkable, list: Linkable[]): boolean {
+ * works beside one that doesn't, stay on screen. The limit mover's log names it by the same
+ * rule (`shown_label` in `src-tauri/src/limit_move.rs`). */
+export function savedTwin<T extends Linkable>(a: Linkable, list: T[]): T | undefined {
   const signedIn = (x: Linkable) => x.logged_in && x.sign_in !== "out";
-  return !!a.same_login_as && signedIn(a) && list.some((x) => x.mac_login && signedIn(x));
+  return a.same_login_as && signedIn(a) ? list.find((x) => x.mac_login && signedIn(x)) : undefined;
+}
+
+/** This Mac's own Claude login, shown as the saved account it is signed in to ([`savedTwin`]). */
+export function shownAsSaved(a: Linkable, list: Linkable[]): boolean {
+  return savedTwin(a, list) !== undefined;
 }
 
 /** One choice in Add agent's account picker. */
@@ -240,8 +246,9 @@ export function accountChoices(accounts: PickableAccount[], backend: HireBackend
   };
   const who = (a: PickableAccount) => (a.email && a.email !== a.label ? ` (${a.email})` : "");
   // This Mac's own login on a saved account is one choice under that account's name, as
-  // Settings shows one card. It keeps this Mac's login, the folder its agents already run in.
-  const twin = own && shownAsSaved(own, mine) ? mine.find((a) => a.mac_login) : undefined;
+  // Settings shows one card. It keeps this Mac's login, the folder its agents already run in,
+  // and its usage, which Accounts gives both names alike.
+  const twin = own ? savedTwin(own, mine) : undefined;
   const ownText = twin ? `${twin.label}${who(twin)}` : (own?.label ?? `This Mac's ${backend === "claude" ? "Claude" : "Codex"} login`);
   const choices: AccountChoice[] = [{ id: own?.id ?? `${backend}-default`, text: `${ownText}${own ? usage(own) : ""}`, disabled: null }];
   for (const a of mine) {
@@ -296,7 +303,10 @@ export function preselect(choices: AccountChoice[], accounts: PickableAccount[],
     const a = accounts.find((x) => x.id === id);
     // An account whose sign-in couldn't be checked is the person's to pick.
     const u = a && a.sign_in !== "unchecked" ? usedPercent(a, nowSec) : null;
-    return u === null ? null : u + (busy[id] ?? 0) * BUSY_AGENT_POINTS;
+    // This Mac's login offered as its saved account carries that account's agents too.
+    const twin = a ? savedTwin(a, accounts) : undefined;
+    const agents = (busy[id] ?? 0) + (twin ? (busy[twin.id] ?? 0) : 0);
+    return u === null ? null : u + agents * BUSY_AGENT_POINTS;
   };
   let best = choices[0].id;
   let least = used(best);

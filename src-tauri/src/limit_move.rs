@@ -258,7 +258,7 @@ fn twin(accts: &[Listed], id: &str) -> Option<String> {
 
 /// Account `id`'s name as Settings → Accounts shows it: this Mac's own login, while it and the
 /// saved account it is signed in to both read signed in, goes by that account's label, since
-/// Settings shows only that card (`shownAsSaved` in `src/addAgent.ts`).
+/// Settings shows only that card (`savedTwin` in `src/addAgent.ts`).
 fn shown_label(accts: &[Listed], id: &str) -> String {
     let Some(a) = accts.iter().find(|a| a.view.account.id == id) else {
         return id.to_string();
@@ -268,7 +268,10 @@ fn shown_label(accts: &[Listed], id: &str) -> String {
         .iter()
         .find(|x| x.view.mac_login && signed_in(&x.view));
     match saved {
-        Some(s) if a.view.same_login_as.is_some() && signed_in(&a.view) => {
+        Some(s)
+            if a.view.same_login_as.as_ref().is_some_and(|l| !l.is_empty())
+                && signed_in(&a.view) =>
+        {
             s.view.account.label.clone()
         }
         _ => a.view.account.label.clone(),

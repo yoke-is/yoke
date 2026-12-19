@@ -195,6 +195,13 @@ describe("Add agent's account picker", () => {
       ["personal", "Personal (p@x.com) · 30% used"],
       ["work", "Work · 50% used"],
     ]);
+    // It is named after the signed-in one, as Settings folds it.
+    const stale = [acc("old", "claude", { label: "Old", mac_login: true, logged_in: false }), ...linked];
+    expect(accountChoices(stale, "claude", now).map((c) => c.id)).toEqual(["claude-default", "old", "work"]);
+    expect(accountChoices(stale, "claude", now)[0].text).toBe("Personal (p@x.com) · 30% used");
+    // Agents hired on the saved account count against the one choice that stands for it.
+    const even = linked.map((a) => (a.id === "work" ? { ...a, meter: meter([30, 2000]) } : a));
+    expect(preselect(accountChoices(even, "claude", now), even, now, { personal: 1 })).toBe("work");
   });
 
   it("counts each account's agents with work, this Mac's login by kind for agents on no saved account", () => {
