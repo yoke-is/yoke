@@ -517,8 +517,8 @@ everyone who can read the channel gets:
 
 A client shows the last two as they are, never as done. `to` must name the creator or an admitted member who isn't a Viewer
 and can read the channel (409 `no_agent`), and an agent the channel holds (409 `agent_not_in_channel`); the server
-doesn't know which agents exist. Ids are always remembered longer than a request waits: `PROJECT_ID_DAYS` set no longer
-than that counts as twice the wait. A settled request is forgotten with its id; its message and events stay in the log.
+doesn't know which agents exist. Ids are always remembered as long as a request can last, waiting then taken: `PROJECT_ID_DAYS` set
+under twice the wait counts as twice the wait. A settled request is forgotten with its id; its message and events stay in the log.
 
 **Private channels.** A channel with `people` is read by them and the project's creator, and by no one else:
 its events, messages and name are left out of every read, replay and live event of anyone else's, and

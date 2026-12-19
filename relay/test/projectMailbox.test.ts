@@ -86,11 +86,14 @@ it("gives a project log made before requests kept their take time somewhere to k
   runInDurableObject(env.CREDITS.get(env.CREDITS.newUniqueId()), (_, state) => {
     state.storage.sql.exec("CREATE TABLE requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT)");
     state.storage.sql.exec("INSERT INTO requests (id, seq, channel, by, member, agent, at, state) VALUES ('r', 1, 'general', 'ada', 'bo', 'moss', 0, 'taken')");
+    const before = Date.now();
     const log = new ProjectLog(state.storage, {}, "host", () => {});
-    expect(state.storage.sql.exec("SELECT taken FROM requests").one()).toEqual({ taken: null });
-    // Taken before then: its time counts from when it was sent.
-    expect(log.due()).toBe(7 * DAY);
+    // When it was taken wasn't kept, so it has the whole wait from now rather than ending at once.
+    const { taken } = state.storage.sql.exec<{ taken: number }>("SELECT taken FROM requests").one();
+    expect(taken).toBeGreaterThanOrEqual(before);
+    expect(log.due()).toBe(taken + 7 * DAY);
     new ProjectLog(state.storage, {}, "host", () => {});
+    expect(state.storage.sql.exec("SELECT taken FROM requests").one()).toEqual({ taken });
   }));
 
 it("refuses to take a request that is past its time even before the alarm ran", async () => {
@@ -112,18 +115,24 @@ it("remembers a request's id for 14 days, so a late resend doesn't ask again", a
   await age(p, 0.2);
   await ask(p, p.host, bo, { id });
   expect(await listed(p, bo)).toMatchObject([{ id, state: "waiting" }]);
-  // One still running outlives its id (a PROJECT_ID_DAYS under twice the wait forgets it while
-  // it may still be taken), and isn't asked twice.
+  // Taken on the last day of its wait, it may run nearly twice the wait: its id is kept that long.
+  await age(p, 6.9);
   await set(p, bo, id, "taken");
+  await age(p, 6.9);
+  const again = await p.api(p.host, "POST", "/messages", { id, text: "x", to: { member: bo.user, agent: "moss" } });
+  expect(again.status).toBe(201);
+  expect(await listed(p, bo)).toMatchObject([{ id, state: "taken" }]);
+  // Were its id forgotten anyway, the request still running isn't asked twice.
   await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("DELETE FROM request_ids WHERE id = ?", id));
   expect((await p.api(p.host, "POST", "/messages", { id, text: "x", to: { member: bo.user, agent: "moss" } })).body).toEqual({ error: "id_used" });
 });
 
-it("takes both times from settings, and always keeps ids longer than requests wait", () => {
+it("takes both times from settings, and always keeps ids as long as a request can last, waiting then taken", () => {
   expect(limits({})).toEqual({ wait: 7 * DAY, ids: 14 * DAY });
   expect(limits({ PROJECT_REQUEST_DAYS: "1", PROJECT_ID_DAYS: "3" })).toEqual({ wait: DAY, ids: 3 * DAY });
   expect(limits({ PROJECT_REQUEST_DAYS: "20" })).toEqual({ wait: 20 * DAY, ids: 40 * DAY });
   expect(limits({ PROJECT_ID_DAYS: "7" })).toEqual({ wait: 7 * DAY, ids: 14 * DAY });
+  expect(limits({ PROJECT_ID_DAYS: "10" })).toEqual({ wait: 7 * DAY, ids: 14 * DAY });
 });
 
 it("lets only the sender or the agent's owner cancel, and only the owner take", async () => {

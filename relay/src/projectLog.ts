@@ -63,12 +63,13 @@ export function days(setting: string | undefined, fallback: number): number {
   return (setting && Number.isFinite(n) && n > 0 ? n : fallback) * DAY_MS;
 }
 
-/** How long a request waits and how long ids are kept, in ms. Ids are always kept longer: were one
- *  forgotten first, a late resend would run a request that had already expired. */
+/** How long a request waits and how long ids are kept, in ms. A request lives at most twice the wait
+ *  (waiting, then taken), and its id is kept at least that long: were one forgotten first, a late
+ *  resend would run a request that had already expired or may have run. */
 export function limits(env: LogEnv): { wait: number; ids: number } {
   const wait = days(env.PROJECT_REQUEST_DAYS, REQUEST_DAYS);
   const ids = days(env.PROJECT_ID_DAYS, ID_DAYS);
-  return { wait, ids: ids > wait ? ids : 2 * wait };
+  return { wait, ids: ids > 2 * wait ? ids : 2 * wait };
 }
 
 /** Where a request to an agent is. It waits until the agent's owner's Mac takes it, or it expires or is
@@ -149,11 +150,14 @@ export class ProjectLog {
       CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT, taken INTEGER);
       CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
     `);
-    // When it was taken: a project log made before the column has none.
+    // When it was taken. A project log made before the column gets it, and what it holds taken has
+    // the whole wait from now, since when it was taken wasn't kept.
     try {
       this.sql.exec("SELECT taken FROM requests LIMIT 0");
-    } catch {
+    } catch (e) {
+      if (!String(e).includes("no such column")) throw e;
       this.sql.exec("ALTER TABLE requests ADD COLUMN taken INTEGER");
+      this.sql.exec("UPDATE requests SET taken = ? WHERE state = 'taken'", Date.now());
     }
   }
 
