@@ -19,11 +19,15 @@ try {
   await box.check();
   const notice = page.getByText("Yoke will move agents paused on a limit to another of your accounts", { exact: false });
   await notice.first().waitFor();
-  console.log("notice:", await notice.first().innerText());
+  const said = await notice.first().innerText();
+  console.log("notice:", said);
+  if (!said.includes("unless their limit resets within 15 minutes")) throw new Error("the notice doesn't name the wait");
   await section.locator("summary", { hasText: "More" }).click();
   const help = section.getByText("Yoke moves one agent at a time", { exact: false });
   await help.waitFor();
-  console.log("help:", await help.innerText());
+  const helpText = await help.innerText();
+  console.log("help:", helpText);
+  if (!helpText.includes("whose limit resets within 15 minutes wait for it")) throw new Error("the help doesn't name the wait");
   await section.screenshot({ path: `${out}/usage-limits-${tag}.png` });
 } finally {
   await b.close();

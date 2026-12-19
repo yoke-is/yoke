@@ -78,7 +78,8 @@ pub struct Cook {
     /// accounted for.
     pub lead_stays: bool,
     /// Never moved by this pass, though its account still counts as paused on a limit: the
-    /// person keeps it paused, or the watcher doesn't move paused agents.
+    /// person keeps it paused, the watcher doesn't move paused agents, or its limit resets soon
+    /// ([`resets_in`]; [`move_next`] tells that one apart, to say why it stays).
     pub kept: bool,
 }
 
@@ -186,9 +187,14 @@ fn no_room(a: &Listed, full: &BTreeSet<String>, room: f64, now: i64) -> Option<N
 }
 
 /// Seconds until the account `c` runs on can take work again, when that is within
-/// [`RESETS_SOON`]: every window of it at its limit resets by then, and its monthly spend cap
-/// isn't full. `None` when it is later, or Yoke can't tell.
+/// [`RESETS_SOON`]: it paused on a window's limit, not on its monthly spend cap or credit
+/// balance, which no window's reset clears; every window of the account at its limit resets by
+/// then; and its spend cap isn't read as full. `None` when it is later, or Yoke can't tell.
 fn resets_in(c: &Cook, accts: &[Listed], now: i64) -> Option<i64> {
+    let reason = c.paused.as_deref().filter(|r| is_limit_pause(r))?;
+    if reason.contains("billing_error") || reason.to_ascii_lowercase().contains("spend") {
+        return None;
+    }
     let a = accts.iter().find(|a| a.view.account.id == account_of(c))?;
     if a.spend
         .and_then(|s| s.used_percent)
@@ -502,7 +508,8 @@ pub enum Outcome {
 /// (`auto`) moves running agents at the switch threshold, and paused ones only when the host
 /// turned that on; the Move paused agents button moves paused ones only. An agent the person
 /// keeps paused never moves. The watcher also records why each agent paused on a limit stays
-/// where it is, except one that waits only for its turn or that it was told to leave.
+/// where it is, except one that waits only for its turn or that it was told to leave. On its own
+/// it lets an agent whose limit resets within [`RESETS_SOON`] wait, and says so.
 pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     if m.stopped() {
         return Ok(Outcome::Stopped);
@@ -517,9 +524,7 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         let limit_paused = c.paused.as_deref().is_some_and(is_limit_pause);
         if kept.contains(&(c.project.clone(), c.name.clone())) || (leave_paused && limit_paused) {
             c.kept = true;
-        } else if let Some(secs) =
-            resets_in(c, &accts, now).filter(|_| how == "auto" && limit_paused)
-        {
+        } else if let Some(secs) = resets_in(c, &accts, now).filter(|_| how == "auto") {
             soon.insert((c.project.clone(), c.name.clone()), secs);
             c.kept = true;
         }
@@ -2352,6 +2357,7 @@ mod tests {
     }
 
     const SPEND: &str = "rate_limit: You've hit your monthly spend limit";
+    const WINDOW: &str = "rate_limit: You've hit your 5-hour limit";
 
     #[test]
     fn the_plan_says_how_each_agent_would_move_or_why_it_stays() {
@@ -2793,6 +2799,8 @@ mod tests {
         others: Vec<Cook>,
         move_paused: bool,
         kept: BTreeSet<(String, String)>,
+        /// Why its two agents are paused.
+        reason: &'static str,
     }
 
     impl Mover for Fake {
@@ -2817,8 +2825,8 @@ mod tests {
                 self.stop.set(true);
             }
             let mut cooks = vec![
-                cook("eng", None, Some(SPEND), Some(me())),
-                cook("qa", None, Some(SPEND), Some(me())),
+                cook("eng", None, Some(self.reason), Some(me())),
+                cook("qa", None, Some(self.reason), Some(me())),
             ];
             cooks.extend(self.others.clone());
             Ok((cooks, self.accts.clone(), Some(me())))
@@ -2865,6 +2873,7 @@ mod tests {
             others: Vec::new(),
             move_paused: true,
             kept: BTreeSet::new(),
+            reason: SPEND,
         }
     }
 
@@ -2881,7 +2890,11 @@ mod tests {
                 })
                 .collect();
         };
-        let mut f = fake(false, false);
+        let paused_on = |reason| Fake {
+            reason,
+            ..fake(false, false)
+        };
+        let mut f = paused_on(WINDOW);
         resets(&mut f, &[(100.0, NOW + RESETS_SOON)]);
         assert_eq!(move_next(&f, NOW, "auto").unwrap(), Outcome::Nothing);
         let stays: Vec<_> = f
@@ -2904,13 +2917,20 @@ mod tests {
             Outcome::Moved { .. }
         ));
 
-        // Later than the margin, another full window later still, or a full spend cap: it moves.
-        for (windows, spend) in [
-            (vec![(100.0, NOW + RESETS_SOON + 1)], None),
-            (vec![(100.0, NOW + 60), (100.0, NOW + 7200)], None),
-            (vec![(100.0, NOW + 60)], Some(100.0)),
+        // Later than the margin, another full window later still, a full spend cap, or a pause
+        // on the spend cap or credit balance, which no window's reset clears: it moves.
+        for (reason, windows, spend) in [
+            (WINDOW, vec![(100.0, NOW + RESETS_SOON + 1)], None),
+            (WINDOW, vec![(100.0, NOW + 60), (100.0, NOW + 7200)], None),
+            (WINDOW, vec![(100.0, NOW + 60)], Some(100.0)),
+            (SPEND, vec![(100.0, NOW + 60)], None),
+            (
+                "billing_error: Your credit balance is too low",
+                vec![(100.0, NOW + 60)],
+                None,
+            ),
         ] {
-            let mut f = fake(false, false);
+            let mut f = paused_on(reason);
             resets(&mut f, &windows);
             f.accts[0].spend = spend.map(|p| crate::spend::Spend {
                 used_percent: Some(p),
@@ -2918,16 +2938,24 @@ mod tests {
             });
             assert!(
                 matches!(move_next(&f, NOW, "auto").unwrap(), Outcome::Moved { .. }),
-                "{windows:?} {spend:?}"
+                "{reason} {windows:?} {spend:?}"
             );
         }
         // A window that isn't full doesn't hold the agent, nor does one that already reset.
-        let mut f = fake(false, false);
+        let mut f = paused_on(WINDOW);
         resets(&mut f, &[(99.0, NOW + 60), (100.0, NOW)]);
         assert!(matches!(
             move_next(&f, NOW, "auto").unwrap(),
             Outcome::Moved { .. }
         ));
+    }
+
+    #[test]
+    fn settings_and_agents_md_name_the_wait_the_watcher_keeps() {
+        let wait = format!("resets within {} minutes", RESETS_SOON / 60);
+        let settings = include_str!("../../src/settings.ts");
+        assert_eq!(settings.matches(&wait).count(), 2, "{wait}");
+        assert!(include_str!("../../AGENTS.md").contains(&wait), "{wait}");
     }
 
     #[test]
