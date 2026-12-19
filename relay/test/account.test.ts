@@ -248,11 +248,12 @@ describe("DELETE /api/account", () => {
 
     it("erase every table the log makes, one a later change adds too", async () => {
       const r = await owned();
+      // The room's own tables, before the log makes any.
+      const room = await all(r);
       await logged(r);
       const later = `${LOG_SCHEMA}\nCREATE TABLE IF NOT EXISTS later_table (id TEXT PRIMARY KEY);`;
       await runInDurableObject(r.stub, (_, state) => void state.storage.sql.exec(later));
-      const room = (await all(r)).filter((t) => !logTables(later).includes(t));
-      expect(await tables(r, later)).toContain("later_table");
+      expect(await all(r)).toContain("later_table");
       await runInDurableObject(r.stub, (_, state) => eraseLog(state.storage.sql, later));
       expect(await all(r)).toEqual(room);
     });
