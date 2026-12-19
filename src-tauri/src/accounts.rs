@@ -174,6 +174,32 @@ pub fn kitchen_meter(
     })
 }
 
+/// Two readings of one account as one: each window from the reading whose window resets latest
+/// (the current one), then the fuller, as [`kitchen_meter`] picks among one account's readings.
+fn merge_meters(a: Option<Meter>, b: Option<Meter>) -> Option<Meter> {
+    let (a, b) = match (a, b) {
+        (Some(a), Some(b)) => (a, b),
+        (a, b) => return a.or(b),
+    };
+    let newer = if b.as_of > a.as_of { &b } else { &a };
+    let mut windows: Vec<Window> = Vec::new();
+    for w in a.windows.iter().chain(&b.windows) {
+        match windows.iter_mut().find(|x| x.name == w.name) {
+            Some(x) if (w.resets_at, w.used_percent) > (x.resets_at, x.used_percent) => {
+                *x = w.clone()
+            }
+            Some(_) => {}
+            None => windows.push(w.clone()),
+        }
+    }
+    Some(Meter {
+        windows,
+        plan: newer.plan.clone(),
+        as_of: a.as_of.max(b.as_of),
+        source: newer.source,
+    })
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountView {
     #[serde(flatten)]
@@ -843,10 +869,10 @@ fn list_with(
         // that one warns of nothing, and any other account still warns (the limit mover keeps
         // agents off a login that warns).
         views[m].warning = None;
-        // One login has one usage: both get the saved account's reading, which is always this
-        // login's (the Mac's own can be from the login it had before), or the Mac's when the
-        // saved account has none yet, so agents on this Mac's login show on the card for it.
-        let meter = views[j].meter.clone().or_else(|| views[m].meter.clone());
+        // One login has one usage: both get its windows from either reading, merged as
+        // kitchen_meter merges one account's readings, so agents on this Mac's login show on the
+        // card for it and neither name looks like room the other lacks.
+        let meter = merge_meters(views[j].meter.clone(), views[m].meter.clone());
         views[m].meter = meter.clone();
         views[j].meter = meter;
     }
@@ -2207,20 +2233,31 @@ mod tests {
         assert_eq!(meter.windows[0].used_percent, 62.0);
         assert_eq!(mac_view(&views).meter, personal.meter);
 
-        // Once the saved account has its own reading, it is the one both show.
+        // With a reading under each name, each window comes from the current one (the later
+        // reset), then the fuller: an old window under either name never hides a current one.
         let readings = [
-            readings[0].clone(),
+            (
+                None,
+                serde_json::json!({"five_hour": {"used_percentage": 95.0, "resets_at": 9_000},
+                                   "seven_day": {"used_percentage": 20.0, "resets_at": 50_000}}),
+            ),
             (
                 Some("personal".to_string()),
-                serde_json::json!({"five_hour": {"used_percentage": 10.0, "resets_at": 9_000}}),
+                serde_json::json!({"five_hour": {"used_percentage": 10.0, "resets_at": 5_000},
+                                   "seven_day": {"used_percentage": 30.0, "resets_at": 60_000}}),
             ),
         ];
         let views = list_with(&s, &readings, |_| None, 100, &home).unwrap();
         let personal = views.iter().find(|v| v.account.id == "personal").unwrap();
-        assert_eq!(
-            personal.meter.as_ref().unwrap().windows[0].used_percent,
-            10.0
-        );
+        let used: Vec<f64> = personal
+            .meter
+            .as_ref()
+            .unwrap()
+            .windows
+            .iter()
+            .map(|w| w.used_percent)
+            .collect();
+        assert_eq!(used, vec![95.0, 30.0]);
         assert_eq!(mac_view(&views).meter, personal.meter);
     }
 
