@@ -859,28 +859,6 @@ fn a_stop_for_agents_only_leaves_the_kitchens_running() {
 }
 
 #[test]
-fn a_stop_for_agents_only_leaves_the_kitchens_running() {
-    let home = tempfile::tempdir().unwrap();
-    let k = Arc::new(StandInKitchen::default());
-    let n = agent_node_with(home.path(), k.clone());
-    let _end = EndAgents(n.shared.clone());
-    let work = home.path().join("work");
-    fs::create_dir_all(&work).unwrap();
-    let mut c = Client::connected(&n);
-    start(&mut c, "a1", &work);
-    let root = pid_in(&work.join("root.pid"));
-    let r = c.ask("x1", "stop", json!({"agents_only": true}));
-    assert_eq!(body(&r)["ok"], true, "{r:?}");
-    assert!(!super::tree::running(root), "the agent still runs");
-    assert!(
-        k.suspended.lock().unwrap().is_empty(),
-        "a kitchen was suspended"
-    );
-    let r = start(&mut c, "a2", &work);
-    assert_eq!(body(&r)["error"], STOPPED);
-}
-
-#[test]
 fn an_agents_connection_reaches_only_its_own_tools() {
     let home = tempfile::tempdir().unwrap();
     let n = agent_node(home.path());
