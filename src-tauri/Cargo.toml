@@ -1,6 +1,6 @@
 [package]
 name = "yoke"
-version = "0.1.27"
+version = "0.1.28"
 description = "Yoke: a desktop home for your agent team"
 license = "MIT"
 edition = "2021"
@@ -32,6 +32,11 @@ required-features = ["dev-tools"]
 [[bin]]
 name = "yoke-chat"
 path = "src/bin/yoke-chat.rs"
+required-features = ["dev-tools"]
+
+[[bin]]
+name = "yoke-adapter-check"
+path = "src/bin/yoke-adapter-check.rs"
 required-features = ["dev-tools"]
 
 [[bin]]
