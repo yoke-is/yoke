@@ -290,7 +290,13 @@ impl Agent {
     /// Whether anything in the session its pid leads, or started for it, still runs.
     fn runs(&self, procs: &[tree::Proc]) -> bool {
         self.pid
-            .is_some_and(|pid| tree::runs(procs, pid, self.tag.as_deref()))
+            .is_some_and(|pid| tree::runs(procs, pid, Some(self.tag())))
+    }
+
+    /// The `YOKE_AGENT` its spawn was started with: one saved without a tag was started with its
+    /// bare id.
+    pub fn tag(&self) -> &str {
+        self.tag.as_deref().unwrap_or(&self.id)
     }
 }
 
@@ -501,10 +507,10 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
         return (Outcome::AlreadyFinished, true);
     };
     if a.life == Life::Running && still_ours(pid) {
-        return (Outcome::Cancelled, tree::end(pid, a.tag.as_deref(), grace));
+        return (Outcome::Cancelled, tree::end(pid, Some(a.tag()), grace));
     }
     // The kernel never gives out a pid still in use as a session's id, so the session `pid`
     // is still this agent's.
-    let ended = !a.runs(&tree::snapshot()) || tree::end(pid, a.tag.as_deref(), grace);
+    let ended = !a.runs(&tree::snapshot()) || tree::end(pid, Some(a.tag()), grace);
     (Outcome::AlreadyFinished, ended)
 }

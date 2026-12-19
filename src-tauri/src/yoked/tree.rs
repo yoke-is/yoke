@@ -3,11 +3,11 @@
 //! still found through its parent. One that also leaves its parent (a double fork) is found by
 //! the `YOKE_AGENT` tag the agent started with, which every process it starts inherits unless it
 //! clears it. Each spawn gets a tag of its own, so another node's agent, or an earlier agent with
-//! the same id, is never taken for this one. macOS hides the environment of Apple's own programs (`sh`, `perl`, `sleep`) from
-//! other processes, so an escaped one of those isn't found; the node's socket refuses them all
-//! instead. Agents run as the person, so none of this is a boundary against one that sets out to
-//! escape. The tree is frozen with SIGSTOP before it is killed, so
-//! nothing in it can start a new process between the walk and the kill.
+//! the same id, is never taken for this one. macOS hides the environment of Apple's own programs
+//! (`sh`, `perl`, `sleep`) from other processes, so an escaped one of those isn't found; the
+//! node's socket refuses them all instead. Agents run as the person, so none of this is a
+//! boundary against one that sets out to escape. The tree is frozen with SIGSTOP before it is
+//! killed, so nothing in it can start a new process between the walk and the kill.
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeSet;
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 /// One process: its id, its parent's, its session's, and its `YOKE_AGENT` tag, read from its
 /// environment only when asked for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Proc {
     pub pid: i32,
     pub ppid: i32,
@@ -254,8 +254,8 @@ fn freeze(root: i32, tag: Option<&str>, known: &BTreeSet<i32>) -> BTreeSet<i32> 
     tree
 }
 
-/// End the agent spawn tagged `tag`, whose root process `root` leads its own session (an agent
-/// saved without a tag is found by its session and descendants alone): SIGTERM to the whole tree
+/// End the agent spawn tagged `tag`, whose root process `root` leads its own session (with no
+/// tag, its session and descendants alone): SIGTERM to the whole tree
 /// and up to `grace` to exit, then freeze and SIGKILL whatever is left, including anything it
 /// started meanwhile. Whether every process in the tree is gone.
 pub fn end(root: i32, tag: Option<&str>, grace: Duration) -> bool {

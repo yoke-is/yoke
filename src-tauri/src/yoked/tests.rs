@@ -652,7 +652,7 @@ impl Drop for EndAgents {
         let running = self.0.lock().agents.running();
         for a in &running {
             if let Some(pid) = a.pid {
-                super::tree::end(pid, a.tag.as_deref(), Duration::ZERO);
+                super::tree::end(pid, Some(a.tag()), Duration::ZERO);
             }
         }
     }
@@ -1047,7 +1047,8 @@ fn own_asker(dir: &Path) -> PathBuf {
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
-static void put(const char *f, const char *s) { FILE *o = fopen(f, "w"); fputs(s, o); fclose(o); }
+static FILE *open_or_die(const char *f) { FILE *o = fopen(f, "w"); if (!o) { perror(f); _exit(2); } return o; }
+static void put(const char *f, const char *s) { FILE *o = open_or_die(f); fputs(s, o); fclose(o); }
 int main(int argc, char **argv) {
     if (argc > 3) {
         pid_t p = getpid();
@@ -1065,12 +1066,12 @@ int main(int argc, char **argv) {
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     int ok = connect(s, (struct sockaddr *)&a, sizeof a) == 0;
     put("sock-connect.txt", ok ? "connected\n" : "failed\n");
-    FILE *ans = fopen("sock-answer.txt", "w");
+    FILE *ans = open_or_die("sock-answer.txt");
     if (ok) {
         char req[256];
         snprintf(req, sizeof req, "{\"request\":\"c0\",\"method\":\"connect\",\"versions\":[1,1]}\n"
                  "{\"request\":\"r1\",\"method\":\"%s\"}\n", argv[2]);
-        write(s, req, strlen(req));
+        if (write(s, req, strlen(req)) < 0) perror("write");
         shutdown(s, SHUT_WR);
         char b[4096];
         ssize_t n;
@@ -1318,6 +1319,34 @@ fn an_agent_from_before_a_restart_is_running_until_it_ends() {
     // Nothing in its session runs now, so it's listed as ended.
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running().is_empty());
+}
+
+#[test]
+fn stop_ends_what_escaped_an_agent_saved_before_tags_had_a_token() {
+    use super::agents::{self, Agents};
+    use std::os::unix::process::CommandExt;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    // Started with the bare id, as every spawn was, in a session of its own outside the tree.
+    let mut cmd = std::process::Command::new(own_sleep(home.path()));
+    cmd.arg("60").env(super::tree::AGENT_VAR, "a1");
+    // SAFETY: setsid is async-signal-safe, the only call between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        })
+    };
+    let mut escaped = cmd.spawn().unwrap();
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    assert_eq!(after.get("a1").unwrap().tag, None);
+    let (_, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    let survived = escaped.try_wait().unwrap().is_none();
+    let _ = escaped.kill();
+    let _ = escaped.wait();
+    super::tree::end(pid, None, Duration::ZERO);
+    assert!(ended);
+    assert!(!survived, "what escaped an untagged agent outlived Stop");
 }
 
 #[test]
