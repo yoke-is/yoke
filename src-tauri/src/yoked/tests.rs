@@ -1028,7 +1028,12 @@ fn nothing_from_a_start_can_pass_as_a_flag() {
     let p = json!({"name": "b", "project": "p1", "folder": &work, "prompt": flag});
     assert_eq!(body(&c.ask("f-prompt", "agent.start", p))["ok"], true);
     let args = file_when_written(&work.join("args.txt"));
-    assert!(!args.contains("hooks"), "{args}");
+    assert!(!args.lines().any(|a| a.contains(flag)), "{args}");
+    assert_eq!(
+        args.lines().filter(|a| *a == "--settings").count(),
+        1,
+        "{args}"
+    );
     c.ask("s", "stop", json!({}));
 }
 
