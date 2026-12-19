@@ -73,6 +73,9 @@ def main() -> None:
             # A fixed date keeps the ZIP's bytes the same when nothing in it changed.
             entry = zipfile.ZipInfo(f"yoke-brand/{f.name}", date_time=(2026, 1, 1, 0, 0, 0))
             entry.compress_type = zipfile.ZIP_DEFLATED
+            # Unix rw-r--r--, so every unzip makes readable files.
+            entry.create_system = 3
+            entry.external_attr = 0o644 << 16
             zf.writestr(entry, f.read_bytes())
     print(f"wrote {len(files)} files and yoke-brand.zip in {OUT.relative_to(ROOT)}")
 
