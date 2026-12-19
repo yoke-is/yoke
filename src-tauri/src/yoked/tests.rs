@@ -573,7 +573,13 @@ fn a_dropped_lock_is_taken_again_once_a_child_forked_meanwhile_execs() {
     std::thread::scope(|scope| {
         let child = scope.spawn(move || cmd.spawn().unwrap().wait().unwrap());
         let mut b = [0u8; 1];
-        ready.read_exact(&mut b).unwrap();
+        // A child that never signals (its spawn failed) fails the test rather than hanging it.
+        ready
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        ready
+            .read_exact(&mut b)
+            .expect("the child signals from pre_exec");
         // The child, not yet exec'd, holds a copy of the lock's file.
         drop(first);
         assert!(
