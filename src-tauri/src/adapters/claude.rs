@@ -6,10 +6,10 @@
 // sign-in check (`launch`, `check_login`, `login_status`); the agent runs headless (`-p` with
 // stream-json in and out) instead of in a terminal UI, so kitchen's plugins, status line, remote
 // control, role prompt, mailbox and folder rules are left out; its messages go on stdin, read
-// by `Talk`; and the permission mode is always `default`, so no `defaultMode` in the person's or
-// the folder's settings applies. Only the mode is fixed: the person's allow rules, hooks and
-// subagent files still load and can still let a tool run without asking (kitchen's `auto` and
-// `yolo` are for an agent a person approved, which needs Touch ID on a node).
+// by `Talk`; and the permission mode always comes from the agent's access (`default`,
+// `acceptEdits`, or `bypassPermissions` for YOLO), so no `defaultMode` in the person's or the
+// folder's settings applies. Only the mode is fixed: the person's allow rules, hooks and
+// subagent files still load and can still let a tool run without asking.
 
 //! Claude Code, as `claude -p` with a JSON message per line each way.
 
