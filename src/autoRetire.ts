@@ -28,7 +28,7 @@ const KEPT = "yoke.kept";
 export const clockKey = (project: string, cook: string) => `${project}:${cook}`;
 
 /** The cook Keep improving keeps, by the exact name kitchen's improve check looks for. */
-export const IMPROVER = "improver";
+const IMPROVER = "improver";
 
 /** Passed over like a kept agent: pinned, or the improver of a project that keeps improving. */
 const spared = (s: AutoRetire, k: string, cook: string, improving: boolean) => s.kept.has(k) || (improving && cook === IMPROVER);

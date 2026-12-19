@@ -4,7 +4,7 @@
 import { call, refreshProject, render, showNotice, state, statusWriter } from "./app";
 import { SOON } from "./renderSoon";
 import { agentName, unknownTickets } from "./agentLogic";
-import { IMPROVER, clockKey, loadAutoRetire, observe, saveAutoRetire, shortTime } from "./autoRetire";
+import { clockKey, loadAutoRetire, observe, saveAutoRetire, shortTime } from "./autoRetire";
 import type { AgentState, KitchenStatus, Project, UiError } from "./logic";
 import { shownStatus } from "./statusLights";
 import { ownProjects } from "./role";
@@ -126,10 +126,9 @@ export async function sweepIdle(now = Date.now()) {
       publish(st);
       // Only a fresh read moves the clocks: a cached one would hide the gaps.
       for (const cook of observe(autoRetire, p.id, st.agents, now, !!p.improving)) {
-        // Keep, Keep improving, the switch or the delay may have changed while an earlier retire ran.
+        // Keep, the switch or the delay may have changed while an earlier retire ran.
         const k = clockKey(p.id, cook);
-        const improving = !!state.projects.find((q) => q.id === p.id)?.improving;
-        if (!autoRetire.on || autoRetire.kept.has(k) || (improving && cook === IMPROVER) || !autoRetire.idleSince.has(k)) continue;
+        if (!autoRetire.on || autoRetire.kept.has(k) || !autoRetire.idleSince.has(k)) continue;
         const shown = agentName(p, st.agents.find((a) => a.name === cook)!, agents.aliases[p.id]);
         const idle = shortTime(autoRetire.delayMs);
         // Not warned: the backend refuses one that picked up work since this read.

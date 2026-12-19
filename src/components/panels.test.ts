@@ -545,6 +545,19 @@ describe("agents panel", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "app", warned: true }));
   });
 
+  it("shows no retire countdown on the improver of a project that keeps improving", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    const { autoRetire } = await import("../agents");
+    const list = (app.state.status.get("p") as { agents: unknown[] }).agents;
+    list.push({ name: "improver", role: "eng", state: "idle", active: null });
+    const since = { since: Date.now() - (autoRetire.delayMs - 5.5 * 60_000), seen: Date.now() };
+    autoRetire.idleSince.set("p:improver", { ...since });
+    expect(row(agentsPanel(p as never), "improver").querySelector(".retire-line [data-retires-at]")!.textContent).toBe("5 min until retired");
+    autoRetire.idleSince.set("p:improver", { ...since });
+    const improving = agentsPanel({ ...p, improving: true } as never);
+    expect(row(improving, "improver").querySelector(".ring, .retire-line, [data-retires-at]")).toBeNull();
+  });
+
   it("shows the time left in the ⋯ menu and, on hover, as a number in a gray ring over the mark; Keep pins the agent", async () => {
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
