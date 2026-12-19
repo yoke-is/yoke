@@ -10,7 +10,7 @@ import type { ServerPerson } from "../serverProjectLogic";
 import { confirmDialog } from "./confirmDialog";
 
 interface Waiting { id: string; email: string; role: RoomRole }
-interface Panel { who: string; email: string; role: RoomRole; invites: Waiting[] | null; note: string | null; failed: boolean; busy: boolean }
+interface Panel { who: string; email: string; role: RoomRole; invites: Waiting[] | null; note: string | null; failed: boolean; busy: boolean; box?: HTMLInputElement }
 /** By project and by who is signed in, so one account's invites never show to the next. */
 const panels = new Map<string, Panel>();
 const roleName = (r: RoomRole) => ROLES.find((x) => x.role === r)?.label ?? r;
@@ -84,9 +84,11 @@ export function serverPeople(room: string, me: string, mine: boolean, people: re
 }
 
 function form(room: string, s: Panel): HTMLElement {
-  const email = h("input", { type: "email", name: "server-invite-email", required: "", placeholder: "name@example.com", "aria-label": "Email address to invite" }) as HTMLInputElement;
-  email.value = s.email;
-  email.addEventListener("input", () => (s.email = email.value));
+  // The same box goes into each new form, so a redraw (a chat message arriving) keeps its text
+  // and caret; one being typed in is focused again once the new form is on the page.
+  const email = s.box ??= emailBox(s);
+  if (email.value !== s.email) email.value = s.email;
+  if (document.activeElement === email) queueMicrotask(() => email.isConnected && document.activeElement !== email && email.focus({ preventScroll: true }));
   const role = h("select", { class: "server-invite-role", "aria-label": "Invite as" }, ...ROLES.map((r) => h("option", { value: r.role }, r.label))) as HTMLSelectElement;
   role.value = s.role;
   role.addEventListener("change", () => (s.role = role.value as RoomRole));
@@ -95,4 +97,10 @@ function form(room: string, s: Panel): HTMLElement {
   const f = h("form", {}, email, role, send);
   f.addEventListener("submit", (e) => { e.preventDefault(); void invite(room); });
   return f;
+}
+
+function emailBox(s: Panel): HTMLInputElement {
+  const email = h("input", { type: "email", name: "server-invite-email", required: "", placeholder: "name@example.com", "aria-label": "Email address to invite" }) as HTMLInputElement;
+  email.addEventListener("input", () => (s.email = email.value));
+  return email;
 }

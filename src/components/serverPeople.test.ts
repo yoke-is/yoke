@@ -58,3 +58,21 @@ it("gives anyone else the list alone, and the next account none of the last one'
   expect(draw(room).textContent).not.toContain("gus@example.com");
   state.joined = { member: "u1" };
 });
+
+it("keeps the invite box focused, with what was typed, when the panel is drawn again", async () => {
+  const room = `r${n++}`;
+  document.body.replaceChildren(draw(room)); await settle();
+  const email = document.querySelector<HTMLInputElement>("input[type=email]")!;
+  email.focus();
+  email.value = "ann@exam"; email.dispatchEvent(new Event("input"));
+  // A chat message arriving redraws the whole panel.
+  document.body.replaceChildren(draw(room)); await settle();
+  const again = document.querySelector<HTMLInputElement>("input[type=email]")!;
+  expect(document.activeElement).toBe(again);
+  expect(again.value).toBe("ann@exam");
+  // A box that wasn't focused isn't focused by a redraw.
+  again.blur();
+  document.body.replaceChildren(draw(room)); await settle();
+  expect(document.activeElement).toBe(document.body);
+  document.body.replaceChildren();
+});

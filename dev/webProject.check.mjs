@@ -206,7 +206,13 @@ async function creator(name, type, viewport, host, visitor) {
     await page.locator('.project-menu').getByText(`Orchard ${size} ${name}`).click();
     const people = page.locator('.server-people');
     await people.getByText('vera@example.com').first().waitFor({ timeout: 20_000 });
-    await people.getByRole('textbox', { name: 'Email address to invite' }).fill('gus@example.com');
+    // A message arriving while an address is typed redraws the panel; the box keeps focus and text.
+    const box = people.getByRole('textbox', { name: 'Email address to invite' });
+    await box.click(); await box.pressSequentially('gus@exa');
+    await api(host, 'POST', `${p.at}/messages`, { text: 'A note while you type.', channel: 'general' });
+    await page.getByText('A note while you type.').waitFor({ state: 'attached' });
+    assert.equal(await box.evaluate(el => document.activeElement === el && el.value), 'gus@exa', 'the invite box keeps focus and what was typed');
+    await box.fill('gus@example.com');
     await people.getByRole('combobox', { name: 'Invite as' }).selectOption('viewer');
     await people.getByRole('button', { name: 'Invite', exact: true }).click();
     await people.getByText('Invited gus@example.com. No email was sent').waitFor();
