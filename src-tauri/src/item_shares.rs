@@ -195,20 +195,18 @@ impl Saved {
     /// Takes in the project's people as they are now, and whether that changed anything. A name
     /// once known stays hidden; the host's own name, never.
     fn learn(&mut self, host: Option<String>, names: &[String]) -> bool {
-        let mut changed = host.is_some() && host != self.host;
+        let before = (self.host.clone(), self.names.clone());
         if host.is_some() {
             self.host = host;
         }
         for name in names {
             if !self.names.contains(name) {
                 self.names.push(name.clone());
-                changed = true;
             }
         }
         let host = self.host.clone();
-        let before = self.names.len();
         self.names.retain(|name| Some(name) != host.as_ref());
-        changed || self.names.len() != before
+        before != (self.host.clone(), self.names.clone())
     }
 
     fn matches(&self, project: &str, target: &Target, room: &Room) -> bool {
@@ -2425,5 +2423,44 @@ mod tests {
             body(&incoming(&requests))["sealed"].as_str().unwrap(),
         ));
         assert!(page.contains("Quill Latecomer"), "{page}");
+    }
+
+    #[test]
+    fn a_refresh_that_learns_no_one_new_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (room, api, requests) = serve(1, |_, _| reply("201 Created", ""));
+        let (target, mut snapshot) = item(Kind::Task, "Ask Hollis Quent");
+        snapshot.host = Some("Hollis Quent".into());
+        snapshot.names = vec!["Dana Example".into()];
+        let store = Shares::new(dir.path().into());
+        store
+            .create(
+                PROJECT,
+                &target,
+                &snapshot,
+                Visibility::Anyone,
+                true,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        let _ = incoming(&requests);
+        let file = dir.path().join(FILE);
+        let written = || fs::metadata(&file).unwrap().modified().unwrap();
+        let before = written();
+        std::thread::sleep(Duration::from_millis(20));
+        // The room's members may list the host, and the people already known.
+        let people = ["Hollis Quent".to_string(), "Dana Example".to_string()];
+        for _ in 0..2 {
+            assert!(!store
+                .refresh(PROJECT, &target, &snapshot, &people, &room, &api, &|| true)
+                .unwrap());
+        }
+        assert_eq!(
+            written(),
+            before,
+            "the table was saved with nothing new in it"
+        );
     }
 }
