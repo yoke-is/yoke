@@ -5,8 +5,8 @@
 //! lead cutover there, as it isn't moved here.
 
 use super::{
-    cook_of, failed, has_kitchen_move, is_limit_pause, kitchen_move, same_person, stay, Applied,
-    Cook, Live, Move, Mover, Stay, StayWhy, MOVE,
+    cook_of, failed, has_kitchen_move, is_limit_pause, kitchen_move, same_person, Applied, Cook,
+    Live, Move, Mover, Stay, StayWhy, MOVE,
 };
 use crate::accounts::{self, Account, AccountView, SignIn};
 use crate::bridge::{BridgeError, KitchenBridge, Result};
@@ -128,6 +128,8 @@ pub struct Remote<'a> {
     /// Whose agents move: the person signed in on this Mac.
     pub me: Option<Who>,
     launchers: RefCell<BTreeMap<String, Vec<String>>>,
+    /// The projects whose kitchen there can't switch an agent's account, as last read.
+    stuck: RefCell<BTreeSet<String>>,
 }
 
 impl<'a> Remote<'a> {
@@ -143,14 +145,8 @@ impl<'a> Remote<'a> {
             host: host.to_string(),
             me,
             launchers: RefCell::default(),
+            stuck: RefCell::default(),
         }
-    }
-
-    /// Whether `c` is the signed-in person's own Claude agent, the only kind Yoke moves.
-    fn mine(&self, c: &Cook) -> bool {
-        let claude = c.backend.as_deref().unwrap_or("claude") == "claude";
-        let owned = matches!((&c.owner, &self.me), (Some(o), Some(me)) if same_person(o, me));
-        claude && owned
     }
 
     fn live(&self) -> Live<'a> {
@@ -175,7 +171,14 @@ impl<'a> Remote<'a> {
         if let Some(can) = fresh(&CAN_SWITCH.lock().unwrap_or_else(|e| e.into_inner())) {
             return can;
         }
-        let can = has_kitchen_move(self.b, &self.host, kitchen);
+        // Only an answer counts: a call that failed is asked again on the next pass.
+        let Ok(help) = self
+            .b
+            .kitchen_call(&self.host, kitchen, &["move", "--help"])
+        else {
+            return false;
+        };
+        let can = help.contains("--account");
         CAN_SWITCH
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -240,7 +243,7 @@ impl Mover for Remote<'_> {
         // Read first: a Mac that doesn't answer costs one timeout, not one per project.
         let config = self.sh(KITCHEN_JSON.into(), crate::bridge::CALL_TIMEOUT)?;
         let mut cooks = Vec::new();
-        let mut stuck = Vec::new();
+        let mut stuck = BTreeSet::new();
         let mut statuses = Vec::new();
         let projects = store.load_projects()?.unwrap_or_default();
         for p in projects.iter().filter(|p| p.kitchen.host == self.host) {
@@ -255,38 +258,26 @@ impl Mover for Remote<'_> {
             };
             crate::owners::stamp(store, &p.id, &mut st, || None)?;
             named_by_kitchen(&mut st);
-            let can_switch = self.can_switch(&k.name);
+            if !self.can_switch(&k.name) {
+                stuck.insert(p.id.clone());
+            }
             for a in st.agents {
                 let lead = a.role == "sous";
                 let paused = a.paused.as_deref().is_some_and(is_limit_pause);
                 if lead && !paused {
                     continue;
                 }
-                let mut c = Cook {
+                cooks.push(Cook {
                     lead_stays: lead,
                     ..cook_of(&p.id, a)
-                };
-                // A kitchen that can't switch accounts keeps its agents where they are: its
-                // account still counts as full, and each of the person's own paused there says why.
-                if !can_switch && !lead {
-                    if paused && !c.kept && self.mine(&c) {
-                        stuck.push(c.clone());
-                    }
-                    c.kept = true;
-                }
-                cooks.push(c);
+                });
             }
             statuses.push(raw);
         }
         let (accts, launchers) =
             remote_accounts(&self.host, &config.stdout, &statuses, super::now_secs());
         *self.launchers.borrow_mut() = launchers;
-        for c in &stuck {
-            let why = StayWhy::CantSwitch(self.host.clone());
-            if let Err(e) = self.log_stay(&stay(c, &accts, why)) {
-                eprintln!("yoke: couldn't log why {} stays paused: {e}", c.name);
-            }
-        }
+        *self.stuck.borrow_mut() = stuck;
         Ok((cooks, accts, self.me.clone()))
     }
 
@@ -381,6 +372,11 @@ impl Mover for Remote<'_> {
 
     fn log_stay(&self, stay: &Stay) -> Result<()> {
         self.live().log_stay(stay)
+    }
+
+    fn cant_switch(&self, c: &Cook) -> Option<StayWhy> {
+        let stuck = self.stuck.borrow().contains(&c.project);
+        stuck.then(|| StayWhy::CantSwitch(self.host.clone()))
     }
 
     fn release(&self, c: &Cook) -> Result<()> {
@@ -510,45 +506,79 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_remote_kitchen_that_cant_switch_accounts_leaves_its_agent_paused_and_says_why() {
+    /// The log's lines, parsed.
+    fn log_lines(rig: &Rig) -> Vec<serde_json::Value> {
+        let path = rig.bridge.store().dir().join("limit-moves.jsonl");
+        let log = fs::read_to_string(path).unwrap_or_default();
+        log.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// `remote_rig` on a Mac whose runtime can't switch accounts.
+    fn stuck_rig() -> Rig {
         let (rig, _) = remote_rig(true);
         fs::remove_file(rig.dir.path().join("kitchen-move")).unwrap();
+        rig
+    }
+
+    #[test]
+    fn a_remote_kitchen_that_cant_switch_accounts_leaves_its_agent_paused_and_says_why() {
+        let rig = stuck_rig();
+        rig.bridge.set_move_paused(true).unwrap();
         let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
         let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
         let now = super::super::now_secs();
-        let out = super::super::move_next(&remote, now, "button").unwrap();
+        let out = super::super::move_next(&remote, now, "auto").unwrap();
         assert_eq!(out, super::super::Outcome::Nothing);
         assert!(!rig
             .calls()
             .iter()
             .any(|c| c.iter().any(|a| a == "--account")));
-        let log = fs::read_to_string(rig.bridge.store().dir().join("limit-moves.jsonl")).unwrap();
-        let lines: Vec<serde_json::Value> = log
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        assert!(lines.iter().all(|l| l["how"] != "failed"), "{log}");
-        let stay = lines.iter().find(|l| l["cook"] == "eng1").expect(&log);
+        let lines = log_lines(&rig);
+        assert!(lines.iter().all(|l| l["how"] != "failed"), "{lines:?}");
+        let stays: Vec<_> = lines.iter().filter(|l| l["cook"] == "eng1").collect();
+        assert_eq!(stays.len(), 1, "{lines:?}");
         assert_eq!(
-            (&stay["how"], &stay["why"]),
+            (&stays[0]["how"], &stays[0]["why"]),
             (&"refused".into(), &"cant_switch".into())
         );
         assert!(
-            stay["outcome"]
+            stays[0]["outcome"]
                 .as_str()
                 .unwrap()
                 .contains("on box can't switch"),
-            "{stay}"
+            "{:?}",
+            stays[0]
         );
-        // Neither a failure nor this stay holds the agent: once that Mac can switch, it moves.
+        // The button doesn't move it either, and no stay holds it: once that Mac can switch, it moves.
+        let pressed = super::super::move_next(&remote, now, "button").unwrap();
+        assert_eq!(pressed, super::super::Outcome::Nothing);
         fs::write(rig.dir.path().join("kitchen-move"), "").unwrap();
         clear_can_switch();
-        let again = super::super::move_next(&remote, now, "button").unwrap();
+        let again = super::super::move_next(&remote, now, "auto").unwrap();
         assert!(
             matches!(again, super::super::Outcome::Moved { .. }),
             "{again:?}"
         );
+    }
+
+    #[test]
+    fn an_agent_left_paused_for_another_reason_isnt_said_to_wait_for_its_runtime() {
+        let rig = stuck_rig();
+        let stop = crate::stop::Stop::load(&rig.dir.path().join("stop"));
+        let remote = Remote::new(&rig.bridge, &stop, "box", Some(me()));
+        let now = super::super::now_secs();
+        let p = rig.bridge.store().load_projects().unwrap().unwrap()[0]
+            .id
+            .clone();
+        // The watcher doesn't move paused agents (Settings), then the person keeps it paused.
+        super::super::move_next(&remote, now, "auto").unwrap();
+        rig.bridge.set_move_paused(true).unwrap();
+        super::super::set_kept(rig.bridge.store(), &p, "eng1", true).unwrap();
+        super::super::move_next(&remote, now, "auto").unwrap();
+        let lines = log_lines(&rig);
+        assert!(lines.iter().all(|l| l["why"] != "cant_switch"), "{lines:?}");
     }
 
     #[test]

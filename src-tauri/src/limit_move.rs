@@ -512,6 +512,11 @@ pub trait Mover {
     fn log_stay(&self, _stay: &Stay) -> Result<()> {
         Ok(())
     }
+    /// Why `c` can't move however much room another account has: its swarm runtime can't
+    /// switch its account. Such an agent stays where it is, and its account still counts as full.
+    fn cant_switch(&self, _c: &Cook) -> Option<StayWhy> {
+        None
+    }
     /// Resume `c` where it is, on its own account, whose limit has reset ([`has_reset`]), and log it.
     fn release(&self, _c: &Cook) -> Result<()> {
         Err(failed("this swarm can't resume an agent"))
@@ -591,6 +596,11 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
         .filter(|c| how == "auto" && c.paused.as_deref().is_some_and(is_limit_pause))
         .cloned()
         .collect();
+    for c in &mut cooks {
+        if m.cant_switch(c).is_some() {
+            c.kept = true;
+        }
+    }
     cooks.retain(|c| !c.lead_stays);
     let mut held = BTreeSet::new();
     // A person's Move back stands: only their own press of the button moves that agent again.
@@ -670,6 +680,8 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
             StayWhy::Lead
         } else if let Some(secs) = waits {
             StayWhy::ResetsSoon(*secs)
+        } else if let Some(why) = m.cant_switch(c) {
+            why
         } else if mv.is_none() {
             let from = account_of(c);
             StayWhy::NoRoom(no_room_words(&accts, &from, &full, room, now, &checks))
