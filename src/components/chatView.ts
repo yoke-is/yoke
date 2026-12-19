@@ -4,7 +4,8 @@ import { readingAnswers, readingCard as readingCardView } from "./readingCard";
 import { answersIn, readingsVersion } from "../readings";
 import { agentChatLog, agentChatMac, agentChatMacs, agentPreview, interleaveByTime, logRow, projectChatEvents, type AgentChat } from "../agentChatLogic";
 import { chatPreferencePerson } from "../agentChatPreference";
-import { agentReferences, repaintAgentPills } from "./agentReference";
+import { agentPill, agentReferences, pillWords, repaintAgentPills } from "./agentReference";
+import { mentionedAgent, type MentionWorld } from "../agentMentionLogic";
 import { agents, autoRetire } from "../agents";
 import { openLive } from "./liveView";
 import { messageReferences } from "./messageReference";
@@ -24,7 +25,7 @@ import { button, focusKeyed, h, type Child } from "../dom";
 import { personKey } from "../directoryLogic";
 import { openPerson } from "./directoryOpen";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
-import { agentName, conciergeName } from "../agentLogic";
+import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
 import { countdownRing } from "./agentsPanel";
 import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handleKey, recipientMentions, pickupConfirmed, pickupDoubted, pickupUnsure, splitBeadIds, splitMentions, stripMarkers, waitingAsks, waitState, isMine, authorName, authorPlace, queuedBehind, canDelete, type ChatEvent, type Mentionable, type Turn } from "../thread";
@@ -193,23 +194,31 @@ function personMentionPill(p: Project, m: PersonMention, written: string): HTMLE
   return pill;
 }
 
-/** The pill of the project's agent named by `written` (its @name), or null when no agent has it.
- *  A name in another case finds the agent when only one has it, and the pill shows its own name. */
+/** What an @name in `p` can name, as the window knows it now. */
+export function mentionWorld(p: Project): MentionWorld {
+  return {
+    projects: state.projects,
+    known: knownMentions(p),
+    roster: (id) => {
+      const status = state.status.get(id);
+      return status && typeof status === "object" && "agents" in status ? status.agents : [];
+    },
+    aliases: (id) => agents.aliases[id],
+    bots: Object.keys(chat.bots.aliases),
+  };
+}
+
+/** The pill of the agent named by `written` (its @name), or null when it names no agent: one of
+ *  `p`'s, another project's Concierge or agent, or a Plow chat's. Every agent's pill looks alike:
+ *  its runtime's icon and its name, the name it goes by in whatever case it was typed. */
 function agentMentionPill(p: Project, written: string): HTMLElement | null {
-  const status = state.status.get(p.id);
-  const roster = status && typeof status === "object" && "agents" in status ? status.agents : [];
-  // Each name it goes by, its runtime name and the name shown for it, with the agent it is.
-  const names = roster.flatMap((a): [string, string][] => [[a.name, a.name], [agentName(p, a, agents.aliases[p.id]), a.name]]);
-  const typed = written.slice(1);
-  let name: string | undefined = names.find(([n]) => n === typed)?.[0];
-  if (!name) {
-    const loose = names.filter(([n]) => n.toLowerCase() === typed.toLowerCase());
-    if (new Set(loose.map(([, agent]) => agent)).size !== 1) return null;
-    name = loose[0][0];
-  }
-  const said = `@${name}`;
-  const [run] = agentRuns(p, [said]);
-  return run instanceof HTMLElement && run.dataset.said === said ? run : null;
+  const found = mentionedAgent(p, written, mentionWorld(p));
+  if (!found) return null;
+  const said = `@${found.name}`;
+  const project = state.projects.find((x) => x.id === found.project);
+  if (found.agent && project) return agentPill(project, found.agent, said, openLive);
+  // One whose roster isn't read here (or a Plow chat's) has no live view or state to show.
+  return h("span", { class: "chip agent-pill", title: found.name }, ...pillWords(kindOf(found.kind), said));
 }
 
 type TurnGroup = [Turn, ...Turn[]];

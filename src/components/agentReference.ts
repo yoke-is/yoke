@@ -1,6 +1,6 @@
 import "./agentReference.css";
-import { agentName, kindOf } from "../agentLogic";
-import { button } from "../dom";
+import { agentName, kindOf, type Kind } from "../agentLogic";
+import { button, h } from "../dom";
 import type { AgentState, Project } from "../logic";
 import { markColor } from "./agentColor";
 import { kindIcon } from "./kindIcon";
@@ -31,17 +31,27 @@ export function agentReferences(
   for (const match of text.matchAll(pattern)) {
     const index = match.index!;
     if (index > start) runs.push(text.slice(start, index));
-    const agent = names.get(match[1])!;
-    const kind = kindOf(agent.backend);
-    const pill = button([kind ? kindIcon(kind) : null, match[0]], () => open(p, agent.name), "chip agent-pill");
-    pill.dataset.agent = agent.name;
-    pill.dataset.said = match[0];
-    paint(p, pill, agent);
-    runs.push(pill);
+    runs.push(agentPill(p, names.get(match[1])!, match[0], open));
     start = index + match[0].length;
   }
   if (start < text.length) runs.push(text.slice(start));
   return runs.length ? runs : [text];
+}
+
+/** What an agent's pill shows: its runtime's icon and its name. The @ it was mentioned by stays in
+ *  the pill's text, so a copy of the message keeps it, but takes no room. */
+export function pillWords(kind: Kind | null, said: string): Node[] {
+  const name = said.replace(/^@/, "");
+  return [...(kind ? [kindIcon(kind)] : []), h("span", { class: "agent-name" }, ...(name !== said ? [h("span", { class: "mention-at" }, "@")] : []), name)];
+}
+
+/** `agent`'s pill in `p`, as `said` names it: pressing it opens the agent's live view. */
+export function agentPill(p: Project, agent: AgentState, said: string, open: (project: Project, cook: string) => void): HTMLElement {
+  const pill = button(pillWords(kindOf(agent.backend), said), () => open(p, agent.name), "chip agent-pill");
+  pill.dataset.agent = agent.name;
+  pill.dataset.said = said;
+  paint(p, pill, agent);
+  return pill;
 }
 
 /** An agent pill's colour and the words that explain it, from the agent's current state. */
