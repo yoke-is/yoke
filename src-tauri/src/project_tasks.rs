@@ -194,6 +194,17 @@ impl Bd {
         Ok(tasks)
     }
 
+    /// Every status bd takes: its own and any the project configured.
+    fn statuses(&self) -> Result<BTreeSet<String>, String> {
+        let said = self.run(&["statuses", "--json"], None)?;
+        let all: Value = serde_json::from_str(&said).map_err(|e| format!("bd statuses: {e}"))?;
+        Ok(["built_in_statuses", "custom_statuses"]
+            .into_iter()
+            .flat_map(|k| all[k].as_array().cloned().unwrap_or_default())
+            .filter_map(|s| s["name"].as_str().map(str::to_string))
+            .collect())
+    }
+
     fn config(&self) -> Result<PathBuf, String> {
         let said = self.run(&["where", "--json"], None)?;
         let at: Value = serde_json::from_str(&said).map_err(|e| format!("bd where: {e}"))?;
@@ -341,6 +352,16 @@ impl Task {
             .remove("id")
             .and_then(|v| v.as_str().map(str::to_string));
         fields.retain(|k, _| FIELDS.contains(&k.as_str()) || k == "parent" || k == "dependencies");
+        // The server's `done` is bd's `closed`.
+        if fields.get("status").and_then(Value::as_str) == Some("done") {
+            fields.insert("status".into(), json!("closed"));
+            // bd gives a closed task with no time it closed the time it took it, so it would never
+            // match: it closed when it last changed.
+            if fields.get("closed_at").is_none_or(Value::is_null) {
+                let at = fields.get("updated_at").cloned().unwrap_or_default();
+                fields.insert("closed_at".into(), at);
+            }
+        }
         if let Some(name) = fields
             .get("created_by")
             .and_then(Value::as_str)
@@ -581,6 +602,11 @@ pub struct Mirrored {
     pub comments_only_in_bd: Vec<String>,
     /// Tasks in bd that the server doesn't have. They are left there for a person to look at.
     pub only_in_bd: Vec<String>,
+    /// Tasks whose status on the server bd has no word for, with that status. bd keeps what it had.
+    pub status_bd_lacks: Vec<(String, String)>,
+    /// Tasks bd was sent the server's version of but didn't take as it was, such as one linked to a
+    /// task bd doesn't have.
+    pub not_taken: Vec<String>,
 }
 
 /// Makes bd say what the server says. `since` is the newest event bd has from last time.
@@ -631,12 +657,20 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
         .as_array()
         .ok_or("The project server sent tasks Yoke can't read.")?;
     let here = bd.tasks()?;
+    let statuses = bd.statuses()?;
     let mut rows = String::new();
     let mut wanted = Vec::new();
     let mut known = BTreeSet::new();
     for row in sent {
         let task = Task::from_server(row, &names)?;
         known.insert(task.id.clone());
+        if let Some(status) = task.fields.get("status").and_then(Value::as_str) {
+            if !statuses.contains(status) {
+                done.status_bd_lacks
+                    .push((task.id.clone(), status.to_string()));
+                continue;
+            }
+        }
         let held = here.get(&task.id);
         let differs = !held.is_some_and(|h| h.same(&task));
         let mut said = comments.remove(&task.id).unwrap_or_default();
@@ -685,17 +719,13 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
     }
     bd.write(&["import", "--allow-stale", "-"], Some(&rows))?;
     let now = bd.tasks()?;
-    let wrong: Vec<&str> = wanted
+    done.not_taken = wanted
         .iter()
         .filter(|t| !now.get(&t.id).is_some_and(|n| n.same(t)))
-        .map(|t| t.id.as_str())
+        .map(|t| t.id.clone())
         .collect();
-    if !wrong.is_empty() {
-        return Err(format!(
-            "bd didn't take the project server's version of {}.",
-            few(&wrong)
-        ));
-    }
+    // A task bd refused differs on every later run with no change since: that isn't a bd edit.
+    done.put_back.retain(|id| !done.not_taken.contains(id));
     Ok(done)
 }
 
