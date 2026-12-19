@@ -411,11 +411,12 @@ input, select { font: inherit; color: inherit; }
 
 /* Chat view: one centred column, thread above the composer */
 .window > main.chat { display: flex; flex-direction: column; overflow: hidden; }
-/* Beside the Agents panel, the prompt rail's line is the one line between chat and panel; it fades
-   out a little way down beside the message box. Below it, after a gap, the panel's bottom shade
-   reaches left under the line, so the line fades down into the same column the shade fades up from.
+/* Beside the Agents panel, the prompt rail's line is the one line between chat and panel; it is
+   gone by the top of the rail's lowest mark (`--rail-end`, set by the rail), or with no mark, a little
+   way down beside the message box. Below it, after a gap, the panel's bottom shade reaches left under
+   the line, so the line fades down into the same column the shade fades up from, and the two never meet.
    An invited person's narrow window shows the panel over the chat, so there the line stays where it is. */
-.window:not(.compact-guest):has(> aside.panel) .rail-line { right: 0; bottom: -28px; }
+.window:not(.compact-guest):has(> aside.panel) .rail-line { right: 0; bottom: -28px; background-size: 100% var(--rail-end, 100%); background-repeat: no-repeat; }
 .window:not(.compact-guest) > aside.panel { --panel-reach: calc(var(--rail-gap, 4px) + 2px); margin-left: calc(-1 * var(--panel-reach)); padding-left: calc(16px + var(--panel-reach)); }
 .window:not(.compact-guest):has(> aside.panel) .rail-back { right: 1px; }
 .thread-box { flex: 1; min-height: 0; display: flex; }

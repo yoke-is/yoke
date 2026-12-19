@@ -176,6 +176,14 @@ export function promptRail(thread: HTMLElement, prompts: RailPrompt[]): Rail {
       answerEls[i].style.height = `${gap}px`;
     }
     if (backMark && backEl) backEl.style.top = `${(backMark.el.offsetTop / (total || 1)) * view}px`;
+    // The line fades out by the top of its lowest mark, so that mark stands below it on its own.
+    // A prompt's mark is at most the current one's 8 px dot; an answer's bar is 3 px tall. The back
+    // mark fades away by itself, so the line doesn't stop short for it.
+    let end = -Infinity;
+    if (dots.length) end = dots[dots.length - 1].y - 4;
+    answerEls.forEach((tick) => (end = Math.max(end, parseFloat(tick.style.top) - 1.5)));
+    if (end > -Infinity) line.style.setProperty("--rail-end", `${Math.max(0, end)}px`);
+    else line.style.removeProperty("--rail-end");
     mark();
     // A redraw under the pointer keeps the card and its tick on the prompt nearest it.
     if (!card.hidden) showCard(nearest(hoverY));
