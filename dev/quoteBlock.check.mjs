@@ -1,6 +1,6 @@
 // Headless check: quoted words show as one amber-barred quote in the composer and in the sent
 // message, with the person's own words above and below it plain: words quoted from a selection,
-// a whole message quoted in full, and the words of a message replied to.
+// a whole message quoted in full, a quote typed straight in, and the words of a message replied to.
 //   python3 scripts/check-ui.py -- node dev/quoteBlock.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -45,6 +45,26 @@ try {
 
   await quoteAndSend('selection', 'Hello world.', "I can't approve held messages for you: only your own click counts.\nOnce you install 0.1.28, new ones won't be held.", 'Assuming this is fixed now that I’m on 1.28. Confirm.');
   await quoteAndSend('whole-message', 'About your last message:', 'Done: the release is out.\n\n- 0.1.28 is on the download page\n- the update reaches running apps within the hour\n\nNothing else is waiting on you.', 'Thanks, checking now.');
+
+  // DROdio's own message, typed straight into the box with no blank lines around its quote line.
+  const typed = "Hello world.\n> F. I can't approve held messages for you: only your own click counts. In Yoke, open the Inbox and press Approve on each message from Mark or Alex. Once you install 0.1.28, new ones won't be held.\nAssuming this is fixed now that I’m on 1.28. Confirm.";
+  await page.evaluate((words) => {
+    const box = document.querySelector('.composer-wrap .vc-text');
+    box.value = words;
+    box.selectionStart = box.selectionEnd = words.length;
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  }, typed);
+  assert.equal(await page.locator('.composer-wrap .vc-text .vc-quote').count(), 1, 'typed: one quote in the composer');
+  await page.locator('.composer-wrap').screenshot({ path: `${out}/typed-composer${tag}.png` });
+  await page.locator('.vc-send').click();
+  const typedSent = page.locator('.msg.me').filter({ hasText: 'Confirm.' }).last();
+  await typedSent.waitFor();
+  const typedDrawn = await typedSent.locator('.md-quote').first().locator('xpath=..').evaluate((b) => [...b.children].map((e) => e.tagName.toLowerCase()).filter((t) => t === 'p' || t === 'blockquote'));
+  console.log('typed', typedDrawn);
+  assert.deepEqual(typedDrawn, ['p', 'blockquote', 'p']);
+  assert.equal(await typedSent.locator('.md-quote').evaluate((q) => getComputedStyle(q).borderLeftColor), 'rgb(255, 178, 0)');
+  await typedSent.scrollIntoViewIfNeeded();
+  await typedSent.screenshot({ path: `${out}/typed-sent${tag}.png` });
 
   // A reply to a whole message: its words carry the same bar above the composer.
   await page.evaluate(async () => {
