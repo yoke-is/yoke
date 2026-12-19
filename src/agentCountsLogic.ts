@@ -15,7 +15,6 @@ const PARTS: readonly { color: LightColor; word: string; always: boolean }[] = [
   { color: "red", word: "need you", always: false },
 ];
 
-
 /** How many of `colors` are each colour. `stopped` is how many of them are stopped agents, which
  *  are drawn gray. */
 export function countMarks(colors: readonly LightColor[], stopped = 0): MarkCounts {

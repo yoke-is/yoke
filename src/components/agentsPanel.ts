@@ -112,13 +112,15 @@ export function agentsPanel(p: Project): HTMLElement {
           return withContext(agent, agentContext(p, a));
         });
         ul.append(...rows);
-        const others = g.you && !only ? macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id))) : [];
+        // Each other Mac is counted once, for its own row and for the person's.
+        const macCount = new Map((g.you && !only ? macs : []).map((r) => [r.id, macCounts(r, p.id)]));
+        const others = g.you && !only ? macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCount.get(r.id) ?? macCounts(r, p.id))) : [];
         ul.append(...others);
         // Each Mac's row counts its own agents; the person's row counts them all, across their Macs.
         const counts = agentCounts(p, g.agents);
         const here = countsBadge(counts);
         if (mac && here) mac.append(here);
-        const all = countsBadge(g.you && !only ? macs.reduce((c, r) => addCounts(c, macCounts(r, p.id)), counts) : counts);
+        const all = countsBadge([...macCount.values()].reduce(addCounts, counts));
         if (person && all) person.append(all);
       }
       return ul;
@@ -188,20 +190,25 @@ export function remoteAgentRow(r: Project, a: AgentState, panel: string | null =
   return withContext(row(r, a, true, panel), agentContext(r, a));
 }
 
-/** The colour an agent's square is drawn in, and why: its row's mark and the counts over it both
- *  read it here, so they agree whichever rows a folded tree leaves out. `panel` as for `row`. */
-function agentMark(p: Project, a: AgentState, remote = false, panel: string | null = null): { color: LightColor; why: string } {
+/** The tickets an agent's row reads, the first of them, and the task it shows. `panel` as for `row`. */
+function rowTaskOf(p: Project, a: AgentState, remote = false, panel: string | null = null) {
   const tickets = agents.briefs.get(p.id)?.tickets;
   const first = a.active ? tickets?.[a.active] : undefined;
   const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
   const task = rowTask(own, first, p.id, remote ? panel : null, chat.beadIds.get(panel ?? "") ?? new Set());
-  // A borrowed task's state comes from the panel's board, so another Mac's square can stay a calmer colour.
+  return { tickets, first, task };
+}
+
+/** The colour an agent's square is drawn in, and why, given the task its row shows: its row's mark
+ *  and the counts over it both read it here, so they agree whichever rows a folded tree leaves out.
+ *  A borrowed task's state comes from the panel's board, so another Mac's square can stay a calmer colour. */
+function agentMark(p: Project, a: AgentState, task: ReturnType<typeof rowTaskOf>["task"]): { color: LightColor; why: string } {
   return markColor(p, a, task && task.project !== p.id ? task : undefined);
 }
 
 /** How many of `list`, agents of project `p`, are drawn in each colour, and how many gray ones are stopped. */
 function agentCounts(p: Project, list: readonly AgentState[], remote = false, panel: string | null = null): MarkCounts {
-  const colors = list.map((a) => agentMark(p, a, remote, panel).color);
+  const colors = list.map((a) => agentMark(p, a, rowTaskOf(p, a, remote, panel).task).color);
   return countMarks(colors, list.filter((a, i) => a.state === "stopped" && colors[i] === "gray").length);
 }
 
@@ -219,10 +226,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const model = modelText(a.model, a.effort);
   const shown = agentName(p, a, agents.aliases[p.id]);
   const sous = a.role === "sous";
-  const tickets = agents.briefs.get(p.id)?.tickets;
-  const first = a.active ? tickets?.[a.active] : undefined;
-  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
-  const task = rowTask(own, first, p.id, remote ? panel : null, chat.beadIds.get(panel ?? "") ?? new Set());
+  const { tickets, first, task } = rowTaskOf(p, a, remote, panel);
   const bead = task?.bead ?? null;
   const beadProject = task?.project ?? p.id;
   const borrowed = beadProject !== p.id;
@@ -268,7 +272,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     : null;
   // The mark takes the project square's colours, its task bead's state included; a borrowed task's
   // state comes from the panel's board, so another Mac's square can stay a calmer colour.
-  const { color, why } = agentMark(p, a, remote, panel);
+  const { color, why } = agentMark(p, a, task);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
