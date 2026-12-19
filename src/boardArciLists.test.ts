@@ -186,3 +186,31 @@ it("offers no + once everyone who could be added is listed", async () => {
   // Consult, with others left to add, offers it.
   expect(list("consulted")!.querySelector(".task-people-add")).not.toBeNull();
 });
+
+it("+ opens Consult's box with focus in it, and the row's label names the box only while it is there", async () => {
+  const { list } = await setup();
+  const label = () => list("consulted")!.querySelector(".arci-row-label")!;
+  const group = () => list("consulted")!.querySelector(".arci-row-value")!;
+  // fern is listed: no box, so the label names the row's people.
+  expect(label().tagName).toBe("SPAN");
+  expect(document.getElementById(group().getAttribute("aria-labelledby")!)).toBe(label());
+  list("consulted")!.querySelector<HTMLButtonElement>(".task-people-add")!.click();
+  const box = list("consulted")!.querySelector<HTMLInputElement>("input.task-person-input")!;
+  expect(document.activeElement).toBe(box);
+  expect(label().tagName).toBe("LABEL");
+  expect(label().getAttribute("for")).toBe(box.id);
+  expect(document.getElementById(group().getAttribute("aria-labelledby")!)).toBe(label());
+});
+
+it("pressing another row's + while a box is open doesn't blur that box first", async () => {
+  const { list } = await setup(false, false, ["Cy"]);
+  list("consulted")!.querySelector<HTMLButtonElement>(".task-people-add")!.click();
+  const more = list("informed")!.querySelector<HTMLButtonElement>(".task-people-add")!;
+  const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+  more.dispatchEvent(press);
+  expect(press.defaultPrevented).toBe(true);
+  more.click();
+  expect(document.activeElement).toBe(list("informed")!.querySelector("input.task-person-input"));
+  // One box at a time: Consult's closed.
+  expect(list("consulted")!.querySelector("input")).toBeNull();
+});

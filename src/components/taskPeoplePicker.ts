@@ -42,6 +42,7 @@ export function personPill({ label, face, field, remove, busy, muted, title, foc
     const x = h("button", { type: "button", class: "arci-remove", "aria-label": said, title: said }, "×");
     if (focusAfter) focusKeyed(x, `${focusAfter}:remove:${label}`, focusAfter);
     x.disabled = !!busy;
+    keepFocusOnPress(x);
     x.addEventListener("click", () => {
       x.focus({ preventScroll: true });
       remove();
@@ -49,6 +50,12 @@ export function personPill({ label, face, field, remove, busy, muted, title, foc
     pill.append(x);
   }
   return pill;
+}
+
+/** Pressing `button` leaves focus where it is until the click, so an open people box elsewhere
+ *  doesn't blur, close and redraw the panel under the pointer first; the click moves focus itself. */
+function keepFocusOnPress(button: HTMLElement): void {
+  button.addEventListener("mousedown", (event) => event.preventDefault());
 }
 
 interface Choice {
@@ -114,6 +121,7 @@ export function taskPeoplePicker({ key, label, inputClass, names, faces, choices
       // pill comes here, and a redraw after + hands it to the box.
       const more = focusKeyed(h("button", { type: "button", class: "task-people-add", "aria-label": said, title: said }, "+"), key);
       // WebKit doesn't focus a button on click: focus it, so the redraw hands focus to the box.
+      keepFocusOnPress(more);
       more.addEventListener("click", () => {
         more.focus({ preventScroll: true });
         add();

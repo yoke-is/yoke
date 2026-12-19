@@ -2723,6 +2723,7 @@ class Board {
         choices: left.map((entry) => ({ name: label(entry), face: this.faceOf(entry, label(entry)), pick: () => {
           this.peopleOpen = null;
           void this.setList(b, which, [...names, entry]);
+          this.render();
         } })),
         remove: (_, index) => void this.setList(b, which, names.filter((_, i) => i !== index)),
         open,
