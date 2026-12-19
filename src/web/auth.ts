@@ -261,8 +261,8 @@ export function createWebAuth(cfg: WebAuthConfig, env: WebAuthEnv) {
     if (who.user_id !== expected) throw fail("account", ACCOUNT_CHANGED);
   }
 
-  /** Reads the relay as `expected`, for Delete account's warning and the copies it offers. */
-  /** `absent`: the answer when the relay has no such part (404). */
+  /** Reads the relay as `expected`, for Delete account's warning and the copies it offers. `absent`: the
+   *  answer when the relay has no such part (404). */
   async function read(expected: string, path: string, absent?: unknown): Promise<unknown> {
     await mustBe(expected);
     const r = await reach(`${cfg.relay.replace(/\/$/, "")}${path}`, { method: "GET", headers: { authorization: `Bearer ${await getAccessToken()}` } });

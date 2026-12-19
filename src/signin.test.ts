@@ -577,6 +577,9 @@ describe("Remove this Mac and Delete account", () => {
     expect(saved.name).toMatch(/^Garden \d{4}-\d\d-\d\d$/);
     expect(JSON.parse(saved.text).tasks).toEqual([{ id: "t-1", title: "Plant", comments: [] }]);
     expect(JSON.parse(saved.text).memories).toEqual([{ key: "water", text: "Water on Mondays" }]);
+    // Memories are read before the log, so the event that saved each one is in the log read.
+    const reads = app.call.mock.calls.filter(([c]) => c === "auth_project_read").map(([, a]) => (a as { part: string }).part);
+    expect(reads.indexOf("memories")).toBeLessThan(reads.indexOf("events"));
     expect(dialog().querySelector(".lost-projects [role=status]")!.textContent).toBe(`Saved ${saved.name}.json to Downloads.`);
     expect(calls()).not.toContain("auth_delete_account");
   });
