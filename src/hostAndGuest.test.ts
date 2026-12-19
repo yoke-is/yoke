@@ -237,7 +237,8 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     expect(texts(".thread .msg.me .bubble").join()).toContain("Add a countdown");
     expect(texts(".thread .msg.me .bubble").join()).not.toContain("Plan the launch");
     expect(has("", "Leave project…")).toBe(true);
-    for (const control of ["Invite people", "Deploy", "Shipped"]) expect(has(".app-bar", control), control).toBe(true);
+    for (const control of ["Deploy", "Shipped"]) expect(has(".app-bar", control), control).toBe(true);
+    expect(has(".side", "Invite people"), "Invite people beside People").toBe(true);
     // The host's app answers an admitted Owner's Memory with what its own Memory found.
     expect(has("", "Memory")).toBe(true);
     // Enabled: the host's app adds an Owner's agent on the host's Mac.

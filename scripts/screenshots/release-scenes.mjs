@@ -197,7 +197,7 @@ export const SCENES = {
       { text: 'When the person joins, admitting them sends the project key.', at: '[data-release-frame] button:text-is("Admit Sam")' },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
+      await page.locator('.side button.people-invite').click();
       const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
       await dialog.locator('select.room-role').selectOption('viewer');
       return { selector: await frame(dialog) };
@@ -419,7 +419,7 @@ export const SCENES = {
       { text: 'Press Revoke to stop a link working.', at: ".share-role.has-link button:text-is('Revoke')" },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
+      await page.locator('.side button.people-invite').click();
       await page.locator('.share-role', { hasText: 'Collaborator' }).getByRole('button', { name: 'Create secret link' }).click();
       await page.locator('.share-role.has-link').waitFor();
       return { selector: '.share-roles', pad: 60 };
@@ -724,7 +724,7 @@ export const SCENES = {
       { text: 'The open card shows who joined with the link. Revoke stops it working.', at: ".share-role.has-link button:text-is('Revoke')" },
     ],
     run: async ({ page }) => {
-      await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
+      await page.locator('.side button.people-invite').click();
       await page.locator('.share-role', { hasText: 'Collaborator' }).getByRole('button', { name: 'Create secret link' }).click();
       await page.locator('.share-role.has-link').waitFor();
       // Creating a link copies it: the button shows its check, then the copy icon again.
@@ -1141,7 +1141,7 @@ export const SCENES = {
       { text: 'Admit sends them an invite. Dismiss turns the request down. Each has Undo.', at: '.share-person.request button:text-is("Admit Lena Fischer")' },
     ],
     run: async ({ page }) => {
-      await page.locator('button.bar-act[aria-label="Invite people"]').click();
+      await page.locator('.side button.people-invite').click();
       const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
       const request = dialog.locator('.share-person.request', { hasText: 'Lena Fischer' });
       await request.getByRole('button', { name: 'Admit Lena Fischer' }).waitFor();
@@ -1218,7 +1218,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await view(page, 'chat');
-      await page.locator('button.bar-act[aria-label="Invite people"]').click();
+      await page.locator('.side button.people-invite').click();
       const note = page.locator('.room-note').filter({ has: page.getByRole('button', { name: 'Move to the live server' }) });
       await note.waitFor();
       await note.scrollIntoViewIfNeeded();

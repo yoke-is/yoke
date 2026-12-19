@@ -294,7 +294,9 @@ describe("sidebar", () => {
       const group = el.querySelector<HTMLElement>(".project-sections")!;
       // Right under the project's name, before anything else in the sidebar.
       expect(group.previousElementSibling?.className).toBe("project-switcher");
-      expect([...group.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["People", "Library", "Memory"]);
+      expect([...group.querySelectorAll("button.add")].map((b) => b.textContent)).toEqual(["People", "Library", "Memory"]);
+      // Invite people is the add-person icon beside People.
+      expect(group.querySelector(".people-row > button.people-invite")?.getAttribute("aria-label")).toBe("Invite people");
       expect(group.getAttribute("aria-label")).toBe("Yoke: People, Library, Memory");
       // Another project picked: the same pages, now named for it.
       app.state.projects = [p, other];
@@ -306,6 +308,7 @@ describe("sidebar", () => {
       setSideCollapsed(true);
       const rail = sidebar();
       expect([rail.querySelector(".project-sections"), withText(rail, "Memory")?.parentElement?.tagName]).toEqual([null, "NAV"]);
+      expect(rail.querySelector(".people-invite")).toBeNull();
     } finally {
       (await import("./panes")).setSideCollapsed(false);
       app.state.projects = [p];
@@ -639,8 +642,9 @@ describe("toolbar", () => {
   });
 
   it("opens the room from Invite people, and the project details no longer have a Room row", async () => {
-    const bar = (await import("./toolbar")).toolbar();
-    const invite = withText(bar, "Invite people")!;
+    // The project's bar no longer has it: it is beside People in the sidebar.
+    expect(withText((await import("./toolbar")).toolbar(), "Invite people")).toBeUndefined();
+    const invite = (await import("./sidebar")).sidebar().querySelector<HTMLElement>("button.people-invite")!;
     expect(await drawn(invite, "UserPlus")).toBe(true);
     invite.click();
     const { dialogOverlay } = await import("./dialogs");
@@ -1366,9 +1370,30 @@ describe("toolbar", () => {
   it("offers Invite people only once the room relay answers", async () => {
     app.state.relayUp = false;
     const { toolbar } = await import("./toolbar");
-    expect([withText(toolbar(), "Invite people"), withText(toolbar(), "Add agents") !== undefined]).toEqual([undefined, true]);
+    const { sidebar } = await import("./sidebar");
+    expect([sidebar().querySelector(".people-invite"), withText(toolbar(), "Add agents") !== undefined]).toEqual([null, true]);
     app.state.relayUp = true;
-    expect(withText(toolbar(), "Invite people")).toBeDefined();
+    expect(sidebar().querySelector(".people-invite")).not.toBeNull();
+  });
+
+  it("puts Invite people at the top right of the People page, and it opens the room", async () => {
+    const { toolbar } = await import("./toolbar");
+    app.state.mode = { kind: "people" };
+    try {
+      const bar = toolbar();
+      const invite = bar.querySelector<HTMLButtonElement>("button.page-invite")!;
+      expect(invite.textContent).toBe("Invite people");
+      // After the breadcrumb, before Here/Away and Stop.
+      expect(invite.compareDocumentPosition(byLabel(bar, "Here")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      invite.click();
+      const { dialogOverlay } = await import("./dialogs");
+      expect(dialogOverlay()!.querySelector("[role=dialog]")!.getAttribute("aria-label")).toBe("Share the Yoke project");
+      dialogOverlay()!.dispatchEvent(new MouseEvent("click"));
+      app.state.relayUp = false;
+      expect(toolbar().querySelector(".page-invite")).toBeNull();
+    } finally {
+      app.state.mode = { kind: "view" };
+    }
   });
 
   it("gives a guest neither Invite people nor Add agents (D9)", async () => {
@@ -1386,10 +1411,12 @@ describe("toolbar", () => {
     const { toolbar } = await import("./toolbar");
     const { sidebar } = await import("./sidebar");
     const bar = toolbar();
-    for (const label of ["Deploy", "Shipped", "Invite people", "Add agents", "Here", "Away"]) {
+    for (const label of ["Deploy", "Shipped", "Add agents", "Here", "Away"]) {
       expect(!!byLabel(bar, label), label).toBe(owner);
     }
     expect(!!withText(sidebar(), "People"), "People").toBe(owner);
+    const invite = sidebar().querySelector<HTMLElement>(".people-invite");
+    expect(!!invite, "Invite people").toBe(owner);
     const add = (await openSidebar()).querySelector<HTMLElement>(".new-project")!;
     expect(!!add).toBe(true);
     add.click();
@@ -1397,7 +1424,7 @@ describe("toolbar", () => {
     if (!owner) return;
     expect((byLabel(bar, "Add agents") as HTMLButtonElement).disabled).toBe(false);
     expect((byLabel(bar, "Away") as HTMLButtonElement).disabled).toBe(true);
-    byLabel(bar, "Invite people").click();
+    invite!.click();
     const dialog = (await import("./dialogs")).dialogOverlay()!;
     expect(dialog.querySelector(".dialog")?.textContent).toContain("Copy invite link");
     expect(call).not.toHaveBeenCalledWith("room_view", expect.anything());

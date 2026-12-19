@@ -3,12 +3,12 @@ import { commandPaletteButton } from "../commandPalette";
 import logoUrl from "../assets/yoke-lockup-line.svg";
 import { loadProjects, removeProject, render, renameProject, select, selectedProject, setMode, setView, state } from "../app";
 import { controlContext, projectContext, withContext } from "../context";
-import { button, h, img } from "../dom";
+import { button, focusKeyed, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
 import { environments } from "../registryLogic";
 import { openRegistry } from "./projectRegistry";
-import { Bell, ChevronDown, FolderGit2, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, Users } from "lucide";
+import { Bell, ChevronDown, FolderGit2, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, UserPlus, Users } from "lucide";
 import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
@@ -23,6 +23,8 @@ import { featuresIn, isGuestIn, onServer } from "../role";
 import { guestLeaveButton, openBrowserRoom } from "../guest";
 import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
+import { openDialog } from "./dialogs";
+import { inviteOffer } from "./inviteOffer";
 
 type Navigate = (go: () => void) => void;
 
@@ -138,7 +140,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     }
     list.append(li);
   }
-  const sections = [peopleRow(navigate), libraryRow(navigate), memoryRow()].filter((x): x is HTMLElement => !!x);
+  const sections = [peopleRow(navigate, rail), libraryRow(navigate), memoryRow()].filter((x): x is HTMLElement => !!x);
   const switcher = rail ? null : projectSwitcher(navigate, list, rows);
   const nav = h(
     "nav",
@@ -326,11 +328,22 @@ function guestDmRow(navigate: Navigate): HTMLElement | null {
 
 /** Opens who's who: each person in the project, what they can do, and their agents. A Mac that only
  *  joined has it where its role there includes People. */
-function peopleRow(navigate: Navigate): HTMLElement | null {
+function peopleRow(navigate: Navigate, rail: boolean): HTMLElement | null {
   if (state.role === "guest" && !featuresIn(state.selected).people) return null;
   const row = button([icon(Users), label("People")], () => navigate(() => setMode({ kind: "people" })), "add");
   if (state.mode.kind === "people") row.setAttribute("aria-current", "page");
-  return withContext(row, controlContext("Show who's in this project, what they can do, and whose agents are whose", selectedProject()));
+  withContext(row, controlContext("Show who's in this project, what they can do, and whose agents are whose", selectedProject()));
+  const p = selectedProject();
+  const offer = p && !rail ? inviteOffer(p) : null;
+  if (!p || !offer) return row;
+  // Folded to icons, the rail keeps People alone; the invite is beside it when open.
+  const invite = focusKeyed(iconButton(UserPlus, "Invite people", () => navigate(() => openDialog("invite", p.id)), "people-invite"), "people-invite");
+  if (offer.unavailable) {
+    invite.disabled = true;
+    invite.title = offer.unavailable;
+    invite.setAttribute("aria-description", offer.unavailable);
+  }
+  return h("div", { class: "people-row" }, row, withContext(invite, controlContext(`Invite someone to ${p.name}'s chat`, p)));
 }
 
 /** A blue mark for messages here that @-mention the viewer and aren't opened yet, or nothing at none. */

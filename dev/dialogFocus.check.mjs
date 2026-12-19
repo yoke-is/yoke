@@ -19,7 +19,7 @@ const focused = (page) => page.evaluate(() => {
 
 const scenes = [
   // [name, how it opens, the dialog's name, how it closes, where focus should be after]
-  ['toolbar-invite', (p) => p.locator('.bar-acts button', { hasText: 'Invite people' }).click(), /^Share the .+ project$/, 'Escape', '.bar-acts button:has-text("Invite people")'],
+  ['sidebar-invite', (p) => p.locator('.side button.people-invite').click(), /^Share the .+ project$/, 'Escape', '.side button.people-invite'],
   ['toolbar-add-agent', (p) => p.locator('.bar-acts button', { hasText: 'Add agents' }).click(), /^Add agents$/, 'close', '.bar-acts button:has-text("Add agents")'],
   ['start-invite', (p) => p.locator('.chat-start button', { hasText: 'Invite people' }).click(), /^Share the .+ project$/, 'Escape', '.chat-start button:has-text("Invite people")'],
   ['start-add-agent', (p) => p.locator('.chat-start button', { hasText: 'Add agents' }).click(), /^Add agents$/, 'scrim', '.chat-start button:has-text("Add agents")'],

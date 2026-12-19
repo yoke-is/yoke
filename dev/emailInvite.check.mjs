@@ -12,7 +12,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(`${process.env.YOKE_MOCK_URL}?signedin=1&relay=up&update=none`);
   await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
-  await page.locator('.bar-act').filter({ hasText: 'Invite people' }).click();
+  await page.locator('.side button.people-invite').click();
   const dialog = page.locator('[role="dialog"][aria-label^="Share the "]');
   await dialog.locator('input.room-email').waitFor();
   const rows = () => dialog.locator('.share-person.invited').allInnerTexts();

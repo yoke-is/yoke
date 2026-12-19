@@ -179,7 +179,7 @@ for (const [engine, launcher] of [['chromium', chromium], ['webkit', webkit]]) {
       await page.keyboard.press('Escape');
     }
 
-    await page.locator('.app-bar').getByRole('button', { name: 'Invite people' }).click();
+    await page.locator('.side button.people-invite').click();
     const share = page.locator('.dialog .room.share');
     await share.locator('.share-person').first().waitFor();
     if (!before) await round(share, 4);

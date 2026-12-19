@@ -158,6 +158,11 @@ input, select { font: inherit; color: inherit; }
 .project-switcher { position: relative; margin: 10px 0 6px; }
 /* The current project's own pages, indented so their icons line up under its name. */
 .project-sections { display: grid; gap: 1px; margin: -2px 0 8px; padding-inline-start: 28px; }
+.people-row { display: flex; align-items: center; gap: 2px; }
+.people-row > .add { flex: 1; min-width: 0; }
+.side .people-invite { flex: none; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-control); color: var(--faint); }
+.side .people-invite:enabled:hover { background: var(--side-hover); color: var(--ink); }
+.side .people-invite:disabled { opacity: 0.5; }
 .project-switch { width: 100%; text-align: left; display: grid; grid-template-columns: 20px minmax(0, 1fr) auto 14px; align-items: center; gap: 2px 8px; padding: 6px 10px; border-radius: var(--radius-control); }
 .project-switch:hover, .project-switch[aria-expanded="true"] { background: var(--side-hover); }
 .project-switch .mono { width: 20px; height: 20px; border-radius: 5px; background: var(--ink); color: var(--white); font: 600 11px/20px var(--display); text-align: center; }
@@ -301,9 +306,9 @@ input, select { font: inherit; color: inherit; }
 .sub-seg button:not([aria-pressed="true"]):hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .sub-seg button[aria-pressed="true"] { background: var(--ink); color: var(--white); }
 .bar-acts { display: inline-flex; gap: 4px; }
-.bar-act { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; white-space: nowrap; }
-.bar-act:enabled:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
-.bar-act:disabled { color: var(--faint); }
+.bar-act, .page-invite { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border-radius: var(--radius-control); color: var(--muted); font-weight: 500; white-space: nowrap; }
+.bar-act:enabled:hover, .page-invite:enabled:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
+.bar-act:disabled, .page-invite:disabled { color: var(--faint); }
 .bar-icon { display: inline-flex; align-items: center; padding: 6px; border-radius: var(--radius-control); color: var(--muted); }
 .bar-icon:hover { background: rgba(21, 20, 15, 0.06); color: var(--ink); }
 .bar-icon[aria-pressed="true"] { background: rgba(21, 20, 15, 0.08); color: var(--ink); }

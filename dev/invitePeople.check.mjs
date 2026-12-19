@@ -1,0 +1,47 @@
+// Headless check: Invite people is an add-person icon beside People in the sidebar and a button at the
+// top right of the People page, both opening the project's invite; the project's bar no longer has it.
+//   python3 scripts/check-ui.py -- node dev/invitePeople.check.mjs OUT_DIR
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const out = process.argv[2] ?? '.';
+const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`${process.env.YOKE_MOCK_URL}?relay=up&signedin=1&silent=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor();
+  await page.locator('.app-bar').first().waitFor();
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: `${out}/invite${tag}-chat.png` });
+  await page.locator('.side').screenshot({ path: `${out}/invite${tag}-sidebar.png` });
+  const inBar = await page.locator('.app-bar [aria-label="Invite people"]').count();
+  const sideIcon = page.locator('.side .people-row button.people-invite');
+  const hasIcon = await sideIcon.count();
+  console.log(JSON.stringify({ inBar, hasIcon }));
+  assert.equal(inBar, 0, "the project's bar has no Invite people");
+  assert.equal(hasIcon, 1, 'an add-person icon sits beside People in the sidebar');
+  assert.equal(await sideIcon.getAttribute('aria-label'), 'Invite people');
+
+  await sideIcon.click();
+  const dialog = page.getByRole('dialog', { name: /^Share the .+ project$/ });
+  await dialog.waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+
+  await page.locator('.side button.add', { hasText: 'People' }).click();
+  const pageButton = page.locator('.app-bar button.page-invite');
+  await pageButton.waitFor();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: `${out}/invite${tag}-people.png` });
+  assert.equal(await pageButton.textContent(), 'Invite people');
+  await pageButton.click();
+  await dialog.waitFor();
+  await page.screenshot({ path: `${out}/invite${tag}-dialog.png` });
+  assert.deepEqual(errors, []);
+  console.log('ok', { out });
+} finally {
+  await browser.close();
+}
