@@ -2,6 +2,8 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { importPKCS8, SignJWT } from "jose";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker, { type Env } from "../src/index";
+import { LOG_TABLES } from "../src/projectLog";
+import logSource from "../src/projectLog.ts?raw";
 
 const partner = "spk_test_fake_partner";
 const secret = "sk_test_fake_clerk_secret";
@@ -173,6 +175,52 @@ describe("DELETE /api/account", () => {
     };
     // The deletion marker outlives a test here, like the rest of Durable Object storage.
     beforeEach(() => runInDurableObject(directory(), (_, state) => state.storage.delete("account_deleted")));
+
+    /** Puts a task and a message in the project's log, as its creator. */
+    const logged = async (r: Awaited<ReturnType<typeof owned>>) => {
+      const write = (path: string, body: Record<string, unknown>) => r.stub.fetch(`https://relay.test/project${path}`, {
+        method: "POST", headers: { authorization: `Bearer ${bearer}` }, body: JSON.stringify({ id: crypto.randomUUID(), ...body }),
+      }).then((res) => res.status);
+      expect(await write("/import", { tasks: [{ id: "t-1", title: "the secret plan" }] })).toBe(200);
+      expect(await write("/messages", { text: "between us" })).toBe(201);
+      return () => r.stub.fetch("https://relay.test/project/tasks", { headers: { authorization: `Bearer ${bearer}` } }).then((res) => res.status);
+    };
+    const tables = (r: { stub: DurableObjectStub }) => runInDurableObject(r.stub, (_, state) =>
+      state.storage.sql.exec<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${LOG_TABLES.map(() => "?").join(", ")})`, ...LOG_TABLES).toArray().map((t) => t.name));
+
+    it("erase the project's server log before the Clerk user is deleted, and it isn't made again", async () => {
+      const r = await owned();
+      const read = await logged(r);
+      expect(await read()).toBe(200);
+      expect((await tables(r)).sort()).toEqual([...LOG_TABLES].sort());
+      expect((await call()).status).toBe(204);
+      expect(await tables(r)).toEqual([]);
+      // The deleted person's access token can still be within its lifetime.
+      expect(await read()).toBe(404);
+      expect(await tables(r)).toEqual([]);
+    });
+
+    it("erase the server log of a room the directory doesn't list, the first time it is asked for", async () => {
+      const r = await owned({ claim: false });
+      const read = await logged(r);
+      expect((await call()).status).toBe(204);
+      expect(await read()).toBe(404);
+      expect(await tables(r)).toEqual([]);
+    });
+
+    it("leave another person's project log as it is", async () => {
+      const theirs = crypto.randomUUID().replaceAll("-", "");
+      const other = env.ROOMS.get(env.ROOMS.idFromName(theirs));
+      await other.init("org_me", "user_other", { role: "org:admin", name: "Other", email: "other@example.com", issuer: env.CLERK_ISSUER }, "project", theirs, true);
+      await runInDurableObject(other, (_, state) => void state.storage.sql.exec("CREATE TABLE events (seq INTEGER PRIMARY KEY)"));
+      await other.closeItemShares("user_me");
+      expect((await call()).status).toBe(204);
+      expect(await tables({ stub: other })).toEqual(["events"]);
+    });
+
+    it("name every table the log makes", () => {
+      expect([...logSource.matchAll(/CREATE TABLE IF NOT EXISTS (\w+)/g)].map((m) => m[1])).toEqual([...LOG_TABLES]);
+    });
 
     it("are turned off before the Clerk user is deleted, and no new one can be made", async () => {
       const r = await owned();
