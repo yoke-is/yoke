@@ -95,6 +95,17 @@ describe("the stop bar's errors", () => {
     expect(stopBar()).toBeNull();
   });
 
+  it("names this Mac's node on the bar while it hasn't confirmed Stop, and not once it has", () => {
+    stop.state = { ...running, stopped: true, at: 1, node_unconfirmed: true };
+    const bar = stopBar()!;
+    expect(bar.textContent).toContain("Not everything stopped");
+    expect(bar.querySelector("li.stop-node")!.textContent).toBe("Agents on this Mac's node may still run: it hasn't confirmed Stop yet. Yoke keeps asking.");
+    expect(bar.querySelector("li.stop-node button")).toBeNull();
+    stop.state = { ...running, stopped: true, at: 1 };
+    expect(stopBar()!.querySelector("li.stop-node")).toBeNull();
+    expect(stopBar()!.textContent).toContain("Everything is stopped");
+  });
+
   it("clears an old error when the next stop works", async () => {
     stop.error = "Couldn't stop: no reply";
     call.mockResolvedValueOnce({ ...running, stopped: true, at: 1 });

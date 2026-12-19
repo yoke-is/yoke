@@ -11,6 +11,8 @@ const app = {
   state: { role: "host", joined: null as { access: string } | null },
 };
 vi.mock("../app", () => app);
+let browserGuest = false;
+vi.mock("../platform", () => ({ get browserGuest() { return browserGuest; } }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 
@@ -30,6 +32,15 @@ describe("the Library page at each role", () => {
   // A test that swaps in its own answers can't leak them into the next, even when it fails.
   beforeEach(() => {
     call.mockReset().mockImplementation(answer);
+    browserGuest = false;
+  });
+
+  it.each(["owner", "collaborator", "viewer"])("only reads in the web app, for an invited %s", async (access) => {
+    browserGuest = true;
+    const el = await page("guest", access);
+    expect(el.textContent).toContain("Meeting notes");
+    for (const gone of [".lib-adders", '[aria-label^="Remove"]', '[aria-label^="Edit"]', '[aria-label^="Download"]']) expect(el.querySelector(gone)).toBeNull();
+    expect(el.querySelector(".lib-guest")?.textContent).toBe("Kept on the project owner's Mac.");
   });
 
   it("gives a Viewer the items to look at, with nothing to add or remove", async () => {

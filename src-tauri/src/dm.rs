@@ -50,6 +50,36 @@ pub enum Sealed {
         room: String,
         secret: String,
     },
+    /// From the host's app: the keys of each private channel this person is in, by channel id,
+    /// one per epoch, oldest first, and the channels they can read. The whole set each time, so
+    /// it replaces the last one.
+    Channels {
+        from: String,
+        to: String,
+        keys: std::collections::BTreeMap<String, Vec<String>>,
+        /// None from a host whose Yoke doesn't share its channels.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shared: Option<SharedChannels>,
+    },
+    /// To the host's app, from an invited person's: it can read private channels. One that can't
+    /// is older and says nothing, so silence is what tells the host.
+    Reads {
+        from: String,
+        to: String,
+    },
+}
+
+/// The project's channels as one invited person may see them: never one they can't read.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedChannels {
+    /// The added ones, in the order they were added.
+    pub channels: Vec<crate::channels::Channel>,
+    /// The names of the people those channels are for, by member id.
+    #[serde(default)]
+    pub names: std::collections::BTreeMap<String, String>,
+    /// Message id → channel, for messages the room was sent before each said its own.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub placed: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77,7 +107,10 @@ impl Sealed {
     fn ends(&self) -> (&str, &str) {
         match self {
             Sealed::Message(m) => (&m.from, &m.to),
-            Sealed::Receipt { from, to, .. } | Sealed::Moved { from, to, .. } => (from, to),
+            Sealed::Receipt { from, to, .. }
+            | Sealed::Moved { from, to, .. }
+            | Sealed::Channels { from, to, .. }
+            | Sealed::Reads { from, to } => (from, to),
         }
     }
 }
@@ -117,6 +150,8 @@ pub fn seal(key: &RoomKey, sender: Sender, room: &str, s: &Sealed) -> Frame {
         Sealed::Message(m) => m.id.clone(),
         Sealed::Receipt { .. } => new_id("dr-"),
         Sealed::Moved { .. } => new_id("dv-"),
+        Sealed::Channels { .. } => new_id("dk-"),
+        Sealed::Reads { .. } => new_id("dc-"),
     };
     let plain = serde_json::to_vec(s).expect("a direct message serializes");
     Frame {
@@ -160,6 +195,15 @@ pub fn open(
             if !crate::seal::valid_id(room) || !crate::seal::valid_id(secret) =>
         {
             Err("a move notice that doesn't name a room".into())
+        }
+        Sealed::Channels { keys, .. }
+            if keys.iter().any(|(channel, keys)| {
+                !crate::seal::valid_id(channel)
+                    || keys.is_empty()
+                    || keys.iter().any(|k| RoomKey::decode(k).is_none())
+            }) =>
+        {
+            Err("channel keys that aren't keys".into())
         }
         _ => Ok(s),
     }
@@ -579,6 +623,36 @@ mod tests {
 
     fn tmp() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn channel_keys_open_only_when_each_is_a_key_for_a_channel() {
+        let key = RoomKey::random();
+        let one = |channel: &str, keys: Vec<String>| {
+            let handed = Sealed::Channels {
+                from: "host-me".into(),
+                to: "bo".into(),
+                keys: [(channel.to_string(), keys)].into(),
+                shared: None,
+            };
+            let f = seal(&key, Sender::Host, "r1", &handed);
+            open(
+                &key,
+                Sender::Host,
+                "r1",
+                "host-me",
+                "bo",
+                f.body.as_deref().unwrap(),
+            )
+        };
+        let good = RoomKey::random().encode();
+        assert!(one("c1", vec![good.clone()]).is_ok());
+        assert!(
+            one("../c1", vec![good.clone()]).is_err(),
+            "not a channel id"
+        );
+        assert!(one("c1", vec![]).is_err(), "no key");
+        assert!(one("c1", vec![good, "short".into()]).is_err(), "not a key");
     }
 
     #[test]

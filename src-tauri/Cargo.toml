@@ -1,6 +1,6 @@
 [package]
 name = "yoke"
-version = "0.1.26"
+version = "0.1.28"
 description = "Yoke: a desktop home for your agent team"
 license = "MIT"
 edition = "2021"
@@ -18,6 +18,10 @@ path = "src/main.rs"
 name = "yoke-session"
 path = "src/bin/yoke-session.rs"
 
+[[bin]]
+name = "yoked"
+path = "src/bin/yoked.rs"
+
 # The Tauri CLI (2.13) bundles Cargo binaries whose required features are on.
 # Keep the development checks behind `dev-tools` so release bundles omit them.
 [[bin]]
@@ -28,6 +32,11 @@ required-features = ["dev-tools"]
 [[bin]]
 name = "yoke-chat"
 path = "src/bin/yoke-chat.rs"
+required-features = ["dev-tools"]
+
+[[bin]]
+name = "yoke-adapter-check"
+path = "src/bin/yoke-adapter-check.rs"
 required-features = ["dev-tools"]
 
 [[bin]]
@@ -61,6 +70,7 @@ tauri-plugin-deep-link = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tiny_http = { version = "0.12", default-features = false }
 ulid = "1"
 # Report a problem: secret redaction, and teeing stderr into the in-memory log ring.
 regex = "1"
@@ -78,6 +88,9 @@ tauri-plugin-updater = "2"
 tauri-plugin-global-shortcut = "2"
 # Rooms (multiplayer): the relay's HTTP routes and WebSocket, and sealed frame bodies.
 ureq = { version = "2", features = ["json"] }
+postgres = { version = "0.19", features = ["with-serde_json-1"] }
+postgres-native-tls = "0.5"
+native-tls = "0.2"
 tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 chacha20poly1305 = "0.10"
 # Shared item snapshots use the browser's AES-GCM envelope.

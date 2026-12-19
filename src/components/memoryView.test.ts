@@ -66,6 +66,7 @@ vi.mock("../app", () => ({
     return null;
   }),
   render: vi.fn(),
+  loadProjects: vi.fn(),
   setMode: (m: unknown) => setMode(m),
   setView: (v: unknown) => setView(v),
   state: { projects: [], role: "host", selected: "p1", mode: { kind: "view" }, view: "memory" },
@@ -417,10 +418,34 @@ describe("the Memory view", () => {
     editor.querySelector("select")!.value = "0";
     [...editor.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
     await flush();
-    expect(calls).toContainEqual(["memory_save", { id: "p1", key: "never-idle", text: "No agent is ever idle", priority: 0 }]);
+    expect(calls).toContainEqual(["memory_save", { id: "p1", provider: "beads", key: "never-idle", text: "No agent is ever idle", priority: 0 }]);
     const after = memoryView(p);
     expect(after.querySelector(".mem-edit")).toBeNull();
     expect(after.querySelector('.mem-history [data-id="mem:never-idle"]')!.textContent).toContain("P0");
+  });
+
+  it("waits for the local save and its reload before switching memory providers", async () => {
+    gated = [];
+    try {
+      focusMemory("never-idle");
+      const el = await drawn();
+      const editor = el.querySelector<HTMLElement>(".mem-edit")!;
+      editor.querySelector("textarea")!.value = "Updated locally";
+      [...editor.querySelectorAll("button")].find(b => b.textContent === "Save")!.click();
+      await flush();
+      [...el.querySelectorAll("button")].find(b => b.textContent === "Connect Memory Stack")!.click();
+      const dialog = document.querySelector("dialog.project-registry")!;
+      dialog.querySelector("input")!.value = "fixture";
+      dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
+      await flush();
+      expect(calls.some(([c]) => c === "change_memory_provider")).toBe(false);
+      gated.shift()!();
+      await flush();
+      expect(calls.filter(([c]) => c === "change_memory_provider")).toEqual([
+        ["change_memory_provider", { id: "p1", provider: "beads", choice: { provider: "memorycloud", memorycloud: "fixture" } }],
+      ]);
+      expect(calls.map(([c]) => c).slice(-3)).toEqual(["memory_save", "memories_list", "change_memory_provider"]);
+    } finally { gated = null; }
   });
 
   it("keeps the last text saved when an earlier save of the same memory would finish after it", async () => {
@@ -828,13 +853,13 @@ describe("editing and deleting a saved memory from its card", () => {
       const el = await drawn();
       el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
       await flush(); await flush();
-      expect(calls).toContainEqual(["memory_forget", { id: "p1", key: "crawl-cap" }]);
+      expect(calls).toContainEqual(["memory_forget", { id: "p1", provider: "beads", key: "crawl-cap" }]);
       let after = memoryView(p);
       expect(after.querySelector('[data-id="mem:crawl-cap"]')).toBeNull();
       expect(after.querySelector(".mem-deleted")?.textContent).toContain("Deleted mem:crawl-cap.");
       [...after.querySelectorAll<HTMLButtonElement>(".mem-deleted button")].find((b) => b.textContent === "Undo")!.click();
       await flush(); await flush();
-      expect(calls).toContainEqual(["memory_restore", { id: "p1", memory: before[0] }]);
+      expect(calls).toContainEqual(["memory_restore", { id: "p1", provider: "beads", memory: before[0] }]);
       after = memoryView(p);
       expect(after.querySelector(".mem-deleted")).toBeNull();
       expect(after.querySelector('[data-id="mem:crawl-cap"]')?.textContent).toContain("Lena Ortiz");

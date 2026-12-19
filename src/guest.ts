@@ -7,23 +7,27 @@ import logoUrl from "./assets/yoke-logo.svg";
 import { call, loadProjects, render, select, setMode, state, type GuestView, type Pending } from "./app";
 import { tellGuest } from "./arciTell";
 import { forgetList } from "./beadLists";
-import { chat, forgetThread, replaceThread } from "./chat";
+import { cancelMessage, chat, forgetThread, isCancelling, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
 import type { KitchenStatus, Project, UiError } from "./logic";
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
+import { channelTurns } from "./components/channelsPanel";
 import { dropScrollers, showInChat } from "./components/chatView";
 import { dropComposers } from "./components/composer";
 import { openJobs } from "./components/dialogs";
-import { admittedOwner, isGuestIn, shutOut, viewerOf } from "./role";
+import { admittedOwner, isGuestIn, onServer, shutOut, viewerOf } from "./role";
 import { SETUP_PENDING, startSetup } from "./setup";
+import { mayCancel } from "./steerLogic";
 import { AUTO_KEY } from "./voice/controller";
 import { shownName, signedIn, signInAgain, signedInPerson, startSignIn } from "./signin";
 import { toast } from "./components/toast";
 import { ownerLinks, ownerPeople } from "./guestOwner";
+import { serverPeople } from "./components/serverPeople";
 import { projectAccountableGuest } from "./components/projectAccountable";
 import { browserGuest } from "./platform";
+import { invitationWords, type Invitation } from "./serverProjectLogic";
 import { parseInvitePath } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
@@ -94,6 +98,18 @@ export async function takeJoinLink() {
     log("already joined, so opened the project");
     // Opening it alone looks like nothing happened to someone expecting a new project.
     select(joined);
+    const v = state.joined;
+    // On a Mac an invite to a project that shut this guest out can let them back in at once.
+    if (!browserGuest && v && !v.deleted && (shutOut(v) || v.other_account || v.not_let_in)) {
+      confirmDialog({
+        title: `Rejoin ${joinedName()}?`,
+        detail: "It isn't letting you in right now. This invite asks to join it again.",
+        yes: "Rejoin",
+        from: null,
+        act: () => void joinRoom(link, () => {}, (error) => toast(error.message)),
+      });
+      return;
+    }
     const gone = state.joined?.deleted || state.joined?.left_org;
     // The relay lets a removed person back in through a reusable link (it carries the room key,
     // `k=`) the host hasn't revoked; a single-use invite (`w=`) is spent once used.
@@ -152,6 +168,57 @@ export function browserMacBanner() {
 }
 
 const downloadMac = () => h("a", { href: "https://github.com/yoke-is/yoke/releases/latest/download/Yoke.dmg", target: "_blank", rel: "noopener noreferrer" }, "Download Yoke for Mac");
+
+/** The projects this person is invited to and hasn't joined, and whether the server couldn't be asked. */
+let waitingInvites: Invitation[] = [];
+let listFailed = false;
+let accepting: string | null = null;
+let acceptError: { project: string; message: string } | null = null;
+
+export async function loadInvitations() {
+  const got = await call<{ invites: Invitation[]; failed: boolean }>("web_invites").catch(() => null);
+  const was = JSON.stringify([waitingInvites, listFailed]);
+  waitingInvites = got?.invites ?? [];
+  listFailed = !got || got.failed;
+  if (JSON.stringify([waitingInvites, listFailed]) !== was) render();
+}
+
+/** Each invite waiting for this person, above whatever the window shows. */
+export function invitations(start: () => void): HTMLElement | null {
+  if (!waitingInvites.length) return null;
+  return h("aside", { class: "web-invites", "aria-label": "Invitations" }, ...waitingInvites.map((i) => {
+    const join = button(accepting === i.project ? "Joining…" : "Join", () => void accept(i, start), "btn primary");
+    join.disabled = accepting !== null;
+    join.setAttribute("aria-label", `Join ${i.name ?? "the project"}`);
+    return h("div", {}, h("span", {}, invitationWords(i)), join,
+      acceptError?.project === i.project ? h("span", { class: "error", role: "alert" }, acceptError.message) : null);
+  }));
+}
+
+async function accept(i: Invitation, start: () => void) {
+  if (accepting || busy) return;
+  accepting = i.project;
+  acceptError = null;
+  render();
+  try {
+    const room = await call<GuestView>("web_accept_invite", { project: i.project });
+    // An earlier project open can finish late. This one owns the selection.
+    ++browserOpen;
+    openingRoom = null;
+    leaving = false;
+    becomeGuest(room);
+    state.selected = room.room;
+    state.mode = { kind: "view" };
+    if (watching) void loadProjects();
+    else start();
+  } catch (error) {
+    acceptError = { project: i.project, message: (error as UiError).message };
+  } finally {
+    accepting = null;
+    render();
+    await loadInvitations();
+  }
+}
 
 let browserOpen = 0;
 let openingRoom: string | null = null;
@@ -269,6 +336,12 @@ export function welcome(start: () => void): HTMLElement {
       person && state.projects.length ? h("section", { class: "add-form" },
         h("h2", {}, "Your projects"),
         h("ul", { class: "web-room-list" }, ...state.projects.map(p => h("li", {}, button(p.name, () => void openBrowserRoom(p.id, enter), "btn"))))) : null,
+      person && !state.projects.length ? h("section", { class: "add-form web-no-projects" },
+        h("h2", {}, listFailed ? "Couldn't load your projects" : "No projects yet"),
+        h("p", { class: "note" }, listFailed
+          ? "Yoke couldn't load them from the server just now. Reload in a minute to try again."
+          : `You're signed in as ${shownName(person)}. Projects you make or join show here. Someone can invite you by the email address you signed in with.`),
+        listFailed ? null : h("p", { class: "note" }, "A project kept on your own Mac shows only in Yoke on that Mac.")) : null,
       joinForm(enter),
       person
         ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))
@@ -435,7 +508,9 @@ async function refreshGuest() {
 export function guestBanner(p?: Project): HTMLElement | null {
   const v = state.joined;
   if (!v || !isGuestIn(p?.id)) return null;
-  const why = v.deleted
+  const why = v.server && v.deleted
+    ? "This project was deleted. Leave it to close it here."
+    : v.deleted
     ? "The host stopped sharing this project. Leave it to join another."
     : v.left_org
     ? "This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another."
@@ -443,6 +518,8 @@ export function guestBanner(p?: Project): HTMLElement | null {
       ? "The host removed you from this project. Leave it to join another."
       : v.other_account
       ? "You joined this project as another Yoke account. Sign in as that account, ask the host for a new invite, or leave it to join another."
+      : v.not_let_in
+      ? "This project isn't letting your Yoke account in. Yoke keeps trying. Ask the host for a new invite, or leave it to join another."
       : v.problem
       ? v.problem
       : !v.connected
@@ -468,7 +545,7 @@ export function guestBanner(p?: Project): HTMLElement | null {
 /** The sidebar's Leave for the joined project: a press asks first, unless the guest is shut out already. */
 export function guestLeaveButton(p: Project): HTMLElement | null {
   const v = state.joined;
-  if (!v || !isGuestIn(p.id) || v.room !== p.id) return null;
+  if (!v || !isGuestIn(p.id) || v.room !== p.id || v.server?.mine) return null;
   const label = `Leave ${p.name}`;
   const go = () => void leaveRoom(p.id);
   const b = withContext(
@@ -511,7 +588,7 @@ export function guestFacts(p?: Project): HTMLElement {
         button("Leave project…", () => ((leaving = true), render()), "link"),
         controlContext("Leave this project"),
       );
-  const owner = browserGuest
+  const owner = onServer(v.room) ? false : browserGuest
     ? v.access === "owner" && v.admitted && !v.removed && v.connected
     : !!admittedOwner(p?.id ?? v.room);
   // The name they joined under, until they change it in their profile.
@@ -523,13 +600,14 @@ export function guestFacts(p?: Project): HTMLElement {
     { class: "facts" },
     h("dt", {}, "You"),
     h("dd", {}, `${me?.user_id === v.member ? shownName(me) : v.name}${v.access ? ` · ${v.access[0].toUpperCase()}${v.access.slice(1)}` : ", invited to this project"}`),
+    ...(v.server && v.admitted ? [h("dt", {}, "People"), h("dd", {}, serverPeople(v.room, v.member, v.server.mine, v.server.people))] : []),
     ...(owner ? [h("dt", {}, "People"), h("dd", {}, ownerPeople(at, v.member, browserGuest))] : []),
     ...(owner && !browserGuest ? [h("dt", {}, "Secret links"), h("dd", {}, ownerLinks(at))] : []),
-    ...(p ? projectAccountableGuest(p) : []),
-    h("dt", {}, "Jobs"),
-    h("dd", {}, button(owner && !browserGuest ? "Edit jobs" : "See jobs", () => p && openJobs(p.id), "link")),
-    h("dt", {}, "Project"),
-    h("dd", {}, leave),
+    ...(p && !v.server ? projectAccountableGuest(p) : []),
+    ...(v.server ? [] : [h("dt", {}, "Jobs"),
+    h("dd", {}, button(owner && !browserGuest ? "Edit jobs" : "See jobs", () => p && openJobs(p.id), "link"))]),
+    // The person who made a project on the server can't leave it.
+    ...(v.server?.mine ? [] : [h("dt", {}, "Project"), h("dd", {}, leave)]),
   );
 }
 
@@ -549,6 +627,7 @@ let autoLeaving: string | null = null;
 /** The words of that note. */
 export function shutOutNote(v: GuestView, project: string): string {
   const host = v.host?.name?.trim() || "The host";
+  if (v.server) return v.deleted ? `${project} was deleted.` : `You're no longer in ${project}.`;
   return v.deleted ? `${host} stopped sharing ${project}.` : `${host} removed you from ${project}.`;
 }
 
@@ -658,6 +737,7 @@ function forgetBrowserRoom(room: string) {
     openingRoom = null;
   }
   const active = state.joined?.room === room;
+  void import("./components/libraryView").then((m) => m.forgetLibrary(room));
   forgetGuestRoom(room);
   if (state.selected === room) state.selected = null;
   if (active) {
@@ -692,12 +772,21 @@ function ackLine(p: Pending, v: GuestView): string {
   }
 }
 
+/** The host's app said this message didn't go: it stays until the person dismisses it. */
+export const notSent = (m: Pending) => m.ack?.status === "refused" || m.ack?.status === "failed";
+
 /** Messages still in the outbox, drawn as the guest's own with where each stands. */
 export function pendingTurns(p: Project): HTMLElement[] {
   const v = state.joined;
   if (!v || !isGuestIn(p.id)) return [];
-  return v.outbox.map((m) => {
-    const done = m.ack?.status === "refused" || m.ack?.status === "failed";
+  // One that didn't go shows in its channel, which the Channels panel marks.
+  return channelTurns(p.id, v.outbox).map((m) => {
+    const done = notSent(m);
+    // Waiting for the host's Approve, it can still be taken back.
+    const cancel = m.ack?.status === "held" && mayCancel("guest", v, browserGuest)
+      ? withContext(button("Cancel this message", () => void cancelMessage(p, m).then(refreshGuest), "link"), controlContext("Cancel this message", p))
+      : null;
+    if (cancel && isCancelling(m.id)) (cancel as HTMLButtonElement).disabled = true;
     return h(
       "div",
       { class: "msg me pending" },
@@ -709,7 +798,8 @@ export function pendingTurns(p: Project): HTMLElement[] {
         "div",
         { class: "working note" },
         ackLine(m, v),
-        done ? " · " : null,
+        done || cancel ? " · " : null,
+        cancel,
         done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: UiError) => toast(error.message)), "link") : null,
       ),
     );

@@ -176,7 +176,7 @@ pub(super) fn desk_prompt(
     thread: &str,
     project: &Project,
     message: &Event,
-) -> String {
+) -> Result<String> {
     let Event::Sent {
         id,
         author,
@@ -200,10 +200,12 @@ pub(super) fn desk_prompt(
         ""
     };
     let text = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
-    let text = preamble::with_context(context.as_deref(), &text);
-    format!(
+    let text = b.guest_images_for(project, author, &text)?;
+    // As a rendered ticket does: the bytes stay out of the shell argument, the files are listed.
+    let text = crate::chat::text_only(&preamble::with_context(context.as_deref(), &text));
+    Ok(format!(
         "[Yoke front desk · message {id}]\n        {name} wrote about {scope}. {guest}{help}\n        Triage this message only. Answer quick questions yourself in Markdown. For a direct         answer, write ~/.yoke/replies/{id}.md using a temporary file and atomic rename.\n        For work or deeper research, select one existing helper in this project's roster using         its swarm handle. Write the following two lines to ~/.yoke/replies/{id}.1.md using a         temporary file and atomic rename. Replace example-helper with that handle.\n\n        {HANDOFF}\n        {{\"helper\":\"example-helper\"}}\n\n        Yoke tickets the helper with the person's original message and publishes the dispatch         status. End your turn after leaving the handoff. Keep reports, timers, staffing,         reviews, and merges with the project lead.\n\n        [End Yoke front desk]\n{text}"
-    )
+    ))
 }
 
 impl Dispatch {
@@ -301,9 +303,15 @@ impl Threads {
             name: project.name.clone(),
             folder: project.folder.clone(),
             helper_reply: Some(reply_id.clone()),
+            storage: crate::storage::brief(b.store(), project)?,
             ..Scope::default()
         };
         let original = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
+        let Ok(original) = b.guest_images_for(project, author, &original) else {
+            return Ok(Some(
+                "Couldn't pass the picture on to the helper. Your request is still open.".into(),
+            ));
+        };
         let text = preamble::with_context(
             context.as_deref(),
             &format!("The front desk handed you the person's original request below. Write the answer in Yoke.\n\n{original}"),
@@ -965,6 +973,48 @@ mod tests {
     }
 
     #[test]
+    fn an_invited_persons_picture_reaches_the_front_desk_and_its_helper_as_a_file() {
+        let r = rig();
+        let p = r.project("box", "chef", "/work/chef");
+        r.review_replies();
+        let t = Threads::new(r.bridge.store().dir());
+        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        let guest = Author::guest("member-a", "Fran");
+        let text = "The mockup\n\n![Inbox](data:image/png;base64,aGVsbG8=)";
+        let Event::Sent { id, .. } = t
+            .send_intake_with(&r.bridge, &p.id, &p, text, None, &guest)
+            .unwrap()
+        else {
+            panic!("expected a recorded human ask")
+        };
+        let replies = r.dir.path().join(".yoke/replies");
+        fs::create_dir_all(&replies).unwrap();
+        let reply = progress(&id);
+        fs::write(replies.join(&reply.file), &reply.text).unwrap();
+        t.poll(&r.bridge, &p.id).unwrap();
+        let calls = r.calls();
+        let tickets: Vec<_> = calls.iter().filter(|args| args[0] == "ticket").collect();
+        assert_eq!(
+            (tickets[0][4].as_str(), tickets[1][4].as_str()),
+            ("desk", "fern")
+        );
+        for body in [&tickets[0][5], &tickets[1][5]] {
+            assert!(
+                !body.contains("aGVsbG8="),
+                "image bytes in a ticket: {body}"
+            );
+            let file = body
+                .lines()
+                .skip_while(|l| *l != "Attached:")
+                .nth(1)
+                .and_then(|l| l.strip_prefix("- "))
+                .unwrap_or_else(|| panic!("no attached file: {body}"));
+            assert_eq!(fs::read(file).unwrap(), b"hello");
+            let _ = fs::remove_file(file);
+        }
+    }
+
+    #[test]
     fn a_confirmed_handoff_preserves_the_original_request_and_does_not_redispatch() {
         let r = rig();
         let p = r.project("box", "chef", "/work/chef");
@@ -1286,6 +1336,45 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn a_message_handed_from_a_departed_desk_to_the_lead_keeps_its_chosen_id() {
+        let r = rig();
+        let p = r.project(LOCAL, "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        r.bridge.set_front_desk(&p, Some("desk")).unwrap();
+        let fails = r.dir.path().join("ticket-fails");
+        fs::write(
+            r.dir.path().join("ticket-hook"),
+            format!(
+                "if [ \"$5\" = desk ]; then echo 'ERR_KITCHEN unknown cook desk; available: sous, fern.' > '{0}'; else rm -f '{0}'; fi\n",
+                fails.display()
+            ),
+        )
+        .unwrap();
+        // Its channel is recorded under this id before it goes (`channels::send_placed`).
+        let chosen = crate::store::new_id();
+        let sent = t
+            .send_from_host(
+                &r.bridge,
+                &p.id,
+                &p,
+                None,
+                "What is the release status?",
+                None,
+                None,
+                &[],
+                true,
+                Some(chosen.clone()),
+            )
+            .unwrap();
+        assert!(
+            matches!(&sent, Event::Sent { id, .. } if *id == chosen),
+            "{sent:?}"
+        );
+        let tickets = r.calls().into_iter().filter(|a| a[0] == "ticket").count();
+        assert_eq!(tickets, 2, "the desk, then the lead");
     }
 
     #[test]

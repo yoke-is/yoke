@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { env } from 'cloudflare:test';
+import worker from '../src/index';
 import { signInPage } from '../src/sign-in';
 const config = { CLERK_ISSUER: 'https://clerk.yoke.test', CLERK_AUDIENCE: 'desktop-test', CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('clerk.yoke.test$').replace(/=+$/, '') };
 
@@ -110,5 +112,22 @@ describe('the sign-in page with a second Clerk instance', () => {
 
   it("refuses a second instance whose key names another host", () => {
     expect(signInPage({ ...both, CLERK_ALT_PUBLISHABLE_KEY: pk('clerk.other.test') }, { search: resume('https://clerk.next.test') }).status).toBe(503);
+  });
+});
+
+describe('where the page sends someone once Clerk is done', () => {
+  const live = { ...env, CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('clerk.yoke.test$').replace(/=+$/, '') };
+  const home = async (url: string) => {
+    const page = await worker.fetch(new Request(url), live);
+    expect(page.status, url).toBe(200);
+    return JSON.parse(/mountEmailPage\(window\.Clerk, (\{.*?\})\);/.exec(await page.text())![1]).home;
+  };
+  it("lands in the web app after signing up or in from yoke.is, with nothing to resume", async () => {
+    expect(await home('https://yoke.is/sign-up')).toBe('https://app.yoke.is/');
+    expect(await home('https://yoke.is/sign-in')).toBe('https://app.yoke.is/');
+  });
+  it('keeps the default on any other host', async () => {
+    expect(await home('https://relay-staging.yoke.is/sign-up')).toBe('https://yoke.is/');
+    expect(await home('https://app.yoke.is.evil.test/sign-in')).toBe('https://yoke.is/');
   });
 });

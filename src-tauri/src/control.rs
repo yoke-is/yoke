@@ -301,7 +301,7 @@ fn mentions(text: &str, name: &str) -> bool {
 /// Known limits: the first name is kept even when someone else in the room shares it, which the
 /// app would drop, and the app's CJK space-joining and script-change hyphens (`scriptRuns`) and
 /// its dropping of script-less letters (ʻokina) aren't ported, so those names don't match yet.
-fn handles(name: &str) -> Vec<String> {
+pub(crate) fn handles(name: &str) -> Vec<String> {
     let key = mention_key(name);
     let word = |c: char| {
         c.is_alphanumeric()
@@ -965,8 +965,7 @@ impl Control {
         };
         let mut out = Vec::new();
         for e in &events[from..] {
-            // Phones built before these variants can't decode them.
-            if matches!(e, Event::AgentChat { .. } | Event::Reaction { .. }) {
+            if crate::chat::stays_on_this_mac(e) {
                 continue;
             }
             out.push(self.out(
@@ -1318,7 +1317,7 @@ impl Host for AppHost {
         self.tell(
             &p,
             &format!(
-                "{actor} commented on {}:\n\n{text}\n\nPass it to whichever agent holds {bead}; they answer with `bd comment {bead}`, which shows on the card.",
+                "{actor} commented on {}:\n\n{text}\n\nPass it to whichever agent holds {bead}. Ask them to reply in a comment on that task in the project’s tracker.",
                 self.title(&p, bead)
             ),
         )
@@ -3631,6 +3630,28 @@ mod tests {
         let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
         assert_eq!(events.len(), 1, "the message goes, the reaction doesn't");
         assert_eq!(open(&c, events[0])["event"]["type"], "sent");
+    }
+
+    #[test]
+    fn yokes_notices_to_agents_are_not_sent_to_the_phone() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.thread.borrow_mut().push(sent(
+            "n",
+            "@fern task-1 (Ship it) is done.",
+            Author {
+                role: Role::Notice,
+                name: "Yoke".into(),
+                ..Author::default()
+            },
+        ));
+        h.thread
+            .borrow_mut()
+            .push(sent("human", "Public update", Author::default()));
+        let out = c.tick(&h);
+        let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
+        assert_eq!(events.len(), 1, "the message goes, the notice doesn't");
+        assert_eq!(open(&c, events[0])["event"]["id"], "human");
     }
 
     #[test]

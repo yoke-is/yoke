@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { askIn, markedBead, readingCard, readingMarker, readingsIn, type BeadFacts } from "./readingLogic";
+import { answerLine, askIn, choiceRefusal, markedBead, readingCard, readingMarker, readingsIn, type BeadFacts, type ReadingAnswer } from "./readingLogic";
 import type { ChatEvent } from "./thread";
 
 const A = "01MA2R7PVQZH4EQDN36ZJBBQ8H";
@@ -64,34 +64,71 @@ describe("askIn", () => {
 
 describe("readingCard", () => {
   it("shows both asks in their own words, held, under a bead the chat knows", () => {
-    const card = readingCard(ok, POST, thread, facts({ owner: () => "eng1" }))!;
+    const card = readingCard(ok, POST, 3_000, thread, facts({ owner: () => "eng1" }))!;
     expect(card.bead).toBe("yoke-7k2.6");
     expect([card.a, card.b].map((x) => x.found && x.text)).toEqual(["Make the export a CSV", "The export should be a PDF summary"]);
     expect([card.held, card.owner, card.closed]).toEqual([true, "eng1", null]);
   });
   it("shows a side whose message isn't in the thread as missing, not the agent's words", () => {
-    const card = readingCard(ok, POST, thread.filter((e) => e.id !== A), facts())!;
+    const card = readingCard(ok, POST, 3_000, thread.filter((e) => e.id !== A), facts())!;
     expect(card.a).toEqual({ id: A, found: false });
     expect(card.b.found).toBe(true);
   });
   it("says agents aren't held when the bead has no label", () => {
-    expect(readingCard(ok, POST, thread, facts({ held: new Set() }))!.held).toBe(false);
+    expect(readingCard(ok, POST, 3_000, thread, facts({ held: new Set() }))!.held).toBe(false);
   });
   it("draws no card for a marker it can't read or a bead the chat doesn't know", () => {
-    expect(readingCard(marker(`bead=task-7k2.6 a=msg-${A}`), POST, thread, facts())).toBeNull();
-    expect(readingCard(marker(`bead=task-9zz a=msg-${A} b=msg-${B}`), POST, thread, facts())).toBeNull();
-    expect(readingCard("No marker here", POST, thread, facts())).toBeNull();
+    expect(readingCard(marker(`bead=task-7k2.6 a=msg-${A}`), POST, 3_000, thread, facts())).toBeNull();
+    expect(readingCard(marker(`bead=task-9zz a=msg-${A} b=msg-${B}`), POST, 3_000, thread, facts())).toBeNull();
+    expect(readingCard("No marker here", POST, 3_000, thread, facts())).toBeNull();
   });
   it("closes once the agent resolves it, or once the bead is done", () => {
     const resolved: ChatEvent[] = [...thread, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ8M", at: 4_000, file: "r.md", text: `Agreed.\n<!-- yoke:resolved msg-${POST} -->` }];
-    expect(readingCard(ok, POST, resolved, facts())!.closed).toBe("resolved");
-    expect(readingCard(ok, POST, thread, facts({ column: () => "done" }))!.closed).toBe("done");
+    expect(readingCard(ok, POST, 3_000, resolved, facts())!.closed).toBe("resolved");
+    expect(readingCard(ok, POST, 3_000, thread, facts({ column: () => "done" }))!.closed).toBe("done");
     // A progress note doesn't settle it either.
     const noted: ChatEvent[] = [...thread, { type: "reply", id: B, at: 4_000, file: "n.md", seq: 2, is_final: false, text: `<!-- yoke:resolved msg-${POST} -->` }];
-    expect(readingCard(ok, POST, noted, facts())!.closed).toBeNull();
+    expect(readingCard(ok, POST, 3_000, noted, facts())!.closed).toBeNull();
     // A person can't close it by typing the marker.
     const typed: ChatEvent[] = [...thread, { type: "sent", id: "01MA2R7PVQZH4EQDN36ZJBBQ8N", at: 4_000, text: `<!-- yoke:resolved msg-${POST} -->`, to: "p", label: "AD" }];
-    expect(readingCard(ok, POST, typed, facts())!.closed).toBeNull();
+    expect(readingCard(ok, POST, 3_000, typed, facts())!.closed).toBeNull();
+  });
+});
+
+describe("an answered card", () => {
+  const given = (over: Partial<ReadingAnswer> = {}): ReadingAnswer => ({
+    id: "r1", message: POST, card_at: 3_000, bead: "yoke-7k2.6", a: A, b: B, choice: "pick_a", by: "Dan", at: 5_000, undone: null, waits: null, ...over,
+  });
+  const resolvedAt = (at: number): ChatEvent[] => [...thread, { type: "posted", id: "01MA2R7PVQZH4EQDN36ZJBBQ8M", at, file: "r.md", text: `<!-- yoke:resolved msg-${POST} -->` }];
+  const draw = (answers: ReadingAnswer[], events = thread, at = 3_000) => readingCard(ok, POST, at, events, facts(), answers)!;
+
+  it("is closed by its answer, and open again once that is taken back", () => {
+    expect(draw([given()]).closed).toBe("answered");
+    const undone = given({ undone: ["Dan", 7_000] });
+    expect([draw([undone]).closed, draw([undone]).answer?.id]).toEqual([null, "r1"]);
+    // The Concierge settled the card for that answer; only a later word settles it again.
+    expect(draw([undone], resolvedAt(6_000)).closed).toBeNull();
+    expect(draw([undone], resolvedAt(8_000)).closed).toBe("resolved");
+    expect(draw([undone, given({ id: "r2", at: 9_000 })]).closed).toBe("answered");
+  });
+  it("isn't answered by one for other asks, or by one from before it was flagged", () => {
+    expect(draw([given({ b: POST })]).answer).toBeNull();
+    expect(draw([given({ bead: "yoke-7k2" })]).answer).toBeNull();
+    expect(draw([given()], thread, 6_000).answer).toBeNull();
+  });
+  it("says what still waits, and never that agents know before they do", () => {
+    expect(answerLine(given(), false)).toBe("Dan chose Pick A. The Concierge was told.");
+    expect(answerLine(given({ waits: "notice" }), true)).toBe("Dan chose Pick A. Agents are told after Resume.");
+    expect(answerLine(given({ waits: "notice" }), false)).toBe("Dan chose Pick A. The Concierge hasn't been told yet.");
+    expect(answerLine(given({ waits: "label" }), false)).toContain("still held");
+    expect(answerLine(given({ undone: ["Dan", 6_000] }), false)).toBe("Dan took back Pick A. Work already done under it isn't undone.");
+    expect(answerLine(given({ undone: ["Dan", 6_000], waits: "notice" }), true)).toBe("Dan took back Pick A. Agents are told after Resume. Work already done under it isn't undone.");
+  });
+  it("can't pick an ask whose words aren't in the chat", () => {
+    const card = draw([], thread.filter((e) => e.id !== A));
+    expect(choiceRefusal(card, "pick_a", "x")).toBeTruthy();
+    expect([choiceRefusal(card, "pick_b", "x"), choiceRefusal(card, "agree", "x"), choiceRefusal(card, "keep_both", "")]).toEqual([undefined, undefined, undefined]);
+    expect(choiceRefusal(card, "agree", " ")).toBeTruthy();
   });
 });
 

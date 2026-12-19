@@ -53,6 +53,8 @@ interface SettingsData {
   auto_update: boolean;
   /** The percent of an account's limit at which running agents move to another; 0 is off. */
   switch_at: number;
+  /** Whether the watcher moves agents paused on a limit to another of the person's accounts. */
+  move_paused?: boolean;
   backlog_sweep: boolean;
   /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions, the host's own and their agents'. */
   agent_sessions?: boolean;
@@ -116,7 +118,7 @@ export function focusSettingsSection(label: string) {
 }
 
 /** The Settings screen; built once while open so typing survives re-renders. */
-export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => void, onAccountsRead?: (accounts: AccountView[], sequence: number) => void): HTMLElement {
+export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => void, onAccountsRead?: (accounts: AccountView[], sequence: number) => void, onMovePausedSaved?: (on: boolean) => void): HTMLElement {
   if (view) return view;
   const el = h("section", { class: "settings", "aria-label": "Settings" });
   view = el;
@@ -363,7 +365,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h("p", { class: "help" }, "Risk thresholds still apply to automatic deploys. Overrides replace this level’s defaults.")),
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
-    h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
+    h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. At YOLO, requests from people in your projects go to your agents without your Approve, including ones already waiting, except agents you set to another level. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
     h("div", { class: "row" }, autonomySave));
   let guidelinesLoaded = false;
   // The replacements table as edited; saved whole on each change.
@@ -513,6 +515,16 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       },
         percent ? `Yoke will move running agents at ${percent}% of an account's limit.` : "Yoke will move only agents already paused on a limit.",
         () => { switchSaving = false; });
+    });
+
+    const movePausedBox = h("input", { type: "checkbox", name: "move_paused" });
+    movePausedBox.checked = d?.move_paused ?? false;
+    movePausedBox.addEventListener("change", () => {
+      const on = movePausedBox.checked;
+      void save(async () => {
+        const saved = await call<boolean>("set_move_paused", { on });
+        onMovePausedSaved?.(saved);
+      }, on ? "Yoke will move agents paused on a limit to another of your accounts, unless their limit resets within 15 minutes." : "Agents paused on a limit stay paused until you move or resume them.");
     });
 
     const retireBox = h("input", { type: "checkbox", name: "auto_retire" });
@@ -708,7 +720,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         {},
         h("h2", {}, "Usage limits"),
         h("label", {}, "Move running agents to another of your accounts when theirs reaches ", switchAt),
-        settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name. Agents already paused on a limit move at any setting."),
+        h("label", { class: "check" }, movePausedBox, "Also move agents already paused on a limit"),
+        settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name, so a paused agent's queued tickets, however old, start again. On its own, Yoke lets an agent whose limit resets within 15 minutes wait for it instead, and resumes an agent on its own account once its limit has reset. To keep one agent paused, open its ⋯ menu and choose Keep paused on its limit."),
       ),
       macs.element,
       h(

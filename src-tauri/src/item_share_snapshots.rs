@@ -42,6 +42,9 @@ pub fn message_snapshot(target: &Target, title: String, text: String) -> Result<
         title: shared_text(&title),
         text: shared_text(&text),
         who: Vec::new(),
+        preview: None,
+        host: None,
+        names: Vec::new(),
         more: More::default(),
     })
 }
@@ -316,6 +319,9 @@ fn snapshot_from_beads(beads: &[Bead], target: &Target) -> Option<Snapshot> {
         title: shared_text(&bead.title),
         text,
         who: Vec::new(),
+        preview: None,
+        host: None,
+        names: Vec::new(),
         more: More {
             project: None,
             status: Some(col),
@@ -395,6 +401,12 @@ impl Publisher {
                 .into_iter()
                 .chain(self.rooms.earlier_item_share_room(&project))
                 .collect();
+            let people: Vec<String> = self
+                .rooms
+                .members(&project)
+                .into_iter()
+                .map(|member| member.name)
+                .collect();
             for (target, snapshot) in snapshots {
                 for (room, api) in &rooms {
                     if !may_send() {
@@ -404,7 +416,7 @@ impl Publisher {
                     // request. Failure keeps that value so a later pass can retry the snapshot.
                     let _ = self
                         .shares
-                        .refresh(&project, &target, &snapshot, room, api, may_send);
+                        .refresh(&project, &target, &snapshot, &people, room, api, may_send);
                 }
             }
         }

@@ -1,106 +1,150 @@
 {
-  "version": "0.1.26",
-  "source": "c224b15389a580ba8568c853bd7398ea98765ea9",
+  "version": "0.1.28",
+  "source": "e2e59e3f824e97994e777c462c2c3e1569c67ba9",
   "images": [
     {
-      "id": "move-live",
-      "file": "move-live.png",
-      "alt": "Share, for a project on Yoke’s test server, with Move to the live server",
+      "id": "guest-channels",
+      "file": "guest-channels.png",
+      "alt": "An invited person’s Channels panel, open on a private channel they are in",
       "steps": [
         {
-          "text": "A project shared on the test server says so in Share.",
-          "x": 49.4,
-          "y": 50.1
+          "text": "Only the channels this person can read are listed.",
+          "x": 26.3,
+          "y": 25.7
         },
         {
-          "text": "Move it to the live server. Everyone you let in keeps their access, with no new link.",
-          "x": 79.1,
-          "y": 52
+          "text": "The open channel shows only its own messages.",
+          "x": 53.7,
+          "y": 58.2
         }
       ]
     },
     {
-      "id": "inbox-needs-you",
-      "file": "inbox-needs-you.png",
-      "alt": "The Inbox, with what only you can do and the tasks that need you",
+      "id": "private-channels",
+      "file": "private-channels.png",
+      "alt": "Adding a private channel for two people, with one marked as needing the newest Yoke",
       "steps": [
         {
-          "text": "Only you can do: the steps no agent can take for you. Mark each one handled.",
-          "x": 29.3,
-          "y": 60.6
+          "text": "Only you and the people chosen can read what’s said here.",
+          "x": 26.2,
+          "y": 62.1
         },
         {
-          "text": "Tasks that need you, in all your projects. Click one to open it on its Board.",
-          "x": 58.8,
-          "y": 98.7
+          "text": "Choose who can read it.",
+          "x": 21.2,
+          "y": 48.1
+        },
+        {
+          "text": "Someone whose Yoke can’t read it yet is marked.",
+          "x": 29,
+          "y": 52.3
         }
       ]
     },
     {
-      "id": "epic-discussion",
-      "file": "epic-discussion.png",
-      "alt": "An epic’s panel, with its Discussion and the box to post in it",
+      "id": "channel-agents",
+      "file": "channel-agents.png",
+      "alt": "Changing which agents a channel holds, beside the list of that channel’s agents",
       "steps": [
         {
-          "text": "Every chat message about the epic, with its replies and the tasks filed from it.",
-          "x": 11.9,
+          "text": "Tick the agents this channel holds, then Save.",
+          "x": 21.2,
+          "y": 40
+        },
+        {
+          "text": "The panel lists only this channel’s agents.",
+          "x": 83.7,
+          "y": 24.6
+        }
+      ]
+    },
+    {
+      "id": "mention-menu",
+      "file": "mention-menu.png",
+      "alt": "The message box’s @ menu, with people, agents, chats and tasks in groups",
+      "steps": [
+        {
+          "text": "Type @, and what you can name is grouped by what it is.",
+          "x": 30.4,
+          "y": 7.1
+        },
+        {
+          "text": "Each row says what it is. Pick one, or keep typing to narrow the list.",
+          "x": 35.9,
+          "y": 12.3
+        }
+      ]
+    },
+    {
+      "id": "board-facets",
+      "file": "board-facets.png",
+      "alt": "The Board filtered to high-risk tasks, with the choice shown as a purple pill",
+      "steps": [
+        {
+          "text": "Filter by size, priority or risk.",
+          "x": 27.7,
           "y": 27.6
         },
         {
-          "text": "Write here to post in the project chat about this epic.",
-          "x": 50.7,
-          "y": 54.5
+          "text": "Each choice is a pill. Press × to drop it.",
+          "x": 58,
+          "y": 27.6
         }
       ]
     },
     {
-      "id": "board-kinds",
-      "file": "board-kinds.png",
-      "alt": "The Board’s Show row, with epics on dark cards among the tasks",
+      "id": "connect-linear",
+      "file": "connect-linear.png",
+      "alt": "Connecting a project’s Board to Linear, with the project or team to show",
       "steps": [
         {
-          "text": "Show epics, tasks or both.",
-          "x": 28.3,
-          "y": 8.7
+          "text": "Paste a Linear personal API key. It’s kept in this Mac’s Keychain.",
+          "x": 50,
+          "y": 45.4
         },
         {
-          "text": "Epics are dark cards, so they stand apart from their tasks.",
-          "x": 52.4,
-          "y": 30.7
+          "text": "Choose one project, or a whole team.",
+          "x": 50,
+          "y": 75.1
+        },
+        {
+          "text": "Your Beads tasks stay, and you can switch back.",
+          "x": 49.8,
+          "y": 27.4
         }
       ]
     },
     {
-      "id": "audit-fields",
-      "file": "audit-fields.png",
-      "alt": "A task’s audit log, with a priority change and who made it",
+      "id": "autonomy-from-settings",
+      "file": "autonomy-from-settings.png",
+      "alt": "An agent’s row, open, saying its autonomy is YOLO, from Settings",
       "steps": [
         {
-          "text": "A task’s audit log lists each change to its status, priority or assignee.",
-          "x": 12.7,
-          "y": 56.5
+          "text": "An agent with no level of its own follows Settings → Autonomy.",
+          "x": 72.9,
+          "y": 53.3
         },
         {
-          "text": "Each one says who made it and when.",
-          "x": 14.6,
-          "y": 51.2
+          "text": "To give one agent its own level, use its ⋯ menu.",
+          "x": 92.9,
+          "y": 34
         }
       ]
     },
     {
-      "id": "agent-requests",
-      "file": "agent-requests.png",
-      "alt": "The Inbox’s Requests to your agents, with Approve and Deny",
+      "id": "local-web",
+      "file": "local-web.png",
+      "alt": "The Project registry, with Local web’s Open Yoke and Open Plow",
       "steps": [
         {
-          "text": "A message from someone you invited waits here, saying who sent it and which agent it’s for.",
-          "x": 59.7,
-          "y": 55.6
+          "text": "Open this Mac’s projects in your browser.",
+          "x": 42.1,
+          "y": 89.7
         },
         {
-          "text": "Approve sends it to that agent. Deny tells them you declined it.",
-          "x": 85.9,
-          "y": 55.5
+          "text": "Label the project Local, Staging or Prod.",
+          "x": 36.3,
+          "y": 75.1
         }
       ]
     }

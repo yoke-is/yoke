@@ -2,6 +2,9 @@ import { encode as encodeBytes, parseKey, validId, seal, open } from './seal';
 import { parseInvitePath } from '../invitePath';
 import { BrowserStore, RoomChangedError, takeFallback, type RoomRecord, type Pending } from './store';
 import { askBody, isKeywrap, unwrap } from './keywrap';
+import { isLibrary, LibraryAsks, LIBRARY_OFFLINE, type LibraryAsk } from './library';
+import { channelRefusal, channelsView, readsDue, readsFrame, takeHandout, takePrivate } from './channels';
+import { GENERAL } from '../channelsLogic';
 import type { Member } from '../room';
 import type { Part } from '../canvas/canvasSync';
 import type { Seen } from '../canvas/presence';
@@ -11,13 +14,15 @@ const MEMBER_ASK_TIMEOUT = 20_000;
 const MEMBER_NO_ANSWER = "The host's Yoke didn't answer. It has to be open and online for this; try again.";
 const MEMBER_OWNER_ONLY = "Only an Owner can see who's here.";
 type MemberAck = { status?: unknown; reply?: unknown; error?: unknown };
+/** A connection that ends this soon after the host was told something may have lost it. */
+const READS_SURE = 10_000;
 const CANVAS_INBOX_MAX = 400;
 const canvasSealId = (part: Part) => part.id + '-' + part.part;
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const decode = (value: Uint8Array): unknown => JSON.parse(new TextDecoder().decode(value));
 
-function encodeSend({ text, context, cook }: Pending) {
-  return new TextEncoder().encode(JSON.stringify({ text, context: context || undefined, cook }));
+function encodeSend({ text, context, cook, channel }: Pending) {
+  return new TextEncoder().encode(JSON.stringify({ text, context: context || undefined, cook, channel }));
 }
 
 export function parseLink(link: string, defaultRelay: string, trusted: string[], strictRelay = false) {
@@ -73,6 +78,8 @@ export class GuestRoom {
   private heartbeat?: ReturnType<typeof setInterval>; private heard = 0; private sent = new Set<string>();
   private frames = Promise.resolve(); private rejoin = false; private recovered = false;
   private memberRequests = new Map<string, { key: Uint8Array; finish: (result: Member[] | Error) => void }>();
+  private library = new LibraryAsks();
+  private dmRelay = false; private readsLost = false;
   private canvasParts: Part[] = [];
   private canvasCursors = new Map<string, Seen>();
   private canvasResync = false;
@@ -132,6 +139,7 @@ export class GuestRoom {
         if (this.env.now() - this.heard >= 60000) ws.close();
         // A guest let in by the relay hears the host and never reconnects, so it asks again from here.
         else if (this.connected && this.waiting()) void this.ask().catch(() => {});
+        else void this.sayReads().catch(() => {});
         this.env.changed();
       }, 20000);
     } catch { this.retry(refresh); }
@@ -142,6 +150,8 @@ export class GuestRoom {
   }
   async closed(code: number, reason = '') {
     this.cancelMemberRequests();
+    this.library.disconnected();
+    if (Math.abs(this.env.now() - (this.record.reads_said ?? -Infinity)) < READS_SURE) this.readsLost = true;
     this.env.changed();
     if (this.stopped) return;
     // The key came: connect again at once, so the relay replays what came while waiting for it.
@@ -150,7 +160,7 @@ export class GuestRoom {
       try { await this.redeem(); this.retry(); } catch (e) { this.problem = (e as Error).message; this.env.changed(); } return;
     }
     if (code === 4005 || code === 4004 || code === 4003 || (code === 4001 && reason === 'unauthorized')) {
-      this.removed = true; this.deleted = code === 4005; this.left_org = code === 4004; this.env.changed(); return;
+      this.library.stop(); this.removed = true; this.deleted = code === 4005; this.left_org = code === 4004; this.env.changed(); return;
     }
     this.retry(code === 4002 || code === 4013);
   }
@@ -158,9 +168,12 @@ export class GuestRoom {
     if (this.stopped) return;
     if (f.type === 'hello') {
       this.connected = true; this.backoff = 1000; this.host = typeof f.host === 'string' ? f.host : null;
+      this.dmRelay = f.dm === true;
       const admitted = !!f.admitted; if (admitted && !this.record.admitted) this.sent.clear();
       let finishedJoin = false;
       if (!await this.save(record => {
+        // The host may have forgotten it with the last time this person was in.
+        if (admitted && !record.admitted) delete record.reads_said;
         record.admitted = admitted; record.access = f.access; record.member = f.member;
         if (f.access === 'viewer') for (const pending of record.outbox ?? []) {
           if (!pending.ack) pending.ack = { status: 'refused', error: 'Viewers can read this project but cannot send messages.' };
@@ -170,7 +183,7 @@ export class GuestRoom {
       })) return;
       if (this.record.access !== 'owner' || !this.record.admitted) this.cancelMemberRequests();
       if (finishedJoin) await this.env.persist();
-      await this.ask(); await this.flush(); this.env.changed();
+      await this.ask(); await this.flush(); await this.sayReads(); this.env.changed();
       if (!this.stopped && this.record.admitted && !this.waiting()) {
         this.canvasResync = true;
         this.env.canvasChanged?.(this);
@@ -186,12 +199,15 @@ export class GuestRoom {
       if (f.type === 'ack' && this.recovered && !this.stopped && await this.save()) this.settle();
       return;
     }
-    if (!['event', 'beads', 'agents', 'presence', 'ack'].includes(f.type)) return;
+    if (!['event', 'beads', 'agents', 'presence', 'ack', 'registry', 'dm', 'channel'].includes(f.type)) return;
     if (isKeywrap(String(f.body))) { await this.onKey(String(f.body), f.seq); return; }
     if (f.type === 'presence') {
       if (!this.waiting()) {
-        const opened = open(parseKey(this.record.key)!, 'host', f.type, this.record.room, f.body);
+        const key = parseKey(this.record.key)!;
+        if (isLibrary(String(f.body))) { this.library.take(key, this.record.room, this.record.member ?? '', f.body); this.hearHost(); return; }
+        const opened = open(key, 'host', f.type, this.record.room, f.body);
         if (opened.id === 'cursor') { this.onCanvasCursor(opened.plain); return; }
+        if (opened.id === 'host') this.library.heartbeat((decode(opened.plain) as { libraryUnicast?: unknown } | null)?.libraryUnicast === true);
       }
       this.hearHost(); this.env.changed(); return;
     }
@@ -201,15 +217,25 @@ export class GuestRoom {
     const saved = await this.save(record => {
       // Not readable yet. The relay replays from last_seq after the key comes.
       if (record.key_ask || (f.seq !== undefined && f.seq <= (record.last_seq ?? 0))) return;
-      const opened = open(parseKey(record.key)!, 'host', f.type, record.room, f.body);
-      const body = JSON.parse(new TextDecoder().decode(opened.plain));
-      if (f.type === 'event' && /^e\d+$/.test(opened.id)) (record.events ??= {})[opened.id] ??= body;
-      if (f.type === 'beads') record.beads = body;
-      if (f.type === 'agents') record.agents = body;
-      if (f.type === 'ack' && body.id === opened.id) {
-        const pending = record.outbox?.find(p => p.id === body.id);
-        if (pending) pending.ack = body.ack;
-        if (this.memberRequests.has(opened.id)) memberReply = { id: opened.id, ack: body.ack };
+      if (f.type === 'dm') {
+        if (!record.admitted || !takeHandout(record, this.host!, String(f.body))) return;
+      } else if (f.type === 'channel') takePrivate(record, String(f.body));
+      else {
+        const opened = open(parseKey(record.key)!, 'host', f.type, record.room, f.body);
+        const body = JSON.parse(new TextDecoder().decode(opened.plain));
+        if (f.type === 'registry') {
+          // Replay on every admission, independently of the chat cursor and host heartbeat.
+          if (record.admitted && !this.removed) { record.registry = body; applied = true; }
+          return;
+        }
+        if (f.type === 'event' && /^e\d+$/.test(opened.id)) (record.events ??= {})[opened.id] ??= body;
+        if (f.type === 'beads') record.beads = body;
+        if (f.type === 'agents') record.agents = body;
+        if (f.type === 'ack' && body.id === opened.id) {
+          const pending = record.outbox?.find(p => p.id === body.id);
+          if (pending) pending.ack = body.ack;
+          if (this.memberRequests.has(opened.id)) memberReply = { id: opened.id, ack: body.ack };
+        }
       }
       const shown = new Set(Object.values(record.events ?? {}).map(e => (e as { id?: string }).id));
       if (record.outbox) record.outbox = record.outbox.filter(p => p.ack?.status !== 'sent' || !shown.has(p.ack.message));
@@ -220,7 +246,8 @@ export class GuestRoom {
     if (saved && f.type === 'ack') this.settle();
     if (!saved || !applied) return;
     if (memberReply) this.receiveMemberReply(memberReply.id, memberReply.ack);
-    this.hearHost(); this.env.changed();
+    if (f.type !== 'registry' && f.type !== 'dm') this.hearHost();
+    this.env.changed();
   }
   /** Tells the bridge a join this connection finished needs it no longer: the key came and every
    * queued message reached the relay. The bridge stops this room, so a later call does nothing. */
@@ -276,7 +303,7 @@ export class GuestRoom {
     this.canvasCursors.clear();
     return batch;
   }
-  private async canvasSocket() {
+  private async roomSocket() {
     const ws = this.socket;
     if (!ws || !this.connected || this.waiting() || !await this.save()) return;
     if (ws === this.socket && ws.readyState === 1 && !this.removed && this.record.admitted && !this.waiting()) return ws;
@@ -285,7 +312,7 @@ export class GuestRoom {
     if (!Array.isArray(parts) || parts.length > CANVAS_INBOX_MAX || !parts.every(isCanvasPart)) {
       throw new Error('Invalid canvas parts.');
     }
-    const ws = await this.canvasSocket();
+    const ws = await this.roomSocket();
     if (!ws || ws !== this.socket) return;
     const key = parseKey(this.record.key)!;
     const canEdit = this.record.access === 'owner' || this.record.access === 'collaborator';
@@ -297,10 +324,21 @@ export class GuestRoom {
   }
   async sendCanvasCursor(cursor: unknown) {
     if (!isCanvasCursor(cursor)) throw new Error('Invalid canvas cursor.');
-    const ws = await this.canvasSocket();
+    const ws = await this.roomSocket();
     if (!ws || ws !== this.socket) return;
     const body = seal(parseKey(this.record.key)!, 'guest', 'presence', this.record.room, 'cursor', encode(cursor));
     ws.send(JSON.stringify({ v: 1, type: 'presence', body }));
+  }
+
+  /** Asks the host's app for its Library, waiting for a connection that is just starting. */
+  async askLibrary(ask: LibraryAsk) {
+    if (this.removed || this.stopped) throw new Error(LIBRARY_OFFLINE);
+    if (!this.record.admitted || this.waiting()) throw new Error('Wait for the host to let you in first.');
+    await this.library.ready();
+    const ws = await this.roomSocket();
+    if (!ws || ws !== this.socket || !this.record.member) throw new Error(LIBRARY_OFFLINE);
+    return this.library.ask(parseKey(this.record.key)!, this.record.room, this.record.member, ask,
+      body => ws.send(JSON.stringify({ v: 1, type: 'presence', body })));
   }
 
   async listMembers(): Promise<Member[]> {
@@ -393,10 +431,22 @@ export class GuestRoom {
     if (old) { this.rejoin = true; old.close(); }
     this.env.changed();
   }
-  async send(text: string, context?: unknown, cook?: string) {
+  /** Tells the host's app that this one can read private channels, at most every six hours. Tabs
+   * share the throttle in storage. */
+  private async sayReads() {
+    const due = (record: RoomRecord) => this.readsLost || readsDue(record, this.env.now());
+    if (!this.connected || !this.dmRelay || !this.host || !this.record.admitted || this.waiting() || !due(this.record)) return;
+    await this.save(record => {
+      if (!this.socket || !this.host || !record.member || !record.admitted || !due(record)) return;
+      this.socket.send(JSON.stringify(readsFrame(record, this.host)));
+      record.reads_said = this.env.now();
+      this.readsLost = false;
+    });
+  }
+  async send(text: string, context?: unknown, cook?: string, channel?: string) {
     if (!text.trim()) throw new Error('Say something first.');
     if (this.removed) throw new Error('The host removed you from this project.');
-    const pending: Pending = { id: crypto.randomUUID().replace(/-/g, ''), text, at: this.env.now(), ...(context ? { context } : {}), ...(cook ? { cook } : {}) };
+    const pending: Pending = { id: crypto.randomUUID().replace(/-/g, ''), text, at: this.env.now(), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(channel && channel !== GENERAL ? { channel } : {}) };
     const bytes = encodeSend(pending).length;
     if (pending.id.length + 4 + Math.ceil((bytes + 40) * 4 / 3) > 256 * 1024) throw new Error("That's too long to send in one message.");
     let refusal: string | undefined;
@@ -404,6 +454,7 @@ export class GuestRoom {
       if (record.key_ask) refusal = 'Wait for the host to let you in first.';
       else if (record.access === 'viewer') refusal = 'Viewers can read this project but cannot send messages.';
       else if (!record.admitted && (record.outbox?.length ?? 0) >= 20) refusal = 'Wait for the host to let you in before sending more.';
+      else if ((refusal = channelRefusal(record, channel, cook))) return;
       else (record.outbox ??= []).push(pending);
     })) throw new RoomChangedError();
     if (refusal) throw new Error(refusal);
@@ -426,10 +477,11 @@ export class GuestRoom {
     this.stopped = true;
     clearTimeout(this.timer); clearInterval(this.heartbeat);
     this.cancelMemberRequests();
+    this.library.stop();
     this.socket?.close(); this.socket = null; this.connected = false;
     this.takeCanvas();
   }
   /** The host's own name and photo, sent with their agents; null from a Yoke that doesn't (`shared_host` in guest.rs). */
   sharedHost() { const h = (this.record.agents as any)?.host; return typeof h?.name === 'string' && h.name.trim() ? { name: h.name as string, photo: h.photo as string | null } : null; }
-  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, ...record } = this.record; return { ...record, admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
+  view() { const { key_ask: _secret, key_token: _token, key_asked: _asked, join_id: _join, fallback: _fallback, channel_keys: _keys, sealed: _sealed, shared: _shared, reads_said: _said, registry, ...record } = this.record; return { ...record, ...(record.admitted && !this.waiting() && !this.removed && !this.deleted && !this.left_org && registry ? { registry } : {}), admitted: !!record.admitted && !this.waiting(), host: this.sharedHost(), channels: channelsView(this.record), connected: this.connected, host_online: this.connected && this.env.now() - this.hostSeen < 45000, removed: this.removed, deleted: this.deleted, left_org: this.left_org, problem: this.problem, outbox: this.record.outbox ?? [], omitted_beads: (this.record.beads as any)?.omitted ?? 0, omitted_open_beads: (this.record.beads as any)?.omitted_open ?? (this.record.beads as any)?.omitted ?? 0 }; }
 }

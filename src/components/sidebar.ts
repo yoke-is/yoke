@@ -6,7 +6,9 @@ import { controlContext, projectContext, withContext } from "../context";
 import { button, h, img } from "../dom";
 import { isRemoteAgent, kitchenLabel, type Project } from "../logic";
 import { ensureLights, lightOf } from "../statusLights";
-import { Bell, ChevronDown, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, Users } from "lucide";
+import { environments } from "../registryLogic";
+import { openRegistry } from "./projectRegistry";
+import { Bell, ChevronDown, FolderGit2, Inbox, Library, MessageCircle, PanelLeftClose, PanelLeftOpen, Plus, Users } from "lucide";
 import { hiddenAttention, hiddenText, type MenuProject } from "../projectMenuLogic";
 import { inboxBadge, inboxUnreadCount, mentionCounts, unreadCount } from "./inboxView";
 import { dmLists, openDm } from "../dm";
@@ -17,7 +19,7 @@ import { icon, iconButton, MemoryIcon } from "./icons";
 import { trashDialogButton } from "./trash";
 import { accountMenu } from "./accountMenu";
 import { withShortcut } from "../shortcuts";
-import { featuresIn, isGuestIn } from "../role";
+import { featuresIn, isGuestIn, onServer } from "../role";
 import { guestLeaveButton, openBrowserRoom } from "../guest";
 import { browserGuest } from "../platform";
 import { setSideCollapsed, sideCollapsed } from "./panes";
@@ -136,7 +138,7 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     }
     list.append(li);
   }
-  const sections = [peopleRow(navigate), browserGuest ? null : libraryRow(navigate), memoryRow()].filter((x): x is HTMLElement => !!x);
+  const sections = [peopleRow(navigate), libraryRow(navigate), memoryRow()].filter((x): x is HTMLElement => !!x);
   const switcher = rail ? null : projectSwitcher(navigate, list, rows);
   const nav = h(
     "nav",
@@ -162,6 +164,10 @@ export function sidebar(navigate: Navigate = (go) => go(), beforeCommand?: () =>
     rail ? null : projectSections(sections),
     switcher?.needs ?? null,
     h("div", { class: "grow" }),
+    selectedProject() && !onServer(state.selected) ? button([icon(FolderGit2), label("Project registry")], () => {
+      const project = selectedProject();
+      if (project) navigate(() => openRegistry(project));
+    }, "add") : null,
     ...(rail ? sections : []),
     accountMenu(),
   );
@@ -346,7 +352,8 @@ function initial(name: string): string {
 
 function subtitle(p: Project): string {
   const host = isGuestIn(p.id) && state.joined?.host?.name;
-  return p.subtitle?.trim() || (host ? `Shared by ${host}` : kitchenLabel(p));
+  const detail = p.subtitle?.trim() || (host ? `Shared by ${host}` : kitchenLabel(p));
+  return !isGuestIn(p.id) && p.storage ? environments[p.storage.environment ?? "local"] + " · " + detail : detail;
 }
 
 /** Name and subtitle in place of the row, in its own type; Enter or clicking away saves,

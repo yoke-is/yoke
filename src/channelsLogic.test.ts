@@ -1,5 +1,6 @@
+import { channelGoneLine } from "./channelsLogic";
 import { describe, expect, it } from "vitest";
-import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelOf, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
+import { channelTag, splitChannelTags, GENERAL, ONLY_GENERAL, channelAgent, channelAgentsLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, inChannel, readChannels, shownChannel, waitingByChannel, type ChannelsView } from "./channelsLogic";
 
 const launch = { id: "c-launch", name: "launch", at: 2 };
 const design = { id: "c-design", name: "design", at: 3 };
@@ -68,6 +69,16 @@ describe("channels", () => {
     expect(channelAgentsLine(v.channels[0], [])).toBe("");
   });
 
+  it("gives a message naming no one to one of the channel's agents still in the project", () => {
+    const cooks = [{ name: "app" }, { name: "rev" }, { name: "ops" }];
+    expect(channelAgent(["rev", "ops"], cooks)?.name).toBe("rev");
+    expect(channelAgent(["rev", "ops"], cooks, "ops")?.name).toBe("ops");
+    // One that asked its question outside the channel doesn't catch what is said in it.
+    expect(channelAgent(["rev", "ops"], cooks, "app")?.name).toBe("rev");
+    expect(channelAgent(["gone", "ops"], cooks)?.name).toBe("ops");
+    expect(channelAgent(["gone"], cooks)).toBeUndefined();
+  });
+
   it("says who a channel is for: nothing for everyone, else you and the people chosen", () => {
     const v = readChannels({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "plans", at: 1, people: ["m1", 4, "gone"] }, { id: "c2", name: "me", at: 2, people: [] }], placed: {} })!;
     expect(v.channels[1].people).toEqual(["m1", "gone"]);
@@ -75,5 +86,33 @@ describe("channels", () => {
     expect(channelPeopleLine(v.channels[0], people)).toBeNull();
     expect(channelPeopleLine(v.channels[1], people)).toEqual({ short: "for you + 2", full: "you, Bo and someone who left" });
     expect(channelPeopleLine(v.channels[2], people)).toEqual({ short: "for you", full: "you" });
+  });
+
+  it("reads a channel's written name back as that channel, the longest name first", () => {
+    const named = [...ONLY_GENERAL.channels, design, { id: "c-dr", name: "Design review", at: 4 }, { id: "c-cpp", name: "c++ (old)", at: 5 }];
+    for (const c of named) expect(splitChannelTags(`see ${channelTag(c.name)}, ok`, named)).toEqual([{ text: "see " }, { text: channelTag(c.name), channel: c.id }, { text: ", ok" }]);
+    const twin = { id: "c-dr2", name: "design-review", at: 6 };
+    expect(splitChannelTags("see #Design-review", [...named, twin])).toEqual([{ text: "see #Design-review" }]);
+    expect(splitChannelTags("#design-review.", named).map((r) => r.channel)).toEqual(["c-dr", undefined]);
+    for (const plain of ["#designer", "#design-system", "a#design", "pull/#design", "design", "#1627"]) expect(splitChannelTags(plain, named)).toEqual([{ text: plain }]);
+  });
+
+  it("names a private channel's people whose Yoke can't read it", () => {
+    const people = [{ id: "m1", label: "Bo", old: true }, { id: "m2", label: "Cy", old: true }, { id: "m3", label: "Di" }];
+    const of = (...ids: string[]) => channelOldLine({ id: "c", name: "plans", at: 1, people: ids }, people);
+    expect(of("m1", "m3")).toBe("Bo can't read this until they open this project in the newest Yoke for Mac.");
+    expect(of("m1", "m2")).toBe("Bo and Cy can't read this until they open this project in the newest Yoke for Mac.");
+    expect(of("m3")).toBeNull();
+    expect(channelOldLine({ id: "c", name: "all", at: 1 }, people)).toBeNull();
+  });
+
+  it("names the agents a channel holds that have left the project", () => {
+    const cooks = [{ name: "app" }];
+    const of = (agents?: string[]) => channelGoneLine({ id: "c", name: "room", at: 1, ...(agents ? { agents } : {}) }, cooks);
+    expect(of()).toBeNull();
+    expect(of(["app"])).toBeNull();
+    expect(of(["app", "dev"])).toBe("dev isn't in this project any more.");
+    expect(of(["dev", "app", "rev"])).toBe("dev and rev aren't in this project any more.");
+    expect(of(["dev", "rev", "ops"])).toBe("dev, rev and ops aren't in this project any more.");
   });
 });

@@ -53,6 +53,8 @@ pub enum Approval {
     ApprovedBy { name: String },
     /// A person pressed Deny.
     DeniedBy { name: String },
+    /// The request was dropped unanswered: `name` removed its sender, or the sender stopped waiting.
+    WithdrawnBy { name: String },
     /// Waiting for the owner's Approve or Deny.
     Pending,
 }
@@ -73,7 +75,7 @@ pub enum Credential {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Actor {
     pub name: String,
-    /// "person" or "agent".
+    /// "person", "agent", or "yoke" for Yoke's own notices.
     pub kind: String,
     /// A person's room member id, when they are in the project's room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84,10 +86,10 @@ impl Actor {
     pub fn person(a: &Author) -> Actor {
         Actor {
             name: a.name.clone(),
-            kind: if a.role == Role::Agent {
-                "agent"
-            } else {
-                "person"
+            kind: match a.role {
+                Role::Agent => "agent",
+                Role::Notice => "yoke",
+                _ => "person",
             }
             .into(),
             id: (!a.id.is_empty()).then(|| a.id.clone()),
@@ -233,7 +235,7 @@ fn last_line(f: &mut fs::File) -> io::Result<Vec<u8>> {
 }
 
 /// The host's name, from `config.json`: Accountable for every project they host.
-fn host_name(app_dir: &Path) -> Option<String> {
+pub(crate) fn host_name(app_dir: &Path) -> Option<String> {
     let c: Config = read_json(&app_dir.join("config.json")).ok().flatten()?;
     let name = c.user_name.trim();
     (!name.is_empty()).then(|| name.to_string())
@@ -410,14 +412,21 @@ pub fn from_event(e: &Event) -> Fact {
             ..
         } => {
             let agent = agent_of(cook);
+            let notice = author.role == Role::Notice;
+            let (kind, did) = if notice {
+                ("notice", "told")
+            } else {
+                ("message", "asked")
+            };
             let mut f = Fact::new(
                 *at,
-                "message",
-                format!("{} asked {agent} in {to}", author.name),
+                kind,
+                format!("{} {did} {agent} in {to}", author.name),
                 Actor::person(author),
             );
             f.agent = Some(agent);
-            f.requester = Some(author.name.clone());
+            // Yoke's notice is no one's request.
+            f.requester = (!notice).then(|| author.name.clone());
             // The host asks their own agents; a request from anyone else goes through the gate,
             // which enters its own approval.
             f.approval = (author.role == Role::Host).then_some(Approval::NotRequired);
@@ -861,6 +870,33 @@ mod tests {
             ("bot", "DROdio", Some("bot:b1"))
         );
         assert_eq!(e.output.as_deref(), Some(hash("hello").as_str()));
+    }
+
+    #[test]
+    fn yokes_notice_to_an_agent_is_entered_as_yoke_telling_it_not_as_anyones_request() {
+        let e = Event::Sent {
+            id: "n".into(),
+            at: 1,
+            text: "@fern task-1 (Ship it) is done.".into(),
+            to: "p".into(),
+            label: "fern".into(),
+            cook: Some("fern".into()),
+            context: None,
+            author: Author {
+                role: Role::Notice,
+                name: "Yoke".into(),
+                ..Author::default()
+            },
+            ticket: Some("t1".into()),
+            group_id: None,
+            unwatched: true,
+        };
+        let f = from_event(&e);
+        assert_eq!(
+            (f.kind.as_str(), f.action.as_str(), f.actor.kind.as_str()),
+            ("notice", "Yoke told fern in p", "yoke")
+        );
+        assert_eq!((f.agent.as_deref(), f.requester), (Some("fern"), None));
     }
 
     #[test]

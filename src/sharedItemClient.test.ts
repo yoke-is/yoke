@@ -2,6 +2,7 @@
 // The shared item page's own script, run on the page the relay serves: where its Open in app button
 // sits, and where it goes for each kind of reader.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { chatMarkdownCases, chatMarkdownShape } from "./chatMarkdownShape";
 
 // The relay inlines the script as text; here the page is built without it and the script run apart.
 vi.mock("../relay/src/shared-item-client.js", () => ({ default: "" }));
@@ -29,6 +30,8 @@ const calls: { url: string; method: string; token: string | null }[] = [];
 /** Every request the page made: where, how, and its body. */
 const requests: { url: string; method: string; body: string | undefined }[] = [];
 let linkKey: CryptoKey;
+/** The page the relay served, its scripts included. */
+let served = "";
 
 /** The snapshot the link holds, when a test shares something other than `item`. */
 let snapshot: Record<string, unknown> | null = null;
@@ -59,6 +62,9 @@ async function open(webApp = WEB) {
     return answer ? answer(token) : new Response(JSON.stringify({ sealed: seal }), { status: 200 });
   }));
   (globalThis as { __seal?: string }).__seal = seal;
+  // The relay puts the renderer ahead of the script; run apart, the script finds it as a global.
+  served = page;
+  (globalThis as { redactedParts?: unknown }).redactedParts = (await import("./redactedText")).redactedParts;
   await vi.importActual("../relay/src/shared-item-client.js");
 }
 
@@ -142,7 +148,7 @@ it("a reader signed in here with an account that isn't a member still gets the a
   await open();
   await vi.waitFor(() => expect(link("Open in browser")).toBeDefined());
   signIn(link("Open in browser")!);
-  await vi.waitFor(() => expect(status()).toBe("This account isn't a project member, so it can't open this item in the browser."));
+  await vi.waitFor(() => expect(status()).toBe("This account isn't a member of this project. Ask a project member to add you."));
   expect([...document.querySelectorAll("nav a")].map((a) => a.textContent)).toEqual(["Open in app"]);
   expect(link("Open in app")!.getAttribute("href")).toBe("yoke://shared-item?" + target);
 });
@@ -538,7 +544,7 @@ it("lays out an epic's tasks by status, as its panel does", async () => {
 it("shows a snapshot from an earlier Yoke as before, with its status in its words", async () => {
   snapshot = { ...item, text: "In progress\n\nOne selected item." };
   await open();
-  await vi.waitFor(() => expect(document.querySelector("article")!.textContent).toBe("In progress\n\nOne selected item."));
+  await vi.waitFor(() => expect([...document.querySelectorAll("article p")].map((p) => p.textContent)).toEqual(["In progress", "One selected item."]));
   expect(document.querySelector(".item-pill, .details, .lanes")).toBeNull();
   expect(document.querySelector(".banner .project")!.textContent).toBe("");
 });
@@ -736,7 +742,7 @@ it("the sign-in tab, kept open after the hand-off, answers each ask with a fresh
   item.postMessage({ done: { links: [], note: "", reply: true } });
   await vi.waitFor(() => expect(document.querySelector("h1")!.textContent).toBe("Signed in"));
   // The member who can reply there is told this tab keeps them signed in.
-  expect(document.querySelector('[role="status"]')!.textContent).toBe("Return to the shared item tab. Keep this tab open while you reply.");
+  expect(document.querySelector('[role="status"]')!.textContent).toBe("Return to the shared item tab to reply there. Keep this tab open while you reply.");
   item.postMessage({ ask: "one" });
   await vi.waitFor(() => expect(heard.at(-1)).toEqual({ ask: "one", fresh: "second" }));
   item.postMessage({ ask: "two" });
@@ -758,7 +764,7 @@ it("the sign-in tab, kept open after the hand-off, answers each ask with a fresh
 
 it("the sign-in tab asks only a reader who can reply to keep it open", async () => {
   const { tab, item } = await signInTab(ROOM, ["first"]);
-  const note = "This account isn't a project member, so it can't open this item in the browser.";
+  const note = "This account isn't a member of this project. Ask a project member to add you.";
   try {
     item.postMessage({ done: { links: [], note } });
     await vi.waitFor(() => expect(document.querySelector('[role="status"]')!.textContent).toBe(note));
@@ -882,4 +888,190 @@ it("draws task references and @-mentions together, each as its own pill", async 
   ]);
   expect(article.textContent).toContain("@Mary stays words");
   expect(article.textContent).toContain("@Mary-yoke-7k2.4.");
+});
+
+it("tells a reader who signed in with an account that isn't a member so in the sign-in tab, with no link to open the item", async () => {
+  const { tab, item } = await signInTab(ROOM, ["first"]);
+  try {
+    // The item tab offers Open in app to anyone, but a non-member's Yoke would open nothing.
+    item.postMessage({ done: { links: [{ label: "Open in app", href: "yoke://shared-item?" + target }], note: "", reply: false } });
+    await vi.waitFor(() => expect(document.querySelector('[role="status"]')!.textContent)
+      .toBe("This account isn't a member of this project. Ask a project member to add you."));
+    expect(document.querySelector("h1")!.textContent).toBe("Signed in");
+    expect(document.querySelectorAll("nav a")).toHaveLength(0);
+  } finally {
+    tab.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: false }));
+    item.close();
+  }
+});
+
+it("a member who signs in is told in the sign-in tab to reply in the item tab, with the item's links", async () => {
+  const { tab, item } = await signInTab(ROOM, ["first"]);
+  try {
+    item.postMessage({ done: { links: [{ label: "Open in app", href: "yoke://shared-item?" + target }], note: "", reply: true } });
+    await vi.waitFor(() => expect(document.querySelector('[role="status"]')!.textContent)
+      .toBe("Return to the shared item tab to reply there, or open the item in Yoke. Keep this tab open while you reply."));
+    expect([...document.querySelectorAll("nav a")].map((a) => a.textContent)).toEqual(["Open in app"]);
+  } finally {
+    tab.dispatchEvent(Object.assign(new Event("pagehide"), { persisted: false }));
+    item.close();
+  }
+});
+
+it("hands the sign-in tab where a non-member stands once the relay says, not before", async () => {
+  let answer: (r: Response) => void = () => {};
+  const standing = new Promise<Response>((resolve) => { answer = resolve; });
+  answers = [(t) => (t ? notMember() : new Response(JSON.stringify({ sealed: (globalThis as { __seal?: string }).__seal }), { status: 200 })), notMember, () => standing as unknown as Response];
+  await open();
+  await vi.waitFor(() => expect(link("Open in browser")).toBeDefined());
+  const id = /^\/s\/auth\/([0-9a-f]{32})$/.exec(link("Open in browser")!.getAttribute("href")!)![1];
+  const tab = new BroadcastChannel("yoke-item-share:" + id);
+  const handoff: { note?: unknown }[] = [];
+  tab.addEventListener("message", (event) => event.data?.done && handoff.push(event.data.done));
+  tab.postMessage({ token: sessionToken(60) });
+  await new Promise((r) => setTimeout(r, 30));
+  expect(handoff).toHaveLength(0);
+  answer(json({ status: "requested" })());
+  await vi.waitFor(() => expect(handoff).toHaveLength(1));
+  expect(handoff[0].note).toBe("Requested: the owners will see it in Yoke.");
+  tab.close();
+});
+
+it("shows the item's Markdown as the app does: paragraphs, lists, bold, code and ARCI letters, with its pills inside", async () => {
+  snapshot = {
+    ...item,
+    kind: "message",
+    id: "turn-1",
+    text: [
+      "**Already done:**",
+      "- I paused yoke-7k2.4, the relay piece.",
+      "- [R] @finch and [C] @Mary are back at work.",
+      "",
+      "## Next",
+      "1. Run `npm test` *first*",
+      "2. Then read [the docs](https://yoke.is/docs)",
+      "",
+      "```",
+      "const a = '**not bold** [R] @finch';",
+      "```",
+      "<img src=x onerror=alert(1)> stays words, as does [A] ship [B] wait.",
+    ].join("\n"),
+    refs: [{ id: "yoke-7k2.4", epic: false, status: "in_progress", priority: 1 }],
+    mentions: [{ name: "finch", agent: "claude" }, { name: "Mary" }],
+  };
+  await open();
+  const article = document.querySelector("article")!;
+  await vi.waitFor(() => expect(article.querySelector("ul")).not.toBeNull());
+  expect(article.querySelector("p strong")!.textContent).toBe("Already done:");
+  const bullets = [...article.querySelectorAll("ul li")];
+  expect(bullets.map((li) => li.textContent)).toEqual(["I paused task-7k2.4P1, the relay piece.", "R @finch and C M@Mary are back at work."]);
+  expect(bullets[0].querySelector("a.bead-pill")).not.toBeNull();
+  expect([...bullets[1].querySelectorAll(".arci")].map((a) => [a.textContent, a.className, a.getAttribute("title")]))
+    .toEqual([["R", "arci arci-r", "Responsible"], ["C", "arci arci-c", "Consulted"]]);
+  expect(bullets[1].querySelectorAll(".mention")).toHaveLength(2);
+  expect(article.querySelector(".md-heading")!.textContent).toBe("Next");
+  const steps = [...article.querySelectorAll("ol li")];
+  expect(steps[0].querySelector("code")!.textContent).toBe("npm test");
+  expect(steps[0].querySelector("em")!.textContent).toBe("first");
+  const docs = steps[1].querySelector<HTMLAnchorElement>("a.md-link")!;
+  expect([docs.textContent, docs.getAttribute("href"), docs.rel]).toEqual(["the docs", "https://yoke.is/docs", "noopener noreferrer"]);
+  // A code block keeps its words as written: no bold, no pills.
+  expect(article.querySelector("pre code")!.textContent).toBe("const a = '**not bold** [R] @finch';");
+  expect(article.querySelector("pre strong, pre .arci, pre .mention")).toBeNull();
+  // The words never become HTML, and [A] not before a mention stays text.
+  expect(article.querySelector("img")).toBeNull();
+  expect(article.lastElementChild!.textContent).toBe("<img src=x onerror=alert(1)> stays words, as does [A] ship [B] wait.");
+});
+
+it("links only to https addresses", async () => {
+  snapshot = { ...item, text: "[run](javascript:alert(1)) and [plain](http://example.test)" };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article p")).not.toBeNull());
+  expect(document.querySelector("article a")).toBeNull();
+  expect(document.querySelector("article p")!.textContent).toBe("[run](javascript:alert(1)) and [plain](http://example.test)");
+});
+
+it("reads a heading with a long run of spaces at once, and takes off only its closing #s", async () => {
+  snapshot = { ...item, text: ["## Plan ##", "# C# notes", "#" + " ".repeat(30000) + "x" + " ".repeat(30000) + "y"].join("\n") };
+  const started = performance.now();
+  await open();
+  await vi.waitFor(() => expect(document.querySelectorAll("article .md-heading")).toHaveLength(3));
+  expect(performance.now() - started).toBeLessThan(2000);
+  const headings = [...document.querySelectorAll("article .md-heading")].map((h) => h.textContent!.replace(/ +/g, " "));
+  expect(headings).toEqual(["Plan", "C# notes", "x y"]);
+});
+
+const E0 = "\uE000", E1 = "\uE001";
+
+it.each(["floor", "full"])("draws what the host's Mac hid as blurs when the item says %s, with nothing under them", async (level) => {
+  snapshot = {
+    ...task, level, title: `Rotate ${E0}s24${E1} today`, project: `Acme ${E0}n8${E1}`, labels: [`ui`, `${E0}e12${E1}`],
+    text: `Mail ${E0}e12${E1} or call \`${E0}p16${E1}\`, see [${E0}n8${E1}'s notes](https://example.test/notes), and an unended ${E0}a4`,
+  };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article .redacted")).not.toBeNull());
+  const blurs = [...document.querySelectorAll<HTMLElement>(".redacted")].map((b) => [b.dataset.kind, b.getAttribute("aria-label"), b.textContent!.length]);
+  expect(blurs).toEqual([
+    ["n", "Hidden name", 8],
+    ["s", "Hidden key", 24],
+    ["e", "Hidden email", 12],
+    ["e", "Hidden email", 12],
+    ["p", "Hidden phone number", 16],
+    ["n", "Hidden name", 8],
+    ["a", "Hidden street address", 4],
+  ]);
+  expect(document.querySelector("article code .redacted")).not.toBeNull();
+  expect(document.querySelector("article a.md-link .redacted")).not.toBeNull();
+  expect(document.body.textContent).not.toMatch(/[\uE000\uE001]/);
+  expect(document.querySelector("h1")!.textContent).toBe(`Rotate ${"\u2007".repeat(24)} today`);
+});
+
+it("shows placeholder characters as they are in an item that hides nothing, so no one can forge a blur", async () => {
+  snapshot = { ...item, text: `Not hidden: ${E0}e12${E1}` };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article")!.textContent).toContain(`${E0}e12${E1}`));
+  expect(document.querySelector(".redacted")).toBeNull();
+});
+
+it("serves the app's own renderer ahead of the page's script", async () => {
+  await open();
+  const { redactedParts } = await import("./redactedText");
+  expect(served).toContain(`const redactedParts = ${redactedParts.toString()};`);
+});
+
+it.each(chatMarkdownCases)("draws the chat Markdown case '$name' as the app does, or as the case says the page differs", async (c) => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: c.text };
+  await open();
+  const article = document.querySelector("article")!;
+  await vi.waitFor(() => expect(chatMarkdownShape(article.children)).toEqual(c.sharedPage?.shape ?? c.shape));
+});
+
+it("links a bare https address without the punctuation after it, and leaves http and code alone", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: "Read https://yoke.is/docs/(intro). Not http://yoke.is or `https://yoke.is/x`, nor a.https://yoke.is." };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article a.md-link")).not.toBeNull());
+  const links = [...document.querySelectorAll<HTMLAnchorElement>("article a")];
+  expect(links.map(a => [a.textContent, a.getAttribute("href"), a.target, a.rel])).toEqual([
+    ["https://yoke.is/docs/(intro)", "https://yoke.is/docs/(intro)", "_blank", "noopener noreferrer"],
+  ]);
+  expect(document.querySelector("article p")!.textContent).toContain("(intro). Not http://yoke.is");
+});
+
+it("draws a table's header, rows and alignment, its cells' Markdown inline", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: "| Name | Count |\n|:---|---:|\n| **a** \\| b | 2 |\n| c |\nafter" };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article .markdown-table")).not.toBeNull());
+  const table = document.querySelector("article .markdown-table table")!;
+  const cells = (tag: string) => [...table.querySelectorAll(tag)].map(c => [c.textContent, c.className]);
+  expect(cells("th")).toEqual([["Name", "md-align-left"], ["Count", "md-align-right"]]);
+  expect(cells("td")).toEqual([["a | b", "md-align-left"], ["2", "md-align-right"], ["c", "md-align-left"], ["", "md-align-right"], ["after", "md-align-left"], ["", "md-align-right"]]);
+  expect(table.querySelector("td strong")!.textContent).toBe("a");
+});
+
+// A trim that rescans the address per bracket runs past the test's timeout here.
+it("trims a long run of brackets after a bare address, and never links one carrying a redaction", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: `https://yoke.is/a${")".repeat(50_000)} and https://yoke.is/?k=\uE000s30\uE001` };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article a.md-link")).not.toBeNull());
+  expect([...document.querySelectorAll("article a")].map(a => a.getAttribute("href"))).toEqual(["https://yoke.is/a", "https://yoke.is/?k="]);
 });
