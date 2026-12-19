@@ -896,3 +896,15 @@ fn nothing_from_a_start_can_pass_as_a_flag() {
     assert_eq!(body(&c.ask("f-ok", "agent.start", ok))["ok"], true);
     c.ask("s", "stop", json!({}));
 }
+
+#[test]
+fn agents_get_the_login_path_else_the_nodes_own_then_the_tools() {
+    // A shell the node doesn't ask keeps the node's own PATH first.
+    assert_eq!(
+        super::agents_path("/usr/bin/false", "/stub:/usr/bin", "/k:/usr/bin"),
+        "/stub:/usr/bin:/k"
+    );
+    // A login shell's PATH comes first: here sh, which prints the PATH it was given.
+    let p = super::agents_path("/bin/sh", "/from-node:/usr/bin:/bin", "/k");
+    assert!(p.ends_with(":/k") && p.contains("/usr/bin"), "{p}");
+}
