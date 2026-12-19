@@ -356,3 +356,28 @@ describe("an invited person's Channels panel", () => {
     app.state.joined = null;
   });
 });
+
+describe("whether a channel is for chosen people", () => {
+  const read = async (project: string, channels: unknown[]) => {
+    app.call.mockImplementationOnce(async () => ({ channels, placed: {} }));
+    panel.channelsOf(project);
+    await flush();
+  };
+
+  it("says so only for a channel with people chosen, not for one of chosen agents, one for everyone, or General", async () => {
+    await read("fc1", [
+      general,
+      { id: "c-people", name: "people", at: 1, people: ["m-1"] },
+      { id: "c-agents", name: "agents", at: 2, agents: ["dragon"] },
+      { id: "c-both", name: "both", at: 3, agents: ["dragon"], people: ["m-1"] },
+      { id: "c-open", name: "open", at: 4 },
+    ]);
+    expect(["general", "c-people", "c-agents", "c-both", "c-open"].map((id) => panel.forChosenPeople("fc1", id))).toEqual([false, true, false, true, false]);
+  });
+
+  it("says no for a channel it doesn't know, and for a project whose channels weren't read", async () => {
+    await read("fc2", [general, { id: "c-people", name: "people", at: 1, people: ["m-1"] }]);
+    expect(panel.forChosenPeople("fc2", "c-gone")).toBe(false);
+    expect(panel.forChosenPeople("fc-unread", "c-people")).toBe(false);
+  });
+});

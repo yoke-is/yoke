@@ -100,9 +100,9 @@ export function currentChannel(project: string): string {
   return shownChannel(known(project) ?? ONLY_GENERAL, chosen.get(project));
 }
 
-/** The channel on screen when it holds only some of the project's agents; null when it holds every one. */
-export function limitedChannel(project: string): { name: string; agents: string[] } | null {
-  const current = currentChannel(project);
+/** The channel (by default the one on screen) when it holds only some of the project's agents; null
+ *  when it holds every one. */
+export function limitedChannel(project: string, current = currentChannel(project)): { name: string; agents: string[] } | null {
   const c = known(project)?.channels.find((x) => x.id === current);
   return c?.agents ? { name: c.name, agents: c.agents } : null;
 }
@@ -111,6 +111,19 @@ export function limitedChannel(project: string): { name: string; agents: string[
 export function channelTurns<T extends { id: string; posted?: boolean }>(project: string, turns: readonly T[]): T[] {
   const view = channelsOf(project);
   return inChannel(turns, view, shownChannel(view, chosen.get(project)));
+}
+
+/** The channel message `key` (a message id, or a reply's `id#n`) is in, reading the channels first
+ *  when they weren't yet; null when they can't be read. */
+export async function channelOfMessage(project: string, key: string): Promise<string | null> {
+  if (!views.has(project)) await loadChannels(project);
+  const view = views.get(project);
+  return view ? channelOf({ id: key.split("#")[0] }, view) : null;
+}
+
+/** Whether channel `id`, as last read, is for chosen people: what is said there is theirs alone. */
+export function forChosenPeople(project: string, id: string): boolean {
+  return !!views.get(project)?.channels.find((c) => c.id === id)?.people;
 }
 
 /** Record where a message just sent went, so the chat shows it there before the next read. */

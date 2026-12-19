@@ -133,11 +133,12 @@ pub struct Welcome {
     pub key: Option<String>,
 }
 
-/// Whether `w` can come from the node pinned as `pinned`. Only a key shown and different from
-/// the pin says it can't: until a key is pinned there is nothing to compare, and for a node that
-/// shows none SSH has already checked which Mac it reached.
+/// Whether `w` can come from the node pinned as `pinned`. Only a key shown that is malformed or
+/// different from the pin says it can't: until a key is pinned there is nothing to compare, and
+/// for a node that shows none SSH has already checked which Mac it reached.
 fn same_node(pinned: Option<&str>, w: &Welcome) -> bool {
     match (pinned, w.key.as_deref()) {
+        (_, Some(k)) if !key::valid(k) => false,
         (Some(p), Some(k)) => p == k,
         _ => true,
     }
