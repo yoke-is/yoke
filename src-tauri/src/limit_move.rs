@@ -1283,20 +1283,23 @@ pub(crate) fn forget_ticket_routes(store: &Store, project: &str) -> Result<()> {
     Ok(())
 }
 
-/// Release `name`'s limit pause through `call` (one kitchen command). The outer error is a
-/// release that failed; the inner one, a ticket it interrupted that couldn't be sent again.
-/// Each ticket sent again comes back as its original short ID and what `kitchen ticket` printed.
+/// Release `name`'s limit pause through `call` (one kitchen command), then send it again each
+/// ticket the pause held, which kitchen reports interrupted. `link` records a ticket sent again
+/// (its original short ID and what `kitchen ticket` printed); none is sent once `stopped`. The
+/// error is a release that failed; `Some` is, in plain words, what wasn't given back.
 fn release_in_place(
     call: &dyn Fn(&[&str]) -> Result<String>,
+    stopped: &dyn Fn() -> bool,
+    link: &dyn Fn(&str, &str) -> Result<()>,
     name: &str,
-) -> Result<Result<Vec<(String, String)>>> {
-    let open = |status: &str| -> Result<Vec<InterruptedTicket>> {
+) -> Result<Option<String>> {
+    let tickets = |status: &str, state: &str| -> Result<Vec<InterruptedTicket>> {
         let v: serde_json::Value = serde_json::from_str(status)
             .map_err(|_| failed("the swarm couldn't give Yoke its ticket history"))?;
         let tickets = v["tickets"].as_array().cloned().unwrap_or_default();
         tickets
             .iter()
-            .filter(|t| t["cook"] == name && t["status"] == "interrupted")
+            .filter(|t| t["cook"] == name && t["status"] == state)
             .map(|t| match (t["id"].as_str(), t["text"].as_str()) {
                 (Some(short_id), Some(text)) => Ok(InterruptedTicket {
                     id: t["full_id"].as_str().unwrap_or(short_id).into(),
@@ -1304,28 +1307,55 @@ fn release_in_place(
                     from: t["from"].as_str().map(str::to_string),
                     text: text.into(),
                 }),
-                _ => Err(failed("an interrupted ticket couldn't be read")),
+                _ => Err(failed("a ticket couldn't be read")),
             })
             .collect()
     };
-    let before = open(&call(&["status", "--full"])?)?;
+    let held = tickets(&call(&["status", "--full"])?, "paused")?;
     call(&["release", "--", name])?;
-    // Kitchen reports the ticket the pause held as interrupted and moves the queue on.
-    Ok((|| {
-        let mut sent = Vec::new();
-        for t in open(&call(&["status", "--full"])?)?
-            .into_iter()
-            .filter(|t| !before.contains(t))
+    let Ok(after) = call(&["status", "--full"]).and_then(|s| tickets(&s, "interrupted")) else {
+        return Ok(Some(
+            "Yoke couldn't read which message it was on: check its queue and send that message again."
+                .into(),
+        ));
+    };
+    let (mut unsent, mut unlinked) = (Vec::new(), Vec::new());
+    for t in after
+        .into_iter()
+        .filter(|t| held.iter().any(|h| h.id == t.id))
+    {
+        let from = t
+            .from
+            .as_deref()
+            .map(|f| format!(" from {f}"))
+            .unwrap_or_default();
+        let text = format!(
+            "Your usage limit reset. Continue interrupted ticket {}{from}. Check what was already done before repeating it.\n\n{}",
+            t.id, t.text
+        );
+        match (!stopped())
+            .then(|| call(&["ticket", "--", name, &text]))
+            .and_then(Result::ok)
         {
-            let from = t.from.map(|f| format!(" from {f}")).unwrap_or_default();
-            let text = format!(
-                "Your usage limit reset. Continue interrupted ticket {}{from}. Check what was already done before repeating it.\n\n{}",
-                t.id, t.text
-            );
-            sent.push((t.short_id, call(&["ticket", "--", name, &text])?));
+            None => unsent.push(t.id),
+            Some(out) if link(&t.short_id, &out).is_err() => unlinked.push(t.id),
+            Some(_) => {}
         }
-        Ok(sent)
-    })())
+    }
+    let mut problem = Vec::new();
+    if !unsent.is_empty() {
+        problem.push(format!(
+            "Yoke couldn't send it ticket {} again: send that message again.",
+            unsent.join(", ")
+        ));
+    }
+    if !unlinked.is_empty() {
+        problem.push(format!(
+            "Ticket {} went to it again, but its reply may not show in that Chat thread.",
+            unlinked.join(", ")
+        ));
+    }
+    Ok((!problem.is_empty()).then(|| problem.join(" ")))
 }
 
 /// Kitchen keeps ticket text and appends an interruption report even after removing the cook.
@@ -2124,31 +2154,31 @@ impl Mover for Live<'_> {
     fn release(&self, c: &Cook) -> Result<()> {
         let store = self.b.store();
         let k = self.b.kitchen_of(&store.get_project(&c.project)?)?;
-        let resent =
-            release_in_place(&|args| self.b.kitchen_call(&k.host, &k.name, args), &c.name)?
-                .and_then(|sent| {
-                    for (original, ticket) in sent {
-                        let sent = Sent {
-                            message_id: String::new(),
-                            ticket,
-                        };
-                        let ticket = sent.ticket_id().ok_or_else(|| failed("no ticket ID"))?;
-                        let route = TicketRoute {
-                            ticket,
-                            cook: c.name.clone(),
-                            at: crate::chat::now_ms(),
-                        };
-                        record_ticket_move(store, &c.project, &original, route)?;
-                    }
-                    Ok(())
-                });
+        let link = |original: &str, ticket: &str| {
+            let sent = Sent {
+                message_id: String::new(),
+                ticket: ticket.into(),
+            };
+            let ticket = sent.ticket_id().ok_or_else(|| failed("no ticket ID"))?;
+            let route = TicketRoute {
+                ticket,
+                cook: c.name.clone(),
+                at: crate::chat::now_ms(),
+            };
+            record_ticket_move(store, &c.project, original, route)
+        };
+        let problem = release_in_place(
+            &|args| self.b.kitchen_call(&k.host, &k.name, args),
+            &|| self.stopped(),
+            &link,
+            &c.name,
+        )?;
         let mut outcome = format!(
             "{}'s limit reset, so Yoke resumed it on the same account.",
             c.name
         );
-        if let Err(e) = resent {
-            eprintln!("yoke: couldn't give {} back its ticket: {e}", c.name);
-            outcome.push_str(" Yoke couldn't send it the message it was on again: check its queue and send that message again.");
+        if let Some(problem) = problem {
+            outcome = format!("{outcome} {problem}");
         }
         let line = serde_json::json!({
             "at": now_secs(), "how": REFUSED, "project": c.project, "cook": c.name,
@@ -3183,62 +3213,111 @@ mod tests {
 
     #[test]
     fn a_released_agent_gets_back_the_ticket_the_release_interrupted() {
-        let status = |open: &str| {
+        // The pause held t1 and t4; old1 was interrupted earlier, t2 is another agent's.
+        let status = |held: &str| {
             format!(
                 r#"{{"tickets":[
-                {{"id":"old1","full_id":"old1-full","cook":"eng","status":"interrupted","from":"sous","text":"done before"}},
-                {{"id":"t1","full_id":"t1-full","cook":"eng","status":"{open}","from":"DROdio","text":"fix the login"}},
-                {{"id":"t2","full_id":"t2-full","cook":"qa","status":"interrupted","text":"not eng's"}},
-                {{"id":"t3","full_id":"t3-full","cook":"eng","status":"queued","text":"next"}}
+                {{"id":"old1","full_id":"old1-full","cook":"eng","status":"interrupted","text":"done before"}},
+                {{"id":"t1","full_id":"t1-full","cook":"eng","status":"{held}","from":"DROdio","text":"fix the login"}},
+                {{"id":"t2","full_id":"t2-full","cook":"qa","status":"{held}","text":"not eng's"}},
+                {{"id":"t3","full_id":"t3-full","cook":"eng","status":"queued","text":"next"}},
+                {{"id":"t4","full_id":"t4-full","cook":"eng","status":"{held}","text":"and the logout"}}
                 ],"reports":[]}}"#
             )
         };
-        let calls = RefCell::new(Vec::<Vec<String>>::new());
-        let call = |args: &[&str]| -> Result<String> {
-            let released = calls.borrow().iter().any(|c| c[0] == "release");
-            calls
-                .borrow_mut()
-                .push(args.iter().map(|a| a.to_string()).collect());
-            Ok(match args[0] {
-                "status" => status(if released { "interrupted" } else { "paused" }),
-                "ticket" => r#"{"ticket":"new1"}"#.into(),
-                _ => String::new(),
-            })
-        };
-        let sent = release_in_place(&call, "eng").unwrap().unwrap();
-        assert_eq!(
-            sent,
-            [("t1".to_string(), r#"{"ticket":"new1"}"#.to_string())]
-        );
-        let calls = calls.into_inner();
-        let tickets: Vec<_> = calls.iter().filter(|c| c[0] == "ticket").collect();
-        assert_eq!(tickets.len(), 1, "{calls:?}");
-        assert_eq!(tickets[0][2], "eng");
-        let text = &tickets[0][3];
-        assert!(text.contains("t1-full from DROdio"), "{text}");
-        assert!(text.ends_with("\n\nfix the login"), "{text}");
-        // It was sent after the release.
-        let at = |verb: &str| calls.iter().position(|c| c[0] == verb).unwrap();
-        assert!(at("release") < at("ticket"));
-
-        // A release that fails sends nothing; a ticket that can't be sent leaves it released.
-        for verb in ["release", "ticket"] {
-            let released = Cell::new(false);
+        struct Run {
+            calls: Vec<Vec<String>>,
+            linked: Vec<(String, String)>,
+            out: Result<Option<String>>,
+        }
+        // `fail` names the call that fails: a verb, `ticket2` for the second ticket, `link`, or
+        // `status2` for the read after the release.
+        let run = |fail: &str, stop: bool| {
+            let calls = RefCell::new(Vec::<Vec<String>>::new());
+            let linked = RefCell::new(Vec::new());
             let call = |args: &[&str]| -> Result<String> {
-                if args[0] == verb {
+                let mut calls = calls.borrow_mut();
+                let released = calls.iter().any(|c| c[0] == "release");
+                calls.push(args.iter().map(|a| a.to_string()).collect());
+                let nth = calls.iter().filter(|c| c[0] == args[0]).count();
+                if fail == args[0] || fail == format!("{}{nth}", args[0]) {
                     return Err(failed("kitchen said no"));
                 }
-                released.set(released.get() || args[0] == "release");
-                Ok(status(if released.get() {
-                    "interrupted"
-                } else {
-                    "paused"
-                }))
+                Ok(match args[0] {
+                    "status" => status(if released { "interrupted" } else { "paused" }),
+                    "ticket" => format!(r#"{{"ticket":"new{nth}"}}"#),
+                    _ => String::new(),
+                })
             };
-            let out = release_in_place(&call, "eng");
-            assert_eq!(out.is_err(), verb == "release");
-            assert_eq!(out.is_ok_and(|r| r.is_err()), verb == "ticket");
-        }
+            let link = |original: &str, out: &str| {
+                if fail == "link" {
+                    return Err(failed("no store"));
+                }
+                linked.borrow_mut().push((original.into(), out.into()));
+                Ok(())
+            };
+            let out = release_in_place(&call, &|| stop, &link, "eng");
+            Run {
+                calls: calls.into_inner(),
+                linked: linked.into_inner(),
+                out,
+            }
+        };
+        let sent = |r: &Run| -> Vec<String> {
+            r.calls
+                .iter()
+                .filter(|c| c[0] == "ticket")
+                .map(|c| {
+                    assert_eq!(c[2], "eng");
+                    c[3].clone()
+                })
+                .collect()
+        };
+
+        let r = run("", false);
+        assert_eq!(r.out.as_ref().unwrap(), &None);
+        let texts = sent(&r);
+        assert_eq!(texts.len(), 2, "{:?}", r.calls);
+        assert!(texts[0].contains("t1-full from DROdio."), "{}", texts[0]);
+        assert!(texts[0].ends_with("\n\nfix the login"), "{}", texts[0]);
+        assert!(texts[1].ends_with("\n\nand the logout"), "{}", texts[1]);
+        let at = |verb: &str| r.calls.iter().position(|c| c[0] == verb).unwrap();
+        assert!(at("release") < at("ticket"));
+        assert_eq!(
+            r.linked,
+            [
+                ("t1".to_string(), r#"{"ticket":"new1"}"#.to_string()),
+                ("t4".to_string(), r#"{"ticket":"new2"}"#.to_string())
+            ]
+        );
+
+        // A release that fails sends nothing.
+        let r = run("release", false);
+        assert!(r.out.is_err());
+        assert!(sent(&r).is_empty());
+        // The second send fails: the first is still linked, and only the second is named.
+        let r = run("ticket2", false);
+        let problem = r.out.unwrap().unwrap();
+        assert_eq!(r.linked.len(), 1);
+        assert!(problem.contains("ticket t4-full again"), "{problem}");
+        assert!(!problem.contains("t1-full"), "{problem}");
+        // Stop sends nothing after the release.
+        let r = run("", true);
+        assert!(sent(&r).is_empty());
+        let problem = r.out.unwrap().unwrap();
+        assert!(
+            problem.contains("ticket t1-full, t4-full again"),
+            "{problem}"
+        );
+        // Sent but not linked, or not readable after the release: it stays released and says so.
+        let problem = run("link", false).out.unwrap().unwrap();
+        assert!(
+            problem.starts_with("Ticket t1-full, t4-full went to it again"),
+            "{problem}"
+        );
+        let r = run("status2", false);
+        assert!(sent(&r).is_empty());
+        assert!(r.out.unwrap().unwrap().contains("check its queue"));
     }
 
     #[test]
