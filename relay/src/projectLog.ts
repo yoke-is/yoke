@@ -121,7 +121,8 @@ const HISTORY_FIELDS: typeof TASK_FIELDS = {
   started_at: orNull(TIME),
   closed_at: orNull(TIME),
 };
-const OLD_COMMENT: typeof TASK_FIELDS = { author: text(100), text: text(TEXT_MAX), created_at: TIME };
+/** Trackers hold comments with pictures written into them, so an old one may be longer than a new one. */
+const OLD_COMMENT: typeof TASK_FIELDS = { author: text(100), text: text(1024 * 1024), created_at: TIME };
 const CHANNEL_FIELDS: typeof TASK_FIELDS = {
   name: text(40, 1),
   agents: orNull(list(50, NAME)),

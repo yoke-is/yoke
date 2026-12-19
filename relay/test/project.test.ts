@@ -117,6 +117,15 @@ describe("tasks on the server", () => {
     expect((await p.api(p.host, "GET", "/import")).body).toEqual({ tasks: [], next: null });
   });
 
+  it("takes an old comment far longer than a new one may be, pictures and all, up to 1 MiB", async () => {
+    const p = await project({ moved: false });
+    const task = (length: number) => ({ id: "a", title: "A", comments: [{ author: "moss", text: "x".repeat(length), created_at: "2026-12-01T00:00:00Z" }] });
+    expect((await p.api(p.host, "POST", "/import", { tasks: [task(1024 * 1024 + 1)] })).body).toEqual({ error: "bad_text", task: "a" });
+    await p.move([task(1024 * 1024)]);
+    expect((await p.api(p.host, "GET", "/tasks/a")).body.comments[0].data.text).toHaveLength(1024 * 1024);
+    expect((await p.api(p.host, "POST", "/tasks/a/comments", { text: "x".repeat(64 * 1024 + 1) })).body).toEqual({ error: "bad_text" });
+  });
+
   it("reads a big import back in pages", async () => {
     const p = await project({ moved: false });
     const big = (id: string) => ({ id, title: id, notes: "x".repeat(60_000), comments: Array.from({ length: 9 }, () => ({ author: "moss", text: "y".repeat(60_000), created_at: "2026-12-01T00:00:00Z" })) });
