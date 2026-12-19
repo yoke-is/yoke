@@ -1,7 +1,7 @@
 //! When to say what to an agent, the same for every vendor: one turn at a time, later messages
 //! in order behind it, and an interrupt that is never too early.
 
-use super::{Adapter, Event, Launch, Step};
+use super::{Event, Protocol, Step};
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -13,7 +13,7 @@ enum Turn {
 }
 
 pub struct Session {
-    adapter: Box<dyn Adapter>,
+    protocol: Box<dyn Protocol>,
     ready: bool,
     turn: Turn,
     /// An interrupt asked for before the turn started: Codex refuses one that early.
@@ -22,9 +22,9 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(adapter: Box<dyn Adapter>) -> Session {
+    pub fn new(protocol: Box<dyn Protocol>) -> Session {
         Session {
-            adapter,
+            protocol,
             ready: false,
             turn: Turn::None,
             interrupt: false,
@@ -32,12 +32,8 @@ impl Session {
         }
     }
 
-    pub fn launch(&self) -> Launch {
-        self.adapter.launch()
-    }
-
     pub fn open(&mut self) -> Vec<String> {
-        self.adapter.open()
+        self.protocol.open()
     }
 
     /// Give it a message: now when it is free, otherwise after the messages before it.
@@ -49,21 +45,21 @@ impl Session {
     /// End the turn that runs now, or the one about to. Messages behind it still go.
     pub fn interrupt(&mut self) -> Vec<String> {
         if self.turn == Turn::Started {
-            return self.adapter.interrupt();
+            return self.protocol.interrupt();
         }
         self.interrupt = self.turn == Turn::Sent || !self.waiting.is_empty();
         Vec::new()
     }
 
     pub fn read(&mut self, line: &str) -> Step {
-        let mut step = self.adapter.read(line);
+        let mut step = self.protocol.read(line);
         for event in &step.events {
             match event {
                 Event::Ready => self.ready = true,
                 Event::TurnStarted => {
                     self.turn = Turn::Started;
                     if std::mem::take(&mut self.interrupt) {
-                        step.write.extend(self.adapter.interrupt());
+                        step.write.extend(self.protocol.interrupt());
                     }
                 }
                 Event::TurnEnded { .. } => {
@@ -85,6 +81,6 @@ impl Session {
             return Vec::new();
         };
         self.turn = Turn::Sent;
-        self.adapter.turn(&text)
+        self.protocol.turn(&text)
     }
 }

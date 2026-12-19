@@ -1,15 +1,13 @@
 //! Agent adapters: one interface over each vendor's agent CLI, for whatever runs the process.
 //!
-//! An adapter never starts or stops anything. It says which program to run ([`Adapter::launch`]),
-//! then turns the lines that program prints into [`Event`]s and the lines to write to its stdin.
-//! The caller owns the process, so ending an agent's whole process tree works the same for every
-//! vendor. Both CLIs stay running between messages, one process per agent.
+//! An [`Adapter`] says how to start its runtime. The [`Protocol`] it gives then turns the lines
+//! that runtime prints into [`Event`]s and the lines to write to its stdin. Neither owns a
+//! process: the caller starts and stops it, so ending an agent's whole process tree works the
+//! same for every vendor. A runtime stays running between messages, one process per agent.
 //!
-//! This folder is a library in waiting: it uses only `std` and `serde_json`, and nothing else of
-//! Yoke's (a test checks), so it can move to Kitchen as it is. The vendor protocol knowledge
-//! comes from Kitchen's drivers (see `NOTICE-kitchen`).
+//! This folder is a library in waiting: it uses nothing else of Yoke's (a test checks), so it can
+//! move to Kitchen as it is.
 
-mod claude;
 mod codex;
 mod live;
 mod session;
@@ -17,64 +15,66 @@ mod session;
 pub use live::Live;
 pub use session::Session;
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::io::{Read, Seek};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Vendor {
-    Claude,
-    Codex,
+/// Every runtime there is an adapter for.
+pub const ADAPTERS: &[&dyn Adapter] = &[&codex::Codex];
+
+/// The adapter for `runtime`, as `agent.start` names it.
+pub fn adapter(runtime: &str) -> Option<&'static dyn Adapter> {
+    ADAPTERS.iter().copied().find(|a| a.name() == runtime)
 }
 
-impl Vendor {
-    pub const ALL: [Vendor; 2] = [Vendor::Claude, Vendor::Codex];
-
-    /// The vendor's CLI, which is also its name in requests and files.
-    pub fn program(self) -> &'static str {
-        match self {
-            Vendor::Claude => "claude",
-            Vendor::Codex => "codex",
-        }
-    }
-
-    pub fn named(name: &str) -> Option<Vendor> {
-        Vendor::ALL.into_iter().find(|v| v.program() == name)
-    }
-}
-
-/// What an agent may do without a person. Anything past it is refused, never asked: no one is
-/// there to answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Access {
-    /// Read and change files in its own folder, and see no other folder of the person's. Claude
-    /// Code gets no shell here, because its file limits don't cover commands; Codex's sandbox
-    /// does, so it keeps one.
-    Folder,
-    /// Work on its own, with the vendor's own reviewer judging each risky step.
-    Auto,
-    /// Everything the person's account can do.
-    Full,
-}
-
-/// The agent to run.
-#[derive(Clone, Debug)]
-pub struct Spec {
-    /// The absolute path of the folder it works in, where the caller starts it.
-    pub folder: PathBuf,
-    pub access: Access,
-    /// The vendor's name for a model; its default when `None`.
-    pub model: Option<String>,
-    /// The vendor's id of a saved conversation to go on with ([`Event::Session`]).
-    pub resume: Option<String>,
-}
-
-/// The process to start, in the spec's folder, with its stdin and stdout piped.
+/// The agent to run. It works in `folder` and gets nothing beyond that: raising what an agent may
+/// do needs the person, so there is no way to ask for it here.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Want<'a> {
+    /// The agent's id, which is also its request id.
+    pub id: &'a str,
+    pub name: &'a str,
+    /// The absolute path of the folder it works in, where the caller starts it.
+    pub folder: &'a Path,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    /// The runtime's id of a saved conversation to go on with ([`Event::Session`]).
+    pub resume: Option<&'a str>,
+}
+
+/// How to start a runtime, with its stdin and stdout piped: a program on the caller's PATH, its
+/// arguments and the variables it adds to the caller's environment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
-    pub program: &'static str,
+    pub program: String,
     pub args: Vec<String>,
-    /// Variables to drop from its environment: an agent started from inside another agent would
-    /// otherwise take itself for part of that one.
-    pub unset: &'static [&'static str],
+    pub env: BTreeMap<String, String>,
+}
+
+pub trait Adapter: Send + Sync {
+    /// The runtime's name, which is also its program's.
+    fn name(&self) -> &'static str;
+    /// Whether the runtime is installed and signed in, using `path` to find it.
+    fn check(&self, path: &str) -> Result<(), String>;
+    /// The launch for `want`, writing any files it needs into `dir`, the agent's own folder.
+    fn launch(&self, dir: &Path, want: &Want) -> Result<Launch, String>;
+    /// The conversation with the process that launch starts.
+    fn protocol(&self, want: &Want) -> Box<dyn Protocol>;
+}
+
+/// One conversation in a vendor's protocol. [`Session`] decides when each call is made, so this
+/// only translates.
+pub trait Protocol: Send {
+    /// The lines that open the conversation; [`Event::Ready`] follows.
+    fn open(&mut self) -> Vec<String>;
+    /// Start a turn. Called once ready, with no turn running.
+    fn turn(&mut self, text: &str) -> Vec<String>;
+    /// End the running turn. Called between [`Event::TurnStarted`] and its end.
+    fn interrupt(&mut self) -> Vec<String>;
+    /// One line of its stdout. A line that means nothing here is an empty step.
+    fn read(&mut self, line: &str) -> Step;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,14 +86,14 @@ pub enum Outcome {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The conversation's id, for [`Spec::resume`].
+    /// The conversation's id, for [`Want::resume`].
     Session(String),
     /// It takes messages now.
     Ready,
     TurnStarted,
     /// Something it said during a turn.
     Text(String),
-    /// Something it wanted to do and wasn't allowed to.
+    /// Something it wanted to do and wasn't allowed to. No one is there to ask.
     Refused(String),
     /// A turn ended, with its last word or why it failed.
     TurnEnded {
@@ -111,25 +111,34 @@ pub struct Step {
     pub write: Vec<String>,
 }
 
-/// One vendor's protocol. [`Session`] decides when each call is made, so an adapter only
-/// translates.
-pub trait Adapter: Send {
-    fn launch(&self) -> Launch;
-    /// The lines that open the conversation; [`Event::Ready`] follows.
-    fn open(&mut self) -> Vec<String>;
-    /// Start a turn. Called once ready, with no turn running.
-    fn turn(&mut self, text: &str) -> Vec<String>;
-    /// End the running turn. Called between [`Event::TurnStarted`] and its end.
-    fn interrupt(&mut self) -> Vec<String>;
-    /// One line of its stdout. A line that means nothing here is an empty step.
-    fn read(&mut self, line: &str) -> Step;
-}
-
-pub fn adapter(vendor: Vendor, spec: Spec) -> Box<dyn Adapter> {
-    match vendor {
-        Vendor::Claude => Box::new(claude::Claude::new(spec)),
-        Vendor::Codex => Box::new(codex::Codex::new(spec)),
-    }
+/// Runs a runtime's own status command: whether it succeeded, and everything it printed. It is
+/// killed if it hasn't finished within `timeout`.
+fn status(mut command: Command, timeout: Duration) -> Result<(bool, String), String> {
+    let text = |e: std::io::Error| e.to_string();
+    let deadline = Instant::now() + timeout;
+    // A file, not a pipe: a descendant that keeps its output open can't hold up the read.
+    let mut output = tempfile::tempfile().map_err(text)?;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(output.try_clone().map_err(text)?)
+        .stderr(output.try_clone().map_err(text)?)
+        .spawn()
+        .map_err(|e| format!("can't run it: {e}"))?;
+    let done = loop {
+        if let Some(status) = child.try_wait().map_err(text)? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("it didn't answer in time".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut said = Vec::new();
+    output.rewind().map_err(text)?;
+    output.read_to_end(&mut said).map_err(text)?;
+    Ok((done.success(), String::from_utf8_lossy(&said).into_owned()))
 }
 
 #[cfg(test)]

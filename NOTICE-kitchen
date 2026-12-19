@@ -1,6 +1,7 @@
-Yoke includes code adapted from Kitchen (Apache License 2.0); the license is at
-LICENSES/Apache-2.0.txt. Each such file names its origin in its header. The upstream NOTICE
-follows unchanged.
+Yoke includes code adapted from kitchen (https://github.com/plow-pbc/kitchen, Apache License 2.0),
+pinned at commit c57def181a3c5e33d30e038e96dfc87331bd80d1; the license is at
+LICENSES/Apache-2.0.txt. Each adapted file names its origin and what changed in its header. The
+upstream NOTICE follows unchanged.
 
 kitchen
 Copyright 2026 The Plow Collective, Inc

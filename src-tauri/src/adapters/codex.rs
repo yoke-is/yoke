@@ -1,70 +1,117 @@
-//! Codex, as `codex app-server` over stdio: JSON-RPC, a message per line each way. One server
-//! per agent, not Codex's shared daemon, so everything an agent starts is in its own process
-//! tree. Portions ported from Kitchen (Apache-2.0, see `NOTICE-kitchen`).
+// Adapted from kitchen's `src/codex.rs` (https://github.com/plow-pbc/kitchen, commit
+// c57def181a3c5e33d30e038e96dfc87331bd80d1), Copyright 2026 The Plow Collective, Inc.
+// Licensed under the Apache License, Version 2.0: see LICENSES/Apache-2.0.txt and NOTICE-kitchen.
+//
+// Changes from upstream: kept the sign-in check, the requests that open a thread and run a turn,
+// and how a turn's answer is read; one server per agent over stdio instead of Codex's shared
+// daemon, so everything an agent starts is in its own process tree; and every thread runs under a
+// permission profile limited to its folder.
 
-use super::{Access, Adapter, Event, Launch, Outcome, Spec, Step};
-use serde_json::{json, Value};
+//! Codex, as `codex app-server`: JSON-RPC, a message per line each way.
 
-const UNSET: &[&str] = &["CODEX_SESSION_ID", "CODEX_THREAD_ID", "CODEX_TOOL_CALL_ID"];
+use super::{status, Adapter, Event, Launch, Outcome, Protocol, Step, Want};
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 const INITIALIZE: u64 = 1;
-const THREAD: u64 = 2;
-const TURN: u64 = 3;
-const INTERRUPT: u64 = 4;
+const CONFIG: u64 = 2;
+const THREAD: u64 = 3;
+const TURN: u64 = 4;
+const INTERRUPT: u64 = 5;
 
-/// The permission profile of an [`Access::Folder`] agent. Codex's read-only sandbox reads the
-/// whole home folder; a profile reads only what it names. `:minimal` is the system's own files,
-/// and takes in the temp folders, which hold other agents' files.
-const FOLDER: &str = "yoke-folder";
+/// The permission profile every agent runs under. Codex's read-only sandbox reads the whole home
+/// folder; a profile reads only what it names. `:minimal` is the system's own files, and takes in
+/// the temp folders, which hold other agents' files.
+const PROFILE: &str = "yoke-folder";
 
-pub struct Codex {
-    spec: Spec,
+pub struct Codex;
+
+impl Adapter for Codex {
+    fn name(&self) -> &'static str {
+        "codex"
+    }
+
+    /// Refuses only what is certain: Codex missing, or its own word that it isn't signed in.
+    fn check(&self, path: &str) -> Result<(), String> {
+        let mut command = Command::new("codex");
+        command.env("PATH", path).args(["login", "status"]);
+        match status(command, Duration::from_secs(30)) {
+            Ok((false, said)) if said.contains("Not logged in") => {
+                Err("Codex isn't signed in on this Mac.".into())
+            }
+            Err(e) if e.starts_with("can't run it") => {
+                Err("Codex isn't installed on this Mac's PATH.".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn launch(&self, _: &Path, _: &Want) -> Result<Launch, String> {
+        Ok(Launch {
+            program: "codex".into(),
+            args: vec!["app-server".into()],
+            ..Launch::default()
+        })
+    }
+
+    fn protocol(&self, want: &Want) -> Box<dyn Protocol> {
+        Box::new(Talk {
+            folder: want.folder.into(),
+            model: want.model.map(String::from),
+            effort: want.effort.map(String::from),
+            resume: want.resume.map(String::from),
+            thread: None,
+            turn: None,
+            said: Default::default(),
+        })
+    }
+}
+
+struct Talk {
+    folder: PathBuf,
+    model: Option<String>,
+    effort: Option<String>,
+    resume: Option<String>,
     thread: Option<String>,
     turn: Option<String>,
     /// The last thing it said this turn, and whether that was marked as its answer.
     said: (String, bool),
 }
 
-impl Codex {
-    pub fn new(spec: Spec) -> Codex {
-        Codex {
-            spec,
-            thread: None,
-            turn: None,
-            said: Default::default(),
-        }
-    }
-
-    fn open_thread(&self) -> String {
-        let mut params = match self.spec.access {
-            Access::Folder => json!({
-                "approvalPolicy": "never",
-                "permissions": FOLDER,
-                "config": {
-                    format!("permissions.{FOLDER}.filesystem"): {
-                        ":minimal": "read",
-                        ":slash_tmp": "deny",
-                        ":tmpdir": "deny",
-                        ":project_roots": {".": "write"},
-                    },
-                    format!("permissions.{FOLDER}.network"): {"enabled": false},
+impl Talk {
+    /// Open the thread, limited to its folder. `config` is the person's own: the sandbox covers
+    /// commands only, so each tool server in it is turned off, with apps and plugins, which add
+    /// more, and hooks, which an agent could write into its folder for a later one to run.
+    fn open_thread(&self, config: &Value) -> String {
+        let servers = config["mcp_servers"].as_object().into_iter().flatten();
+        let off: Map<String, Value> = servers
+            .map(|(name, _)| (name.clone(), json!({"enabled": false})))
+            .collect();
+        let mut params = json!({
+            "cwd": self.folder,
+            "approvalPolicy": "never",
+            "permissions": PROFILE,
+            "config": {
+                "default_permissions": PROFILE,
+                format!("permissions.{PROFILE}.filesystem"): {
+                    ":minimal": "read",
+                    ":slash_tmp": "deny",
+                    ":tmpdir": "deny",
+                    ":project_roots": {".": "write"},
                 },
-            }),
-            Access::Auto => json!({
-                "approvalPolicy": "on-request",
-                "approvalsReviewer": "auto_review",
-                "sandbox": "workspace-write",
-            }),
-            Access::Full => json!({
-                "approvalPolicy": "never",
-                "sandbox": "danger-full-access",
-            }),
-        };
-        params["cwd"] = json!(self.spec.folder);
-        if let Some(model) = &self.spec.model {
+                format!("permissions.{PROFILE}.network"): {"enabled": false},
+                "mcp_servers": off,
+                "features.apps": false,
+                "features.plugins": false,
+                "features.hooks": false,
+            },
+        });
+        if let Some(model) = &self.model {
             params["model"] = json!(model);
         }
-        match &self.spec.resume {
+        match &self.resume {
             Some(id) => {
                 params["threadId"] = json!(id);
                 params["excludeTurns"] = json!(true);
@@ -81,8 +128,15 @@ impl Codex {
             (INITIALIZE, None) => {
                 step.write = vec![
                     json!({"method": "initialized", "params": {}}).to_string(),
-                    self.open_thread(),
+                    request(CONFIG, "config/read", json!({"cwd": self.folder})),
                 ];
+            }
+            (CONFIG, None) if v["result"]["config"].is_object() => {
+                step.write = vec![self.open_thread(&v["result"]["config"])];
+            }
+            // Without it there is no telling which tool servers to turn off.
+            (CONFIG, None) => {
+                step.events = vec![Event::Broken("Codex didn't give its settings".into())];
             }
             (THREAD, None) => match v["result"]["thread"]["id"].as_str() {
                 Some(id) => {
@@ -92,7 +146,7 @@ impl Codex {
                 None => step.events = vec![Event::Broken("Codex gave no thread id".into())],
             },
             // Codex's message here can quote config values, which may be secrets.
-            (INITIALIZE | THREAD, Some(e)) => {
+            (INITIALIZE | CONFIG | THREAD, Some(e)) => {
                 let text = format!("Codex refused to start (error {})", e["code"]);
                 step.events = vec![Event::Broken(text)];
             }
@@ -153,15 +207,7 @@ impl Codex {
     }
 }
 
-impl Adapter for Codex {
-    fn launch(&self) -> Launch {
-        Launch {
-            program: "codex",
-            args: vec!["app-server".into()],
-            unset: UNSET,
-        }
-    }
-
+impl Protocol for Talk {
     fn open(&mut self) -> Vec<String> {
         let params = json!({
             "clientInfo": {"name": "yoke", "version": env!("CARGO_PKG_VERSION")},
@@ -174,6 +220,7 @@ impl Adapter for Codex {
         let params = json!({
             "threadId": self.thread,
             "input": [{"type": "text", "text": text}],
+            "effort": self.effort,
         });
         vec![request(TURN, "turn/start", params)]
     }
