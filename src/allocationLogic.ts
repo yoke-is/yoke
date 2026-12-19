@@ -14,14 +14,32 @@ export function equalShares(ids: readonly string[]): Shares {
   return out;
 }
 
-/** The saved split for exactly these projects, or an equal split when a project was added or
- * removed since, or what was saved doesn't add up to 100. */
+/** The first of these projects with the largest share. */
+const largest = (ids: readonly string[], s: Shares) => ids.reduce((top, id) => (s[id] > s[top] ? id : top), ids[0]);
+
+/** The saved split for these projects, in sidebar order. A project added since starts at 1%,
+ * taken from room the saved split leaves unallocated, else from the largest share; a removed
+ * project's share, and any room left after that, goes to the largest. No other share changes.
+ * An equal split only when nothing usable was saved. */
 export function sharesFor(ids: readonly string[], saved: Shares | undefined): Shares {
-  if (!saved) return equalShares(ids);
-  const keys = Object.keys(saved);
-  const same = keys.length === ids.length && ids.every((id) => Number.isInteger(saved[id]) && saved[id] >= 0);
-  const total = ids.reduce((n, id) => n + (saved[id] ?? 0), 0);
-  return same && total === 100 ? Object.fromEntries(ids.map((id) => [id, saved[id]])) : equalShares(ids);
+  const kept = ids.filter((id) => saved && Number.isInteger(saved[id]) && saved[id] >= 0);
+  const total = kept.reduce((n, id) => n + saved![id], 0);
+  if (!kept.length || total > 100) return equalShares(ids);
+  const out: Shares = Object.fromEntries(kept.map((id) => [id, saved![id]]));
+  let room = 100 - total;
+  for (const id of ids) {
+    if (id in out) continue;
+    const from = largest(ids.filter((x) => x in out), out);
+    if (room > 0) room--;
+    else if (from !== undefined && out[from] > 0) out[from]--;
+    else {
+      out[id] = 0;
+      continue;
+    }
+    out[id] = 1;
+  }
+  if (room > 0) out[largest(kept, out)] += room;
+  return Object.fromEntries(ids.map((id) => [id, out[id]]));
 }
 
 /** Move the divider after project `index` to `at` percent along the bar. Only the two projects it
