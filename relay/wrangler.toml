@@ -86,6 +86,10 @@ class_name = "DeployMeter"
 name = "NODES"
 class_name = "NodeHub"
 
+[[durable_objects.bindings]]
+name = "NODE_DATA"
+class_name = "NodeData"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room"]
@@ -105,6 +109,10 @@ new_sqlite_classes = ["DeployMeter"]
 [[migrations]]
 tag = "v5-nodes"
 new_sqlite_classes = ["NodeHub"]
+
+[[migrations]]
+tag = "v6-node-data"
+new_sqlite_classes = ["NodeData"]
 
 # POST /api/rooms, per client IP (per Cloudflare location, best effort).
 [[ratelimits]]
@@ -156,6 +164,7 @@ durable_objects.bindings = [
   { name = "MAILBOX", class_name = "Mailbox" },
   { name = "DEPLOY_METERS", class_name = "DeployMeter" },
   { name = "NODES", class_name = "NodeHub" },
+  { name = "NODE_DATA", class_name = "NodeData" },
 ]
 ratelimits = [
   { name = "ROOMS_RL", namespace_id = "1003", simple = { limit = 10, period = 60 } },
