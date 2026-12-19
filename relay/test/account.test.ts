@@ -208,13 +208,20 @@ describe("DELETE /api/account", () => {
       const other = env.ROOMS.get(env.ROOMS.idFromName(theirs));
       await other.init("org_me", "user_other", { role: "org:admin", name: "Other", email: "other@example.com", issuer: env.CLERK_ISSUER }, "project", theirs, true);
       await runInDurableObject(other, (_, state) => void state.storage.sql.exec("INSERT INTO item_shares (id, visibility, sealed) VALUES (?, 'anyone', ?)", "a".repeat(32), "A".repeat(40)));
-      for (const r of [own, links]) expect((await r.publish("a")).status).toBe(201);
+      for (const r of [own, links]) {
+        expect((await r.stub.fetch(r.at("a"), {
+          method: "POST", headers: { authorization: `Bearer ${bearer}` },
+          body: JSON.stringify({ visibility: "anyone", sealed: "A".repeat(40), preview: { name: "Me", text: "hello" } }),
+        })).status).toBe(201);
+      }
       expect((await call()).status).toBe(204);
       expect([await own.read("a"), await links.read("a")]).toEqual([404, 404]);
       expect((await other.fetch(`https://relay.test/shares/${"a".repeat(32)}`)).status, "another person's link still works").toBe(200);
       for (const r of [own, links]) {
         const left = await runInDurableObject(r.stub, (_, state) => state.storage.sql.exec("SELECT count(*) AS n FROM item_shares WHERE sealed IS NOT NULL").one().n);
         expect(left, "no snapshot stays stored").toBe(0);
+        const previews = await runInDurableObject(r.stub, (_, state) => state.storage.sql.exec("SELECT count(*) AS n FROM item_shares WHERE preview IS NOT NULL").one().n);
+        expect(previews, "no card preview stays stored").toBe(0);
       }
     });
 

@@ -360,3 +360,13 @@ it("says so when Create link makes the link but can't copy it", async () => {
   await vi.waitFor(() => expect(dialog.querySelector('[role="status"]')!.textContent).toBe("Link created. Couldn't copy it: press Copy link."));
   expect(button(dialog, "Copy link").classList.contains("copied")).toBe(false);
 });
+
+it("tells the person a message's link card shows its sender and first words, unencrypted", () => {
+  const note = "Yoke's server keeps those unencrypted, and anyone who sees the link can read them";
+  const message = open({ ...item, cardPreview: true, link: { url, visibility: "members" } }, service());
+  expect(message.textContent).toContain(note);
+  expect(message.querySelector('input[role="switch"]'), "there is no switch: every message link has it").toBeNull();
+  message.close();
+  const task = open({ title: item.title, link: { url, visibility: "anyone" } }, service());
+  expect(task.textContent).not.toContain(note);
+});
