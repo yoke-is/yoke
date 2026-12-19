@@ -21,7 +21,7 @@ function side(p: Project, label: string, ask: Ask, show: (id: string) => void): 
   }
   return h("div", { class: "reading-ask" },
     h("h4", {}, label),
-    h("p", { class: "reading-who" }, personPill(p, ask.author, `${p.id}:reading:${ask.id}`), h("span", {}, `${authorPlace(ask.author)}, ${when(ask.at)}`), pill),
+    h("p", { class: "reading-who" }, personPill(p, ask.author), h("span", {}, `${authorPlace(ask.author)}, ${when(ask.at)}`), pill),
     h("p", { class: "reading-words" }, ask.text));
 }
 

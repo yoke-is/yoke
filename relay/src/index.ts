@@ -241,6 +241,11 @@ const handler = {
         const key = `join:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
         if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
       }
+      // Each one asks Clerk, so each address gets a budget of them too.
+      if (env.ROOMS_RL && request.method === "POST" && m[2] === "/profile-changed") {
+        const key = `profile-changed:${request.headers.get("cf-connecting-ip") ?? "unknown"}`;
+        if (!(await env.ROOMS_RL.limit({ key })).success) return json({ error: "rate_limited" }, 429);
+      }
       const url = new URL(request.url);
       url.pathname = m[2];
       return toRoom(env, m[1], new Request(url, request));

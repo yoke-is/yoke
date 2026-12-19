@@ -144,7 +144,7 @@ describe("Attention", () => {
     a.observe("Y", [], HOST, me);
     expect(a.observe("Y", [said("a", "hello")], HOST, me)?.title).toBe("Sam");
     const events = [said("a", "hello"), said("b", "Can @mark check the copy?")];
-    expect(a.observe("Y", events, HOST, { ...me, now: me.now + 1 })).toEqual({ thread: "Y", title: "Sam mentioned you", body: "Can @mark check the copy?" });
+    expect(a.observe("Y", events, HOST, { ...me, now: me.now + 1 })).toEqual({ thread: "Y", title: "Sam mentioned you", body: "Can @mark check the copy?", message: "b" });
     // A handle in code, or someone else's, is no mention of the viewer.
     expect(a.observe("Y", [...events, said("c", "`@Mark` and @Mary")], HOST, { ...me, now: me.now + 2 })).toBeNull();
     expect(itemsIn([said("d", "@Mark-Smith hi")], HOST, "AD", me.me)[0].mentionsYou).toBe(true);
@@ -156,12 +156,58 @@ describe("Attention", () => {
     const front = { ...away, inFront: true, me: ["Mark"] };
     a.observe("Y", [], HOST, front);
     expect(a.observe("Y", [said("a", "hello")], HOST, front)).toBeNull();
-    expect(a.observe("Y", [said("a", "hello"), said("b", "@Mark can you look?")], HOST, front)).toEqual({ thread: "Y", title: "Sam mentioned you", body: "@Mark can you look?", inApp: true });
+    expect(a.observe("Y", [said("a", "hello"), said("b", "@Mark can you look?")], HOST, front)).toEqual({ thread: "Y", title: "Sam mentioned you", body: "@Mark can you look?", inApp: true, message: "b" });
     // Several at once are one notice, naming how many more came.
     const three = [said("a", "hello"), said("b", "@Mark can you look?"), said("d", "@Mark one"), said("e", "@Mark two")];
     expect(a.observe("Y", three, HOST, front)?.title).toBe("Sam mentioned you (+1 more)");
     // Looking at the thread, the mention is in sight already.
     expect(a.observe("Y", [...three, said("c", "@Mark again")], HOST, { ...front, looking: true })).toBeNull();
+  });
+
+  it("tells the viewer an agent mentioned them, in an answer to someone else, and no one else", () => {
+    const mark: Author = { id: "m-mark", name: "Mark", role: "guest" };
+    const answer = (id: string, text: string): ChatEvent => ({ ...reply(id, text), from: "Dragon" } as ChatEvent);
+    const events = [sent("a"), answer("a", "On it."), sent("b"), answer("b", "## Done\n@Mark can you check the copy?")];
+    const a = new Attention();
+    a.observe("G", events.slice(0, 2), mark, { ...away, me: ["Mark"] });
+    expect(a.observe("G", events, mark, { ...away, now: away.now + 1, me: ["Mark"] })).toEqual({ thread: "G", title: "Dragon mentioned you", body: "Done", message: "b#0" });
+    // Sam isn't mentioned: the answer to the host's message is no news for Sam, beyond the host's message.
+    const s = new Attention();
+    s.observe("G", events.slice(0, 2), sam, { ...away, me: ["Sam"] });
+    expect(s.observe("G", events, sam, { ...away, now: away.now + 1, me: ["Sam"] })?.title).not.toMatch(/mentioned you/);
+    expect(itemsIn(events, sam, "AD", ["Sam"]).some((i) => i.mentionsYou)).toBe(false);
+  });
+
+  it("names how many more mentions came with the one a banner shows", () => {
+    const answer = (id: string, text: string): ChatEvent => ({ ...reply(id, text), from: "Dragon" } as ChatEvent);
+    const a = new Attention();
+    const me = { ...away, me: ["Sam"] };
+    a.observe("G", [], sam, me);
+    const banner = a.observe("G", [sent("a"), answer("a", "@Sam first"), sent("b"), answer("b", "@Sam second")], sam, me);
+    expect(banner).toMatchObject({ title: "Dragon mentioned you (+1 more)", body: "@Sam second", message: "b#0" });
+    // One mention among other news names no more; a later answer in a turn is its own reply.
+    const b = new Attention();
+    b.observe("G", [], sam, me);
+    const later = [sent("c"), answer("c", "First look."), { ...answer("c", "@Sam over to you"), file: "c.2.md" } as ChatEvent, sent("d")];
+    expect(b.observe("G", later, sam, me)).toMatchObject({ title: "Dragon mentioned you", message: "c#1" });
+  });
+
+  it("tells the viewer a Concierge post or a bot's answer to someone else mentioned them", () => {
+    const posted: ChatEvent = { type: "posted", id: "p1", at: 3, file: "p1.md", text: "Review done. @Sam please merge." };
+    expect(itemsIn([posted], HOST, "AD", ["Me"])).toEqual([{ key: "posted|p1", who: "AD", text: posted.text }]);
+    expect(itemsIn([posted], sam, "AD", ["Sam"])).toEqual([{ key: "posted|p1", who: "AD", text: posted.text, mentionsYou: true, message: "p1#0" }]);
+    const ask: ChatEvent = { type: "bot", id: "q", at: 1, alias: "jira", role: "me", from: "", text: "status?", author: HOST };
+    const said: ChatEvent = { type: "bot", id: "q", at: 2, alias: "jira", role: "bot", from: "Jira", text: "@Sam owns it." };
+    expect(itemsIn([ask, said], sam, "AD", ["Sam"]).find((i) => i.key.startsWith("bot|"))).toMatchObject({ who: "Jira", mentionsYou: true, message: "q#0" });
+    expect(itemsIn([ask, said], sam, "AD", ["Bo"]).some((i) => i.key.startsWith("bot|"))).toBe(false);
+  });
+
+  it("names an answer to the viewer's own message by the agent it went to, as before", () => {
+    const answer = { ...reply("a", "Done."), from: "Dragon" } as ChatEvent;
+    expect(itemsIn([sent("a"), answer], HOST).at(-1)?.who).toBe("AD");
+    // A mention in it names the agent that wrote it.
+    const named = { ...reply("a", "@Me look."), from: "Dragon" } as ChatEvent;
+    expect(itemsIn([sent("a"), named], HOST, "AD", ["Me"]).at(-1)).toMatchObject({ who: "Dragon", mentionsYou: true });
   });
 
   it("gives a thread one banner per quiet spell, naming how many more came", () => {
@@ -174,6 +220,33 @@ describe("Attention", () => {
     a.keepOnly(new Set());
     expect(a.count()).toBe(0);
   });
+});
+
+it("a click on a mention banner opens the message it is about", async () => {
+  const { listen } = await import("@tauri-apps/api/event");
+  const { showMessagesWith, watchBanners } = await import("./attention");
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => true, querySelector: () => null, addEventListener: () => {} });
+  vi.stubGlobal("window", { addEventListener: () => {} });
+  const shown = vi.fn();
+  const had = Object.getOwnPropertyDescriptor(state, "projects");
+  showMessagesWith(shown);
+  Object.assign(state, { projects: [] });
+  try {
+    vi.mocked(listen).mockClear();
+    watchBanners(() => []);
+    const open = vi.mocked(listen).mock.calls[0][1] as (e: { payload: { thread: string; message?: string | null } }) => void;
+    open({ payload: { thread: "G", message: "b#0" } });
+    expect(shown).toHaveBeenCalledWith("G", "b#0");
+    shown.mockClear();
+    open({ payload: { thread: "G", message: null } });
+    expect(shown).not.toHaveBeenCalled();
+  } finally {
+    // The module's own handler is a no-op until the chat registers one, as in these tests.
+    showMessagesWith(() => {});
+    if (had) Object.defineProperty(state, "projects", had);
+    else delete (state as { projects?: unknown }).projects;
+    vi.unstubAllGlobals();
+  }
 });
 
 describe("daily checklist interruptions", () => {

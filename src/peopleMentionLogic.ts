@@ -86,3 +86,35 @@ export function mentionsAny(text: string, handles: readonly string[]): boolean {
   const mine = new Set(handles.map(mentionKey));
   return authoredMentions(text, (m) => mine.has(m)).some((m) => mine.has(m));
 }
+
+/** `text` split around @-mentions of people by their whole name written with spaces, the way an
+ *  agent writes it ("@Mark Ku"), longest name first, in any case. Only names of two or more words;
+ *  a one-word name is an ordinary handle. A mention must start the text or follow a space or
+ *  punctuation that isn't part of an address ("me@x.com" is none). */
+export function spacedNameRuns<T extends { person: Person }>(text: string, people: readonly T[]): (string | { text: string; mention: T })[] {
+  const words = (name: string) => name.trim().split(/\s+/);
+  const key = (name: string) => words(name).join(" ").toLowerCase();
+  // A whole name two people share is left to their handles, which tell them apart.
+  const byName = new Map<string, T | null>();
+  for (const m of people) {
+    if (words(m.person.name).length < 2) continue;
+    const k = key(m.person.name);
+    const seen = byName.get(k);
+    byName.set(k, seen === undefined || seen?.person === m.person ? m : null);
+  }
+  const named = [...byName].filter((e): e is [string, T] => e[1] !== null).sort((a, b) => b[0].length - a[0].length);
+  if (!named.length || !text.includes("@")) return [text];
+  const escape = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // One group per name, so a match names its person without folding case again.
+  const groups = named.map(([n]) => `(${words(n).map(escape).join(String.raw`[ \t]+`)})`);
+  const pattern = new RegExp(String.raw`(?<![\p{L}\p{M}\p{N}_@/.-])@(?:${groups.join("|")})(?![\p{L}\p{M}\p{N}_])`, "giu");
+  const out: (string | { text: string; mention: T })[] = [];
+  let at = 0;
+  for (const match of text.matchAll(pattern)) {
+    if (match.index! > at) out.push(text.slice(at, match.index));
+    out.push({ text: match[0], mention: named[match.slice(1).findIndex((g) => g !== undefined)][1] });
+    at = match.index! + match[0].length;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return out.length ? out : [text];
+}

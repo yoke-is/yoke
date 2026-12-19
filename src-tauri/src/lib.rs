@@ -66,6 +66,7 @@ pub mod memory_store;
 pub mod moment_noise;
 pub mod nearby;
 pub mod node_local;
+pub mod node_server;
 pub mod onepassword;
 pub mod owners;
 pub mod page_preview;
@@ -183,6 +184,9 @@ const HOST_ONLY: &[&str] = &[
     "node_agent_start",
     "node_agent_stop",
     "node_agents",
+    "node_macs",
+    "node_pair",
+    "node_unpair",
     "orphan_previews",
     "orphan_take_down",
     "page_preview_share",
@@ -1165,36 +1169,46 @@ async fn auth_photo(expected_user: String) -> R<Option<String>> {
 
 /// Change `expected_user`'s own name in their Yoke account; who they are now.
 #[tauri::command]
-async fn auth_set_name(expected_user: String, name: String) -> R<auth::Person> {
+async fn auth_set_name(g: GuestState<'_>, expected_user: String, name: String) -> R<auth::Person> {
+    let g = g.inner().clone();
     on_auth(move || {
-        auth::edit_profile(&expected_user, |token| {
+        let person = auth::edit_profile(&expected_user, |token| {
             yoke_account::set_name(&relay::base(), token, &name)
-        })
+        })?;
+        // The room they joined hears of it now, not when it next asks Clerk.
+        g.profile_changed();
+        Ok(person)
     })
     .await
 }
 
 /// Put `jpeg` (base64) in place of `expected_user`'s own photo.
 #[tauri::command]
-async fn auth_set_photo(expected_user: String, jpeg: String) -> R<auth::Person> {
+async fn auth_set_photo(g: GuestState<'_>, expected_user: String, jpeg: String) -> R<auth::Person> {
     use base64::Engine;
+    let g = g.inner().clone();
     on_auth(move || {
         // Unreadable base64 reads as no picture, which is refused like any other non-JPEG.
         let jpeg = base64::engine::general_purpose::STANDARD.decode(jpeg);
         let jpeg = jpeg.unwrap_or_default();
-        auth::edit_profile(&expected_user, |token| {
+        let person = auth::edit_profile(&expected_user, |token| {
             yoke_account::set_photo(&relay::base(), token, &jpeg)
-        })
+        })?;
+        g.profile_changed();
+        Ok(person)
     })
     .await
 }
 
 #[tauri::command]
-async fn auth_remove_photo(expected_user: String) -> R<auth::Person> {
+async fn auth_remove_photo(g: GuestState<'_>, expected_user: String) -> R<auth::Person> {
+    let g = g.inner().clone();
     on_auth(move || {
-        auth::edit_profile(&expected_user, |token| {
+        let person = auth::edit_profile(&expected_user, |token| {
             yoke_account::remove_photo(&relay::base(), token)
-        })
+        })?;
+        g.profile_changed();
+        Ok(person)
     })
     .await
 }
@@ -7123,6 +7137,10 @@ async fn node_agent_start(
             return invalid("Choose the project's folder or a folder inside it.");
         }
         let prompt = instructions::default_text(b.store())?;
+        // What the agent may do without asking follows its level here, never its runtime's
+        // own settings; risk levels that can't be read start nothing.
+        let defs = risk::for_ticket(b.store().dir()).map_err(BridgeError::Failed)?;
+        let level = agent_autonomy::node_level(b.store().dir(), &defs, &id, &name)?;
         let started = node_local::start_agent(
             &store::home(),
             &id,
@@ -7131,6 +7149,7 @@ async fn node_agent_start(
             &prompt,
             model.as_deref(),
             effort.as_deref(),
+            level,
         )
         .map_err(BridgeError::Failed)?;
         let host = audit::host_name(b.store().dir()).unwrap_or_else(|| "The host".into());
@@ -7151,6 +7170,91 @@ async fn node_agent_start(
             applog::write(&format!("audit log for {id} not written: {e}"));
         }
         Ok(started)
+    })
+    .await
+}
+
+/// Held while this Mac pairs or unpairs its node: one at a time, so a second press can't raise a
+/// second prompt or revoke a key a pairing is using.
+static NODE_PAIRING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// [`NODE_PAIRING`], or why it can't be had now. A pairing that panicked holds nothing.
+fn node_pairing_held() -> Result<std::sync::MutexGuard<'static, ()>, BridgeError> {
+    match NODE_PAIRING.try_lock() {
+        Ok(held) => Ok(held),
+        Err(std::sync::TryLockError::Poisoned(e)) => Ok(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            Err(BridgeError::Invalid("This Mac is already pairing.".into()))
+        }
+    }
+}
+
+/// Pair this Mac's node with the signed-in person on Yoke's server, after they confirm with
+/// Touch ID or their password at the node's prompt: the server's id for it. Undo is
+/// [`node_unpair`].
+#[tauri::command]
+async fn node_pair(b: State<'_, Bridge>) -> R<String> {
+    blocking(&b, move |b| {
+        let _held = node_pairing_held()?;
+        let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
+        let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
+        let token = auth::access_token().map_err(|_| signed_in())?;
+        let (base, home) = (relay::base(), store::home());
+        let ends = node_server::Live {
+            base: &base,
+            token: &token,
+            home: &home,
+        };
+        let node = node_server::pair(&ends, &person.user_id).map_err(BridgeError::Failed)?;
+        if let Err(e) = node_server::record(b.store().dir(), "paired", &person.user_id, &node) {
+            applog::write(&format!("pairing not noted in node-pairing.jsonl: {e}"));
+        }
+        Ok(node)
+    })
+    .await
+}
+
+/// Undo of [`node_pair`]: the server revokes this Mac's node key, and the node forgets the
+/// server and makes a new key, so it can be paired again.
+#[tauri::command]
+async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
+    blocking(&b, move |b| {
+        let _held = node_pairing_held()?;
+        let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
+        let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
+        let token = auth::access_token().map_err(|_| signed_in())?;
+        let home = store::home();
+        // The node's own pairing, which it read with its signature check: server.json alone
+        // could name another of the person's Macs, and Unpair would revoke that one.
+        let (server, node) = node_local::paired(&yoked::contract::dir(&home))
+            .map_err(BridgeError::Failed)?
+            .ok_or_else(|| BridgeError::Invalid("This Mac isn't paired.".into()))?;
+        // The person's sign-in goes only to a relay the app trusts, never to one a file names.
+        if !relay::trusted(&server, &relay::base()) {
+            return Err(BridgeError::Invalid(
+                "This Mac is paired with a server Yoke doesn't use.".into(),
+            )
+            .into());
+        }
+        node_server::unpair(&server, &token, &home, &node).map_err(BridgeError::Failed)?;
+        if let Err(e) = node_server::record(b.store().dir(), "unpaired", &person.user_id, &node) {
+            applog::write(&format!("unpairing not noted in node-pairing.jsonl: {e}"));
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The signed-in person's Macs on Yoke's server, each online or not; this Mac's marked.
+#[tauri::command]
+async fn node_macs(b: State<'_, Bridge>) -> R<Vec<node_server::Mac>> {
+    blocking(&b, move |_| {
+        let token = auth::access_token()
+            .map_err(|_| BridgeError::Invalid(node_server::SIGN_IN_FIRST.into()))?;
+        let dir = yoked::contract::dir(&store::home());
+        let this = yoked::pairing::Paired::unverified(&dir).map(|p| p.node);
+        node_server::macs(&relay::base(), &token, this.as_deref())
+            .map_err(|e| BridgeError::Failed(e).into())
     })
     .await
 }
@@ -8421,6 +8525,9 @@ pub fn run() {
             agent_retire,
             agent_hire,
             node_agent_start,
+            node_macs,
+            node_pair,
+            node_unpair,
             node_agent_stop,
             node_agents,
             agent_models,

@@ -888,7 +888,9 @@ async function readVisibleThumbnails(observer: IntersectionObserver) {
   }
 }
 
-function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image"): HTMLElement {
+/** `now`: read the picture at once rather than when the card scrolls into view, for a view that
+ *  shows only a few and isn't the Library, whose observer stops when the Library leaves the screen. */
+function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image", now = false): HTMLElement {
   const box = iconPreview(i, true);
   if (!(i.size > 0 && i.size <= MAX_BYTES)) return box;
   const key = thumbnailKey(p.id, i);
@@ -917,6 +919,10 @@ function thumbnail(p: Project, i: LibraryItem, kind: "pdf" | "image"): HTMLEleme
     }, "lib-add");
     load.setAttribute("aria-label", `Preview ${i.title}`);
     box.append(load);
+    return box;
+  }
+  if (now) {
+    void show();
     return box;
   }
   if (typeof IntersectionObserver === "undefined") return box;
@@ -986,6 +992,29 @@ function card(p: Project, i: LibraryItem): HTMLElement {
     requestAnimationFrame(() => li.isConnected && li.scrollIntoView({ block: "center" }));
   }
   return li;
+}
+
+/** The project's Library items as last read, for a view other than the Library: "loading" until
+ *  read, or why they couldn't be. On the host's Mac they are read from its files, once, and again
+ *  when `fresh`. An invited person's Yoke asks the host's app only while the Library is open, so
+ *  there an unread list is "unread". */
+export function libraryItemsIn(p: Project, fresh = false): LibraryItem[] | "loading" | "unread" | string {
+  const s = shelf(p.id);
+  if (roleIn(p.id) === "host") {
+    if (fresh && s.items !== "loading") void load(p, true);
+    else if (s.items === "loading") loadOnce(p);
+  } else if (s.items === "loading") return "unread";
+  return Array.isArray(s.items) || s.items === "loading" ? s.items : s.items.message;
+}
+
+/** An item as a small tile outside the Library: the picture the Library draws unasked on this Mac,
+ *  else its kind's icon, with its title. Pressing it shows the item in the Library. */
+export function libraryTile(p: Project, i: LibraryItem): HTMLElement {
+  // Only a file added on this Mac is decoded unasked; the Library's Preview asks for the rest.
+  const local = i.kind === "file" && i.host_added && roleIn(p.id) === "host" ? localThumbnailKind(i) : null;
+  const tile = button([local ? thumbnail(p, i, local, true) : iconPreview(i, true), h("span", { class: "lib-tile-name" }, i.title)], () => openLibraryItem(p.id, i.id), "lib-tile");
+  tile.setAttribute("title", `Show ${i.title} in the Library`);
+  return tile;
 }
 
 export function libraryView(p: Project): HTMLElement {
