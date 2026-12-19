@@ -118,10 +118,16 @@ describe("the chat Markdown cases the shared item page draws too", () => {
   it("are each well formed, and say why wherever the page draws one differently", () => {
     for (const c of chatMarkdownCases as unknown as Record<string, unknown>[]) {
       expect(Object.keys(c).filter((k) => !["name", "text", "shape", "sharedPage"].includes(k)), String(c.name)).toEqual([]);
-      expect([typeof c.name, typeof c.text, Array.isArray(c.shape)], String(c.name)).toEqual(["string", "string", true]);
+      const strings = (xs: unknown) => Array.isArray(xs) && xs.length > 0 && xs.every((x) => typeof x === "string");
+      expect([typeof c.name, typeof c.text, strings(c.shape)], String(c.name)).toEqual(["string", "string", true]);
       const page = c.sharedPage as { shape?: unknown; why?: unknown } | undefined;
-      if (page) expect([Array.isArray(page.shape), typeof page.why === "string" && page.why.trim() !== ""], String(c.name)).toEqual([true, true]);
+      if (page) {
+        expect([strings(page.shape), typeof page.why === "string" && page.why.trim() !== ""], String(c.name)).toEqual([true, true]);
+        expect(page.shape, `${String(c.name)}: a sharedPage that draws the same as the app`).not.toEqual(c.shape);
+      }
     }
+    const names = chatMarkdownCases.map((c) => c.name);
+    expect(names.filter((n, i) => names.indexOf(n) !== i)).toEqual([]);
   });
 
   it.each(chatMarkdownCases)("draws '$name' as test-fixtures/chat-markdown.json says the app does", async (c) => {

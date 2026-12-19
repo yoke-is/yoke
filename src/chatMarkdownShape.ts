@@ -26,6 +26,8 @@ const BLOCKS: [string, string][] = [
   ["p", "p"],
 ];
 const INLINE: [string, string][] = [["strong", "strong"], ["em", "em"], ["code", "code"], ["a", "link"]];
+/** Inside a code block, its own `pre > code` isn't styling, but a `code` within that is. */
+const IN_CODE_BLOCK: [string, string][] = [["strong", "strong"], ["em", "em"], ["code code", "code"], ["a", "link"]];
 
 /** Each drawn block as its kind, a list with its entry count (`ul(2)`), then the inline kinds
  *  inside it, sorted: `p code link`. A code block names only styling drawn inside it, which it
@@ -34,7 +36,7 @@ export function chatMarkdownShape(blocks: Iterable<Element>): string[] {
   return [...blocks].map((b) => {
     const kind = BLOCKS.find(([selector]) => b.matches(selector))?.[1] ?? b.tagName.toLowerCase();
     if (kind === "table") return kind;
-    const inline = INLINE.filter(([selector, k]) => !(kind === "code" && k === "code") && b.querySelector(selector));
+    const inline = (kind === "code" ? IN_CODE_BLOCK : INLINE).filter(([selector]) => b.querySelector(selector));
     const head = kind === "ul" || kind === "ol" ? `${kind}(${b.querySelectorAll(":scope > li").length})` : kind;
     return [head, ...inline.map(([, k]) => k).sort()].join(" ");
   });
