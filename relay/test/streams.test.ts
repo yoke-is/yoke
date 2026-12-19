@@ -118,3 +118,16 @@ it("refuses a create that arrives after its stream was ended, even one it never 
   // An ended id never counts toward the project's live streams.
   for (let i = 0; i < STREAMS_MAX; i++) expect((await made(p)).sent.status).toBe(201);
 });
+
+it("forgets a deleted room's streams with it: an end is still answered, and none is made again there", async () => {
+  const p = await project();
+  const s = await made(p);
+  expect(s.sent.status).toBe(201);
+  expect((await call(p.host, "DELETE", `/api/rooms/${p.room}`)).status).toBe(204);
+  const end = await call(p.host, "DELETE", s.at);
+  expect(end.status).toBe(404);
+  expect(["not_found", "no_room"]).toContain((end.body as { error: string }).error);
+  expect((await call(p.host, "PATCH", s.at, { visibility: "members" })).status).toBe(404);
+  const again = await call(p.host, "PUT", s.at, { visibility: "anyone", hide: true, level: "full", publish_hash: await publishHash(s.secret) });
+  expect(again.status).toBe(404);
+});
