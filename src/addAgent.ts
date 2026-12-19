@@ -187,7 +187,7 @@ export type Signin =
   | { state: "starting"; provider: HireBackend }
   | { state: "open"; provider: HireBackend; url: string; code: string | null }
   | { state: "needs_name"; provider: HireBackend }
-  | { state: "saved"; account: { id: string; provider: HireBackend; label: string } }
+  | { state: "saved"; account: { id: string; provider: HireBackend; label: string }; signed_in_as?: string }
   | { state: "failed"; provider: HireBackend; message: string };
 
 /** What an account picker needs of an account (a subset of Settings' `AccountView`). */

@@ -14,7 +14,7 @@ import { autonomyLine } from "../agentAutonomyLogic";
 import { ownerGroups, rowOwnerLine, ownerTitle, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
-import { isGuestIn } from "../role";
+import { isGuestIn, onServer } from "../role";
 import { ChevronRight, Pencil } from "lucide";
 import { isOpen, setOpen } from "../agentOpen";
 import { icon } from "./icons";
@@ -50,6 +50,7 @@ const BEADS_MS = 60_000;
 /** Right panel in the chat view: the project's agents, from `kitchen status`. In a channel that
  *  holds only some of them, those alone. */
 export function agentsPanel(p: Project): HTMLElement {
+  if (onServer(p.id)) return serverAgents(p);
   const only = limitedChannel(p.id);
   const st = state.status.get(p.id);
   const problem = remoteProblem(p, st);
@@ -124,6 +125,17 @@ export function agentsPanel(p: Project): HTMLElement {
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
   return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`), log), makeRemoteAgent(p), keepImproving(p), frontDesk, body, only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)));
+}
+
+/** The agents of a project on the server: those that have written in its chat, and whose each is. The
+ *  server keeps no roster and doesn't know what any of them is doing, so none is said here. */
+function serverAgents(p: Project): HTMLElement {
+  const st = state.status.get(p.id);
+  const list = st && typeof st === "object" && "agents" in st ? st.agents : [];
+  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${p.name}`)),
+    list.length
+      ? h("ul", { class: "agents server-agents" }, ...list.map((a) => h("li", {}, h("span", { class: "name" }, a.name), a.owner?.name ? h("span", { class: "note" }, ` · ${a.owner.name}'s`) : null)))
+      : h("p", { class: "note" }, "An agent shows here once it has written in the chat."));
 }
 
 /** A person's header: their avatar and name. The viewer's own shows their sign-in's name and photo,

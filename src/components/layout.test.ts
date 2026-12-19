@@ -54,6 +54,8 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
     return null;
   }
   if (cmd === "agent_models") return modelOffer;
+  if (cmd === "node_agent_start") return "a-1";
+  if (cmd === "node_agent_stop") return "cancelled";
   if (cmd === "agent_hire") {
     if (hired instanceof Error) throw { kind: "failed", message: hired.message };
     return hired;
@@ -894,6 +896,28 @@ describe("toolbar", () => {
     const notice = d.querySelector(".code-block")!.parentElement!.querySelector(".notice")!;
     expect(notice.textContent).toContain("run this in Terminal");
     expect(notice.querySelector("code")).toBeNull();
+  });
+
+  it("starts a Claude agent on this Mac's node instead of kitchen when asked", async () => {
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    try {
+      withText(d, "Claude")!.click();
+      const node = d.querySelector<HTMLInputElement>(".hire-node input")!;
+      expect(node.checked).toBe(false);
+      node.checked = true;
+      node.dispatchEvent(new Event("change"));
+      expect((byLabel(d, "Account")?.closest("[hidden]") ?? null) !== null).toBe(true);
+      withText(d, "Add")!.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_start", { id: "p", name: "Atlas", folder: "/y" }));
+      expect(call.mock.calls.some(([c]) => c === "agent_hire")).toBe(false);
+      await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toContain("Started Atlas on this Mac's node"));
+      d.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
+      await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_stop", { id: "p", agent: "a-1" }));
+      await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Stopped Atlas and everything it started."));
+    } finally {
+      d.remove();
+    }
   });
 
   it("hires on the saved account with the most headroom unless the person picks another", async () => {

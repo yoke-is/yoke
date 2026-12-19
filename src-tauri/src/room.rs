@@ -92,6 +92,10 @@ pub struct Frame {
     /// A relay `member` frame: the id of the invite or link they redeemed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite: Option<String>,
+    /// A relay `member` frame: how they came in, `link` (single-use), `reusable` or `address` (an
+    /// email invite the project server made). An older relay doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// The frame type of an epoch announcement the host sends a member who is behind.
@@ -183,7 +187,7 @@ pub struct Member {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub photo: Option<String>,
     /// Set by the host's own Admit (D13), or by the relay's word only where the host's own act
-    /// stands behind it: a live link of theirs (`link_admits`) or an email invite (`address_admits`).
+    /// stands behind it: a live link of theirs (`link_admits`) or an email invite (`by` an address).
     #[serde(default)]
     pub admitted: bool,
     /// What the relay says this member may do; a room saved before roles reads as Collaborator.
@@ -1660,8 +1664,12 @@ impl HostRoom {
                 (Some(id), Some(name)) => {
                     let role = f.role.unwrap_or_default();
                     self.joined(id, name, f.photo.clone(), role);
-                    let by_address = f.invite.as_deref().is_some_and(|i| self.address_admits(i));
-                    if f.admitted == Some(true) && (self.link_admits(role) || by_address) {
+                    // An email invite is made only by the project's creator, on the project server,
+                    // which lets its address's owner in with no Admit. It carries no room key.
+                    let by_address = f.by.as_deref() == Some("address");
+                    if f.admitted == Some(true)
+                        && (self.link_admits(role, f.invite.as_deref()) || by_address)
+                    {
                         // That link holds the room key. On the relay's word alone it never goes out.
                         self.room.key_asks.remove(id);
                         self.admitted_now(id, sous).0
@@ -3266,22 +3274,15 @@ impl HostRoom {
         }
     }
 
-    /// Whether the relay's word that a member came in admitted is the host's own: the host
-    /// holds a live reusable link for exactly their role. The relay doesn't say which link they
-    /// used, so any live link of that role counts. Only the relay's `member` frame is taken this
-    /// way; one the host missed leaves the member waiting for Admit.
-    fn link_admits(&self, role: RoomRole) -> bool {
-        self.room.links.iter().any(|l| l.role == role)
-    }
-
-    /// Whether the relay's word that a member came in admitted through `invite` follows the
-    /// project's own membership: an invite this Mac never made is one to an email address, which
-    /// only the project's creator makes on the project server, and which the server lets in on
-    /// the address's owner taking it, with no Admit. A link or single-use invite of this Mac's
-    /// counts only as `link_admits` says. The room key still goes only to a key ask proving an
-    /// invite's token, which an address invite has none of.
-    fn address_admits(&self, invite: &str) -> bool {
-        !invite.is_empty() && !self.room.invites.iter().any(|i| i == invite)
+    /// Whether the relay's word that a member came in admitted is the host's own: `invite`, the
+    /// link the relay says they used, is a live reusable link of the host's for exactly their role.
+    /// Only the relay's `member` frame is taken this way; one the host missed leaves the member
+    /// waiting for Admit.
+    fn link_admits(&self, role: RoomRole, invite: Option<&str>) -> bool {
+        self.room
+            .links
+            .iter()
+            .any(|l| Some(l.id.as_str()) == invite && l.role == role)
     }
 
     /// The host's reusable link for `role`, made on the relay if there is none yet; and whether
@@ -4275,11 +4276,12 @@ impl HostRoom {
     /// A guest who gave up waiting for Admit, or someone let in who left the project: no card, no
     /// held messages. Not marked removed, so a new invite brings them back. An older relay never
     /// says someone let in left, so for them the relay's member list, read now, decides: one it
-    /// still lists stays, as does everyone when it can't be read.
+    /// still lists as let in stays, as does everyone when it can't be read.
     fn left(&mut self, id: &str, members: &dyn Members) {
         if self.member(id).is_some_and(|m| m.admitted) {
             match members.list() {
-                Ok(list) if !list.iter().any(|m| m.id == id) => {}
+                // Listed but waiting (back through a single-use invite since): out too.
+                Ok(list) if !list.iter().any(|m| m.id == id && m.admitted) => {}
                 Ok(_) => return,
                 Err(e) => {
                     eprintln!("yoke: checking whether a member let in has left: {e}");
@@ -8724,6 +8726,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn someone_let_in_who_left_and_came_back_waiting_is_gone_here_too() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        // They left, then redeemed a single-use invite before this Mac heard: listed, waiting.
+        let waiting = FakeMembers(vec![Member {
+            id: "m1".into(),
+            name: "Sam".into(),
+            admitted: false,
+            ..Default::default()
+        }]);
+        let left =
+            r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m1","left":true}"#;
+        h.on_frame(relay_frame(left), &sous, &waiting);
+        assert!(h.member("m1").is_none());
+    }
+
+    #[test]
     fn someone_let_in_who_leaves_the_project_is_gone_here_as_on_the_server() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
@@ -8763,26 +8783,89 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let mut h = host_room(d.path());
         assert!(h.room.links.is_empty());
-        let frame = |seq: u64, member: &str, invite: &str| {
-            relay_frame(&format!(
-                r#"{{"v":1,"seq":{seq},"from":"relay","type":"member","body":"","member":"{member}","name":"Ada","role":"viewer","invite":"{invite}","admitted":true}}"#
-            ))
-        };
         // The address invite was made on the server: this Mac never held it.
-        h.on_frame(frame(1, "m8", "a1b2c3d4e5f60718"), &sous, &sam());
+        h.on_frame(
+            joined(1, "m8", "a1b2c3d4e5f60718", "address"),
+            &sous,
+            &sam(),
+        );
         assert!(matches!(h.member("m8"), Some(m) if m.admitted && m.role == RoomRole::Viewer));
         assert!(!h.room.key_asks.contains_key("m8"));
         let saved = HostRoom::load(d.path(), "P").unwrap().unwrap();
         assert!(saved.member("m8").is_some_and(|m| m.admitted));
+    }
 
-        // One of this Mac's own single-use invites still waits for the host's Admit, whatever
-        // the relay says, as does a frame that names no invite.
-        h.room.invites.push("inv-1".into());
-        h.on_frame(frame(2, "m9", "inv-1"), &sous, &sam());
+    /// The relay's `member` frame for Ada, let in at Viewer through `invite`, `by` one route.
+    fn joined(seq: u64, member: &str, invite: &str, by: &str) -> Frame {
+        relay_frame(&format!(
+            r#"{{"v":1,"seq":{seq},"from":"relay","type":"member","body":"","member":"{member}","name":"Ada","role":"viewer","invite":"{invite}","admitted":true,"by":"{by}"}}"#
+        ))
+    }
+
+    #[test]
+    fn an_invite_this_mac_never_made_lets_in_only_by_email_address() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        // A link revoked here while it was being redeemed, or one made on another Mac: not an
+        // email invite, so the relay's word alone doesn't let them in.
+        h.on_frame(
+            joined(1, "m8", "a1b2c3d4e5f60718", "reusable"),
+            &sous,
+            &sam(),
+        );
+        assert!(matches!(h.member("m8"), Some(m) if !m.admitted));
+        h.on_frame(joined(2, "m9", "b1b2c3d4e5f60718", "link"), &sous, &sam());
         assert!(matches!(h.member("m9"), Some(m) if !m.admitted));
-        let unnamed = r#"{"v":1,"seq":3,"from":"relay","type":"member","body":"","member":"m7","name":"Cy","admitted":true}"#;
-        h.on_frame(relay_frame(unnamed), &sous, &sam());
+        // An older relay doesn't say how: they wait too, as does a frame that names no invite.
+        let old = r#"{"v":1,"seq":3,"from":"relay","type":"member","body":"","member":"m7","name":"Cy","role":"viewer","invite":"c1b2c3d4e5f60718","admitted":true}"#;
+        h.on_frame(relay_frame(old), &sous, &sam());
         assert!(matches!(h.member("m7"), Some(m) if !m.admitted));
+        let unnamed = r#"{"v":1,"seq":4,"from":"relay","type":"member","body":"","member":"m6","name":"Di","admitted":true}"#;
+        h.on_frame(relay_frame(unnamed), &sous, &sam());
+        assert!(matches!(h.member("m6"), Some(m) if !m.admitted));
+    }
+
+    #[test]
+    fn a_reusable_link_the_host_holds_lets_in_and_a_single_use_invite_waits() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.room.links.push(SecretLink {
+            id: "l1".into(),
+            role: RoomRole::Viewer,
+            secret: "s".into(),
+            created: 0,
+            by: None,
+        });
+        h.on_frame(joined(1, "m8", "l1", "reusable"), &sous, &sam());
+        assert!(matches!(h.member("m8"), Some(m) if m.admitted));
+        // A single-use invite of this Mac's, for someone new: the relay holds them for Admit.
+        h.room.invites.push("inv-1".into());
+        let waiting = r#"{"v":1,"seq":2,"from":"relay","type":"member","body":"","member":"m9","name":"Bo","role":"viewer","invite":"inv-1","by":"link"}"#;
+        h.on_frame(relay_frame(waiting), &sous, &sam());
+        assert!(matches!(h.member("m9"), Some(m) if !m.admitted));
+    }
+
+    #[test]
+    fn a_live_link_lets_in_only_someone_who_came_through_it() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = host_room(d.path());
+        h.room.links.push(SecretLink {
+            id: "l1".into(),
+            role: RoomRole::Viewer,
+            secret: "s".into(),
+            created: 0,
+            by: None,
+        });
+        h.room.invites.push("inv-1".into());
+        // In on the relay through a link revoked mid-join, then a single-use Viewer invite.
+        h.on_frame(joined(1, "m8", "inv-1", "link"), &sous, &sam());
+        // Through an older Viewer link, revoked as `l1` replaced it.
+        h.on_frame(joined(2, "m9", "l0", "reusable"), &sous, &sam());
+        assert!(matches!(h.member("m8"), Some(m) if !m.admitted));
+        assert!(matches!(h.member("m9"), Some(m) if !m.admitted));
     }
 
     #[test]
@@ -9374,10 +9457,11 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
         let mut h = admitted(d.path(), &sous);
-        h.link(RoomRole::Collaborator, &FakeLinks::default())
+        let (link, _) = h
+            .link(RoomRole::Collaborator, &FakeLinks::default())
             .unwrap();
         assert!(
-            h.link_admits(RoomRole::Collaborator),
+            h.link_admits(RoomRole::Collaborator, Some(&link.id)),
             "a live link would admit anyone else"
         );
         h.revoke("m1", &sam()).unwrap();
@@ -10853,11 +10937,11 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let relay = FakeLinks::default();
         let mut h = host_room(d.path());
-        h.link(RoomRole::Collaborator, &relay).unwrap();
+        let (link, _) = h.link(RoomRole::Collaborator, &relay).unwrap();
         let joined = |seq: u64, id: &str, role: &str| {
             serde_json::from_value::<Frame>(serde_json::json!({
                 "v": 1, "seq": seq, "from": RELAY, "type": "member", "body": "",
-                "member": id, "name": "Ada", "role": role, "admitted": true,
+                "member": id, "name": "Ada", "role": role, "admitted": true, "invite": link.id,
             }))
             .unwrap()
         };
@@ -10936,11 +11020,12 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let relay = FakeLinks::default();
         let mut h = linked_room(d.path());
-        h.link(RoomRole::Collaborator, &relay).unwrap();
+        let (link, _) = h.link(RoomRole::Collaborator, &relay).unwrap();
         let by_link = |seq: u64| {
             serde_json::from_value::<Frame>(serde_json::json!({
                 "v": 1, "seq": seq, "from": RELAY, "type": "member", "body": "",
                 "member": "m1", "name": "Ada", "role": "collaborator", "admitted": true,
+                "invite": link.id,
             }))
             .unwrap()
         };
