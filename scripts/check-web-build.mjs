@@ -51,6 +51,7 @@ const references = new Set([
   "https://github.com/phosphor-icons/core/blob/3370cb1bc0a31ef3610367f3bd985462c2e201ea/assets/regular/export.svg",
   "https://github.com/pmndrs/jotai/discussions/2044",
   "https://github.com/pmndrs/zustand/discussions/1937",
+  "https://github.com/tabler/tabler-icons/blob/652b8a72d96705a6f975cef1ba1552953af001aa/icons/outline/help-square.svg",
   "https://github.com/tabler/tabler-icons/blob/652b8a72d96705a6f975cef1ba1552953af001aa/icons/outline/hexagons.svg",
   "https://github.com/yjs/yjs/issues/438",
   "https://langium.org/docs/reference/configuration-services/#resolving-cyclic-dependencies",
