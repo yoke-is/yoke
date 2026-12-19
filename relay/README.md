@@ -31,7 +31,7 @@ npm run typecheck
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/projects/*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
-                                       # /api/account/photo, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
+                                       # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
 
@@ -562,7 +562,8 @@ closes it when the token expires.
 ### Browser guests
 
 Only `https://app.yoke.is` and `https://app-staging.yoke.is` receive CORS access
-on `GET /api/health`, `POST /api/rooms/<room>/redeem` and `DELETE /api/account`.
+on `GET /api/health`, `POST /api/rooms/<room>/redeem`, `DELETE /api/account` and
+`GET /api/account/projects`.
 Preflight allows only each route's method and `authorization, content-type`;
 Clerk authentication and room permissions still apply. Other routes, including
 `/api/oauth/token`, have no browser CORS grant. Room sockets reject other Origins;
@@ -811,7 +812,7 @@ or body is ignored. Reads and edits are each rate-limited per person. 422
 `identity_unavailable` means Clerk can't be asked, or the relay has no secret key.
 What Clerk said is never passed on. Browser pages get no CORS access to these.
 
-Production routes `yoke.is/api/account/photo` to the relay beside `/api/account`.
+Production routes `yoke.is/api/account/photo` and `yoke.is/api/account/projects` to the relay beside `/api/account`.
 
 ### Account deletion
 
@@ -827,6 +828,15 @@ requires a valid Clerk OAuth bearer token; the verified subject is the account,
 and any id in the URL or body is ignored. Requests are rate-limited per person.
 Both the `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY` Worker secrets are required;
 without either the route answers 503 `account_deletion_unavailable` and calls no one.
+
+Deleting an account erases the [project log](#project-server) of every project the person created, for
+everyone in it, so the app warns first. `GET /api/account/projects` answers `{projects: [{project, name,
+people}]}`: each project that would go and how many other people are let in. The deletion's body names
+the ones the person was shown, `{"erases": ["<project>", …]}`. If any is missing the answer is 409
+`projects_not_confirmed` and nothing is deleted, so an older app, or a project begun since, can't skip the
+warning. When a room can't answer, both routes give 503 `projects_unavailable` and nothing is deleted. A
+room made before rooms were listed in its creator's directory is listed there at the first write to its log.
+To keep a copy, its creator reads the project through `/events`, `/tasks`, `/channels` and `/members`.
 
 1. The person's Memory is purged first, through their `CreditAccount` (the same path
    as `DELETE /api/memory/member`). If that fails the answer is 502

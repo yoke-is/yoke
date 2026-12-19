@@ -90,6 +90,7 @@
 //   noname              the person never set a name
 //   noscreen            Screen Recording isn't granted until the person grants it
 //   nosignin            Yoke isn't signed in
+//   ?erases             Delete account lists three projects on the server that go with the account (needs signedin=1)
 //   noteam              the person has no organization
 //   notpickedup         a message and an agent's request that nobody has picked up
 //   oldhost             with mode=guest: the host's Yoke is too old to share its channels
@@ -1456,6 +1457,18 @@ mockIPC(async (cmd, args) => {
       return (person = null);
     case "auth_cancel_sign_in":
       return null;
+    // `?erases`: deleting the account takes projects on the server with it.
+    case "auth_projects":
+      return params.has("erases") ? [
+        { project: "a".repeat(32), name: "Community garden", people: 12 },
+        { project: "b".repeat(32), name: "Spring newsletter", people: 1 },
+        { project: "c".repeat(32), name: "Recipe notes", people: 0 },
+      ] : [];
+    case "auth_project_read":
+      await new Promise((r) => setTimeout(r, 200));
+      return { events: [], seq: 0, more: false, tasks: [], channels: [], members: [] };
+    case "auth_save_export":
+      return `${a.name}.json`;
     case "auth_photo":
       return ownPhoto;
     case "auth_set_name":

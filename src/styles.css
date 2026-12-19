@@ -191,6 +191,11 @@ input, select { font: inherit; color: inherit; }
 .signin .actions { gap: 8px; }
 .btn.danger { color: var(--danger); box-shadow: inset 0 0 0 1px #e3b9b3; }
 .btn.danger:disabled { opacity: 0.55; }
+/* Every project stays in view of the choice: the list scrolls, the buttons under it don't. */
+.lost-projects ul { max-height: 38vh; overflow-y: auto; margin: 0 0 12px; padding: 0; list-style: none; border-top: 1px solid var(--rule); }
+.lost-projects li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.lost-projects .lost-name { flex: 1 1 10rem; min-width: 0; display: grid; overflow-wrap: anywhere; font-size: 12.5px; }
+.lost-projects li p { flex-basis: 100%; margin: 0; font-size: 12px; overflow-wrap: anywhere; }
 .account-confirm .confirm { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; font-size: 12.5px; line-height: 1.45; }
 .account-confirm .confirm input { flex: none; margin: 2px 0 0; accent-color: var(--amber); }
 .profile-photo { display: flex; align-items: center; gap: 12px; margin: 4px 0 14px; }

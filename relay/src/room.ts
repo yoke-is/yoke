@@ -161,6 +161,7 @@ interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv {
   AUTH_TIMEOUT_MS?: string;
   DEPLOY_LOGIN_ORIGIN?: string;
   DIRECTORY: DurableObjectNamespace<Directory>;
+  ROOMS: DurableObjectNamespace<Room>;
 }
 
 export function randomToken(bytes = 32): string {
@@ -197,6 +198,9 @@ const JOIN_REQUESTS_TABLE =
 function sealedItem(value: unknown): value is string {
   return typeof value === "string" && value.length >= 38 && value.length % 4 !== 1 && !/[^A-Za-z0-9_-]/.test(value);
 }
+
+/** A project erased with its creator's account. */
+export interface ErasedProject { project: string; name: string | null; people: number }
 
 export class Room extends DurableObject<RoomEnv> {
   private sql: SqlStorage;
@@ -370,6 +374,15 @@ export class Room extends DurableObject<RoomEnv> {
     const member = this.sql.exec<{ admitted: number }>("SELECT admitted FROM members WHERE id = ?", user).toArray()[0];
     // A preview session keeps no issuer, so this asks the first instance: a guest signed in with the second is refused.
     return member?.admitted === 1 && !!await this.person(user, undefined);
+  }
+
+  /** This project as deleting its creator's account would erase it, or null when the server's log
+   *  holds nothing but who joined. `people`: how many others are let in. */
+  async erasedWith(owner: string, room: string): Promise<ErasedProject | null> {
+    if (!this.exists() || this.meta("owner") !== owner || this.meta("kind") !== "project" || this.meta("shares_closed")) return null;
+    if (!this.openLog() || !this.sql.exec("SELECT 1 FROM events WHERE kind != 'member' LIMIT 1").toArray().length) return null;
+    const { n } = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM members WHERE admitted = 1 AND id != ?", owner).one();
+    return { project: room, name: this.meta("name") ?? null, people: n };
   }
 
   /** Account deletion: every item `owner` shared from this room stops being readable, and none can
@@ -831,6 +844,14 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     const read = method === "GET" ? null : await jsonWithin<unknown>(request, MAX_BODY);
     if (read instanceof Response) return read;
+    const room = request.headers.get("x-yoke-room");
+    // The header could be anyone's; only this room's own name gives its id.
+    if (method !== "GET" && room && !this.meta("listed") && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) {
+      // Its creator is told what deleting their account erases from their list of rooms, which a
+      // room older than that list isn't in.
+      await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(this.meta("owner")!)).noteRoom(room, this.meta("org")!);
+      this.setMeta("listed", "1");
+    }
     // No await from here on, so a Remove or a new role that landed meanwhile counts.
     const role = this.access(caller.user);
     if (!role) return error("not_member", 403);

@@ -6,6 +6,8 @@ import { call, render, showNotice } from "./app";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { closeX } from "./components/closeX";
+import { lostProjects, lostWith, readLost, type Lost } from "./components/lostProjects";
+import { agreement } from "./projectExportLogic";
 import { browserGuest } from "./platform";
 
 /** What the Sign in step says when this build can't sign in; the reason is in the log. */
@@ -29,7 +31,7 @@ let waiting = false;
 let error: string | null = null;
 let welcomeName: string | null = null;
 /** The account confirmation on screen, and whose account it was opened for. */
-let account: { action: "remove" | "delete"; owner: string; agreed: boolean; busy: boolean; error: string | null } | null = null;
+let account: { action: "remove" | "delete"; owner: string; agreed: boolean; busy: boolean; error: string | null; lost: Lost | null } | null = null;
 /** Whether this build can sign in at all: undefined until asked, and the one ask. */
 let available: boolean | undefined;
 let asking: Promise<void> | null = null;
@@ -133,7 +135,7 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
   const other = !!person && person.user_id !== a.owner;
   const gone = !person && !a.busy && !a.error;
   const go = button(a.busy ? "Working…" : deleting ? "Delete account permanently" : "Remove this Mac", () => void finishAccount(), "btn danger");
-  go.disabled = a.busy || stale || (deleting && !a.agreed);
+  go.disabled = a.busy || stale || (deleting && (!a.agreed || !a.lost?.projects));
   const agree = h("input", { type: "checkbox" }) as HTMLInputElement;
   agree.checked = a.agreed;
   agree.disabled = a.busy;
@@ -156,14 +158,16 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
             "This permanently deletes your Yoke sign-in and its team memberships, has Sparkle delete everything it keeps for your Memory, takes down any preview sites you published, and turns off links you shared to messages and tasks, except ones shared through Yoke's test server. Credits left on the account can't be used after this." +
               (browserGuest
                 ? " It signs you out and deletes this browser's project history and any unsent messages."
-                : " It also deletes what Memory kept for you on this Mac and signs you out. Your projects and chats stay on this Mac."),
+                : " It also deletes what Memory kept for you on this Mac and signs you out. " +
+                  (a.lost?.projects?.length ? "Projects that aren't on Yoke's server stay on this Mac." : "Your projects and chats stay on this Mac.")),
           )
         : h(
             "p",
             { class: "help" },
             "This deletes what Memory kept for you on this Mac and signs you out here. Your account, your credits and your Memory at Sparkle stay as they are, and other Macs you're signed in on stay signed in.",
           ),
-      deleting ? h("label", { class: "confirm" }, agree, h("span", {}, "I understand this deletes my account for good and can't be undone.")) : null,
+      a.lost && !stale ? lostProjects(a.lost, a.busy) : null,
+      deleting ? h("label", { class: "confirm" }, agree, h("span", {}, agreement(a.lost?.projects ?? []))) : null,
       other ? h("p", { class: "error", role: "alert" }, "A different account is signed in now. Close this and try again.") : null,
       gone ? h("p", { class: "error", role: "alert" }, "You're signed out now, so there's nothing here to do. Close this.") : null,
       a.error ? h("p", { class: "error", role: "alert" }, a.error) : null,
@@ -175,15 +179,22 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
 async function finishAccount() {
   const a = account;
   if (!a || a.busy || person?.user_id !== a.owner || (a.action === "delete" && !a.agreed)) return;
+  if (a.action === "delete" && !a.lost?.projects) return;
   a.busy = true;
   a.error = null;
   render();
   try {
-    await call(a.action === "delete" ? "auth_delete_account" : "auth_remove_mac", { expectedUser: a.owner });
+    if (a.action === "delete") await call("auth_delete_account", { expectedUser: a.owner, erases: a.lost!.projects!.map((p) => p.project) });
+    else await call("auth_remove_mac", { expectedUser: a.owner });
     person = null;
     account = null;
   } catch (e) {
     a.error = accountFailure(e);
+    // What was agreed to may not be what would go now, so it is read and agreed to again.
+    if (a.lost) {
+      a.agreed = false;
+      void readLost(a.lost);
+    }
     // A deletion that got through can still fail at the last local step: show who is signed in now.
     await rereadPerson();
   } finally {
@@ -203,7 +214,7 @@ export function personEdited(p: Person) {
 }
 
 export function openAccount(action: "remove" | "delete", owner: string) {
-  account = { action, owner, agreed: false, busy: false, error: null };
+  account = { action, owner, agreed: false, busy: false, error: null, lost: action === "delete" ? lostWith(owner) : null };
   render();
 }
 
