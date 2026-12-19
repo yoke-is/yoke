@@ -95,7 +95,7 @@ input, select { font: inherit; color: inherit; }
   /* 12px of gap plus this margin is the 14px the badge's reach takes, so it never covers the Board tab. */
   .compact-guest .build-bar button.badge.needs-step { position: relative; margin-left: 2px; }
   .compact-guest .build-bar button.badge.needs-step::after { content: ""; position: absolute; inset: -14px; }
-  .compact-guest :is(dd button.link, .agent .caret.agent-pill) { min-height: 44px; }
+  .compact-guest :is(dd button.link, .agent .caret.agent-pill, .channel-row) { min-height: 44px; }
   /* A card's id pill: the row under it moves down by the pill's extra reach, so nothing covers it. */
   .compact-guest .card .task-id-pill .pill-open { border-block: 15px solid transparent; margin-block: -15px; background-clip: padding-box; }
   .compact-guest .card .task-id-pill { margin-bottom: 15px; }
