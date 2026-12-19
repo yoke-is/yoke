@@ -1064,6 +1064,8 @@ export class Room extends DurableObject<RoomEnv> {
       const att = ws.deserializeAttachment() as Attachment;
       if (att.log === "live" && att.admitted) this.catchUp(ws, { ...att, since: head });
     }
+    // The import's events go out as one batch, so nodes are told once here rather than by tell().
+    this.pokeNodes();
     return answer;
   }
 
