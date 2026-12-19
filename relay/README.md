@@ -597,6 +597,17 @@ A revoked key never pairs or connects again. Deleting the account revokes every 
    `{"type":"pong","at"}`. After `offline_ms` (default 45 s, `NODE_OFFLINE_SECONDS`, never under two pings) with
    nothing from the node, it is offline and its socket closes with 4008.
 
+**Projects.** The one connection carries every project the node works on. For each, send
+`{"type":"attach","project":"<room id>","since":<last seq>}` with the highest `seq` it has (0 for none). It is
+sent each event after `since` as the person reads the log (as `/events` would give them), as
+`{"type":"event","project",…}`, then `{"type":"live","project","seq"}`, then each event as it happens. Keep the
+highest `seq` per project from events and `live`, and attach again with it after reconnecting: a new connection
+follows nothing until it does. `{"type":"detach","project"}` stops following. `{"type":"detached","project","reason"}`
+says the server stopped: `not_member` (not let in, or no longer) or `no_project` (none by that id, or deleted).
+`{"type":"refused","project"?,"error"}`: `bad_project`, `bad_since`, `too_many_projects` (200 a node). Nothing
+polls: a project's room tells the person's `NodeHub` when its log changes, and the hub reads what each node
+following it hasn't been sent.
+
 One connection per node: a new one closes the one before with 4009. Revoking closes it with 4003; a node
 told 4003 pairs again with a new key rather than reconnecting. Connecting is limited per address (`ROOMS_RL`).
 
