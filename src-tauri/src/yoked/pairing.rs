@@ -24,9 +24,10 @@ pub fn connecting(user: &str, node: &str, nonce: &str) -> String {
     format!("yoke-node-connect/1\n{user}\n{node}\n{nonce}")
 }
 
-/// What the node signs to open its data connection: relay/src/nodeData.ts `dataConnecting`.
-pub fn data_connecting(user: &str, node: &str, nonce: &str) -> String {
-    format!("yoke-node-data/1\n{user}\n{node}\n{nonce}")
+/// What the node signs to open its data connection: relay/src/nodeData.ts `dataConnecting`. It
+/// names the server the node dialed, so that server can't open one on another with it.
+pub fn data_connecting(server: &str, user: &str, node: &str, nonce: &str) -> String {
+    format!("yoke-node-data/1\n{server}\n{user}\n{node}\n{nonce}")
 }
 
 /// The server this node is paired with, as the person and node it is there.
@@ -317,6 +318,15 @@ mod tests {
             assert!(pair(&key, &yes, &uuid, &params(p.clone())).is_err(), "{p}");
         }
         assert_eq!(yes.asked(), 0);
+    }
+
+    #[test]
+    fn the_data_connect_message_is_the_one_the_relay_checks() {
+        // relay/test/nodeData.test.ts pins the same text.
+        assert_eq!(
+            data_connecting("https://yoke.is", "user_abc", "n-0123456789abcdef", "nonce"),
+            "yoke-node-data/1\nhttps://yoke.is\nuser_abc\nn-0123456789abcdef\nnonce"
+        );
     }
 
     #[test]

@@ -1431,7 +1431,7 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
             );
             verify(
                 &key,
-                &super::pairing::data_connecting("user_abc", &key.id(), nonce),
+                &super::pairing::data_connecting(&server, "user_abc", &key.id(), nonce),
                 &auth["sig"],
             );
             post(
