@@ -41,7 +41,7 @@ Checked 2026-12-19 against main. Each claim names the file it comes from. This i
 ## Human actions required
 
 - **Signing and notarization** (desktop): a Developer ID Application identity in the releaser's keychain, a notarization credential, and the updater signing key with its password (`scripts/release-local.sh` header). In CI these are secrets in the `release` environment (`release.yml` header).
-- **Publishing a release** is irreversible and needs a person's go (`AGENTS.md` "Releasing"). The project owner can give a standing one, kept in the project's tracker memories (`bd memories release`); with it, an agent publishes without asking each time.
+- **Publishing a release** is irreversible and asks a person first (`AGENTS.md` "Releasing").
 - **Relay production deploy**: Cloudflare credentials. The Clerk and APNs settings live in the Cloudflare dashboard, and `keep_vars = true` keeps them through a deploy (`relay/README.md`). The credits Durable Object migration is to be applied "only through the normal reviewed deployment" (`relay/README.md`).
 - **Site deploy**: none beyond merging. The workflow holds the Cloudflare token as a repository secret (yoke-site `.github/workflows/test.yml`).
 - **iPhone**: Apple team signing keys and TestFlight setup, not done yet (`ios.yml`).
