@@ -92,6 +92,19 @@ pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>
     }
 }
 
+/// The server and node id this Mac's node is paired as, as `node.status` reports them: the node
+/// reads `server.json` with its own key and ignores a file it didn't sign, so unlike the file
+/// itself, which any process of the person's can edit, this is the pairing the node saved.
+/// `None` when the node holds no pairing it signed.
+pub fn paired(dir: &Path) -> Result<Option<(String, String)>, String> {
+    let body = ask(dir, "node.status", json!({}))?;
+    Ok(body.get("paired").and_then(|p| {
+        let server = p.get("server")?.as_str()?.to_string();
+        let node = p.get("node")?.as_str()?.to_string();
+        Some((server, node))
+    }))
+}
+
 /// Make sure this Mac's node runs, from the `yoked` built beside the app: installed in
 /// `~/.yoke/yoked/bin` and its launchd agent loaded. It needs no pairing.
 pub fn ensure(home: &Path) -> Result<(), String> {
@@ -487,6 +500,48 @@ mod tests {
         assert!(ask(d.path(), "node.status", json!({}))
             .unwrap_err()
             .contains("isn't running"));
+    }
+
+    #[test]
+    fn the_pairing_is_the_one_the_node_vouches_for_not_what_server_json_says() {
+        // An agent rewrote server.json to name another of the person's Macs; the node, which
+        // checks its signature, still reports its own.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            crate::yoked::pairing::Paired::path(d.path()),
+            json!({"server": "https://yoke.is", "user": "user_a", "node": "n-bbbbbbbbbbbbbbbb"})
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::yoked::pairing::Paired::unverified(d.path()).map(|p| p.node),
+            Some("n-bbbbbbbbbbbbbbbb".into()),
+            "the file names the other Mac"
+        );
+        stand_in(d.path(), |id| {
+            Message::ok(
+                id,
+                json!({"paired": {"server": "https://yoke.is", "node": "n-aaaaaaaaaaaaaaaa"}}),
+            )
+        });
+        assert_eq!(
+            paired(d.path()).unwrap(),
+            Some(("https://yoke.is".into(), "n-aaaaaaaaaaaaaaaa".into()))
+        );
+
+        // A node that signed no pairing has none, whatever the file says.
+        let d2 = tempfile::tempdir().unwrap();
+        std::fs::copy(
+            crate::yoked::pairing::Paired::path(d.path()),
+            crate::yoked::pairing::Paired::path(d2.path()),
+        )
+        .unwrap();
+        stand_in(d2.path(), |id| Message::ok(id, json!({"paired": null})));
+        assert_eq!(paired(d2.path()).unwrap(), None);
+
+        // No node, no pairing to act on: nothing is revoked on the file's word.
+        let d3 = tempfile::tempdir().unwrap();
+        assert_eq!(paired(d3.path()).unwrap_err(), NOT_RUNNING);
     }
 
     #[test]

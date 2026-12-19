@@ -59,6 +59,17 @@ struct Node {
 static NEVER: AtomicBool = AtomicBool::new(false);
 
 fn node(yoke: &Path, kitchen: Arc<StandInKitchen>, timing: Timing) -> Node {
+    // Never the Keychain in a test.
+    node_keyed(yoke, kitchen, timing, || Ok(super::key::for_test()))
+}
+
+/// [`node`], making each new node key with `new_key`.
+fn node_keyed(
+    yoke: &Path,
+    kitchen: Arc<StandInKitchen>,
+    timing: Timing,
+    new_key: fn() -> Result<super::key::NodeKey, super::key::KeyError>,
+) -> Node {
     let confirm = Arc::new(super::confirm::StandIn::new(true));
     let shared = Arc::new(Shared {
         server: Mutex::new(Server::open(yoke, kitchen.version()).unwrap()),
@@ -71,6 +82,7 @@ fn node(yoke: &Path, kitchen: Arc<StandInKitchen>, timing: Timing) -> Node {
         ),
         grace: Duration::from_millis(500),
         confirm: confirm.clone(),
+        new_key,
         budget: Mutex::new(super::budget::Budget::new(16)),
     });
     let dir = yoke.join("yoked");
@@ -1651,6 +1663,43 @@ fn agents_get_the_login_path_else_the_nodes_own_then_the_tools() {
 }
 
 #[test]
+fn an_unpairing_whose_new_key_fails_keeps_the_pairing_to_try_again() {
+    let home = tempfile::tempdir().unwrap();
+    let n = node_keyed(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+        || {
+            if LOCKED.load(Ordering::SeqCst) {
+                Err(super::key::KeyError::Locked)
+            } else {
+                Ok(super::key::for_test())
+            }
+        },
+    );
+    static LOCKED: AtomicBool = AtomicBool::new(true);
+    let mut c = Client::connected(&n);
+    let file = super::pairing::Paired::path(&n.dir);
+    fs::write(&file, "the pairing").unwrap();
+    let r = c.ask("u1", "node.unpaired", json!({}));
+    assert!(body(&r)["error"].is_string(), "{r:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "the pairing");
+
+    // Pressed again once the Keychain is open, it goes through, and a confirm for the old key
+    // pairs nothing.
+    LOCKED.store(false, Ordering::SeqCst);
+    n.shared.lock().pending_pair = Some(super::pairing::Pending {
+        server: "https://yoke.is".into(),
+        user: "user_abc".into(),
+        until: std::time::Instant::now() + super::pairing::PENDING_FOR,
+    });
+    let r = c.ask("u2", "node.unpaired", json!({}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert!(!file.exists());
+    assert!(n.shared.lock().pending_pair.is_none());
+}
+
+#[test]
 fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
     let home = tempfile::tempdir().unwrap();
     let n = node(
@@ -1741,6 +1790,26 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     let r = c.ask("s2", "node.status", json!({}));
     assert_eq!(body(&r)["paired"], Value::Null);
+    // The server revoked the old key for good: the node pairs again with a new one.
+    let r = c.ask(
+        "p7",
+        "node.pair",
+        json!({"server": "https://yoke.is", "user": "user_abc", "nonce": "C".repeat(43)}),
+    );
+    let signed: Value = serde_json::from_str(body(&r)["result"].as_str().unwrap()).unwrap();
+    assert_ne!(signed["key"], key.public(), "a new key after unpairing");
+    let new = n.shared.lock().signer().unwrap();
+    assert_eq!(
+        signed["key"],
+        new.public(),
+        "signed with the new key it now holds"
+    );
+    let r = c.ask(
+        "p8",
+        "node.paired",
+        json!({"server": "https://yoke.is", "user": "user_abc", "node": new.id()}),
+    );
+    assert_eq!(body(&r)["result"], new.id());
 }
 
 #[test]
