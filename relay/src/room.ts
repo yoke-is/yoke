@@ -832,10 +832,11 @@ export class Room extends DurableObject<RoomEnv> {
     const had = this.access(member);
     if (!this.sql.exec("DELETE FROM members WHERE id = ?", member).rowsWritten) return false;
     // An invite still waiting for an address of theirs would let them straight back in from another account.
-    this.sql.exec(
-      "DELETE FROM address_invites WHERE address IN (SELECT lower(email) FROM people WHERE id = ?1 UNION SELECT value FROM people, json_each(people.addresses) WHERE people.id = ?1)",
+    const ended = this.sql.exec<{ address: string }>(
+      "DELETE FROM address_invites WHERE address IN (SELECT lower(email) FROM people WHERE id = ?1 UNION SELECT value FROM people, json_each(people.addresses) WHERE people.id = ?1) RETURNING address",
       member,
-    );
+    ).toArray();
+    if (ended.length) this.ctx.waitUntil(this.unnote(ended.map((r) => r.address)));
     this.sql.exec("DELETE FROM people WHERE id = ?", member);
     forgetMemberKeys(this.sql, member);
     this.sql.exec(
@@ -919,7 +920,10 @@ export class Room extends DurableObject<RoomEnv> {
       if (method === "GET" && invites && !invite) return json({ invites: this.addressInvites().map(({ address, ...i }) => ({ ...i, email: address })) });
       if (method === "POST" && invites && !invite) return this.inviteAddress(caller, read?.body, new URL(request.url).origin);
       if (method === "DELETE" && invite) {
-        return this.sql.exec("DELETE FROM address_invites WHERE id = ?", invite).rowsWritten ? new Response(null, { status: 204 }) : error("no_invite", 404);
+        const ended = this.sql.exec<{ address: string }>("DELETE FROM address_invites WHERE id = ? RETURNING address", invite).toArray();
+        if (!ended.length) return error("no_invite", 404);
+        await this.unnote(ended.map((r) => r.address));
+        return new Response(null, { status: 204 });
       }
       if (method === "POST" && admit) return this.admit(member);
       if (method === "DELETE" && member && !admit) return this.remove(member);
@@ -1066,7 +1070,7 @@ export class Room extends DurableObject<RoomEnv> {
     const waiting = this.addressInvites().find((i) => i.id === kept.id);
     if (waiting) {
       await this.schedule();
-      await invitedAt(this.env, waiting.address).noteProject(this.meta("room")!);
+      await this.settleNote(waiting.address);
     }
     // What was kept, with no word on the address or the email, which this request can't vouch for.
     if (kept.id !== invite.id) return json(kept, 201);
@@ -1102,8 +1106,10 @@ export class Room extends DurableObject<RoomEnv> {
     const invite = this.addressInvites().find((i) => addresses.includes(i.address));
     if (!invite) return error("not_invited", 403);
     // Every invite to them ends here: an older one left waiting could raise their role later.
-    for (const address of addresses) this.sql.exec("DELETE FROM address_invites WHERE address = ?", address);
-    return this.letIn(token.user, person, invite, "address");
+    const ended = addresses.filter((address) => this.sql.exec("DELETE FROM address_invites WHERE address = ?", address).rowsWritten);
+    const joined = await this.letIn(token.user, person, invite, "address");
+    await this.unnote(ended);
+    return joined;
   }
 
   /** This project in `user`'s list. Why not, when it isn't: they aren't in it, it isn't on the server,
@@ -1133,6 +1139,31 @@ export class Room extends DurableObject<RoomEnv> {
 
   private hostName(): string {
     return this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", this.meta("owner")!).toArray()[0]?.name ?? "";
+  }
+
+  /** Makes the note in an address's object (`invitedAt`) say whether an invite to it waits here. Asked
+   *  again after each write, as an invite made or ended meanwhile may have been noted out of order. */
+  private async settleNote(address: string): Promise<void> {
+    const box = invitedAt(this.env, address);
+    const waits = () => this.addressInvites().some((i) => i.address === address);
+    let want = waits();
+    for (let tries = 0; tries < 3; tries++) {
+      await (want ? box.noteProject(this.meta("room")!) : box.forgetProject(this.meta("room")!));
+      if (waits() === want) return;
+      want = !want;
+    }
+  }
+
+  /** Settles the notes of addresses whose invites ended. A note left behind grants nothing, so a
+   *  failure here never fails what ended them. */
+  private async unnote(addresses: string[]): Promise<void> {
+    await Promise.all(addresses.map(async (address) => {
+      try {
+        await this.settleNote(address);
+      } catch (e) {
+        console.error("forgetting an address's invite failed:", e);
+      }
+    }));
   }
 
   /** Notes this project in someone's own list. Missing it costs them a line there, never access, and
@@ -1481,11 +1512,12 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   /** Deletes what nobody can read any more: frames past the backlog window and long-expired invites. */
-  private prune(now: number) {
+  private async prune(now: number) {
     this.sql.exec("DELETE FROM frames WHERE ts < ?", now - BACKLOG_MS);
     this.sql.exec("DELETE FROM invites WHERE reusable = 0 AND expires < ?", now - INVITE_KEEP_MS);
     this.sql.exec("DELETE FROM join_requests WHERE created < ?", now - INVITE_KEEP_MS);
-    this.sql.exec("DELETE FROM address_invites WHERE created < ?", now - INVITE_KEEP_MS);
+    const ended = this.sql.exec<{ address: string }>("DELETE FROM address_invites WHERE created < ? RETURNING address", now - INVITE_KEEP_MS).toArray();
+    await this.unnote(ended.map((r) => r.address));
   }
 
   /** When the oldest frame or expired invite becomes due for prune(), or Infinity if nothing will. */
@@ -1525,7 +1557,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** Closes sockets that never authenticated, whose token expired, or whose person left the org. */
   async alarm(): Promise<void> {
     const now = Date.now();
-    if (this.exists()) this.prune(now);
+    if (this.exists()) await this.prune(now);
     this.openLog()?.expire(now);
     const recheck = new Map<string, string | undefined>();
     for (const ws of this.ctx.getWebSockets()) {

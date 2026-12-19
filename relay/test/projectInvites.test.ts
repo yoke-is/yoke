@@ -1,4 +1,4 @@
-import { SELF, env, runInDurableObject } from "cloudflare:test";
+import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BASE, addresses, call, clerk, gone, mockClerk, person, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
 import { inviteAddress } from "../src/clerk";
@@ -258,4 +258,43 @@ it("ends a member's other invites when they leave", async () => {
   await p.invite(mail(ada), "owner");
   await p.api(ada, "POST", "/leave");
   expect((await p.api(p.host, "GET", "/invites")).body).toEqual({ invites: [] });
+});
+
+it("forgets which project an address was invited to once its invite ends, and keeps a newer one's", async () => {
+  const noted = async (address: string) => (await env.DIRECTORY.get(env.DIRECTORY.idFromName(`email:${address}`)).notedProjects()).map((r) => r.room);
+  const [p, other] = [await project(), await project()];
+  const ada = await person("ada");
+  await other.invite(mail(ada));
+
+  const { body: { id } } = await p.invite(mail(ada));
+  expect((await p.api(p.host, "DELETE", `/invites/${id}`)).status).toBe(204);
+  expect(await noted(mail(ada))).toEqual([other.room]);
+
+  // Sent again, the invite is listed again, and a replaced one leaves it listed.
+  await p.invite(mail(ada), "viewer");
+  await p.invite(mail(ada), "owner");
+  expect(await noted(mail(ada))).toEqual([other.room, p.room]);
+  expect((await list(ada)).invites).toHaveLength(2);
+
+  await runInDurableObject(p.stub, (_, state) => void state.storage.sql.exec("UPDATE address_invites SET created = ?", Date.now() - INVITE_KEEP_MS - 1));
+  expect(await runDurableObjectAlarm(p.stub)).toBe(true);
+  expect(await noted(mail(ada))).toEqual([other.room]);
+
+  also(ada, "ada@home.example", "verified");
+  await p.invite("ada@home.example");
+  await p.invite(mail(ada));
+  expect((await p.api(ada, "POST", "/join")).status).toBe(201);
+  expect(await noted(mail(ada))).toEqual([other.room]);
+  expect(await noted("ada@home.example")).toEqual([]);
+
+  // Ended by a Remove, and by leaving.
+  await p.invite("ada@home.example", "owner");
+  expect((await p.api(p.host, "DELETE", `/members/${ada.user}`)).status).toBe(204);
+  await vi.waitFor(async () => expect(await noted("ada@home.example")).toEqual([]));
+  const bea = await p.member("bea", "viewer");
+  await p.invite(mail(bea), "owner");
+  expect(await noted(mail(bea))).toEqual([p.room]);
+  expect((await p.api(bea, "POST", "/leave")).status).toBe(204);
+  await vi.waitFor(async () => expect(await noted(mail(bea))).toEqual([]));
+  expect(await noted(mail(ada))).toEqual([other.room]);
 });
