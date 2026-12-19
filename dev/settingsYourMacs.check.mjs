@@ -1,0 +1,52 @@
+// Headless check of Settings' Your Macs in the mock: the person's Macs on Yoke's server, online or
+// last seen, Pair this Mac followed to its row, and Unpair back; then a list that can't be read.
+//   python3 scripts/check-ui.py -- node dev/settingsYourMacs.check.mjs OUT_DIR
+import { chromium } from 'playwright-core';
+import assert from 'node:assert/strict';
+import { openSettings } from './settings.mjs';
+
+const out = process.argv[2] ?? '.';
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const open = async (query) => {
+    await page.goto(`${process.env.YOKE_MOCK_URL}?update=none&signedin${query}`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    await openSettings(page);
+    const section = page.locator('section.your-macs-section');
+    await section.scrollIntoViewIfNeeded();
+    return section;
+  };
+  const rows = (section) => section.locator('.your-macs li');
+
+  const section = await open('');
+  await rows(section).first().waitFor();
+  assert.deepEqual(await rows(section).allTextContents(), ['StudioOnline', 'MacBook AirLast seen 3 h ago']);
+  assert.equal(await section.locator('.your-macs-unpair').count(), 0, 'no Unpair for another Mac');
+  await page.screenshot({ path: `${out}/your-macs-1-list.png` });
+
+  await section.locator('.your-macs-pair').click();
+  await section.locator('.your-macs-pair', { hasText: 'Confirm with Touch ID or your password' }).waitFor();
+  await page.screenshot({ path: `${out}/your-macs-2-pairing.png` });
+  await rows(section).filter({ hasText: 'This Mac' }).waitFor();
+  assert.equal(await section.locator('.your-macs-pair').isVisible(), false, 'Pair goes once this Mac is paired');
+  assert.match((await rows(section).allTextContents())[0], /^Ana's MacBook ProThis MacOnlineUnpair$/);
+  await page.screenshot({ path: `${out}/your-macs-3-paired.png` });
+
+  await section.locator('.your-macs-unpair').click();
+  await section.locator('.your-macs-pair').waitFor();
+  assert.equal(await rows(section).filter({ hasText: 'This Mac' }).count(), 0);
+
+  const failed = await open('&nodemacs=fail');
+  await failed.locator('.your-macs-note.error').waitFor();
+  assert.equal(await rows(failed).count(), 0);
+  assert.equal(await failed.locator('.your-macs-pair').isVisible(), false);
+  await page.screenshot({ path: `${out}/your-macs-4-unreadable.png` });
+
+  assert.deepEqual(errors, []);
+  console.log('Your Macs: ok');
+} finally {
+  await browser.close();
+}
