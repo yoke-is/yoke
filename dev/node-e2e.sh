@@ -68,7 +68,7 @@ for _ in $(seq 50); do [ -S "$S/.yoke/yoked/call.sock" ] && break; sleep 0.1; do
 PATH="$S/bin:/usr/bin:/bin:/usr/sbin:/sbin" command -v kitchen >/dev/null && { say "FAIL: kitchen on the node's PATH"; exit 1; }
 say "ok: no kitchen on the node's PATH"
 
-r=$(call "{\"request\":\"e2e-1\",\"method\":\"agent.start\",\"name\":\"stub\",\"project\":\"e2e\",\"folder\":\"$S/work\",\"prompt\":\"work\"}")
+r=$(call "{\"request\":\"e2e-1\",\"method\":\"agent.start\",\"name\":\"stub\",\"project\":\"e2e\",\"folder\":\"$S/work\",\"prompt\":\"work\",\"autonomy\":\"teammate\"}")
 say "agent.start: $r"
 case "$r" in *'"state":"done"'*) ;; *) say "FAIL: agent.start"; exit 1 ;; esac
 for _ in $(seq 100); do [ -s "$S/work/root.pid" ] && break; sleep 0.1; done
@@ -89,7 +89,7 @@ done
 say "ok: every process of the agent is gone: $pids"
 
 mkdir -p "$S/codex-work"
-r=$(call "{\"request\":\"e2e-2\",\"method\":\"agent.start\",\"name\":\"stub-codex\",\"project\":\"e2e\",\"folder\":\"$S/codex-work\",\"prompt\":\"work\",\"runtime\":\"codex\"}")
+r=$(call "{\"request\":\"e2e-2\",\"method\":\"agent.start\",\"name\":\"stub-codex\",\"project\":\"e2e\",\"folder\":\"$S/codex-work\",\"prompt\":\"work\",\"runtime\":\"codex\",\"autonomy\":\"teammate\"}")
 say "agent.start codex: $r"
 case "$r" in *'"state":"done"'*) ;; *) say "FAIL: agent.start codex"; exit 1 ;; esac
 for _ in $(seq 100); do
