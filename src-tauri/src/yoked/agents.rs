@@ -293,8 +293,9 @@ impl Agent {
             .is_some_and(|pid| tree::runs(procs, pid, Some(self.tag())))
     }
 
-    /// The `YOKE_AGENT` its spawn was started with: one saved without a tag was started with its
-    /// bare id.
+    /// The `YOKE_AGENT` its spawn was started with. Only an agent saved before each spawn had a
+    /// token of its own has none, and it was started with its bare id, which another node's agent
+    /// of that era with the same id shares; that mix-up ends with those agents.
     pub fn tag(&self) -> &str {
         self.tag.as_deref().unwrap_or(&self.id)
     }

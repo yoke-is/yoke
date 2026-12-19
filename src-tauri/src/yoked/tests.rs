@@ -1338,6 +1338,7 @@ fn stop_ends_what_escaped_an_agent_saved_before_tags_had_a_token() {
         })
     };
     let mut escaped = cmd.spawn().unwrap();
+    let _escaped = Kill(escaped.id() as i32);
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.get("a1").unwrap().tag, None);
     let (_, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
