@@ -18,7 +18,8 @@ describe("tasks on the server", () => {
     const read = (await p.api(ada, "GET", task)).body;
     expect(read.task).toMatchObject({ title: "Ship it", priority: 1, status: "closed", created_by: "moss", closed_at: expect.any(String), seq: made.body.seq + 1 });
     expect(read.comments).toMatchObject([{ by: ada.user, data: { text: "Done." } }]);
-    expect((await p.api(ada, "GET", "/tasks")).body.tasks).toEqual([read.task]);
+    expect((await p.api(ada, "GET", "/tasks")).body).toMatchObject({ tasks: [read.task], comments: { [made.body.id]: 1 } });
+    expect(read.changes.map((e: any) => [e.seq, e.data.status])).toEqual([[2, "open"], [3, "closed"]]);
     const { events } = (await p.api(ada, "GET", "/events?since=0")).body;
     expect(events.map((e: any) => [e.seq, e.kind, e.by, e.agent])).toEqual([[1, "member", "server", undefined], [2, "task", ada.user, "moss"], [3, "task", p.host.user, undefined], [4, "comment", ada.user, undefined]]);
     // The event says what changed, not the whole task again.
@@ -122,6 +123,7 @@ describe("tasks on the server", () => {
     expect(await remember(fact, fact)).toEqual({ error: "memory_twice", task: "fact" });
     expect(await remember(fact, { key: "long", text: "é".repeat(32 * 1024) })).toEqual({ error: "bad_text", task: "long" });
     expect(await remember(fact, { key: "" })).toEqual({ error: "bad_memories" });
+    expect(await remember(fact, { key: "bell\u0007", text: "x" })).toEqual({ error: "bad_memories" });
     expect((await p.api(p.host, "GET", "/import")).body).toEqual({ tasks: [], memories: [], next: null });
   });
 
@@ -155,7 +157,7 @@ describe("tasks on the server", () => {
     expect(now.some((m) => m.key === "memory-001")).toBe(false);
 
     expect((await save(vic, { key: "a", text: "x" })).body).toEqual({ error: "viewer" });
-    for (const [body, code] of [[{ key: "memory-001", text: null }, "no_memory"], [{ key: "a" }, "bad_text"], [{ text: "x" }, "bad_key"], [{ key: "a", text: " " }, "bad_text"], [{ key: "a".repeat(201), text: "x" }, "bad_key"], [{ key: "a", text: "x", more: 1 }, "bad_field"]] as const) {
+    for (const [body, code] of [[{ key: "memory-001", text: null }, "no_memory"], [{ key: "a" }, "bad_text"], [{ text: "x" }, "bad_key"], [{ key: "a", text: " " }, "bad_text"], [{ key: "a".repeat(201), text: "x" }, "bad_key"], [{ key: "a\u0000b", text: "x" }, "bad_key"], [{ key: "line\nbreak", text: "x" }, "bad_key"], [{ key: "a", text: "x", more: 1 }, "bad_field"]] as const) {
       expect((await save(ada, body)).body).toEqual({ error: code });
     }
   });

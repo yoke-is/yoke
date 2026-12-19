@@ -39,9 +39,12 @@ admitting and removing people (D13), and reading every private channel.
 
 The tasks and memories (`bd remember`) are brought once from bd on the host's Mac, and the copies the room held are deleted only
 after every one has been read back and compared. After that, bd there is a read-only copy written
-from the server's log. A direct `bd` write is refused; one forced past that is put back to what the
-server says and named (`src-tauri/src/project_tasks.rs`). A comment forced in that way is the one
-thing not noticed. Pictures written into a comment too long for the server stay in that bd, with a
+from the server's log. A direct `bd` write is refused. What gets in anyway is named: some `bd`
+commands still work on a read-only tracker (`import`, `rename`, `dolt pull`), and another Mac's bd takes
+writes until it first follows the server. A task bd has in a version the server never had is put back
+to what the server says, so its text in bd is lost; a task or a comment only bd has stays there
+(`mirror` in `src-tauri/src/project_tasks.rs`). Comments are compared by how many a task has, so one
+only in bd isn't named while that bd is also missing one of the server's. Nothing is carried over to the server. Pictures written into a comment too long for the server stay in that bd, with a
 note in their place. Agents save and forget memories through the server's `/memories`, since `bd remember`
 is refused there too, and everyone let in can read them.
 

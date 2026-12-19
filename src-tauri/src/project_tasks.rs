@@ -16,6 +16,8 @@ const BATCH_TASKS: usize = 200;
 const BATCH_BYTES: usize = 1_500_000;
 /// The most UTF-16 units the server keeps of one comment.
 const COMMENT_MAX: usize = 1024 * 1024;
+/// What stands in for a picture in a comment too long to send.
+const PICTURE_NOTE: &str = "[picture: kept in bd on the Mac this project came from]";
 /// The line that makes bd refuse writes, marked so only Yoke's own is ever taken out again.
 pub(crate) const LOCK: &str =
     "readonly: true # Yoke: the project server holds these tasks, and bd is a copy of it";
@@ -153,9 +155,11 @@ pub struct Bd {
 
 impl Bd {
     fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
-        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        // Either would point bd at some other project's tracker, whatever folder it runs in.
+        let here = ["-u", "BEADS_DIR", "-u", "BEADS_DB", "bd"];
+        let args: Vec<String> = here.iter().chain(args).map(|s| s.to_string()).collect();
         let out = exec::run(Spec {
-            program: "bd",
+            program: "/usr/bin/env",
             args: &args,
             cwd: &self.folder,
             path: &self.path,
@@ -454,10 +458,7 @@ fn with_room(comment: &Value) -> Value {
             .expect("a fixed pattern")
     });
     let mut comment = comment.clone();
-    comment["text"] = json!(PICTURE.replace_all(
-        text,
-        "[picture: kept in bd on the Mac this project came from]"
-    ));
+    comment["text"] = json!(PICTURE.replace_all(text, PICTURE_NOTE));
     comment
 }
 
@@ -607,8 +608,11 @@ fn batches(tasks: &[Value]) -> Vec<Vec<&Value>> {
 pub struct Mirrored {
     /// The newest event bd has: ask from here next time.
     pub seq: u64,
-    /// Tasks and memories someone changed in bd itself, now back to what the server says.
+    /// Tasks and memories bd had in a version the server never did, now back to what the server says.
+    /// Someone changed them in bd, or this bd missed a change made before the import.
     pub put_back: Vec<String>,
+    /// Tasks with comments the server doesn't have. The comments are left in bd.
+    pub comments_only_in_bd: Vec<String>,
     /// Tasks and memories in bd that the server doesn't have. They are left there for a person to look at.
     pub only_in_bd: Vec<String>,
 }
@@ -642,19 +646,7 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
             let on = comments
                 .entry(e["ref"].as_str().unwrap_or_default().into())
                 .or_default();
-            if e["data"]["imported"] == true {
-                on.push(e["data"].clone());
-                continue;
-            }
-            let by = e["by"].as_str().unwrap_or_default();
-            let author = e["agent"]
-                .as_str()
-                .or(names.get(by).map(String::as_str))
-                .unwrap_or(by);
-            let at = utc(e["at"].as_u64().unwrap_or_default());
-            on.push(json!({
-                "author": author, "text": e["data"]["text"], "created_at": at,
-            }));
+            on.push(comment_of(e, &names));
         }
         let seq = page["seq"]
             .as_u64()
@@ -670,6 +662,9 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
     }
 
     let sent = server.ask("GET", "/tasks", None)?;
+    let counts = sent["comments"].as_object().ok_or(
+        "The project server doesn't say how many comments its tasks have. It needs updating.",
+    )?;
     let sent = sent["tasks"]
         .as_array()
         .ok_or("The project server sent tasks Yoke can't read.")?;
@@ -683,17 +678,35 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
         let held = here.get(&task.id);
         let differs = !held.is_some_and(|h| h.same(&task));
         let mut said = comments.remove(&task.id).unwrap_or_default();
-        // One that came from this bd is in it already, whole, pictures included.
-        said.retain(|c| {
-            let same = |h: &Value| h["author"] == c["author"] && h["created_at"] == c["created_at"];
-            c["imported"] != true || !held.is_some_and(|h| h.comments.iter().any(same))
-        });
+        let has = |c: &Value| held.is_some_and(|h| h.comments.iter().any(|h| same_comment(h, c)));
+        said.retain(|c| !has(c));
+        let in_bd = held.map_or(0, |h| h.comments.len()) + said.len();
+        let on_server = counts
+            .get(&task.id)
+            .and_then(Value::as_u64)
+            .unwrap_or_default() as usize;
+        if in_bd > on_server {
+            done.comments_only_in_bd.push(task.id.clone());
+        }
+        let changed = row["seq"].as_u64().is_some_and(|seq| seq > since);
+        let ask = || server.ask("GET", &format!("/tasks/{}", task.id), None);
+        if in_bd < on_server {
+            let all = ask()?;
+            let all = all["comments"].as_array().into_iter().flatten();
+            said = all
+                .map(|e| comment_of(e, &names))
+                .filter(|c| !has(c))
+                .collect();
+        }
         if !differs && said.is_empty() {
             continue;
         }
         if differs {
-            // bd had this version, so the change was made in bd.
-            if row["seq"].as_u64().is_some_and(|seq| seq <= since) {
+            let forced = match held {
+                Some(held) if changed => !versions(&ask()?, &names)?.iter().any(|v| v.same(held)),
+                _ => !changed,
+            };
+            if forced {
                 done.put_back.push(task.id.clone());
             }
             if let Some(held) = held {
@@ -756,6 +769,38 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
         ));
     }
     Ok(done)
+}
+
+/// A comment event as bd holds a comment.
+fn comment_of(e: &Value, names: &BTreeMap<String, String>) -> Value {
+    let said = &e["data"];
+    if said["imported"] == true {
+        return json!({ "author": said["author"], "text": said["text"], "created_at": said["created_at"] });
+    }
+    let by = e["by"].as_str().unwrap_or_default();
+    let name = names.get(by).map(String::as_str);
+    let author = e["agent"].as_str().or(name).unwrap_or(by);
+    json!({ "author": author, "text": said["text"], "created_at": utc(e["at"].as_u64().unwrap_or_default()) })
+}
+
+/// Whether bd's comment `held` is the server's `c`. Its author may have a new name since, and bd still has
+/// the pictures of one that was sent without them.
+fn same_comment(held: &Value, c: &Value) -> bool {
+    let noted = c["text"].as_str().is_some_and(|t| t.contains(PICTURE_NOTE));
+    held["created_at"] == c["created_at"]
+        && (held["text"] == c["text"] || (noted && held["author"] == c["author"]))
+}
+
+/// Every version of a task the server has had, from `GET /tasks/<id>`.
+fn versions(task: &Value, names: &BTreeMap<String, String>) -> Result<Vec<Task>, String> {
+    let mut now = Row::new();
+    let mut all = Vec::new();
+    for e in task["changes"].as_array().into_iter().flatten() {
+        now.extend(e["data"].as_object().cloned().unwrap_or_default());
+        now.insert("id".into(), e["ref"].clone());
+        all.push(Task::from_server(&json!(now), names)?);
+    }
+    Ok(all)
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` for epoch milliseconds, as bd writes a time.
