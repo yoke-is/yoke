@@ -106,9 +106,11 @@ gets declined.
    each case has a test. The usual way that `null` gets lost is
    `#[serde(skip_serializing_if = "Option::is_none")]` on the new field. The guest can lose
    it too: a plain `Option<T>` reads a missing key and `null` both as `None`, and so does
-   `Option<Option<T>>` with only `#[serde(default)]`. Add a `deserialize_with` that wraps
-   what it reads in `Some` (`Option::deserialize(d).map(Some)`), so missing is `None` and
-   `null` is `Some(None)`.
+   `Option<Option<T>>` with only `#[serde(default)]`. Read it as `Option<Option<T>>` and
+   keep `default` beside a `deserialize_with` that wraps what it reads in `Some`
+   (`#[serde(default, deserialize_with = "…")]`, with `Option::deserialize(d).map(Some)`),
+   so missing is `None` and `null` is `Some(None)`. Without `default`, an older host's frame
+   fails to parse.
 10. **A new node request says what an older node does with it.** The app and the Yoke node
    update at different times, so the app can send a method the running node has never heard
    of. The node answers with an error ("doesn't take"), which is not "busy": a caller that
