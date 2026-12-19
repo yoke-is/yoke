@@ -24,7 +24,7 @@ try {
     const hint = bar.locator('.vc-state');
     const button = bar.locator('.vc-modes button[data-mode="ptt"]');
     // The key is a pill in both, and Push is gone from the prompt bar.
-    assert.equal(await hint.locator('kbd.kbd-pill').textContent(), await button.locator('kbd.kbd-pill').textContent());
+    assert.equal(await hint.locator('kbd.talk-key').textContent(), await button.locator('kbd.talk-key').textContent());
     assert.doesNotMatch(await bar.locator('.vc-row').textContent(), /Push/);
     assert.equal(await button.textContent(), await hint.textContent());
     return hint.textContent();

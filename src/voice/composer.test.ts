@@ -4,6 +4,7 @@ import type { VoiceBackend, VoiceEvent } from "./backend";
 import { createVoiceComposer as makeComposer } from "./composer";
 import { stopped } from "../stopSignal";
 import { SPEAK_TIP } from "./present";
+import { ROOM_NOTICE } from "./controller";
 // Imported once, as composer.ts imports it: a test that resets modules must not hand later tests a
 // fresh copy that the composers they mount don't use.
 import { onSpeakPicked, setRepliesMuted, setSpeechPlaying } from "../speech/playback";
@@ -692,7 +693,7 @@ it("the cleanup after each test destroys a composer the test left running", asyn
 });
 
 describe("Push to talk names its key as a pill", () => {
-  const pill = (node: Element) => node.querySelector("kbd.kbd-pill")?.textContent;
+  const pill = (node: Element) => node.querySelector("kbd.talk-key")?.textContent;
   afterEach(() => localStorage.removeItem("yoke.voice.talkKey"));
 
   it("the mode button and the hint read '[Fn] to talk', without the word Push", async () => {
@@ -704,6 +705,17 @@ describe("Push to talk names its key as a pill", () => {
     expect(pill(hint)).toBe("Fn");
     expect(hint.textContent).toBe("Fn to talk");
     expect(vc.el.querySelector(".vc-row")!.textContent).not.toMatch(/Push/);
+    // The mode keeps its name for screen readers, with the visible words in it.
+    expect(button.getAttribute("aria-label")).toBe("Push to talk: hold Fn to talk");
+  });
+
+  it("outside Push to talk, the button's tooltip says the key works once it's chosen", async () => {
+    const { vc } = await mount("send");
+    const button = vc.el.querySelector<HTMLButtonElement>('.vc-modes button[data-mode="ptt"]')!;
+    expect(button.title).toBe("Push to talk: choose it, then hold Fn to talk");
+    vc.controller.setMode("ptt");
+    await flush();
+    expect(button.title).toBe("Hold to talk, or hold Fn");
   });
 
   it("both follow the key chosen in Settings", async () => {
@@ -712,5 +724,21 @@ describe("Push to talk names its key as a pill", () => {
     document.dispatchEvent(new Event("yoke:talk-key-changed"));
     expect(pill(vc.el.querySelector('.vc-modes button[data-mode="ptt"]')!)).toBe("left ⌘");
     expect(vc.el.querySelector(".vc-state")!.textContent).toBe("left ⌘ to talk");
+  });
+
+  it("a notice in Push to talk is plain text, and the pill comes back after it", async () => {
+    const { vc } = await mount("speak");
+    vc.controller.noteRoomConversation();
+    vc.controller.noteRoomConversation();
+    await flush();
+    const hint = vc.el.querySelector(".vc-state")!;
+    expect(vc.controller.view().mode).toBe("ptt");
+    expect(hint.textContent).toBe(ROOM_NOTICE);
+    expect(pill(hint)).toBeUndefined();
+    vc.controller.setMode("send");
+    vc.controller.setMode("ptt");
+    await flush();
+    expect(pill(hint)).toBe("Fn");
+    expect(hint.textContent).toBe("Fn to talk");
   });
 });

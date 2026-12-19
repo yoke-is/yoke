@@ -16,6 +16,8 @@
 .vc-level i { flex: 1; border-radius: 1px; background: var(--vc-rule); min-height: 2px; height: 2px; transition: height 60ms linear; }
 .vc-level i.on { background: var(--vc-amber); }
 .vc-state { font-size: 12px; font-weight: 400; white-space: nowrap; display: flex; align-items: center; gap: 6px; color: var(--vc-muted); }
+/* The talk key, drawn as the Cmd-K pill is: rounded, light grey, monospace. */
+.vc kbd.talk-key { font: 500 11px/16px ui-monospace, "SF Mono", Menlo, monospace; padding: 0 5px; border-radius: 4px; background: var(--side); color: var(--muted); box-shadow: inset 0 0 0 1px var(--rule); white-space: nowrap; }
 /* A notice is a sentence: it wraps rather than being clipped in a narrow window. */
 .vc-listen[data-notice] { height: auto; min-height: 22px; }
 .vc-listen[data-notice] .vc-state { white-space: normal; }

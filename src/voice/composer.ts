@@ -111,7 +111,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
   const hintEl = el("span", "vc-hint");
   /** `key` as a key pill, then `rest`: "[Fn] to talk". */
   const keyed = (key: string, rest: string) => {
-    const k = el("kbd", "kbd-pill");
+    const k = el("kbd", "talk-key");
     k.textContent = key;
     return [k, rest];
   };
@@ -282,6 +282,8 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
     }
     const talk = talkKeyShort();
     if (pttBtn.textContent !== `${talk} to talk`) pttBtn.replaceChildren(...keyed(talk, " to talk"));
+    // The visible label names the key; the mode keeps its name for screen readers.
+    pttBtn.setAttribute("aria-label", `Push to talk: hold ${talk} to talk`);
     const live = v.interim && text.value && !/\s$/.test(text.value) ? ` ${v.interim}` : v.interim;
     if (ghostDraft.textContent !== text.value || liveEl.textContent !== live) {
       drawDraft();
@@ -328,7 +330,7 @@ export function createVoiceComposer(opts: VoiceComposerOptions): VoiceComposer {
       const live = (m === "speak" && !paused) || (m === "ptt" && v.pttHeld && !v.outputPlaying);
       btn.dataset.mic = m === "send" || v.mode !== m ? "" : bar.tone === "blocked" || v.micFailed ? "error" : live ? "live" : "";
       const failed = btn.dataset.mic === "error";
-      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : `Hold to talk, or hold ${talkKeyShort()}`) : m === "speak" ? SPEAK_TIP : "");
+      btn.title = why ?? (m === "speak" && failed ? "Click to try the mic again" : paused ? (v.outputPlaying ? OUTPUT_PAUSED : BACKGROUND) : m === "ptt" ? (failed ? "Hold to try the mic again" : v.mode === "ptt" ? `Hold to talk, or hold ${talkKeyShort()}` : `Push to talk: choose it, then hold ${talkKeyShort()} to talk`) : m === "speak" ? SPEAK_TIP : "");
     });
     toggle.hidden = v.mode !== "speak";
     toggle.setAttribute("aria-checked", String(v.autoSend));
