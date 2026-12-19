@@ -18,8 +18,9 @@ import { Room, randomHex } from "./room";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "./quota";
 import { jsonWithin } from "./body";
 import { NodeHub, nodes, type NodeEnv } from "./nodes";
+import { NodeData } from "./nodeData";
 
-export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub };
+export { Room, CreditAccount, Directory, Mailbox, DeployMeter, NodeHub, NodeData };
 
 interface RateLimiter {
   limit(options: { key: string }): Promise<{ success: boolean }>;
@@ -28,6 +29,7 @@ interface RateLimiter {
 export interface Env extends ClerkEnv, SignInEnv, SparkleEnv, CreditEnv, MailEnv, DeployEnv, MeterEnv, SpeechEnv, NodeEnv {
   ROOMS: DurableObjectNamespace<Room>;
   NODES: DurableObjectNamespace<NodeHub>;
+  NODE_DATA: DurableObjectNamespace<NodeData>;
   ROOMS_RL?: RateLimiter;
   AUTH_TIMEOUT_MS?: string;
   WEB_JOIN_RELAY?: string;

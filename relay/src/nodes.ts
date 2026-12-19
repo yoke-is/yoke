@@ -10,9 +10,11 @@ import { verifyToken, type ClerkEnv } from "./clerk";
 import { jsonWithin } from "./body";
 import type { Room } from "./room";
 import type { Page } from "./projectLog";
+import { dataName, type NodeData } from "./nodeData";
 
 export interface NodeEnv {
   ROOMS?: DurableObjectNamespace<Room>;
+  NODE_DATA?: DurableObjectNamespace<NodeData>;
   /** Seconds between a node's pings. */
   NODE_PING_SECONDS?: string;
   /** Seconds of silence after which a node is offline and its connection closed. */
@@ -298,6 +300,16 @@ export class NodeHub extends DurableObject<NodeEnv> {
     this.sql.exec("UPDATE nodes SET revoked = ?, reason = ? WHERE id = ?", Date.now(), reason, r.id);
     this.note(reason, r.id, { machine: r.machine, name: r.name });
     for (const ws of this.sockets(r.id)) shut(ws, CLOSE_REVOKED, "revoked");
+    const data = this.env.NODE_DATA;
+    data?.get(data.idFromName(`${this.ctx.id}/${r.id}`)).revoked().catch((e) => console.error("closing a revoked node's data connection failed:", e));
+  }
+
+  /** Whether `sig` is `node`'s signature over `message` and its key is still accepted: how a data
+   *  connection, which runs apart from this object, signs in. */
+  async admits(node: string, message: string, sig: unknown): Promise<boolean> {
+    const r = this.row(node);
+    if (!r || r.revoked || !(await signedBy(r.key, message, sig))) return false;
+    return !this.row(node)!.revoked;
   }
 
   private note(kind: string, node: string, data: Record<string, unknown>) {
@@ -447,6 +459,13 @@ export async function nodes(request: Request, env: NodeRoutesEnv, path: string):
   const json = (data: unknown, status = 200) => Response.json(data, { status, headers: { "cache-control": "no-store" } });
   const limited = async (key: string) => !!env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key })).success;
   const method = request.method;
+  if (path === "/data") {
+    const params = new URL(request.url).searchParams;
+    const [user, node] = [params.get("user") ?? "", params.get("node") ?? ""];
+    if (!/^user_\w+$/.test(user) || !/^n-[0-9a-f]{16}$/.test(node) || !env.NODE_DATA) return json({ error: "bad_node" }, 400);
+    if (await limited(`node-connect:${request.headers.get("cf-connecting-ip") ?? "unknown"}`)) return json({ error: "rate_limited" }, 429);
+    return env.NODE_DATA.get(env.NODE_DATA.idFromName(dataName(env, user, node))).fetch(request);
+  }
   if (path === "/connect") {
     const user = new URL(request.url).searchParams.get("user") ?? "";
     if (!/^user_\w+$/.test(user)) return json({ error: "bad_user" }, 400);
