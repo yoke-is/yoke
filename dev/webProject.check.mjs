@@ -62,8 +62,8 @@ const api = async (who, method, path, body) => {
 async function project(host, role) {
   const { room } = await api(host, 'POST', 'rooms', { org: host.org, guest_scope: 'project' });
   const at = `projects/${room}`;
-  const { tasks, comments } = await api(host, 'POST', `${at}/import`, { tasks: [], first: true });
-  await api(host, 'POST', `${at}/import/finish`, { tasks, comments });
+  const { tasks, comments, import: run } = await api(host, 'POST', `${at}/import`, { tasks: [], first: true });
+  await api(host, 'POST', `${at}/import/finish`, { import: run, tasks, comments });
   await api(host, 'PATCH', `${at}/name`, { name: 'Garden' });
   for (const t of [{ title: 'Order the seeds', priority: 1 }, { title: 'Plan the beds', priority: 2 }]) await api(host, 'POST', `${at}/tasks`, t);
   const { id: design } = await api(host, 'POST', `${at}/channels`, { name: 'Design' });
