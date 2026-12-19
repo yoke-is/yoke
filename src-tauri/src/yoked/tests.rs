@@ -1329,6 +1329,10 @@ fn survivor(home: &Path, script: &str) -> i32 {
 #[test]
 fn an_agent_saved_under_an_earlier_boot_is_ended_and_its_stop_ends_nothing() {
     use super::agents::{self, Agents, Life, Outcome};
+    assert!(
+        super::tree::boot_id().is_some(),
+        "this machine's boot id can't be read"
+    );
     let home = tempfile::tempdir().unwrap();
     // After a reboot, a new session that got the agent's pid, whose leader is still there.
     let pid = survivor(home.path(), "sleep 60\n");
