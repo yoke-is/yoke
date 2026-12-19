@@ -607,7 +607,7 @@ printf '%s\n' "$@" > args.txt
 ask() { printf '%s\n' "$1" >&3; read -r line <&3; printf '%s\n' "$line" >> answers.txt; }
 if [ -f sock.txt ]; then
   perl -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1;
-    print $s qq({"request":"c0","method":"connect","versions":[1,1]}\n{"request":"r1","method":"resume"}\n);
+    print $s qq({"request":"c0","method":"connect","versions":[1,1]}\n{"request":"r1","method":"node.status"}\n);
     shutdown($s, 1); print while <$s>;' "$(cat sock.txt)" > sock-answer.txt
   echo done >> sock-done.txt
   wait; exit 0
@@ -1049,16 +1049,16 @@ fn agents_get_the_login_path_else_the_nodes_own_then_the_tools() {
     assert!(p.ends_with(":/k") && p.contains("/usr/bin"), "{p}");
 }
 
-#[test]
-fn an_agent_whose_pipes_went_with_a_restart_isnt_listed_as_running() {
-    use super::agents::{self, Agents, Life, Outcome};
-    let home = tempfile::tempdir().unwrap();
-    // Still running from before the restart, leading its own session.
-    // Not this test's child, as it wasn't the restarted node's: launchd reaps it.
+/// A process leading its own session, not this test's child (as an agent from before a restart
+/// isn't the restarted node's), running `script` in `home`; saved in `agents.json` as running
+/// agent a1.
+fn survivor(home: &Path, script: &str) -> i32 {
+    fs::write(home.join("survivor.sh"), script).unwrap();
     let out = std::process::Command::new("sh")
+        .current_dir(home)
         .args([
             "-c",
-            "perl -MPOSIX -e 'POSIX::setsid(); sleep 30' >/dev/null 2>&1 & echo $!",
+            "perl -MPOSIX -e 'POSIX::setsid(); exec \"sh\", \"survivor.sh\"' >/dev/null 2>&1 </dev/null & echo $!",
         ])
         .output()
         .unwrap();
@@ -1068,18 +1068,77 @@ fn an_agent_whose_pipes_went_with_a_restart_isnt_listed_as_running() {
         assert!(Instant::now() < until, "never led its own session");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let dir = home.path().join("agents");
+    let dir = home.join("yoked/agents");
     fs::create_dir_all(&dir).unwrap();
     let saved = json!({"a1": {"id": "a1", "name": "a1", "project": "p1", "folder": "/", "runtime": "claude",
         "life": "running", "pid": pid, "at": 1}});
     fs::write(dir.join("agents.json"), saved.to_string()).unwrap();
+    pid
+}
 
-    let after = Agents::open(home.path()).unwrap();
-    let a = after.get("a1").unwrap();
-    assert_eq!(a.life, Life::Exited, "the node holds none of its pipes now");
-    assert!(after.running().is_empty());
-    // What it left in its session still ends on Stop.
-    let (outcome, ended) = agents::stop(Some(a), Duration::from_millis(500));
-    assert_eq!((outcome, ended), (Outcome::AlreadyFinished, true));
+#[test]
+fn an_agent_from_before_a_restart_is_running_until_it_ends() {
+    use super::agents::{self, Agents, Life, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    assert_eq!(after.list()[0].life, Life::Running);
+    assert_eq!(after.running().len(), 1);
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    assert_eq!((outcome, ended), (Outcome::Cancelled, true));
     assert!(!super::tree::running(pid));
+    // Nothing in its session runs now, so it's listed as ended.
+    assert_eq!(after.list()[0].life, Life::Exited);
+    assert!(after.running().is_empty());
+}
+
+#[test]
+fn global_stop_ends_an_agent_from_before_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let n = node(home.path(), Arc::default(), Timing::default());
+    let mut c = Client::connected(&n);
+    let listed = c.ask("l", "agent.list", json!({}));
+    assert_eq!(body(&listed)["agents"][0]["life"], "running");
+    let r = c.ask("x1", "stop", json!({"agents_only": true}));
+    let alive = super::tree::running(pid);
+    super::tree::end(pid, Duration::ZERO);
+    assert!(!alive, "survived global Stop, which answered {r:?}");
+}
+
+#[test]
+fn an_agent_from_before_a_restart_cant_use_the_apps_socket() {
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(
+        home.path(),
+        r#"
+while [ ! -f go ]; do sleep 0.1; done
+perl -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1;
+  print $s qq({"request":"c0","method":"connect","versions":[1,1]}\n{"request":"r1","method":"stop"}\n);
+  shutdown($s, 1); print while <$s>;' "$(cat sock)" > answer.txt
+echo done > done.txt
+sleep 60
+"#,
+    );
+    let n = node(home.path(), Arc::default(), Timing::default());
+    fs::write(
+        home.path().join("sock"),
+        call::socket_path(&n.dir).to_str().unwrap(),
+    )
+    .unwrap();
+    fs::write(home.path().join("go"), "").unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while !home.path().join("done.txt").exists()
+        && super::tree::running(pid)
+        && Instant::now() < until
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let answer = fs::read_to_string(home.path().join("answer.txt")).unwrap_or_default();
+    super::tree::end(pid, Duration::ZERO);
+    assert!(
+        home.path().join("done.txt").exists(),
+        "the survivor never asked"
+    );
+    assert_eq!(answer, "", "the survivor got an answer");
 }

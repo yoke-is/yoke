@@ -9,8 +9,8 @@ export interface NodeAgent {
   at: number;
 }
 
-/** The words and colour for an agent's state. An agent the node lost its pipes to, when it
- *  restarted, is listed as ended by the node itself. */
+/** The words and colour for an agent's state. One still running from before the node restarted
+ *  is listed as running, so it keeps its Stop, until nothing in its session runs. */
 export function nodeLife(life: string): { word: string; color: "green" | "amber" | "gray" } {
   switch (life) {
     case "running":

@@ -181,10 +181,7 @@ impl Agents {
         for a in by_id.values_mut() {
             match a.life {
                 Life::Starting => a.life = Life::Unconfirmed,
-                // Its stdin and stdout were the node's before it restarted, so the runtime has
-                // ended or can't be talked to. Its pid stays, so Stop still ends what it left in
-                // its session.
-                Life::Running => a.life = Life::Exited,
+                Life::Running if !a.session_runs() => a.life = Life::Exited,
                 _ => {}
             }
         }
@@ -205,16 +202,27 @@ impl Agents {
         self.by_id.get(id)
     }
 
+    /// Every agent, one `running` shown as `exited` once nothing in its session runs. One still
+    /// running from before the node restarted stays `running`, with Stop, until it ends: the node
+    /// can't talk to it, but global Stop and the socket's agent check still count it.
     pub fn list(&self) -> Vec<Agent> {
-        self.by_id.values().cloned().collect()
+        self.by_id
+            .values()
+            .cloned()
+            .map(|mut a| {
+                if a.life == Life::Running && !a.session_runs() {
+                    a.life = Life::Exited;
+                }
+                a
+            })
+            .collect()
     }
 
     /// Every agent still running.
     pub fn running(&self) -> Vec<Agent> {
-        self.by_id
-            .values()
+        self.list()
+            .into_iter()
             .filter(|a| a.life == Life::Running)
-            .cloned()
             .collect()
     }
 
@@ -266,6 +274,13 @@ impl Agents {
 }
 
 /// Whether `pid` still runs and leads a session of its own, as an agent this node started does.
+impl Agent {
+    /// Whether anything in the session its pid leads still runs.
+    fn session_runs(&self) -> bool {
+        self.pid.is_some_and(tree::session_runs)
+    }
+}
+
 fn still_ours(pid: i32) -> bool {
     // SAFETY: getsid has no preconditions.
     tree::running(pid) && unsafe { libc::getsid(pid) } == pid

@@ -10,9 +10,15 @@ import { nodeLife, stoppable, type NodeAgent } from "../nodeAgentsLogic";
 const READ_EVERY_MS = 5_000;
 const read = new Map<string, { at: number; agents: NodeAgent[] }>();
 const reading = new Set<string>();
+const next = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Whether the section for `project` is on screen now. */
+const showing = (project: string) =>
+  [...document.querySelectorAll<HTMLElement>(".node-agents")].some((e) => e.dataset.project === project);
 
 async function load(project: string) {
   reading.add(project);
+  const before = JSON.stringify(read.get(project)?.agents ?? null);
   try {
     const agents = await call<NodeAgent[] | null>("node_agents", { id: project });
     read.set(project, { at: Date.now(), agents: Array.isArray(agents) ? agents : [] });
@@ -21,22 +27,30 @@ async function load(project: string) {
     read.set(project, { at: Date.now(), agents: read.get(project)?.agents ?? [] });
   } finally {
     reading.delete(project);
-    render();
+    if (JSON.stringify(read.get(project)?.agents) !== before) render();
+    clearTimeout(next.get(project));
+    next.set(project, setTimeout(() => {
+      next.delete(project);
+      if (showing(project) && !reading.has(project)) void load(project);
+    }, READ_EVERY_MS));
   }
 }
 
-/** This Mac's node agents in `p`, or nothing when it has none. Read again every few seconds. */
+/** This Mac's node agents in `p`, hidden when it has none. Read again every few seconds while it
+ *  shows. */
 export function nodeAgents(p: Project): HTMLElement | null {
   if (isGuestIn(p.id) || p.kitchen.host !== "local") return null;
   const got = read.get(p.id);
-  if (!reading.has(p.id) && (!got || Date.now() - got.at >= READ_EVERY_MS)) void load(p.id);
-  if (!got?.agents.length) return null;
-  return h(
+  if (!reading.has(p.id) && !next.has(p.id) && (!got || Date.now() - got.at >= READ_EVERY_MS)) void load(p.id);
+  const agents = got?.agents ?? [];
+  const el = h(
     "div",
-    { class: "node-agents" },
+    { class: "node-agents", "data-project": p.id },
     h("h3", {}, "On this Mac's node"),
-    h("ul", {}, ...got.agents.map((a) => row(p, a))),
+    h("ul", {}, ...agents.map((a) => row(p, a))),
   );
+  el.hidden = !agents.length;
+  return el;
 }
 
 function row(p: Project, a: NodeAgent): HTMLElement {
