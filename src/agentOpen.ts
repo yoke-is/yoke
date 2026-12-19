@@ -30,4 +30,33 @@ export function setOpen(project: string, cook: string, on: boolean) {
 /** Forgets what was read, so the next call reads storage again (tests). */
 export function reloadOpen() {
   open = null;
+  folded = null;
+}
+
+/** Which levels of the agents tree the person folded: a person's agents, or one Mac's. Open is the
+ * default, the opposite of an agent row's, so the list shows everyone until someone folds it. Kept
+ * across restarts, for every project the person or Mac shows in. */
+const FOLDED_KEY = "yoke.agents-folded";
+
+let folded: Set<string> | null = null;
+
+function loadFolded(): Set<string> {
+  if (folded) return folded;
+  folded = new Set();
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? "[]");
+    if (Array.isArray(stored)) for (const k of stored) if (typeof k === "string") folded.add(k);
+  } catch { /* an unreadable list folds nothing */ }
+  return folded;
+}
+
+export function isFolded(level: string): boolean {
+  return loadFolded().has(level);
+}
+
+export function setFolded(level: string, on: boolean) {
+  const all = loadFolded();
+  if (on) all.add(level);
+  else all.delete(level);
+  try { localStorage.setItem(FOLDED_KEY, JSON.stringify([...all])); } catch { /* still folded for this session */ }
 }

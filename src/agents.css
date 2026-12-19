@@ -114,10 +114,18 @@
 .live-view .live-press[hidden] { display: none; }
 
 /* A person's Macs: each Mac's name heads its lead, and the lead's agents nest under it. */
-.agents > .mac-head:not(.agent) { display: flex; align-items: center; gap: 6px; margin: 8px 0 2px; font-size: 12px; color: var(--muted); list-style: none; }
+.agents > .mac-head:not(.agent) { display: flex; align-items: center; gap: 6px; margin-block: 8px 2px; font-size: 12px; color: var(--muted); list-style: none; }
 .mac-head .kind svg { width: 14px; height: 14px; }
-.agents > .agent.on-mac { margin-inline-start: 16px; }
-.agents > .agent.agent-child.on-mac { margin-inline-start: 32px; }
+/* Each level of the tree (a person, their Macs, each Mac's lead, its agents) sits one even step in
+   from the one above it; every row sets its own --depth. */
+.agents { --tree-step: 8px; }
+.agents > li { margin-inline-start: calc(var(--depth, 0) * var(--tree-step)); }
+/* A person's or a Mac's arrow folds it: mark, arrow and name, as on an agent's row. */
+.tree-caret { flex: none; display: inline-flex; align-items: center; gap: 2px; min-width: 0; padding: 0; border-radius: 5px; background: transparent; color: inherit; font: inherit; text-align: left; }
+.owner-head .tree-caret { flex: 0 1 auto; gap: 7px; }
+.tree-caret > svg { flex: none; width: 14px; height: 14px; color: var(--muted); transition: transform 0.12s; }
+.tree-caret[aria-expanded="true"] > svg { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .tree-caret > svg { transition: none; } }
 .remote-mac .who { color: var(--muted); }
 .remote-mac .kind svg { width: 14px; height: 14px; }
 .session-group h2 { margin-top: 22px; }
@@ -125,7 +133,6 @@
 .session-group .kind { flex: none; }
 .agent .badge { font-size: 10.5px; font-weight: 600; font-style: normal; letter-spacing: 0.02em; color: var(--muted); padding: 0 5px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--rule); }
 .remote-cooks { list-style: none; margin-block-end: 8px; }
-.agent-child, .remote-cooks { margin-inline-start: 16px; }
 .remote-cook-state { margin: 6px 0 10px; }
 .remote-switch { margin: -4px 0 10px; }
 .keep-improving { display: flex; gap: 6px; align-items: center; margin: -4px 0 10px; font-size: 12px; color: var(--muted); cursor: pointer; }
@@ -174,7 +181,7 @@
 .remote-access-guide .remote-reference-status:empty { margin: 0; }
 /* With more than one person's agents in a project, or a person's other Macs, each person's avatar
    and name head their agents. */
-.agents > .owner-head { display: flex; align-items: center; gap: 7px; margin: 14px 0 4px; padding-block-start: 8px; border-block-start: 1px solid var(--rule); font-size: 12.5px; font-weight: 600; color: var(--ink); list-style: none; }
+.agents > .owner-head { display: flex; align-items: center; gap: 7px; margin-block: 14px 4px; padding-block-start: 8px; border-block-start: 1px solid var(--rule); font-size: 12.5px; font-weight: 600; color: var(--ink); list-style: none; }
 .owner-head .owner-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .owner-head .avatar { width: 20px; height: 20px; font-size: 10px; }
 .agents > .owner-head:first-child { margin-block-start: 0; padding-block-start: 0; border-block-start: 0; }

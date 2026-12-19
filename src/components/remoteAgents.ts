@@ -2,7 +2,7 @@
 // shown in every project this Mac hosts. Opening one shows its chat, as selecting a project does.
 
 import { call, loadProjects, removeProject, select, setMode, showNotice, state } from "../app";
-import { conciergeName } from "../agentLogic";
+import { conciergeName, heldLine } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { isRemote, isRemoteAgent, isUnreachable, orderAgents, type AgentState, type Project, type UiError } from "../logic";
@@ -19,6 +19,8 @@ import { CircleAlert, Monitor, Unplug } from "lucide";
 import { icon } from "./icons";
 import { menuItem, rowMenu } from "./rowMenu";
 import { isGuestIn } from "../role";
+import { isFolded } from "../agentOpen";
+import { atDepth, macLevel, treeCaret } from "./treeFold";
 
 /** Draws one of another Mac's agents: the Agents panel's row, passed in so this module needn't import it. */
 export type AgentRowOf = (r: Project, a: AgentState) => HTMLElement;
@@ -32,35 +34,43 @@ export function otherMacs(here: Project): Project[] {
   return state.projects.filter((r) => r.id !== here.id && isRemoteAgent(r));
 }
 
-/** Each other Mac's row, then its lead with its agents nested under it. */
-export function macRows(here: Project, agentRow: AgentRowOf): HTMLElement[] {
-  return otherMacs(here).flatMap((r) => [remoteRow(r, here), remoteCooks(r, agentRow)].filter((x): x is HTMLElement => !!x));
+/** Each other Mac's row, then its lead with its agents nested under it. A folded Mac, or every Mac
+ *  when the person's agents are folded (`personFolded`, and then no Mac's row either), lists only
+ *  the agents held on something a person must act on. */
+export function macRows(here: Project, agentRow: AgentRowOf, personFolded = false): HTMLElement[] {
+  return otherMacs(here).flatMap((r) => {
+    const folded = personFolded || isFolded(macLevel(r.id));
+    return [personFolded ? null : remoteRow(r, here), remoteCooks(r, agentRow, folded)].filter((x): x is HTMLElement => !!x);
+  });
 }
 
 /** The heading over this Mac's own agents, when the person has other Macs too. */
 export function thisMacHead(p: Project): HTMLElement {
   const where = isRemote(p.kitchen.host) ? p.kitchen.host : "This Mac";
-  return h("li", { class: "mac-head" }, h("span", { class: "kind" }, icon(Monitor)), h("span", { class: "name" }, where));
+  return atDepth(h("li", { class: "mac-head" }, treeCaret(macLevel(p.id), `Agents on ${where}`, h("span", { class: "kind" }, icon(Monitor)), h("span", { class: "name" }, where))), 1);
 }
 
-/** Status is already polled for every project; read task facts without opening its chat. */
-function remoteCooks(r: Project, agentRow: AgentRowOf): HTMLElement | null {
+/** Status is already polled for every project; read task facts without opening its chat. Folded,
+ *  only its held agents are listed, and nothing when it has none. */
+function remoteCooks(r: Project, agentRow: AgentRowOf, folded = false): HTMLElement | null {
   const st = state.status.get(r.id);
-  const wrap = (...children: HTMLElement[]) => h("li", { class: "remote-cooks" }, ...children);
-  if (!st || st === "loading") return wrap(h("p", { class: "note remote-cook-state" }, "Checking agents…"));
-  if ("kind" in st) return wrap(h("p", { class: "note remote-cook-state" }, isUnreachable(st) ? `Can't reach ${r.kitchen.host}.` : `Couldn't read agents on ${r.kitchen.host}.`));
+  const wrap = (...children: HTMLElement[]) => atDepth(h("li", { class: "remote-cooks" }, ...children), 2);
+  if (!st || st === "loading") return folded ? null : wrap(h("p", { class: "note remote-cook-state" }, "Checking agents…"));
+  if ("kind" in st) return folded ? null : wrap(h("p", { class: "note remote-cook-state" }, isUnreachable(st) ? `Can't reach ${r.kitchen.host}.` : `Couldn't read agents on ${r.kitchen.host}.`));
   if (state.role !== "guest") {
     ensureBrief(r.id, st.agents);
     ensureBeadIds(r.id);
   }
   // The Mac's lead is drawn as this Mac's is, with its agents nested under it.
   const all = orderAgents(st.agents);
-  if (!all.length) return null;
   const lead = all.some((a) => a.role === "sous");
-  const rows = all.map((a) => {
+  const shown = folded ? all.filter((a) => heldLine(a)) : all;
+  if (!shown.length) return null;
+  const rows = shown.map((a) => {
     const row = agentRow(r, a);
-    if (lead && a.role !== "sous") row.classList.add("agent-child");
-    return row;
+    const child = lead && a.role !== "sous";
+    if (child) row.classList.add("agent-child");
+    return atDepth(row, child ? 1 : 0);
   });
   return wrap(h("ul", { class: "agents remote-cook-list", "aria-label": `Agents on ${r.name}` }, ...rows));
 }
@@ -98,15 +108,15 @@ function remoteRow(r: Project, here: Project): HTMLElement {
       : null;
   // It keeps its own agent-to-agent log, so it has its own button.
   const log = hasAgentTalk(r.id) ? agentChatLogButton(r, `${AGENT_CHAT_LOG_TITLE}: ${r.name}`) : null;
-  return h(
+  return atDepth(h(
     "li",
     { class: `agent mac-head remote-mac ${problem ? problem.connected ? "problem mark-amber" : "disconnected mark-red" : checking ? "checking mark-gray" : "idle mark-gray"}` },
-    renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, mark, open),
+    renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, treeCaret(macLevel(r.id), `Agents on ${r.name}`, mark), open),
     more || log ? h("span", { class: "acts" }, log, more?.button) : null,
     more?.menu,
     problem ? remoteProblemNote(r, problem) : checking ? h("span", { class: "now" }, "Checking connection…") : !sous ? h("span", { class: "now" }, "No Concierge in swarm") : null,
     asking ? forget : null,
-  );
+  ), 1);
 }
 
 const toProject = (r: Project) => withContext(button("Add to Projects list", () => void setRemoteAgent(r, false), "link"), controlContext(`List ${r.name} under Projects again`));

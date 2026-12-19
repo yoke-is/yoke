@@ -16,7 +16,8 @@ import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
 import { isGuestIn, onServer } from "../role";
 import { ChevronRight, Pencil } from "lucide";
-import { isOpen, setOpen } from "../agentOpen";
+import { isFolded, isOpen, setOpen } from "../agentOpen";
+import { atDepth, macLevel, personLevel, treeCaret } from "./treeFold";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { macRows, makeRemoteAgent, otherMacs, thisMacHead } from "./remoteAgents";
@@ -95,26 +96,35 @@ export function agentsPanel(p: Project): HTMLElement {
       // Another Mac's agents, and the jobs below, are the project's, never a channel's.
       const macs = only ? [] : otherMacs(p);
       if (macs.length && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
+      // A person and each Mac fold from their row; folded, only the agents held on something a person
+      // must act on are still listed, each where it would be.
       for (const g of groups) {
-        if (groups.length > 1 || macs.length) ul.append(personHead(g, isGuestIn(p.id)));
+        const headed = groups.length > 1 || macs.length > 0;
+        const personOpen = !headed || !isFolded(personLevel(g.key));
+        if (headed) ul.append(personHead(g, isGuestIn(p.id)));
         const onMacs = g.you && macs.length > 0;
-        if (onMacs && g.agents.length) ul.append(thisMacHead(p));
+        const hereOpen = !onMacs || !isFolded(macLevel(p.id));
+        if (onMacs && g.agents.length && personOpen) ul.append(thisMacHead(p));
+        const depth = (headed ? 1 : 0) + (onMacs ? 1 : 0);
         const hasLead = g.agents[0]?.role === "sous";
         for (const a of g.agents) {
+          if (!(personOpen && hereOpen) && !heldLine(a)) continue;
           const agent = row(p, a);
-          if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
+          const child = hasLead && a.role !== "sous";
+          if (child) agent.classList.add("agent-child");
           if (onMacs) agent.classList.add("on-mac");
-          ul.append(withContext(agent, agentContext(p, a)));
+          ul.append(withContext(atDepth(agent, depth + (child ? 1 : 0)), agentContext(p, a)));
         }
-        if (g.you && !only) ul.append(...macRows(p, (r, a) => remoteAgentRow(r, a, p.id)));
+        if (g.you && !only) ul.append(...macRows(p, (r, a) => remoteAgentRow(r, a, p.id), !personOpen));
       }
       return ul;
     };
     const led = ordered[0]?.role === "sous";
     const leadsRow = (a: AgentState) => {
       const agent = row(p, a);
-      if (led && a.role !== "sous") agent.classList.add("agent-child");
-      return withContext(agent, agentContext(p, a));
+      const child = led && a.role !== "sous";
+      if (child) agent.classList.add("agent-child");
+      return withContext(atDepth(agent, child ? 1 : 0), agentContext(p, a));
     };
     const ul = only ? (ordered.length ? everyone() : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, everyone, () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id))) ?? everyone();
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
@@ -148,7 +158,8 @@ function personHead(g: OwnerGroup<AgentState>, guest: boolean): HTMLElement {
   const recorded = g.owner?.name.trim() ?? "";
   const name = signedIn || (/^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded) || (g.you ? "You" : "Owner unknown");
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
-  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, h("span", { class: "owner-name" }, name));
+  const label = g.you && name === "You" ? "Your agents" : `${name}'s agents`;
+  return atDepth(h("li", { class: "owner-head", ...title }, treeCaret(personLevel(g.key), label, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, h("span", { class: "owner-name" }, name))), 0);
 }
 
 /** Choose the existing agent that handles incoming chat in this project. */

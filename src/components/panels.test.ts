@@ -759,6 +759,65 @@ describe("remote agents", () => {
     expect(noChief.querySelector(".kind")?.getAttribute("title")).not.toContain("checking connection");
   });
 
+  describe("every level of the tree opens and closes", () => {
+    const lines = (panel: HTMLElement) => [...panel.querySelectorAll<HTMLElement>(".owner-head, .mac-head, .agent")].map((li) =>
+      li.classList.contains("owner-head") ? `# ${li.querySelector(".owner-name")!.textContent}` : li.classList.contains("mac-head") ? `@ ${li.querySelector(".name")!.textContent}` : `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
+    const toggle = (panel: HTMLElement, label: string) => panel.querySelector<HTMLButtonElement>(`button.tree-caret[aria-label="${label}"]`)!;
+    beforeEach(async () => {
+      localStorage.clear();
+      (await import("../agentOpen")).reloadOpen();
+      app.state.status.get("p")!.agents = [
+        { name: "sous", role: "sous", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
+        { name: "ada", role: "eng", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },
+      ];
+    });
+
+    it("folds the person to its row alone, and each Mac to its row, and remembers both", async () => {
+      const { agentsPanel } = await import("./agentsPanel");
+      const all = ["# DROdio", "@ This Mac", "Concierge", "  ada", "@ Pool House iMac", "AP"];
+      expect(lines(agentsPanel(p as never))).toEqual(all);
+      expect([toggle(agentsPanel(p as never), "DROdio's agents"), toggle(agentsPanel(p as never), "Agents on This Mac"), toggle(agentsPanel(p as never), "Agents on Pool House iMac")].map((b) => b.getAttribute("aria-expanded"))).toEqual(["true", "true", "true"]);
+      click(toggle(agentsPanel(p as never), "Agents on This Mac"));
+      expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "@ Pool House iMac", "AP"]);
+      click(toggle(agentsPanel(p as never), "Agents on Pool House iMac"));
+      expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "@ Pool House iMac"]);
+      click(toggle(agentsPanel(p as never), "DROdio's agents"));
+      expect(lines(agentsPanel(p as never))).toEqual(["# DROdio"]);
+      expect(toggle(agentsPanel(p as never), "DROdio's agents").getAttribute("aria-expanded")).toBe("false");
+      // Kept across a restart: the next launch reads the same choices.
+      vi.resetModules();
+      (await import("../agentOpen")).reloadOpen();
+      const again = await import("./agentsPanel");
+      expect(lines(again.agentsPanel(p as never))).toEqual(["# DROdio"]);
+      click(toggle(again.agentsPanel(p as never), "DROdio's agents"));
+      expect(lines(again.agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "@ Pool House iMac"]);
+    });
+
+    it("keeps a held agent shown under a folded person or Mac, with why it is held", async () => {
+      app.state.status.get("p")!.agents[1].blocked = { reason: "permission prompt" };
+      app.state.status.get("ph")!.agents[0].blocked = { reason: "permission prompt" };
+      const { agentsPanel } = await import("./agentsPanel");
+      click(toggle(agentsPanel(p as never), "Agents on This Mac"));
+      expect(lines(agentsPanel(p as never))).toEqual(["# DROdio", "@ This Mac", "  ada", "@ Pool House iMac", "AP"]);
+      click(toggle(agentsPanel(p as never), "DROdio's agents"));
+      const folded = agentsPanel(p as never);
+      expect(lines(folded)).toEqual(["# DROdio", "  ada", "AP"]);
+      expect([...folded.querySelectorAll(".agent .now")].map((n) => n.textContent)).toEqual(["Blocked: permission prompt", "Blocked: permission prompt"]);
+    });
+
+    it("indents each level one even step under the one above it", async () => {
+      const { agentsPanel } = await import("./agentsPanel");
+      const panel = agentsPanel(p as never);
+      const depth = (li: Element) => {
+        let d = 0;
+        for (let el: Element | null = li; el && el !== panel; el = el.parentElement) if (el.tagName === "LI") d += Number((el as HTMLElement).style.getPropertyValue("--depth") || 0);
+        return d;
+      };
+      const rows = [...panel.querySelectorAll<HTMLElement>(".owner-head, .mac-head, .agent")];
+      expect(rows.map((li) => `${lines(panel)[rows.indexOf(li)].trim()} ${depth(li)}`)).toEqual(["# DROdio 0", "@ This Mac 1", "Concierge 2", "ada 3", "@ Pool House iMac 1", "AP 2"]);
+    });
+  });
+
   it("lists another Mac's Plow agent as one of the person's Macs in the agents panel, not in Projects", async () => {
     const { setProjectMenu, sidebar } = await import("./sidebar");
     setProjectMenu(true);
