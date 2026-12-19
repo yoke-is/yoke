@@ -100,7 +100,8 @@ recorded pipeline events; see `dev/voice.ts` for the query parameters).
 
 Parts of the voice code are adapted from Sparkle under the Apache License 2.0; see
 [NOTICE-sparkle](../NOTICE-sparkle) and [LICENSES/Apache-2.0.txt](../LICENSES/Apache-2.0.txt). Each such
-file says so in its header.
+file says so in its header. The agent adapters (`src-tauri/src/adapters/`) are adapted from the open-source
+swarm runtime under the same license, and their notice is beside Sparkle's.
 
 ## Worktree hygiene
 

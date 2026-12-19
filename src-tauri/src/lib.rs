@@ -2,6 +2,7 @@ pub mod account_launch;
 pub mod account_signin;
 pub mod accountable;
 pub mod accounts;
+pub mod adapters;
 pub mod agent_autonomy;
 pub mod agent_models;
 pub mod agent_sessions;
