@@ -105,14 +105,18 @@ export const itemSharePublisher = {
         };
         // A message's link is made with a card preview of its sender and first words; the Mac redacts and cuts them.
         const copies = kind === "message" ? { textBlock: text, headers: headersIn(text), cardPreview: true } : {};
+        // What the Mac seals the item from: a message's own words and sender, and the names the project
+        // answers to, so Hide sensitive data shows the host and agents and hides the project's people.
+        const words = () => {
+          const { who, names } = mentionTable(project);
+          return { title, text, who, people: names, ...(kind === "message" ? { author: author ?? "" } : {}) };
+        };
         openSecretShare({ title, ...copies, link: link ?? undefined, membersApart }, {
-          createLink: (visibility, signal) => {
-            const { who, names } = mentionTable(project);
-            return change<SecretShareLink>("item_share_create", signal, {
-              title, text, visibility, who, ...(kind === "message" ? { author: author ?? "", people: names } : {}),
-            });
-          },
-          setVisibility: (_link, visibility, signal) => change<SecretShareLink>("item_share_visibility", signal, { visibility }),
+          createLink: (visibility, hide, signal) =>
+            change<SecretShareLink>("item_share_create", signal, { ...words(), visibility, hide }),
+          // A message's link may be made again from its words, sealed for its new audience.
+          setVisibility: (_link, visibility, hide, signal) =>
+            change<SecretShareLink>("item_share_visibility", signal, { ...words(), visibility, hide }),
           revokeLink: (_link, signal) => change<void>("item_share_revoke", signal),
         // Only the click's own attempt, while its clipboard write is live, makes a link. After a sign-in
         // the person may have moved on, so the dialog waits for them to press Create link.

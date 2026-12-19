@@ -63,6 +63,11 @@ beforeEach(() => {
   document.body.replaceChildren();
 });
 
+const who = [
+  { name: "dragon-7", agent: "claude" }, { name: "Dragon", agent: "claude" },
+  { name: "Mary", photo: "https://img.clerk.com/mary" }, { name: "Dragon-Host" },
+];
+
 it("loads the selected item before opening and dispatches narrow native requests", async () => {
   itemSharePublisher.open(selected, opener());
   expect(call).toHaveBeenCalledExactlyOnceWith("item_share_get", request);
@@ -75,21 +80,22 @@ it("loads the selected item before opening and dispatches narrow native requests
   expect(actions.emailLink).toBeUndefined();
 
   const { signal } = new AbortController();
-  await actions.createLink("members", signal);
-  await actions.setVisibility(link, "anyone", signal);
+  await actions.createLink("members", false, signal);
+  await actions.setVisibility(link, "anyone", true, signal);
   await actions.revokeLink(link, signal);
   expect(call.mock.calls.slice(1)).toEqual([
     // With who the project's names are, so the link's page draws its @-mentions as pills.
     ["item_share_create", {
-      ...request, title: selected.title, text: selected.text, visibility: "members", author: "",
-      who: [
-        { name: "dragon-7", agent: "claude" }, { name: "Dragon", agent: "claude" },
-        { name: "Mary", photo: "https://img.clerk.com/mary" }, { name: "Dragon-Host" },
-      ],
-      // People's full names, not only their handles, so the card hides a surname too; never the host's.
+      ...request, title: selected.title, text: selected.text, visibility: "members", hide: false, author: "",
+      who,
+      // People's full names, not only their handles, so the card and Hide sensitive data hide a
+      // surname too; never the host's.
       people: ["Mary Major"],
     }],
-    ["item_share_visibility", { ...request, visibility: "anyone" }],
+    // With the message's words: its link may be made again, sealed for its new audience.
+    ["item_share_visibility", {
+      ...request, title: selected.title, text: selected.text, visibility: "anyone", hide: true, author: "", who, people: ["Mary Major"],
+    }],
     ["item_share_revoke", request],
   ]);
 });
@@ -99,7 +105,7 @@ it("makes a message's link with its sender, for the card the Mac builds, and say
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
   const [[item, actions]] = showDialog.mock.calls;
   expect(item.cardPreview).toBe(true);
-  await actions.createLink("anyone", new AbortController().signal);
+  await actions.createLink("anyone", true, new AbortController().signal);
   expect(call.mock.calls[1]).toEqual(["item_share_create", expect.objectContaining({ author: "Dragon", text: selected.text })]);
 });
 
@@ -121,9 +127,10 @@ it.each(["task", "epic"] as const)("offers the %s kind only its link, without te
   itemSharePublisher.open({ ...selected, kind, id: "yoke-1" }, opener());
   await vi.waitFor(() => expect(showDialog).toHaveBeenCalledOnce());
   expect(showDialog.mock.calls[0][0]).toEqual({ title: selected.title, link, membersApart: false });
-  await showDialog.mock.calls[0][1].createLink("anyone", new AbortController().signal);
+  await showDialog.mock.calls[0][1].createLink("anyone", true, new AbortController().signal);
   expect(call.mock.calls[1][1], "only a message's link has a card preview").not.toHaveProperty("author");
-  expect(call.mock.calls[1][1]).not.toHaveProperty("people");
+  // Hide sensitive data tells the project's people from its host and agents by these.
+  expect(call.mock.calls[1][1]).toMatchObject({ hide: true, people: ["Mary Major"] });
 });
 
 it.each(["project", "role", "joined room", "opener", "account"] as const)("discards an open when its %s changes before the load returns", async (changed) => {
@@ -160,7 +167,7 @@ it("refuses guest access and does not dispatch aborted actions", async () => {
   const [[, actions]] = showDialog.mock.calls;
   const cancelled = new AbortController();
   cancelled.abort();
-  expect(() => actions.createLink("anyone", cancelled.signal)).toThrow();
+  expect(() => actions.createLink("anyone", true, cancelled.signal)).toThrow();
   expect(call).toHaveBeenCalledExactlyOnceWith("item_share_get", request);
 });
 

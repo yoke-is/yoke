@@ -207,11 +207,18 @@ All methods below use `/api/rooms/<room>/shares/<id>` on a project room.
 
 | Method | Who | Result |
 |---|---|---|
-| POST `{visibility, sealed}`, or with `preview` (below) | Host | Creates an item with visibility `anyone` or `members`. A used id cannot be reused. Refused with 404 once the host's account was deleted. |
-| PUT `{sealed}` | Host | Replaces the snapshot without changing who can read it. |
-| PATCH `{visibility}` | Host | Changes who can read the current snapshot. |
+| POST `{visibility, sealed, level}`, or with `preview` (below) | Host | Creates an item with visibility `anyone` or `members`. A used id cannot be reused. Refused with 404 once the host's account was deleted, and with 409 `needs_redaction` for `anyone` at level `none` or with no level. |
+| PUT `{sealed, level}` | Host | Replaces the snapshot without changing who can read it. 404 when the item isn't live; 409 `needs_redaction` when it is `anyone` and the level is `none` or missing, so an older Mac can't put unredacted text back and the link keeps its last good snapshot. |
+| PATCH `{visibility}` | Host | Changes who can read the current snapshot. 404 when the item isn't live; 409 `needs_redaction` when widening to `anyone` while the stored level is `none`: the Mac seals the redacted snapshot with PUT first. |
 | GET | Anyone for `anyone`, or the host and currently admitted members for `members` | Returns `{sealed}`, with `member: true` when the bearer belongs to the host or a currently admitted member. A member read can use a same-origin Clerk browser session. Room changes still require desktop OAuth. No stored content is returned when the item is revoked or access is refused. |
 | DELETE | Host | Removes the snapshot and its card preview. Subsequent reads and refreshes of that link are refused. |
+
+`level` is the level the host's Mac redacted the snapshot at before sealing it: `none` (members
+only), `floor` (keys, invite links and the like hidden) or `full` (Hide sensitive data: also emails,
+phone numbers, addresses, links and people's names). The relay can't read the snapshot, so it keeps
+the Mac's word with the link and refuses what would let unredacted text reach anyone with the link;
+any other value is 400 `bad_share`. The sealed snapshot carries the same level, and the item's page
+draws placeholders as blurs only when it says `floor` or `full`.
 
 A message's link is created with a card preview: POST `{visibility, sealed, preview: {name, text}}`.
 Unlike the snapshot it is plain text, so the item page's `og:title` ("Message from <name>") and
