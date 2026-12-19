@@ -259,6 +259,28 @@ fn twin(accts: &[Listed], id: &str) -> Option<String> {
         .or_else(|| (id == s).then(|| m.clone()))
 }
 
+/// Account `id`'s name as Settings → Accounts shows it: this Mac's own login, while it and the
+/// saved account it is signed in to both read signed in, goes by that account's label, since
+/// Settings shows only that card (`savedTwin` in `src/addAgent.ts`).
+fn shown_label(accts: &[Listed], id: &str) -> String {
+    let Some(a) = accts.iter().find(|a| a.view.account.id == id) else {
+        return id.to_string();
+    };
+    let signed_in = |v: &AccountView| v.logged_in && v.sign_in != Some(SignIn::Out);
+    let saved = accts
+        .iter()
+        .find(|x| x.view.mac_login && signed_in(&x.view));
+    match saved {
+        Some(s)
+            if a.view.same_login_as.as_ref().is_some_and(|l| !l.is_empty())
+                && signed_in(&a.view) =>
+        {
+            s.view.account.label.clone()
+        }
+        _ => a.view.account.label.clone(),
+    }
+}
+
 /// The next agent to move and where, or `None`. A candidate is a Claude agent
 /// whose owner is `me` and that is paused on a limit or, with `switch_at` set, still
 /// running on an account at least that full (paused ones first, then
@@ -326,17 +348,14 @@ pub fn pick_at(
         .iter()
         .find(|(v, _)| v.account.id != from && Some(&v.account.id) != other.as_ref())?
         .0;
-    let from_label = accts
-        .iter()
-        .find(|a| a.view.account.id == from)
-        .map_or_else(|| from.clone(), |a| a.view.account.label.clone());
+    let from_label = shown_label(accts, &from);
     Some(Move {
         project: cook.project.clone(),
         cook: cook.name.clone(),
         from,
         from_label,
         to: to.account.id.clone(),
-        to_label: to.account.label.clone(),
+        to_label: shown_label(accts, &to.account.id),
         active: cook.active.clone(),
         renamed: None,
         at_percent,
@@ -435,10 +454,7 @@ fn stay(c: &Cook, accts: &[Listed], why: StayWhy) -> Stay {
     Stay {
         project: c.project.clone(),
         cook: c.name.clone(),
-        from_label: accts
-            .iter()
-            .find(|a| a.view.account.id == from)
-            .map_or_else(|| from.clone(), |a| a.view.account.label.clone()),
+        from_label: shown_label(accts, &from),
         from,
         why,
     }
@@ -3085,6 +3101,50 @@ mod tests {
         let cooks = [cook("iris", Some("personal"), None, Some(me()))];
         let accts = [personal, mac];
         assert_eq!(pick_at(&cooks, &accts, Some(&me()), NOW, Some(90.0)), None);
+    }
+
+    #[test]
+    fn moves_and_stays_name_this_macs_login_as_settings_shows_it() {
+        let mut mac = acct("claude-default", "This Mac's Claude login", Some(100.0));
+        mac.view.same_login_as = Some("Personal".into());
+        let mut personal = acct("personal", "Personal", Some(100.0));
+        personal.view.mac_login = true;
+        let accts = [mac, personal, acct("team", "Team", Some(10.0))];
+        let cooks = [cook("iris", None, Some(WINDOW), Some(me()))];
+        let m = pick_at(&cooks, &accts, Some(&me()), NOW, None).expect("a move");
+        assert_eq!(
+            (m.from.as_str(), m.from_label.as_str()),
+            ("claude-default", "Personal")
+        );
+        assert_eq!(
+            stay(&cooks[0], &accts, StayWhy::Held).from_label,
+            "Personal"
+        );
+        // An agent moved onto this Mac's login is named the same way.
+        let onto = shown_label(&accts, "claude-default");
+        assert_eq!(onto, "Personal");
+        // While the saved account reads signed out, Settings shows both cards: their own names.
+        let mut lapsed = accts.clone();
+        lapsed[1].view.sign_in = Some(SignIn::Out);
+        assert_eq!(
+            stay(&cooks[0], &lapsed, StayWhy::Held).from_label,
+            "This Mac's Claude login"
+        );
+        assert_eq!(shown_label(&lapsed, "personal"), "Personal");
+        // A signed-out account also marked as this Mac's login, listed first, never names it.
+        let mut stale = acct("old", "Old", None);
+        stale.view.mac_login = true;
+        stale.view.logged_in = false;
+        let mut with_stale = vec![stale];
+        with_stale.extend(accts.iter().cloned());
+        assert_eq!(shown_label(&with_stale, "claude-default"), "Personal");
+        // No saved account named: its own label.
+        let mut unnamed = accts.clone();
+        unnamed[0].view.same_login_as = Some(String::new());
+        assert_eq!(
+            shown_label(&unnamed, "claude-default"),
+            "This Mac's Claude login"
+        );
     }
 
     #[test]

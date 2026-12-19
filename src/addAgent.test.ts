@@ -176,6 +176,34 @@ describe("Add agent's account picker", () => {
     expect(preselect(choices, list, now)).toBe("claude-default");
   });
 
+  it("offers this Mac's login on a saved account once, under that account's name, as Settings shows it", () => {
+    const linked = [
+      acc("claude-default", "claude", { label: "This Mac's Claude login", same_login_as: "Personal", meter: meter([30, 2000]) }),
+      acc("personal", "claude", { label: "Personal", email: "p@x.com", mac_login: true, meter: meter([30, 2000]) }),
+      acc("work", "claude", { label: "Work", meter: meter([50, 2000]) }),
+    ];
+    const choices = accountChoices(linked, "claude", now);
+    expect(choices).toEqual([
+      { id: "claude-default", text: "Personal (p@x.com) · 30% used", disabled: null },
+      { id: "work", text: "Work · 50% used", disabled: null },
+    ]);
+    expect(preselect(choices, linked, now)).toBe("claude-default");
+    // While the saved account reads signed out, Settings shows both cards, and so does the picker.
+    const lapsed = linked.map((a) => (a.id === "personal" ? { ...a, sign_in: "out" as const } : a));
+    expect(accountChoices(lapsed, "claude", now).map((c) => [c.id, c.text])).toEqual([
+      ["claude-default", "This Mac's Claude login · 30% used"],
+      ["personal", "Personal (p@x.com) · 30% used"],
+      ["work", "Work · 50% used"],
+    ]);
+    // It is named after the signed-in one, as Settings folds it.
+    const stale = [acc("old", "claude", { label: "Old", mac_login: true, logged_in: false }), ...linked];
+    expect(accountChoices(stale, "claude", now).map((c) => c.id)).toEqual(["claude-default", "old", "work"]);
+    expect(accountChoices(stale, "claude", now)[0].text).toBe("Personal (p@x.com) · 30% used");
+    // Agents hired on the saved account count against the one choice that stands for it.
+    const even = linked.map((a) => (a.id === "work" ? { ...a, meter: meter([30, 2000]) } : a));
+    expect(preselect(accountChoices(even, "claude", now), even, now, { personal: 1 })).toBe("work");
+  });
+
   it("counts each account's agents with work, this Mac's login by kind for agents on no saved account", () => {
     const ag = (name: string, over: Record<string, unknown> = {}) => ({ name, role: "eng", state: "idle", active: null, ...over });
     expect(
