@@ -1,13 +1,13 @@
 # How Yoke ships
 
-Checked 2026-12-14 against main; the desktop upload steps were added 2026-12-16. Each claim names the file it comes from. This is guidance, not proof of what is live.
+Checked 2026-12-19 against main. Each claim names the file it comes from. This is guidance, not proof of what is live.
 
 ## Production targets
 
 | Target | Where it runs | Defined in |
 |---|---|---|
 | Desktop app (macOS, Apple silicon only) | Signed, notarized DMG plus auto-update files on this repo's GitHub Releases | `scripts/release-local.sh`, `.github/workflows/release.yml`, `src-tauri/tauri.conf.json` |
-| Relay | Cloudflare Worker: `relay-staging.yoke.is` (default env) and, in `env.production`, routes on `yoke.is` (`/api/rooms*`, `/api/orgs/*`, `/api/health`, `/join/*`) | `relay/wrangler.toml`, `relay/README.md` |
+| Relay | Cloudflare Worker: `relay-staging.yoke.is` (default env) and, in `env.production`, the routes on `yoke.is` that the file lists. Released Mac apps use `https://yoke.is` (`DEFAULT_RELAY` in `src-tauri/src/relay.rs`) | `relay/wrangler.toml`, `relay/README.md` |
 | yoke.is site | Cloudflare Worker serving static files, in the private repo yoke-is/yoke-site | that repo's `README.md` ("Deploy") and `.github/workflows/test.yml` |
 | iPhone app | Not shipped. CI builds it unsigned for the simulator; "Signing and TestFlight upload come later" | `.github/workflows/ios.yml` |
 
@@ -26,9 +26,9 @@ Checked 2026-12-14 against main; the desktop upload steps were added 2026-12-16.
        | test("(^|[^0-9.])v?" + ($v | gsub("[.]"; "[.]")) + "($|[^0-9.]|[.]($|[^0-9]))|(next|Mac|desktop|app) release"; "i"))
      | "\(.id) [\(.status)] \(.title)"'
    ```
-4. `.github/workflows/release.yml` can do the same build in CI on a `v*` tag or a manual run, and attaches it to a *draft* release. The last three tag-triggered runs show `cancelled` or no result (`gh run list -w release.yml`). The local build is the path in use (`AGENTS.md`): v0.1.23 and v0.1.24 were published from it, and the run each tag started was cancelled.
+4. `.github/workflows/release.yml` can do the same build in CI on a `v*` tag or a manual run, and attaches it to a *draft* release. The local build is the path in use (`AGENTS.md`), and the run each published tag starts is cancelled (`gh run list -w release.yml`).
 
-**Relay** (`relay/README.md`, `relay/package.json`): `cd relay && npm ci && npm test && npm run typecheck`, then `npm run deploy:staging` (staging only) or `npx wrangler deploy --env production`. Several relay sections are marked "not deployed" in `relay/README.md` (agent mail, Memory provisioning, credit accounts). Which of those are live in production: **unknown**. Account deletion is routed in production (`yoke.is/api/account`, 401 without a token) but refuses with 503 until the production Worker has `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY`; on 2026-12-14 it had no secrets at all.
+**Relay** (`relay/README.md`, `relay/package.json`): `cd relay && npm ci && npm test && npm run typecheck`, then `npm run deploy:staging` (staging only) or `npx wrangler deploy --env production`. Before a production deploy, `npm run check:production-access` says whether this Mac and folder can reach the production Worker. Deploy the relay before an app release that needs a new route. Agent mail is marked "not deployed" in `relay/README.md` and has no production route. Account deletion is routed, but answers 503 until the production Worker has both `SPARKLE_PARTNER_KEY` and `CLERK_SECRET_KEY`. `npx wrangler secret list --env production`, run in `relay/`, names the secrets that are set, never their values.
 
 **yoke.is site** (yoke-site `.github/workflows/test.yml`): merging to that repo's main deploys it. The `Test` workflow runs the tests, then `wrangler deploy` (skipped if a newer main exists), then `ops/verify-live.mjs`. No build step. A manual `npx wrangler@4 deploy` with a Cloudflare API token also works (yoke-site `README.md`).
 
