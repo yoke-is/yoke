@@ -6,7 +6,7 @@ import { beadLabel, type Bead } from "./boardLogic";
 import { h, button } from "./dom";
 import { Search } from "lucide";
 import { icon } from "./components/icons";
-import { messageMatches, PALETTE_SETTINGS, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
+import { byKind, messageMatches, PALETTE_SETTINGS, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
 import { chat } from "./chat";
 import { showInChat } from "./components/chatView";
 import { openProjectTask } from "./components/chatTaskPanel";
@@ -117,7 +117,7 @@ export function closeCommandPalette(restore = true) {
 
 function draw(current: Palette, keepSelection = true) {
   const selectedId = keepSelection ? current.results[current.selected]?.id : undefined;
-  current.results = [...paletteMatches(current.entries, current.input.value), ...messageResults(current.input.value), ...inboxResult(current.input.value)];
+  current.results = [...byKind(paletteMatches(current.entries, current.input.value)), ...messageResults(current.input.value), ...inboxResult(current.input.value)];
   current.selected = Math.max(0, current.results.findIndex((e) => e.id === selectedId));
   current.list.replaceChildren();
   let group = "";
