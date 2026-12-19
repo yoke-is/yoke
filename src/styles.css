@@ -470,12 +470,15 @@ input, select { font: inherit; color: inherit; }
 .rail-line i.hot { background: color-mix(in srgb, var(--mention) 75%, var(--white)); }
 .rail-line i.cur { right: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 1.5px var(--ink); transform: translate(50%, -50%); opacity: 1; }
 .rail-answers { background: none; pointer-events: none; }
-.rail-answer { position: absolute; right: 0; width: 23px; transform: translateY(-50%); cursor: pointer; pointer-events: auto; display: grid; align-items: center; }
+/* Shifted right so a mark's dot, at the button's right end, is centred on the 2px line and inside the button. */
+.rail-answer { position: absolute; right: -3px; width: 23px; transform: translateY(-50%); cursor: pointer; pointer-events: auto; display: grid; align-items: center; }
 .rail-answer::before { content: ""; width: 100%; height: min(3px, 65%); border-radius: 2px; background: var(--bad); }
+/* Each mark is its bar plus a filled dot on the line, the size of the current prompt's amber dot. */
+.rail-answer::after { content: ""; position: absolute; right: 0; top: 50%; width: 8px; height: 8px; border-radius: 50%; background: var(--bad); transform: translateY(-50%); }
 .rail-answer:focus-visible { outline: 2px solid var(--bad); outline-offset: 1px; border-radius: 4px; }
 /* Not the gray chip `.mention` gives an @-name in a message's text. */
 .rail-answer.mention { background: none; box-shadow: none; }
-.rail-answer.mention::before { background: var(--mention); }
+.rail-answer.mention::before, .rail-answer.mention::after { background: var(--mention); }
 .rail-answer.mention:focus-visible { outline-color: var(--mention); }
 /* Where the reader was before a message they sent took them to the end. Gray, unlike the
    current prompt's amber mark; it fades out on its own (duration and delay set inline). */
