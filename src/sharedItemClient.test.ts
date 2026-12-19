@@ -2,6 +2,7 @@
 // The shared item page's own script, run on the page the relay serves: where its Open in app button
 // sits, and where it goes for each kind of reader.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { chatMarkdownCases, chatMarkdownShape } from "./chatMarkdownShape";
 
 // The relay inlines the script as text; here the page is built without it and the script run apart.
 vi.mock("../relay/src/shared-item-client.js", () => ({ default: "" }));
@@ -1036,4 +1037,11 @@ it("serves the app's own renderer ahead of the page's script", async () => {
   await open();
   const { redactedParts } = await import("./redactedText");
   expect(served).toContain(`const redactedParts = ${redactedParts.toString()};`);
+});
+
+it.each(chatMarkdownCases)("draws the chat Markdown case '$name' as the app does, or as the case says the page differs", async (c) => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: c.text };
+  await open();
+  const article = document.querySelector("article")!;
+  await vi.waitFor(() => expect(chatMarkdownShape(article.children)).toEqual(c.sharedPage?.shape ?? c.shape));
 });
