@@ -466,7 +466,7 @@ fn follow(
                     break (s, 1);
                 }
                 // The update runs between tries too, so a state waiting to go again can't hold
-                // it back.
+                // it back. A state set while it runs goes once it returns.
                 if !updated && Instant::now() >= update_at {
                     drop(w);
                     let before = socket_of(dir);
@@ -905,6 +905,43 @@ mod tests {
                 .recv_timeout(soon)
                 .expect("a waiting Stop held the update back");
         }
+    }
+
+    #[test]
+    fn a_resume_waiting_to_go_again_goes_to_the_node_an_update_installs_not_a_stop() {
+        let d = tempfile::tempdir().unwrap();
+        let old = node(d.path(), |method, _| method == "resume", None);
+        let install: std::sync::Arc<std::sync::Mutex<Option<Seen>>> = Default::default();
+        let (want_new, dir) = (
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            d.path().to_path_buf(),
+        );
+        let (flag, slot) = (want_new.clone(), install.clone());
+        let f = Follower::retrying(
+            d.path().to_path_buf(),
+            move || {
+                if !flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    return false;
+                }
+                *slot.lock().unwrap() = Some(node(&dir, |_, _| false, None));
+                true
+            },
+            |_| {},
+            |_| {},
+            (Duration::from_millis(200), Duration::from_millis(400)),
+            Duration::from_millis(20),
+        );
+        f.set(true);
+        wait_for(|| old.lock().unwrap().len() >= 1, Duration::from_secs(5));
+        f.set(false);
+        wait_for(|| old.lock().unwrap().len() >= 2, Duration::from_secs(5));
+        assert_eq!(*old.lock().unwrap(), ["stop agents", "resume"]);
+        // The old node refused the Resume; an update installs a new node while it waits.
+        want_new.store(true, std::sync::atomic::Ordering::SeqCst);
+        wait_for(|| install.lock().unwrap().is_some(), Duration::from_secs(5));
+        let new = install.lock().unwrap().clone().unwrap();
+        wait_for(|| !new.lock().unwrap().is_empty(), Duration::from_secs(5));
+        assert_eq!(*new.lock().unwrap(), ["resume"]);
     }
 
     #[test]
