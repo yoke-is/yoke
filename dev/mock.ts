@@ -1308,7 +1308,9 @@ const added = (id: unknown) => typeof id === "string" && id.startsWith("01MOCK")
 const setupDone = new Set(params.get("mode") === "fresh" ? [] : ["kitchen", "bd", "claude", "tmux", "sign_in"]);
 const save = (p: Project[]) => (firstRun ? (firstRun = p) : localStorage.setItem(KEY, JSON.stringify(p)));
 const find = (id: unknown) => load().find((p) => p.id === id) ?? (id === INVITED ? { ...seed[0], id: INVITED } : undefined);
-const swarmOf = (p: Project | undefined) => p ? JSON.stringify([p.kitchen.host, p.kitchen.name]) : "";
+// The joined project borrows seed[0]'s fields (find), but its swarm is on the host's Mac: agents
+// added there never join this Mac's own swarm.
+const swarmOf = (p: Project | undefined) => !p ? "" : p.id === INVITED ? "invited" : JSON.stringify([p.kitchen.host, p.kitchen.name]);
 
 // `?voice=1`: a build with voice; the mic replays dev/voice-events.json (see dev/voice.ts).
 // `?voice=denied`: the mic fails to start, as when access was refused.
