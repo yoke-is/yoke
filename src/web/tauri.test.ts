@@ -387,15 +387,39 @@ describe('projects on the server', () => {
     return { bridge, net, as: (p: string) => { person = p; }, end: () => { bridge.dispose(); store.db.close(); } };
   }
 
-  it('joins an invite even while an older list is still on its way, and keeps no stale invite', async () => {
+  it('opens a joined project from the answer itself, whatever an older list still says', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const f = await serverBridge();
     try {
       expect(await f.bridge.invoke('web_invites', {})).toEqual({ invites: [garden], failed: false });
-      await f.bridge.invoke('web_accept_invite', { project: garden.project });
+      // A second read starts before the join and answers after it.
+      vi.setSystemTime(Date.now() + 60_000);
+      let late = (_: object) => {};
+      f.net.list = () => new Promise(r => { late = r; });
+      const before = f.bridge.invoke('web_invites', {});
+      const joining = f.bridge.invoke('web_accept_invite', { project: garden.project });
+      await joining;
+      late({ projects: [], invites: [garden] });
+      await before;
       expect(await f.bridge.invoke('guest_view', {})).toMatchObject({ room: garden.project, name: 'Alice', access: 'viewer', admitted: true });
       expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: garden.project, name: 'Garden' }]);
       expect(await f.bridge.invoke('web_invites', {})).toMatchObject({ invites: [] });
-    } finally { f.end(); }
+    } finally { f.end(); vi.useRealTimers(); }
+  }, 15_000);
+
+  it("keeps a project's line when the server couldn't ask it", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const f = await serverBridge();
+    try {
+      await f.bridge.invoke('web_invites', {});
+      await f.bridge.invoke('web_accept_invite', { project: garden.project });
+      vi.setSystemTime(Date.now() + 60_000);
+      f.net.list = async () => ({ projects: [], invites: [], incomplete: true });
+      expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: garden.project }]);
+      vi.setSystemTime(Date.now() + 60_000);
+      f.net.list = async () => ({ projects: [], invites: [] });
+      expect(await f.bridge.invoke('list_projects', {})).toEqual([]);
+    } finally { f.end(); vi.useRealTimers(); }
   });
 
   it("shows nothing of one account's project to the next", async () => {
@@ -405,8 +429,9 @@ describe('projects on the server', () => {
       expect(await f.bridge.invoke('chat_history', { id: garden.project })).toHaveLength(1);
       f.net.list = async () => ({ projects: [], invites: [] });
       f.as('B');
-      expect(await f.bridge.invoke('guest_view', {}).catch(() => null)).toBeNull();
-      expect(await f.bridge.invoke('list_projects', {}).catch(() => [])).toEqual([]);
+      expect(await f.bridge.invoke('list_projects', {})).toEqual([]);
+      expect(await f.bridge.invoke('guest_view', {})).toBeNull();
+      expect(await f.bridge.invoke('chat_history', { id: garden.project })).toEqual([]);
       await expect(f.bridge.invoke('guest_open', { room: garden.project })).rejects.toBeDefined();
     } finally { f.end(); }
   });

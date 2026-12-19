@@ -243,7 +243,7 @@ export class ServerProject {
   private agents(): { name: string; owner: string }[] {
     return [...new Map([...this.said.values()].flatMap(e => e.agent && this.people.has(e.by) ? [[`${e.by}/${e.agent}`, { name: e.agent, owner: e.by }] as const] : [])).values()];
   }
-  private name(id: string) { return this.people.get(id)?.name || this.names.get(id) || (id === this.sub ? this.me.name : 'Someone who left'); }
+  private name(id: string) { return this.people.get(id)?.name || this.names.get(id) || (id === this.sub ? this.me.name || 'you' : 'Someone who left'); }
 
   thread(): ChatEvent[] {
     return [...this.said.values()].sort((a, b) => a.seq - b.seq).map(e => {

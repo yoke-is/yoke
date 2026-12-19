@@ -49,7 +49,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     await opened.open();
     if (sub() !== person) { opened.stop(); throw { kind: 'auth', message: 'Your browser account changed. Try again.' }; }
     // Another project was opened meanwhile: that one is on screen.
-    if (turn !== opening) { opened.stop(); throw { kind: 'project', message: 'Another project was opened.' }; }
+    if (turn !== opening) { opened.stop(); if (server?.id === listed.project && server.sub === person) return server; throw { kind: 'project', message: 'Another project was opened.' }; }
     server?.stop(); server = opened;
     if (room?.record.secret) recoveries.set(room.record.room, room); else room?.stop();
     room = null;
@@ -207,8 +207,9 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = { invites, failed: !!failed }; break;
       }
       case 'web_accept_invite': {
-        const invite = (await listMine(person)).invites.find(i => i.project === args.project);
-        if (!invite) throw { kind: 'project', message: 'This invite was withdrawn or has run out. Ask for a new one.' };
+        const { invites, failed } = await listMine(person);
+        const invite = invites.find(i => i.project === args.project);
+        if (!invite) throw { kind: 'project', message: failed ? "Yoke couldn't read your invites just now. Try again." : 'This invite was withdrawn or has run out. Ask for a new one.' };
         const { role, admitted } = await api.join(invite.project);
         if (sub() !== person) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
         // What the server just said goes in the list as it is: asking again could answer late, or from before.
