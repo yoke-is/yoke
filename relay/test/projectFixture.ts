@@ -10,6 +10,8 @@ export interface Someone { user: string; token: string }
 
 let n = 0;
 export const gone = new Set<string>();
+/** Clerk's name fields for a user, in place of the first name `person` gives everyone. */
+export const named = new Map<string, { first_name?: string | null; last_name?: string | null; username?: string | null }>();
 /** While set, Clerk's answers wait on it, so a test can act while a request is mid-await. */
 export const clerk = { gate: null as Promise<void> | null, asked: 0 };
 
@@ -23,10 +25,11 @@ export function mockClerk() {
     if (clerk.gate) await clerk.gate;
     const user = url.searchParams.get("user_id") ?? url.pathname.split("/").pop()!;
     const here = !gone.has(user);
+    const name = named.get(user) ?? { first_name: user.slice(5) };
     if (url.pathname.startsWith("/v1/users/")) {
-      return here ? Response.json({ id: user, first_name: user.slice(5), email_addresses: [{ id: "e", email_address: `${user}@example.com` }], primary_email_address_id: "e" }) : Response.json({}, { status: 404 });
+      return here ? Response.json({ id: user, ...name, email_addresses: [{ id: "e", email_address: `${user}@example.com` }], primary_email_address_id: "e" }) : Response.json({}, { status: 404 });
     }
-    return Response.json({ data: here ? [{ role: "org:admin", public_user_data: { user_id: user, first_name: user.slice(5), identifier: `${user}@example.com` } }] : [] });
+    return Response.json({ data: here ? [{ role: "org:admin", public_user_data: { user_id: user, ...name, identifier: `${user}@example.com` } }] : [] });
   });
 }
 

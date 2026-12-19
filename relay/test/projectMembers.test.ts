@@ -1,8 +1,12 @@
+import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { call, mockClerk, person, project, socket, type Msg } from "./projectFixture";
+import { call, mockClerk, named, person, project, socket, type Msg } from "./projectFixture";
 
 beforeEach(mockClerk);
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  named.clear();
+});
 
 it("lists who is in the project, with emails and who is waiting for Owners alone", async () => {
   const p = await project();
@@ -19,6 +23,37 @@ it("lists who is in the project, with emails and who is waiting for Owners alone
     expect(members.map((m: Msg) => [m.id, m.admitted, m.email])).toEqual([p.host, vic, olive, wim].map((x) => [x.user, x !== wim, `${x.user}@example.com`]));
   }
   for (const who of [wim, await person("eve")]) expect((await p.api(who, "GET", "/members")).body).toEqual({ error: "not_member" });
+});
+
+it("never gives anyone an email address for a name, even someone Clerk has no name for", async () => {
+  const p = await project();
+  const vic = await p.member("vic", "viewer");
+  const nora = await person("nora");
+  named.set(nora.user, { first_name: null, last_name: null, username: null });
+  // Someone who typed their address where Clerk asks for a name.
+  const ed = await person("ed");
+  named.set(ed.user, { first_name: "ed@example.org", last_name: null });
+  for (const who of [nora, ed]) await p.join(who, "collaborator");
+  // A name stored before the relay stopped falling back to the email, of someone Clerk still has no name for.
+  const lee = await p.member("lee", "collaborator");
+  named.set(lee.user, { first_name: null });
+  await runInDurableObject(p.stub, (_, ctx) => void ctx.storage.sql.exec("UPDATE people SET name = email WHERE id = ?", lee.user));
+  await p.join(lee, "viewer");
+  const emailShaped = /[^\s@]+@[^\s@]+/;
+  const names = (members: Msg[]) => Object.fromEntries(members.map((m) => [m.id, m.name]));
+  for (const who of [vic, nora, p.host]) {
+    const { members } = (await p.api(who, "GET", "/members")).body;
+    expect(names(members)).toMatchObject({ [nora.user]: "", [ed.user]: "", [lee.user]: "" });
+    expect(members.map((m: Msg) => m.name).join(" ")).not.toMatch(emailShaped);
+  }
+  expect(JSON.stringify((await p.api(vic, "GET", "/members")).body)).not.toMatch(emailShaped);
+  const { events } = (await p.api(vic, "GET", "/events")).body;
+  expect(events.filter((e: Msg) => e.kind === "member").map((e: Msg) => e.ref)).toEqual(expect.arrayContaining([vic.user, nora.user, ed.user, lee.user]));
+  expect(JSON.stringify(events)).not.toMatch(emailShaped);
+  // The host's room API, whose names the host's app passes on to everyone it shares the project with.
+  const { members } = (await p.rooms("GET", "/members")).body;
+  expect(names(members)).toMatchObject({ [nora.user]: "", [ed.user]: "", [lee.user]: "" });
+  expect(members.find((m: Msg) => m.id === nora.user).email).toBe(`${nora.user}@example.com`);
 });
 
 it("tells the log's clients each time someone's place changes, once", async () => {

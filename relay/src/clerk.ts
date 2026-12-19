@@ -1,4 +1,5 @@
 import { createRemoteJWKSet, decodeJwt, errors, importSPKI, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { personName } from "./text";
 
 /** Clerk's public config (vars) and secret key (a Worker secret). Unset means every Clerk check fails closed. */
 export interface ClerkEnv {
@@ -205,7 +206,7 @@ export async function membership(settings: ClerkEnv, org: string, user: string, 
   if (!m) return null;
   const u = m.public_user_data!;
   const email = u.identifier ?? "";
-  const person: Person = { role: m.role, name: [u.first_name, u.last_name].filter(Boolean).join(" ") || email, email, photo: photoOf(u), issuer: trimmed(env.CLERK_ISSUER) };
+  const person: Person = { role: m.role, name: personName([u.first_name, u.last_name].filter(Boolean).join(" ")), email, photo: photoOf(u), issuer: trimmed(env.CLERK_ISSUER) };
   const org_name = typeof m.organization?.name === "string" ? m.organization.name.trim() : "";
   if (org_name) person.org_name = org_name;
   return person;
@@ -231,7 +232,7 @@ export async function profile(settings: ClerkEnv, user: string, issuer: string |
   if (!data || data.id !== user) throw new ClerkUnavailable("wrong profile");
   if (data.banned || data.locked) return null;
   const email = data.email_addresses?.find((e) => e.id === data.primary_email_address_id)?.email_address ?? "";
-  const name = [data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || email;
+  const name = personName([data.first_name, data.last_name].filter(Boolean).join(" ").trim() || data.username || "");
   return { role: "project:member", name, email, photo: photoOf(data), issuer: trimmed(env.CLERK_ISSUER) };
 }
 
