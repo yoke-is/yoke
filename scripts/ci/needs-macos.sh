@@ -9,7 +9,7 @@ macos='^(src-tauri/|scripts/|\.github/|\.cargo/)'
 # Cargo manifests anywhere, and the toolchain pin.
 macos+='|(^|/)Cargo\.(toml|lock)$|(^|/)rust-toolchain(\.toml)?$'
 # Read by the Rust build and tests through include_str! (needs-macos.test.sh finds every such file).
-macos+='|^src/assets/yoke-lockup-line\.svg$|^src/voice/voiceLog\.json$|^src/limitPauseCases\.json$|^src/shortcuts\.json$|^AGENTS\.md$|^test-fixtures/'
+macos+='|^src/assets/yoke-lockup-line\.svg$|^src/voice/voiceLog\.json$|^src/limitPauseCases\.json$|^src/shortcuts\.json$|^AGENTS\.md$|^test-fixtures/|^relay/test/fixtures/import-contract\.json$'
 # Bundled into the app by src-tauri/tauri*.json; the build fails if one is missing.
 macos+='|^NOTICE-(sparkle|kitchen)$|^LICENSES/'
 # The Tauri CLI comes from here; the release-script tests run it, and it must match the Rust crate.

@@ -32,8 +32,8 @@ export async function accountProjects(request: Request, env: Env): Promise<Respo
 }
 
 /** Delete the signed-in person's account: their Memory first, then their live previews and what
- * the relay kept for their deploys, then the item links shared from their rooms, then their Clerk
- * user. A failed step leaves the Clerk identity in place, so the same person can retry. */
+ * the relay kept for their deploys, then the item links shared from their rooms, then their Macs'
+ * node keys, then their Clerk user. A failed step leaves the Clerk identity in place, so the same person can retry. */
 export async function deleteAccount(request: Request, env: Env): Promise<Response> {
   if (request.method !== "DELETE") return answer("method_not_allowed", 405);
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
@@ -95,6 +95,12 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     }
   } catch {
     return answer("item_shares_revoke_failed", 502);
+  }
+  try {
+    // Their Macs too: a node signs in with its key alone, so it would outlive the account.
+    await env.NODES.get(env.NODES.idFromName(person.user)).revokeAll();
+  } catch {
+    return answer("nodes_revoke_failed", 502);
   }
   try {
     const removed = await fetch(new URL(`/v1/users/${encodeURIComponent(person.user)}`, clerk), {
