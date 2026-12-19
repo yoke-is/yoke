@@ -1914,6 +1914,10 @@ fn a_roster_that_doesnt_read_is_kept_aside_not_saved_over() {
 fn after_a_pairing_file_that_couldnt_be_removed_the_node_says_unpaired_and_pairs_with_its_new_key()
 {
     use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root removes a file from a read-only folder too
+    }
     let home = tempfile::tempdir().unwrap();
     let n = node(
         home.path(),
@@ -1934,17 +1938,24 @@ fn after_a_pairing_file_that_couldnt_be_removed_the_node_says_unpaired_and_pairs
 
     // The server revoked the key; the node swaps in a new one but can't remove server.json.
     let file = super::pairing::Paired::path(&n.dir);
-    let open = fs::metadata(&n.dir).unwrap().permissions();
+    /// Puts a folder's mode back when dropped, a panic included, so the temp folder can go.
+    struct Restore(PathBuf, fs::Permissions);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, self.1.clone());
+        }
+    }
+    let restore = Restore(n.dir.clone(), fs::metadata(&n.dir).unwrap().permissions());
     fs::set_permissions(&n.dir, fs::Permissions::from_mode(0o555)).unwrap();
     let r = c.ask("u1", "node.unpaired", json!({}));
-    fs::set_permissions(&n.dir, open).unwrap();
+    drop(restore);
     assert!(body(&r)["error"].is_string(), "{r:?}");
     assert!(file.exists(), "the old pairing file is still there");
     let new = n.shared.lock().signer().unwrap();
     assert_ne!(new.public(), old.public());
 
-    // What the app's Unpair reads first: no pairing, since the new key didn't sign that file.
-    // So a second Unpair stops at "This Mac isn't paired." and never reaches node.unpaired.
+    // node.status, which the app's Unpair reads first, names no pairing: the new key didn't
+    // sign that file.
     let r = c.ask("s1", "node.status", json!({}));
     assert_eq!(body(&r)["paired"], Value::Null, "{r:?}");
 
