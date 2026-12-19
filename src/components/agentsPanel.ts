@@ -295,7 +295,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     : caret(p.id, a.name, shown, false, marked, h("span", { class: "name", ...(shown === a.name ? {} : { title: `Agent name: ${a.name}` }) }, shown));
   return h(
     "li",
-    { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
+    { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}), ...(a.state === "stopped" ? { "data-stopped": "" } : {}) },
     h("span", { class: "who" }, head, status, roleLine ? roleText(roleLine) : null),
     h("span", { class: "acts" }, more?.button),
     pill,

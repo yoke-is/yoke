@@ -20,8 +20,13 @@ try {
   await panel.locator('.remote-cook[data-cook="ph-1"]').waitFor({ timeout: 15000 });
   await page.waitForTimeout(800);
   await panel.screenshot({ path: `${out}/agent-counts-${tag}.png` });
-  if (tag === 'before') process.exit(0);
+  // Main has no counts to check: its shot is the before picture alone.
+  if (tag !== 'before') await checkCounts(panel, errors);
+} finally {
+  await browser.close();
+}
 
+async function checkCounts(panel, errors) {
   // Each heading with what it says and what the rows under it (to the next heading of its kind) show.
   const read = () => panel.locator('ul.agents').first().evaluate((ul) => {
     const shown = (el) => Object.fromEntries([...el.querySelectorAll(':scope .agent-counts > .agent-count')].map((c) => [c.className.match(/count-(\w+)/)[1], Number(c.textContent)]));
@@ -64,6 +69,4 @@ try {
   assert.deepEqual(Object.fromEntries(['green', 'gray', 'amber', 'red'].map((c) => [c, person[c] ?? 0])), sum(total('This Mac'), total('Pool House iMac')), "the person's row is the sum of their Macs'");
   assert.deepEqual(errors, []);
   console.log('agent counts check passed');
-} finally {
-  await browser.close();
 }

@@ -4,9 +4,10 @@
 import { h } from "../dom";
 import { countMarks, countParts, countsLabel, markOf, type MarkCounts } from "../agentCountsLogic";
 
-/** How many of `rows` (agent rows) are drawn in each mark colour. */
+/** How many of `rows` (agent rows) are drawn in each mark colour, and how many are stopped. */
 export function rowCounts(rows: Iterable<Element>): MarkCounts {
-  return countMarks([...rows].map((r) => markOf(r.className)));
+  const all = [...rows];
+  return countMarks(all.map((r) => markOf(r.className)), all.filter((r) => r.hasAttribute("data-stopped")).length);
 }
 
 /** The counts as a run of coloured squares, each with its number; null for no agents. */

@@ -11,7 +11,7 @@ describe("agent counts", () => {
   });
 
   it("counts each colour", () => {
-    expect(countMarks(["green", "gray", "green", null, "red"])).toEqual({ green: 2, gray: 1, amber: 0, red: 1 });
+    expect(countMarks(["green", "gray", "green", null, "red"])).toEqual({ green: 2, gray: 1, amber: 0, red: 1, stopped: 0 });
   });
 
   it("always shows working and idle once there is an agent, waiting and need you only when one is", () => {
@@ -29,5 +29,11 @@ describe("agent counts", () => {
     expect(countsLabel(countMarks(["red"]))).toBe("0 working, 0 idle, 1 needs you");
     expect(countsLabel(countMarks(["red", "red", "amber"]))).toBe("0 working, 0 idle, 1 waiting, 2 need you");
     expect(countsLabel(countMarks([]))).toBe("");
+  });
+
+  it("calls the gray count stopped, never idle, when its agents are stopped", () => {
+    expect(countsLabel(countMarks(["gray", "gray"], 2))).toBe("0 working, 2 stopped");
+    expect(countsLabel(countMarks(["green", "gray", "gray"], 1))).toBe("1 working, 2 idle or stopped");
+    expect(countsLabel(countMarks(["gray"], 0))).toBe("0 working, 1 idle");
   });
 });
