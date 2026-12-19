@@ -234,25 +234,29 @@ async function setPart(project: string, channel: string, part: Part, list: strin
 }
 
 /** The panel, left of the thread. `turns` and `waiting` (ids of messages waiting on the person)
- *  mark each channel that holds one, so none of them is out of sight. `cooks` are the agents a
- *  channel can hold, and `people` those admitted to the project's room, whom it can be for. An
- *  invited person only reads it: adding a channel and changing one are the host's. */
-export function channelsPanel(p: Project, turns: readonly { id: string; posted?: boolean }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = []): HTMLElement {
+ *  mark each channel that holds one, so none of them is out of sight; `mentioned` (ids of
+ *  messages that @-mention the person, not opened yet) gives each such channel a blue count. `cooks`
+ *  are the agents a channel can hold, and `people` those admitted to the project's room, whom it
+ *  can be for. An invited person only reads it: adding a channel and changing one are the host's. */
+export function channelsPanel(p: Project, turns: readonly { id: string; posted?: boolean }[], waiting: ReadonlySet<string>, cooks: Cooks = [], people: People = [], mentioned: ReadonlySet<string> = new Set()): HTMLElement {
   const view = channelsOf(p.id);
   const invited = isGuestIn(p.id);
   if (invited) people = guestShared(p.id)?.people ?? [];
   const current = currentChannel(p.id);
   const counts = waitingByChannel(turns, view, waiting);
+  const mentions = waitingByChannel(turns, view, mentioned);
   const used = new Set(Object.values(view.placed));
   // Until the project's agents are read, none of a channel's can be said to have left.
   const status = state.status.get(p.id);
   const roster = !!status && typeof status === "object" && "agents" in status;
   const rows = view.channels.map((c) => {
     const n = c.id === current ? 0 : counts.get(c.id) ?? 0;
+    // The open channel's own mentions are marked on the chat's rail instead.
+    const m = c.id === current ? 0 : mentions.get(c.id) ?? 0;
     const only = channelAgentsLine(c, cooks);
     const whom = channelPeopleLine(c, people);
     const row = button(
-      [h("span", { class: "channel-hash", "aria-hidden": "true" }, "#"), h("span", { class: "channel-name" }, c.name), whom ? h("span", { class: "channel-people" }, whom.short) : null, only ? h("span", { class: "channel-agents" }, only) : null, n ? h("span", { class: "channel-waiting", title: `${n} waiting on you` }, String(n)) : null],
+      [h("span", { class: "channel-hash", "aria-hidden": "true" }, "#"), h("span", { class: "channel-name" }, c.name), whom ? h("span", { class: "channel-people" }, whom.short) : null, only ? h("span", { class: "channel-agents" }, only) : null, n ? h("span", { class: "channel-waiting", title: `${n} waiting on you` }, String(n)) : null, m ? channelMentions(m) : null],
       () => choose(p.id, c.id),
       c.id === current ? "channel-row current" : "channel-row",
     );
@@ -295,6 +299,12 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
     editing?.project === p.id ? editForm(p, cooks, people) : null,
     problems.has(p.id) ? h("p", { class: "channel-error", role: "alert" }, problems.get(p.id)!) : null,
   );
+}
+
+/** A channel's count of messages that @-mention the person, worded as the sidebar's project count. */
+function channelMentions(n: number): HTMLElement {
+  const said = `${n} ${n === 1 ? "message mentions" : "messages mention"} you, not opened yet`;
+  return h("span", { class: "channel-mentions", title: said, "aria-label": said }, n > 1 ? `@${n > 99 ? "99+" : n}` : "@");
 }
 
 /** One to tick; `gone` for an agent no longer in the project, which only unticking changes. */

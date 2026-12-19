@@ -1233,6 +1233,10 @@ if (params.has("mentioned") && !thread(seed[0].id).some((e) => e.id === "01MENTI
   record(seed[0].id, { type: "sent", id: "01MENTION0", at: at + 30_000, text: "The onboarding screens look good to me.", to: seed[0].id, label: "AD", author: priya });
   record(seed[0].id, { type: "sent", id: "01MENTION2", at: at + 60_000, text: "@Ana the launch date moved, see the new plan.", to: seed[0].id, label: "AD", author: priya });
 }
+// `__mentionNow(text)`, with `?mentioned`: Priya sends another message now, for a check to see it arrive.
+if (params.has("mentioned")) (window as unknown as { __mentionNow: (text: string) => void }).__mentionNow = (text) => {
+  record(seed[0].id, { type: "sent", id: `01MENTIONNOW${Date.now()}`, at: Date.now(), text, to: seed[0].id, label: "AD", author: { id: "m0", name: "Priya Nair", role: "guest" } });
+};
 
 // `?asked`: task-7k2.6 was filed from the host's chat message, so its Accountable defaults to the host
 // "asked in chat".
