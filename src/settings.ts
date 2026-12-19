@@ -365,7 +365,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       h("p", { class: "help" }, "Risk thresholds still apply to automatic deploys. Overrides replace this level’s defaults.")),
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
-    h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
+    h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. At YOLO, requests from people in your projects go to your agents without your Approve, except agents you set to another level. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
     h("div", { class: "row" }, autonomySave));
   let guidelinesLoaded = false;
   // The replacements table as edited; saved whole on each change.

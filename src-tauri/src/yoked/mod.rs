@@ -21,6 +21,7 @@ pub mod server;
 pub mod tree;
 pub mod uplink;
 pub mod watch;
+pub mod wip;
 
 use crate::risk::Autonomy;
 use agents::{Agent, Life, Outcome, Start};
