@@ -312,24 +312,6 @@ export const SCENES = {
       return { selector: '.mentions', pad: 24 };
     },
   },
-  'front-desk': {
-    alt: 'The Agents panel, with an agent chosen as the Front desk',
-    steps: [
-      { text: 'Choose the agent that gets your messages first. Project lead keeps today’s route.', at: 'aside.panel select[aria-label="Front desk"]' },
-      { text: 'The lead keeps agent reports, timers and merges, so your message doesn’t wait behind them.', at: 'aside.panel ul.agents > .agent' },
-    ],
-    run: async ({ page }) => {
-      const picker = page.locator('aside.panel select[aria-label="Front desk"]');
-      await picker.waitFor();
-      await picker.locator('option:not([value=""])').first().waitFor({ state: 'attached' });
-      const desk = (await picker.locator('option').evaluateAll((o) => o.map((x) => x.value))).find(Boolean);
-      if (!desk) throw Error('No agent to choose as the Front desk');
-      await picker.selectOption(desk);
-      await page.waitForFunction(async (value) => Object.values(await window.__TAURI_INTERNALS__.invoke('front_desks')).includes(value), desk);
-      await page.waitForFunction(() => !document.querySelector('aside.panel select[aria-label="Front desk"]')?.disabled);
-      return { selector: 'aside.panel select[aria-label="Front desk"]', pad: 110 };
-    },
-  },
   jobs: {
     alt: 'The Jobs dialog, with Marketing turned on, a lead, and a rule',
     steps: [

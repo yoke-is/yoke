@@ -18,7 +18,6 @@ export const agents = {
   /** Project id → cook → display name. */
   aliases: {} as Record<string, Record<string, string>>,
   frontDesks: {} as Record<string, string>,
-  updatingFrontDesk: new Set<string>(),
   briefs: new Map<string, Brief>(),
 };
 
@@ -37,22 +36,6 @@ export async function loadFrontDesks() {
     render();
   } catch (e) {
     console.warn("yoke: front desks", e);
-  }
-}
-
-export async function chooseFrontDesk(project: string, cook: string) {
-  if (agents.updatingFrontDesk.has(project)) return;
-  agents.updatingFrontDesk.add(project);
-  render();
-  try {
-    await call("set_front_desk", { id: project, cook: cook || null });
-    if (cook) agents.frontDesks[project] = cook;
-    else delete agents.frontDesks[project];
-  } catch (e) {
-    showNotice((e as UiError).message);
-  } finally {
-    agents.updatingFrontDesk.delete(project);
-    render();
   }
 }
 

@@ -95,7 +95,8 @@ try {
     assert.deepEqual(activity, {
       localWorkingRole: 'working · eng',
       remoteWorkingRole: 'working · eng',
-      remoteLeadState: 'working',
+      // The lead's state word is followed by its role, concierge.
+      remoteLeadState: 'working ·',
       localIdleWorking: false,
       remoteIdleWorking: false,
       heldReason: true,

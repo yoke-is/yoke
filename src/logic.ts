@@ -129,8 +129,8 @@ export function agentRow(a: AgentState): AgentRow {
   const busy = a.state === "busy";
   return {
     name: a.name,
-    // The sous is named the Concierge; it carries no role label.
-    role: a.role === "sous" ? "" : a.role,
+    // The sous is the project lead, named and labelled the Concierge.
+    role: a.role === "sous" ? "concierge" : a.role,
     busy,
     line: busy ? (a.active ? `Working on ${a.active}` : "Working") : "",
   };
