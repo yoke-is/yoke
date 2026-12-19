@@ -1318,6 +1318,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_rename",
     "account_signin_cancel",
     "account_signin_poll",
+    "account_stop_token",
     "account_trust",
     "accounts_list",
     "agent_aliases",

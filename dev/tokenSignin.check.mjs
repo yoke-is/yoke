@@ -1,6 +1,7 @@
 // Headless check of one-year tokens: the banner warns of a token ending within 14 days beside a
 // signed-out account; in Settings → Accounts the token account shows its end date, and the
-// signed-out folder account takes a token in its own card, then shows Renew token.
+// signed-out folder account takes a token in its own card, then shows Renew token, and Stop using
+// token puts it back on its folder login.
 //   python3 scripts/check-ui.py -- node dev/tokenSignin.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -53,6 +54,16 @@ try {
   assert.equal(await amforge.locator('.meter.signed-out').count(), 0);
   await amforge.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${out}/4-token-saved${tag}.png` });
+  assert.ok((await amforge.locator('.token-cancel').textContent()).includes("doesn't cancel it at Anthropic"));
+  // Stop using token puts it back on its folder login and says the token isn't cancelled.
+  await amforge.locator('button.stop-token').click();
+  await amforge.locator('button.use-token', { hasText: 'Use a one-year token' }).waitFor();
+  const notice = await page.locator('.settings .accounts .notice').textContent();
+  assert.ok(notice.startsWith('DROdio AmForge is back on its folder login.'), notice);
+  assert.ok(notice.includes("doesn't cancel it at Anthropic"), notice);
+  assert.equal(await amforge.locator('.token-line').count(), 0);
+  await page.locator('.settings .accounts .notice').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${out}/5-token-stopped${tag}.png` });
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

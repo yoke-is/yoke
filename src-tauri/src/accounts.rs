@@ -20,6 +20,9 @@ const FILE: &str = "accounts.json";
 const USAGE: &str = "yoke-usage.json";
 /// Each change Yoke makes to an account's Claude folder trust, one JSON line each.
 const TRUST_LOG: &str = "account-trust.jsonl";
+/// Each time an account takes, renews or stops using a one-year token, one JSON line each. Never
+/// the token.
+const TOKEN_LOG: &str = "account-tokens.jsonl";
 /// A login still pending after this long was abandoned (or finished where Yoke can't see it).
 const PENDING_SECS: i64 = 15 * 60;
 
@@ -1091,6 +1094,12 @@ fn use_token_in(store: &Store, id: &str, kitchen_root: &Path) -> io::Result<Acco
             a.clear_pending();
         }
         write_json(&store.dir().join(FILE), &a)?;
+        let action = if before.keychain {
+            "renew token"
+        } else {
+            "use token"
+        };
+        log_token(store, id, &acc.label, action);
         (before, acc)
     };
     forget_sign_in(id);
@@ -1098,6 +1107,78 @@ fn use_token_in(store: &Store, id: &str, kitchen_root: &Path) -> io::Result<Acco
         reroute(store, &before, &acc, kitchen_root)?;
     }
     Ok(acc)
+}
+
+/// Undo [`use_token`]: account `id` runs its agents on its folder login again, from their next
+/// start, and its token is deleted from the Keychain. Deleting it here doesn't cancel the token at
+/// Anthropic. Only an account that was a folder login has one to go back to.
+pub fn stop_token(store: &Store, id: &str) -> io::Result<Account> {
+    stop_token_in(
+        store,
+        id,
+        &crate::account_launch::kitchen_root(),
+        crate::account_launch::delete_token,
+    )
+}
+
+/// [`stop_token`] with kitchen's root folder and the Keychain delete passed in.
+fn stop_token_in(
+    store: &Store,
+    id: &str,
+    kitchen_root: &Path,
+    delete_token: impl FnOnce(&str),
+) -> io::Result<Account> {
+    let (before, acc) = {
+        let _g = store.lock();
+        let mut a = load(store)?;
+        let acc =
+            a.accounts.iter_mut().find(|x| x.id == id).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, format!("no account {id}"))
+            })?;
+        if !(acc.keychain && acc.keeps_folder) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{} has no folder login to go back to; remove it instead",
+                    acc.label
+                ),
+            ));
+        }
+        let before = acc.clone();
+        acc.keychain = false;
+        acc.keeps_folder = false;
+        let acc = acc.clone();
+        write_json(&store.dir().join(FILE), &a)?;
+        log_token(store, id, &acc.label, "stop using token");
+        (before, acc)
+    };
+    forget_sign_in(id);
+    // Agents are routed back to the folder before the token goes, so none is left pointing at a
+    // launcher whose token is gone.
+    let routed = reroute(store, &before, &acc, kitchen_root);
+    delete_token(id);
+    routed?;
+    Ok(acc)
+}
+
+fn log_token(store: &Store, id: &str, label: &str, action: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let line = serde_json::json!({
+        "at": now_secs(),
+        "account": id,
+        "label": label,
+        "action": action,
+    });
+    let written = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(store.dir().join(TOKEN_LOG))
+        .and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(e) = written {
+        eprintln!("accounts: logging token change for {id}: {e}");
+    }
 }
 
 /// Move the agents hired on `before` onto `after`'s launcher: kitchen's account entry, when it
@@ -2321,6 +2402,64 @@ mod tests {
         assert_eq!(use_token_in(&s, "work", &root).unwrap(), after);
         assert!(use_token_in(&s, "claude-default", &root).is_err());
         assert!(use_token_in(&s, "codex-default", &root).is_err());
+
+        // Stop using token is the undo: the folder login and its routes come back, then the
+        // token is deleted.
+        let mut deleted = Vec::new();
+        let back = stop_token_in(&s, "work", &root, |id| deleted.push(id.to_string())).unwrap();
+        assert_eq!(back, before);
+        assert_eq!(find(&s, "work").unwrap(), before);
+        assert_eq!(deleted, ["work"]);
+        let kj: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+        assert_eq!(kj["accounts"]["work"]["launcher"], serde_json::json!(old));
+        let cooks: Value = read_json(&s.dir().join("cook-accounts.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cooks[instance.to_str().unwrap()]["eng-1"],
+            serde_json::json!(old)
+        );
+        assert_eq!(
+            token_log(&s),
+            ["use token", "renew token", "stop using token"]
+        );
+    }
+
+    /// The actions in the token log, after checking each line holds only who, when and what.
+    fn token_log(s: &Store) -> Vec<String> {
+        std::fs::read_to_string(s.dir().join(TOKEN_LOG))
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let v: Value = serde_json::from_str(l).unwrap();
+                let mut keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+                keys.sort();
+                assert_eq!(keys, ["account", "action", "at", "label"], "{l}");
+                v["action"].as_str().unwrap().to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_a_folder_account_on_a_token_can_stop_using_it() {
+        let (d, s) = store();
+        logins(&s, &[("work", "w@x.com", None)]);
+        let root = d.path().join("kroot");
+        let mut a = load(&s).unwrap();
+        let w = a.accounts.iter_mut().find(|x| x.id == "work").unwrap();
+        w.keychain = true;
+        write_json(&s.dir().join(FILE), &a).unwrap();
+        // An Add agent token has no folder login to go back to; a folder login has no token.
+        for id in ["work", "claude-default", "codex-default", "nope"] {
+            let mut deleted = false;
+            assert!(
+                stop_token_in(&s, id, &root, |_| deleted = true).is_err(),
+                "{id}"
+            );
+            assert!(!deleted, "{id}");
+        }
+        assert!(find(&s, "work").unwrap().keychain);
+        assert!(!s.dir().join(TOKEN_LOG).exists());
     }
 
     #[test]

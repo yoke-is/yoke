@@ -246,6 +246,7 @@ const HOST_ONLY: &[&str] = &[
     "account_remove",
     "account_rename",
     "account_sign_in_again",
+    "account_stop_token",
     "account_trust",
     "accountable_history",
     "accountable_list",
@@ -5453,6 +5454,16 @@ async fn account_remove(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::remove(b.store(), &id)?)).await
 }
 
+/// Settings → Accounts' Stop using token: back to the account's folder login.
+#[tauri::command]
+async fn account_stop_token(b: State<'_, Bridge>, id: String) -> R<()> {
+    blocking(&b, move |b| {
+        accounts::stop_token(b.store(), &id)?;
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn account_meter_on(b: State<'_, Bridge>, id: String) -> R<()> {
     blocking(&b, move |b| Ok(accounts::meter_on(b.store(), &id)?)).await
@@ -7851,6 +7862,7 @@ pub fn run() {
             account_add,
             account_sign_in_again,
             account_remove,
+            account_stop_token,
             account_meter_on,
             account_trust,
             account_pending_done,

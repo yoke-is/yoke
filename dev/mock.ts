@@ -2610,6 +2610,13 @@ mockIPC(async (cmd, args) => {
       Object.assign(acc, { pending: false, logged_in: true, sign_in: "in", meter: null });
       return true;
     }
+    // Stop using token: the account is back on its folder login.
+    case "account_stop_token": {
+      const acc = savedAccounts.find((x) => x.id === a.id);
+      if (!acc?.keychain || !acc.keeps_folder) throw { kind: "invalid", message: `${acc?.label ?? a.id} has no folder login to go back to; remove it instead` };
+      Object.assign(acc, { keychain: false, keeps_folder: false, token_ends: null });
+      return null;
+    }
     case "account_keep_duplicate": {
       const acc = savedAccounts.find((x) => x.id === a.id);
       if (acc) acc.duplicate_of = null;

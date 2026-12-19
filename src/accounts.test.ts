@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
-import { accountsSection, showsTrust, beginAccountsRead, meterHint, meterSource, showsMeter, span, spendLine, tokenDate, tokenLine, usagePercent, windowLine, type AccountView } from "./accounts";
+import { accountsSection, showsTrust, beginAccountsRead, meterHint, meterSource, showsMeter, span, spendLine, TOKEN_NOT_CANCELLED, tokenDate, tokenLine, usagePercent, windowLine, type AccountView } from "./accounts";
 
 const base: AccountView = {
   id: "claude-default",
@@ -88,6 +88,8 @@ describe("one-year tokens", () => {
     await vi.waitFor(() => expect(el.querySelectorAll(".account")).toHaveLength(4));
     const label = (id: string) => el.querySelector(`.account[data-id="${id}"] button.use-token`)?.textContent ?? null;
     expect([label("claude-default"), label("w"), label("t"), label("x")]).toEqual([null, "Use a one-year token", "Renew token", null]);
+    // A token from Add agent has no folder login to go back to: Remove is its way out.
+    expect(el.querySelector('.account[data-id="t"] button.stop-token')).toBeNull();
     expect(el.querySelector('.account[data-id="t"] .token-line')?.textContent).toMatch(/^Runs on a one-year token until /);
   });
 
@@ -119,6 +121,15 @@ describe("one-year tokens", () => {
       await vi.advanceTimersByTimeAsync(1100);
       expect(panel()?.textContent).toBe("AmForge now runs its agents on a one-year token. Agents already running switch at their next restart.");
       expect(el.querySelector('.account[data-id="w"] button.use-token')?.textContent).toBe("Renew token");
+      expect(el.querySelector('.account[data-id="w"] .token-cancel')?.textContent).toBe(TOKEN_NOT_CANCELLED);
+      // Stop using token is the way back, and says what deleting the token doesn't do.
+      saved = false;
+      el.querySelector<HTMLButtonElement>('.account[data-id="w"] button.stop-token')!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(call).toHaveBeenCalledWith("account_stop_token", { id: "w" });
+      expect(el.querySelector(".notice")?.textContent).toBe(`AmForge is back on its folder login. Agents already running switch at their next restart. ${TOKEN_NOT_CANCELLED}`);
+      expect(el.querySelector('.account[data-id="w"] button.use-token')?.textContent).toBe("Use a one-year token");
+      expect(el.querySelector('.account[data-id="w"] button.stop-token')).toBeNull();
       el.remove();
     } finally {
       vi.useRealTimers();

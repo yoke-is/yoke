@@ -86,6 +86,20 @@ function tapUseful(a: AccountView): boolean {
   return a.provider === "claude" && a.logged_in && !a.tap && (!a.keychain || !!a.keeps_folder);
 }
 
+/** What deleting a token here does and doesn't do: Anthropic's own record of it stays. */
+export const TOKEN_NOT_CANCELLED = "Deleting the token from this Mac's Keychain doesn't cancel it at Anthropic: it keeps working until its end date for anyone who has a copy. To cancel it sooner, ask Anthropic support.";
+
+/** Whether the card offers Stop using token: a folder login that took one has that login to go
+ * back to. A token from Add agent has none; Remove takes it away. */
+export function offersStopToken(a: AccountView): boolean {
+  return !!a.keychain && !!a.keeps_folder;
+}
+
+/** What the card says once Stop using token went through. */
+export function stoppedTokenText(a: AccountView): string {
+  return `${a.label} is back on its folder login. Agents already running switch at their next restart. ${TOKEN_NOT_CANCELLED}`;
+}
+
 /** What the token sign-in in an account's card says, where it differs from Add agent's. */
 export function tokenSigninText(a: AccountView, s: Signin): string {
   switch (s.state) {
@@ -287,6 +301,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
     meters,
     spend ? h("p", { class: "muted spend" }, spend) : null,
     token ? h("p", { class: token.warn ? "warn token-line" : "muted token-line" }, token.text) : null,
+    a.keychain ? h("p", { class: "muted token-cancel" }, TOKEN_NOT_CANCELLED) : null,
     trustRow(a, act),
     tapUseful(a)
       ? h("p", { class: "muted" }, `Swarm agents report this account's usage on their own. To also count Claude sessions you start yourself, Yoke can add a status line to ${settingsPath(a)}.`)
@@ -297,11 +312,12 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
       { class: "row" },
       a.sign_in === "out" && !a.pending && !a.keychain ? btn("Sign in again", () => act("account_sign_in_again", { id: a.id }, `Sign in to ${a.label} in the Terminal window that opened, then come back here.`), "sign-in-again") : null,
       offersToken(a) ? btn(a.keychain ? "Renew token" : "Use a one-year token", () => tokens.start(a), "use-token") : null,
+      offersStopToken(a) ? btn("Stop using token", () => act("account_stop_token", { id: a.id }, stoppedTokenText(a)), "stop-token") : null,
       tapUseful(a) ? btn("Meter sessions outside swarms", () => act("account_meter_on", { id: a.id }, `Added a status line to ${settingsPath(a)}.`)) : null,
       a.duplicate_of ? btn("Keep both", () => act("account_keep_duplicate", { id: a.id }, `Kept ${a.label}.`)) : null,
       a.warning && a.email ? btn(`Use ${a.email}`, () => act("account_accept", { id: a.id }, `${a.label} now expects ${a.email}.`)) : null,
       btn("Rename", () => r.start(a)),
-      a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, a.keychain ? `Removed ${a.label} and deleted its token from the Keychain. Agents already on it stop at their next restart.` : `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
+      a.dir ? btn("Remove", () => act("account_remove", { id: a.id }, a.keychain ? `Removed ${a.label} and deleted its token from the Keychain. Agents already on it stop at their next restart. That doesn't cancel the token at Anthropic.` : `Removed ${a.label}. Its login stays in ${a.dir}.${a.pending ? " Close its Terminal sign-in window first." : ""}`), "danger") : null,
     ),
   );
 }
