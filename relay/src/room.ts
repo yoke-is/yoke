@@ -747,6 +747,7 @@ export class Room extends DurableObject<RoomEnv> {
       // new invite only lets them wait for that Admit. Recorded even when they just left, so a
       // leave that lands first doesn't undo the Remove.
       this.sql.exec("INSERT OR IGNORE INTO removed (id) VALUES (?)", m[1]);
+      const had = this.access(m[1]);
       const n = this.sql.exec("DELETE FROM members WHERE id = ?", m[1]).rowsWritten;
       // `removed` tells the host's Mac the removal is recorded: a relay from before it wasn't.
       if (!n) return json({ error: "no_member", removed: true }, 404);
@@ -762,6 +763,7 @@ export class Room extends DurableObject<RoomEnv> {
         shut(ws, 4003, "revoked");
       }
       this.openLog()?.forget(m[1]);
+      this.noteRole(m[1], had);
       return new Response(null, { status: 204 });
     }
     return error("not_found", 404);
@@ -786,6 +788,30 @@ export class Room extends DurableObject<RoomEnv> {
     return this.sql.exec<{ role: RoomRole }>("SELECT role FROM members WHERE id = ? AND admitted = 1", user).toArray()[0]?.role;
   }
 
+  /** Tells the log's clients when what `user` may do is no longer what it `was`. */
+  private noteRole(user: string, was: RoomRole | undefined) {
+    const role = this.access(user);
+    if (role === was) return;
+    const person = this.sql.exec<{ name: string }>("SELECT name FROM people WHERE id = ?", user).toArray()[0];
+    this.openLog()?.member(user, role ?? null, person?.name);
+  }
+
+  /** Everyone let in, the creator first. An Owner also sees who waits for Admit, and everyone's email. */
+  private members(role: RoomRole): unknown[] {
+    const host = this.meta("owner")!;
+    const owner = role === "owner";
+    return this.sql
+      .exec<{ id: string; name: string; email: string; photo: string | null; role: RoomRole | null; admitted: number | null }>(
+        `SELECT p.id, p.name, p.email, p.photo, m.role, m.admitted FROM people p LEFT JOIN members m USING (id)
+         WHERE p.id = ?1 OR m.admitted = 1 OR (?2 AND m.id IS NOT NULL) ORDER BY p.id != ?1, m.created`, host, owner ? 1 : 0,
+      )
+      .toArray()
+      .map((p) => ({
+        id: p.id, name: p.name, photo: p.photo, role: p.role ?? "owner", admitted: p.id === host || p.admitted === 1,
+        online: this.sockets(p.id).length > 0, ...(owner && { email: p.email }),
+      }));
+  }
+
   /** The project API (`/api/projects/<id>/…`): every client reads and writes the log here. */
   private async project(request: Request, path: string): Promise<Response> {
     if (this.meta("kind") !== "project") return error("not_found", 404);
@@ -804,7 +830,7 @@ export class Room extends DurableObject<RoomEnv> {
     try {
       this.log.expire(Date.now());
       const { status, body } = method === "GET"
-        ? this.readProject(path, caller.user, new URL(request.url).searchParams)
+        ? this.readProject(path, caller.user, role, new URL(request.url).searchParams)
         : this.writeProject(method, path, caller.user, role, read?.body);
       if (method !== "GET") await this.schedule();
       return json(body, status);
@@ -814,7 +840,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
   }
 
-  private readProject(path: string, user: string, query: URLSearchParams): Answer {
+  private readProject(path: string, user: string, role: RoomRole, query: URLSearchParams): Answer {
     const seq = (name: string, fallback: number) => {
       const n = Number(query.get(name) ?? fallback);
       if (!Number.isSafeInteger(n) || n < 0) throw new Refused(`bad_${name}`, 400);
@@ -822,6 +848,7 @@ export class Room extends DurableObject<RoomEnv> {
     };
     if (path === "/events") return { status: 200, body: this.log.since(user, seq("since", 0)) };
     if (path === "/channels") return { status: 200, body: { channels: this.log.channels(user), seq: this.log.head() } };
+    if (path === "/members") return { status: 200, body: { host: this.meta("owner"), members: this.members(role), seq: this.log.head() } };
     if (path === "/requests") return { status: 200, body: { requests: this.log.requests(user), seq: this.log.head() } };
     const channel = /^\/channels\/([\w-]+)\/messages$/.exec(path);
     if (channel) return { status: 200, body: this.log.messages(user, channel[1], seq("before", Number.MAX_SAFE_INTEGER)) };
@@ -1055,6 +1082,7 @@ export class Room extends DurableObject<RoomEnv> {
     // through a single-use invite (a link meant for someone else, perhaps) waits for the host's Admit
     // again; going down keeps it. A reusable link adds them at once: the host made it to let in whoever
     // opens it, and can still remove them.
+    const had = this.access(member);
     const raised = !reusable && !!was && power(role) > power(was.role);
     this.sql.exec(
       "INSERT INTO members (id, created, role, invite) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO UPDATE SET role = ?3, invite = ?4, admitted = CASE WHEN ?5 THEN 0 ELSE admitted END",
@@ -1079,6 +1107,7 @@ export class Room extends DurableObject<RoomEnv> {
         if (told) this.hello(ws, att);
       }
       if (admitted) this.admit(member, !removed);
+      this.noteRole(member, had);
     }
     // So the host can offer Admit, and show the role, without polling /members. It ages out of the
     // backlog like any frame, so a host back after longer than that reads /members once after its hello.
@@ -1164,6 +1193,7 @@ export class Room extends DurableObject<RoomEnv> {
   /** Lets `member` in. Only the host's Admit ends a removal: a removed person back through a
    *  reusable link keeps the mark (`endRemoval` false) until the host's app admits them too. */
   private admit(member: string, endRemoval = true): Response {
+    const had = this.access(member);
     const n = this.sql.exec("UPDATE members SET admitted = 1 WHERE id = ?", member).rowsWritten;
     if (!n) return error("no_member", 404);
     if (endRemoval) this.sql.exec("DELETE FROM removed WHERE id = ?", member);
@@ -1175,6 +1205,7 @@ export class Room extends DurableObject<RoomEnv> {
       this.hello(ws, att);
       this.replay(ws, att);
     }
+    this.noteRole(member, had);
     return new Response(null, { status: 204 });
   }
 
