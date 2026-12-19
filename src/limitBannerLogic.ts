@@ -233,6 +233,15 @@ function otherAccount(accounts: AccountView[], a: AccountView, nowSec: number, f
   return `There's no other ${kind} account with room, so Yoke will stop working soon. Add one in Settings → Accounts.`;
 }
 
+/** `ids` with the other name of any login in it: this Mac's own login and the saved account it is
+ * signed in to are one login, paused together (as the limit mover counts them). */
+export function withTwin(accounts: AccountView[], ids: Set<string>): Set<string> {
+  const mac = accounts.find((x) => x.same_login_as);
+  const saved = accounts.find((x) => x.mac_login);
+  if (mac && saved && (ids.has(mac.id) || ids.has(saved.id))) return new Set([...ids, mac.id, saved.id]);
+  return ids;
+}
+
 /** Other signed-in accounts of `a`'s kind, with one that has room and one whose usage isn't known yet. */
 function roomFor(accounts: AccountView[], a: AccountView, nowSec: number, full: Set<string>): { others: AccountView[]; roomy?: AccountView; unread?: AccountView } {
   // One with no reading yet is unknown, not empty.
@@ -339,7 +348,7 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   const head = `Agents paused: “${label}” hit its limit. ${waiting}.`;
   const others = hit.length > same ? ` ${hit.length - same} more paused on other accounts.` : "";
   if (!a) return { level: "danger", text: `${head}${others}`, key };
-  const full = new Set(hit.map(keyOf));
+  const full = withTwin(accounts, new Set(hit.map(keyOf)));
   // Yoke moves only Claude agents; a Codex agent's conversation stays with its own login.
   const manualTargets = a.provider === "claude" ? moveTargets(accounts, a, nowSec, full, 80) : undefined;
   const manual = manualTargets?.known[0] ?? manualTargets?.unread;

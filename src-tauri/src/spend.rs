@@ -191,7 +191,7 @@ pub fn annotate(views: Vec<AccountView>, stopped: bool) -> Vec<Listed> {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64);
-    views
+    let listed = views
         .into_iter()
         .map(|view| {
             let spend = (view.account.provider == "claude" && view.logged_in)
@@ -204,13 +204,93 @@ pub fn annotate(views: Vec<AccountView>, stopped: bool) -> Vec<Listed> {
                 .flatten();
             Listed { view, spend }
         })
-        .collect()
+        .collect();
+    share_twins(listed)
+}
+
+/// This Mac's own Claude login and the saved account it is signed in to are one login, so one
+/// cap: both get the fuller reading, whichever account's token read it.
+fn share_twins(mut listed: Vec<Listed>) -> Vec<Listed> {
+    let mac = listed.iter().position(|l| l.view.same_login_as.is_some());
+    let saved = listed.iter().position(|l| l.view.mac_login);
+    if let (Some(m), Some(s)) = (mac, saved) {
+        let used = |l: &Listed| l.spend.and_then(|x| x.used_percent);
+        let fuller = if used(&listed[m]) >= used(&listed[s]) {
+            m
+        } else {
+            s
+        };
+        let spend = listed[fuller].spend.or(listed[m].spend).or(listed[s].spend);
+        listed[m].spend = spend;
+        listed[s].spend = spend;
+    }
+    listed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn this_macs_login_and_its_saved_account_share_the_fuller_cap() {
+        let view = |id: &str, mac: bool, saved: bool| {
+            let mut v: AccountView = serde_json::from_value(json!({
+                "id": id, "provider": "claude", "label": id, "dir": if mac { "" } else { "/a" },
+                "expected_email": null,
+            }))
+            .map(|account| AccountView {
+                account,
+                logged_in: true,
+                email: None,
+                warning: None,
+                meter: None,
+                tap: false,
+                pending: false,
+                duplicate_of: None,
+                same_login_as: None,
+                mac_login: false,
+                sign_in: None,
+                token_ends: None,
+            })
+            .unwrap();
+            v.same_login_as = mac.then(|| "personal".to_string());
+            v.mac_login = saved;
+            v
+        };
+        let at = |p: Option<f64>| {
+            Some(Spend {
+                used_percent: p,
+                as_of: 1,
+            })
+        };
+        let listed = |mac_spend, saved_spend| {
+            share_twins(vec![
+                Listed {
+                    view: view("claude-default", true, false),
+                    spend: mac_spend,
+                },
+                Listed {
+                    view: view("personal", false, true),
+                    spend: saved_spend,
+                },
+                Listed {
+                    view: view("team", false, false),
+                    spend: at(Some(10.0)),
+                },
+            ])
+        };
+        for (mac, saved) in [(at(None), at(Some(95.0))), (at(Some(95.0)), None)] {
+            let l = listed(mac, saved);
+            assert_eq!(l[0].spend.and_then(|s| s.used_percent), Some(95.0));
+            assert_eq!(l[1].spend.and_then(|s| s.used_percent), Some(95.0));
+            assert_eq!(
+                l[2].spend.and_then(|s| s.used_percent),
+                Some(10.0),
+                "others keep theirs"
+            );
+        }
+    }
 
     #[test]
     fn reads_the_cap_from_credits_only_and_anything_else_is_unknown() {

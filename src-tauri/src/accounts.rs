@@ -837,15 +837,11 @@ fn list_with(
     if let (Some(m), Some(j)) = (mac, same) {
         views[m].same_login_as = Some(views[j].account.label.clone());
         views[j].mac_login = true;
-        // The Mac signed in to one of the person's own saved accounts: that is who this Mac's
-        // login is now, not someone else's login. Signed in to any other account, it still warns,
-        // and the limit mover keeps agents off it until the person takes it.
-        if views[m].warning.take().is_some() {
-            if let Some(acc) = a.accounts.iter_mut().find(|x| x.id == views[m].account.id) {
-                acc.expected_email = views[m].email.clone();
-                views[m].account.expected_email = acc.expected_email.clone();
-            }
-        }
+        // The Mac signed in to one of the person's own saved accounts, not someone else's login:
+        // no warning while it is. The email it expects stays as stored, so signing back in to
+        // that one warns of nothing, and any other account still warns (the limit mover keeps
+        // agents off a login that warns).
+        views[m].warning = None;
         // One login has one usage: both get the newer reading, so agents on this Mac's login
         // show on the card that stands for it, and neither looks like room the other lacks.
         let newer = if views[m].meter.as_ref().map(|x| x.as_of)
@@ -2117,7 +2113,7 @@ mod tests {
     }
 
     #[test]
-    fn this_macs_login_takes_a_saved_account_it_signs_in_to_and_warns_about_any_other() {
+    fn this_macs_login_doesnt_warn_on_a_saved_account_it_signs_in_to_but_does_on_any_other() {
         let (d, s) = store();
         let home = d.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -2135,23 +2131,25 @@ mod tests {
             Some("This folder now logs in as stranger@x.com, not first@x.com.")
         );
 
-        // One of the person's own saved accounts: that is who this Mac's login is now.
+        // One of the person's own saved accounts: no warning while it is, and nothing is rewritten.
         mac_signs_in(&home, "second@x.com", "acct-2", "org2");
-        for _ in 0..2 {
-            let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
-            let mac = mac_view(&views);
-            assert_eq!(mac.email.as_deref(), Some("second@x.com"));
-            assert_eq!(mac.account.expected_email.as_deref(), Some("second@x.com"));
-            assert_eq!(mac.warning, None);
-        }
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        let mac = mac_view(&views);
+        assert_eq!(mac.email.as_deref(), Some("second@x.com"));
+        assert_eq!(mac.warning, None);
         assert_eq!(
             find(&s, "claude-default")
                 .unwrap()
                 .expected_email
                 .as_deref(),
-            Some("second@x.com"),
-            "kept, so signing in elsewhere later warns against this account"
+            Some("first@x.com")
         );
+
+        // Back on the Mac's usual login: nothing to warn of either.
+        mac_signs_in(&home, "first@x.com", "acct-1", "org1");
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        assert_eq!(mac_view(&views).warning, None);
+        assert_eq!(mac_view(&views).same_login_as, None);
     }
 
     #[test]

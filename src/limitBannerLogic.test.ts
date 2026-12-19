@@ -263,6 +263,17 @@ describe("pauseBanner", () => {
     expect(b.text).toContain("There's no other Claude account with room");
   });
 
+  it("counts the saved account paused when agents on this Mac's login are, whichever pause comes first", () => {
+    const accounts = [
+      acct("t", "Team", [["5h", 100]]),
+      acct("claude-default", "This Mac's Claude login", [["5h", 6]], { same_login_as: "Personal" }),
+      acct("p", "Personal", [["5h", 6]], { mac_login: true }),
+    ];
+    const b = pauseBanner(accounts, [{ paused: spend, account: "t" }, { paused: spend }], NOW)!;
+    expect(b.text).not.toContain("Personal");
+    expect(b.text).toContain("There's no other Claude account with room");
+  });
+
   it("never offers the saved account as room for agents paused on this Mac's login, its own login", () => {
     const accounts = [
       acct("claude-default", "This Mac's Claude login", [["5h", 99]], { same_login_as: "Personal" }),

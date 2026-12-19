@@ -451,11 +451,12 @@ fn no_room_words(
     now: i64,
     checks: &BTreeMap<String, SignIn>,
 ) -> Vec<String> {
+    let other = twin(accts, from);
     accts
         .iter()
         .filter(|a| a.view.account.provider == "claude" && a.view.account.id != from)
         // The same login under its other name is no other account.
-        .filter(|a| twin(accts, from).as_deref() != Some(a.view.account.id.as_str()))
+        .filter(|a| other.as_deref() != Some(a.view.account.id.as_str()))
         .filter_map(|a| {
             let label = &a.view.account.label;
             Some(match no_room(a, full, room, now)? {
