@@ -7159,17 +7159,28 @@ async fn node_agent_start(
     .await
 }
 
+/// Held while this Mac pairs or unpairs its node: one at a time, so a second press can't raise a
+/// second prompt or revoke a key a pairing is using.
+static NODE_PAIRING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// [`NODE_PAIRING`], or why it can't be had now. A pairing that panicked holds nothing.
+fn node_pairing_held() -> Result<std::sync::MutexGuard<'static, ()>, BridgeError> {
+    match NODE_PAIRING.try_lock() {
+        Ok(held) => Ok(held),
+        Err(std::sync::TryLockError::Poisoned(e)) => Ok(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            Err(BridgeError::Invalid("This Mac is already pairing.".into()))
+        }
+    }
+}
+
 /// Pair this Mac's node with the signed-in person on Yoke's server, after they confirm with
 /// Touch ID or their password at the node's prompt: the server's id for it. Undo is
 /// [`node_unpair`].
 #[tauri::command]
 async fn node_pair(b: State<'_, Bridge>) -> R<String> {
     blocking(&b, move |b| {
-        // One pairing at a time: a second press would raise a second prompt and race the first.
-        static PAIRING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let Ok(_held) = PAIRING.try_lock() else {
-            return Err(BridgeError::Invalid("This Mac is already pairing.".into()).into());
-        };
+        let _held = node_pairing_held()?;
         let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
         let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
         let token = auth::access_token().map_err(|_| signed_in())?;
@@ -7193,6 +7204,7 @@ async fn node_pair(b: State<'_, Bridge>) -> R<String> {
 #[tauri::command]
 async fn node_unpair(b: State<'_, Bridge>) -> R<()> {
     blocking(&b, move |b| {
+        let _held = node_pairing_held()?;
         let signed_in = || BridgeError::Invalid(node_server::SIGN_IN_FIRST.into());
         let person = auth::person().ok().flatten().ok_or_else(signed_in)?;
         let token = auth::access_token().map_err(|_| signed_in())?;

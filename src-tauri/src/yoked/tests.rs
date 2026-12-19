@@ -59,6 +59,17 @@ struct Node {
 static NEVER: AtomicBool = AtomicBool::new(false);
 
 fn node(yoke: &Path, kitchen: Arc<StandInKitchen>, timing: Timing) -> Node {
+    // Never the Keychain in a test.
+    node_keyed(yoke, kitchen, timing, || Ok(super::key::for_test()))
+}
+
+/// [`node`], making each new node key with `new_key`.
+fn node_keyed(
+    yoke: &Path,
+    kitchen: Arc<StandInKitchen>,
+    timing: Timing,
+    new_key: fn() -> Result<super::key::NodeKey, super::key::KeyError>,
+) -> Node {
     let confirm = Arc::new(super::confirm::StandIn::new(true));
     let shared = Arc::new(Shared {
         server: Mutex::new(Server::open(yoke, kitchen.version()).unwrap()),
@@ -71,8 +82,7 @@ fn node(yoke: &Path, kitchen: Arc<StandInKitchen>, timing: Timing) -> Node {
         ),
         grace: Duration::from_millis(500),
         confirm: confirm.clone(),
-        // Never the Keychain in a test.
-        new_key: || Ok(super::key::for_test()),
+        new_key,
         budget: Mutex::new(super::budget::Budget::new(16)),
     });
     let dir = yoke.join("yoked");
@@ -1372,6 +1382,23 @@ fn agents_get_the_login_path_else_the_nodes_own_then_the_tools() {
     // A login shell's PATH comes first: here sh, which prints the PATH it was given.
     let p = super::agents_path("/bin/sh", "/from-node:/usr/bin:/bin", "/k");
     assert!(p.ends_with(":/k") && p.contains("/usr/bin"), "{p}");
+}
+
+#[test]
+fn an_unpairing_whose_new_key_fails_keeps_the_pairing_to_try_again() {
+    let home = tempfile::tempdir().unwrap();
+    let n = node_keyed(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+        || Err(super::key::KeyError::Locked),
+    );
+    let mut c = Client::connected(&n);
+    let file = super::pairing::Paired::path(&n.dir);
+    fs::write(&file, "the pairing").unwrap();
+    let r = c.ask("u1", "node.unpaired", json!({}));
+    assert!(body(&r)["error"].is_string(), "{r:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "the pairing");
 }
 
 #[test]

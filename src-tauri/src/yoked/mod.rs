@@ -218,13 +218,16 @@ fn node_pairing(
             pairing::paired(&key, &dir, pending, params).map(|p| p.node)
         }
         _ => {
-            pairing::unpaired(&dir)?;
             // The server revoked the old key, and never takes it again: pairing again needs a
-            // new one. Made under the server's lock, so no signature uses the old key after.
-            let mut s = shared.lock();
+            // new one. It is made first, outside the lock, as the Keychain can be slow: if that
+            // fails, the pairing stays, so Unpair can be pressed again.
             let new = (shared.new_key)().map_err(|e| e.to_string())?;
+            let mut s = shared.lock();
             s.set_key(new.public().to_string());
             s.node_key = server::KeyState::Ready(Arc::new(new));
+            // A confirm given for the old key pairs nothing now.
+            s.pending_pair = None;
+            pairing::unpaired(&dir)?;
             Ok(String::new())
         }
     }
