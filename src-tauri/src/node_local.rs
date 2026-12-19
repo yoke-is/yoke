@@ -90,9 +90,19 @@ pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>
 /// The server and node id this Mac's node is paired as, as `node.status` reports them: the node
 /// reads `server.json` with its own key and ignores a file it didn't sign, so unlike the file
 /// itself, which any process of the person's can edit, this is the pairing the node saved.
-/// `None` when the node holds no pairing it signed.
+/// `None` when the node holds no pairing it signed. A node that can't read its key can't check
+/// its pairing either, so that is an error, not `None`.
 pub fn paired(dir: &Path) -> Result<Option<(String, String)>, String> {
     let body = ask(dir, "node.status", json!({}))?;
+    match body.get("key").and_then(Value::as_str) {
+        None | Some("ready") => {}
+        Some("locked") => return Err(crate::yoked::server::LOCKED.into()),
+        Some("waiting") => return Err("This Mac's Yoke node is still reading its key.".into()),
+        Some(_) => return Err(
+            "This Mac's Yoke node can't read its key, so it can't tell whether this Mac is paired."
+                .into(),
+        ),
+    }
     Ok(body.get("paired").and_then(|p| {
         let server = p.get("server")?.as_str()?.to_string();
         let node = p.get("node")?.as_str()?.to_string();
@@ -367,6 +377,20 @@ mod tests {
         .unwrap();
         stand_in(d2.path(), |id| Message::ok(id, json!({"paired": null})));
         assert_eq!(paired(d2.path()).unwrap(), None);
+
+        // A node that can't read its key can't check its pairing, so it isn't "not paired".
+        let d4 = tempfile::tempdir().unwrap();
+        stand_in(d4.path(), |id| {
+            Message::ok(id, json!({"key": "locked", "paired": null}))
+        });
+        assert_eq!(paired(d4.path()).unwrap_err(), crate::yoked::server::LOCKED);
+        let d5 = tempfile::tempdir().unwrap();
+        stand_in(d5.path(), |id| {
+            Message::ok(id, json!({"key": "failed", "paired": null}))
+        });
+        assert!(paired(d5.path())
+            .unwrap_err()
+            .contains("can't read its key"));
 
         // No node, no pairing to act on: nothing is revoked on the file's word.
         let d3 = tempfile::tempdir().unwrap();
