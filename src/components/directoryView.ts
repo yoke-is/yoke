@@ -12,6 +12,8 @@ import { initials } from "../memberAvatarsLogic";
 import { memberAvatar, photoAt } from "../photos";
 import { ownPhoto } from "../profile";
 import { openAgent, openPerson } from "./directoryOpen";
+import { personDetails } from "./personPanel";
+import { authorOf } from "../personPanelLogic";
 import { shippingSection } from "./shippingStats";
 import { featuresIn, isGuestIn } from "../role";
 import type { Project, UiError } from "../logic";
@@ -133,10 +135,13 @@ function personCard(p: Person, project: string): HTMLElement {
  *  work is counted by name, so a name two people share gets no graph rather than both of theirs. */
 function personPage(project: Project, p: Person, people: readonly Person[]): HTMLElement {
   const shared = people.filter((x) => x.mac === null && x.name.toLowerCase() === p.name.toLowerCase()).length > 1;
+  const who = authorOf(p, p === people[0], isGuestIn(project.id) && state.joined ? { member: state.joined.member } : null);
   return h(
     "main",
     { class: "form-view directory person-page", "aria-label": `${p.name} in ${project.name}` },
     h("section", { class: "dir-person", "aria-label": p.name }, personHeading(p, null), ...personFacts(p)),
+    // What needs them, what only they can do, their messages and Library items, as their side panel shows.
+    who ? h("section", { class: "person-details", "aria-label": `About ${p.name}` }, ...personDetails(project, who)) : null,
     // A Mac's account isn't a person anyone makes Accountable.
     p.mac ? null : shared
       ? h("p", { class: "muted dir-shared-name" }, `More than one person here is named ${p.name}, and shipped work is counted by name, so it isn't shown for either.`)

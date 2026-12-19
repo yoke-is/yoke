@@ -12,7 +12,7 @@ import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner,
 import { admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
-import { button, h, keepingFocus } from "./dom";
+import { button, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
@@ -34,6 +34,7 @@ import { inboxView, noteInboxSeen } from "./components/inboxView";
 import { inboxCardOverlay } from "./components/inboxCard";
 import { dmPanel } from "./components/dmPanel";
 import { channelSettingsPanel, dropChannelSettings } from "./components/channelsPanel";
+import { personPanel } from "./components/personPanel";
 import { startDmPolling } from "./dm";
 import { directoryView, leaveDirectory } from "./components/directoryView";
 import { closeSettings, settingsView } from "./settings";
@@ -211,7 +212,7 @@ function draw(top: HTMLElement[]) {
     dropChannelSettings();
   }
   // The log and the task take turns when both are requested. The task is laid over the normal view.
-  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) : null;
+  const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) : null;
   const panel = side ?? (p && main.classList.contains("chat") ? agentsPanel(p) : null);
   const taskPanel = p && taskRequest && !side ? chatTaskPanel(p) : null;
   if (p && guest && state.mode.kind === "view") {
@@ -274,26 +275,13 @@ function draw(top: HTMLElement[]) {
     allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
     reportModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
-  const frame = dialog?.parentElement;
-  if (dialog && frame?.parentElement === root) {
-    // Detaching a native select closes its menu even if focus is restored afterward.
-    frame.className = className;
-    replaceSiblings(dialog, beforeDialog, afterDialog);
-    replaceSiblings(frame, top);
-  } else {
-    root.replaceChildren(...top, h("div", { class: className }, ...beforeDialog, dialog, ...afterDialog));
-  }
+  // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is
+  // restored afterward, and detaching the chat's thread resets its scroll and stops the reader's.
+  const frame = root.querySelector<HTMLElement>(":scope > div.window") ?? h("div", {});
+  frame.className = className;
+  mount(frame, [...beforeDialog, dialog, ...afterDialog]);
+  mount(root, [...top, frame]);
   notePlace();
-}
-
-/** Refresh the siblings of a mounted element without moving the element itself. */
-function replaceSiblings(kept: HTMLElement, before: (HTMLElement | null)[], after: (HTMLElement | null)[] = []) {
-  const parent = kept.parentElement!;
-  for (const child of [...parent.childNodes]) {
-    if (child !== kept) child.remove();
-  }
-  kept.before(...before.filter((child) => child !== null));
-  kept.after(...after.filter((child) => child !== null));
 }
 
 if (!browserGuest) installCommandPalette(dismissGuestProjects);
