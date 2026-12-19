@@ -499,7 +499,7 @@ done; echo 'Nothing in the work order to take.' )"
 /// next two are 2-second samples, then `df -Pk .`, whose Available column (the field before
 /// the Capacity percentage, so a mount name with spaces doesn't shift it) is free KiB on the
 /// disk the agent works on. Anything short of all of that is no room. `floor` is the free
-/// disk wanted in GiB; 0 skips that limit. When it refuses, it prints why: the reading over
+/// disk wanted in GiB; 0 skips that limit, but df must still be read. When it refuses, it prints why: the reading over
 /// its limit, or the reading it couldn't get (a sandbox can refuse sysctl and top), which is
 /// not a busy Mac. The program sits in single quotes, so an apostrophe in its words is
 /// awk's `\047`.
@@ -533,7 +533,7 @@ pub const ROOM_MAX_BUSY_CPU: f64 = 85.0;
 const ROOM_AWK: &str = awk!();
 /// Succeeds while this Mac has room for one more task: memory isn't under pressure, the
 /// CPU is under 85% busy over about 4 seconds, and the disk has `YOKE_CARGO_MIN_FREE_GIB`
-/// (20, as scripts/cargo-slot.sh; 0 turns it off) free, so a task that builds Rust isn't
+/// (20, as scripts/cargo-slot.sh; 0 drops the limit, though df must still answer) free, so a task that builds Rust isn't
 /// taken on a disk cargo would fill. Not the load average: on a Mac running many
 /// agents it reads about ten times the busy core count, so it refuses work while cores idle.
 /// An agent itself costs little CPU; heavy steps queue for scripts/slot.sh's slots.
@@ -2059,17 +2059,17 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
     ) -> (i32, String) {
         let stubs = format!(
             "sysctl() {{ echo 80; }}; \
-        top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt {busy_checks} ] && idle=5.0%; \
-        for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
-        df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
-        bd() {{ case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
-        show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
-        echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 37; \
-        [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
-        [ \"$1\" = dolt ] && [ '{broken}' = hint ] && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
-        [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
-        [ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
-        kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
+top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt {busy_checks} ] && idle=5.0%; \
+for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
+df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
+bd() {{ case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
+show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
+echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 37; \
+[ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
+[ \"$1\" = dolt ] && [ '{broken}' = hint ] && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
+[ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
+[ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
+kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
             ticket = if ticket_fails { "return 1" } else { "printf '<%s>' \"$@\"; echo" }
         );
         let log = tempfile::NamedTempFile::new().unwrap();
