@@ -48,6 +48,9 @@ try {
     assert.equal(await helperRow.count(), 0, `the agent added in Launch isn't listed in ${name}`);
   }
   await page.screenshot({ path: `${out}/joined-hire-own-${tag}.png` });
+  // And it is listed where it was added, so the check above can't pass by losing it everywhere.
+  await open('Launch');
+  await helperRow.first().waitFor({ timeout: 10000 });
   assert.deepEqual(errors, []);
   console.log('ok');
 } finally {
