@@ -263,7 +263,7 @@ pub fn zombie(pid: i32) -> bool {
             libc::proc_pidinfo(
                 pid,
                 libc::PROC_PIDTBSDINFO,
-                0,
+                1, // look among zombies too; with 0 the call finds none
                 (&mut info as *mut libc::proc_bsdinfo).cast(),
                 size,
             )
@@ -392,6 +392,20 @@ mod tests {
             refused,
             "a process started for an agent passes the socket's check"
         );
+    }
+
+    #[test]
+    fn a_killed_process_nobody_has_reaped_yet_counts_as_ended() {
+        let mut child = tagged_child("/bin/sleep".as_ref(), "t-zombie", &["60"]);
+        let pid = child.id() as i32;
+        let before = running(pid);
+        let ended = end(pid, "t-zombie", Duration::ZERO);
+        let (unreaped, after) = (alive(pid), running(pid));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(before && unreaped);
+        assert!(ended, "Stop says a killed process still runs");
+        assert!(!after, "a zombie counts as running");
     }
 
     /// A program that sets its title as Node's `process.title` does, over its arguments with NULs
