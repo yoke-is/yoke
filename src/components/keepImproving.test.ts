@@ -6,7 +6,7 @@ const app = {
   call,
   showNotice: vi.fn(),
   loadProjects: vi.fn(async () => {}),
-  state: { role: "host" },
+  state: { role: "host", projects: [] as object[], selected: null as string | null },
 };
 vi.mock("../app", () => app);
 const tellConcierge = vi.fn(async (..._a: unknown[]) => true);
@@ -82,5 +82,36 @@ describe("Keep improving switch", () => {
   it("isn't offered in a guest's window", async () => {
     app.state.role = "guest";
     expect(await box(p)).toBeNull();
+  });
+});
+
+describe("Keep improving in Settings", () => {
+  beforeEach(() => {
+    app.state.role = "host";
+    app.state.projects = [p, { ...p, id: "mail", name: "Mail", improving: true }];
+    app.state.selected = "mail";
+  });
+
+  async function section() {
+    const { keepImprovingSection } = await import("./keepImproving");
+    return keepImprovingSection();
+  }
+
+  it("is a section named Keep improving, for the project open behind Settings", async () => {
+    const s = (await section())!;
+    expect(s.querySelector("h2")?.textContent).toBe("Keep improving");
+    expect(s.querySelector("label")?.textContent).toBe("Keep improving this project");
+    expect(s.textContent).toContain("For Mail.");
+    expect(s.querySelector<HTMLInputElement>("input")!.checked).toBe(true);
+    app.state.selected = "site";
+    expect((await section())!.querySelector<HTMLInputElement>("input")!.checked).toBe(false);
+  });
+
+  it("is left out with no project open, or in someone else's", async () => {
+    app.state.selected = null;
+    expect(await section()).toBeNull();
+    app.state.selected = "mail";
+    app.state.role = "guest";
+    expect(await section()).toBeNull();
   });
 });

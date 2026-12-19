@@ -243,7 +243,7 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     // Enabled: the host's app adds an Owner's agent on the host's Mac.
     expect(buttons(".app-bar").find(named("Add agents"))?.disabled).toBe(false);
     for (const control of ["Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
-    expect(root().querySelector(".panel .keep-improving, .panel .remote-switch")).toBeNull();
+    expect(root().querySelector(".keep-improving-switch, .panel .remote-switch")).toBeNull();
   });
 
   it("is still the host of its own", async () => {
@@ -252,7 +252,8 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     expect(texts(".thread .msg.me .bubble").join()).toContain("Fix the pier lights");
     expect(has("", "Leave project…")).toBe(false);
     for (const control of ["Invite people", "Add agents", "Deploy", "Shipped", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
-    expect(root().querySelector(".panel .keep-improving")).not.toBeNull();
+    // Its Keep improving switch is in Settings now, not the agents panel.
+    expect(root().querySelector(".panel .keep-improving-switch")).toBeNull();
   });
 
   it("shows a picture from its own thread, and never one the shared project's messages name", async () => {
