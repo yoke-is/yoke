@@ -10,6 +10,7 @@ import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
+import { autonomyLine } from "../agentAutonomyLogic";
 import { ownerGroups, rowOwnerLine, ownerTitle, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
@@ -33,6 +34,7 @@ import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
 import { leadsList } from "./leadsView";
 import { unreadCount } from "./inboxView";
 import { menuItem, menuNote, rowMenu } from "./rowMenu";
+import { keptPaused, setKeptPaused } from "./limitBanner";
 
 /** Kitchen's own words for why it holds an agent, in the row's ⋯ menu. */
 function detailsNote(details: string): HTMLElement {
@@ -209,6 +211,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(now, hint, preview);
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, guest);
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
+  const autonomy = opened && a.autonomy ? h("span", { class: "agent-autonomy" }, autonomyLine(a.autonomy)) : null;
   const tone = agentTone(a);
   const roleLine = (opened ? [r.role, model] : [r.role]).filter(Boolean).join(" · ");
   const status = !opened && tone === "ok"
@@ -232,6 +235,10 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const kept = host && autoRetire.kept.has(clockKey(p.id, a.name));
   // Staffing may retire an agent it added without a countdown on screen, so Keep is offered then too.
   const keepable = left !== null || (idle && !kept && !!autoRetire.staffed?.has(clockKey(p.id, a.name)));
+  // Only Claude agents move to another account, so only they can be kept paused on a limit.
+  const movesOnLimit = host && (a.backend ?? "claude") === "claude";
+  const keptOnLimit = movesOnLimit && keptPaused(p.id, a.name);
+  const keepOnLimit = (keep: boolean) => void setKeptPaused(p.id, a.name, keep).catch(() => showNotice(`Yoke couldn't save whether ${shown} stays paused on a limit. Try again.`));
   // Hovered or focused, the countdown in words, with Retire now beside it.
   const retireLine = left !== null ? h("span", { class: "retire-line" }, h("span", { "data-retires-at": at }, retireText(left, false)), " · ", retireNow(p, a.name, shown, true)) : null;
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
@@ -245,6 +252,8 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
           left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
           keepable ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
           kept ? withContext(menuItem("Auto-retire", () => keepAgent(p.id, a.name, false)), controlContext(`Let ${shown} auto-retire again`, p)) : null,
+          movesOnLimit && !keptOnLimit ? withContext(menuItem("Keep paused on its limit", () => keepOnLimit(true)), controlContext(`Keep ${shown} paused when it hits a usage limit: Yoke won't move it to another account`, p)) : null,
+          keptOnLimit ? withContext(menuItem("Let Yoke move it on a limit", () => keepOnLimit(false)), controlContext(`Let Yoke move ${shown} to another account when it hits a usage limit`, p)) : null,
           menuItem("Instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, false); }),
           menuItem("Reset instructions", () => { selectMac(); openInstructions(p.id, a.name, shown, true); }),
           withContext(menuItem("Autonomy", () => { selectMac(); openAutonomy(p.id, a.name, shown); }), controlContext(`Set how freely ${shown} takes other people's requests`, p)),
@@ -269,6 +278,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     pill,
     more?.menu,
     owner,
+    autonomy,
     peek,
     retireLine,
     // Retire's question takes a line of its own.

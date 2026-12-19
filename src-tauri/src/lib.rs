@@ -2,6 +2,7 @@ pub mod account_launch;
 pub mod account_signin;
 pub mod accountable;
 pub mod accounts;
+pub mod adapters;
 pub mod agent_autonomy;
 pub mod agent_models;
 pub mod agent_sessions;
@@ -43,6 +44,7 @@ pub mod instruction_scan;
 pub mod instruction_updates;
 pub mod instructions;
 mod item_share_mentions;
+mod item_share_preview;
 mod item_share_snapshots;
 mod item_shares;
 pub mod jobs;
@@ -260,6 +262,7 @@ const HOST_ONLY: &[&str] = &[
     "agent_instructions",
     "agent_instructions_reset",
     "agent_instructions_set",
+    "agent_keep_paused",
     "agent_last_move",
     "agent_models",
     "agent_move_back",
@@ -526,6 +529,7 @@ const GUEST_SAFE: &[&str] = &[
     "set_auto_update",
     "set_badge",
     "set_guidelines",
+    "set_move_paused",
     "set_replacements",
     "set_switch_at",
     "update_check",
@@ -2330,7 +2334,10 @@ async fn kitchen_status(
         if let Err(e) = hired_on::stamp(b.store(), &project, &mut st) {
             eprintln!("yoke: couldn't read which account each agent runs on: {e}");
         }
-        Ok(serde_json::to_value(st).map_err(std::io::Error::other)?)
+        let mut st = serde_json::to_value(st).map_err(std::io::Error::other)?;
+        let dir = b.store().dir();
+        agent_autonomy::stamp(dir, &risk::for_settings(dir).0, &id, &mut st);
+        Ok(st)
     })
     .await
 }
@@ -3942,6 +3949,8 @@ struct SettingsView {
     auto_update: bool,
     /// The percent of an account's limit at which running agents move; 0 when off.
     switch_at: u8,
+    /// Whether the watcher moves agents paused on a limit.
+    move_paused: bool,
     backlog_sweep: bool,
     /// Whether the Shipped chart counts this Mac's Claude Code and Codex sessions.
     agent_sessions: bool,
@@ -4058,6 +4067,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             tools: c.tools,
             auto_update: !c.no_auto_update,
             switch_at,
+            move_paused: c.move_paused,
             backlog_sweep: c.backlog_sweep,
             agent_sessions: !c.no_agent_sessions,
             guidelines: b.store().guidelines_or_empty(),
@@ -4231,6 +4241,11 @@ async fn set_auto_update(b: State<'_, Bridge>, on: bool) -> R<bool> {
 #[tauri::command]
 async fn set_switch_at(b: State<'_, Bridge>, percent: u8) -> R<u8> {
     blocking(&b, move |b| Ok(b.set_switch_at(percent)?)).await
+}
+
+#[tauri::command]
+async fn set_move_paused(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| Ok(b.set_move_paused(on)?)).await
 }
 
 /// The host's own Claude Code and Codex sessions in a project's folder on this Mac, for the
@@ -6147,6 +6162,8 @@ async fn item_share_create(
     text: String,
     visibility: item_shares::Visibility,
     who: Option<Vec<item_shares::Mention>>,
+    author: Option<String>,
+    people: Option<Vec<String>>,
 ) -> R<item_shares::LinkView> {
     let (shares, bridge) = (Arc::clone(shares.inner()), Arc::clone(b.inner()));
     let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
@@ -6155,6 +6172,12 @@ async fn item_share_create(
         if !may_send() {
             return Err("Resume Yoke on the host Mac to share this item.".into());
         }
+        let preview = match target.kind {
+            item_shares::Kind::Message => {
+                message_preview(&bridge, author, &text, &who, people.unwrap_or_default())
+            }
+            _ => None,
+        };
         let mut snapshot = match target.kind {
             item_shares::Kind::Message => {
                 item_share_snapshots::shared_message(&bridge, &id, &target, title, text)?
@@ -6164,12 +6187,31 @@ async fn item_share_create(
             }
         };
         snapshot.who = item_share_mentions::known(who.unwrap_or_default());
+        snapshot.preview = preview;
         let (room, api) = r
             .item_share_room(&id, true, &may_send)?
             .ok_or("This project’s sharing is unavailable.")?;
         shares.create(&id, &target, &snapshot, visibility, &room, &api, &may_send)
     })
     .await
+}
+
+/// The card preview a message's link is made with: its sender and opening words, redacted and cut
+/// on this Mac, which the relay keeps in plain text. None when the message has no words.
+fn message_preview(
+    bridge: &KitchenBridge,
+    author: Option<String>,
+    text: &str,
+    who: &Option<Vec<item_shares::Mention>>,
+    people: Vec<String>,
+) -> Option<item_share_preview::Preview> {
+    let who = who.as_deref().unwrap_or_default();
+    // The chat calls a host with no name "Owner" (`authorName` in src/thread.ts).
+    let host = Some(bridge.host_author().name)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Owner".into());
+    let people = item_share_preview::people(host, who, people);
+    item_share_preview::build(author.as_deref().unwrap_or_default(), text, people)
 }
 
 #[tauri::command]
@@ -6523,7 +6565,7 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
         if let Err(e) = hired_on::retired(b.store(), &id, &cook) {
             eprintln!("yoke: couldn't forget {cook}'s account: {e}");
         }
-        // Its autonomy goes with it: a later agent of its name starts below YOLO.
+        // Its autonomy goes with it: a later agent of its name follows Settings.
         if let Err(e) = agent_autonomy::forget(b.store().dir(), &id, &cook) {
             eprintln!("yoke: couldn't clear {cook}'s autonomy: {e}");
         }
@@ -6551,9 +6593,11 @@ async fn agent_move_paused(
 #[tauri::command]
 async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
     blocking(&b, |b| {
+        let c = b.config();
         Ok(limit_move::move_state(
             b.store(),
-            b.config().switch_at().unwrap_or(0),
+            c.switch_at().unwrap_or(0),
+            c.move_paused,
             limit_move::now_secs(),
         )?)
     })
@@ -6564,6 +6608,20 @@ async fn agent_last_move(b: State<'_, Bridge>) -> R<limit_move::MoveState> {
 #[tauri::command]
 async fn agent_move_plan(b: State<'_, Bridge>) -> R<Vec<limit_move::Planned>> {
     blocking(&b, |b| Ok(limit_move::move_plan(b)?)).await
+}
+
+/// Keep an agent paused on its limit, so no move takes it, or let it move again (its ⋯ menu).
+#[tauri::command]
+async fn agent_keep_paused(
+    b: State<'_, Bridge>,
+    project: String,
+    cook: String,
+    keep: bool,
+) -> R<bool> {
+    blocking(&b, move |b| {
+        Ok(limit_move::set_kept(b.store(), &project, &cook, keep)?)
+    })
+    .await
 }
 
 /// Move back: undo the latest move, if it is still the one the window showed.
@@ -7798,6 +7856,7 @@ pub fn run() {
             account_signin_cancel,
             set_auto_update,
             set_switch_at,
+            set_move_paused,
             set_backlog_sweep,
             agent_sessions,
             set_agent_sessions,
@@ -7831,6 +7890,7 @@ pub fn run() {
             agent_last_move,
             agent_move_plan,
             agent_move_back,
+            agent_keep_paused,
             agent_instructions,
             agent_instructions_set,
             agent_autonomy,

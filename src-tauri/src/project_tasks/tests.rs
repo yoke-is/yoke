@@ -6,6 +6,9 @@ use std::cell::{Cell, RefCell};
 struct Fake {
     staged: RefCell<Vec<Value>>,
     staged_memories: RefCell<Vec<Value>>,
+    /// The id of the import the batches started, which its finish must name.
+    run: RefCell<Option<String>>,
+    runs: Cell<u32>,
     tasks: RefCell<Vec<Value>>,
     memories: RefCell<Vec<Value>>,
     events: RefCell<Vec<Value>>,
@@ -94,13 +97,20 @@ impl Server for Fake {
                 if body["first"] == true {
                     self.staged.borrow_mut().clear();
                     self.staged_memories.borrow_mut().clear();
+                    self.run.take();
+                }
+                if self.run.borrow().is_none() {
+                    self.runs.set(self.runs.get() + 1);
+                    *self.run.borrow_mut() = Some(format!("run-{}", self.runs.get()));
                 }
                 for (held, name) in [(&self.staged, "tasks"), (&self.staged_memories, "memories")] {
                     let sent = body[name].as_array().cloned().unwrap_or_default();
                     assert!(sent.len() <= BATCH_TASKS);
                     held.borrow_mut().extend(sent);
                 }
-                Ok(count())
+                let mut held = count();
+                held["import"] = json!(*self.run.borrow());
+                Ok(held)
             }
             ("GET", "/import") if self.staged.borrow().is_empty() => {
                 Ok(json!({ "tasks": [], "memories": *self.staged_memories.borrow(), "next": null }))
@@ -130,7 +140,14 @@ impl Server for Fake {
                 Ok(answer)
             }
             ("POST", "/import/finish") => {
-                assert_eq!(body.unwrap(), count());
+                let body = body.unwrap();
+                let run = self.run.take();
+                if run.is_none() || body["import"] != json!(run) {
+                    return refuse("import_unknown");
+                }
+                assert_eq!(body["tasks"], count()["tasks"]);
+                assert_eq!(body["comments"], count()["comments"]);
+                assert_eq!(body["memories"], count()["memories"]);
                 for mut t in self.staged.take() {
                     let id = t["id"].as_str().unwrap().to_string();
                     let comments = t.as_object_mut().unwrap().remove("comments").unwrap();
