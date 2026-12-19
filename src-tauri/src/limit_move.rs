@@ -551,6 +551,12 @@ pub fn move_next(m: &dyn Mover, now: i64, how: &str) -> Result<Outcome> {
     let mut reset = Vec::new();
     let mine = |c: &Cook| matches!((&c.owner, &me), (Some(o), Some(me)) if same_person(o, me));
     let mut waited = WAITED.lock().unwrap_or_else(|e| e.into_inner());
+    // A wait ends with its pause: an agent that runs again, or a new one under its name, starts over.
+    waited.retain(|(p, n), _| {
+        cooks.iter().any(|c| {
+            (&c.project, &c.name) == (p, n) && c.paused.as_deref().is_some_and(is_limit_pause)
+        })
+    });
     for c in &mut cooks {
         let limit_paused = c.paused.as_deref().is_some_and(is_limit_pause);
         let key = (c.project.clone(), c.name.clone());
@@ -3049,6 +3055,7 @@ mod tests {
         }
         // Once the limit it waited for has reset, kitchen still holds the pause: the watcher
         // resumes it on its own account rather than moving it, once a wait.
+        WAITED.lock().unwrap().clear();
         let later = NOW + RESETS_SOON;
         let waits = |f: &mut Fake| {
             resets(f, &[(100.0, later)]);
