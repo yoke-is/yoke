@@ -816,16 +816,23 @@ fn list_with(
         .iter()
         .position(|v| v.account.provider == "claude" && v.account.dir.is_empty());
     // The saved account this Mac's own login is signed in to: one login, shown once.
+    // Only on the account id, never the email alone: one email can be an account in each of two
+    // organizations, one of them recorded by email only. A saved account that itself now logs in
+    // as someone else doesn't vouch for the Mac's login either.
     let same = mac.and_then(|m| {
-        let me = ids[m].as_ref()?;
-        let fits = |j: usize| ids[j].as_ref().filter(|o| j != m && o.same(me));
-        // An exact match on account and organization first: one email can be a saved account
-        // in each of two organizations, one of them recorded by email alone.
-        let exact =
-            |o: &Identity| o.account.is_some() && o.account == me.account && o.org == me.org;
+        let me = ids[m].as_ref().filter(|i| i.account.is_some())?;
+        let fits = |j: usize| {
+            ids[j]
+                .as_ref()
+                .filter(|o| j != m && o.account.is_some() && o.same(me))
+                .is_some()
+                && views[j].warning.is_none()
+        };
+        // An exact organization match first.
+        let exact = |j: usize| ids[j].as_ref().is_some_and(|o| o.org == me.org);
         (0..views.len())
-            .find(|&j| fits(j).is_some_and(exact))
-            .or_else(|| (0..views.len()).find(|&j| fits(j).is_some()))
+            .find(|&j| fits(j) && exact(j))
+            .or_else(|| (0..views.len()).find(|&j| fits(j)))
     });
     if let (Some(m), Some(j)) = (mac, same) {
         views[m].same_login_as = Some(views[j].account.label.clone());
@@ -2224,6 +2231,40 @@ mod tests {
         mac_signs_in(&home, "me@x.com", "acct-me", "org1");
         let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
         assert_eq!(mac_view(&views).same_login_as.as_deref(), Some("personal"));
+    }
+
+    #[test]
+    fn this_macs_login_doesnt_fold_by_email_alone_or_through_a_drifted_account() {
+        let (d, s) = store();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        // A token account's folder can record the email but no account id.
+        logins(
+            &s,
+            &[
+                ("team", "me@x.com", None),
+                ("drifted", "x@x.com", Some("org1")),
+            ],
+        );
+        with_account_id(&s, "drifted", "acct-x");
+        mac_signs_in(&home, "me@x.com", "acct-me", "org1");
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        assert_eq!(
+            mac_view(&views).same_login_as,
+            None,
+            "email alone isn't the same login"
+        );
+
+        // Drifted's folder now logs in as someone else, and so does the Mac: no fold, the warning stays.
+        let path = s.dir().join("drifted").join(".claude.json");
+        let mut v: Value = read_json(&path).unwrap().unwrap();
+        v["oauthAccount"]["emailAddress"] = "stranger@x.com".into();
+        v["oauthAccount"]["accountUuid"] = "acct-s".into();
+        write_json(&path, &v).unwrap();
+        mac_signs_in(&home, "stranger@x.com", "acct-s", "org1");
+        let views = list_with(&s, &[], |_| None, 0, &home).unwrap();
+        assert_eq!(mac_view(&views).same_login_as, None);
+        assert!(mac_view(&views).warning.is_some());
     }
 
     #[test]

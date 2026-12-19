@@ -236,7 +236,9 @@ function otherAccount(accounts: AccountView[], a: AccountView, nowSec: number, f
 /** Other signed-in accounts of `a`'s kind, with one that has room and one whose usage isn't known yet. */
 function roomFor(accounts: AccountView[], a: AccountView, nowSec: number, full: Set<string>): { others: AccountView[]; roomy?: AccountView; unread?: AccountView } {
   // One with no reading yet is unknown, not empty.
-  const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id) && !shownAsSaved(o));
+  // This Mac's own login and the saved account it is signed in to are one login: neither is room for the other.
+  const twin = (o: AccountView) => (!!a.same_login_as && !!o.mac_login) || (!!a.mac_login && !!o.same_login_as);
+  const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id) && !shownAsSaved(o) && !twin(o));
   return {
     others,
     roomy: others.find((o) => o.meter && (worstWindow(o, nowSec)?.used_percent ?? 0) < 80),

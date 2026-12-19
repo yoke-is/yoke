@@ -240,15 +240,20 @@ fn paused_accounts(cooks: &[Cook], accts: &[Listed]) -> BTreeSet<String> {
     let hit = |c: &&Cook| c.paused.as_deref().is_some_and(is_limit_pause);
     let mut full: BTreeSet<String> = cooks.iter().filter(hit).map(account_of).collect();
     // This Mac's own login on a saved account is that account: one limit, never room for the other.
-    let mac = accts.iter().find(|a| a.view.same_login_as.is_some());
-    let twin = accts.iter().find(|a| a.view.mac_login);
-    if let (Some(mac), Some(twin)) = (mac, twin) {
-        let (m, t) = (&mac.view.account.id, &twin.view.account.id);
-        if full.contains(m) || full.contains(t) {
-            full.extend([m.clone(), t.clone()]);
-        }
-    }
+    let twins: Vec<String> = full.iter().filter_map(|id| twin(accts, id)).collect();
+    full.extend(twins);
     full
+}
+
+/// The other name of account `id`'s login: this Mac's own login and the saved account it is
+/// signed in to ([`crate::accounts::AccountView::same_login_as`]).
+fn twin(accts: &[Listed], id: &str) -> Option<String> {
+    let mac = accts.iter().find(|a| a.view.same_login_as.is_some())?;
+    let saved = accts.iter().find(|a| a.view.mac_login)?;
+    let (m, s) = (&mac.view.account.id, &saved.view.account.id);
+    (id == m)
+        .then(|| s.clone())
+        .or_else(|| (id == s).then(|| m.clone()))
 }
 
 /// The next agent to move and where, or `None`. A candidate is a Claude agent
@@ -297,7 +302,7 @@ pub fn pick_at(
         .map(|a| (&a.view, used(&a.view, now).unwrap_or(f64::INFINITY)))
         .collect();
     targets.sort_by(|x, y| x.1.total_cmp(&y.1));
-    let to = targets.first()?.0;
+    targets.first()?;
     let movable = |c: &Cook| {
         !c.kept
             && c.backend.as_deref().unwrap_or("claude") == "claude"
@@ -312,6 +317,12 @@ pub fn pick_at(
             .map(|(c, f)| (c, Some(f.round().clamp(0.0, 100.0) as u8)))?,
     };
     let from = account_of(cook);
+    // Never its own login under the other name: the two can read different spend caps.
+    let other = twin(accts, &from);
+    let to = targets
+        .iter()
+        .find(|(v, _)| v.account.id != from && Some(&v.account.id) != other.as_ref())?
+        .0;
     let from_label = accts
         .iter()
         .find(|a| a.view.account.id == from)
@@ -443,6 +454,8 @@ fn no_room_words(
     accts
         .iter()
         .filter(|a| a.view.account.provider == "claude" && a.view.account.id != from)
+        // The same login under its other name is no other account.
+        .filter(|a| twin(accts, from).as_deref() != Some(a.view.account.id.as_str()))
         .filter_map(|a| {
             let label = &a.view.account.label;
             Some(match no_room(a, full, room, now)? {
@@ -3037,6 +3050,57 @@ mod tests {
             let to = pick_at(&cooks, &more, Some(&me()), NOW, None).map(|m| m.to);
             assert_eq!(to.as_deref(), Some("team"), "{from:?}");
         }
+    }
+
+    #[test]
+    fn a_running_agent_over_the_threshold_isnt_moved_to_its_own_login() {
+        // list_with gives both views of one login the same reading.
+        let mut mac = acct("claude-default", "This Mac's Claude login", Some(92.0));
+        mac.view.same_login_as = Some("Personal".into());
+        let mut personal = acct("personal", "Personal", Some(92.0));
+        personal.view.mac_login = true;
+        let cooks = [cook("iris", Some("personal"), None, Some(me()))];
+        let accts = [personal, mac];
+        assert_eq!(pick_at(&cooks, &accts, Some(&me()), NOW, Some(90.0)), None);
+        let mut more = accts.to_vec();
+        more.push(acct("team", "Team", Some(10.0)));
+        let to = pick_at(&cooks, &more, Some(&me()), NOW, Some(90.0)).map(|m| m.to);
+        assert_eq!(to.as_deref(), Some("team"));
+    }
+
+    #[test]
+    fn a_running_agent_isnt_moved_to_its_own_login_when_the_spend_caps_read_differently() {
+        let mut mac = acct("claude-default", "This Mac's Claude login", Some(40.0));
+        mac.view.same_login_as = Some("Personal".into());
+        let mut personal = acct("personal", "Personal", Some(40.0));
+        personal.view.mac_login = true;
+        personal.spend = Some(crate::spend::Spend {
+            used_percent: Some(95.0),
+            as_of: NOW,
+        });
+        let cooks = [cook("iris", Some("personal"), None, Some(me()))];
+        let accts = [personal, mac];
+        assert_eq!(pick_at(&cooks, &accts, Some(&me()), NOW, Some(90.0)), None);
+    }
+
+    #[test]
+    fn why_an_agent_stays_doesnt_count_its_own_login_twice() {
+        let mut mac = acct("claude-default", "This Mac's Claude login", Some(100.0));
+        mac.view.same_login_as = Some("Personal".into());
+        let mut personal = acct("personal", "Personal", Some(100.0));
+        personal.view.mac_login = true;
+        let accts = [personal, mac, acct("team", "Team", Some(99.0))];
+        let cooks = [cook("iris", Some("personal"), Some(WINDOW), Some(me()))];
+        let full = paused_accounts(&cooks, &accts);
+        assert!(full.contains("claude-default"));
+        let words = no_room_words(&accts, "personal", &full, 80.0, NOW, &BTreeMap::new());
+        assert_eq!(words.len(), 1, "{words:?}");
+        assert!(words[0].starts_with("Team"), "{words:?}");
+        let words = no_room_words(&accts, "claude-default", &full, 80.0, NOW, &BTreeMap::new());
+        assert!(
+            !words.iter().any(|w| w.starts_with("Personal")),
+            "{words:?}"
+        );
     }
 
     struct Fake {
