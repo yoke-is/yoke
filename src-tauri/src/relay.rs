@@ -1263,6 +1263,11 @@ fn session(
                 if lock().retry_host_replies(sous) {
                     changed();
                 }
+                let released = lock().release_passing(sous);
+                if !released.is_empty() {
+                    out.queue.extend(released);
+                    changed();
+                }
                 ticked = Instant::now();
             }
             let seen = tasks.next(snapped.elapsed() >= SNAPSHOT_EVERY);
