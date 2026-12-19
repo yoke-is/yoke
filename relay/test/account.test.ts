@@ -237,6 +237,15 @@ describe("DELETE /api/account", () => {
       expect(await read()).toBe(404);
     });
 
+    it("are named when the log is from before it kept requests", async () => {
+      const r = await owned();
+      await runInDurableObject(r.stub, (_, state) => {
+        state.storage.sql.exec("CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, agent TEXT, kind TEXT NOT NULL, ref TEXT NOT NULL, data TEXT NOT NULL)");
+        state.storage.sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (0, 'user_me', 'task', 't-1', '{}')");
+      });
+      expect((await (await listed()).json<{ projects: { project: string }[] }>()).projects.map((p) => p.project)).toContain(r.room);
+    });
+
     it("list a room made before quotas once its log is written", async () => {
       const r = await owned({ claim: false });
       const write = (headers: Record<string, string>) => r.stub.fetch("https://relay.test/project/messages", {

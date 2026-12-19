@@ -380,7 +380,7 @@ export class Room extends DurableObject<RoomEnv> {
    *  holds nothing but who joined. `people`: how many others are let in. */
   async erasedWith(owner: string, room: string): Promise<ErasedProject | null> {
     if (!this.exists() || this.meta("owner") !== owner || this.meta("kind") !== "project" || this.meta("shares_closed")) return null;
-    if (!this.openLog() || !this.sql.exec("SELECT 1 FROM events WHERE kind != 'member' LIMIT 1").toArray().length) return null;
+    if (!this.has("SELECT 1 FROM events LIMIT 0") || !this.sql.exec("SELECT 1 FROM events WHERE kind != 'member' LIMIT 1").toArray().length) return null;
     const { n } = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM members WHERE admitted = 1 AND id != ?", owner).one();
     return { project: room, name: this.meta("name") ?? null, people: n };
   }
@@ -846,9 +846,9 @@ export class Room extends DurableObject<RoomEnv> {
     if (read instanceof Response) return read;
     const room = request.headers.get("x-yoke-room");
     // The header could be anyone's; only this room's own name gives its id.
-    if (method !== "GET" && room && !this.meta("listed") && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) {
+    if (method !== "GET" && room && !this.meta("listed") && this.access(caller.user) && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) {
       // Its creator is told what deleting their account erases from their list of rooms, which a
-      // room older than that list isn't in.
+      // room older than that list isn't in. Nothing is written if it can't be listed.
       await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(this.meta("owner")!)).noteRoom(room, this.meta("org")!);
       this.setMeta("listed", "1");
     }

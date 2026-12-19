@@ -525,9 +525,10 @@ describe("Remove this Mac and Delete account", () => {
     projects = () => [garden, { project: "b".repeat(32), name: null, people: 0 }];
     click(await menu(), "Delete account");
     expect(dialog().textContent).toContain("Checking which of your projects");
-    agree();
-    expect(confirmButton("Delete account permanently").disabled, "not before the list is known").toBe(true);
+    expect(dialog().querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled, "nothing to agree to before the list").toBe(true);
     await settle();
+    expect(confirmButton("Delete account permanently").disabled).toBe(true);
+    agree();
     expect([...dialog().querySelectorAll(".lost-projects li .lost-name")].map((l) => l.textContent)).toEqual(["Garden3 other people lose it", "Unnamed projectOnly you are in it"]);
     expect(dialog().textContent).not.toContain("Your projects and chats stay on this Mac");
     expect(dialog().textContent).toContain("erases these 2 projects for everyone in them, and can't be undone");
@@ -540,13 +541,14 @@ describe("Remove this Mac and Delete account", () => {
     projects = () => { throw { kind: "account", message: "down" }; };
     click(await menu(), "Delete account");
     await settle();
-    agree();
+    expect(dialog().querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled).toBe(true);
     expect(dialog().querySelector("[role=alert]")!.textContent).toContain("can't be deleted yet");
     expect(confirmButton("Delete account permanently").disabled).toBe(true);
     projects = () => [garden];
     click(dialog(), "Check again");
     await settle();
     expect(dialog().textContent).toContain("3 other people lose it");
+    agree();
     expect(confirmButton("Delete account permanently").disabled).toBe(false);
   });
 

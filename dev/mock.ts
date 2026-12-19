@@ -59,6 +59,7 @@
 //   joined              this Mac has already joined Sam's room
 //   joinerror=CODE      Join fails with the relay's redeem code (dev/mockJoinErrors.ts)
 //   knightwatch=unreadable  Knightwatch's settings can't be read
+//   erases              with signedin: Delete account lists three projects on the server that go with the account
 //   kwmode=MODE         a project's Knightwatch mode (default automatic)
 //   kwsetup             Knightwatch isn't installed yet
 //   leads               Marketing and Engineering jobs are on, one with a refusal and one with an exception
@@ -90,7 +91,6 @@
 //   noname              the person never set a name
 //   noscreen            Screen Recording isn't granted until the person grants it
 //   nosignin            Yoke isn't signed in
-//   ?erases             Delete account lists three projects on the server that go with the account (needs signedin=1)
 //   noteam              the person has no organization
 //   notpickedup         a message and an agent's request that nobody has picked up
 //   oldhost             with mode=guest: the host's Yoke is too old to share its channels

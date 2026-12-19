@@ -138,7 +138,8 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
   go.disabled = a.busy || stale || (deleting && (!a.agreed || !a.lost?.projects));
   const agree = h("input", { type: "checkbox" }) as HTMLInputElement;
   agree.checked = a.agreed;
-  agree.disabled = a.busy;
+  // Only what is on screen can be agreed to.
+  agree.disabled = a.busy || !a.lost?.projects;
   agree.addEventListener("change", () => {
     a.agreed = agree.checked;
     render();
