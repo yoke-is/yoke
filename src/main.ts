@@ -12,7 +12,7 @@ import { addOrJoin, becomeGuest, browserMacBanner, guestAddProject, guestBanner,
 import { admittedOwner, featuresIn, guestHere, guestShutOut } from "./role";
 import { browserGuest } from "./platform";
 import { refreshSetup, resumeSetup, setupView, startSetup } from "./setup";
-import { button, h, keepingFocus } from "./dom";
+import { button, h, keepingFocus, mount } from "./dom";
 import { keepingScroll } from "./scroll";
 import { addForm } from "./components/addForm";
 import { agentsPanel } from "./components/agentsPanel";
@@ -276,26 +276,13 @@ function draw(top: HTMLElement[]) {
     allocationOverlay(), inboxCardOverlay(), updatePrompt(), whatsNewModal(), autonomyReviewCard(upgradeNoticeOpen()),
     reportModal(), shortcutSheet(), profileOverlay(), signInOverlay(),
   ];
-  const frame = dialog?.parentElement;
-  if (dialog && frame?.parentElement === root) {
-    // Detaching a native select closes its menu even if focus is restored afterward.
-    frame.className = className;
-    replaceSiblings(dialog, beforeDialog, afterDialog);
-    replaceSiblings(frame, top);
-  } else {
-    root.replaceChildren(...top, h("div", { class: className }, ...beforeDialog, dialog, ...afterDialog));
-  }
+  // What a redraw keeps stays mounted: detaching a native select closes its menu even if focus is
+  // restored afterward, and detaching the chat's thread resets its scroll and stops the reader's.
+  const frame = root.querySelector<HTMLElement>(":scope > div.window") ?? h("div", {});
+  frame.className = className;
+  mount(frame, [...beforeDialog, dialog, ...afterDialog]);
+  mount(root, [...top, frame]);
   notePlace();
-}
-
-/** Refresh the siblings of a mounted element without moving the element itself. */
-function replaceSiblings(kept: HTMLElement, before: (HTMLElement | null)[], after: (HTMLElement | null)[] = []) {
-  const parent = kept.parentElement!;
-  for (const child of [...parent.childNodes]) {
-    if (child !== kept) child.remove();
-  }
-  kept.before(...before.filter((child) => child !== null));
-  kept.after(...after.filter((child) => child !== null));
 }
 
 if (!browserGuest) installCommandPalette(dismissGuestProjects);

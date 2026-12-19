@@ -1667,12 +1667,15 @@ async fn remove_project(
         // one-shot: finishes closing a removed project's room
         std::thread::spawn(move || {
             end_streams(&live_streams, &stop_streams, live_streams.end_project(&id));
-            if let Err(e) = r.close(&id, true) {
+            if let Err(e) = r.close(&id, true, &shares) {
                 eprintln!("yoke: closing the removed project's room: {e}");
             }
             // Its shared links stop working too; one the relay didn't confirm is retried at launch.
             // Like the room's close, this runs while everything is stopped: the person asked for it.
-            if let Err(e) = shares.forget_project(&id, &relay::base(), &relay::clerk_token()) {
+            let removed = item_shares::PROJECT_REMOVED;
+            if let Err(e) =
+                shares.forget_project(&id, &relay::base(), &relay::clerk_token(), removed)
+            {
                 eprintln!("yoke: revoking the removed project's shared links: {e}");
             }
         });
@@ -6898,8 +6901,10 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
 /// `approve`/`discard` (deny) a held message, or `close` the room.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn room_act(
     r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
     streams: StreamsState<'_>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
@@ -6908,11 +6913,12 @@ async fn room_act(
     msg: Option<String>,
 ) -> R<Option<rooms::RoomView>> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
+    let shares = Arc::clone(shares.inner());
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
         if act == "close" {
             end_streams(&streams, &stop, streams.end_project(&id));
-            r.close(&id, false)?;
+            r.close(&id, false, &shares)?;
             return Ok(None);
         }
         r.with(&id, |h, sous, api| match act.as_str() {
