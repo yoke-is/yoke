@@ -2953,6 +2953,8 @@ mod tests {
         let base = format!("http://{}", l.local_addr().unwrap());
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();
         let kept = Arc::clone(&asked);
+        let refused = Arc::new(AtomicBool::new(false));
+        let refuse = Arc::clone(&refused);
         std::thread::spawn(move || {
             for tcp in l.incoming() {
                 let mut tcp = tcp.unwrap();
@@ -2969,7 +2971,8 @@ mod tests {
                         invite("used", false, true),
                     ]});
                     json_reply("200 OK", &list.to_string())
-                } else if request.contains("/invites/bad ") {
+                } else if request.contains("/invites/bad ") && !refuse.swap(true, Ordering::SeqCst)
+                {
                     json_reply("500 Internal Server Error", "{}")
                 } else {
                     json_reply("200 OK", "{}")
@@ -2981,7 +2984,13 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let r = hosting(d.path(), &base);
         r.invite("p", None, None, RoomRole::Viewer, None).unwrap();
-        assert!(r.revoke_all_links("p").is_err(), "one couldn't be closed");
+        let failed = r.revoke_all_links("p").unwrap_err();
+        // The relay's failure, in plain words: no raw status on screen.
+        assert!(
+            failed.starts_with("Sharing didn't work just now."),
+            "{failed}"
+        );
+        assert!(refused.load(Ordering::SeqCst));
         let deleted: Vec<String> = asked
             .lock()
             .unwrap()
@@ -3020,6 +3029,16 @@ mod tests {
                 line("i1", "withdraw", "invite them again"),
                 line("stray", "revoke", "create a new link for this role"),
             ]
+        );
+        // This relay keeps listing all three and now takes every close: each is dropped there
+        // again and counted by kind.
+        let again = r.revoke_all_links("p").unwrap();
+        assert_eq!(
+            again,
+            RevokedAll {
+                links: 1,
+                invites: 2
+            }
         );
     }
 

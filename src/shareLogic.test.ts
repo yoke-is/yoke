@@ -20,8 +20,8 @@ describe("share logic", () => {
     const stay = " People already in the project stay until you remove them.";
     expect(revokedAllNote({ links: 0, invites: 0 })).toBe("Nothing was open, so nothing was revoked.");
     expect(revokedAllNote({ links: 1, invites: 0 })).toBe(`1 secret link revoked. No one else can join with it.${stay}`);
-    expect(revokedAllNote({ links: 0, invites: 1 })).toBe(`1 invite revoked. No one else can join with it.${stay}`);
-    expect(revokedAllNote({ links: 3, invites: 2 })).toBe(`3 secret links and 2 invites revoked. No one else can join with them.${stay}`);
+    expect(revokedAllNote({ links: 0, invites: 1 })).toBe(`1 invite withdrawn. No one else can join with it.${stay}`);
+    expect(revokedAllNote({ links: 3, invites: 2 })).toBe(`3 secret links revoked and 2 invites withdrawn. No one else can join with them.${stay}`);
   });
   it("says who joined, and nothing when the relay couldn't count", () => {
     expect([joinedText(0), joinedText(1), joinedText(4), joinedText(null)]).toEqual(["No one yet", "1 joined", "4 joined", ""]);
