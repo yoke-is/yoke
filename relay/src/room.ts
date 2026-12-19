@@ -172,6 +172,7 @@ interface RoomEnv extends ClerkEnv, PushEnv, InviteEmailEnv, LogEnv {
   NODES?: DurableObjectNamespace<NodeHub>;
   DEPLOY_LOGIN_ORIGIN?: string;
   DIRECTORY: DurableObjectNamespace<Directory>;
+  ROOMS: DurableObjectNamespace<Room>;
 }
 
 /** Invites to an address, one each, until someone Clerk says owns it joins. No link lets anyone use one. */
@@ -241,6 +242,9 @@ const JOIN_REQUESTS_TABLE =
 function sealedItem(value: unknown): value is string {
   return typeof value === "string" && value.length >= 38 && value.length % 4 !== 1 && !/[^A-Za-z0-9_-]/.test(value);
 }
+
+/** A project erased with its creator's account. */
+export interface ErasedProject { project: string; name: string | null; people: number }
 
 export class Room extends DurableObject<RoomEnv> {
   private sql: SqlStorage;
@@ -429,6 +433,15 @@ export class Room extends DurableObject<RoomEnv> {
     return member?.admitted === 1 && !!await this.person(user, undefined);
   }
 
+  /** This project as deleting its creator's account would erase it, or null when the server's log
+   *  holds nothing but who joined. `people`: how many others are let in. */
+  async erasedWith(owner: string, room: string): Promise<ErasedProject | null> {
+    if (!this.exists() || this.meta("owner") !== owner || this.meta("kind") !== "project" || this.meta("shares_closed")) return null;
+    if (!this.has("SELECT 1 FROM events LIMIT 0") || !this.sql.exec("SELECT 1 FROM events WHERE kind != 'member' LIMIT 1").toArray().length) return null;
+    const { n } = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM members WHERE admitted = 1 AND id != ?", owner).one();
+    return { project: room, name: this.meta("name") ?? null, people: n };
+  }
+
   /** Account deletion: every item `owner` shared from this room stops being readable, and none can
    *  be shared again, as their access token may outlive the account. */
   async closeItemShares(owner: string): Promise<void> {
@@ -452,7 +465,10 @@ export class Room extends DurableObject<RoomEnv> {
     const owner = this.meta("owner");
     if (!owner) return false;
     if (this.meta("shares_closed")) return true;
-    if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) return false;
+    if (!await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(owner)).accountDeleted()) {
+      // Read again: a deletion that landed while the directory answered counts.
+      return !!this.meta("shares_closed");
+    }
     await this.closeItemShares(owner);
     return true;
   }
@@ -971,7 +987,16 @@ export class Room extends DurableObject<RoomEnv> {
     if (caller instanceof Response) return caller;
     const read = method === "GET" ? null : await jsonWithin<unknown>(request, path === "/import" ? IMPORT_BODY : MAX_BODY);
     if (read instanceof Response) return read;
-    // No await from here on, so a Remove or a new role that landed meanwhile counts.
+    const room = request.headers.get("x-yoke-room");
+    // The header could be anyone's; only this room's own name gives its id.
+    if (room && !this.meta("listed") && !this.meta("shares_closed") && this.access(caller.user) && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) {
+      // Its creator is told what deleting their account erases from their list of rooms, which a
+      // room older than that list isn't in. Nothing is written if it can't be listed.
+      await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(this.meta("owner")!)).noteRoom(room, this.meta("org")!);
+      this.setMeta("listed", "1");
+    }
+    // No await from here on, so a Remove, a new role or the creator's account deletion that landed meanwhile counts.
+    if (this.meta("shares_closed")) return error("not_found", 404);
     const role = this.access(caller.user);
     if (!role) return error("not_member", 403);
     const people = /^\/(invites)(?:\/([0-9a-f]{16}))?$|^\/(members)\/(user_\w+)(\/admit)?$/.exec(path);
