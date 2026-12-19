@@ -417,3 +417,21 @@ it("restores Hide as it was when a change to it fails", async () => {
   await vi.waitFor(() => expect(dialog.textContent).toMatch(/couldn.t change link visibility/i));
   expect(hideBox(dialog)?.checked).toBe(true);
 });
+
+it("says a link for anyone made before Hide sensitive data still shows its text, in place of the checkbox", async () => {
+  const actions = service();
+  const old: Link = { url, visibility: "anyone", hide: false, made_before: true };
+  const dialog = open({ ...item, link: old }, actions);
+  expect(hideBox(dialog)).toBeNull();
+  expect(dialog.textContent).toContain("Made before Hide sensitive data. This link still shows the original text");
+  expect(button(dialog, "Revoke link").disabled).toBe(false);
+  choose(dialog, "members");
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Visibility updated."));
+  expect(dialog.textContent).not.toContain("Made before Hide sensitive data");
+  // Opened to anyone again, it is made again, sealed with Hide.
+  actions.setVisibility.mockImplementationOnce(async (_l, visibility, hide) => ({ url: `${url}-again`, visibility, hide }));
+  choose(dialog, "anyone");
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Made a new link for this."));
+  expect(dialog.textContent).not.toContain("Made before Hide sensitive data");
+  expect(hideBox(dialog)?.checked).toBe(true);
+});

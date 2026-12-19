@@ -966,6 +966,13 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .stop-bar .stop-error { font-weight: 600; }
 /* Plan-limit banner: blue from 80%, yellow from 90%, red from 95% (src/limitBannerLogic.ts). */
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Links for anyone made before Hide sensitive data (src/components/madeBeforeHide.ts). */
+.made-before-bar { padding: 8px 16px; font-size: 13px; line-height: 1.4; display: flex; flex-direction: column; gap: 4px; border-bottom: 1px solid var(--rule); background: #fff4d6; color: #5c4300; }
+.made-before-bar p { margin: 0; overflow-wrap: anywhere; }
+.made-before-head { display: flex; align-items: center; gap: 12px; font-weight: 600; }
+.made-before-row { display: flex; align-items: center; gap: 12px; }
+.made-before-row > span { min-width: 0; overflow-wrap: anywhere; }
+.made-before-bar button.link { color: inherit; font-weight: 600; }
 .limit-bar { padding: 8px 16px; font-size: 13px; line-height: 1.4; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--rule); }
 .limit-main, .limit-moved { display: flex; align-items: center; gap: 12px; }
 .limit-bar .limit-move { margin-left: auto; flex: none; }

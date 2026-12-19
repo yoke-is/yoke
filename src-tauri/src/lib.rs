@@ -309,6 +309,7 @@ const HOST_ONLY: &[&str] = &[
     "item_share_members_apart",
     "item_share_revoke",
     "item_share_visibility",
+    "item_shares_made_before",
     "jobs_accept",
     "jobs_start_over",
     "kitchens_overview",
@@ -6141,6 +6142,17 @@ async fn item_share_get(
     .await
 }
 
+/// The links for anyone made before Hide sensitive data that still show their item's original
+/// text, across every project, for the host to revoke. Reads only this Mac's saved links.
+#[tauri::command]
+async fn item_shares_made_before(
+    r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
+) -> R<Vec<item_shares::MadeBefore>> {
+    let shares = Arc::clone(shares.inner());
+    on_rooms(r, move |_| shares.made_before()).await
+}
+
 /// Whether the project's links go to a room apart from its own, one only its owner is in.
 #[tauri::command]
 async fn item_share_members_apart(r: RoomsState<'_>, id: String) -> R<bool> {
@@ -8003,6 +8015,7 @@ pub fn run() {
             item_share_create,
             item_share_visibility,
             item_share_revoke,
+            item_shares_made_before,
             room_owned,
             room_delete,
             room_invite,

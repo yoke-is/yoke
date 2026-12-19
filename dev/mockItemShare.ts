@@ -36,7 +36,7 @@ export function itemShareMock(command: string, raw: unknown): SecretShareLink | 
       // As the Mac does: a message's link sealed again for anyone is a new link.
       const again = target.kind === "message" && visibility === "anyone" && (current.visibility !== visibility || current.hide !== hide);
       const url = again ? current.url.replace(/\/[0-9a-f]{32}#/, `/${randomHex()}#`) : current.url;
-      const link = { ...current, url, visibility, hide };
+      const link: SecretShareLink = { ...current, url, visibility, hide, made_before: current.made_before && !again && visibility === "anyone" };
       links.set(key, link);
       return link;
     }
@@ -46,4 +46,21 @@ export function itemShareMock(command: string, raw: unknown): SecretShareLink | 
     default:
       throw new Error(`mock: unknown item share command ${command}`);
   }
+}
+
+/** The mock's links made before Hide sensitive data, as the Mac lists them; with a project, a
+ *  message link and a task link of it are seeded once, as an older Mac left them. */
+let seeded = false;
+export function madeBeforeMock(project: string | null) {
+  if (project && !seeded) {
+    seeded = true;
+    const room = rooms.get(project) ?? randomHex();
+    rooms.set(project, room);
+    for (const [kind, id] of [["message", "01MADEBEFORE0000000000HIDE"], ["task", "yoke-mb1"]])
+      links.set(JSON.stringify([project, kind, id]), { url: `https://yoke.is/s/${room}/${randomHex()}#k=older`, visibility: "anyone", hide: false, made_before: true });
+  }
+  return [...links].filter(([, l]) => l.made_before && l.visibility === "anyone").map(([key]) => {
+    const [id, kind, target] = JSON.parse(key) as [string, string, string];
+    return { project: id, target: { kind, id: target } };
+  });
 }

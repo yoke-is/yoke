@@ -14,6 +14,8 @@ export type SecretShareLink = Readonly<{
   /** Hide sensitive data, as the link was last made or changed with. */
   hide?: boolean;
   pending?: "visibility" | "revoke";
+  /** Made for anyone before Hide sensitive data: its page still shows the original text. */
+  made_before?: boolean;
 }>;
 
 /** An item's copy options appear only when given: a message has them, tasks and epics share just the link. */
@@ -59,6 +61,8 @@ function rememberVisibility(visibility: SecretLinkVisibility, version: number) {
  *  true once that address is on the clipboard. */
 export type SecretShareOpening = { create?: boolean; made?: (url: string | null) => void; copied?: Promise<boolean> };
 
+export const MADE_BEFORE_HIDE = "Made before Hide sensitive data. This link still shows the original text: revoke it to stop that.";
+
 /** An action that ended well and has already said so in the status line. */
 class Settled extends Error {}
 
@@ -76,6 +80,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     h("option", { value: "members" }, item.membersApart ? "Only you" : "Project members"));
   const status = h("p", { role: "status", "aria-atomic": "true", class: "secret-share-status" });
   const hiding = hideSensitiveControl((next) => change(visibility, next));
+  const madeBefore = h("p", { class: "made-before-hide" }, MADE_BEFORE_HIDE);
   const address = h("input", { "aria-label": "Secret link", readonly: "", type: "url" });
   const noLink = h("span", { class: "secret-share-muted" }, "No link yet");
   const linkLabel = document.createTextNode("Create link");
@@ -210,9 +215,13 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
 
   function refresh() {
     select.value = visibility;
-    // Not offered to members, who see everything in the app already: not greyed, not there.
-    if (!hideSensitiveShown(visibility)) hiding.element.remove();
+    // Not offered to members, who see everything in the app already: not greyed, not there. A link
+    // sealed before it existed says so instead, since ticking it couldn't hide what it already shows.
+    const before = !!link?.made_before && hideSensitiveShown(visibility);
+    if (!hideSensitiveShown(visibility) || before) hiding.element.remove();
     else if (!hiding.element.isConnected) description.after(hiding.element);
+    if (!before) madeBefore.remove();
+    else if (!madeBefore.isConnected) description.after(madeBefore);
     hiding.input.checked = hide;
     hiding.input.disabled = busy || !!link?.pending;
     const pending = link?.pending;

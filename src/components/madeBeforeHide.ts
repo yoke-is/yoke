@@ -1,0 +1,104 @@
+// Links for anyone made before Hide sensitive data still show their item's original text: a
+// message's link is never sealed again, nor one whose item is gone. One notice above the window
+// lists them, each with Revoke; nothing is revoked until the host presses it. The core lists them
+// (`Shares::made_before` in item_shares.rs).
+
+import { call, render, state } from "../app";
+import { controlContext, withContext } from "../context";
+import { button, h } from "../dom";
+import type { UiError } from "../logic";
+import { beadLabel } from "../boardLogic";
+import { closeControl, forgetBanner, isClosed } from "./bannerClose";
+
+export interface MadeBefore {
+  project: string;
+  target: { kind: "message" | "task" | "epic"; id: string };
+}
+
+const SLOT = "made-before-hide";
+/** What the Mac listed; undefined until read, null after a read failed. */
+let list: MadeBefore[] | null | undefined;
+let reading = false;
+const revoking = new Set<string>();
+let note: string | null = null;
+
+const keyOf = (l: MadeBefore) => `${l.project} ${l.target.kind} ${l.target.id}`;
+const said = (e: unknown, otherwise: string) => (e as UiError | null)?.message || otherwise;
+
+/** Read the list again: after a revoke, or a link changed in the Share dialog. */
+export async function rereadMadeBefore() {
+  if (reading) return;
+  reading = true;
+  try {
+    list = (await call<MadeBefore[]>("item_shares_made_before")) ?? [];
+    if (!list.length) forgetBanner(SLOT);
+  } catch {
+    // A list on screen stays; a window that can't read it (a guest's) shows nothing.
+    if (list === undefined) list = null;
+  } finally {
+    reading = false;
+  }
+  render();
+}
+
+async function revoke(l: MadeBefore) {
+  const key = keyOf(l);
+  if (revoking.has(key)) return;
+  revoking.add(key);
+  note = null;
+  render();
+  try {
+    await call("item_share_revoke", { id: l.project, target: l.target });
+    note = "Revoked. That link no longer opens.";
+  } catch (e) {
+    note = said(e, "Couldn't revoke that link.");
+  } finally {
+    revoking.delete(key);
+    void rereadMadeBefore();
+  }
+}
+
+/** What the row calls the item: its kind and short id, in the project it was shared from. */
+export function madeBeforeLabel(l: MadeBefore, projectName: string | undefined): string {
+  const { kind, id } = l.target;
+  const item = kind === "message" ? `message msg-${id.split("#")[0].slice(-7)}` : beadLabel(id, kind === "epic");
+  return `${projectName ?? "A removed project"}: ${item}`;
+}
+
+/** The notice, while any such link is left and the host hasn't closed it for this list. */
+export function madeBeforeBar(): HTMLElement | null {
+  if (list === undefined && !reading) void rereadMadeBefore();
+  if (!list?.length) return note ? h("div", { class: "made-before-bar", role: "status" }, h("p", {}, note), closeNote()) : null;
+  const message = list.map(keyOf).sort().join("\n");
+  if (isClosed(SLOT, message)) return null;
+  const n = list.length;
+  const lead = n === 1
+    ? "This link was made before Hide sensitive data and still shows its original text to anyone who has it."
+    : `These ${n} links were made before Hide sensitive data and still show their original text to anyone who has them.`;
+  return h(
+    "div",
+    { class: "made-before-bar", role: "region", "aria-label": "Links made before Hide sensitive data" },
+    h("div", { class: "made-before-head" }, h("p", {}, lead, " Revoke any you no longer want open."), closeControl(SLOT, message, "Close this notice")),
+    ...list.map((l) => {
+      const name = state.projects.find((p) => p.id === l.project)?.name;
+      const label = madeBeforeLabel(l, name);
+      const busy = revoking.has(keyOf(l));
+      const go = withContext(button(busy ? "Revoking…" : "Revoke", () => void revoke(l), "link"), controlContext(`Revoke the link to ${label}`));
+      (go as HTMLButtonElement).disabled = busy;
+      return h("div", { class: "made-before-row" }, h("span", { title: l.target.id }, label), go);
+    }),
+    note ? h("p", { role: "status" }, note) : null,
+  );
+}
+
+function closeNote() {
+  return button("OK", () => ((note = null), render()), "link");
+}
+
+/** Forget what was read (tests). */
+export function forgetMadeBefore() {
+  list = undefined;
+  reading = false;
+  revoking.clear();
+  note = null;
+}
