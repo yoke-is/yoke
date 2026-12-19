@@ -874,3 +874,25 @@ fn an_agent_cant_use_the_apps_socket() {
     let r = c.ask("x4", "node.status", json!({}));
     assert_eq!(body(&r)["stopped"], true);
 }
+
+#[test]
+fn nothing_from_a_start_can_pass_as_a_flag() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    for (k, v) in [
+        ("name", "-x"),
+        ("model", "--dangerously-skip-permissions"),
+        ("effort", "a b"),
+    ] {
+        let mut p = json!({"name": "a", "project": "p1", "folder": home.path(), "prompt": "w"});
+        p[k] = v.into();
+        let r = c.ask(&format!("f-{k}"), "agent.start", p);
+        assert_eq!(body(&r)["ok"], false, "{k}: {r:?}");
+    }
+    let ok = json!({"name": "a", "project": "p1", "folder": home.path(), "prompt": "w",
+                    "model": "claude-opus-4.1", "effort": "high"});
+    assert_eq!(body(&c.ask("f-ok", "agent.start", ok))["ok"], true);
+    c.ask("s", "stop", json!({}));
+}

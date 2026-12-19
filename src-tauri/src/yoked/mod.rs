@@ -66,14 +66,22 @@ pub fn run(
             stop_agent(shared, agent)
         }
         "stop" => {
-            let (state, text) = server::run("stop", shared.kitchen.as_ref());
+            // The node's own agents first, all at once, so one slow to exit holds up no other.
             let running = shared.lock().agents.running();
-            let mut left = Vec::new();
-            for a in &running {
-                if let (State::Failed, _) = stop_agent(shared, &a.id) {
-                    left.push(a.name.clone());
-                }
-            }
+            // one-shot: one scoped thread per agent, all joined before the scope ends.
+            let left: Vec<String> = std::thread::scope(|scope| {
+                let ending: Vec<_> = running
+                    .iter()
+                    .map(|a| (a, scope.spawn(|| stop_agent(shared, &a.id).0)))
+                    .collect();
+                ending
+                    .into_iter()
+                    .filter_map(|(a, h)| {
+                        (!matches!(h.join(), Ok(State::Done))).then(|| a.name.clone())
+                    })
+                    .collect()
+            });
+            let (state, text) = server::run("stop", shared.kitchen.as_ref());
             if left.is_empty() {
                 let text = format!("{text} Stopped {} agents.", running.len());
                 (state, text)
