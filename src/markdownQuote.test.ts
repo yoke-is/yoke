@@ -71,12 +71,22 @@ describe("where a draft's quotes are", () => {
       ["marker", "> "],
     ]);
   });
-  it("show code only within one quote line, as the sent message does", () => {
+  it("find a quote's code as the sent message does, on its words without the markers", () => {
     const code = (s: string) => codeRanges(s).filter((r) => r.kind === "code").map((r) => s.slice(r.start, r.end));
     expect(code("> run `npm test` now")).toEqual(["npm test"]);
+    // Across the quote's edge: the quote ends the paragraph, so no code either side.
     expect(code("`foo\n> bar`")).toEqual([]);
-    expect(code("> `a\n> b`")).toEqual([]);
     expect(code("> quoted\nthen `ls`")).toEqual(["ls"]);
+    // Over two quote lines: one span once sent, drawn around the marker between them.
+    expect(code("> `a\n> b`")).toEqual(["a\n", "b"]);
+    // A fence in a quote is a code block there, as once sent.
+    expect(code("> ```\n> use `x`\n> ```")).toEqual(["use `x`\n"]);
+  });
+  it("agree with the sent message on which quoted words are code", () => {
+    const codeShown = (s: string) => codeRanges(s).some((r) => r.kind === "code");
+    const sentCode = (blocks: ReturnType<typeof parseMarkdown>): boolean =>
+      blocks.some((b) => b.kind === "code" || (b.kind === "quote" && sentCode(b.blocks)) || (b.kind === "p" && b.inline.some((x) => x.kind === "code")));
+    for (const s of ["> `a\n> b`", "`foo\n> bar`", "> ```\n> x\n> ```", "> > `deep`", "> plain\n`ls`", "> a ` b"]) expect(codeShown(s), s).toBe(sentCode(parseMarkdown(s)));
   });
   it("skip > lines in fenced code", () => {
     expect(show("```\n> code\n```\n> real")).toEqual([["quote", "> real"], ["marker", "> "]]);

@@ -185,7 +185,7 @@ export type CodeRange = { start: number; end: number; kind: "tick" | "code" };
  * between, to the end when it never closes) and each inline code span, found in each paragraph the
  * way {@link parseInline} finds them: escapes skipped, a run of backticks closed by the next run of its length.
  */
-export function codeRanges(text: string): CodeRange[] {
+export function codeRanges(text: string, depth = 0): CodeRange[] {
   const out: CodeRange[] = [];
   const add = (start: number, end: number, kind: CodeRange["kind"]) => {
     if (end > start) out.push({ start, end, kind });
@@ -220,18 +220,38 @@ export function codeRanges(text: string): CodeRange[] {
     }
     para = null;
   };
+  const lines = text.split("\n");
   let start = 0;
-  for (const line of text.split("\n")) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
     const end = start + line.length;
     // A block's lines take their line breaks, so the block draws as one piece.
     const withBreak = Math.min(end + 1, text.length);
-    const quote = !fence && QUOTE.test(line);
-    if (quote) {
-      // A quote line is a paragraph of its own here: the sent message reads its words without the
-      // markers, so a code span reaching over a quote's edge or its markers doesn't show as one.
+    if (!fence && depth < QUOTE_DEPTH && QUOTE.test(line)) {
+      // A quote's code is found as the sent message finds it, in its words without their markers,
+      // and each stretch is then put back where those words sit in the draft.
       flush();
-      para = { start, end };
-      flush();
+      const parts: { from: number; at: number; length: number }[] = [];
+      let inner = "";
+      for (; i < lines.length && QUOTE.test(lines[i] ?? ""); i++) {
+        const quoted = lines[i] ?? "";
+        const marker = QUOTE.exec(quoted)?.[0].length ?? 0;
+        if (parts.length) inner += "\n";
+        parts.push({ from: inner.length, at: start + marker, length: quoted.length - marker });
+        inner += quoted.slice(marker);
+        start += quoted.length + 1;
+      }
+      i--;
+      for (const r of codeRanges(inner, depth + 1)) {
+        for (const [n, part] of parts.entries()) {
+          // A part's line break, when another line follows, is drawn with it.
+          const to = part.from + part.length + (n < parts.length - 1 ? 1 : 0);
+          const from = Math.max(r.start, part.from);
+          const until = Math.min(r.end, to);
+          if (until > from) add(part.at + from - part.from, part.at + until - part.from, r.kind);
+        }
+      }
+      continue;
     } else if (fence) {
       const closes = closesCodeFence(line, fence);
       add(start, closes ? end : withBreak, closes ? "tick" : "code");

@@ -33,7 +33,8 @@ try {
     const sent = page.locator('.msg.me').filter({ hasText: below });
     await page.locator('.vc-send').click();
     await sent.last().waitFor();
-    const body = sent.last().locator('.md-quote').locator('xpath=..');
+    assert.equal(await sent.last().locator('.md-quote').count(), 1, `${name}: one quote in the sent message`);
+    const body = sent.last().locator('.md-quote').first().locator('xpath=..');
     const drawn = await body.evaluate((b) => [...b.children].map((e) => e.tagName.toLowerCase()).filter((t) => t === 'p' || t === 'blockquote'));
     console.log(name, drawn);
     assert.deepEqual(drawn, ['p', 'blockquote', 'p'], `${name}: own words, one quote, own words`);
