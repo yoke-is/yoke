@@ -341,9 +341,11 @@ impl agents::Tools for NodeTools {
     /// start budget.
     fn start(&self, by: &Agent, id: &str, name: &str, prompt: &str) -> Result<String, String> {
         let id = format!("{}-{id}", by.id);
-        let taken = {
+        let (taken, level) = {
             let s = self.0.lock();
-            if s.agents.get(&id).is_some() {
+            // The Concierge's level as the node holds it now, not as it was when it connected.
+            let level = s.agents.get(&by.id).and_then(|a| a.autonomy);
+            let taken = if s.agents.get(&id).is_some() {
                 // Sent again: answered as before, below, without spending the budget again.
                 None
             } else {
@@ -356,7 +358,8 @@ impl agents::Tools for NodeTools {
                     here,
                     live.len(),
                 )?)
-            }
+            };
+            (taken, level)
         };
         let params = json!({
             "name": name,
@@ -365,7 +368,7 @@ impl agents::Tools for NodeTools {
             "runtime": by.runtime,
             "prompt": prompt,
             // At the Concierge's own level, so its agent can do no more than it.
-            "autonomy": by.autonomy,
+            "autonomy": level,
         });
         let Value::Object(params) = params else {
             unreachable!()

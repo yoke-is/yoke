@@ -1256,6 +1256,63 @@ fn a_slow_sign_in_check_doesnt_hold_the_concierges_connection() {
 }
 
 #[test]
+fn a_concierges_agent_starts_at_the_level_the_node_holds_for_it_now() {
+    use crate::risk::Autonomy;
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("claude"), SLOW_SIGN_IN_CLAUDE).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("c");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("concierge.txt"), "\n").unwrap();
+    let mut c = Client::connected(&n);
+    let r = c.ask(
+        "con",
+        "agent.start",
+        json!({"name": "concierge", "project": "p1", "folder": work, "prompt": "lead",
+               "role": "concierge", "autonomy": "yolo"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    file_when_written(&work.join("asked.txt"));
+    // The person lowers it while it runs: its next agent gets no more than that.
+    n.shared
+        .lock()
+        .agents
+        .set_autonomy("con", Autonomy::Senior)
+        .unwrap();
+    fs::write(work.join("go.txt"), "").unwrap();
+    file_when_written(&work.join("answers.txt"));
+    let until = Instant::now() + Duration::from_secs(10);
+    while fs::read_to_string(work.join("answers.txt"))
+        .unwrap()
+        .lines()
+        .count()
+        < 2
+        && Instant::now() < until
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let list = body(&c.ask("l", "agent.list", json!({})));
+    c.ask("s", "stop", json!({}));
+    let helper = list["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "helper")
+        .cloned()
+        .unwrap_or_else(|| panic!("no helper: {list}"));
+    assert_eq!(helper["autonomy"], "senior", "{list}");
+}
+
+#[test]
 fn only_teammate_and_above_let_a_concierge_start_an_agent() {
     use crate::risk::Autonomy;
     let allowed: Vec<bool> = Autonomy::ALL
