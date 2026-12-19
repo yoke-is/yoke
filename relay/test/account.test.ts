@@ -200,6 +200,23 @@ describe("DELETE /api/account", () => {
       expect(await tables(r)).toEqual([]);
     });
 
+    it("don't make the log again for a write already under way when the account goes", async () => {
+      const r = await owned();
+      const read = await logged(r);
+      let send!: ReadableStreamDefaultController<Uint8Array>;
+      const body = new ReadableStream<Uint8Array>({ start: (c) => { send = c; } });
+      const writing = r.stub.fetch("https://relay.test/project/messages", {
+        method: "POST", headers: { authorization: `Bearer ${bearer}` }, body, duplex: "half",
+      } as RequestInit);
+      // The write is past its first check and waits for its body.
+      send.enqueue(new TextEncoder().encode(JSON.stringify({ id: crypto.randomUUID(), text: "said too late" })));
+      expect((await call()).status).toBe(204);
+      send.close();
+      expect((await writing).status).toBe(404);
+      expect(await read()).toBe(404);
+      expect(await tables(r)).toEqual([]);
+    });
+
     it("erase the server log of a room the directory doesn't list, the first time it is asked for", async () => {
       const r = await owned({ claim: false });
       const read = await logged(r);

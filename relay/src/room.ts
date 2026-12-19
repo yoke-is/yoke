@@ -778,6 +778,8 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** The project's log, made when the project first uses it. */
   private get log(): ProjectLog {
+    // Erased with its creator's account, it is never made again, even by a request already under way.
+    if (this.meta("shares_closed")) throw new Refused("not_found", 404);
     return (this.projectLog ??= new ProjectLog(this.ctx.storage, this.env, this.meta("owner")!, (event) => this.tell(event)));
   }
 
