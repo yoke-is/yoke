@@ -690,3 +690,27 @@ it("the cleanup after each test destroys a composer the test left running", asyn
   // Destroyed, it can't start a reply, so a late tick has nothing to render.
   expect(vc.controller.canStartAutomaticReply()).toBe(false);
 });
+
+describe("Push to talk names its key as a pill", () => {
+  const pill = (node: Element) => node.querySelector("kbd.kbd-pill")?.textContent;
+  afterEach(() => localStorage.removeItem("yoke.voice.talkKey"));
+
+  it("the mode button and the hint read '[Fn] to talk', without the word Push", async () => {
+    const { vc } = await mount("ptt");
+    const button = vc.el.querySelector('.vc-modes button[data-mode="ptt"]')!;
+    const hint = vc.el.querySelector(".vc-state")!;
+    expect(pill(button)).toBe("Fn");
+    expect(button.textContent).toBe("Fn to talk");
+    expect(pill(hint)).toBe("Fn");
+    expect(hint.textContent).toBe("Fn to talk");
+    expect(vc.el.querySelector(".vc-row")!.textContent).not.toMatch(/Push/);
+  });
+
+  it("both follow the key chosen in Settings", async () => {
+    const { vc } = await mount("ptt");
+    localStorage.setItem("yoke.voice.talkKey", "MetaLeft");
+    document.dispatchEvent(new Event("yoke:talk-key-changed"));
+    expect(pill(vc.el.querySelector('.vc-modes button[data-mode="ptt"]')!)).toBe("left ⌘");
+    expect(vc.el.querySelector(".vc-state")!.textContent).toBe("left ⌘ to talk");
+  });
+});

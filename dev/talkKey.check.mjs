@@ -21,13 +21,21 @@ try {
     await open();
     const bar = page.locator('.vc', { hasText: /to talk/ }).first();
     await bar.waitFor();
-    return (await bar.textContent()).match(/Hold [^.]*? to talk/)?.[0];
+    const hint = bar.locator('.vc-state');
+    const button = bar.locator('.vc-modes button[data-mode="ptt"]');
+    // The key is a pill in both, and Push is gone from the prompt bar.
+    assert.equal(await hint.locator('kbd.kbd-pill').textContent(), await button.locator('kbd.kbd-pill').textContent());
+    assert.doesNotMatch(await bar.locator('.vc-row').textContent(), /Push/);
+    assert.equal(await button.textContent(), await hint.textContent());
+    return hint.textContent();
   };
+  const shootBar = (name) => page.locator('.vc', { hasText: /to talk/ }).first().screenshot({ path: `${out}/${name}` });
 
   await open();
   await page.evaluate(() => localStorage.removeItem('yoke.voice.talkKey'));
-  assert.equal(await caption(), 'Hold Fn to talk');
+  assert.equal(await caption(), 'Fn to talk');
   await page.screenshot({ path: `${out}/1-composer-fn.png` });
+  await shootBar('1b-prompt-bar-fn.png');
 
   await openSettings(page);
   await page.locator('nav.settings-nav').getByRole('button', { name: 'Push to talk' }).click();
@@ -41,8 +49,9 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem('yoke.voice.talkKey')), 'MetaLeft');
   await section.screenshot({ path: `${out}/3-setting-left-command.png` });
 
-  assert.equal(await caption(), 'Hold left ⌘ to talk');
+  assert.equal(await caption(), 'left ⌘ to talk');
   await page.screenshot({ path: `${out}/4-composer-left-command.png` });
+  await shootBar('4b-prompt-bar-left-command.png');
   await openSettings(page);
   await page.locator('nav.settings-nav').getByRole('button', { name: 'Push to talk' }).click();
   assert.equal(await page.locator('section[aria-label="Push to talk"]').getByLabel('Key to hold').inputValue(), 'MetaLeft', 'the choice stays picked');
