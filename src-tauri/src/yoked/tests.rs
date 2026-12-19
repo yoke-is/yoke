@@ -1075,12 +1075,12 @@ fn agents_path_drops_relative_entries() {
 #[test]
 fn agents_shell_is_the_accounts_when_shell_is_unset() {
     assert_eq!(super::agents_shell(Some("/bin/bash".into())), "/bin/bash");
-    let account = crate::terminal::account_shell().expect("this account has a login shell");
-    assert_eq!(super::agents_shell(None), account.to_string_lossy());
-    assert_eq!(
-        super::agents_shell(Some(String::new())),
-        account.to_string_lossy()
-    );
+    // An account with no login shell in its password entry, as some CI users have, gets none.
+    let account = crate::terminal::account_shell()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    assert_eq!(super::agents_shell(None), account);
+    assert_eq!(super::agents_shell(Some(String::new())), account);
 }
 
 /// A process leading its own session, not this test's child (as an agent from before a restart
