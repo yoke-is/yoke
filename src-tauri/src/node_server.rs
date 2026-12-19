@@ -11,6 +11,7 @@ use std::time::Duration;
 pub struct Mac {
     pub id: String,
     pub name: String,
+    #[serde(default)]
     pub online: bool,
     /// When it last pinged or connected, in ms, if ever.
     pub seen: Option<u64>,
@@ -52,7 +53,10 @@ pub struct Live<'a> {
 
 impl Ends for Live<'_> {
     fn challenge(&self) -> Result<String, String> {
-        let v = answer(request("POST", self.base, "/api/nodes/challenge", self.token)?.call())?;
+        let v = answer(
+            request("POST", self.base, "/api/nodes/challenge", self.token)?.call(),
+            FAILED,
+        )?;
         v["nonce"]
             .as_str()
             .map(str::to_string)
@@ -65,13 +69,19 @@ impl Ends for Live<'_> {
         let body =
             crate::node_local::ask(&dir, "node.pair", json!({"user": user, "nonce": nonce}))?;
         let text = body.get("result").and_then(Value::as_str).unwrap_or("");
-        serde_json::from_str(text).map_err(|_| FAILED.into())
+        serde_json::from_str::<Value>(text)
+            .ok()
+            .filter(Value::is_object)
+            .ok_or_else(|| FAILED.into())
     }
 
     fn register(&self, signed: &Value, nonce: &str) -> Result<String, String> {
         let mut body = signed.clone();
         body["nonce"] = nonce.into();
-        let v = answer(request("POST", self.base, "/api/nodes", self.token)?.send_json(body))?;
+        let v = answer(
+            request("POST", self.base, "/api/nodes", self.token)?.send_json(body),
+            FAILED,
+        )?;
         v["node"]["id"]
             .as_str()
             .map(str::to_string)
@@ -90,11 +100,29 @@ impl Ends for Live<'_> {
     }
 }
 
-/// Note a pairing in `node-pairing.jsonl` in the app's folder: when, which node, and which
-/// person, never a key or signature.
-pub fn record(dir: &std::path::Path, user: &str, node: &str) -> std::io::Result<()> {
+/// Undo of [`pair`]: the server revokes this Mac's node key and the node forgets the server,
+/// making a new key, since the server never takes a revoked one again. Pairing again works.
+pub fn unpair(base: &str, token: &str, home: &std::path::Path, node: &str) -> Result<(), String> {
+    if !node.starts_with("n-")
+        || node.len() != 18
+        || !node[2..].bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(NOT_UNPAIRED.into());
+    }
+    answer(
+        request("DELETE", base, &format!("/api/nodes/{node}"), token)?.call(),
+        NOT_UNPAIRED,
+    )?;
+    let dir = crate::yoked::contract::dir(home);
+    crate::node_local::ask(&dir, "node.unpaired", json!({})).map(|_| ())
+}
+
+/// Note a pairing or unpairing in `node-pairing.jsonl` in the app's folder: when, which node,
+/// and which person, never a key or signature.
+pub fn record(dir: &std::path::Path, action: &str, user: &str, node: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let line = json!({"at": crate::yoked::log::now_secs(), "action": "paired", "user": user, "node": node});
+    let line =
+        json!({"at": crate::yoked::log::now_secs(), "action": action, "user": user, "node": node});
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -102,9 +130,12 @@ pub fn record(dir: &std::path::Path, user: &str, node: &str) -> std::io::Result<
     writeln!(f, "{line}")
 }
 
-/// The person's Macs, newest pairing first, revoked ones left out; `this_node` marks this Mac's.
+/// The person's Macs, as the server lists them, revoked ones left out; `this_node` marks this Mac's.
 pub fn macs(base: &str, token: &str, this_node: Option<&str>) -> Result<Vec<Mac>, String> {
-    let v = answer(request("GET", base, "/api/nodes", token)?.call())?;
+    let v = answer(
+        request("GET", base, "/api/nodes", token)?.call(),
+        UNREADABLE,
+    )?;
     listed(&v, this_node)
 }
 
@@ -132,38 +163,49 @@ fn request(method: &str, base: &str, path: &str, token: &str) -> Result<ureq::Re
         .set("Authorization", &format!("Bearer {token}")))
 }
 
-fn answer(r: Result<ureq::Response, ureq::Error>) -> Result<Value, String> {
+/// The server's answer, or fixed words for why there is none: `failed` for anything unnamed.
+fn answer(r: Result<ureq::Response, ureq::Error>, failed: &str) -> Result<Value, String> {
     match r {
         Ok(r) => serde_json::from_reader(std::io::Read::take(r.into_reader(), 256 * 1024))
-            .map_err(|_| FAILED.into()),
+            .map_err(|_| failed.into()),
         Err(ureq::Error::Status(status, r)) => {
             let body = std::io::Read::take(r.into_reader(), 4096);
             let code = serde_json::from_reader::<_, Value>(body).ok();
-            Err(
-                match (status, code.as_ref().and_then(|v| v["error"].as_str())) {
-                    (401, _) => SIGN_IN_AGAIN,
-                    (429, _) => TOO_MANY,
-                    (409, Some("key_revoked")) => KEY_REVOKED,
-                    (409, Some("too_many_nodes")) => TOO_MANY_MACS,
-                    (404 | 405, _) => NOT_YET,
-                    _ => FAILED,
-                }
-                .into(),
+            Err(refusal(
+                status,
+                code.as_ref().and_then(|v| v["error"].as_str()),
+                failed,
             )
+            .into())
         }
         Err(ureq::Error::Transport(_)) => Err(UNREACHABLE.into()),
     }
 }
 
+/// The words for a refusal with HTTP `status` and the server's error `code`.
+fn refusal<'a>(status: u16, code: Option<&str>, failed: &'a str) -> &'a str {
+    match (status, code) {
+        (401, _) => SIGN_IN_AGAIN,
+        (429, _) => TOO_MANY,
+        (409, Some("key_revoked")) => KEY_REVOKED,
+        (409, Some("too_many_nodes")) => TOO_MANY_MACS,
+        (404 | 405, Some("not_found") | None) => NOT_YET,
+        _ => failed,
+    }
+}
+
 const FAILED: &str = "Yoke couldn't pair this Mac. Try again.";
 const UNREADABLE: &str = "Yoke couldn't read your list of Macs. Try again.";
+const NOT_UNPAIRED: &str = "Yoke couldn't unpair this Mac. Try again.";
+/// What the app says when the person's sign-in can't be had.
+pub const SIGN_IN_FIRST: &str = "Sign in to Yoke first, then try again.";
 const UNREACHABLE: &str = "Yoke couldn't reach its server. Check your connection and try again.";
 const SIGN_IN_AGAIN: &str =
     "Yoke's server didn't accept your sign-in. Sign out, sign in again, then try again.";
 const TOO_MANY: &str = "Too many tries. Wait a minute, then try again.";
-const KEY_REVOKED: &str = "This Mac's node key was revoked, so it can't pair again with it.";
+const KEY_REVOKED: &str = "This Mac's node key was revoked. Unpair this Mac, then pair it again.";
 const TOO_MANY_MACS: &str = "Your account has as many Macs paired as it can hold.";
-const NOT_YET: &str = "Yoke's server doesn't pair Macs yet.";
+const NOT_YET: &str = "Yoke's server doesn't keep a list of Macs yet.";
 
 #[cfg(test)]
 mod tests {
@@ -230,6 +272,53 @@ mod tests {
             2,
             "nothing goes to the server unconfirmed"
         );
+    }
+
+    #[test]
+    fn refusals_are_told_in_fixed_words_that_fit_what_was_asked() {
+        assert_eq!(refusal(401, Some("unauthorized"), FAILED), SIGN_IN_AGAIN);
+        assert_eq!(refusal(429, None, UNREADABLE), TOO_MANY);
+        assert_eq!(refusal(409, Some("key_revoked"), FAILED), KEY_REVOKED);
+        assert_eq!(refusal(409, Some("too_many_nodes"), FAILED), TOO_MANY_MACS);
+        assert_eq!(refusal(404, Some("not_found"), UNREADABLE), NOT_YET);
+        assert_eq!(refusal(404, Some("no_node"), NOT_UNPAIRED), NOT_UNPAIRED);
+        assert_eq!(
+            refusal(500, Some("<script>"), UNREADABLE),
+            UNREADABLE,
+            "a list never says pair"
+        );
+        assert_eq!(refusal(403, Some("bad_signature"), FAILED), FAILED);
+    }
+
+    #[test]
+    fn the_pairing_log_holds_no_key_or_signature() {
+        let dir = tempfile::tempdir().unwrap();
+        record(dir.path(), "paired", "user_a", "n-0123456789abcdef").unwrap();
+        record(dir.path(), "unpaired", "user_a", "n-0123456789abcdef").unwrap();
+        let text = std::fs::read_to_string(dir.path().join("node-pairing.jsonl")).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        for l in &lines {
+            let keys: Vec<&String> = l.as_object().unwrap().keys().collect();
+            assert_eq!(keys, ["action", "at", "node", "user"]);
+        }
+        assert_eq!(lines[1]["action"], "unpaired");
+    }
+
+    #[test]
+    fn unpairing_names_only_a_node_id_and_never_a_plain_server() {
+        let home = tempfile::tempdir().unwrap();
+        for bad in ["../x", "n-xyz", "n-0123456789abcdef/x"] {
+            assert_eq!(
+                unpair("https://yoke.is", "t", home.path(), bad).unwrap_err(),
+                NOT_UNPAIRED
+            );
+        }
+        assert!(request("GET", "http://yoke.is", "/api/nodes", "t").is_err());
+        assert!(request("GET", "http://127.0.0.1:9", "/api/nodes", "t").is_ok());
     }
 
     #[test]
