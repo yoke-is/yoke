@@ -2,8 +2,9 @@
 
 A Cloudflare Worker with one Durable Object per room. It passes sealed frames
 between the host's Yoke app and the people it invited, keeps a short backlog for catch-up,
-and serves the invite page at `/join/<project>/<role>/<room>` and the older `/join/<room>`. It never sees plaintext and never
-talks to kitchen: frame bodies are ciphertext the apps seal with the room key,
+and serves the invite page at `/join/<project>/<role>/<room>` and the older `/join/<room>`. It also keeps a
+project's own log, in plain text, once the host moves the project here ([Project server](#project-server)).
+It never sees a room frame's plaintext and never talks to kitchen: frame bodies are ciphertext the apps seal with the room key,
 which travels only in a reusable link's fragment, or wrapped so that only the invited person
 the host admitted can open it. The two frames that hand it over, an invited person's ask and
 the host's answer, are the only bodies not sealed with it.
@@ -28,7 +29,7 @@ npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
-npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
+npx wrangler deploy --env production   # yoke.is/api/rooms*, /api/projects/*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/account/photo, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
                                        # /signed-in*, /auth-logo.svg, /preview/*, /preview-open/*, /api/preview-*, /api/deploys and /api/deploys/* (see wrangler.toml)
 ```
@@ -421,6 +422,53 @@ future `yjs` client must exchange full state after every `hello`.
 A socket also closes with 4002 when its access token's `exp` passes (reconnect
 with a fresh token), and with 4004 when its cached membership expires and Clerk
 says the person has left the org.
+
+## Project server
+
+A project's log: the one copy of its tasks, which only the server writes. It lives in the
+project's room, so who is let in and what they may do are the room's, checked again after every wait
+on Clerk. Unlike room frames it is plain text the server can read, because people without a Mac read
+it and no Mac need be online to hand them a key. It holds no code. The Mac, iPhone and web apps don't
+use it yet: they still use room frames.
+
+Every route is under `/api/projects/<room id>` and takes a Clerk access token. Any admitted member
+may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer` or `host_only`, 404
+`not_found`.
+
+| Route | Result |
+|---|---|
+| `GET /events?since=<seq>` | `{events, seq, more}`: what happened after `since`, at most 500 events or about 1 MB. Ask again from `seq` while `more` |
+| `GET /tasks`, `GET /tasks/<id>` | `{tasks, seq}`: every task, and the number of the newest event they include. `{task, comments}`: one task, with its comments as events |
+| `POST /tasks` | 201 `{id, seq}`. Takes `title` and any of `description`, `status`, `issue_type`, `priority`, `assignee`, `labels`, `parent`, `dependencies`, `close_reason`, `defer_until`, `rank` |
+| `PATCH /tasks/<id>` | `{id, seq}`. The same fields. With `if_seq`, 409 `changed` unless that is the task's newest change, so two agents can't both claim it |
+| `POST /tasks/<id>/comments` | 201. Takes `text` |
+| `POST /import` | The creator only. Takes `tasks`, at most 200, each with its own `id` and `comments` and, besides the fields above, `created_at`, `created_by`, `updated_at`, `closed_at`. `{imported, skipped}`: a task already here is skipped |
+
+**Moving a project here.** Task writes are 409 `tasks_not_here` until the creator's first import (an empty
+one will do for a new project). That import deletes the sealed `beads` frames the room held, and the room
+refuses new ones (`tasks_on_server`), so there is never a second copy. A project nobody imports stays as
+it was. Nothing moves a project back.
+
+**Writes run once.** Each write's JSON body has an `id` (16 to 64 of `A-Za-z0-9_-`) the client makes up.
+Sent again by the same person it answers as it first did and does nothing; from anyone else it is 409
+`id_used`. A refused write doesn't use up its id. Ids are remembered for `PROJECT_ID_DAYS` (default 14).
+`agent` names which of the person's own agents wrote; the event's `by` is always the signed-in person.
+
+**An event** is `{seq, at, by, agent?, kind, ref, data}`. `seq` only goes up, and a client may see gaps in it. `task`: `ref` is the task
+and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task.
+
+### WebSocket `GET /api/projects/<room id>/ws`
+
+1. Within 5 s, send `{"type":"auth","token":"<Clerk access token>","since":<last seq>}`. The close codes are the
+   room socket's, below.
+2. The server answers `{"type":"hello","member","host","role","admitted"}`. Someone waiting for Admit gets only
+   that until they are let in.
+3. Then each event after `since`, as `{"type":"event",…}`, and at the end of a page either `{"type":"more","seq"}`,
+   which waits for `{"type":"attach"}` before sending the next, or `{"type":"live","seq"}`. Once live, each event is
+   sent as it happens.
+
+Keep the highest `seq` received from an event, `more` or `live`, and reconnect with it. The socket only
+reads; writes go through the routes above.
 
 ## Agent mail (not deployed)
 
