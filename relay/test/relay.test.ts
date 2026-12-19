@@ -2256,10 +2256,13 @@ describe("sockets", () => {
     expect(told.status).toBe(204);
     const about = { v: 1, from: "relay", type: "member", body: "", member: ada.member, email: "ada@example.com", role: "viewer" };
     expect(await host.next()).toMatchObject({ ...about, name: "ADA Lovelace" });
-    // A burst asks Clerk once: a change made straight after waits for a later ask.
-    clerk.orgs.get(r.org)!.get(ada.member)!.first = "Ada B.";
+    // Nothing changed since: nothing more to tell.
     expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token })).status).toBe(204);
     await host.quiet();
+    // A second change straight after, as a photo saved after a name: told too.
+    clerk.orgs.get(r.org)!.get(ada.member)!.photo = "https://img.clerk.com/ada";
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token })).status).toBe(204);
+    expect(await host.next()).toMatchObject({ ...about, name: "ADA Lovelace", photo: "https://img.clerk.com/ada" });
     await ac.quiet();
     // Only someone in the room can ask.
     expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST" })).status).toBe(401);

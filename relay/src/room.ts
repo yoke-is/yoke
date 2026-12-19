@@ -95,8 +95,6 @@ export const MAX_BODY = 256 * 1024;
 const IMPORT_BODY = 2 * 1024 * 1024;
 /** How long a Clerk membership lookup is trusted before it is asked again. */
 export const MEMBER_TTL_MS = 5 * 60 * 1000;
-/** How soon after a member's last `profile-changed` another one asks Clerk again. */
-export const PROFILE_RECHECK_MS = 2_000;
 /** When Clerk can't be reached, how soon an open socket's membership is asked again. */
 export const RETRY_MS = 30 * 1000;
 /** Stored `send` frames a member may have waiting before the host admits them, and key asks at any time. */
@@ -253,8 +251,6 @@ export class Room extends DurableObject<RoomEnv> {
   private seq: number;
   /** The room's tables are known to exist: only destroy() removes them. */
   private made = false;
-  /** When each member last asked, with `profile-changed`, for Clerk to be read again. */
-  private recheckedAt = new Map<string, number>();
   private projectLog?: ProjectLog;
   /** A poke to the members' nodes is due once the write under way is done. */
   private poking = false;
@@ -1589,11 +1585,7 @@ export class Room extends DurableObject<RoomEnv> {
     const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
     if (!token) return error("unauthorized", 401);
     try {
-      // A burst of these asks Clerk once: the ones just after it take the answer it got.
-      const now = Date.now();
-      const fresh = (this.recheckedAt.get(token.user) ?? 0) < now - PROFILE_RECHECK_MS;
-      if (fresh) this.recheckedAt.set(token.user, now);
-      return (await this.person(token.user, token.issuer, fresh)) ? new Response(null, { status: 204 }) : error("not_member", 403);
+      return (await this.person(token.user, token.issuer, true)) ? new Response(null, { status: 204 }) : error("not_member", 403);
     } catch (e) {
       if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
       throw e;
