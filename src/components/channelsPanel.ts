@@ -35,8 +35,10 @@ let editing: { project: string; channel: string; part: Part; pick: Pick; error?:
 let settings: { project: string; channel: string; agents: Pick; people: Pick; error?: string; saving?: boolean } | null = null;
 /** The agents and people the panel last drew for each project, which the settings panel offers. */
 const offered = new Map<string, { cooks: Cooks; people: People }>();
-/** Each project's last change of a channel's agents or people, which Undo sets back. */
-const changed = new Map<string, { channel: string; part: Part; before: string[] | null }>();
+/** Each project's last change of a channel's agents or people (both, from one settings save), which
+ *  Undo sets back. */
+type Change = { channel: string; parts: { part: Part; before: string[] | null }[] };
+const changed = new Map<string, Change>();
 /** A project's agents (not the Concierge), as the agents panel names them. */
 type Cooks = readonly { name: string; label: string }[];
 /** The people admitted to the project's room, by member id and name; `old` when their Yoke can't read
@@ -218,8 +220,9 @@ async function undo(project: string, channel: string) {
 const same = (a: readonly string[] | null, b: readonly string[] | null) => (a === null || b === null ? a === b : a.length === b.length && a.every((x) => b.includes(x)));
 
 /** Make `channel` hold the agents, or be for the people, in `list` (every one when null). `undoing`
- *  sets back the last change, which then has no Undo of its own. */
-async function setPart(project: string, channel: string, part: Part, list: string[] | null, undoing = false, shown = false): Promise<string | null> {
+ *  sets back the last change, which then has no Undo of its own. A change made into `into` joins the
+ *  others of the same save, so one Undo sets them all back. */
+async function setPart(project: string, channel: string, part: Part, list: string[] | null, undoing = false, shown = false, into?: Change): Promise<string | null> {
   problems.delete(project);
   const now = views.get(project)?.channels.find((c) => c.id === channel)?.[part] ?? null;
   // Nothing to change: no log line, and the last real change keeps its Undo.
@@ -232,8 +235,11 @@ async function setPart(project: string, channel: string, part: Part, list: strin
     const r = await call<{ view: unknown; before?: string[] | null }>(part === "agents" ? "channel_agents" : "channel_people", { id: project, channel, ...(list ? { [part]: list } : {}) });
     const view = readChannels(r.view);
     if (view) views.set(project, view);
-    if (undoing) changed.delete(project);
-    else changed.set(project, { channel, part, before: r.before ?? null });
+    if (!undoing) {
+      const change = into ?? { channel, parts: [] };
+      change.parts.push({ part, before: r.before ?? null });
+      changed.set(project, change);
+    }
     editing = null;
   } catch (e) {
     const why = (e as UiError | null)?.message ?? (part === "agents" ? "Couldn't change the channel's agents." : "Couldn't change who the channel is for.");
@@ -245,6 +251,20 @@ async function setPart(project: string, channel: string, part: Part, list: strin
   }
   render();
   return null;
+}
+
+/** Set back each part of the project's last change, the latest first. One that is refused keeps its
+ *  Undo, with the parts before it. */
+async function undoChange(project: string, last: Change) {
+  for (let i = last.parts.length - 1; i >= 0; i--) {
+    const { part, before } = last.parts[i];
+    if (await setPart(project, last.channel, part, before, true)) {
+      if (changed.get(project) === last) changed.set(project, { channel: last.channel, parts: last.parts.slice(0, i + 1) });
+      return;
+    }
+  }
+  if (changed.get(project) === last) changed.delete(project);
+  render();
 }
 
 /** The panel, left of the thread. `turns` and `waiting` (ids of messages waiting on the person)
@@ -285,7 +305,7 @@ export function channelsPanel(p: Project, turns: readonly { id: string; posted?:
     }, `link channel-${part}-edit`) : null;
     const actions = [
       undoable ? button("Undo", () => void undo(p.id, c.id), "link channel-undo") : null,
-      last?.channel === c.id ? button("Undo change", () => void setPart(p.id, c.id, last.part, last.before, true), `link channel-${last.part}-undo`) : null,
+      last?.channel === c.id ? button("Undo change", () => void undoChange(p.id, last), ["link", ...last.parts.map((x) => `channel-${x.part}-undo`)].join(" ")) : null,
       edit("agents", "Agents", roster && (cooks.length > 0 || !!c.agents)),
       edit("people", "People", people.length > 0),
     ].filter((x) => x !== null);
@@ -469,6 +489,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
     // Said only when who can see it really changed before the agents were refused.
     const peopleChange = !same(views.get(p.id)?.channels.find((c) => c.id === now.channel)?.people ?? null, people);
     let savedPeople = false;
+    const change: Change = { channel: now.channel, parts: [] };
     // In the panel while it's open; under the Channels list once it has closed.
     const fail = (why: string) => {
       const said = savedPeople ? `Saved who can see it, but not its agents: ${why}` : why;
@@ -477,7 +498,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
     };
     try {
       for (const [part, list] of parts) {
-        const why = await setPart(p.id, now.channel, part, list, false, true);
+        const why = await setPart(p.id, now.channel, part, list, false, true, change);
         if (why) return fail(why);
         if (part === "people") savedPeople = peopleChange;
       }
