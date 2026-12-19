@@ -534,7 +534,7 @@ describe("a channel's settings panel, when things go wrong", () => {
     await flush();
     drawBoth();
     expect(document.querySelector(".channel-settings-panel")).toBeNull();
-    expect(document.querySelector(".channels .channel-error")?.textContent).toBe("That channel is gone.");
+    expect(document.querySelector(".channels .channel-error")?.textContent).toBe("launch: That channel is gone.");
   });
 
   it("can't make a channel private before anyone is invited", () => {

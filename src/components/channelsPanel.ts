@@ -431,7 +431,8 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
   if (!now) return null;
   // The panel is for the channel it was opened on, while that channel is on screen: another
   // project, another channel (chosen, jumped to or just added) or the channel gone closes it. A
-  // save under way goes on, and says how it went under the Channels list.
+  // save under way goes on, and says how it went under the Channels list. The host's channel list
+  // is only ever replaced by a newer read (views is set, never cleared), so a miss means it's gone.
   const channel = now.project === p.id && !isGuestIn(p.id) && chosen.get(p.id) === now.channel ? channelsOf(p.id).channels.find((c) => c.id === now.channel) : undefined;
   if (!channel) {
     settings = null;
@@ -472,7 +473,7 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
     const fail = (why: string) => {
       const said = savedPeople ? `Saved who can see it, but not its agents: ${why}` : why;
       if (settings === now) now.error = said;
-      else problems.set(p.id, said);
+      else problems.set(p.id, `${channel.name}: ${said}`);
     };
     try {
       for (const [part, list] of parts) {
@@ -481,7 +482,8 @@ export function channelSettingsPanel(p: Project): HTMLElement | null {
         if (part === "people") savedPeople = peopleChange;
       }
       if (settings === now) settings = null;
-    } catch {
+    } catch (e) {
+      console.warn("channel settings save failed", e);
       fail("Couldn't save the channel's settings.");
     } finally {
       now.saving = false;
