@@ -123,7 +123,7 @@ async function check(name, type, viewport, host, visitor) {
   const { browser, page, problems } = await browserFor(type, viewport, visitor);
   const shot = what => page.screenshot({ path: `${out}/${name}-${size}-${what}.png` });
   const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'nothing is wider than the window');
-  const log = page.locator('.thread, .messages, main').first();
+  const chat = page.locator('.thread, .messages, main').first();
   try {
     await page.goto(app);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -132,7 +132,7 @@ async function check(name, type, viewport, host, visitor) {
     await invite.getByText('Hana Host invited you to Garden as a Collaborator.').waitFor({ timeout: 20_000 });
     await fits(); await shot('1-invited');
     await invite.getByRole('button', { name: 'Join Garden' }).click();
-    await log.getByText('Welcome. The beds go in on Monday.').waitFor({ timeout: 20_000 });
+    await chat.getByText('Welcome. The beds go in on Monday.').waitFor({ timeout: 20_000 });
     await invite.waitFor({ state: 'detached' });
 
     const composer = page.locator('.vc-box [contenteditable]').first();
@@ -141,12 +141,12 @@ async function check(name, type, viewport, host, visitor) {
     await page.locator('.msg.me:not(.pending)').getByText('Hello from a browser').waitFor();
     // What someone else writes shows without a reload.
     await api(host, 'POST', `${p.at}/messages`, { text: 'Good to have you here.', channel: 'general' });
-    await log.getByText('Good to have you here.').waitFor();
+    await chat.getByText('Good to have you here.').waitFor();
     assert.equal(await page.getByText(/Waiting for|Not filed yet/).count(), 0, 'a message to people waits on nobody');
     await fits(); await shot('2-chat');
 
     await page.locator(`[data-channel="${p.design}"]`).click();
-    await log.getByText('Drawings go here.').waitFor();
+    await chat.getByText('Drawings go here.').waitFor();
     assert.equal(await page.getByText('Hello from a browser').count(), 0);
     await fits(); await shot('3-channel');
 

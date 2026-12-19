@@ -16,11 +16,12 @@ function fixture(over: Partial<Listed> = {}) {
   };
   const writes: { path: string; body: any }[] = [];
   const sockets: any[] = [];
-  const net = { refuse: null as null | { status: number; error: string }, down: false };
+  const net = { refuse: null as null | { status: number; error: string }, down: false, mine: { projects: [] as object[], invites: [] } };
   const env = {
     token: async () => 'token', now: () => 1000, changed: vi.fn(), persist: async () => {}, stale: () => {},
     socket: () => { const s = { send: vi.fn(), close: vi.fn() }; sockets.push(s); return s as unknown as WebSocket; },
     fetch: (async (url: string, init: RequestInit) => {
+      if (url.endsWith('/api/projects')) return Response.json(net.mine);
       const path = url.slice(`${RELAY}/api/projects/${listed.project}`.length);
       if (init.method === 'GET') return Response.json(answers[path]);
       writes.push({ path, body: JSON.parse(String(init.body)) });
@@ -28,7 +29,7 @@ function fixture(over: Partial<Listed> = {}) {
       return net.refuse ? Response.json({ error: net.refuse.error }, { status: net.refuse.status }) : Response.json({}, { status: 201 });
     }) as typeof fetch,
   };
-  const p = new ServerProject(new ProjectApi(env as any, RELAY), ME, { ...listed, ...over }, env as any);
+  const p = new ServerProject(new ProjectApi(env as any, RELAY), { id: ME, name: 'Me Myself' }, { ...listed, ...over }, env as any);
   open.push(p);
   const say = (m: object, s = sockets.at(-1)) => s.onmessage({ data: JSON.stringify(m) });
   const start = async () => { await p.open(); await vi.waitFor(() => expect(sockets).toHaveLength(1)); say({ type: 'hello', role: p.listed.role, admitted: p.listed.admitted }); await vi.waitFor(() => expect(p.view().connected).toBe(true)); };
@@ -99,6 +100,7 @@ it('forgets the project, and stops trying, once the person is removed', async ()
 it('reads nothing while waiting for Admit, and everything once let in', async () => {
   const f = fixture({ admitted: false }); await f.start();
   expect(f.texts()).toEqual([]);
+  expect(f.p.view().name).toBe('Me Myself');
   f.say({ type: 'hello', role: 'collaborator', admitted: true });
   await vi.waitFor(() => expect(f.texts()).toEqual(['hi', 'hush']));
 });
@@ -112,4 +114,42 @@ it("puts an agent's answer under the message that asked it, and asks the agent's
   f.say({ type: 'event', ...message(7, 'general', 'plant', { to: { member: 'user_hana', agent: 'ash' } }, undefined, ME) });
   f.say({ type: 'event', ...message(8, 'general', 'planted', { re: 'm7' }, 'ash') });
   await vi.waitFor(() => expect(f.p.thread().at(-1)).toMatchObject({ type: 'reply', id: 'm7', is_final: true, text: 'planted' }));
+});
+
+it('sends again by itself after a failure, without a reconnect', async () => {
+  const f = fixture(); await f.start();
+  vi.useFakeTimers();
+  try {
+    f.net.down = true;
+    await f.p.send('first'); await f.p.send('second');
+    f.net.down = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(f.p.view().outbox.map(m => m.ack?.status)).toEqual(['sent', 'sent']);
+  } finally { vi.useRealTimers(); }
+});
+
+it("asks before taking a refused sign-in for a place that is gone", async () => {
+  const f = fixture(); await f.start();
+  vi.useFakeTimers();
+  try {
+    f.net.mine.projects = [{ project: listed.project }];
+    f.sockets[0].onclose({ code: 4001 });
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(f.sockets).toHaveLength(2);
+    expect(f.p.view().removed).toBe(false);
+    f.net.mine.projects = [];
+    f.sockets[1].onclose({ code: 4001 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.p.view().removed).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
+it("never sends to one of two agents with the same name", async () => {
+  const f = fixture(); await f.start();
+  f.say({ type: 'event', ...message(6, 'general', 'a', {}, 'ash') });
+  f.say({ type: 'event', ...message(7, 'general', 'b', {}, 'ash', ME) });
+  await vi.waitFor(() => expect(f.p.status().agents).toHaveLength(2));
+  await f.p.send('@ash plant', undefined, 'ash');
+  expect(f.writes).toEqual([]);
+  expect(f.p.view().outbox[0].ack).toMatchObject({ status: 'refused', error: expect.stringContaining('Two people here') });
 });

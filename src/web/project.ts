@@ -53,7 +53,7 @@ export class ProjectApi {
     return said as T;
   }
   mine() { return this.call<MyProjects>('GET', ''); }
-  join(project: string) { return this.call('POST', `/${project}/join`, { id: newId() }); }
+  join(project: string) { return this.call<{ role: RoomRole; admitted: boolean }>('POST', `/${project}/join`, { id: newId() }); }
 }
 
 export class ServerProject {
@@ -68,11 +68,12 @@ export class ServerProject {
   private seq = 0;
   private socket: WebSocket | null = null; private connected = false; private stopped = false;
   private removed = false; private deleted = false; private left_org = false; private loaded = false;
-  private backoff = 1000; private timer?: ReturnType<typeof setTimeout>; private heartbeat?: ReturnType<typeof setInterval>;
+  private backoff = 1000; private resend?: ReturnType<typeof setTimeout>; private resendIn = 2000; private timer?: ReturnType<typeof setTimeout>; private heartbeat?: ReturnType<typeof setInterval>;
   private heard = 0; private reading?: Promise<void>; private flushing = false;
 
-  constructor(readonly api: ProjectApi, readonly sub: string, public listed: Listed, readonly env: GuestEnv) {}
+  constructor(readonly api: ProjectApi, readonly me: { id: string; name: string }, public listed: Listed, readonly env: GuestEnv) {}
   get id() { return this.listed.project; }
+  get sub() { return this.me.id; }
   call<T = Json>(method: string, path: string, body?: Json) { return this.api.call<T>(method, `/${this.id}${path}`, body); }
   write<T = Json>(method: string, path: string, body: Json, id = newId()) { return this.call<T>(method, path, { id, ...body }); }
 
@@ -145,10 +146,17 @@ export class ServerProject {
   }
   private closed(code: number) {
     this.socket = null; this.connected = false; clearInterval(this.heartbeat);
-    if ([4001, 4003, 4004, 4005].includes(code)) {
-      this.removed = true; this.deleted = code === 4005; this.left_org = code === 4004;
-      this.forget();
-    } else this.retry();
+    // 4001 is a sign-in the server didn't take in time as well as a place that is gone, so ask which.
+    if (code === 4001) {
+      void this.api.mine().then(({ projects, incomplete }) => incomplete || projects.some(p => p.project === this.id) ? this.retry() : this.out(code), () => this.retry());
+    } else if ([4003, 4004, 4005].includes(code)) this.out(code);
+    else this.retry();
+    this.env.changed();
+  }
+  private out(code: number) {
+    if (this.stopped) return;
+    this.removed = true; this.deleted = code === 4005; this.left_org = code === 4004;
+    this.forget();
     this.env.changed();
   }
   /** Out of the project: nothing of it stays in this tab. */
@@ -207,14 +215,23 @@ export class ServerProject {
     this.flushing = true;
     try {
       for (let s; (s = this.sending.find(x => !x.error && !x.posted)); ) {
-        const member = s.cook && this.agents().get(s.cook);
-        if (s.cook && !member) { s.error = REFUSED.no_agent; continue; }
+        const owners = s.cook ? this.agents().filter(a => a.name === s.cook) : [];
+        if (s.cook && owners.length !== 1) {
+          s.error = owners.length ? `Two people here have an agent called ${s.cook}, so Yoke can't tell which you mean.` : REFUSED.no_agent;
+          continue;
+        }
         try {
-          await this.write('POST', '/messages', { text: s.text, channel: s.channel, ...(s.cook && { to: { member, agent: s.cook } }) }, s.id);
+          await this.write('POST', '/messages', { text: s.text, channel: s.channel, ...(s.cook && { to: { member: owners[0].owner, agent: s.cook } }) }, s.id);
           // Its event takes its place in the thread; until that comes it stays here as sent.
-          s.posted = true;
+          s.posted = true; this.resendIn = 2000;
         } catch (e) {
-          if (!(e instanceof ApiError) || !e.refused) return;
+          if (!(e instanceof ApiError) || !e.refused) {
+            // It keeps its place and its id, and goes again by itself.
+            clearTimeout(this.resend);
+            if (!this.stopped && !this.removed) this.resend = setTimeout(() => void this.flush(), this.resendIn);
+            this.resendIn = Math.min(30_000, this.resendIn * 2);
+            return;
+          }
           s.error = e.message;
         }
       }
@@ -223,16 +240,17 @@ export class ServerProject {
   dismiss(id: string) { this.sending = this.sending.filter(s => s.id !== id || !s.error); this.env.changed(); }
 
   /** The agents known here and whose each is: those that have written in the chat. The server keeps no list of them. */
-  private agents(): Map<string, string> {
-    return new Map([...this.said.values()].sort((a, b) => a.seq - b.seq).flatMap(e => e.agent && this.people.has(e.by) ? [[e.agent, e.by] as const] : []));
+  private agents(): { name: string; owner: string }[] {
+    return [...new Map([...this.said.values()].flatMap(e => e.agent && this.people.has(e.by) ? [[`${e.by}/${e.agent}`, { name: e.agent, owner: e.by }] as const] : [])).values()];
   }
-  private name(id: string) { return this.people.get(id)?.name || this.names.get(id) || 'Someone who left'; }
+  private name(id: string) { return this.people.get(id)?.name || this.names.get(id) || (id === this.sub ? this.me.name : 'Someone who left'); }
 
   thread(): ChatEvent[] {
     return [...this.said.values()].sort((a, b) => a.seq - b.seq).map(e => {
       const { id, text, to, re } = e.data;
       // An agent's answer to what it was asked goes under that message. Anything else it says is its own.
-      if (e.agent && re && this.said.get(re)?.data.to?.agent === e.agent) return { type: 'reply', id: re, at: e.at, file: '', seq: e.seq, is_final: true, text };
+      const asked = re && this.said.get(re)?.data.to;
+      if (e.agent && asked?.agent === e.agent && asked.member === e.by) return { type: 'reply', id: String(re), at: e.at, file: '', seq: e.seq, is_final: true, text };
       const author = e.agent ? { id: `${e.by}/${e.agent}`, name: e.agent, role: 'guest' as const } : { id: e.by, name: this.name(e.by), role: 'guest' as const };
       return { type: 'sent', id, at: e.at, text, to: this.id, label: to?.agent ?? '', author, ...(to && { cook: to.agent }) };
     });
@@ -245,7 +263,7 @@ export class ServerProject {
   }
   /** What the agents are doing isn't on the server, so their state is said to be unknown. */
   status() {
-    return { kitchen_id: this.id, agents: [...this.agents()].map(([name, member]) => ({ name, role: 'cook', state: 'unknown', active: null, owner: { id: member, name: this.name(member) } })) };
+    return { kitchen_id: this.id, agents: this.agents().map(({ name, owner }) => ({ name, role: 'cook', state: 'unknown', active: null, owner: { id: owner, name: this.name(owner) } })) };
   }
   /** A Board change, as the Mac app's `bead_write` names them. Answers the name it is recorded under. */
   async change(id: string, w: { kind: string; [field: string]: unknown }): Promise<string> {
@@ -278,7 +296,7 @@ export class ServerProject {
   }
   stop() {
     this.stopped = true; this.connected = false;
-    clearTimeout(this.timer); clearInterval(this.heartbeat);
+    clearTimeout(this.timer); clearTimeout(this.resend); clearInterval(this.heartbeat);
     const ws = this.socket; this.socket = null; ws?.close();
     this.forget();
   }

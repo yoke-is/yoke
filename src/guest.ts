@@ -176,9 +176,10 @@ let acceptError: { project: string; message: string } | null = null;
 
 export async function loadInvitations() {
   const got = await call<{ invites: Invitation[]; failed: boolean }>("web_invites").catch(() => null);
+  const was = JSON.stringify([waitingInvites, listFailed]);
   waitingInvites = got?.invites ?? [];
   listFailed = !got || got.failed;
-  render();
+  if (JSON.stringify([waitingInvites, listFailed]) !== was) render();
 }
 
 /** Each invite waiting for this person, above whatever the window shows. */
@@ -213,6 +214,7 @@ async function accept(i: Invitation, start: () => void) {
     acceptError = { project: i.project, message: (error as UiError).message };
   } finally {
     accepting = null;
+    render();
     await loadInvitations();
   }
 }

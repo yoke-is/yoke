@@ -20,14 +20,17 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
   let asking: { person: string; until: number; done: Promise<boolean> } | null = null;
   /** This person's server projects and invites, as last read when the server doesn't answer. It never
    *  holds up the window for longer than LIST_WAIT: the projects kept in this browser open without it. */
-  async function listMine(person: string, fresh = false): Promise<MyProjects & { failed?: boolean }> {
+  async function listMine(person: string): Promise<MyProjects & { failed?: boolean }> {
     if (!person) return { projects: [], invites: [] };
     const kept = () => (mine?.person === person ? mine.list : { projects: [], invites: [] });
-    if (!fresh && mine?.person === person && env.now() - mine.at < LIST_FRESH) return kept();
+    if (mine?.person === person && env.now() - mine.at < LIST_FRESH) return kept();
     if (asking?.person !== person) {
       const ask = asking = { person, until: Date.now() + LIST_WAIT, done: api.mine().then(list => {
-        if (!Array.isArray(list.projects) || !Array.isArray(list.invites)) return false;
-        mine = { person, at: env.now(), list };
+        // Asked before a join or a sign-out since: what it says is out of date.
+        if (asking !== ask || !Array.isArray(list.projects) || !Array.isArray(list.invites)) return false;
+        // A project that couldn't answer keeps the line it had.
+        const had = list.incomplete ? kept().projects.filter(p => !list.projects.some(x => x.project === p.project)) : [];
+        mine = { person, at: env.now(), list: { ...list, projects: [...list.projects, ...had] } };
         return true;
       }).catch(() => false).finally(() => { if (asking === ask) asking = null; }) };
     }
@@ -37,11 +40,16 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     clearTimeout(timer);
     return sub() === person ? { ...kept(), ...((!ok || mine?.list.incomplete) && { failed: true }) } : { projects: [], invites: [] };
   }
+  let opening = 0;
   async function openServer(listed: Listed, person: string) {
     if (server?.id === listed.project && server.sub === person && !server.view().removed) return server;
-    const opened: ServerProject = new ServerProject(api, person, listed, { ...env, changed: () => { if (server === opened) { env.changed(); emit('guest-changed'); } } });
+    const turn = ++opening;
+    const name = (await store.snapshot()).record?.name ?? '';
+    const opened: ServerProject = new ServerProject(api, { id: person, name }, listed, { ...env, changed: () => { if (server === opened) { env.changed(); emit('guest-changed'); } } });
     await opened.open();
     if (sub() !== person) { opened.stop(); throw { kind: 'auth', message: 'Your browser account changed. Try again.' }; }
+    // Another project was opened meanwhile: that one is on screen.
+    if (turn !== opening) { opened.stop(); throw { kind: 'project', message: 'Another project was opened.' }; }
     server?.stop(); server = opened;
     if (room?.record.secret) recoveries.set(room.record.room, room); else room?.stop();
     room = null;
@@ -122,7 +130,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
     if (!opened) { opened = new GuestRoom(store, person, record, roomEnv(person)); recoveries.set(record.room, opened); }
     if (select) {
       if (room?.record.secret) recoveries.set(room.record.room, room); else room?.stop();
-      server?.stop(); server = null;
+      ++opening; server?.stop(); server = null;
       room = opened; recoveries.delete(record.room);
     }
     if (fresh) { const connecting = opened.connect(); if (wait) await connecting; }
@@ -199,9 +207,16 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
         result = { invites, failed: !!failed }; break;
       }
       case 'web_accept_invite': {
-        await api.join(String(args.project));
-        const joined = (await listMine(person, true)).projects.find(p => p.project === args.project);
-        if (!joined) throw { kind: 'project', message: "You're in, but Yoke couldn't open the project just now. Reload to see it." };
+        const invite = (await listMine(person)).invites.find(i => i.project === args.project);
+        if (!invite) throw { kind: 'project', message: 'This invite was withdrawn or has run out. Ask for a new one.' };
+        const { role, admitted } = await api.join(invite.project);
+        if (sub() !== person) throw { kind: 'auth', message: 'Your browser account changed. Try again.' };
+        // What the server just said goes in the list as it is: asking again could answer late, or from before.
+        const joined: Listed = { ...invite, role, admitted };
+        asking = null;
+        const had = mine?.person === person ? mine.list : { projects: [], invites: [] };
+        const others = <T extends { project: string }>(list: T[]) => list.filter(p => p.project !== invite.project);
+        mine = { person, at: env.now(), list: { projects: [...others(had.projects), joined], invites: others(had.invites) } };
         result = (await openServer(joined, person)).view(); break;
       }
       case 'guest_join': {
