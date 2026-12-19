@@ -2116,6 +2116,23 @@ IFS= read -r code
             ]
         );
         assert_eq!(check.phase, "missing");
+
+        // Each runs once it answers its own version flag, and only that one.
+        for (name, flag) in [
+            ("codex", "--version"),
+            ("kitchen", "--version"),
+            ("tmux", "-V"),
+        ] {
+            std::fs::write(bin.join(name), format!("#!/bin/sh\n[ \"$1\" = {flag} ]\n")).unwrap();
+        }
+        let check = inspect(
+            &LocalWorker {
+                home: dir.path().into(),
+            },
+            &t,
+        )
+        .unwrap();
+        assert!(check.tools.iter().all(|t| t.ready), "{:?}", check.tools);
     }
     #[test]
     fn the_fake_worker_probe_reads_the_faked_free_space_not_the_macs() {
