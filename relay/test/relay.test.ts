@@ -2256,7 +2256,8 @@ describe("sockets", () => {
     expect(told.status).toBe(204);
     const about = { v: 1, from: "relay", type: "member", body: "", member: ada.member, email: "ada@example.com", role: "viewer" };
     expect(await host.next()).toMatchObject({ ...about, name: "ADA Lovelace" });
-    // Nothing changed since: nothing more to tell.
+    // A burst asks Clerk once: a change made straight after waits for a later ask.
+    clerk.orgs.get(r.org)!.get(ada.member)!.first = "Ada B.";
     expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token })).status).toBe(204);
     await host.quiet();
     await ac.quiet();

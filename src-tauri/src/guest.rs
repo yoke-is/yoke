@@ -7307,6 +7307,25 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
+    fn a_changed_profile_tells_no_one_while_everything_is_stopped() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, mut room) = pair(d.path());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        room.j.relay = format!("http://{}", listener.local_addr().unwrap());
+        let g = Guest::new(d.path().join("guest"));
+        *g.live.lock().unwrap() =
+            Some((Arc::new(Mutex::new(room)), Arc::new(AtomicBool::new(false))));
+        g.halted.store(true, Ordering::SeqCst);
+        g.profile_changed_with(Arc::new(|| Ok("guest-tok".into())));
+        let asked = listener.accept();
+        assert!(
+            matches!(&asked, Err(e) if e.kind() == io::ErrorKind::WouldBlock),
+            "{asked:?}"
+        );
+    }
+
+    #[test]
     fn a_room_is_created_for_the_signed_in_org() {
         let (base, t) = http_once(
             201,

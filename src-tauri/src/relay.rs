@@ -282,6 +282,8 @@ pub fn leave_room(base: &str, token: &Token, room: &str) -> Result<(), String> {
 pub fn profile_changed(base: &str, token: &Token, room: &str) -> Result<(), String> {
     agent()
         .post(&format!("{base}/api/rooms/{room}/profile-changed"))
+        // The save it follows has already worked: a slow room keeps it waiting no longer.
+        .timeout(Duration::from_secs(5))
         .set("Authorization", &bearer(token)?)
         .call()
         .map(drop)
