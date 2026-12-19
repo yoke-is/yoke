@@ -1135,7 +1135,7 @@ function paragraphs(p: Project, text: string, scope: string, images?: ImageTools
     images,
     p.id,
     undefined,
-    true,
+    /* agent */ true,
   );
 }
 
