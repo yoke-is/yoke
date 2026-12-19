@@ -121,6 +121,7 @@ pub mod starter_ci;
 pub mod stop;
 mod storage;
 pub mod store;
+mod streams;
 pub mod task_changes;
 mod task_informed;
 pub mod team;
@@ -214,6 +215,11 @@ const HOST_ONLY: &[&str] = &[
     "starter_ci_close",
     "starter_ci_open",
     "starter_ci_state",
+    // A project's live streams: the host's own.
+    "stream_create",
+    "stream_set_visibility",
+    "stream_state",
+    "stream_stop",
     "worker_folders",
     "worker_setup",
     // The host's own project kitchens.
@@ -1541,12 +1547,15 @@ async fn remove_project(
     r: State<'_, Arc<rooms::Rooms>>,
     s: State<'_, Arc<stop::Stop>>,
     shares: ItemSharesState<'_>,
+    streams: StreamsState<'_>,
     id: String,
 ) -> R<Option<String>> {
     let r = Arc::clone(r.inner());
     let shares = Arc::clone(shares.inner());
+    let live_streams = Arc::clone(streams.inner());
     let bridge = Arc::clone(b.inner());
     let stop = Arc::clone(s.inner());
+    let stop_streams = Arc::clone(&stop);
     blocking(&b, move |b| {
         b.store()
             .remove_project_with_preview_cleanup(&id, &relay::base())?;
@@ -1595,6 +1604,7 @@ async fn remove_project(
         // unfinished close is finished at the next launch.
         // one-shot: finishes closing a removed project's room
         std::thread::spawn(move || {
+            end_streams(&live_streams, &stop_streams, live_streams.end_project(&id));
             if let Err(e) = r.close(&id, true) {
                 eprintln!("yoke: closing the removed project's room: {e}");
             }
@@ -6084,8 +6094,20 @@ async fn room_owned(r: RoomsState<'_>) -> R<rooms::OwnedRoomsView> {
 
 /// Delete one of the signed-in person's rooms on the relay for good, and forget it here.
 #[tauri::command]
-async fn room_delete(r: RoomsState<'_>, room: String) -> R<()> {
-    on_rooms(r, move |r| r.delete(&room)).await
+async fn room_delete(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    room: String,
+) -> R<()> {
+    let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
+    on_rooms(r, move |r| {
+        r.delete(&room)?;
+        // The relay deleted the room's streams with it; ending them here forgets their keys.
+        end_streams(&streams, &stop, streams.end_in_room(&room));
+        Ok(())
+    })
+    .await
 }
 
 /// A single-use invite link for someone who joins as `role`, Collaborator when not given
@@ -6183,6 +6205,201 @@ async fn item_shares_made_before(
 #[tauri::command]
 async fn item_share_members_apart(r: RoomsState<'_>, id: String) -> R<bool> {
     on_rooms(r, move |r| r.item_links_apart(&id)).await
+}
+
+type StreamsState<'a> = State<'a, Arc<streams::Streams>>;
+
+/// The relay routes of the room stream `id` of `project` was made in.
+fn stream_api(streams: &streams::Streams, project: &str, id: &str) -> Result<relay::Api, String> {
+    let (relay, room) = streams
+        .place(project, id)?
+        .ok_or("That live stream has ended.")?;
+    Ok(relay::Api::at(&relay, &room, relay::clerk_token()))
+}
+
+/// Ends the live streams `marked` picks (a project's, or a room's): they are marked in one save,
+/// so each is only ever ended from then on, then tried once at once, off the window's wait,
+/// through the relay and room each was made in. Like revoking a forgotten project's links, that
+/// try runs while everything is stopped: the person asked for it, and it only ends exposure. One
+/// the relay doesn't confirm is left to the background retry (its own thread), which waits for
+/// Resume. An error is only logged, so sharing still stops.
+fn end_streams(
+    streams: &Arc<streams::Streams>,
+    stop: &Arc<stop::Stop>,
+    marked: Result<Vec<(String, String)>, String>,
+) {
+    let marked = match marked {
+        Ok(m) if m.is_empty() => return,
+        Ok(m) => m,
+        // Only an unreadable streams.json: nothing here says which streams there are.
+        Err(e) => return eprintln!("yoke: ending live streams: {e}"),
+    };
+    let (streams, stop) = (Arc::clone(streams), Arc::clone(stop));
+    // one-shot: one try at each marked stream's end
+    std::thread::spawn(move || {
+        if streams.try_ends(&marked, |project, id| stream_api(&streams, project, id)) {
+            retry_stream_stops(streams, stop);
+        }
+    });
+}
+
+/// Start a live stream of project `id` in the room its secret links go to, and give the window
+/// its link to copy. Anyone with the link always gets Hide sensitive data.
+#[tauri::command]
+async fn stream_create(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    id: String,
+    visibility: item_shares::Visibility,
+    hide: Option<bool>,
+) -> R<streams::StreamView> {
+    let streams = Arc::clone(streams.inner());
+    let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |r| {
+        let may_send = || !stop.is_stopped() && guest.hosts(&id);
+        if !may_send() {
+            return Err(streams::STREAM_STOPPED.into());
+        }
+        let (room, api) = r
+            .item_share_room(&id, true, &may_send)?
+            .ok_or("This project’s sharing is unavailable.")?;
+        let place = streams::Place {
+            relay: &room.relay,
+            room: &room.room,
+        };
+        let made = streams.create(
+            &id,
+            place,
+            visibility,
+            hide.unwrap_or(true),
+            &api,
+            &may_send,
+        );
+        // A create with no answer may have landed on the relay: it is ended in the background.
+        if made.is_err() && streams.unfinished().is_ok_and(|left| !left.is_empty()) {
+            retry_stream_stops(Arc::clone(&streams), Arc::clone(&stop));
+        }
+        made
+    })
+    .await
+}
+
+/// Stop stream `stream` of project `id`. It ends exposure, so it goes once even while everything is
+/// stopped; when the relay doesn't confirm, it reads as stopping and is tried again after Resume.
+#[tauri::command]
+async fn stream_stop(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+    stream: String,
+) -> R<Option<streams::StreamView>> {
+    let streams = Arc::clone(streams.inner());
+    let stop = Arc::clone(s.inner());
+    on_rooms(r, move |_| {
+        let api = stream_api(&streams, &id, &stream)?;
+        let left = streams.stop(&id, &stream, &api)?;
+        if left.is_some() {
+            retry_stream_stops(streams, stop);
+        }
+        Ok(left)
+    })
+    .await
+}
+
+static STREAM_RETRIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set when new work for the retry appears, so it tries soon again instead of at its longest wait.
+static STREAM_RETRY_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How long the stop retry waits next: 30 s after new work, then twice as long, up to 10 minutes.
+fn next_stream_retry(wait: u64, new_work: bool) -> u64 {
+    if new_work {
+        30
+    } else {
+        (wait * 2).min(600)
+    }
+}
+
+/// Ends every stream whose stop the relay hasn't confirmed, and any a create left unsure, until
+/// each is confirmed. New work is tried within a second, then after 30 s, then less often. It
+/// waits while everything is stopped.
+fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
+    use std::sync::atomic::Ordering;
+    STREAM_RETRY_NOW.store(true, Ordering::SeqCst);
+    if STREAM_RETRIES.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    stop::spawn("stream-stops", move || {
+        let mut wait = 30;
+        loop {
+            // Slept in short steps, so new work is tried within seconds.
+            for _ in 0..wait {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if STREAM_RETRY_NOW.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+            wait = next_stream_retry(wait, STREAM_RETRY_NOW.swap(false, Ordering::SeqCst));
+            if stop.is_stopped() {
+                continue;
+            }
+            let Ok(left) = streams.unfinished() else {
+                continue;
+            };
+            if left.is_empty() {
+                STREAM_RETRIES.store(false, Ordering::SeqCst);
+                // Work that came while it was finishing starts it again.
+                if STREAM_RETRY_NOW.load(Ordering::SeqCst)
+                    && !STREAM_RETRIES.swap(true, Ordering::SeqCst)
+                {
+                    continue;
+                }
+                break;
+            }
+            for (project, id) in left {
+                if let Ok(api) = stream_api(&streams, &project, &id) {
+                    let _ = streams.stop(&project, &id, &api);
+                }
+            }
+        }
+    });
+}
+
+/// Change who can open stream `stream`. Narrowing ends exposure and may go while everything is
+/// stopped; widening may not.
+#[tauri::command]
+async fn stream_set_visibility(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    g: GuestState<'_>,
+    id: String,
+    stream: String,
+    visibility: item_shares::Visibility,
+) -> R<streams::StreamView> {
+    let streams = Arc::clone(streams.inner());
+    let (stop, guest) = (Arc::clone(s.inner()), Arc::clone(g.inner()));
+    on_rooms(r, move |_| {
+        if !guest.hosts(&id) {
+            return Err("Only the project's host can manage its live streams.".into());
+        }
+        let api = stream_api(&streams, &id, &stream)?;
+        streams.set_visibility(&id, &stream, visibility, &api, stop.is_stopped())
+    })
+    .await
+}
+
+/// Project `id`'s live streams, from this Mac's file alone: nothing goes to the network.
+#[tauri::command]
+async fn stream_state(
+    r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    id: String,
+) -> R<Vec<streams::StreamView>> {
+    let streams = Arc::clone(streams.inner());
+    on_rooms(r, move |_| streams.list(&id)).await
 }
 
 /// What the window sends to seal an item for a link: a message's own words and sender, and the
@@ -6621,14 +6838,18 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 #[tauri::command]
 async fn room_act(
     r: RoomsState<'_>,
+    streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
     act: String,
     member: Option<String>,
     msg: Option<String>,
 ) -> R<Option<rooms::RoomView>> {
+    let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
         if act == "close" {
+            end_streams(&streams, &stop, streams.end_project(&id));
             r.close(&id, false)?;
             return Ok(None);
         }
@@ -7491,6 +7712,11 @@ pub fn run() {
     let stop = Arc::new(stop::Stop::load(&Store::default_dir()));
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
+    let live_streams = Arc::new(streams::Streams::new(store_dir.clone()));
+    // A stop the relay never confirmed before Yoke quit, or a start a crash left half made, ends now.
+    if live_streams.unfinished().is_ok_and(|left| !left.is_empty()) {
+        retry_stream_stops(Arc::clone(&live_streams), Arc::clone(&stop));
+    }
     let (forgetting, forgetting_store) = (Arc::clone(&item_shares), Arc::clone(&bridge));
     let forgetting_stop = Arc::clone(&stop);
     let item_share_refresh = {
@@ -7700,6 +7926,7 @@ pub fn run() {
         .manage(presence)
         .manage(rooms)
         .manage(item_shares)
+        .manage(live_streams)
         .manage(controls)
         .manage(guest)
         .manage(updater::Staged::default())
@@ -8142,6 +8369,10 @@ pub fn run() {
             item_share_get,
             item_share_members_apart,
             item_share_create,
+            stream_create,
+            stream_set_visibility,
+            stream_state,
+            stream_stop,
             item_share_visibility,
             item_share_revoke,
             item_shares_made_before,
@@ -8240,6 +8471,16 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_stream_stop_retry_backs_off_and_starts_over_for_new_work() {
+        let waits: Vec<u64> =
+            std::iter::successors(Some(30), |w| Some(super::next_stream_retry(*w, false)))
+                .take(7)
+                .collect();
+        assert_eq!(waits, vec![30, 60, 120, 240, 480, 600, 600]);
+        assert_eq!(super::next_stream_retry(600, true), 30);
+    }
+
     use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};
 
     #[test]

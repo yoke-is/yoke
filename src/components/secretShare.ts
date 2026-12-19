@@ -29,6 +29,9 @@ export type SecretShareItem = {
   /** The project's links live in a room only its owner is in (its own room is on another relay,
    *  such as the test server), so a members-only link opens for the owner alone. */
   membersApart?: boolean;
+  /** The whole project, live: anyone with the link always gets Hide sensitive data, and ending
+   *  the link stops the stream. */
+  stream?: boolean;
 };
 
 /** Actions bound to the selected item. Observe cancellation before starting new work.
@@ -71,12 +74,15 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   let justCopied = false;
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   let visibility = link?.visibility ?? defaultVisibility();
-  let hide = link?.hide ?? defaultHide(visibility);
+  // A live stream can't be watched by anyone with it unhidden: nobody reviews a whole live project.
+  const hideLocked = () => !!item.stream && visibility === "anyone";
+  let hide = hideLocked() || (link?.hide ?? defaultHide(visibility));
   let busy = false;
   const lifetime = new AbortController();
   const description = h("p", { class: "secret-share-muted" });
+  const anyoneOption = h("option", { value: "anyone" }, item.stream ? "Anyone with this link can watch" : "Anyone with this link can view");
   const select = h("select", { "aria-label": "Visibility" },
-    h("option", { value: "anyone" }, "Anyone with this link can view"),
+    anyoneOption,
     h("option", { value: "members" }, item.membersApart ? "Only you" : "Project members"));
   const status = h("p", { role: "status", "aria-atomic": "true", class: "secret-share-status" });
   const hiding = hideSensitiveControl((next) => change(visibility, next));
@@ -138,18 +144,21 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   });
   const send = h("button", { type: "submit", class: "btn" }, "Send link");
   const form = h("form", { class: "secret-share-field-row" }, email, send);
-  const revoke = button("Revoke link", () => {
+  const revoke = button(item.stream ? "Stop live stream" : "Revoke link", () => {
     if (!link || busy || !dialog.open) return;
     confirmation.showModal();
     cancelRevoke.focus();
   }, "btn danger");
   const cancelRevoke = button("Cancel", closeConfirmation, "btn");
-  const confirmRevoke = button("Revoke", () => {
+  const confirmRevoke = button(item.stream ? "Stop" : "Revoke", () => {
     if (!confirmation.open) return;
     const current = link;
     closeConfirmation();
     if (!current) return;
-    void run("revoking the link", "Link revoked.", "Couldn't revoke the link.", async () => {
+    const [verb, done, failed] = item.stream
+      ? ["stopping the live stream", "Live stream stopped.", "Couldn't stop the live stream."]
+      : ["revoking the link", "Link revoked.", "Couldn't revoke the link."];
+    void run(verb, done, failed, async () => {
       try {
         await actions.revokeLink(current, lifetime.signal);
       } catch (error) {
@@ -160,13 +169,17 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       visibility = defaultVisibility();
     });
   }, "btn danger");
-  const confirmation = h("dialog", { class: "secret-share-dialog", "aria-label": "Revoke this link?" },
-    h("header", {}, h("h2", {}, "Revoke this link?"), h("p", { class: "secret-share-muted" }, "Anyone who has it loses access.")),
+  const confirmTitle = item.stream ? "Stop this live stream?" : "Revoke this link?";
+  const confirmation = h("dialog", { class: "secret-share-dialog", "aria-label": confirmTitle },
+    h("header", {}, h("h2", {}, confirmTitle), h("p", { class: "secret-share-muted" }, item.stream
+      ? "Everyone watching loses it, and its link never opens again."
+      : "Anyone who has it loses access.")),
     h("footer", {}, h("div", {}, cancelRevoke, confirmRevoke)));
   const close = button("Close", () => finish(), "btn");
-  const dialog = h("dialog", { class: "secret-share-dialog", "aria-label": "Share a secret link" },
+  const heading = item.stream ? "Live stream this project" : "Share a secret link";
+  const dialog = h("dialog", { class: "secret-share-dialog", "aria-label": heading },
     h("header", {},
-      h("h2", {}, "Share a secret link"),
+      h("h2", {}, heading),
       h("p", { class: "secret-share-item" }, item.title)),
     h("div", { class: "secret-share-body" },
       h("section", { class: "secret-share-access" },
@@ -174,9 +187,9 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
           h("span", { class: "secret-share-label" }, icon(Shield), "Visibility"), select),
         description),
       h("section", { class: "secret-share-section" },
-        h("h3", { class: "secret-share-label" }, icon(Link), "Share secret link"),
+        h("h3", { class: "secret-share-label" }, icon(Link), item.stream ? "Live stream link" : "Share secret link"),
         h("div", { class: "secret-share-field-row" }, h("div", {}, address, noLink), linkButton),
-        h("p", { class: "secret-share-muted" }, "Opens at this section"),
+        h("p", { class: "secret-share-muted" }, item.stream ? "Opens a read-only view of the whole project, live" : "Opens at this section"),
         item.cardPreview ? h("p", { class: "secret-share-muted" },
           "Pasted, the link shows a card with who sent this and its first 140 characters, sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.") : null),
       copies,
@@ -215,6 +228,9 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
 
   function refresh() {
     select.value = visibility;
+    // A stream made for members holds the project as it is: opening it to anyone takes a new one.
+    const membersStream = !!item.stream && !!link && !link.hide;
+    anyoneOption.disabled = membersStream;
     // Not offered to members, who see everything in the app already: not greyed, not there. A link
     // sealed before it existed says so in its place: that it shows the original text now is what the
     // host needs to know, and Revoke below stops it.
@@ -224,17 +240,27 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     if (!before) madeBefore.remove();
     else if (!madeBefore.isConnected) description.after(madeBefore);
     hiding.input.checked = hide;
-    hiding.input.disabled = busy || !!link?.pending;
+    hiding.input.disabled = busy || !!link?.pending || hideLocked() || (!!item.stream && !!link);
     const pending = link?.pending;
     description.textContent = pending === "revoke"
-      ? "Revocation is unconfirmed. Try Revoke link again."
+      ? item.stream
+        ? "Stopping… The server hasn't confirmed yet, and Yoke keeps trying. Press Stop live stream to try now."
+        : "Revocation is unconfirmed. Try Revoke link again."
       : pending === "visibility"
         ? "Link visibility is unconfirmed. Choose it again or revoke the link."
         : visibility === "members"
           ? item.membersApart
-            ? "Only you can open this item. This project's members joined it on another server, so they can't sign in to its links. To let them in, share the project again."
-            : "Only signed-in project members can open this item."
-          : "Viewers see only this item.";
+            ? item.stream
+              ? "Only you can watch. This project's members joined it on another server, so they can't sign in to its links. To let them in, share the project again."
+              : "Only you can open this item. This project's members joined it on another server, so they can't sign in to its links. To let them in, share the project again."
+            : item.stream
+              ? membersStream
+                ? "Only signed-in project members can watch. To let anyone with the link watch, stop this live stream and start a new one."
+                : "Only signed-in project members can watch."
+              : "Only signed-in project members can open this item."
+          : item.stream
+            ? "Viewers watch the whole project as it happens and can't change anything. Sensitive data is always hidden."
+            : "Viewers see only this item.";
     address.value = pending ? "" : link?.url ?? "";
     address.hidden = !link || !!pending;
     noLink.hidden = !!link;
@@ -317,8 +343,10 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   select.addEventListener("change", () => {
     const next = select.value === "members" ? "members" : "anyone";
     if (next === visibility) return;
-    // Opening to outsiders takes the host's last Hide for them; members never need one.
-    change(next, hideSensitiveShown(next) ? defaultHide(next) : hide);
+    // Opening to outsiders takes the host's last Hide for them; members never need one. A stream
+    // for anyone always hides, and one already made keeps the Hide it was made with.
+    const nextHide = item.stream ? (link ? hide : next === "anyone") : hideSensitiveShown(next) ? defaultHide(next) : hide;
+    change(next, nextHide);
   });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
