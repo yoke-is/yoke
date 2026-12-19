@@ -413,7 +413,7 @@ describe('a Mac Yoke has never reached', () => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'proxied'});
   click(view,'Check this Mac');await flush();
-  expect(view.querySelector('.worker-first-ssh code')!.textContent).toBe('ssh fake-worker.local true');
+  expect(view.querySelector('.worker-first-ssh code')!.textContent).toBe('ssh -- fake-worker.local true');
   expect(buttons(view)).not.toContain('Trust this Mac');
   app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
   click(view,'Check again');await flush();

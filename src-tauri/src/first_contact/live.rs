@@ -99,21 +99,7 @@ impl Link for Live {
     }
 
     fn known(&self, name: &str) -> Result<bool> {
-        let file = self.known_hosts();
-        if !file.exists() {
-            return Ok(false);
-        }
-        let out = run(
-            KEYGEN,
-            &[
-                "-F".into(),
-                name.into(),
-                "-f".into(),
-                file.display().to_string(),
-            ],
-            None,
-        )?;
-        Ok(out.success() && !out.stdout.trim().is_empty())
+        known_in(&self.known_hosts(), name)
     }
 
     fn known_hosts(&self) -> PathBuf {
@@ -127,6 +113,24 @@ impl Link for Live {
     fn stopped(&self) -> bool {
         self.stop.is_stopped()
     }
+}
+
+/// Whether `file` holds a key for `name`, hashed or plain, as ssh itself looks it up.
+fn known_in(file: &Path, name: &str) -> Result<bool> {
+    if !file.exists() {
+        return Ok(false);
+    }
+    let out = run(
+        KEYGEN,
+        &[
+            "-F".into(),
+            name.into(),
+            "-f".into(),
+            file.display().to_string(),
+        ],
+        None,
+    )?;
+    Ok(out.success() && !out.stdout.trim().is_empty())
 }
 
 /// Host name, port and host key alias from `ssh -G` output.
@@ -152,7 +156,45 @@ fn parse_target(config: &str) -> Option<Target> {
 mod tests {
     use super::*;
 
-    /// A stand-in ssh that asks its askpass helper once, as ssh does, and prints the answer.
+    #[test]
+    fn a_saved_key_is_found_hashed_plain_or_on_another_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("known_hosts");
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+        std::fs::write(
+            &file,
+            format!("plain.local {key}\n[odd.local]:2222 {key}\nhashed.local {key}\n"),
+        )
+        .unwrap();
+        let hashed = std::process::Command::new(KEYGEN)
+            .args(["-H", "-F", "hashed.local", "-f"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(hashed.status.success());
+        let hashed = String::from_utf8(hashed.stdout).unwrap();
+        let line = hashed
+            .lines()
+            .find(|l| l.starts_with("|1|"))
+            .unwrap()
+            .to_string();
+        std::fs::write(
+            &file,
+            format!("plain.local {key}\n[odd.local]:2222 {key}\n{line}\n"),
+        )
+        .unwrap();
+        assert!(known_in(&file, "plain.local").unwrap());
+        assert!(known_in(&file, "[odd.local]:2222").unwrap());
+        assert!(
+            !known_in(&file, "odd.local").unwrap(),
+            "port 22 is another entry"
+        );
+        assert!(known_in(&file, "hashed.local").unwrap());
+        assert!(!known_in(&file, "other.local").unwrap());
+        assert!(!known_in(&dir.path().join("none"), "plain.local").unwrap());
+    }
+
     #[test]
     fn ssh_config_decides_the_host_port_and_alias_keyscan_reads() {
         let t =

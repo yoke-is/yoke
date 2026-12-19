@@ -76,7 +76,7 @@ export function contactStep(c: WorkerContact, mac: string): { title: string; say
 }
 /** The one command that lets ssh itself ask the person to confirm a proxied Mac's key. */
 export function firstSshCommand(address: string): string {
-  return /^[\w.@:%-]+$/.test(address) ? `ssh ${address} true` : `ssh '${address.replace(/'/g, "'\\''")}' true`;
+  return /^[\w.@:%-]+$/.test(address) ? `ssh -- ${address} true` : `ssh -- '${address.replace(/'/g, "'\\''")}' true`;
 }
 /** What Undo takes back for a step Yoke did. */
 export const CONTACT_UNDO: Record<"trust", string> = {

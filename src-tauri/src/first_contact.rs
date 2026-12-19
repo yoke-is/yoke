@@ -247,7 +247,11 @@ pub fn trust(link: &dyn Link, host: &str, fingerprint: &str) -> Result<Contact> 
     }
     let line = chosen.ok_or_else(|| refused("That Mac now offers a different key than the one shown. Check again before trusting it."))?;
     append_line(&link.known_hosts(), &line)?;
-    record(link, host, "trust", &line, Some(fingerprint))?;
+    // A trust that can't be logged can't be undone, so it doesn't stand.
+    if let Err(e) = record(link, host, "trust", &line, Some(fingerprint)) {
+        remove_line(&link.known_hosts(), &line)?;
+        return Err(e);
+    }
     look(link, host)
 }
 
@@ -291,15 +295,21 @@ fn append_line(path: &std::path::Path, line: &str) -> Result<()> {
     Ok(())
 }
 
-/// Rewrite `path` without the lines equal to `line`, keeping every other line and the mode.
+/// Rewrite `path` without the last line equal to `line` (the one Yoke appended), keeping every
+/// other line and the mode.
 fn remove_line(path: &std::path::Path, line: &str) -> Result<()> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Ok(());
     };
-    let kept: String = text
-        .lines()
-        .filter(|l| *l != line)
-        .map(|l| format!("{l}\n"))
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(at) = lines.iter().rposition(|l| *l == line) else {
+        return Ok(());
+    };
+    let kept: String = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != at)
+        .map(|(_, l)| format!("{l}\n"))
         .collect();
     // Through a symlinked known_hosts to the file itself, so the link stays.
     let path = &std::fs::canonicalize(path)?;

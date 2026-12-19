@@ -50,6 +50,7 @@ it("shows the command that prints the offered key's fingerprint on the worker Ma
 
 it("gives a proxied Mac one copyable command that lets ssh itself confirm its key", () => {
   expect(contactStep(contact("proxied"), "Studio")?.say).toContain("through another machine");
-  expect(firstSshCommand("ana@studio.local")).toBe("ssh ana@studio.local true");
-  expect(firstSshCommand("a b")).toBe("ssh 'a b' true");
+  expect(firstSshCommand("ana@studio.local")).toBe("ssh -- ana@studio.local true");
+  expect(firstSshCommand("-oProxyCommand=x")).toBe("ssh -- '-oProxyCommand=x' true");
+  expect(firstSshCommand("a b")).toBe("ssh -- 'a b' true");
 });

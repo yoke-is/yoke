@@ -237,3 +237,20 @@ fn a_mac_behind_a_proxy_is_never_offered_for_trust() {
     );
     assert_eq!(f.hosts(), "");
 }
+
+#[test]
+fn a_trust_that_cant_be_logged_is_taken_back() {
+    let f = Fake::new(ReachStep::HostKey);
+    std::fs::create_dir_all(f.log()).unwrap();
+    assert!(trust(&f, "Mini.local", "SHA256:abc").is_err());
+    assert_eq!(f.hosts(), "");
+}
+
+#[test]
+fn forgetting_removes_only_the_line_yoke_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("known_hosts");
+    std::fs::write(&file, "a k1\nb k2\na k1\n").unwrap();
+    remove_line(&file, "a k1").unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "a k1\nb k2\n");
+}
