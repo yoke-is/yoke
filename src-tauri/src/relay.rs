@@ -729,8 +729,9 @@ impl crate::streams::StreamApi for Api {
             .map_err(CreateError::Refused)?;
         match request.send_json(body) {
             Ok(r) if r.status() == 200 || r.status() == 201 => Ok(()),
-            // An answer that says no: the stream was never made. A server error may come after it was.
-            Err(error @ ureq::Error::Status(code, _)) if code < 500 => {
+            // The relay's own refusals: the stream was never made. A server error, a timeout a proxy
+            // answers (408) or a rate limit may come after it was.
+            Err(error @ ureq::Error::Status(400 | 401 | 403 | 404 | 405 | 409 | 413, _)) => {
                 Err(CreateError::Refused(stream_error(error)))
             }
             // No answer, or one we can't read: it may have been made.

@@ -107,11 +107,14 @@ export async function changeStream(sql: SqlStorage, id: string, body: Record<str
 }
 
 /** Ends stream `id`: it never opens again, and its id is never reused. Ending one already ended is
- *  fine, so the Mac's retry succeeds. */
-export function endStream(sql: SqlStorage, id: string): StreamAnswer {
+ *  fine, so the Mac's retry succeeds. An id it never had is recorded as ended too, so a create that
+ *  arrives late, after the Mac gave up on it, can't make a stream nobody knows of. */
+export function endStream(sql: SqlStorage, id: string, now: number): StreamAnswer {
   sql.exec(STREAMS_TABLE);
-  if (!row(sql, id)) return refused("not_found", 404);
-  sql.exec("UPDATE streams SET ended = 1 WHERE id = ?", id);
+  sql.exec(
+    "INSERT INTO streams (id, visibility, hide, level, publish_hash, created_at, ended) VALUES (?, 'members', 0, 'none', '', ?, 1) ON CONFLICT (id) DO UPDATE SET ended = 1",
+    id, now,
+  );
   return { status: 204 };
 }
 

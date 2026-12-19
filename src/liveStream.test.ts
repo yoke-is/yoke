@@ -38,7 +38,10 @@ beforeEach(async () => {
   observeStop(false);
 });
 
+const disposers: (() => void)[] = [];
+
 afterEach(() => {
+  for (const dispose of disposers.splice(0)) dispose();
   for (const d of document.querySelectorAll("dialog")) if (d.open) d.close();
   document.body.replaceChildren();
 });
@@ -48,7 +51,8 @@ const buttonIn = (root: Element, label: string) =>
 
 it("creates a stream from the dialog, and the project's status then says Live with Stop", async () => {
   const { liveStreamStatus, openLiveStream } = await import("./liveStream");
-  const status = liveStreamStatus("p");
+  const { element: status, dispose } = liveStreamStatus("p");
+  disposers.push(dispose);
   document.body.append(status);
   await vi.waitFor(() => expect(calls.some((c) => c.cmd === "stream_state")).toBe(true));
   expect(status.hidden).toBe(true);
@@ -64,7 +68,8 @@ it("stops from the status, which says Stopping… while the relay hasn't confirm
   streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#k=key", visibility: "anyone", hide: true, state: "live" }];
   stopConfirms = false;
   const { liveStreamStatus, POLL_MS } = await import("./liveStream");
-  const status = liveStreamStatus("p");
+  const { element: status, dispose } = liveStreamStatus("p");
+  disposers.push(dispose);
   document.body.append(status);
   await vi.waitFor(() => expect(buttonIn(status, "Stop")).toBeDefined());
   buttonIn(status, "Stop").click();
@@ -81,13 +86,14 @@ it("stops from the status, which says Stopping… while the relay hasn't confirm
   await vi.waitFor(() => expect(status.hidden).toBe(true));
 });
 
-it("stops reading once it is taken off the page", async () => {
+it("stops reading once disposed", async () => {
   streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping" }];
   const { liveStreamStatus, POLL_MS } = await import("./liveStream");
-  const status = liveStreamStatus("p");
+  const { element: status, dispose } = liveStreamStatus("p");
+  disposers.push(dispose);
   document.body.append(status);
   await vi.waitFor(() => expect(status.textContent).toBe("Stopping…"));
-  status.remove();
+  dispose();
   vi.useFakeTimers();
   try {
     await vi.advanceTimersByTimeAsync(POLL_MS);
@@ -95,6 +101,27 @@ it("stops reading once it is taken off the page", async () => {
     await vi.advanceTimersByTimeAsync(POLL_MS * 3);
     window.dispatchEvent(new CustomEvent("yoke:live-streams", { detail: "p" }));
     expect(calls.filter((c) => c.cmd === "stream_state").length).toBe(reads);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps Stopping… and its poll when a read of the Mac's file fails", async () => {
+  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping" }];
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const app = await import("./app");
+  const { liveStreamStatus, POLL_MS } = await import("./liveStream");
+  const { element: status, dispose } = liveStreamStatus("p");
+  disposers.push(dispose);
+  document.body.append(status);
+  await vi.waitFor(() => expect(status.textContent).toBe("Stopping…"));
+  vi.mocked(app.call).mockRejectedValueOnce(new Error("busy"));
+  try {
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(status.textContent).toBe("Stopping…");
+    streams = [];
+    await vi.advanceTimersByTimeAsync(POLL_MS);
+    expect(status.hidden).toBe(true);
   } finally {
     vi.useRealTimers();
   }

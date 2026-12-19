@@ -710,7 +710,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (read instanceof Response) return read;
     // Nothing awaited from here until the write: a stop can't be undone by a late create.
     if (this.meta("kind") !== "project" || this.meta("owner") !== actor.user) return error("not_found", 404);
-    if (method === "DELETE") return streamResponse(endStream(this.sql, id));
+    if (method === "DELETE") return streamResponse(endStream(this.sql, id, Date.now()));
     const body = read?.body;
     if (!body || typeof body !== "object" || Array.isArray(body)) return error("bad_stream", 400);
     if (method === "PUT") {

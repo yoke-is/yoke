@@ -52,8 +52,9 @@ export async function openLiveStream(project: string, title: string): Promise<HT
 }
 
 /** The project's streaming state for its top bar: "Live" with Stop, or "Stopping…" until the
- *  relay confirms. Empty while the project isn't streaming. Reads only what the Mac keeps. */
-export function liveStreamStatus(project: string): HTMLElement {
+ *  relay confirms. Empty while the project isn't streaming. Reads only what the Mac keeps. Whoever
+ *  shows it calls `dispose` when it goes. */
+export function liveStreamStatus(project: string): { element: HTMLElement; dispose: () => void } {
   const element = h("div", { class: "live-stream-status", role: "status", "aria-live": "polite" });
   let streams: StreamView[] = [];
   let stopping = false;
@@ -73,18 +74,12 @@ export function liveStreamStatus(project: string): HTMLElement {
   };
   const listening = new AbortController();
   let polling: ReturnType<typeof setTimeout> | undefined;
-  let mounted = false;
-  /** Once taken off the page, it stops listening and polling. */
-  const gone = () => {
-    if (element.isConnected) mounted = true;
-    else if (mounted) { listening.abort(); clearTimeout(polling); }
-    return mounted && !element.isConnected;
-  };
   const read = async () => {
-    if (gone()) return;
+    if (listening.signal.aborted) return;
+    // A read that fails keeps what was shown: an unconfirmed stop never looks finished.
     try { streams = await call<StreamView[]>("stream_state", { id: project }); }
-    catch { streams = []; }
-    if (gone()) return;
+    catch { /* shown as it was; polled again below */ }
+    if (listening.signal.aborted) return;
     render();
     // The Mac keeps trying a stop the relay hasn't confirmed; its file says when one is confirmed.
     clearTimeout(polling);
@@ -109,5 +104,5 @@ export function liveStreamStatus(project: string): HTMLElement {
   }, { signal: listening.signal });
   render();
   void read();
-  return element;
+  return { element, dispose: () => { listening.abort(); clearTimeout(polling); } };
 }

@@ -6267,20 +6267,37 @@ async fn stream_stop(
 }
 
 static STREAM_RETRIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set when new work for the retry appears, so it tries soon again instead of at its longest wait.
+static STREAM_RETRY_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How long the stop retry waits next: 30 s after new work, then twice as long, up to 10 minutes.
+fn next_stream_retry(wait: u64, new_work: bool) -> u64 {
+    if new_work {
+        30
+    } else {
+        (wait * 2).min(600)
+    }
+}
 
 /// Ends every stream whose stop the relay hasn't confirmed, and any a create left unsure, until
-/// each is confirmed: first after 30 s, then less often, up to every 10 minutes. It waits while
-/// everything is stopped.
+/// each is confirmed. It waits while everything is stopped.
 fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
     use std::sync::atomic::Ordering;
+    STREAM_RETRY_NOW.store(true, Ordering::SeqCst);
     if STREAM_RETRIES.swap(true, Ordering::SeqCst) {
         return;
     }
     stop::spawn("stream-stops", move || {
         let mut wait = 30;
         loop {
-            std::thread::sleep(std::time::Duration::from_secs(wait));
-            wait = (wait * 2).min(600);
+            // Slept in short steps, so new work is tried within seconds.
+            for _ in 0..wait {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if STREAM_RETRY_NOW.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+            wait = next_stream_retry(wait, STREAM_RETRY_NOW.swap(false, Ordering::SeqCst));
             if stop.is_stopped() {
                 continue;
             }
@@ -6288,6 +6305,13 @@ fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
                 continue;
             };
             if left.is_empty() {
+                STREAM_RETRIES.store(false, Ordering::SeqCst);
+                // Work that came while it was finishing starts it again.
+                if STREAM_RETRY_NOW.load(Ordering::SeqCst)
+                    && !STREAM_RETRIES.swap(true, Ordering::SeqCst)
+                {
+                    continue;
+                }
                 break;
             }
             for (project, id) in left {
@@ -6296,7 +6320,6 @@ fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
                 }
             }
         }
-        STREAM_RETRIES.store(false, Ordering::SeqCst);
     });
 }
 
@@ -8389,6 +8412,16 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_stream_stop_retry_backs_off_and_starts_over_for_new_work() {
+        let waits: Vec<u64> =
+            std::iter::successors(Some(30), |w| Some(super::next_stream_retry(*w, false)))
+                .take(7)
+                .collect();
+        assert_eq!(waits, vec![30, 60, 120, 240, 480, 600, 600]);
+        assert_eq!(super::next_stream_retry(600, true), 30);
+    }
+
     use super::{guest_may, UiError, GUEST_SAFE, HOST_ONLY};
 
     #[test]

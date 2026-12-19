@@ -29,7 +29,7 @@ try {
       const bar = document.createElement('div');
       bar.className = 'live-stream-check-bar';
       bar.style.cssText = 'position:fixed;top:8px;right:16px;z-index:10;background:var(--white);padding:6px 10px;border:1px solid var(--rule);border-radius:8px';
-      bar.append(liveStreamStatus('mock-stream-project'));
+      bar.append(liveStreamStatus('mock-stream-project').element);
       document.body.append(bar);
     });
   };

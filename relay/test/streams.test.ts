@@ -107,3 +107,14 @@ it("ends every stream when the project's creator deletes their account, and make
 it("hashes a publish secret over its 32 bytes, as the Mac does", async () => {
   expect(await publishHash("00".repeat(32))).toBe("66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925");
 });
+
+it("refuses a create that arrives after its stream was ended, even one it never had", async () => {
+  const p = await project();
+  const id = hex(16);
+  const at = `/api/rooms/${p.room}/streams/${id}`;
+  expect((await call(p.host, "DELETE", at)).status).toBe(204);
+  const late = await call(p.host, "PUT", at, { visibility: "anyone", hide: true, level: "full", publish_hash: await publishHash(hex(32)) });
+  expect(late.body).toEqual({ error: "stream_id_used" });
+  // An ended id never counts toward the project's live streams.
+  for (let i = 0; i < STREAMS_MAX; i++) expect((await made(p)).sent.status).toBe(201);
+});
