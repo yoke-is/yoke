@@ -341,6 +341,7 @@ describe("accountsSection", () => {
     const el = accountsSection(call, () => 1_000_000);
     await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(1));
     const offer = el.querySelector(".tap-offer")?.textContent ?? "";
+    expect(offer).toContain("sessions you start yourself with plain claude on this Mac");
     expect(offer).toContain("this Mac's own login, ~/.claude/settings.json");
     expect(offer).not.toContain("/a/p");
     [...el.querySelectorAll("button")].find((b) => b.textContent === "Meter sessions outside swarms")!.click();

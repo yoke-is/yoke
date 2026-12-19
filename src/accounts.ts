@@ -309,7 +309,7 @@ function card(a: AccountView, act: (cmd: string, args: Record<string, unknown>, 
   // offers that login's status line, not one in its own folder.
   const tap = mac ?? a;
   const tapLine = mac
-    ? `Swarm agents report this account's usage on their own. To also count the Claude sessions you start yourself on this Mac, Yoke can add a status line to this Mac's own login, ${settingsPath(mac)}.`
+    ? `Swarm agents report this account's usage on their own. To also count the sessions you start yourself with plain claude on this Mac, Yoke can add a status line to this Mac's own login, ${settingsPath(mac)}.`
     : `Swarm agents report this account's usage on their own. To also count Claude sessions you start yourself, Yoke can add a status line to ${settingsPath(a)}.`;
   return h(
     "li",
