@@ -175,6 +175,13 @@ export async function call<T>(cmd: string, args: Record<string, unknown> = {}): 
   }
 }
 
+/** Whether the Inbox is on screen: its own page, or your inbox under People (Yoke › People › you › Inbox).
+ *  Someone else's inbox there is their side panel's sections, not the Inbox. */
+export function inboxShown(): boolean {
+  if (state.mode.kind === "inbox") return true;
+  return state.mode.kind === "people" && !!state.mode.inbox && state.mode.person === "you" && state.role !== "guest" && !isGuestIn(state.selected);
+}
+
 export function setMode(mode: Mode) {
   state.mode = mode;
   if (mode.kind !== "view") state.notice = null;

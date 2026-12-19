@@ -1,5 +1,5 @@
 import "../deploy.css";
-import { call, render, selectedProject, setMode, state } from "../app";
+import { call, inboxShown, render, selectedProject, setMode, state } from "../app";
 import { agentName, taskBead } from "../agentLogic";
 import { agents as agentsState } from "../agents";
 import { beadTitle, chat } from "../chat";
@@ -160,8 +160,8 @@ function personCard(p: Person, project: string): HTMLElement {
 /** A person's inbox: the Inbox itself for the person at this window, and for anyone else what their
  *  side panel shows (what needs them, what only they can do, their messages and Library items). */
 function inboxPage(project: Project, p: Person, people: readonly Person[]): HTMLElement {
+  if (p.key === "you" && inboxShown()) return inboxView();
   const guest = isGuestIn(project.id);
-  if (p.you && !guest) return inboxView();
   const who = authorOf(p, p === people[0], guest && state.joined ? { member: state.joined.member } : null);
   return h(
     "main",

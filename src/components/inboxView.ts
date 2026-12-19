@@ -1,4 +1,4 @@
-import { call, render, select, setMode, setView, state } from "../app";
+import { call, inboxShown, render, select, setMode, setView, state } from "../app";
 import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { conciergeName } from "../agentLogic";
 import { beadPriority, beadTitle, chat, savedThread, writableAgents } from "../chat";
@@ -417,9 +417,8 @@ function dmSection(all: DmInboxItem[], now: number, f: InboxFilter): HTMLElement
 
 /** The project on screen in Chat has been seen up to its newest message. */
 export function noteInboxSeen() {
-  // A search ends when the Inbox is left, so coming back never hides an item that needs you. Your
-  // inbox under People (Yoke › People › you › Inbox) is the Inbox too.
-  const inInbox = state.mode.kind === "inbox" || (state.mode.kind === "people" && !!state.mode.inbox);
+  // A search ends when the Inbox is left, so coming back never hides an item that needs you.
+  const inInbox = inboxShown();
   if (!inInbox && query) {
     query = "";
     if (field) field.value = "";

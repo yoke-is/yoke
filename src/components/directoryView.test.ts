@@ -31,6 +31,8 @@ const app = vi.hoisted(() => ({
   render: vi.fn(),
   setMode: vi.fn(),
   selectedProject: () => app.state.projects.find((p) => p.id === app.state.selected),
+  // As the app has it: your own inbox under People is the Inbox, outside a project you joined.
+  inboxShown: () => { const m = app.state.mode as { kind: string; person?: string; inbox?: boolean }; return m.kind === "people" && !!m.inbox && m.person === "you" && !app.state.joined; },
 }));
 vi.mock("../app", () => app);
 vi.mock("../availability", () => ({ availability: { value: { mode: "away" } } }));
