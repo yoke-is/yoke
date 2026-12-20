@@ -1,10 +1,13 @@
-//! First contact with a worker Mac: trusting its host key in the window instead of Terminal.
+//! First contact with a worker Mac: the two one-time steps that otherwise need Terminal.
 //!
 //! Yoke's background calls run ssh with `BatchMode=yes` and `StrictHostKeyChecking=yes`, so a
-//! Mac this one has never reached fails until its host key is saved here. Trust saves a key only
-//! when the person presses it, and only a key with the fingerprint they were shown; a Mac whose
-//! saved key differs is refused, never re-keyed. Each trust, and its undo, is a line in
-//! `worker-first-contact.jsonl`; undo removes exactly the line the trust added.
+//! Mac this one has never reached fails until (1) its host key is saved here and (2) this Mac's
+//! public key is listed in that Mac's `~/.ssh/authorized_keys`. Here the person does both in the
+//! window. Trust saves a key only when the person presses it, and only the key whose fingerprint
+//! they were shown; a Mac whose saved key differs is refused, never re-keyed. Authorize sends the
+//! worker account's password to the local ssh alone, through a one-use askpass helper reading a
+//! pipe, so it is never written or logged. Each step, and its undo, is a line in
+//! `worker-first-contact.jsonl`; undo removes exactly the line the step added.
 
 use crate::bridge::{BridgeError, ReachStep, Result, WorkerReach};
 use serde::{Deserialize, Serialize};
@@ -14,7 +17,7 @@ use std::path::PathBuf;
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Contact {
     /// `ready`, `trust` (an unsaved host key), `changed` (a saved key differs), `login`
-    /// (the Mac doesn't let this Mac's key in, which setup's own check then explains), `proxied` (an unsaved host key on a Mac the ssh
+    /// (the Mac doesn't let this Mac's key in yet), `proxied` (an unsaved host key on a Mac the ssh
     /// config reaches through another machine, which ssh itself has to confirm) or `unreachable`.
     pub step: &'static str,
     pub address: String,
@@ -37,6 +40,11 @@ pub trait Link {
     /// Whether known_hosts already holds any key for `name`.
     fn known(&self, name: &str) -> Result<bool>;
     fn known_hosts(&self) -> PathBuf;
+    /// This Mac's public key, made first when it has none; true when it was just made.
+    fn public_key(&self) -> Result<(String, bool)>;
+    /// Runs `script` there after a password login; its standard output.
+    fn with_password(&self, reach: &WorkerReach, password: &str, script: &str) -> Result<String>;
+    fn batch(&self, host: &str, script: &str) -> Result<()>;
     fn log(&self) -> PathBuf;
     fn stopped(&self) -> bool;
 }
@@ -64,12 +72,16 @@ fn known_name(reach: &WorkerReach, target: &Target) -> String {
     }
 }
 
+/// What the authorize script prints when it added the line, so a line already there is never
+/// claimed as Yoke's.
+const ADDED: &str = "yoke-added";
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 struct Entry {
     at: u128,
     action: String,
     host: String,
-    /// The exact line added to known_hosts.
+    /// The exact line added: to known_hosts here, or to authorized_keys there.
     line: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     fingerprint: Option<String>,
@@ -219,7 +231,7 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
 }
 
 fn undoable(link: &dyn Link, host: &str) -> Vec<&'static str> {
-    ["trust"]
+    ["trust", "authorize"]
         .into_iter()
         .filter(|a| active(link, host, a).is_some())
         .collect()
@@ -257,18 +269,84 @@ pub fn trust(link: &dyn Link, host: &str, fingerprint: &str) -> Result<Contact> 
     look(link, host)
 }
 
-/// Take back the last `what` (only "trust" so far) Yoke did for `host`.
+/// This Mac's public key, with its comment replaced by one naming Yoke, if it is safe to quote.
+fn tagged(public: &str) -> Result<String> {
+    let mut parts = public.split_whitespace();
+    let (kind, key) = (
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+    );
+    if !valid_key(kind, key) {
+        return Err(refused("This Mac's SSH key isn't one Yoke can send."));
+    }
+    Ok(format!("{kind} {key} yoke-worker-setup"))
+}
+
+/// Let this Mac's key log in to `host`, using the password the person typed once.
+pub fn authorize(link: &dyn Link, host: &str, password: &str) -> Result<Contact> {
+    not_stopped(link)?;
+    if password.is_empty() || password.contains('\n') {
+        return Err(refused("Type the password of your account on that Mac."));
+    }
+    let reach = link.reach(host)?;
+    if reach.step != ReachStep::Login {
+        return look(link, host);
+    }
+    let (public, made) = link.public_key()?;
+    let line = tagged(&public)?;
+    if made {
+        record(link, host, "make key", &public, None)?;
+    }
+    let script = authorize_script(&line);
+    let out = link.with_password(&reach, password, &script)?;
+    if out.lines().any(|l| l.trim() == ADDED) {
+        record(link, host, "authorize", &line, None)?;
+    }
+    let now = look(link, host)?;
+    if now.step == "login" {
+        return Err(refused("This Mac's key is on that Mac now, but it still won't let this Mac in without a password. Either ssh here offers another key (IdentityFile in ~/.ssh/config on this Mac), or that Mac refuses keys: its home folder or ~/.ssh may be writable by others, or its sshd may ask for more than a key."));
+    }
+    Ok(now)
+}
+
+/// Take back the last `what` ("trust" or "authorize") Yoke did for `host`.
 pub fn undo(link: &dyn Link, host: &str, what: &str) -> Result<Contact> {
     not_stopped(link)?;
     let action = match what {
         "trust" => "trust",
+        "authorize" => "authorize",
         _ => return Err(refused("Nothing like that to undo.")),
     };
     let line =
         active(link, host, action).ok_or_else(|| refused("Nothing to undo for that Mac."))?;
-    remove_line(&link.known_hosts(), &line)?;
+    if action == "trust" {
+        remove_line(&link.known_hosts(), &line)?;
+    } else {
+        // The line goes into a shell script there, so it must still be exactly what Yoke writes.
+        if tagged(&line)? != line {
+            return Err(refused(
+                "Yoke's record of that step was changed, so it won't undo it.",
+            ));
+        }
+        link.batch(host, &unauthorize_script(&line))?;
+    }
     record(link, host, &format!("undo {action}"), &line, None)?;
     look(link, host)
+}
+
+/// Appends `line` to `~/.ssh/authorized_keys` there unless it is already a line of it, on its own
+/// line even when the file lacks a final newline; prints `ADDED` only when it appended.
+fn authorize_script(line: &str) -> String {
+    format!(
+        "set -e\nd=\"$HOME/.ssh\"; f=\"$d/authorized_keys\"\n[ -d \"$d\" ] || mkdir -m 700 \"$d\"\n[ -f \"$f\" ] || (umask 077; : > \"$f\")\ngrep -qxF '{line}' \"$f\" && exit 0\nlead=''; [ ! -s \"$f\" ] || [ -z \"$(tail -c 1 \"$f\")\" ] || lead='\\n'\nprintf \"$lead%s\\n\" '{line}' >> \"$f\"\necho {ADDED}\n"
+    )
+}
+
+/// Removes exactly the lines equal to `line` from `~/.ssh/authorized_keys` there.
+fn unauthorize_script(line: &str) -> String {
+    format!(
+        "set -e\nf=\"$HOME/.ssh/authorized_keys\"\n[ -f \"$f\" ] || exit 0\nt=$(mktemp \"$f.XXXXXX\")\ngrep -vxF '{line}' \"$f\" > \"$t\" || true\nchmod 600 \"$t\"\nmv \"$t\" \"$f\"\n"
+    )
 }
 
 fn append_line(path: &std::path::Path, line: &str) -> Result<()> {

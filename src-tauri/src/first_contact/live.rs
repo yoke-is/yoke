@@ -1,13 +1,15 @@
-//! The first-contact steps on this Mac: the bridge's own ssh for reaching a Mac, and
-//! `ssh-keyscan` and `ssh-keygen` for its host key.
+//! The first-contact steps on this Mac: the bridge's own ssh for reaching a Mac, `ssh-keyscan`
+//! and `ssh-keygen` for keys, and a password login whose askpass helper reads a named pipe.
 
 use super::{Link, Target};
 use crate::bridge::{BridgeError, KitchenBridge, Result, WorkerReach};
 use crate::exec::{self, Spec};
 use crate::stop::Stop;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 const KEYSCAN: &str = "/usr/bin/ssh-keyscan";
 const KEYGEN: &str = "/usr/bin/ssh-keygen";
@@ -106,6 +108,106 @@ impl Link for Live {
         home().join(".ssh/known_hosts")
     }
 
+    fn public_key(&self) -> Result<(String, bool)> {
+        let dir = home().join(".ssh");
+        for name in ["id_ed25519", "id_ecdsa", "id_rsa"] {
+            if let Ok(public) = std::fs::read_to_string(dir.join(format!("{name}.pub"))) {
+                return Ok((public.trim().to_string(), false));
+            }
+        }
+        if dir.join("id_ed25519").exists() {
+            return Err(failed("This Mac has an SSH key without its public half. Use Type its address instead after setting up the key."));
+        }
+        std::fs::create_dir_all(&dir)?;
+        let key = dir.join("id_ed25519");
+        let out = run(
+            KEYGEN,
+            &[
+                "-q".into(),
+                "-t".into(),
+                "ed25519".into(),
+                "-N".into(),
+                String::new(),
+                "-C".into(),
+                "yoke-worker-setup".into(),
+                "-f".into(),
+                key.display().to_string(),
+            ],
+            None,
+        )?;
+        if !out.success() {
+            return Err(failed("Yoke couldn't make an SSH key for this Mac."));
+        }
+        let public = std::fs::read_to_string(dir.join("id_ed25519.pub"))?;
+        Ok((public.trim().to_string(), true))
+    }
+
+    fn with_password(&self, reach: &WorkerReach, password: &str, script: &str) -> Result<String> {
+        let dir = tempfile::Builder::new().prefix("yoke-askpass").tempdir()?;
+        let pipe = dir.path().join("p");
+        let c = std::ffi::CString::new(pipe.display().to_string())
+            .map_err(|_| failed("Yoke couldn't ask for the password."))?;
+        // SAFETY: `c` is a valid NUL-terminated path inside a fresh private folder.
+        if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
+            return Err(failed("Yoke couldn't ask for the password."));
+        }
+        let helper = dir.path().join("askpass");
+        std::fs::write(&helper, helper_script(&pipe))?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let done = Arc::new(AtomicBool::new(false));
+        let feeder = feed(pipe.clone(), answer(password), Arc::clone(&done));
+        let mut args = vec![
+            "-o".into(),
+            "BatchMode=no".into(),
+            "-o".into(),
+            "StrictHostKeyChecking=yes".into(),
+            "-o".into(),
+            "PubkeyAuthentication=no".into(),
+            "-o".into(),
+            "PreferredAuthentications=keyboard-interactive,password".into(),
+            "-o".into(),
+            "NumberOfPasswordPrompts=1".into(),
+            "-o".into(),
+            "ConnectTimeout=8".into(),
+            "-o".into(),
+            "ControlMaster=no".into(),
+            "-o".into(),
+            "ControlPath=none".into(),
+        ];
+        if let Some(alias) = &reach.alias {
+            args.extend(["-o".to_string(), format!("HostKeyAlias={alias}")]);
+        }
+        args.extend([
+            "-T".into(),
+            "--".into(),
+            reach.address.clone(),
+            "/bin/sh -s".into(),
+        ]);
+        let ssh = self.bridge.ssh_program();
+        let result = login(&ssh, &args, &helper, script, &|| self.stop.is_stopped());
+        done.store(true, Ordering::SeqCst);
+        let _ = feeder.join();
+        match result? {
+            out if out.success() => Ok(out.stdout),
+            out if out.stderr.contains("Permission denied") => Err(failed("That password didn't work for your account on that Mac. If your account name is different there, type its address as name@address.")),
+            _ => Err(failed("Yoke couldn't add this Mac's key on that Mac.")),
+        }
+    }
+
+    fn batch(&self, host: &str, script: &str) -> Result<()> {
+        let out = self
+            .bridge
+            .worker_script(host, script, STEP, &|| self.stop.is_stopped())?;
+        if out.success() {
+            Ok(())
+        } else {
+            Err(failed("Yoke couldn't remove this Mac's key on that Mac."))
+        }
+    }
+
     fn log(&self) -> PathBuf {
         self.bridge.store().dir().join("worker-first-contact.jsonl")
     }
@@ -133,6 +235,15 @@ fn known_in(file: &Path, name: &str) -> Result<bool> {
     Ok(out.success() && !out.stdout.trim().is_empty())
 }
 
+/// The askpass helper: prints the first line it reads from `pipe`. The feeder may write the
+/// password more than once while the helper holds the pipe open; only one copy is the answer.
+fn helper_script(pipe: &Path) -> String {
+    format!(
+        "#!/bin/sh\nIFS= read -r p < '{}'\nprintf '%s\\n' \"$p\"\n",
+        pipe.display()
+    )
+}
+
 /// Host name, port and host key alias from `ssh -G` output.
 fn parse_target(config: &str) -> Option<Target> {
     let value = |key: &str| {
@@ -149,6 +260,90 @@ fn parse_target(config: &str) -> Option<Target> {
         proxied: ["proxyjump", "proxycommand"]
             .iter()
             .any(|k| value(k).is_some_and(|v| v != "none")),
+    })
+}
+
+/// What the helper reads: the password and a newline, in a buffer wiped when it is dropped.
+fn answer(password: &str) -> Zeroizing<Vec<u8>> {
+    let mut bytes = Zeroizing::new(Vec::with_capacity(password.len() + 1));
+    bytes.extend_from_slice(password.as_bytes());
+    bytes.push(b'\n');
+    bytes
+}
+
+/// Hand `answer` to each reader of `pipe` until `done`; nothing is written to a file.
+fn feed(
+    pipe: PathBuf,
+    answer: Zeroizing<Vec<u8>>,
+    done: Arc<AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    // one-shot: serves the askpass pipe for the one login below, which sets `done` when it ends.
+    std::thread::spawn(move || {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        while !done.load(Ordering::SeqCst) {
+            // Opening a pipe to write without blocking fails until a reader has it open.
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&pipe)
+            {
+                Ok(mut f) => {
+                    let _ = f.write_all(&answer);
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    })
+}
+
+/// One ssh login asking its password through `helper`, killed on Stop or after `STEP`.
+fn login(
+    ssh: &str,
+    args: &[String],
+    helper: &Path,
+    script: &str,
+    stopped: &dyn Fn() -> bool,
+) -> Result<exec::Output> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(ssh)
+        .args(args)
+        .current_dir("/")
+        .env_clear()
+        .envs(exec::child_env(&exec::path_for(&[ssh])))
+        .env("SSH_ASKPASS", helper)
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env("DISPLAY", ":0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| failed("Yoke couldn't start ssh."))?;
+    if let Some(mut input) = child.stdin.take() {
+        let _ = input.write_all(script.as_bytes());
+    }
+    let started = Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        if stopped() || started.elapsed() > STEP {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(failed(if stopped() {
+                "Stopped."
+            } else {
+                "That Mac didn't answer in time."
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = child.wait_with_output()?;
+    Ok(exec::Output {
+        code: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into(),
+        stderr: String::from_utf8_lossy(&out.stderr).into(),
     })
 }
 
@@ -193,6 +388,65 @@ mod tests {
         assert!(known_in(&file, "hashed.local").unwrap());
         assert!(!known_in(&file, "other.local").unwrap());
         assert!(!known_in(&dir.path().join("none"), "plain.local").unwrap());
+    }
+
+    #[test]
+    fn the_askpass_helper_hands_ssh_the_password_through_the_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let ssh = dir.path().join("ssh");
+        std::fs::write(
+            &ssh,
+            "#!/bin/sh\ncat >/dev/null\nprintf 'got=%s\\n' \"$(\"$SSH_ASKPASS\")\"\n",
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let pipe = dir.path().join("p");
+        let c = std::ffi::CString::new(pipe.display().to_string()).unwrap();
+        // SAFETY: a valid path in a fresh temp folder.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let helper = dir.path().join("askpass");
+        std::fs::write(&helper, helper_script(&pipe)).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let done = Arc::new(AtomicBool::new(false));
+        let feeder = feed(pipe.clone(), answer("s3cret pass"), Arc::clone(&done));
+        let out = login(ssh.to_str().unwrap(), &[], &helper, "true\n", &|| false).unwrap();
+        done.store(true, Ordering::SeqCst);
+        feeder.join().unwrap();
+        assert_eq!(out.stdout, "got=s3cret pass\n");
+    }
+
+    #[test]
+    fn the_helper_answers_one_copy_of_the_password_when_the_pipe_holds_two() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("p");
+        let c = std::ffi::CString::new(pipe.display().to_string()).unwrap();
+        // SAFETY: a valid path in a fresh temp folder.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let helper = dir.path().join("askpass");
+        std::fs::write(&helper, helper_script(&pipe)).unwrap();
+        let writer = {
+            let pipe = pipe.clone();
+            // one-shot: writes two copies at once, as the feeder can under load.
+            std::thread::spawn(move || {
+                use std::io::Write;
+                let _ = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&pipe)
+                    .and_then(|mut f| f.write_all(b"a b\\c \na b\\c \n"));
+            })
+        };
+        let out = std::process::Command::new("/bin/sh")
+            .arg(&helper)
+            .output()
+            .unwrap();
+        writer.join().unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "a b\\c \n");
     }
 
     #[test]

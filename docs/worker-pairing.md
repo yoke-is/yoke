@@ -1,6 +1,6 @@
 # Connecting a worker Mac: first contact and its security
 
-Builds on [worker setup](worker-setup.md) and node pairing (`src-tauri/src/machines.rs`). Step 1 ships first; step 2 follows in its own change, and until then a Mac that refuses this Mac's key goes on to setup's own check, which says how to fix it.
+Builds on [worker setup](worker-setup.md) and node pairing (`src-tauri/src/machines.rs`).
 
 ## Where it stops today
 
@@ -29,7 +29,7 @@ This is the trust-on-first-use step ssh asks for in Terminal ("Are you sure you 
 ### 2. Let this Mac log in (authorized key)
 
 - If this Mac's account has no SSH key, Yoke makes one with `ssh-keygen -t ed25519` at ssh's default path, with no passphrase, as `ssh-keygen` itself suggests. It never overwrites an existing key. The window says so before the password is typed. The new key stays when the steps are undone: it is this Mac's ordinary SSH key, which other tools may come to use, so the log records that it was made and the person deletes it if they want.
-- Yoke asks for the password of the account on the worker Mac in a password field in the window. The password goes only to the local `ssh` process: its `SSH_ASKPASS` helper, made in a private temporary folder for this one login, reads it from a named pipe that Yoke writes it to, so it is never in a file, an argument, an environment variable or a log. The folder is deleted when the login ends.
+- Yoke asks for the password of the account on the worker Mac in a password field in the window. The password goes only to the local `ssh` process: its `SSH_ASKPASS` helper, made in a private temporary folder for this one login, reads it from a named pipe that Yoke writes it to, so it is never in a file, an argument, an environment variable, a log or a reply to the window. The folder is deleted when the login ends, and Yoke's own copies of the password are wiped from memory (`zeroize`) when the step ends; the copies the window's JavaScript and Tauri's message decoding make on the way in are beyond Yoke's reach to wipe. The password field is cleared once sent.
 - Over that connection Yoke appends this Mac's public key to the worker's `~/.ssh/authorized_keys`, creating the file with mode 600 when needed and starting a new line when the file lacks a final newline, with `yoke-worker-setup` as the line's comment. It removes nothing.
 - Yoke records the add only when its script there says it appended the line; a line already there (from an earlier setup, or the person) is never claimed, so no undo removes it. When ssh here still can't log in afterwards (ssh offers another key, or that Mac refuses keys over its folders' permissions or asks for more than a key), Yoke says so instead of asking for the password again.
 - **Remove this Mac's key there** removes that line over SSH (neither undo is offered while the last check found that Mac's workers running, since they need both); Yoke checks the logged line is still exactly what it writes before putting it in a script there, and **Forget this Mac's key** removes the known_hosts line; both show while the step stands. The add, and its undo, are lines in the worker setup log, with the Mac and the key's fingerprint, never the password.

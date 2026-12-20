@@ -3,13 +3,19 @@ use std::cell::{Cell, RefCell};
 
 const KEY: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIGtestkeyabc";
 const OTHER: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIGotherkeyxyz";
+const PUBLIC: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAImine ana@laptop";
 
 /// A Mac on the network whose answers the test scripts, and this Mac's files in a temp folder.
 struct Fake {
     dir: tempfile::TempDir,
     step: Cell<ReachStep>,
     offers: RefCell<String>,
+    password: &'static str,
+    authorized: RefCell<Vec<String>>,
     stopped: Cell<bool>,
+    made_key: Cell<bool>,
+    /// ssh here logs in with a key other than the one Yoke adds there.
+    uses_other_key: Cell<bool>,
     proxied: Cell<bool>,
     /// keyscan reaches nothing.
     silent: Cell<bool>,
@@ -21,7 +27,11 @@ impl Fake {
             dir: tempfile::tempdir().unwrap(),
             step: Cell::new(step),
             offers: RefCell::new(KEY.into()),
+            password: "hunter2",
+            authorized: RefCell::default(),
             stopped: Cell::new(false),
+            made_key: Cell::new(false),
+            uses_other_key: Cell::new(false),
             proxied: Cell::new(false),
             silent: Cell::new(false),
         }
@@ -72,6 +82,30 @@ impl Link for Fake {
     }
     fn known_hosts(&self) -> PathBuf {
         self.dir.path().join("ssh/known_hosts")
+    }
+    fn public_key(&self) -> Result<(String, bool)> {
+        Ok((PUBLIC.into(), self.made_key.get()))
+    }
+    fn with_password(&self, _reach: &WorkerReach, password: &str, script: &str) -> Result<String> {
+        if password != self.password {
+            return Err(refused("That password didn't work."));
+        }
+        let line = script.split('\'').nth(1).unwrap().to_string();
+        if self.authorized.borrow().contains(&line) {
+            self.step.set(ReachStep::Ready);
+            return Ok(String::new());
+        }
+        self.authorized.borrow_mut().push(line);
+        if !self.uses_other_key.get() {
+            self.step.set(ReachStep::Ready);
+        }
+        Ok(format!("{ADDED}\n"))
+    }
+    fn batch(&self, _host: &str, script: &str) -> Result<()> {
+        let line = script.split('\'').nth(1).unwrap().to_string();
+        self.authorized.borrow_mut().retain(|l| *l != line);
+        self.step.set(ReachStep::Login);
+        Ok(())
     }
     fn log(&self) -> PathBuf {
         self.dir.path().join("worker-first-contact.jsonl")
@@ -142,12 +176,46 @@ fn a_mac_whose_saved_key_differs_is_never_rekeyed() {
 }
 
 #[test]
+fn authorizing_adds_this_macs_key_tagged_for_yoke_and_never_logs_the_password() {
+    let f = Fake::new(ReachStep::Login);
+    assert_eq!(look(&f, "Mini.local").unwrap().step, "login");
+    let c = authorize(&f, "Mini.local", "hunter2").unwrap();
+    assert_eq!(c.step, "ready");
+    assert_eq!(
+        *f.authorized.borrow(),
+        vec!["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAImine yoke-worker-setup".to_string()]
+    );
+    assert_eq!(c.undo, vec!["authorize"]);
+    assert!(!f.log_text().contains("hunter2"));
+    let c = undo(&f, "Mini.local", "authorize").unwrap();
+    assert!(f.authorized.borrow().is_empty());
+    assert_eq!((c.step, c.undo.len()), ("login", 0));
+}
+
+#[test]
+fn a_wrong_password_adds_nothing_and_records_nothing() {
+    let f = Fake::new(ReachStep::Login);
+    assert!(authorize(&f, "Mini.local", "wrong").is_err());
+    assert!(f.authorized.borrow().is_empty());
+    assert_eq!(f.log_text(), "");
+}
+
+#[test]
+fn a_key_made_for_setup_is_logged() {
+    let f = Fake::new(ReachStep::Login);
+    f.made_key.set(true);
+    authorize(&f, "Mini.local", "hunter2").unwrap();
+    assert!(f.log_text().contains("\"action\":\"make key\""));
+}
+
+#[test]
 fn nothing_runs_while_everything_is_stopped() {
     let f = Fake::new(ReachStep::HostKey);
     f.stopped.set(true);
     for e in [
         look(&f, "Mini.local").unwrap_err(),
         trust(&f, "Mini.local", "SHA256:abc").unwrap_err(),
+        authorize(&f, "Mini.local", "hunter2").unwrap_err(),
     ] {
         assert!(
             matches!(e, BridgeError::Refused(ref m) if m.contains("stopped")),
@@ -158,8 +226,49 @@ fn nothing_runs_while_everything_is_stopped() {
 }
 
 #[test]
-fn a_key_with_characters_outside_base64_is_refused() {
+fn a_key_that_could_break_the_remote_quoting_is_refused() {
+    assert!(tagged("ssh-ed25519 AAAA'; rm -rf ~ #").is_err());
     assert!(!valid_key("ssh-ed25519", "AAA'B"));
+}
+
+#[test]
+fn a_key_already_there_is_never_claimed_so_undo_cant_remove_it() {
+    let f = Fake::new(ReachStep::Login);
+    let line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAImine yoke-worker-setup".to_string();
+    f.authorized.borrow_mut().push(line.clone());
+    let c = authorize(&f, "Mini.local", "hunter2").unwrap();
+    assert_eq!((c.step, c.undo.len()), ("ready", 0));
+    assert!(undo(&f, "Mini.local", "authorize").is_err());
+    assert_eq!(*f.authorized.borrow(), vec![line]);
+}
+
+#[test]
+fn a_key_added_that_ssh_doesnt_use_says_so_instead_of_asking_again() {
+    let f = Fake::new(ReachStep::Login);
+    f.uses_other_key.set(true);
+    let e = authorize(&f, "Mini.local", "hunter2").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m.contains("another key")),
+        "{e:?}"
+    );
+    assert!(
+        f.log_text().contains("\"action\":\"authorize\""),
+        "what was added stays undoable"
+    );
+}
+
+#[test]
+fn an_edited_record_is_never_run_there() {
+    let f = Fake::new(ReachStep::Login);
+    record(
+        &f,
+        "Mini.local",
+        "authorize",
+        "ssh-ed25519 AAAA'; rm -rf ~ #",
+        None,
+    )
+    .unwrap();
+    assert!(undo(&f, "Mini.local", "authorize").is_err());
 }
 
 #[test]
@@ -253,4 +362,68 @@ fn forgetting_removes_only_the_line_yoke_added() {
     std::fs::write(&file, "a k1\nb k2\na k1\n").unwrap();
     remove_line(&file, "a k1").unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "a k1\nb k2\n");
+}
+
+/// Runs a remote script as the worker's shell would, with `home` as its home folder.
+fn run_there(home: &std::path::Path, script: &str) -> String {
+    let out = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .env("HOME", home)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn the_scripts_there_add_on_a_line_of_its_own_and_remove_only_that_line() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join(".ssh/authorized_keys");
+    let line = "ssh-ed25519 AAAAmine yoke-worker-setup";
+    assert_eq!(
+        run_there(home.path(), &authorize_script(line)),
+        format!("{ADDED}\n")
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{line}\n"));
+    std::fs::write(&file, "ssh-rsa AAAAtheirs ana@old").unwrap();
+    assert_eq!(
+        run_there(home.path(), &authorize_script(line)),
+        format!("{ADDED}\n")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("ssh-rsa AAAAtheirs ana@old\n{line}\n")
+    );
+    assert_eq!(
+        run_there(home.path(), &authorize_script(line)),
+        "",
+        "a line already there isn't claimed"
+    );
+    std::fs::write(&file, format!("{line} extra\n")).unwrap();
+    assert_eq!(
+        run_there(home.path(), &authorize_script(line)),
+        format!("{ADDED}\n"),
+        "a longer line holding it isn't it"
+    );
+    std::fs::write(&file, "").unwrap();
+    assert_eq!(
+        run_there(home.path(), &authorize_script(line)),
+        format!("{ADDED}\n")
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("{line}\n"),
+        "an empty file gets no blank line"
+    );
+    std::fs::write(&file, format!("ssh-rsa AAAAtheirs ana@old\n{line}\n")).unwrap();
+    run_there(home.path(), &unauthorize_script(line));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "ssh-rsa AAAAtheirs ana@old\n"
+    );
 }

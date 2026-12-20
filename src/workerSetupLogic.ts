@@ -55,10 +55,9 @@ export interface WorkerContact {
   address: string;
   fingerprint: string | null;
   key_type: string | null;
-  undo: "trust"[];
+  undo: ("trust" | "authorize")[];
 }
-/** The one-time step a Mac needs before setup goes on, worded for the person; null when none.
- *  A Mac that doesn't let this Mac's key in goes on to setup's check, which says how to fix it. */
+/** The one-time step a Mac needs before setup goes on, worded for the person; null when none. */
 export function contactStep(c: WorkerContact, mac: string): { title: string; say: string } | null {
   if (c.step === "trust") return {
     title: `Is this your ${mac}?`,
@@ -72,6 +71,10 @@ export function contactStep(c: WorkerContact, mac: string): { title: string; say
     title: `Connect to ${mac} once yourself`,
     say: `Your ssh config reaches ${mac} through another machine, so Yoke can't read the key it offers. Run this in Terminal, check the key ssh shows, and answer yes; then check this Mac again.`,
   };
+  if (c.step === "login") return {
+    title: `Let this Mac connect to ${mac}`,
+    say: `Type the password of your account on ${mac}. Yoke uses it once to add this Mac's SSH key there, so setup never asks again. The password isn't saved. If this Mac has no SSH key yet, Yoke first makes one here, in ~/.ssh, without a passphrase, as Terminal's ssh-keygen would.`,
+  };
   return null;
 }
 /** The one command that lets ssh itself ask the person to confirm a proxied Mac's key. */
@@ -79,8 +82,9 @@ export function firstSshCommand(address: string): string {
   return /^[\w.@:%-]+$/.test(address) ? `ssh -- ${address} true` : `ssh -- '${address.replace(/'/g, "'\\''")}' true`;
 }
 /** What Undo takes back for a step Yoke did. */
-export const CONTACT_UNDO: Record<"trust", string> = {
+export const CONTACT_UNDO: Record<"trust" | "authorize", string> = {
   trust: "Forget this Mac's key",
+  authorize: "Remove this Mac's key there",
 };
 /** The read-only command that prints, on the worker Mac itself, the fingerprint of the key it offers. */
 export function hostKeyCommand(keyType: string | null): string {

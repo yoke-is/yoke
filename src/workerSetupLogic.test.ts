@@ -39,7 +39,8 @@ it("names the one-time step a new worker Mac needs, by the name it was picked by
   expect(contactStep(contact("trust"), "Studio Mac mini")?.title).toBe("Is this your Studio Mac mini?");
   expect(contactStep(contact("trust"), "Studio Mac mini")?.say).toContain("(Mini.local)");
   expect(contactStep(contact("changed"), "Studio Mac mini")?.say).toContain("won't connect");
-  expect([contactStep(contact("ready"), "x"), contactStep(contact("login"), "x"), contactStep(contact("unreachable"), "x")]).toEqual([null, null, null]);
+  expect(contactStep(contact("login"), "Studio Mac mini")?.say).toContain("isn't saved");
+  expect([contactStep(contact("ready"), "x"), contactStep(contact("unreachable"), "x")]).toEqual([null, null]);
 });
 
 it("shows the command that prints the offered key's fingerprint on the worker Mac", () => {

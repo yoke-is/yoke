@@ -172,7 +172,7 @@
 //   worker-history-unreadable  Worker setup: its cleanup history can't be read
 //   worker-low-disk     Worker setup: the worker is low on disk
 //   worker-no-macs      Worker setup finds no other Macs
-//   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted
+//   worker-new-mac      Worker setup: the Mac is new, so its key waits to be trusted and then its password (any)
 //   worker-one-mac      Worker setup finds one other Mac
 //   worker-slow         Worker setup: sign-in answers take 3 s
 import { availabilityMock } from "./mockAvailability";
@@ -358,8 +358,8 @@ const signinMode = params.get("signin") ?? "ok";
 let workerSupervisorSigned = false;
 let workerCodeFailed = false;
 /** `?worker-new-mac`: what the pretend Mac still needs before setup can check it. */
-let workerContact: "trust" | "ready" = "trust";
-let workerContactUndo: "trust"[] = [];
+let workerContact: "trust" | "login" | "ready" = "trust";
+let workerContactUndo: ("trust" | "authorize")[] = [];
 let signin: { provider: string; polls: number; coded: boolean; account?: string } | null = null;
 const nowSec = () => Math.floor(Date.now() / 1000);
 const mockAccount = (id: string, provider: string, label: string, over: Record<string, unknown> = {}) => {
@@ -1871,11 +1871,12 @@ mockIPC(async (cmd, args) => {
     }
     case "has_beads":
       return remoteSample(a.id) || find(a.id)?.kitchen.host === "local";
-    case "worker_contact": case "worker_trust": case "worker_contact_undo": {
+    case "worker_contact": case "worker_trust": case "worker_authorize": case "worker_contact_undo": {
       await new Promise((r) => setTimeout(r, 300));
       if (!params.has("worker-new-mac")) workerContact = "ready";
-      if (cmd === "worker_trust" && workerContact === "trust") { workerContact = "ready"; workerContactUndo = ["trust"]; }
-      if (cmd === "worker_contact_undo") { workerContactUndo = []; workerContact = "trust"; }
+      if (cmd === "worker_trust" && workerContact === "trust") { workerContact = "login"; workerContactUndo = ["trust"]; }
+      if (cmd === "worker_authorize" && workerContact === "login") { workerContact = "ready"; workerContactUndo = [...workerContactUndo, "authorize"]; }
+      if (cmd === "worker_contact_undo") { workerContactUndo = workerContactUndo.filter((w) => w !== a.what); workerContact = a.what === "trust" ? "trust" : "login"; }
       return { step: workerContact, address: a.host, fingerprint: "SHA256:q2B8m3cT7yVx1LkPz0FhR9wJdA6sNeUoGi4XbM5tKc", key_type: "ssh-ed25519", undo: workerContactUndo };
     }
     case "nearby_macs": await new Promise((r) => setTimeout(r, 400)); return params.has("worker-no-macs") ? [] : params.has("worker-one-mac") ? [{name:"Pool House iMac",host:"Pool-House-iMac.local"}] : [{name:"Pool House iMac",host:"Pool-House-iMac.local"},{name:"Studio Mac mini",host:"Studio-Mac-mini.local"}];

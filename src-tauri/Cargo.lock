@@ -6362,6 +6362,7 @@ dependencies = [
  "ureq",
  "wait-timeout",
  "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]
