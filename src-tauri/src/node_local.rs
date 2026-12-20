@@ -199,6 +199,25 @@ fn idle(dir: &Path) -> bool {
     }
 }
 
+/// The node's launchd agent file.
+fn plist_of(home: &Path) -> PathBuf {
+    home.join(format!(
+        "Library/LaunchAgents/{}.plist",
+        contract::LAUNCHD_LABEL
+    ))
+}
+
+/// The person's launchd session.
+fn domain() -> String {
+    // SAFETY: getuid has no preconditions.
+    format!("gui/{}", unsafe { libc::getuid() })
+}
+
+/// The node's launchd agent in the person's session.
+fn label() -> String {
+    format!("{}/{}", domain(), contract::LAUNCHD_LABEL)
+}
+
 /// `yoked install --from BIN`: install `bin` as the app would at launch (only when no node
 /// answers, or an older one no agent runs on), and say what happened.
 pub fn install_from(home: &Path, bin: &Path) -> Result<String, String> {
@@ -231,27 +250,24 @@ pub fn uninstall(home: &Path) -> Result<String, String> {
 
 fn uninstall_with(home: &Path, launchctl: &Path) -> Result<String, String> {
     let dir = contract::dir(home);
-    match ask(&dir, "node.status", json!({})) {
-        Err(e) if e != NOT_RUNNING => return Err(e),
-        Ok(_) if !idle(&dir) => {
-            return Err("An agent runs on this Mac's node, so it wasn't removed. Stop its agents, then try again.".into())
-        }
-        _ => {}
+    // One too old to know node.status still runs; the agent list decides.
+    let running = match ask(&dir, "node.status", json!({})) {
+        Ok(_) => true,
+        Err(e) if e == NOT_RUNNING => false,
+        Err(e) if e.starts_with(REFUSED) => true,
+        Err(e) => return Err(format!("this Mac's node didn't answer: {e}")),
+    };
+    if running && !idle(&dir) {
+        return Err("An agent runs on this Mac's node, so it wasn't removed. Stop its agents, then try again.".into());
     }
-    // SAFETY: getuid has no preconditions.
-    let label = format!(
-        "gui/{}/{}",
-        unsafe { libc::getuid() },
-        contract::LAUNCHD_LABEL
-    );
-    let _ = std::process::Command::new(launchctl)
-        .args(["bootout", &label])
+    let out = std::process::Command::new(launchctl)
+        .args(["bootout", &label()])
         .output();
-    let plist = home.join(format!(
-        "Library/LaunchAgents/{}.plist",
-        contract::LAUNCHD_LABEL
-    ));
-    for f in [plist, contract::binary(home)] {
+    // One not running may not be loaded either, which launchctl calls a failure.
+    if running && !out.is_ok_and(|o| o.status.success()) {
+        return Err("launchd didn't stop this Mac's node, so it wasn't removed. It takes no new agents until it restarts.".into());
+    }
+    for f in [plist_of(home), contract::binary(home)] {
         match std::fs::remove_file(&f) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(format!("couldn't remove {}: {e}", f.display()))
@@ -347,13 +363,12 @@ fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Res
             .map_err(|e| fail("make the node runnable", e))?;
     }
     std::fs::rename(&tmp, &bin).map_err(|e| fail("install the node", e))?;
-    let agents = home.join("Library/LaunchAgents");
-    std::fs::create_dir_all(&agents).map_err(|e| fail("make LaunchAgents", e))?;
-    let plist = agents.join(format!("{}.plist", contract::LAUNCHD_LABEL));
+    let plist = plist_of(home);
+    std::fs::create_dir_all(plist.parent().expect("in a folder"))
+        .map_err(|e| fail("make LaunchAgents", e))?;
     std::fs::write(&plist, contract::launchd_plist(home))
         .map_err(|e| fail("write the node's launchd agent", e))?;
-    // SAFETY: getuid has no preconditions.
-    let domain = format!("gui/{}", unsafe { libc::getuid() });
+    let domain = domain();
     let launchctl = |args: &[&str]| {
         std::process::Command::new(launchctl)
             .args(args)
@@ -361,8 +376,7 @@ fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Res
             .map(|o| o.status.success())
             .unwrap_or(false)
     };
-    let label = format!("{domain}/{}", contract::LAUNCHD_LABEL);
-    launchctl(&["bootout", &label]);
+    launchctl(&["bootout", &label()]);
     let plist = plist.to_string_lossy();
     if !launchctl(&["bootstrap", &domain, &plist]) {
         // A bootout finishes after it returns.
@@ -1112,6 +1126,29 @@ mod tests {
         assert_eq!(mac.did().0, format!("{REPLACED}bootout\n"));
         assert!(!plist.exists() && !contract::binary(h).exists());
         assert!(kept.is_file(), "the node's files stay");
+    }
+
+    #[test]
+    fn yoked_uninstall_keeps_a_node_launchd_didnt_stop_and_removes_one_not_running() {
+        use std::os::unix::fs::PermissionsExt;
+        let mac = Mac::running("0.1.2", json!([]));
+        let h = mac.home.path();
+        install_with(h, &mac.bundled, &mac.launchctl, Duration::from_secs(5)).unwrap();
+        let refusing = h.join("launchctl-refuses");
+        std::fs::write(&refusing, "#!/bin/sh\nexit 3\n").unwrap();
+        std::fs::set_permissions(&refusing, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let e = uninstall_with(h, &refusing).unwrap_err();
+        assert_eq!(e, "launchd didn't stop this Mac's node, so it wasn't removed. It takes no new agents until it restarts.");
+        assert!(plist_of(h).is_file() && contract::binary(h).is_file());
+
+        // No node answers: what's left of one is removed, even when launchd has nothing loaded.
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        std::fs::create_dir_all(plist_of(h).parent().unwrap()).unwrap();
+        std::fs::write(plist_of(h), "plist").unwrap();
+        let said = uninstall_with(h, &refusing).unwrap();
+        assert!(said.starts_with("Removed this Mac's node"), "{said}");
+        assert!(!plist_of(h).exists());
     }
 
     #[test]
