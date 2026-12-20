@@ -65,6 +65,10 @@ struct Review {
     /// before reviews left the Concierge, which is where that one went.
     #[serde(default)]
     reviewer: Option<String>,
+    /// When a review last found no reviewer to take it. Until `MIN_REVIEW_INTERVAL` later, the
+    /// project's tracker and agents aren't read again.
+    #[serde(default)]
+    no_reviewer_at: u64,
     /// The unblocker generation that dispatched `pending`; a Stop moves to a new one. Not
     /// saved: generations restart at 0 each launch, so a review loaded at launch has none.
     /// It counts as generation 0 (any Stop since launch supersedes it) and is polled rather
@@ -336,6 +340,9 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         *state = next;
     }
     let last = state.projects.get(&p.id).cloned().unwrap_or_default();
+    if last.no_reviewer_at > 0 && now.saturating_sub(last.no_reviewer_at) < MIN_REVIEW_INTERVAL {
+        return Ok(());
+    }
     let elapsed = now.saturating_sub(last.at);
     if sweep
         && last.policy == policy
@@ -412,11 +419,10 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         return Ok(());
     }
     let Some(reviewer) = port.reviewer(p)? else {
-        // Never the Concierge: the review waits for a reviewer. Recording the check keeps a
-        // sweep from reading the tracker every minute meanwhile.
+        // Never the Concierge: the review waits for a reviewer, checking again a few minutes on.
         let mut next = state.clone();
         let review = next.projects.entry(p.id.clone()).or_default();
-        review.checked = now;
+        review.no_reviewer_at = now;
         port.save(&next)?;
         *state = next;
         return Ok(());
@@ -436,6 +442,7 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
             retired: last.retired.clone(),
             assignable,
             reviewer: Some(reviewer.clone()),
+            no_reviewer_at: 0,
             generation: Some(port.generation()),
             unchanged: if same {
                 last.unchanged.saturating_add(1).min(SWEEP_BACKOFF_STEPS)
@@ -464,8 +471,9 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
     sent
 }
 
-/// An idle reviewer first; else one that is busy but can still work through its queue. One
-/// paused, blocked or gone would hold the review, so it gets none.
+/// An idle reviewer first; else one working with at most one ticket waiting, which reaches the
+/// review soon. One paused, blocked, gone or further behind would hold the review, so it gets
+/// none.
 fn pick_reviewer(agents: &[crate::bridge::AgentState]) -> Option<String> {
     agents
         .iter()
@@ -473,7 +481,8 @@ fn pick_reviewer(agents: &[crate::bridge::AgentState]) -> Option<String> {
         .or_else(|| {
             agents.iter().find(|a| {
                 a.role == "reviewer"
-                    && a.state != "exited"
+                    && matches!(a.state.as_str(), "busy" | "active")
+                    && a.queued.unwrap_or(0) <= 1
                     && a.paused.is_none()
                     && a.blocked.is_none()
             })
@@ -932,10 +941,25 @@ mod tests {
             &port,
             &mut state,
             &project(),
-            1_000 + 2 * REVIEW_AFTER + TICK.as_millis() as u64,
+            1_000 + 2 * REVIEW_AFTER + 5 * 60 * 1000,
         )
         .unwrap();
         assert_eq!(*port.sent_to.borrow(), vec!["late-reviewer".to_string()]);
+    }
+
+    #[test]
+    fn a_sweep_without_a_reviewer_reads_the_tracker_once_in_five_minutes() {
+        let port = fake(vec![task("t-1", "open", &["needs-you"])]);
+        port.sweep.set(true);
+        *port.reviewer.borrow_mut() = None;
+        let mut state = State::default();
+        for minute in 0..5 {
+            step(&port, &mut state, &project(), 1_000 + minute * 60_000).unwrap();
+        }
+        assert_eq!(port.assignment_checks.get(), 1);
+        step(&port, &mut state, &project(), 1_000 + 5 * 60_000).unwrap();
+        assert_eq!(port.assignment_checks.get(), 2);
+        assert!(port.sent.borrow().is_empty());
     }
 
     #[test]
@@ -973,9 +997,15 @@ mod tests {
         );
         assert_eq!(
             pick_reviewer(&agents(
-                r#"[{"name":"busy","role":"reviewer","state":"busy","queued":2}]"#
+                r#"[{"name":"behind","role":"reviewer","state":"busy","queued":2},{"name":"busy","role":"reviewer","state":"busy","queued":1}]"#
             )),
             Some("busy".into())
+        );
+        assert_eq!(
+            pick_reviewer(&agents(
+                r#"[{"name":"odd","role":"reviewer","state":"unknown","queued":0}]"#
+            )),
+            None
         );
         assert_eq!(
             pick_reviewer(&agents(
