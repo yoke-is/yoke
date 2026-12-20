@@ -371,6 +371,7 @@ jobs:
           bash scripts/tests/verify-bundle.test.sh
           bash scripts/tests/no-app-window.test.sh
           bash scripts/tests/no-linked-npm-install.test.sh
+          bash scripts/tests/no-piped-commit.test.sh
           bash scripts/tests/stop-cargo-check.test.sh
           bash scripts/tests/pre-commit-fmt.test.sh
           bash scripts/tests/no-push-protected-keys.test.sh
