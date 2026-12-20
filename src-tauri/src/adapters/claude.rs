@@ -355,7 +355,7 @@ mod tests {
     fn a_sign_in_check_that_ends_without_answering_says_so() {
         let d = tempfile::tempdir().unwrap();
         let n = std::cell::Cell::new(0);
-        // A new file each time, so no write overlaps a fork that would run it.
+        // Each script has its own path, so a later write can't change one already run.
         let fake = |body: &str| {
             n.set(n.get() + 1);
             let p = d.path().join(format!("claude-{}", n.get()));
