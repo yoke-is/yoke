@@ -3766,6 +3766,21 @@ mod tests {
     }
 
     #[test]
+    fn an_image_line_passes_to_the_phone_as_is_and_breaks_a_wrap() {
+        let image = "![chart](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==)";
+        // Each half alone looks like nothing; glued across the image they would read as a key.
+        let (head, tail) = (format!("gh{}_Q7xZ", 'p'), "9kLmP2wR8tY4");
+        assert_eq!(
+            phone_text(&format!("{head}\n{image}\n{tail}")),
+            format!("{head}\n{image}\n{tail}")
+        );
+        assert_eq!(
+            phone_text(&format!("{head}\n{tail}")),
+            "[REDACTED SECRET]\n[REDACTED SECRET]"
+        );
+    }
+
+    #[test]
     fn a_key_in_kitchens_blocked_or_paused_reason_is_hidden_from_the_phone() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
