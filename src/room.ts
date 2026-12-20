@@ -691,9 +691,19 @@ function unconfirm(id: string) {
   confirmingMove.delete(id);
 }
 
-/** For a room on Yoke's test server: what moving it does, and the button that does it, which
- *  asks once more since a move can't be undone. */
+/** For a room on Yoke's test server: what moving it does, and the button that does it. */
 function moveCard(p: Project): HTMLElement {
+  return h(
+    "div",
+    { class: "room-note" },
+    "This project is shared on Yoke's test server. Move it to the live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. ",
+    moveControls(p),
+  );
+}
+
+/** The button that moves `p`'s room to the live server, which asks once more since a move can't
+ *  be undone. */
+function moveControls(p: Project): HTMLElement {
   const busy = moving.has(p.id);
   // The second press stays offered only briefly, so a later visit never finds it armed.
   const ask = () => {
@@ -713,12 +723,26 @@ function moveCard(p: Project): HTMLElement {
       )
     : button(busy ? "Moving…" : "Move to the live server", ask, "link");
   if (controls instanceof HTMLButtonElement) controls.disabled = busy;
-  return h(
-    "div",
-    { class: "room-note" },
-    "This project is shared on Yoke's test server. Move it to the live server: everyone you let in keeps their access without a new link, and secret links you already sent still bring people in. ",
-    controls,
-  );
+  return controls;
+}
+
+/** For a task that asks the host to move `p` to the live server: the Share card's move button,
+ *  which says so once the room has moved. Null while the room is unread (reading it), or for a
+ *  room that was never on the test server. */
+export function liveServerMove(p: Project): HTMLElement | null {
+  const key = liveServerMoveKey(p);
+  if (key === "unread" && !failedReads.has(p.id)) void load(p.id);
+  if (key === "unread" || key === "none") return null;
+  return key === "moved" ? h("span", { class: "muted" }, "Moved to the live server.") : moveControls(p);
+}
+
+/** Where `p`'s move to the live server stands, so a view that draws `liveServerMove` can tell
+ *  when to draw it again. */
+export function liveServerMoveKey(p: Project): "unread" | "none" | "movable" | "confirming" | "moving" | "moved" {
+  const r = rooms.get(p.id);
+  if (r === undefined) return "unread";
+  if (!r || !(r.movable || r.moved)) return "none";
+  return moving.has(p.id) ? "moving" : confirmingMove.has(p.id) ? "confirming" : r.movable ? "movable" : "moved";
 }
 
 /** A project's room: invite, members, Hold and held messages. Opened from `bead`'s `canvas`,

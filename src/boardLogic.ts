@@ -202,7 +202,13 @@ export interface UnblockPlan {
   proposal?: string;
   /** The request contains internal terminology that may need explanation. */
   needsExplanation?: boolean;
+  /** What it asks the person to do is a change Yoke makes itself, so it offers a button for it:
+   *  moving the project to the live server. */
+  appAction?: "move-live";
 }
+
+/** An ask to move the project to the live server, as Share's button names it. */
+const MOVE_LIVE = /\bmove (?:it |the project |this project )?to the live server\b/i;
 
 /** Agents write "Unblock: <what to do>" on a blocked task or one that needs the person; the latest one is its instructions,
  *  up to the first blank line. */
@@ -243,11 +249,13 @@ export function unblockPlan(b: Bead, byId: Map<string, Bead>, comments: Comment[
     // repeat action, but plain comment text cannot confirm who made the decision.
     const approved = texts.slice(at + 1).some((t) => t.trim() === APPROVED);
     const asksApproval = /^approve(\s|$)/i.test(action);
+    const movesLive = MOVE_LIVE.test(action.replace(/\s+/g, " "));
     return {
       blocked, why, how: action, blockers, approve: asksApproval && !approved,
       // Agents write the three fields on any blocked task, not only one that needs the person.
       ...(fields ? { blocker: fields[1].trim(), proposal: fields[2].trim() } : {}),
       ...(needsExplanation ? { needsExplanation: true } : {}),
+      ...(movesLive ? { appAction: "move-live" as const } : {}),
     };
   }
   const how = blockers.length
