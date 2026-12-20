@@ -605,17 +605,6 @@ impl KitchenBridge {
         Ok(())
     }
 
-    /// Run `path` as `host`'s kitchen from now on: worker setup's own copy, installed beside one
-    /// too old to use, which the login shell would find first.
-    pub(crate) fn pin_kitchen(&self, host: &str, path: &str) -> Result<()> {
-        let mut tools = self.tools(host)?;
-        tools.kitchen = Some(path.into());
-        let mut c = self.config.lock().unwrap();
-        c.remote_tools.insert(host.to_string(), tools);
-        self.save_config(&c)?;
-        Ok(())
-    }
-
     /// Absolute tool paths on `host`, resolving and caching remote ones on first use.
     pub fn tools(&self, host: &str) -> Result<ToolPaths> {
         self.tools_within(host, RESOLVE_TIMEOUT)
@@ -2634,7 +2623,11 @@ rm -f "$pending"
 );
 
 const RESOLVE_SCRIPT: &str = r#"for t in kitchen bd plow ssh; do
-  p=$(/bin/zsh -lc "command -v $t" 2>/dev/null </dev/null | tail -n 1)
+  p=''
+  # Yoke's own kitchen comes first where worker setup installed it, beside one too old to use.
+  own="$HOME/.local/share/yoke-worker/shim/kitchen"
+  [ "$t" != kitchen ] || [ ! -x "$own" ] || [ -L "$own" ] || p="$own"
+  [ -n "$p" ] || p=$(/bin/zsh -lc "command -v $t" 2>/dev/null </dev/null | tail -n 1)
   case "$p" in /*) ;; *) p="" ;; esac
   if [ -z "$p" ]; then
     for d in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin "$HOME/.cargo/bin" "$HOME/bin" /usr/bin; do
