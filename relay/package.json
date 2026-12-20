@@ -5,6 +5,7 @@
   "scripts": {
     "test": "vitest run",
     "test:workerd": "node scripts/workerd-local.mjs",
+    "test:node": "node scripts/node-local.mjs",
     "test:preview-access": "node scripts/preview-access-local.mjs",
     "test:shared-item": "../scripts/slot.sh -- node scripts/shared-item-local.mjs",
     "test:hosting": "node scripts/hosting-local.mjs",
