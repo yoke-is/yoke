@@ -129,7 +129,14 @@ fn recently_given(b: &KitchenBridge) -> Vec<String> {
                 route.researcher.then_some(route.cook)
             } else if name.ends_with(".handoff.json") {
                 // Skip a record not written lately without reading it; its own time decides.
-                let age = e.metadata().ok()?.modified().ok()?.elapsed().ok()?;
+                // A time ahead of the clock counts as just written.
+                let age = e
+                    .metadata()
+                    .ok()?
+                    .modified()
+                    .ok()?
+                    .elapsed()
+                    .unwrap_or_default();
                 if age >= JUST_GIVEN {
                     return None;
                 }
@@ -1599,6 +1606,36 @@ mod tests {
             [format!("{RECEIPT}No researcher could take this, and Yoke couldn't reach the project lead. Your request is still open.")]
         );
         assert!(tickets_to(&r, "researcher-1").is_empty());
+    }
+
+    #[test]
+    fn with_every_researcher_busy_one_just_given_a_message_counts_one_ticket_busier() {
+        let roster = crate::bridge::parse_status(
+            r#"{"kitchen_id":"i1","agents":[
+            {"name":"researcher-1","role":"researcher","state":"idle","queued":0},
+            {"name":"researcher-2","role":"researcher","state":"busy","active":"q2","queued":0}
+        ]}"#,
+        )
+        .unwrap();
+        // researcher-1 still shows idle with nothing queued, but was just given a message.
+        let taken = ["researcher-1".to_string()];
+        assert_eq!(pick_researcher(&roster, &taken, false), None);
+        assert_eq!(
+            pick_researcher(&roster, &taken, true).as_deref(),
+            Some("researcher-1")
+        );
+        let taken = ["researcher-1".to_string(), "researcher-3".to_string()];
+        let roster = crate::bridge::parse_status(
+            r#"{"kitchen_id":"i1","agents":[
+            {"name":"researcher-1","role":"researcher","state":"busy","active":"q1","queued":0},
+            {"name":"researcher-2","role":"researcher","state":"busy","active":"q2","queued":0}
+        ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            pick_researcher(&roster, &taken, true).as_deref(),
+            Some("researcher-2")
+        );
     }
 
     #[test]
