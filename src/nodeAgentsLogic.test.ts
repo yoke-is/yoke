@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { nodeLife, stoppable } from "./nodeAgentsLogic";
+import { nodeLife, stopOutcome, stoppable } from "./nodeAgentsLogic";
 
 describe("nodeLife", () => {
   it("shows only a running agent as running", () => {
@@ -18,5 +18,15 @@ describe("stoppable", () => {
     // Saved before each spawn had a tag of its own: Stop can't find what it left.
     expect(stoppable({ ...a, life: "unconfirmed" })).toBe(false);
     for (const life of ["exited", "stopped"]) expect(stoppable({ ...a, life })).toBe(false);
+  });
+});
+
+describe("stopOutcome", () => {
+  it("says what each of the node's Stop outcomes means, and never says nothing runs when it may", () => {
+    expect(stopOutcome("Atlas", "cancelled")).toBe("Stopped Atlas and everything it started.");
+    expect(stopOutcome("Atlas", "already_finished")).toBe("Atlas wasn't running.");
+    expect(stopOutcome("Atlas", "not_found")).toBe("This Mac's node has no record of Atlas, so this Stop ended nothing and Atlas may still run.");
+    expect(stopOutcome("Atlas", "unconfirmed")).toBe("This Mac's node lost track of Atlas while starting it, so this Stop ended nothing and Atlas may still run.");
+    expect(stopOutcome("Atlas", "later")).toBe("This Mac's node didn't say what this Stop did, so Atlas may still run.");
   });
 });

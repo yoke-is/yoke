@@ -37,6 +37,7 @@ pub mod envbackup;
 pub mod envfiles;
 pub mod envrestore;
 pub mod exec;
+pub mod fleet;
 pub mod guest;
 pub mod hands;
 pub mod hired_on;
@@ -361,6 +362,7 @@ const HOST_ONLY: &[&str] = &[
     "room_join_request",
     "room_link",
     "room_link_revoke",
+    "room_links_revoke_all",
     "room_move",
     "room_old_link_revoke",
     "room_old_links",
@@ -378,7 +380,6 @@ const HOST_ONLY: &[&str] = &[
     "set_front_desk",
     "set_improving",
     "set_plow_home",
-    "set_remote_agent",
     "set_tool_path",
     "setup_install",
     "setup_open",
@@ -1590,11 +1591,6 @@ async fn set_front_desk(b: State<'_, Bridge>, id: String, cook: Option<String>) 
 }
 
 #[tauri::command]
-async fn set_remote_agent(b: State<'_, Bridge>, id: String, agent: bool) -> R<Project> {
-    blocking(&b, move |b| Ok(b.store().set_remote_agent(&id, agent)?)).await
-}
-
-#[tauri::command]
 async fn set_improving(b: State<'_, Bridge>, id: String, on: bool) -> R<Project> {
     blocking(&b, move |b| {
         let _guard = b.swarm_lock();
@@ -2472,7 +2468,7 @@ async fn worker_folders(
     })?
 }
 
-/// The person's other Macs on this network that accept SSH, for the worker picker.
+/// The person's other Macs on this network that accept SSH, and on their tailnet, for the worker picker.
 #[tauri::command]
 async fn nearby_macs(b: State<'_, Bridge>) -> R<Vec<nearby::NearbyMac>> {
     blocking(&b, |_| Ok(nearby::find())).await
@@ -6224,6 +6220,13 @@ async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<bool
     on_rooms(r, move |r| r.revoke_link(&id, &link)).await
 }
 
+/// Revoke every secret link of the project room and withdraw every invite to it still open:
+/// nobody else joins through any of them. How many of each closed. People already in stay.
+#[tauri::command]
+async fn room_links_revoke_all(r: RoomsState<'_>, id: String) -> R<rooms::RevokedAll> {
+    on_rooms(r, move |r| r.revoke_all_links(&id)).await
+}
+
 /// The secret links of the room project `id` moved from that still let people in there.
 #[tauri::command]
 async fn room_old_links(r: RoomsState<'_>, id: String) -> R<Vec<rooms::OldLink>> {
@@ -6667,12 +6670,15 @@ async fn item_share_revoke(
 }
 
 /// The role the window asked an invite for, Collaborator when it named none.
-fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
+pub(crate) fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
     match role {
         None => Ok(room::RoomRole::default()),
-        Some(r) => room::RoomRole::parse(r).ok_or_else(|| {
-            BridgeError::Invalid("pick Owner, Collaborator or Viewer".into()).into()
-        }),
+        // A Team lead isn't offered yet: the relay that grants it comes first.
+        Some(r) => room::RoomRole::parse(r)
+            .filter(|r| r.offered())
+            .ok_or_else(|| {
+                BridgeError::Invalid("pick Owner, Collaborator or Viewer".into()).into()
+            }),
     }
 }
 
@@ -6991,10 +6997,15 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
 async fn agent_move_paused(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
+    t: State<'_, Arc<Threads>>,
 ) -> R<Vec<limit_move::Move>> {
-    let s = Arc::clone(&s);
+    let (s, t) = (Arc::clone(&s), Arc::clone(&t));
     blocking(&b, move |b| {
-        let live = limit_move::Live { b, stop: &s };
+        let live = limit_move::Live {
+            b,
+            stop: &s,
+            threads: Some(&t),
+        };
         let mut moved = limit_move::move_all(&live, limit_move::now_secs(), 50)?;
         // Then each other Mac's kitchens, among their own accounts.
         let me = owners::current(b);
@@ -7005,7 +7016,7 @@ async fn agent_move_paused(
             Default::default()
         });
         for host in hosts {
-            let remote = limit_move::Remote::new(b, &s, &host, me.clone());
+            let remote = limit_move::Remote::new(b, &s, &host, me.clone()).with_threads(&t);
             match limit_move::move_all(&remote, limit_move::now_secs(), 50) {
                 Ok(more) => moved.extend(more),
                 Err(e) => {
@@ -7066,7 +7077,11 @@ async fn agent_move_back(
         let last = limit_move::last_move(b.store())?
             .filter(|l| l.moved.project == project && l.moved.cook == cook)
             .ok_or_else(|| limit_move::failed("that move isn't the latest one any more"))?;
-        let live = limit_move::Live { b, stop: &s };
+        let live = limit_move::Live {
+            b,
+            stop: &s,
+            threads: None,
+        };
         Ok(limit_move::move_back(&live, &last.moved)?)
     })
     .await
@@ -7906,13 +7921,18 @@ pub fn run() {
     };
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
     // This Mac's node runs agents of its own: one key stops them too, from launch on.
-    // A Stop the node didn't take shows on Stop's own bar until it does.
+    // A dev build leaves the installed app's node as it is until it starts an agent itself, and a
+    // Stop the node didn't take shows on Stop's own bar until it does.
     let told = Arc::downgrade(&stop);
-    let follower = node_local::Follower::new(yoked::contract::dir(&store::home()), move |missed| {
-        if let Some(stop) = told.upgrade() {
-            stop.set_node_unconfirmed(missed);
-        }
-    });
+    let follower = node_local::Follower::new(
+        yoked::contract::dir(&store::home()),
+        || tauri::is_dev() || node_local::update(&store::home()),
+        move |missed| {
+            if let Some(stop) = told.upgrade() {
+                stop.set_node_unconfirmed(missed);
+            }
+        },
+    );
     if stop.is_stopped() {
         follower.set(true);
     }
@@ -7953,18 +7973,23 @@ pub fn run() {
     };
     let limit_watch = {
         let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        let t = Arc::clone(&threads);
         presence::PresenceLoop::new(limit_move::WATCH_EVERY, move || {
             if g.mode() != guest::Mode::Host {
                 return;
             }
-            let live = limit_move::Live { b: &b, stop: &s };
+            let live = limit_move::Live {
+                b: &b,
+                stop: &s,
+                threads: Some(&t),
+            };
             if let Err(e) = limit_move::move_next(&live, limit_move::now_secs(), "auto") {
                 applog::write(&format!("Moving a limit-paused agent failed: {e}"));
             }
             // Each other Mac's kitchens move among that Mac's own accounts.
             let me = owners::current(&b);
             for host in limit_move::remote_hosts(&b).unwrap_or_default() {
-                let remote = limit_move::Remote::new(&b, &s, &host, me.clone());
+                let remote = limit_move::Remote::new(&b, &s, &host, me.clone()).with_threads(&t);
                 if let Err(e) = limit_move::move_next(&remote, limit_move::now_secs(), "auto") {
                     applog::write(&format!(
                         "Moving a limit-paused agent on {host} failed: {e}"
@@ -8335,7 +8360,6 @@ pub fn run() {
             set_chief,
             front_desks,
             set_front_desk,
-            set_remote_agent,
             set_improving,
             remove_project,
             list_kitchens,
@@ -8582,6 +8606,7 @@ pub fn run() {
             room_link,
             room_invites,
             room_link_revoke,
+            room_links_revoke_all,
             room_old_link_revoke,
             room_old_links,
             room_act,
@@ -9436,7 +9461,12 @@ mod tests {
 
     #[test]
     fn while_stopped_the_host_can_still_cut_people_off_but_not_invite_them() {
-        for cmd in ["room_link_revoke", "room_delete", "room_invites"] {
+        for cmd in [
+            "room_link_revoke",
+            "room_links_revoke_all",
+            "room_delete",
+            "room_invites",
+        ] {
             assert!(super::stopped_refusal(true, cmd).is_none(), "{cmd}");
         }
         for cmd in ["room_link", "room_invite", "room_invite_email"] {

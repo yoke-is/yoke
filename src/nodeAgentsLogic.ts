@@ -39,3 +39,21 @@ export function nodeLife(life: string): { word: string; color: "green" | "amber"
 export function stoppable(a: NodeAgent): boolean {
   return a.life === "running" || a.life === "starting" || (a.life === "unconfirmed" && !!a.tag);
 }
+
+/** What a Stop of `name` did, from the outcome the node gave for it. `cancelled` ended the running
+ *  agent and `already_finished` only what an exited one left behind. Any other outcome ended
+ *  nothing of an agent that started, so it may still run. */
+export function stopOutcome(name: string, outcome: string): string {
+  switch (outcome) {
+    case "cancelled":
+      return `Stopped ${name} and everything it started.`;
+    case "already_finished":
+      return `${name} wasn't running.`;
+    case "not_found":
+      return `This Mac's node has no record of ${name}, so this Stop ended nothing and ${name} may still run.`;
+    case "unconfirmed":
+      return `This Mac's node lost track of ${name} while starting it, so this Stop ended nothing and ${name} may still run.`;
+    default:
+      return `This Mac's node didn't say what this Stop did, so ${name} may still run.`;
+  }
+}

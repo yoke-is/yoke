@@ -5,7 +5,7 @@
 // Handles come from who is in the project now, on each Mac: when a second Mark joins, "@Mark"
 // stops meaning either, and an older message's "@Mark" shows as plain text from then on.
 
-import { authoredMentions, mentionKey, scriptRuns, withoutShared, type Mentionable } from "./thread";
+import { authoredMentions, mentionKey, scriptRuns, withoutShared, type Author, type Mentionable } from "./thread";
 
 export interface Person {
   /** Their room member id, when they have one. */
@@ -21,6 +21,16 @@ export interface PersonMention extends Mentionable {
 }
 
 export const isPersonMention = (m: Mentionable): m is PersonMention => "person" in m;
+
+/** Whose side panel a mention of `person` opens, or null when it opens none. A guest's window
+ *  knows the room's people by name alone. On the host's Mac the person at this Mac is the host and
+ *  anyone else is the room member with that id; one without an id can't be told apart. */
+export function mentionAuthor(person: Person, guest: boolean): Author | null {
+  if (guest) return null;
+  if (person.self) return { name: person.name, role: "host" };
+  if (!person.id) return null;
+  return { id: person.id, name: person.name, role: "guest" };
+}
 
 /** A handle's characters are those a mention can hold (see `HANDLE` in thread.ts), in any script.
  *  Accents go from Latin letters ("Émile" is @Emile); other scripts keep their marks, which can be

@@ -17,6 +17,7 @@ try {
 
   await page.locator('.bar-act', { hasText: 'Add agents' }).click();
   const dialog = page.getByRole('dialog', { name: 'Add agents' });
+  await dialog.locator('.where-here').click();
   await dialog.locator('.type-tile', { hasText: 'Codex' }).click();
   await dialog.locator('form.hire').waitFor();
   assert.equal(await dialog.locator('.hire-node').count(), 0, 'only Claude runs on the node for now');

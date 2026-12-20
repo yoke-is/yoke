@@ -108,9 +108,28 @@ pub struct Agent {
     /// given the same pid isn't taken for it. One saved before this was kept has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<u64>,
+    /// The machine's boot id when the pid was saved: after a reboot a new session can have the same
+    /// pid, so nothing under another boot is taken for this agent. One saved before this was kept
+    /// has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
     pub at: u64,
+}
+
+impl Agent {
+    /// Whether it is starting or may still run, in `procs` (a [`tree::snapshot`]). `running`
+    /// alone may be out of date: a node that restarted isn't told when an agent it finds still
+    /// running exits, so this asks, as [`Agents::list`] does, whether anything in its session, or
+    /// started for it wherever it went, still runs.
+    pub fn may_run(&self, procs: &[tree::Proc]) -> bool {
+        match self.life {
+            Life::Starting => true,
+            Life::Running => self.runs(procs),
+            _ => false,
+        }
+    }
 }
 
 /// How a Stop of one agent ended, as the spec names the four.
@@ -324,6 +343,7 @@ impl Agents {
                 pid: None,
                 tag: Some(tag.clone()),
                 started: None,
+                boot: None,
                 code: None,
                 at: now_secs(),
             },
@@ -348,6 +368,7 @@ impl Agents {
                 if let Some(p) = pid {
                     a.pid = Some(p);
                     a.started = tree::started(p);
+                    a.boot = tree::boot_id().map(str::to_owned);
                 }
                 a.code = code;
             }
@@ -359,9 +380,19 @@ impl Agents {
 
 impl Agent {
     /// Whether anything in the session its pid leads, or started for it, still runs, in `procs`.
+    /// A process started for it carries its tag, so the boot it was saved under doesn't matter:
+    /// nothing tagged survives a reboot.
     fn runs(&self, procs: &[tree::Proc]) -> bool {
-        self.pid
-            .is_some_and(|p| tree::runs(procs, p, self.started, Some(self.tag())))
+        self.pid.is_some() && (self.session_runs(procs) || tree::tagged_runs(procs, self.tag()))
+    }
+
+    /// Whether anything in the session its pid leads still runs, in `procs`. After a reboot a
+    /// new session can have that pid, so none saved under an earlier boot does.
+    fn session_runs(&self, procs: &[tree::Proc]) -> bool {
+        !self.earlier_boot()
+            && self
+                .pid
+                .is_some_and(|p| tree::session_runs(procs, p, self.started))
     }
 
     /// The `YOKE_AGENT` its spawn was started with. Only an agent saved before each spawn had a
@@ -373,8 +404,15 @@ impl Agent {
 
     /// Whether its own process still runs and leads its session, as one this node started does.
     fn leads(&self, procs: &[tree::Proc]) -> bool {
-        self.pid
-            .is_some_and(|p| tree::leads(procs, p, self.started))
+        !self.earlier_boot()
+            && self
+                .pid
+                .is_some_and(|p| tree::leads(procs, p, self.started))
+    }
+
+    /// Whether its pid was saved before the machine last started, so nothing of it can run.
+    fn earlier_boot(&self) -> bool {
+        tree::earlier_boot(self.boot.as_deref(), tree::boot_id())
     }
 }
 
@@ -689,7 +727,7 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
     // the session runs it is still this agent's; a pid given out since is told by its start.
     // Once it isn't, what was started for the agent is ended from one of those processes, never
     // from the old pid, whose process and session are someone else's now.
-    let ended = if tree::session_runs(&procs, pid, a.started) {
+    let ended = if a.session_runs(&procs) {
         tree::end(pid, Some(a.tag()), grace)
     } else if let Some(p) = procs
         .iter()

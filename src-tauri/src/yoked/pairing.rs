@@ -20,9 +20,10 @@ pub fn pairing(user: &str, nonce: &str, machine: &str, key: &str) -> String {
     format!("yoke-node-pair/1\n{user}\n{nonce}\n{machine}\n{key}")
 }
 
-/// What the node signs to open its control connection: relay/src/nodes.ts `connecting`.
-pub fn connecting(user: &str, node: &str, nonce: &str) -> String {
-    format!("yoke-node-connect/1\n{user}\n{node}\n{nonce}")
+/// What the node signs to open its control connection: relay/src/nodes.ts `connecting`. It names
+/// the server the node dialed, so that server can't sign in to another one with it.
+pub fn connecting(server: &str, user: &str, node: &str, nonce: &str) -> String {
+    format!("yoke-node-connect/1\n{server}\n{user}\n{node}\n{nonce}")
 }
 
 /// What the node signs to open its data connection: relay/src/nodeData.ts `dataConnecting`.
@@ -328,6 +329,15 @@ mod tests {
         // Each pairing asks again: one confirm never stands for the next.
         pair(&key, &yes, &uuid, &p).unwrap();
         assert_eq!(yes.asked(), 2);
+    }
+
+    #[test]
+    fn the_connect_message_is_the_one_the_relay_checks() {
+        // relay/test/nodes.test.ts pins the same text.
+        assert_eq!(
+            connecting("https://yoke.is", "user_abc", "n-0123456789abcdef", "nonce"),
+            "yoke-node-connect/1\nhttps://yoke.is\nuser_abc\nn-0123456789abcdef\nnonce"
+        );
     }
 
     #[test]
