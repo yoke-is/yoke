@@ -81,8 +81,30 @@ describe("agents panel", () => {
     const group = (await panel()).querySelector<HTMLElement>(".plow-group")!;
     expect(group.querySelector("h2")!.textContent).toBe("Plow chats");
     expect([...group.querySelectorAll(".plow-chat .name")].map((n) => n.textContent)).toEqual(["@grok", "@swarm"]);
-    expect(group.querySelector(".plow-chat .who")!.getAttribute("title")).toBe("@grok, a Plow chat. Yoke can't see its status.");
+    expect(group.querySelector(".plow-chat .plow-who")!.getAttribute("title")).toBe("@grok, a Plow chat. Yoke can't see its status.");
     expect(group.querySelector(".note")!.textContent).toBe("Type a name in any chat to message it.");
+    // Not agent rows, so nothing that counts agents counts them.
+    expect(group.querySelectorAll(".agent").length).toBe(0);
+    // A guest doesn't see the host's aliases.
+    app.state.role = "guest";
+    try {
+      expect((await panel()).querySelector(".plow-group")).toBeNull();
+    } finally {
+      app.state.role = "host";
+    }
+    // Nor does a channel's panel, which lists only that channel's agents.
+    call.mockImplementation(async (...a: unknown[]) => (a[0] === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "build", at: 1, agents: ["app"] }], placed: {} } : null));
+    try {
+      const { channelsOf, choose } = await import("./channelsPanel");
+      channelsOf("p");
+      await vi.waitFor(() => expect(channelsOf("p").channels).toHaveLength(2));
+      choose("p", "c1");
+      expect((await panel()).querySelector(".plow-group")).toBeNull();
+      choose("p", "general");
+      expect((await panel()).querySelector(".plow-group")).not.toBeNull();
+    } finally {
+      call.mockImplementation(async () => null);
+    }
   });
   // A closed row on a task shows its task's pill, not its name; its caret still names it.
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name || r.querySelector(".caret")?.getAttribute("aria-label") === `Details for ${name}`)!;

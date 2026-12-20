@@ -24,14 +24,17 @@ try {
   const pick = dialog.locator('.chat-picks .pick:not(.added)').first();
   await pick.waitFor();
   await pick.click();
-  await dialog.locator('.aliases .alias').nth(1).waitFor();
+  // The alias it was added as, read from the dialog's own note.
+  const said = dialog.locator('.bots .notice[role="status"]');
+  await said.waitFor();
+  const added = (await said.textContent()).match(/^Added (@[\w-]+)/)?.[1];
+  assert.ok(added, `an @name in: ${await said.textContent()}`);
   await page.keyboard.press('Escape');
 
-  await page.waitForFunction(() => document.querySelectorAll('aside.panel .plow-group .plow-chat').length === 2);
+  await page.waitForFunction((n) => [...document.querySelectorAll('aside.panel .plow-group .plow-chat .name')].some((e) => e.textContent === n), added);
   const after = await names();
-  console.log('after adding a chat:', JSON.stringify(after));
-  assert.equal(after.length, 2);
-  assert.ok(after.includes('@grok') && after.every((n) => n.startsWith('@')));
+  console.log('added:', added, 'panel after:', JSON.stringify(after));
+  assert.deepEqual(after, [added, '@grok'].sort());
   await group.scrollIntoViewIfNeeded();
   await page.locator('aside.panel').screenshot({ path: `${out}/agent-panel-plow-chats.png` });
 } finally {
