@@ -2774,7 +2774,9 @@ fn local_path(tools: &ToolPaths) -> String {
 }
 
 /// Load only PATH from a login shell; profiles cannot read the payload or keep SSH
-/// channels open through background children. On failure keep the inherited PATH.
+/// channels open through background children. On failure keep the inherited PATH. Either way,
+/// the usual tool folders follow it: a bare SSH PATH would start a kitchen supervisor that
+/// can't find tmux, and keeps that PATH for as long as it runs.
 fn login_script(script: &str) -> String {
     let capture = format!(
         "exec /bin/sh -c {}",
@@ -2799,8 +2801,12 @@ fn login_script(script: &str) -> String {
   trap - EXIT HUP INT TERM
 }}
 yoke_bridge_login_path
+for yoke_bridge_dir in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin; do
+  case ":$PATH:" in *":$yoke_bridge_dir:"*) ;; *) PATH=$PATH:$yoke_bridge_dir ;; esac
+done
+export PATH
 unset -f yoke_bridge_login_path
-unset yoke_bridge_shell yoke_bridge_path_file yoke_bridge_path YOKE_BRIDGE_LOGIN_PATH_FILE
+unset yoke_bridge_shell yoke_bridge_path_file yoke_bridge_path yoke_bridge_dir YOKE_BRIDGE_LOGIN_PATH_FILE
 {script}"#,
         capture = sh_quote(&capture)
     )
@@ -4625,7 +4631,15 @@ esac
                 )
                 .unwrap();
             assert!(out.success(), "profile exit {code}: {out:?}");
-            assert_eq!(out.stdout, "/usr/bin:/bin", "profile exit {code}");
+            // The tool folders follow the inherited PATH, which stays first.
+            assert_eq!(
+                out.stdout,
+                format!(
+                    "/usr/bin:/bin:{}/.local/bin:/opt/homebrew/bin:/usr/local/bin",
+                    rig.dir.path().display()
+                ),
+                "profile exit {code}"
+            );
         }
     }
 
@@ -4643,6 +4657,41 @@ esac
         assert_eq!(
             rig.bridge.status(&project).unwrap().sous().unwrap().state,
             "idle"
+        );
+    }
+
+    #[test]
+    fn remote_calls_add_the_tool_folders_after_the_login_path_even_when_it_fails() {
+        let rig = Rig::new();
+        let home = rig.dir.path();
+        let h = home.to_str().unwrap();
+        // The bare PATH sshd gives a command, as the iMac's supervisor had on 2026-12-20.
+        fs::write(
+            home.join("ssh"),
+            format!(
+                "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nHOME={h} ZDOTDIR={h} SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin exec /bin/sh -c \"$1\"\n",
+                h = sh_quote(h)
+            ),
+        )
+        .unwrap();
+        let path = |profile: &str| {
+            fs::write(home.join(".zprofile"), profile).unwrap();
+            let out = rig
+                .bridge
+                .ssh("box", "printf '%s' \"$PATH\"", Duration::from_secs(10))
+                .unwrap();
+            assert!(out.success(), "{}", out.stderr);
+            out.stdout
+        };
+        assert_eq!(
+            path("exit 3\n"),
+            format!(
+                "/usr/bin:/bin:/usr/sbin:/sbin:{h}/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+            )
+        );
+        assert_eq!(
+            path("export PATH=/opt/homebrew/bin:/login/bin\n"),
+            format!("/opt/homebrew/bin:/login/bin:{h}/.local/bin:/usr/local/bin")
         );
     }
 
