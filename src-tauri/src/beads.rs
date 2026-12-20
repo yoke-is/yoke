@@ -333,13 +333,14 @@ fn list_since_within(
 /// A `bd list` of one project that every read of it arriving while it runs waits on.
 #[derive(Default)]
 pub(crate) struct ListRun {
-    /// The project's store key when the run started: only a read with the same key shares it.
+    /// The project's store key when the run started: only a read with the same key shares it,
+    /// and a read with none (a store whose writes can't be seen) never does.
     key: Option<Vec<u8>>,
     answer: std::sync::Mutex<Option<Result<String>>>,
     done: std::sync::Condvar,
 }
 
-/// Each project's `bd list` now running, by project id.
+/// Each project's latest shared `bd list`, by project id: the next read replaces a finished one.
 pub(crate) type ListRuns = std::collections::HashMap<String, std::sync::Arc<ListRun>>;
 
 impl ListRun {
@@ -389,8 +390,8 @@ impl Drop for Settles {
 /// this Mac, one run at a time per project and store `key`, and every read that comes while it
 /// runs shares its answer instead of queueing its own run on the store's lock. The run has a
 /// thread of its own with `READ_TIMEOUT`, so a read with a shorter timeout gives up without
-/// ending it for the others. A read whose key differs (a write landed since the run started)
-/// runs bd itself. A project on another Mac runs bd for each read, as before.
+/// ending it for the others. A read whose key differs (a write landed since the run started),
+/// or that has none, runs bd itself. A project on another Mac runs bd for each read, as before.
 fn shared_list(
     b: &KitchenBridge,
     project: &Project,
@@ -404,7 +405,9 @@ fn shared_list(
     let (run, starts) = {
         let mut runs = b.bead_list_runs.lock().unwrap_or_else(|e| e.into_inner());
         match runs.get(&project.id) {
-            Some(run) if run.key.as_deref() == key && !run.finished() => (run.clone(), false),
+            Some(run) if key.is_some() && run.key.as_deref() == key && !run.finished() => {
+                (run.clone(), false)
+            }
             _ => {
                 let run = std::sync::Arc::new(ListRun {
                     key: key.map(<[u8]>::to_vec),

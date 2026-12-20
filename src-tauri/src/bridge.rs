@@ -6721,7 +6721,11 @@ esac
     fn callers_of_one_project_share_one_running_bead_list() {
         let rig = Rig::new();
         let folder = rig.dir.path().join("proj");
-        fs::create_dir_all(&folder).unwrap();
+        let noms = folder.join(".beads/embeddeddolt/proj/.dolt/noms");
+        fs::create_dir_all(&noms).unwrap();
+        fs::write(noms.join("manifest"), "root-1").unwrap();
+        let embedded = r#"{"backend":"dolt","dolt_mode":"embedded"}"#;
+        fs::write(folder.join(".beads/metadata.json"), embedded).unwrap();
         fs::write(rig.dir.path().join("list-delay"), "3").unwrap();
         let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
         let started = Instant::now();
@@ -6757,6 +6761,7 @@ esac
             .filter(|c| c.first().is_some_and(|a| a == "list"))
             .count();
         assert_eq!(lists, 1, "four callers, one bd list");
+        fs::write(noms.join("manifest"), "root-2").unwrap();
         crate::beads::list(&rig.bridge, &p).unwrap();
         assert_eq!(
             rig.calls()
@@ -6764,7 +6769,31 @@ esac
                 .filter(|c| c.first().is_some_and(|a| a == "list"))
                 .count(),
             2,
-            "a read after the shared run finished runs bd again"
+            "a read after the shared run, of a changed store, runs bd again"
+        );
+    }
+
+    #[test]
+    fn reads_of_a_store_whose_writes_cant_be_seen_each_run_bd() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(rig.dir.path().join("list-delay"), "2").unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        std::thread::scope(|s| {
+            let first = s.spawn(|| crate::beads::list(&rig.bridge, &p));
+            std::thread::sleep(Duration::from_millis(300));
+            crate::beads::list(&rig.bridge, &p).unwrap();
+            first.join().unwrap().unwrap();
+        });
+        let lists = rig
+            .calls()
+            .iter()
+            .filter(|c| c.first().is_some_and(|a| a == "list"))
+            .count();
+        assert_eq!(
+            lists, 2,
+            "with no store key, a read can't tell it missed a write"
         );
     }
 
@@ -6793,12 +6822,6 @@ esac
             before.join().unwrap().unwrap();
         });
         assert_eq!(lists(), 2, "the read after the write ran bd itself");
-        crate::beads::list(&rig.bridge, &p).unwrap();
-        assert_eq!(
-            lists(),
-            2,
-            "and the list it cached is under the store as it is now"
-        );
     }
 
     #[test]
