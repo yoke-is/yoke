@@ -785,6 +785,122 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    /// Longer mixed samples beside the corpus: emoji and other astral
+    /// characters, right-to-left text, keys split by invisible characters, and
+    /// several kinds in one text.
+    const MIXED: &[&str] = &[
+        "Deploy 🚀 to https://staging.example.com/admin then ping Dana Example 👋🏽",
+        "Family 👨‍👩‍👧 photo at /Users/rowan/Pictures, call +1 (555) 010-4477 x12",
+        "مرحبا Dana Example، المفتاح ghp_ABCDEFGHIJKLMNOPQRSTUVWX هنا",
+        "𝐁𝐨𝐥𝐝 text with dana@example.com and 𝓈𝒸𝓇𝒾𝓅𝓉 and 10.0.12.7",
+        "split key ghp_ABCDEF\u{200B}GHIJKLMNOPQRSTUVWX and tag run \u{E0041}\u{E0042}\u{E0043}\u{E0044}\u{E0045}\u{E0046}\u{E0047}\u{E0048}\u{E0049}",
+        "Zoë Smith (@zoe-smith) asked @maple to fix fe80::1ff:fe23:4567:890a and ::ffff:10.1.2.3",
+        "PASSWORD: hunter2 hunter3\nexport API_TOKEN=abc123\nurl https://example.com/cb?token=xyz&page=2#k=frag",
+        "Card 4111 1111 1111 1111, order 2026-12-19, version 1.2.3.4, bead yoke-26fvy.3",
+        "Visit 1600 Pennsylvania Avenue NW, Washington, DC 20500 or 742 Evergreen Terrace Way",
+        "git@github.com:acme/secret-repo.git and www.example.org/path) and (see https://yoke.is/docs/live)",
+        "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY----- after",
+        "forged \u{E000}e12\u{E001} placeholder and Maple Testperson with otter",
+        "line one\nDEBUG=verbose mode on\nlast line",
+        "TOKEN_A=abcd\u{85}next and NOTE: ok\u{85}",
+        "Meet at \u{664}\u{662} Main Street today",
+        "watch https://app.yoke.is/live/r1/s1#t=abc and https://yoke.is/live",
+        "not addresses: 999.1.2.3, 300.0.0.1 and http://256.1.1.1/x",
+    ];
+
+    /// Each sample the server's redactor (`relay/src/redact.ts`) must answer
+    /// exactly as this one does, with its level.
+    fn golden_samples() -> Vec<(String, Level)> {
+        let corpus: Value =
+            serde_json::from_str(include_str!("../../test-fixtures/stream-redaction.json"))
+                .unwrap();
+        let mut inputs: Vec<String> = ["positives", "negatives", "floor_negatives"]
+            .iter()
+            .flat_map(|k| corpus[k].as_array().unwrap().iter())
+            .map(|c| c["input"].as_str().unwrap().to_string())
+            .collect();
+        inputs.extend(MIXED.iter().map(|s| s.to_string()));
+        let mut out = Vec::new();
+        for input in inputs {
+            let json = serde_json::json!({ "note": input, "id": 7 }).to_string();
+            out.push((input.clone(), Level::Floor));
+            out.push((input.clone(), Level::Full));
+            out.push((
+                format!("Before the call, {input} - and then we shipped it."),
+                Level::Floor,
+            ));
+            out.push((
+                format!("Before the call, {input} - and then we shipped it."),
+                Level::Full,
+            ));
+            out.push((
+                format!("## Notes\n\n- **{input}**\n\n> quoted line\n"),
+                Level::Full,
+            ));
+            out.push((format!("```\n{input}\n```"), Level::Full));
+            out.push((json, Level::Full));
+        }
+        out.push((MIXED[0].to_string(), Level::None));
+        out
+    }
+
+    /// `redaction-golden.json` as `golden_samples` and this redactor make it. An
+    /// underscore is written `\u005f`, so no raw key in it matches a provider's
+    /// pattern; nothing outside its strings holds one.
+    fn golden_file() -> String {
+        let p = people();
+        let people_json = serde_json::json!({
+            "host": p.host,
+            "names": p.names,
+            "agents": p.agents,
+        });
+        let cases: Vec<String> = golden_samples()
+            .into_iter()
+            .map(|(input, level)| {
+                serde_json::json!({
+                    "level": level.as_str(),
+                    "input": input,
+                    "output": redact(&input, level, &p),
+                })
+                .to_string()
+            })
+            .collect();
+        format!(
+            "{{\"people\": {people_json},\n\"cases\": [\n{}\n]}}\n",
+            cases.join(",\n")
+        )
+        .replace('_', "\\u005f")
+    }
+
+    /// The server redacts streams with its own port of this module, held to it
+    /// by this file. Run with `YOKE_WRITE_GOLDEN=1` to write it after changing
+    /// the rules here; the relay's tests then fail until `redact.ts` matches.
+    #[test]
+    fn golden_file_is_current() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../test-fixtures/redaction-golden.json"
+        );
+        let want = golden_file();
+        if std::env::var_os("YOKE_WRITE_GOLDEN").is_some() {
+            std::fs::write(path, &want).unwrap();
+        }
+        let have = std::fs::read_to_string(path).unwrap_or_default();
+        assert!(
+            have == want,
+            "test-fixtures/redaction-golden.json is stale: run this test with YOKE_WRITE_GOLDEN=1 \
+             and make relay/src/redact.ts match"
+        );
+        // The file parses back to what was written, escapes and all.
+        let parsed: Value = serde_json::from_str(&have).unwrap();
+        let first = &parsed["cases"][0];
+        let input = first["input"].as_str().unwrap();
+        assert_eq!(
+            first["output"].as_str().unwrap(),
+            redact(input, Level::Floor, &people())
+        );
+    }
+
     #[test]
     fn placeholder_length_is_coarsened() {
         assert_eq!(placeholder(Kind::Email, 0), "\u{E000}e4\u{E001}");
