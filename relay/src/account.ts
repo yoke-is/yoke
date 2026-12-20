@@ -32,7 +32,8 @@ export async function accountProjects(request: Request, env: Env): Promise<Respo
 }
 
 /** Delete the signed-in person's account: their Memory first, then their live previews and what
- * the relay kept for their deploys, then the item links shared from their rooms, then their Macs'
+ * the relay kept for their deploys, then their place in projects others made, then the item links
+ * shared from their rooms, then their Macs'
  * node keys, then their Clerk user. A failed step leaves the Clerk identity in place, so the same person can retry. */
 export async function deleteAccount(request: Request, env: Env): Promise<Response> {
   if (request.method !== "DELETE") return answer("method_not_allowed", 405);
@@ -84,6 +85,17 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   } catch (e) {
     console.error("account takedown failed", e instanceof CloudflareError ? e.message : e);
     return answer("previews_takedown_failed", 502);
+  }
+  try {
+    // Out of the projects they joined, read from the list each room adds them to (rooms from before
+    // that list, which they haven't opened since, aren't in it). Before the marker below clears the
+    // list, so a failed room leaves it for the retry.
+    const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
+    for (const { room } of await directory.notedProjects()) {
+      await env.ROOMS.get(env.ROOMS.idFromName(room)).forgetJoined(person.user);
+    }
+  } catch {
+    return answer("joined_projects_failed", 502);
   }
   try {
     // Their shared item links go too: once the account is gone, no one could revoke them. The

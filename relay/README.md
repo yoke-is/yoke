@@ -961,7 +961,16 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    still-valid token publishes nothing. If a takedown
    fails, or previews are live while the Cloudflare secrets are unset, the answer is 502
    `previews_takedown_failed` and Clerk is not touched; a retry finishes the rest.
-3. Next, the person's directory is marked deleted, and the item links shared from every
+3. Next, the person leaves each project others made that they joined. Each room adds itself to
+   the joiner's directory when they redeem an invite and whenever they connect; for each room
+   listed there, the room takes them out as a removal does (their membership, their name, email,
+   photo and addresses, invites waiting for those addresses, their member keys, the frames from or
+   to them, and their sockets) and deletes the name from their member events in the
+   [project log](#project-server). What they wrote stays, under their user id. A room never takes
+   out its own creator this way. If a room fails the answer is 502 `joined_projects_failed` and
+   nothing else goes; the list is kept for the retry. Known limit: a room someone joined before
+   rooms listed themselves (2026-12-19), and hasn't connected to since, isn't listed, so it keeps them.
+4. Next, the person's directory is marked deleted, and the item links shared from every
    room it lists are revoked. A room it doesn't list (made before quotas, or one whose
    deletion stopped after freeing its slot) checks the mark before it serves or takes a
    shared item, a reply to one or a request to join from one, and closes its items the first time it finds it. From then on no room of
@@ -972,7 +981,7 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    again. What the person wrote in projects others created stays in those projects' logs, under their user id.
    If that fails the answer is 502 `item_shares_revoke_failed` and Clerk is not
    touched; a retry finishes the rest.
-4. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
+5. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
    default `https://api.clerk.com`), which ends their sessions and memberships. A 404
    counts as already deleted, so a retry after a lost answer succeeds. Any other
    failure is 502 `account_deletion_failed`; retrying purges again (a no-op) and

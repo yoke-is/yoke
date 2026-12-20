@@ -461,6 +461,20 @@ export class Room extends DurableObject<RoomEnv> {
     return { project: room, name: this.meta("name") ?? null, people: n };
   }
 
+  /** Account deletion of `user`, who joined this room: they are taken out as a removal takes someone
+   *  out, and their name leaves the log's member events. What they wrote stays, as the project's
+   *  record. Never its creator: their own rooms go by `closeItemShares`. */
+  async forgetJoined(user: string): Promise<void> {
+    if (!this.exists() || !this.meta("owner") || this.meta("owner") === user) return;
+    const ended = this.takeOut(user, 4003, "revoked") ?? [];
+    // Someone with no membership row left still has no person row kept.
+    this.sql.exec("DELETE FROM people WHERE id = ?", user);
+    if (this.has("SELECT 1 FROM events LIMIT 0")) {
+      this.sql.exec("UPDATE events SET data = json_remove(data, '$.name') WHERE kind = 'member' AND ref = ?", user);
+    }
+    await this.unnote(ended);
+  }
+
   /** Account deletion: every item `owner` shared from this room stops being readable, and none can
    *  be shared again, as their access token may outlive the account. */
   async closeItemShares(owner: string): Promise<void> {
