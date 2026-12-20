@@ -474,6 +474,7 @@ mod tests {
                 effort: None,
                 resume: None,
                 access,
+                tools: &[],
             };
             let l = Claude.launch(d.path(), &want).unwrap();
             assert!(
@@ -525,6 +526,7 @@ mod tests {
             effort: None,
             resume: None,
             access,
+            tools: &[],
         };
         Claude.launch(d.path(), &want).unwrap();
         serde_json::from_slice(&std::fs::read(d.path().join("settings.json")).unwrap()).unwrap()
