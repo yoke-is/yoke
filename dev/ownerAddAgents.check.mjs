@@ -10,7 +10,10 @@ const open = async (q) => {
   const p = await b.newPage({ viewport: { width: 1400, height: 900 } });
   await p.goto(base + q);
   await p.waitForSelector("html[data-mock-ready]");
-  await p.locator("nav.side .proj").first().waitFor();
+  // A project is open once the sidebar's switch names it (its subtitle shows only then) and the app bar
+  // is drawn: the Collaborator's count of Add agents below means nothing before that.
+  await p.locator("nav.side .project-switch .sub").waitFor();
+  await p.locator("header.app-bar").waitFor();
   return p;
 };
 try {
@@ -19,7 +22,7 @@ try {
   await add.waitFor();
   if (await add.isDisabled()) throw new Error("an Owner guest's Add agents is disabled");
   await add.click();
-  const dialog = owner.locator('.dialog[aria-label="Add agents"]');
+  const dialog = owner.locator('.dialog[aria-label="Add agents to Yoke"]');
   await dialog.waitFor();
   await owner.screenshot({ path: `${out}/${tag}-1-owner-add-agents.png` });
   await dialog.locator("button.type-tile", { hasText: "Codex" }).click();

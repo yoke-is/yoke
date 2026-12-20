@@ -8,6 +8,12 @@
 // results.json with what breaks on a phone: sideways overflow, text under 12px, tap targets under
 // 44px (links inside running text excepted), inputs under 16px (iOS Safari zooms on those) and
 // controls placed off screen.
+// A tap target is measured by the control's own box (getBoundingClientRect), so a larger hit area from
+// ::after or a label around the control stays on the list. What takes it off: padding (a negative margin
+// keeps the layout as it was), or min-width and min-height, which do nothing on an inline link.
+// A native checkbox ignores padding. min-width and min-height grow its box, but its tick grows to fill
+// it in Chromium and sits off centre in WebKit: to keep a small, centred tick, redraw it with
+// appearance: none, and check it in forced colors.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
 

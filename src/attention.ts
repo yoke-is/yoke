@@ -23,6 +23,8 @@ export interface Banner {
   thread: string;
   title: string;
   body: string;
+  /** Said in the window, not as a Mac banner: Yoke is in front, showing something else. */
+  inApp?: boolean;
   /** The message a click opens, when the banner is about one. */
   message?: string;
 }
@@ -86,7 +88,8 @@ export class Attention {
    * Take in a thread's events. The first look at a thread is its history: nothing in it counts.
    * After that, what is new is unread unless the viewer is `looking` at the thread, and gets a
    * banner unless Yoke is `inFront` or the thread had one in the last `QUIET_MS`. A message that
-   * @-mentions the viewer (`me`, their handles) gets its own banner, however recent the last.
+   * @-mentions the viewer (`me`, their handles) gets its own banner, however recent the last, and
+   * while Yoke is in front, showing something else, a notice in the window (`inApp`) instead.
    */
   observe(thread: string, events: ChatEvent[], viewer: Author, o: { looking: boolean; inFront: boolean; now: number; concierge?: string; me?: readonly string[] }): Banner | null {
     const items = itemsIn(events, viewer, o.concierge, o.me);
@@ -101,13 +104,15 @@ export class Attention {
     const unread = this.unread.get(thread) ?? new Set<string>();
     for (const i of fresh) unread.add(i.key);
     this.unread.set(thread, unread);
-    if (o.inFront) return null;
     const mentions = fresh.filter((i) => i.mentionsYou);
     const mention = mentions.at(-1);
+    const others = mentions.length > 1 ? ` (+${mentions.length - 1} more)` : "";
+    const opens = mention?.message ? { message: mention.message } : {};
+    // In front, elsewhere in the window: only a mention is told, in the window itself.
+    if (o.inFront) return mention ? { thread, title: `${mention.who} mentioned you${others}`, body: firstLine(mention.text), inApp: true, ...opens } : null;
     if (mention) {
       this.bannerAt.set(thread, o.now);
-      const more = mentions.length > 1 ? ` (+${mentions.length - 1} more)` : "";
-      return { thread, title: `${mention.who} mentioned you${more}`, body: firstLine(mention.text), ...(mention.message ? { message: mention.message } : {}) };
+      return { thread, title: `${mention.who} mentioned you${others}`, body: firstLine(mention.text), ...opens };
     }
     if (o.now - (this.bannerAt.get(thread) ?? -Infinity) < QUIET_MS) return null;
     this.bannerAt.set(thread, o.now);
@@ -160,7 +165,8 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
   const concierge = project ? conciergeName(project) : undefined;
   const me = project ? ownHandles(project) : [];
   const banner = attention.observe(thread, events, viewer, { looking: looking(thread), inFront: inFront(), now: Date.now(), concierge, me });
-  if (banner) void call("notify", { ...banner, title: project ? `${banner.title} · ${project.name}` : banner.title }).catch(() => {});
+  if (banner?.inApp) toast(`${banner.title}${project ? ` in ${project.name}` : ""}: ${banner.body}`);
+  else if (banner) void call("notify", { ...banner, title: project ? `${banner.title} · ${project.name}` : banner.title }).catch(() => {});
   showBadge();
 }
 
@@ -171,22 +177,31 @@ const unsaid: string[] = [];
  *  the background, a notice in the window while it's in front. A banner may be off or missed, and a
  *  guest has no Inbox to find the news in later, so it is said in the window too when they're back. */
 export function tellAboutTask(thread: string, title: string, body: string) {
-  if (inFront()) return say(`${title}: ${body}`);
-  unsaid.push(`${title}: ${body}`);
+  // A list of tasks starts on its own line, one task to a line.
+  const line = !body ? title : body.includes("\n") ? `${title}:\n${body}` : `${title}: ${body}`;
+  if (inFront()) return say(line);
+  unsaid.push(line);
   void call("notify", { thread, title, body }).catch(() => {});
 }
 
+let said: string | null = null;
+/** The last task news said in the window: shown with its line breaks, one task to a line. */
+export function saidNews(): string | null {
+  return said;
+}
+
 function say(line: string) {
+  said = line;
   showNotice(line);
   // The Board keeps that line in sight, unless a narrow window has another pane over it. A long
   // chat has it far above what's on screen, and the other pages don't have it.
-  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line);
+  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line, { lines: true });
 }
 
-/** Yoke is in front again: say what only a banner told meanwhile, each once, all on one line. */
+/** Yoke is in front again: say what only a banner told meanwhile, each once, one under another. */
 function sayUnsaid() {
   if (!unsaid.length || !inFront()) return;
-  say([...new Set(unsaid.splice(0))].join(" "));
+  say([...new Set(unsaid.splice(0))].join("\n"));
 }
 
 /** The viewer is looking at the selected thread (after a render, or when the window comes to the front). */

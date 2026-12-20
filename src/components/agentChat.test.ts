@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { Person } from "../signin";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
@@ -14,6 +14,12 @@ async function logPanel() {
   log.openAgentChatLog("p");
   return (project: unknown) => log.agentChatLogPanel(project as never)!;
 }
+
+// The chat view's first import takes seconds on a loaded Mac. Loaded here, under its own limit,
+// it can't time out a test, or leave the next one a half-loaded module.
+beforeAll(async () => {
+  await import("./chatView");
+}, 60_000);
 
 beforeEach(() => {
   const saved = new Map<string, string>();
@@ -466,4 +472,21 @@ it("makes a bare pull request number in an agent's line a pill once it is confir
     ]);
     expect(preview().textContent).toContain("then #956 and yoke-site");
   } finally { app.call.mockImplementation(async () => null); }
+});
+
+it("puts the keyboard on a settling line that asks something new, drawn as a Needs you row", async () => {
+  const { chat } = await import("../chat");
+  const { NEEDS_ANSWER_MARKER } = await import("../thread");
+  const agentChatLogPanel = await logPanel();
+  const line = (id: string, at: number, text: string) => ({ type: "agent_chat" as const, id, at, from: { name: "AP", project: "remote" }, to: { name: "AD", project: "p" }, text });
+  chat.threads.set("p", [
+    line("asked", 1, `${NEEDS_ANSWER_MARKER}\nRebase first?`),
+    line("settles", 2, `<!-- yoke:resolved msg-asked -->\n${NEEDS_ANSWER_MARKER}\nNo need. Merge it now?`),
+  ]);
+  const panel = agentChatLogPanel(p as never);
+  document.body.replaceChildren(panel);
+  const settling = panel.querySelector<HTMLElement>('[data-msg="settles"]')!;
+  expect(settling.matches("div.agent-needs-you")).toBe(true);
+  panel.querySelector<HTMLElement>('details[data-msg="asked"] .agent-chat-settled .msg-pill')!.click();
+  expect(document.activeElement).toBe(settling);
 });

@@ -24,6 +24,7 @@ import { leaveMemory, memoryView } from "./components/memoryView";
 import { leaveLibrary, libraryView } from "./components/libraryView";
 import { chatView, dropScrollers, tickClocks } from "./components/chatView";
 import { chatHidden } from "./components/readAloudSwitch";
+import { watchMentionsRead } from "./components/mentionReading";
 import { composerShown, dropComposers } from "./components/composer";
 import { startAvailability } from "./availability";
 import { chat, dropReviewStatus, loadBots, startPolling } from "./chat";
@@ -210,6 +211,8 @@ function draw(top: HTMLElement[]) {
   if (!main.classList.contains("chat")) {
     chatHidden();
     dropChannelSettings();
+    // So are the mentions being read there.
+    watchMentionsRead(null, [], () => false);
   }
   // The log and the task take turns when both are requested. The task is laid over the normal view.
   const side = p && state.mode.kind === "view" ? agentChatLogPanel(p) ?? personPanel(p) ?? dmPanel(p) ?? (main.classList.contains("chat") ? channelSettingsPanel(p) : null) : null;
