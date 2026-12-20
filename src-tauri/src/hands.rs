@@ -1191,16 +1191,10 @@ mod task_intake_tests {
         let task = r#"[{"id":"yoke-human","title":"Finish sign-in","status":"blocked","issue_type":"task","labels":["needs-you"]}]"#;
         fs::write(rig.dir.path().join("list.json"), task).unwrap();
         fs::write(rig.dir.path().join("show.json"), task).unwrap();
-        let kitchen = rig.dir.path().join("kitchen");
-        let program = fs::read_to_string(&kitchen).unwrap().replacen(
-            "case \"$1\" in\n",
-            &format!(
-                "case \"$1\" in\n  show) : > \"$(dirname \"$0\")/support/{}\"; cat \"$(dirname \"$0\")/show.json\" ;;\n",
-                crate::stop::FILE
-            ),
-            1,
-        );
-        fs::write(kitchen, program).unwrap();
+        rig.kitchen_cases(&format!(
+            "  show) : > \"$(dirname \"$0\")/support/{}\"; cat \"$(dirname \"$0\")/show.json\" ;;",
+            crate::stop::FILE
+        ));
         let saved = Saved {
             problem: Some("Some tasks couldn't be checked.".into()),
             ..Saved::default()
@@ -1325,9 +1319,7 @@ mod task_intake_tests {
         let dump = serde_json::json!([task]).to_string();
         fs::write(rig.dir.path().join("list.json"), &dump).unwrap();
         fs::write(rig.dir.path().join("bead.json"), &dump).unwrap();
-        let kitchen = rig.dir.path().join("kitchen");
-        let program = fs::read_to_string(&kitchen).unwrap().replacen("case \"$1\" in\n", "case \"$1\" in\n  show) cat \"$(dirname \"$0\")/bead.json\" ;;\n  comments) echo '[{\"author\":\"cook\",\"text\":\"Unblock: Open Accounts and finish browser sign-in.\"}]' ;;\n", 1);
-        fs::write(kitchen, program).unwrap();
+        rig.kitchen_cases("  show) cat \"$(dirname \"$0\")/bead.json\" ;;\n  comments) echo '[{\"author\":\"cook\",\"text\":\"Unblock: Open Accounts and finish browser sign-in.\"}]' ;;");
         (rig, project)
     }
 

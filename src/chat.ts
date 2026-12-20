@@ -409,11 +409,22 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   }
   const groups = agentGroups(p);
   if (goesToHelp(p, text, recipientText, groups, true)) return [];
-  const targets = hostTargets(p, text, recipientText, context, groups, true);
-  const [only] = targets;
-  if (targets.length === 1 && only.kind === "kitchen" && only.project === p.id) return [];
-  if (targets.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only.cook))) return [];
-  return targets.flatMap((t) => (t.kind === "kitchen" || t.kind === "cook" ? [t.label] : []));
+  const recipients = hostRecipients(text, hostTargets(p, text, recipientText, context, groups, true));
+  const [only] = recipients;
+  if (recipients.length === 1 && only.kind === "kitchen" && only.project === p.id) return [];
+  return recipients.map((t) => t.label);
+}
+
+/** Exactly who of the swarm the host's message to `targets` is delivered to, in mention order:
+ *  every Concierge and agent it names.
+ *  Empty when it goes to no one there: a Plow bot, an alias not set up, or a bare @agent, which
+ *  is refused. `sendMessage` sends to this list and the composer's line names it, so a send-side
+ *  rule added here holds for both. */
+function hostRecipients(text: string, targets: Target[]): SwarmRecipient[] {
+  const recipients = targets.filter((t): t is SwarmRecipient => t.kind === "kitchen" || t.kind === "cook");
+  const [only] = recipients;
+  if (recipients.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only.cook))) return [];
+  return recipients;
 }
 
 /**
@@ -447,19 +458,21 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     await loadBots();
     targets = select();
   }
-  const recipients = targets.filter((t): t is SwarmRecipient => t.kind === "kitchen" || t.kind === "cook");
+  const recipients = hostRecipients(text, targets);
   if (recipients.length > 1) return sendGroup(p, recipients, text, context, sketches, inChannel);
-  const [t] = targets;
-  if (t.kind === "kitchen") return send(t.project, text, undefined, sketches);
-  if (t.kind === "cook") {
-    if (saysSomething(bodyFor(text, t.cook))) return send(t.project, text, t.cook, sketches);
+  if (recipients.length === 1) {
+    const [r] = recipients;
+    return send(r.project, text, r.kind === "cook" ? r.cook : undefined, sketches);
   }
+  const [t] = targets;
   chat.sendError.delete(p.id);
   if (t.kind === "setup") chat.sendError.set(p.id, `@${t.alias} isn't set up yet. Add its Plow chat with Add agents in the toolbar.`);
   else if (t.kind === "cook") chat.sendError.set(p.id, `Say something after @${t.cook}.`);
-  else if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
-  else if (context) chat.sendError.set(p.id, `A selection goes to a Concierge, not @${t.alias}. Ask @${t.alias} from the chat.`);
-  else return sendBot(p, t.alias, t.body, text);
+  else if (t.kind === "bot") {
+    if (!t.body) chat.sendError.set(p.id, `Say something after @${t.alias}.`);
+    else if (context) chat.sendError.set(p.id, `A selection goes to a Concierge, not @${t.alias}. Ask @${t.alias} from the chat.`);
+    else return sendBot(p, t.alias, t.body, text);
+  }
   render();
   return false;
 }
@@ -756,9 +769,8 @@ async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string,
   const groupId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
   const message = await withSavedKeys(p, text);
   const failures: string[] = [];
-  const targets = recipients;
   // Record the sends in mention order. Each has its own ticket and awaits its own reply.
-  for (const recipient of targets) {
+  for (const recipient of recipients) {
     const cook = recipient.kind === "cook" ? recipient.cook : undefined;
     try {
       await deliver(p, recipient.project, message, { context, cook, groupId, sketches, channel });
@@ -772,7 +784,7 @@ async function sendGroup(p: Project, recipients: SwarmRecipient[], text: string,
     render();
   }
   // A partially delivered draft has been sent. Restoring it would invite duplicate tickets.
-  return failures.length < targets.length;
+  return failures.length < recipients.length;
 }
 
 /** Where a send was said: `true` in the channel on screen, a channel's id in that channel, `false`

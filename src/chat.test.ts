@@ -157,6 +157,37 @@ describe("sendMessage", () => {
     ]),
   });
 
+  it("names in the composer exactly who each draft is sent to", async () => {
+    const { draftRecipients, sendMessage } = await import("./chat");
+    setupFanout();
+    let calls: [string, string | null][] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "chat_send") calls.push([args.to, args.cook ?? null]);
+      return null;
+    });
+    // Each draft, the composer's line for it, and the sends it makes.
+    const table: [string, string[], [string, string | null][]][] = [
+      ["@AP and @Dragon, ask @ph-1 about the release.", ["AP", "dragon", "ph-1"], [["fan-home", null], ["fan-home", "dragon"], ["fan-remote", "ph-1"]]],
+      ["@Dragon and @AP, ask @ph-1 about the release.", ["dragon", "AP", "ph-1"], [["fan-home", "dragon"], ["fan-home", null], ["fan-remote", "ph-1"]]],
+      ["@Dragon and @AP, look at the release.", ["dragon", "AP"], [["fan-home", "dragon"], ["fan-home", null]]],
+      ["@Dragon look at the release.", ["dragon"], [["fan-home", "dragon"]]],
+      ["@ph-1 and @Mira, look at the release.", ["ph-1", "Mira"], [["fan-remote", "ph-1"], ["fan-remote", null]]],
+      ["@Mira look at the release.", ["Mira"], [["fan-remote", null]]],
+      ["@ph-1", [], []],
+      ["What's next?", [], [["fan-home", null]]],
+    ];
+    try {
+      for (const [text, line, sends] of table) {
+        calls = [];
+        const named = draftRecipients(fanHome as never, text);
+        await sendMessage(fanHome as never, text);
+        expect([text, named, calls]).toEqual([text, line, sends]);
+      }
+    } finally {
+      app.call.mockReset();
+    }
+  });
+
   it("sends a button's request in General while a channel of chosen agents is on screen, and typed words in that channel", async () => {
     const { sendMessage, tellConcierge } = await import("./chat");
     const { channelsOf, choose } = await import("./components/channelsPanel");
