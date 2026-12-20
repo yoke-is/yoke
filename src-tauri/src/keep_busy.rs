@@ -90,12 +90,13 @@ const DIR: &str = "$HOME/.yoke/keep-busy";
 
 /// What each script starts with: the worker's tools first on PATH (folders a Mac without them
 /// simply lacks) and Homebrew's last, for a swarm started with a short PATH; `kitchen` as
-/// the one named in `DIR/kitchen` when `install` wrote one (the kitchen the app runs on that Mac);
+/// the one named in `DIR/kitchen` when `install` wrote one and it is still there (the kitchen the
+/// app runs on that Mac);
 /// and `kc`, the swarm CLI for the swarm id given as argument `$at`, or the folder's own.
 fn prelude(at: u8) -> String {
     format!(
         "export PATH=\"$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin\"\n\
-[ ! -s \"{DIR}/kitchen\" ] || {{ yk=$(cat \"{DIR}/kitchen\"); kitchen() {{ \"$yk\" \"$@\"; }}; }}\n\
+yk=$(cat \"{DIR}/kitchen\" 2>/dev/null); [ ! -x \"$yk\" ] || kitchen() {{ \"$yk\" \"$@\"; }}\n\
 id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$@\"; else kitchen \"$@\"; fi; }}\n"
     )
 }
@@ -113,7 +114,7 @@ idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backl
         keep("kc", IDLE_CHECK, IDLE_EVERY, "\"$lead\"", "\"$folder\"", "\"$idle\""),
         keep("kc", DRAIN, DRAIN_EVERY, "\"$lead\"", "\"$folder\"", "\"$drain\""),
     );
-    let mut out = format!("d=\"{DIR}\"; mkdir -p \"$d\" || exit 1\n[ -z \"${{YOKE_KITCHEN-}}\" ] || printf '%s' \"$YOKE_KITCHEN\" > \"$d/kitchen\" || exit 1\n");
+    let mut out = format!("d=\"{DIR}\"; mkdir -p \"$d\" || exit 1\n[ -z \"${{YOKE_KITCHEN-}}\" ] || {{ printf '%s' \"$YOKE_KITCHEN\" > \"$d/kitchen.tmp\" && mv -f \"$d/kitchen.tmp\" \"$d/kitchen\"; }} || exit 1\n");
     for (file, body) in [
         (
             "idle-check.sh",
