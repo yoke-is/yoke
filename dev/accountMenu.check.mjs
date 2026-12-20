@@ -51,6 +51,12 @@ try {
   // A press outside closes it.
   await page.mouse.click(700, 400);
   await menu.waitFor({ state: 'detached' });
+  // A click outside on a real control closes the menu and still does what that control does.
+  await row.click();
+  await menu.waitFor();
+  await side.locator(':scope > button', { hasText: 'Inbox' }).click();
+  await menu.waitFor({ state: 'detached' });
+  await page.getByText('Tasks that need you').first().waitFor({ timeout: 3000 });
 
   // The mock's background check finds 0.2.0 a second after launch.
   await open('signedin=1&update=ready');
