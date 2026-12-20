@@ -75,12 +75,16 @@ fn same_account(conn: &UnixStream) -> bool {
     ok && uid == unsafe { libc::getuid() }
 }
 
-/// Whether the process at the other end is in the session or process tree of an agent this node
-/// runs. One that can't be told is treated as an agent's.
+/// Whether the process at the other end was started for an agent, is in the session or process
+/// tree of an agent this node runs, or is one of Apple's own programs, which hide whether they
+/// were and never speak for Yoke. One that can't be told is treated as an agent's.
 fn from_an_agent(conn: &UnixStream, shared: &Shared) -> bool {
     let Some(pid) = peer_pid(conn) else {
         return true;
     };
+    if apples_own(pid) {
+        return true;
+    }
     let roots: Vec<i32> = shared
         .lock()
         .agents
@@ -89,6 +93,38 @@ fn from_an_agent(conn: &UnixStream, shared: &Shared) -> bool {
         .filter_map(|a| a.pid)
         .collect();
     super::tree::in_any(pid, &roots)
+}
+
+/// Whether `pid` is one of Apple's own programs (a platform binary), or can't be told.
+#[cfg(target_os = "macos")]
+fn apples_own(pid: i32) -> bool {
+    extern "C" {
+        fn csops(
+            pid: libc::pid_t,
+            ops: libc::c_uint,
+            useraddr: *mut libc::c_void,
+            usersize: libc::size_t,
+        ) -> libc::c_int;
+    }
+    const CS_OPS_STATUS: libc::c_uint = 0;
+    const CS_PLATFORM_BINARY: u32 = 0x0400_0000;
+    let mut flags: u32 = 0;
+    // SAFETY: CS_OPS_STATUS writes one u32 into `flags`, whose size is passed.
+    let r = unsafe {
+        csops(
+            pid,
+            CS_OPS_STATUS,
+            (&mut flags as *mut u32).cast(),
+            std::mem::size_of::<u32>(),
+        )
+    };
+    r != 0 || flags & CS_PLATFORM_BINARY != 0
+}
+
+/// Elsewhere every process's environment can be read.
+#[cfg(not(target_os = "macos"))]
+fn apples_own(_: i32) -> bool {
+    false
 }
 
 #[cfg(target_os = "macos")]
@@ -179,7 +215,9 @@ impl<'a> Connection<'a> {
         let mut open = true;
         loop {
             if open {
-                let read = self.input.read_until(b'\n', &mut line);
+                // Never more than one byte past the limit, newline aside, whatever the peer sends.
+                let room = (contract::MAX_LINE + 2).saturating_sub(line.len()) as u64;
+                let read = (&mut self.input).take(room).read_until(b'\n', &mut line);
                 // Checked before a line is handled, whole or not: the newline doesn't count.
                 if line.strip_suffix(b"\n").unwrap_or(&line).len() > contract::MAX_LINE {
                     let why = "A line was over the 1 MiB the node reads; closing.";

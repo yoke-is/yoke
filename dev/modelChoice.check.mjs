@@ -24,7 +24,9 @@ try {
 
   const openAdd = async () => {
     await page.locator('.bar-act', { hasText: 'Add agents' }).click();
-    return page.getByRole('dialog', { name: 'Add agents' });
+    const dialog = page.getByRole('dialog', { name: 'Add agents' });
+    await dialog.locator('.where-here').click();
+    return dialog;
   };
   let dialog = await openAdd();
   await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();

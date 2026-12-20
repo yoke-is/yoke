@@ -89,6 +89,9 @@ it("starts each project read up to now, so only what comes after shows; a questi
   const found = sections(el);
   expect(found["Needs you"]).toHaveLength(1);
   expect(found["Needs you"][0]).toContain("Deploy now?");
+  // Needs you starts open, and its heading can close it.
+  const needs = el.querySelector<HTMLElement>("section[aria-label='Needs you']")!;
+  expect([needs.classList.contains("collapsed"), needs.querySelector("h2 > .needs-toggle")?.getAttribute("aria-expanded")]).toEqual([false, "true"]);
   // Nothing new under Mentions or your threads, so neither section shows.
   expect(Object.keys(found)).toEqual(["Needs you", "Only you can do"]);
   // Until the host's name is read, mentions of them can't be found, and the Inbox says so.

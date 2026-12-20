@@ -142,6 +142,19 @@ describe("@-mentions in the composer", () => {
     expect([...text.querySelectorAll(".vc-mark")].map((m) => m.textContent)).toEqual(["@improver"]);
     expect(text.textContent).toBe(text.value);
   });
+  it("keeps an agent's pill drawn as one below a quote", async () => {
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    text.value = "> quoted words\n@improver take this";
+    text.selectionStart = text.selectionEnd = text.value.length;
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(text.querySelector(".vc-quote")?.textContent).toBe("> quoted words");
+    expect([...text.querySelectorAll(".vc-mark.agent-mention")].map((m) => m.textContent)).toEqual(["@improver"]);
+    expect(text.textContent).toBe(text.value);
+  });
   it("quotes words chosen from a message below what's written, as a quote with room to write under it", async () => {
     const { composer, replyQuoting } = await import("./composer");
     const draw = () => document.body.replaceChildren(composer(p as never));

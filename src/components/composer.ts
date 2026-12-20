@@ -28,7 +28,10 @@ import { chooseReply, clearReply, dropReplies, hasReplies, replyFor } from "../r
 import { encodeReply, type ReplyReference } from "../replyLogic";
 import { sourceAnchor, sourceImage } from "../replySources";
 import { replyQuote } from "./replyQuote";
-import { knownMentions, showInChat } from "./chatView";
+import { knownMentions, mentionWorld, showInChat } from "./chatView";
+import { mentionedAgent } from "../agentMentionLogic";
+import { kindOf } from "../agentLogic";
+import { kindIcon } from "./kindIcon";
 import { isPersonMention } from "../peopleMentionLogic";
 import { isGroupMention, offeredGroups } from "../groupMentionLogic";
 import { isLongPaste, withPastes } from "../pasteLogic";
@@ -550,21 +553,26 @@ function setDraft(b: Built, text: string) {
   b.text.dispatchEvent(new Event("input"));
 }
 
-/** The draft's runs: its code (from {@link codeRanges}), outside it the mentions in `mentions`, and its quotes. */
-function draftMarks(draft: string, mentions: { text: string; mention: boolean }[]): Run[] {
-  const ranges: { start: number; end: number; mark: "pill" | "code" | "tick" }[] = codeRanges(draft).map((r) => ({ start: r.start, end: r.end, mark: r.kind }));
+/** The draft's runs: its code (from {@link codeRanges}), outside it the mentions in `mentions`, and
+ *  its quotes. `agentKind` says what runs the agent a mention names ("" when not known), or
+ *  undefined when it names no agent. */
+export function draftMarks(draft: string, mentions: { text: string; mention: boolean }[], agentKind: (written: string) => string | undefined = () => undefined): Run[] {
+  const ranges: { start: number; end: number; mark: "pill" | "code" | "tick"; agent?: string }[] = codeRanges(draft).map((r) => ({ start: r.start, end: r.end, mark: r.kind }));
   let at = 0;
   for (const m of mentions) {
     const start = at;
     at += m.text.length;
-    if (m.mention && !ranges.some((r) => r.mark !== "pill" && r.start < at && start < r.end)) ranges.push({ start, end: at, mark: "pill" });
+    if (m.mention && !ranges.some((r) => r.mark !== "pill" && r.start < at && start < r.end)) {
+      const agent = agentKind(m.text);
+      ranges.push({ start, end: at, mark: "pill", ...(agent === undefined ? {} : { agent }) });
+    }
   }
   ranges.sort((a, b) => a.start - b.start);
   const out: Run[] = [];
   let last = 0;
   for (const r of ranges) {
     if (r.start > last) out.push({ text: draft.slice(last, r.start) });
-    out.push({ text: draft.slice(r.start, r.end), mark: r.mark });
+    out.push({ text: draft.slice(r.start, r.end), mark: r.mark, ...(r.agent === undefined ? {} : { agent: r.agent }) });
     last = r.end;
   }
   if (last < draft.length) out.push({ text: draft.slice(last) });
@@ -586,6 +594,7 @@ export function quoted(runs: Run[], quotes: { start: number; end: number; kind: 
       const piece: Run = { text: r.text.slice(from - at, cut - at) };
       const mark = r.mark ?? (inside("marker") ? "quote" : undefined);
       if (mark) piece.mark = mark;
+      if (r.agent !== undefined) piece.agent = r.agent;
       if (inside("quote")) piece.quote = true;
       out.push(piece);
       from = cut;
@@ -614,7 +623,19 @@ function build(): Built {
     thread: () => current?.id,
     // A name the sent message will show as a mention shows as one while it's written.
     // So does code between backticks; a name inside code stays plain, as it will once sent.
-    marks: (draft) => draftMarks(draft, shown ? splitMentions(draft, knownMentions(shown)) : []),
+    marks: (draft) => {
+      const p = shown;
+      if (!p) return draftMarks(draft, []);
+      const world = mentionWorld(p);
+      return draftMarks(draft, splitMentions(draft, [...world.known]), (written) => {
+        const agent = mentionedAgent(p, written, world);
+        return agent ? agent.kind ?? "" : undefined;
+      });
+    },
+    agentIcon: (kind) => {
+      const k = kindOf(kind);
+      return k ? kindIcon(k) : null;
+    },
     // Throwing hands the words back to the composer, which shows why.
     send: async (text) => {
       const steer = steerNext;

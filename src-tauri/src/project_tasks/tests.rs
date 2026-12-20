@@ -5,10 +5,12 @@ use std::cell::{Cell, RefCell};
 #[derive(Default)]
 struct Fake {
     staged: RefCell<Vec<Value>>,
+    staged_memories: RefCell<Vec<Value>>,
     /// The id of the import the batches started, which its finish must name.
     run: RefCell<Option<String>>,
     runs: Cell<u32>,
     tasks: RefCell<Vec<Value>>,
+    memories: RefCell<Vec<Value>>,
     events: RefCell<Vec<Value>>,
     moved: Cell<bool>,
     /// Damages what `GET /import` reads back.
@@ -37,6 +39,17 @@ impl Fake {
         self.events
             .borrow_mut()
             .push(json!({ "seq": seq, "kind": "task", "ref": id, "data": fields }));
+    }
+
+    /// Saves a memory, or forgets it without `text`.
+    fn remember(&self, key: &str, text: Option<&str>) {
+        let seq = self.events.borrow().len() + 1;
+        let mut memories = self.memories.borrow_mut();
+        memories.retain(|m| m["key"] != key);
+        memories.extend(text.map(|t| json!({ "key": key, "seq": seq, "text": t })));
+        self.events
+            .borrow_mut()
+            .push(json!({ "seq": seq, "kind": "memory", "ref": key, "data": { "text": text } }));
     }
 
     fn about(&self, kind: &str, id: Option<&str>) -> Vec<Value> {
@@ -76,28 +89,31 @@ impl Server for Fake {
                 .iter()
                 .map(|t| t["comments"].as_array().unwrap().len())
                 .sum();
-            json!({ "tasks": staged.len(), "comments": comments })
+            json!({ "tasks": staged.len(), "comments": comments, "memories": self.staged_memories.borrow().len() })
         };
         match (method, path.split('?').next().unwrap()) {
             ("POST", "/import") => {
                 let body = body.unwrap();
                 if body["first"] == true {
                     self.staged.borrow_mut().clear();
+                    self.staged_memories.borrow_mut().clear();
                     self.run.take();
                 }
                 if self.run.borrow().is_none() {
                     self.runs.set(self.runs.get() + 1);
                     *self.run.borrow_mut() = Some(format!("run-{}", self.runs.get()));
                 }
-                self.staged
-                    .borrow_mut()
-                    .extend(body["tasks"].as_array().unwrap().clone());
+                for (held, name) in [(&self.staged, "tasks"), (&self.staged_memories, "memories")] {
+                    let sent = body[name].as_array().cloned().unwrap_or_default();
+                    assert!(sent.len() <= BATCH_TASKS);
+                    held.borrow_mut().extend(sent);
+                }
                 let mut held = count();
                 held["import"] = json!(*self.run.borrow());
                 Ok(held)
             }
             ("GET", "/import") if self.staged.borrow().is_empty() => {
-                Ok(json!({ "tasks": [], "next": null }))
+                Ok(json!({ "tasks": [], "memories": *self.staged_memories.borrow(), "next": null }))
             }
             ("GET", "/import") => {
                 if self.offline.get() {
@@ -117,7 +133,11 @@ impl Server for Fake {
                 } else {
                     Value::Null
                 };
-                Ok(json!({ "tasks": page, "next": next }))
+                let mut answer = json!({ "tasks": page, "next": next });
+                if next.is_null() {
+                    answer["memories"] = json!(*self.staged_memories.borrow());
+                }
+                Ok(answer)
             }
             ("POST", "/import/finish") => {
                 // As relay/src/projectLog.ts finishImport: a refused finish leaves the import as it was.
@@ -127,7 +147,10 @@ impl Server for Fake {
                     return refuse("import_unknown");
                 }
                 let held = count();
-                if body["tasks"] != held["tasks"] || body["comments"] != held["comments"] {
+                if body["tasks"] != held["tasks"]
+                    || body["comments"] != held["comments"]
+                    || body["memories"] != held["memories"]
+                {
                     return refuse("import_differs");
                 }
                 self.run.take();
@@ -139,6 +162,9 @@ impl Server for Fake {
                         c["imported"] = json!(true);
                         self.comment(&id, json!({ "by": "user_host" }), c);
                     }
+                }
+                for m in self.staged_memories.take() {
+                    self.remember(m["key"].as_str().unwrap(), m["text"].as_str());
                 }
                 self.moved.set(true);
                 if self.lose_answer.get() {
@@ -161,6 +187,7 @@ impl Server for Fake {
                 }
                 Ok(json!({ "tasks": *self.tasks.borrow(), "comments": comments }))
             }
+            ("GET", "/memories") => Ok(json!({ "memories": *self.memories.borrow() })),
             ("GET", one) if one.starts_with("/tasks/") => {
                 let id = one.strip_prefix("/tasks/");
                 Ok(
@@ -176,6 +203,12 @@ impl Server for Fake {
             }
             other => panic!("{other:?}"),
         }
+    }
+}
+
+impl Bd {
+    fn tasks(&self) -> Result<BTreeMap<String, Task>, String> {
+        Ok(self.export()?.0)
     }
 }
 
@@ -705,6 +738,79 @@ fn an_import_that_does_not_match_moves_nothing_and_leaves_bd_open() {
         .contains("read-only"));
 }
 
+#[test]
+fn every_memory_moves_and_bd_follows_the_servers_from_then_on() {
+    let Some((_dir, bd)) = tracker_with(&[&["create", "Task", "--id", "tt-1"]]) else {
+        return;
+    };
+    // As many as Yoke's own tracker holds, and one as long as bd takes.
+    let mut held: BTreeMap<String, String> = (0..360)
+        .map(|n| (format!("memory-{n}"), format!("Line {n}: \"é\"\n  then\n")))
+        .collect();
+    held.insert("-Odd key/é".into(), "x".repeat(65_535));
+    let rows: String = held
+        .iter()
+        .map(|(k, v)| format!("{}\n", json!({ "_type": "memory", "key": k, "value": v })))
+        .collect();
+    bd.write(&["import", "-"], Some(&rows)).unwrap();
+
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    assert_eq!((moved.tasks, moved.memories), (1, 361));
+    let there: BTreeMap<String, String> = (server.memories.borrow().iter())
+        .map(|m| {
+            let text = |k: &str| m[k].as_str().unwrap().to_string();
+            (text("key"), text("text"))
+        })
+        .collect();
+    assert_eq!(there, held);
+    let refused = bd.run(&["remember", "new", "--key", "n"], None);
+    assert!(refused.unwrap_err().contains("read-only"));
+
+    // One saved, one changed and one forgotten on the server; one changed and one added by force in bd.
+    server.remember("saved-there", Some("by an agent"));
+    server.remember("memory-1", Some("changed"));
+    server.remember("-Odd key/é", None);
+    for (key, text) in [("memory-2", "forced"), ("stray", "only here")] {
+        bd.write(&["remember", text, "--key", key], None).unwrap();
+    }
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    assert_eq!(done.put_back, ["memory-2"]);
+    assert_eq!(done.only_in_bd, ["stray"]);
+    held.insert("saved-there".into(), "by an agent".into());
+    held.insert("memory-1".into(), "changed".into());
+    held.insert("stray".into(), "only here".into());
+    held.remove("-Odd key/é");
+    assert_eq!(bd.export().unwrap().1, held);
+}
+
+#[test]
+fn a_memory_the_server_holds_differently_moves_nothing() {
+    let Some((_dir, bd)) = tracker_with(&[&["remember", "a fact", "--key", "fact"]]) else {
+        return;
+    };
+    /// Holds each memory with something changed in it.
+    struct Garbles(Fake);
+    impl Server for Garbles {
+        fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+            let mut answer = self.0.ask(method, path, body)?;
+            if let Some(m) = answer["memories"]
+                .as_array_mut()
+                .and_then(|m| m.first_mut())
+            {
+                m["text"] = json!("another fact");
+            }
+            Ok(answer)
+        }
+    }
+    let server = Garbles(Fake::default());
+    let why = import(&bd, &server).unwrap_err();
+    assert!(why.contains("doesn't match bd for fact."), "{why}");
+    assert!(!server.0.moved.get());
+    bd.run(&["remember", "still mine", "--key", "fact"], None)
+        .unwrap();
+}
+
 /// Moves a throwaway copy of a tracker to a running project server over HTTP. YOKE_LIVE_TRACKER is the
 /// copy's folder, which is left read-only; YOKE_LIVE_RELAY, YOKE_LIVE_ROOM and YOKE_LIVE_TOKEN are a server's
 /// address, a new project on it and its creator's token.
@@ -723,8 +829,17 @@ fn a_whole_tracker_moves_to_a_live_server() {
         path: var("PATH"),
     };
     let start = std::time::Instant::now();
+    let memories = bd.export().unwrap().1;
     let moved = import(&bd, &server).unwrap();
     eprintln!("{moved:?} in {:?}", start.elapsed());
+    let there = server.ask("GET", "/memories", None).unwrap();
+    let there: BTreeMap<_, _> = (there["memories"].as_array().unwrap().iter())
+        .map(|m| (m["key"].as_str().unwrap(), m["text"].as_str().unwrap()))
+        .collect();
+    assert!(memories
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .eq(there));
     let start = std::time::Instant::now();
     let done = mirror(&bd, &server, moved.seq).unwrap();
     eprintln!("{done:?} in {:?}", start.elapsed());
@@ -737,6 +852,151 @@ fn a_whole_tracker_moves_to_a_live_server() {
     assert!(again.contains("tasks_on_server"), "{again}");
     let refused = bd.run(&["create", "x"], None).unwrap_err();
     assert!(refused.contains("read-only"), "{refused}");
+}
+
+/// Records each write and answers it as `answer` says.
+struct Records {
+    sent: RefCell<Vec<(String, String, Value)>>,
+    answer: Result<Value, Refusal>,
+}
+
+impl Server for Records {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        self.sent
+            .borrow_mut()
+            .push((method.into(), path.into(), body.unwrap_or_default()));
+        self.answer.clone()
+    }
+}
+
+fn records(answer: Result<Value, Refusal>) -> Records {
+    Records {
+        sent: RefCell::default(),
+        answer,
+    }
+}
+
+#[test]
+fn remember_saves_a_memory_on_the_server_as_the_agent_under_the_given_id() {
+    let server = records(Ok(json!({ "key": "deploy-day", "seq": 7 })));
+    remember(
+        &server,
+        "memory-0123456789abcdef",
+        "atlas",
+        "deploy-day",
+        Some("Fridays"),
+    )
+    .unwrap();
+    let sent = server.sent.take();
+    assert_eq!(sent.len(), 1);
+    let (method, path, body) = &sent[0];
+    assert_eq!((method.as_str(), path.as_str()), ("POST", "/memories"));
+    assert_eq!(
+        body,
+        &json!({ "id": "memory-0123456789abcdef", "agent": "atlas", "key": "deploy-day", "text": "Fridays" })
+    );
+}
+
+#[test]
+fn remember_forgets_with_a_null_text_and_names_a_missing_memory() {
+    let server = records(Err(Refusal {
+        code: Some("no_memory".into()),
+        why: "The project server refused (404 no_memory).".into(),
+    }));
+    let why = remember(&server, "memory-0123456789abcdef", "atlas", "gone", None).unwrap_err();
+    assert_eq!(why, "No memory is saved under mem-gone.");
+    assert_eq!(server.sent.take()[0].2["text"], Value::Null);
+}
+
+#[test]
+fn moved_reads_yokes_read_only_line_and_follows_a_redirect() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("p");
+    std::fs::create_dir_all(project.join(".beads")).unwrap();
+    assert!(!moved(&project), "no config: not moved");
+    std::fs::write(project.join(".beads/config.yaml"), "readonly: true\n").unwrap();
+    assert!(
+        !moved(&project),
+        "someone else's read-only line isn't a move"
+    );
+    std::fs::write(
+        project.join(".beads/config.yaml"),
+        format!("issue-prefix: p\n{LOCK}\n"),
+    )
+    .unwrap();
+    assert!(moved(&project));
+
+    let elsewhere = dir.path().join("shared/.beads");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("config.yaml"), format!("{LOCK}\n")).unwrap();
+    let other = dir.path().join("q");
+    std::fs::create_dir_all(other.join(".beads")).unwrap();
+    std::fs::write(other.join(".beads/redirect"), "../shared/.beads\n").unwrap();
+    assert!(moved(&other));
+}
+
+#[test]
+fn a_status_bd_lacks_is_named_and_every_other_task_still_follows_the_server() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    let held = bd.tasks().unwrap()["tt-3"].clone();
+    server.change(
+        "tt-2",
+        json!({ "status": "done", "updated_at": "2026-12-04T00:00:00Z" }),
+    );
+    server.change(
+        "tt-3",
+        json!({ "status": "in_review", "title": "Looked at", "updated_at": "2026-12-04T00:00:00Z" }),
+    );
+    server.change("t-0a1b", json!({ "title": "Made there", "status": "open", "priority": 1, "issue_type": "task", "updated_at": "2026-12-04T00:00:00Z" }));
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    assert_eq!(
+        done,
+        Mirrored {
+            seq: moved.seq + 3,
+            status_bd_lacks: vec![("tt-3".into(), "in_review".into())],
+            ..Default::default()
+        }
+    );
+    let now = bd.tasks().unwrap();
+    // `done` is the server's word for bd's `closed`, closed when it last changed.
+    assert_eq!(now["tt-2"].fields["status"], "closed");
+    assert_eq!(now["tt-2"].fields["closed_at"], "2026-12-04T00:00:00Z");
+    assert!(now.contains_key("t-0a1b"));
+    // The task bd can't hold as it is now stays as bd had it.
+    assert!(now["tt-3"].same(&held));
+    // Read again, nothing is put back, and the same task is named.
+    let again = mirror(&bd, &server, done.seq).unwrap();
+    assert_eq!(again.status_bd_lacks, done.status_bd_lacks);
+    assert!(again.put_back.is_empty(), "{again:?}");
+    assert_eq!(bd.tasks().unwrap(), now);
+}
+
+#[test]
+fn the_tasks_bd_doesnt_take_are_listed_and_the_others_still_named() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    bd.write(&["update", "tt-3", "--title", "Forced"], None)
+        .unwrap();
+    // bd drops a link to a task it doesn't have.
+    server.change(
+        "tt-2",
+        json!({ "dependencies": [{ "depends_on_id": "tt-99", "type": "blocks" }], "updated_at": "2026-12-04T00:00:00Z" }),
+    );
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    assert_eq!(
+        (done.not_taken, done.put_back),
+        (vec!["tt-2".to_string()], vec!["tt-3".to_string()])
+    );
+    assert_ne!(bd.tasks().unwrap()["tt-3"].fields["title"], "Forced");
+    // Nobody changed tt-2 in bd, so a later run doesn't say they did.
+    let again = mirror(&bd, &server, done.seq).unwrap();
+    assert_eq!(
+        (again.not_taken, again.put_back),
+        (vec!["tt-2".to_string()], vec![])
+    );
 }
 
 #[test]

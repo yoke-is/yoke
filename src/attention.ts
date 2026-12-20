@@ -7,20 +7,26 @@ import { conciergeName } from "./agentLogic";
 import { toast } from "./components/toast";
 import { mentionsAny } from "./peopleMentionLogic";
 import type { Project } from "./logic";
-import { authorName, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
+import { authorName, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
   key: string;
   who: string;
   text: string;
-  /** Someone else's message that @-mentions the viewer. */
+  /** Someone else's message, or an agent's, that @-mentions the viewer. */
   mentionsYou?: boolean;
+  /** Where the message is in the chat, for `showInChat`: a turn's id, or `id#n` for its nth reply. */
+  message?: string;
 }
 
 export interface Banner {
   thread: string;
   title: string;
   body: string;
+  /** Said in the window, not as a Mac banner: Yoke is in front, showing something else. */
+  inApp?: boolean;
+  /** The message a click opens, when the banner is about one. */
+  message?: string;
 }
 
 /** Another person's message, what the Concierge posted unasked, and each answer to one of the
@@ -30,15 +36,32 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   events = events.filter(e => !(["reply", "posted", "agent_chat"].includes(e.type) && "text" in e && isQuiet(e.text)));
   const all = turns(events);
   const mine = new Map(all.filter((t) => isMine(t, viewer)).map((t) => [t.id, t]));
+  const byId = new Map(all.map((t) => [t.id, t]));
+  const mention = (text: string, message: string) => (mentionsAny(text, me) ? { mentionsYou: true, message } : {});
+  /** Where an agent's answer sits in its turn, as `showInChat` names it. */
+  const replyAt = (t: (typeof all)[number], e: ChatEvent) => {
+    const n = t.replies.findIndex((r) => r.key === eventKey(e));
+    return n < 0 ? t.id : `${t.id}#${n}`;
+  };
   const out: Item[] = all
     .filter((t) => !isMine(t, viewer))
-    .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "" } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...(mentionsAny(t.text, me) ? { mentionsYou: true } : {}) }));
+    .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(t.replies[0]?.text ?? "", `${t.id}#0`) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(t.text, t.id) }));
   for (const e of events) {
     if (e.type === "agent_chat" && (needsAnswer(e.text) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text });
-    const t = mine.get(e.id);
-    if (!t) continue;
-    if (e.type === "reply" && e.is_final && (isUrgent(e.text) || needsAnswer(e.text) || !isRoomConversation(e.text))) out.push({ key: `reply|${e.id}|${e.file}`, who: t.label, text: e.text });
-    if (e.type === "bot" && e.role === "bot") out.push({ key: `bot|${e.id}|${e.at}`, who: e.from || t.label, text: e.text });
+    const t = byId.get(e.id);
+    if (!t || t.posted) continue;
+    // An agent's answer counts when it answers the viewer, or when it @-mentions them whoever it
+    // answers. A mention names the agent that wrote it; any other answer, the one it was sent to.
+    const ours = mine.has(e.id);
+    if (e.type === "reply" && e.is_final) {
+      const at = replyAt(t, e);
+      const named = mention(e.text, at);
+      if (named.mentionsYou || (ours && (isUrgent(e.text) || needsAnswer(e.text) || !isRoomConversation(e.text)))) out.push({ key: `reply|${e.id}|${e.file}`, who: ours && !named.mentionsYou ? t.label : e.from || t.label, text: e.text, ...named });
+    }
+    if (e.type === "bot" && e.role === "bot") {
+      const named = mention(e.text, replyAt(t, e));
+      if (ours || named.mentionsYou) out.push({ key: `bot|${e.id}|${e.at}`, who: e.from || t.label, text: e.text, ...named });
+    }
   }
   return out;
 }
@@ -65,7 +88,8 @@ export class Attention {
    * Take in a thread's events. The first look at a thread is its history: nothing in it counts.
    * After that, what is new is unread unless the viewer is `looking` at the thread, and gets a
    * banner unless Yoke is `inFront` or the thread had one in the last `QUIET_MS`. A message that
-   * @-mentions the viewer (`me`, their handles) gets its own banner, however recent the last.
+   * @-mentions the viewer (`me`, their handles) gets its own banner, however recent the last, and
+   * while Yoke is in front, showing something else, a notice in the window (`inApp`) instead.
    */
   observe(thread: string, events: ChatEvent[], viewer: Author, o: { looking: boolean; inFront: boolean; now: number; concierge?: string; me?: readonly string[] }): Banner | null {
     const items = itemsIn(events, viewer, o.concierge, o.me);
@@ -80,11 +104,15 @@ export class Attention {
     const unread = this.unread.get(thread) ?? new Set<string>();
     for (const i of fresh) unread.add(i.key);
     this.unread.set(thread, unread);
-    if (o.inFront) return null;
-    const mention = fresh.filter((i) => i.mentionsYou).at(-1);
+    const mentions = fresh.filter((i) => i.mentionsYou);
+    const mention = mentions.at(-1);
+    const others = mentions.length > 1 ? ` (+${mentions.length - 1} more)` : "";
+    const opens = mention?.message ? { message: mention.message } : {};
+    // In front, elsewhere in the window: only a mention is told, in the window itself.
+    if (o.inFront) return mention ? { thread, title: `${mention.who} mentioned you${others}`, body: firstLine(mention.text), inApp: true, ...opens } : null;
     if (mention) {
       this.bannerAt.set(thread, o.now);
-      return { thread, title: `${mention.who} mentioned you`, body: firstLine(mention.text) };
+      return { thread, title: `${mention.who} mentioned you${others}`, body: firstLine(mention.text), ...opens };
     }
     if (o.now - (this.bannerAt.get(thread) ?? -Infinity) < QUIET_MS) return null;
     this.bannerAt.set(thread, o.now);
@@ -137,7 +165,8 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
   const concierge = project ? conciergeName(project) : undefined;
   const me = project ? ownHandles(project) : [];
   const banner = attention.observe(thread, events, viewer, { looking: looking(thread), inFront: inFront(), now: Date.now(), concierge, me });
-  if (banner) void call("notify", { ...banner, title: project ? `${banner.title} · ${project.name}` : banner.title }).catch(() => {});
+  if (banner?.inApp) toast(`${banner.title}${project ? ` in ${project.name}` : ""}: ${banner.body}`);
+  else if (banner) void call("notify", { ...banner, title: project ? `${banner.title} · ${project.name}` : banner.title }).catch(() => {});
   showBadge();
 }
 
@@ -174,12 +203,19 @@ export function noteSeen(threads: Iterable<string>) {
   showBadge();
 }
 
-/** A click on a banner opens its thread. */
+let showMessage: (project: string, key: string) => void = () => {};
+/** How to bring a message into view in the chat: the chat, which draws it, says when it loads. */
+export function showMessagesWith(f: (project: string, key: string) => void) {
+  showMessage = f;
+}
+
+/** A click on a banner opens its thread, and the message it is about when it names one. */
 export function watchBanners(threads: () => Iterable<string>) {
-  void listen<{ thread: string }>("attention://open", (e) => {
+  void listen<{ thread: string; message?: string | null }>("attention://open", (e) => {
     setMode({ kind: "view" });
     setView("chat");
     if (state.projects.some((p) => p.id === e.payload.thread)) select(e.payload.thread);
+    if (e.payload.message) showMessage(e.payload.thread, e.payload.message);
     noteSeen(threads());
     sayUnsaid();
   });

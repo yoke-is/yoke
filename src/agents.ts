@@ -125,7 +125,7 @@ export async function sweepIdle(now = Date.now()) {
       const st = await call<KitchenStatus>("kitchen_status", { id: p.id });
       publish(st);
       // Only a fresh read moves the clocks: a cached one would hide the gaps.
-      for (const cook of observe(autoRetire, p.id, st.agents, now)) {
+      for (const cook of observe(autoRetire, p.id, st.agents, now, !!p.improving)) {
         // Keep, the switch or the delay may have changed while an earlier retire ran.
         const k = clockKey(p.id, cook);
         if (!autoRetire.on || autoRetire.kept.has(k) || !autoRetire.idleSince.has(k)) continue;

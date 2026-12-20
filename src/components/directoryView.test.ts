@@ -37,6 +37,9 @@ vi.mock("../availability", () => ({ availability: { value: { mode: "away" } } })
 vi.mock("../agents", () => ({ agents: { briefs: new Map(), aliases: {} } }));
 vi.mock("../chat", () => ({ chat: { beadIds: new Map([["p", new Set(["yoke-9"])]]), beadClaims: new Map() }, beadTitle: (_p: string, id: string) => (id === "yoke-9" ? "Tidy the map" : undefined) }));
 vi.mock("../signin", () => ({ signedInPerson: () => ({ user_id: "u1" }) }));
+// A person's page shows their panel's sections (personPanel.test.ts covers what they hold).
+const personDetails = vi.hoisted(() => vi.fn((_p: unknown, who: { name: string; role: string; id?: string }) => [Object.assign(document.createElement("p"), { className: "person-stub", textContent: `${who.role}:${who.id ?? ""}` })]));
+vi.mock("./personPanel", () => ({ personDetails }));
 const openAgent = vi.hoisted(() => vi.fn());
 const openPerson = vi.hoisted(() => vi.fn());
 vi.mock("./directoryOpen", () => ({ openAgent, openPerson }));
@@ -190,6 +193,8 @@ it("opens a person's page from their name, and shows that person alone with what
     expect(page.querySelector(".ship-stats")).toBeNull();
     expect(page.querySelector(".dir-shared-name")!.textContent).toBe("More than one person here is named Ana Lee, and shipped work is counted by name, so it isn't shown for either.");
     expect(shownPerson()).toBe("Ana Lee");
+    // The same sections as their side panel, for the member this page is about.
+    expect(page.querySelector(".person-details .person-stub")!.textContent).toBe("guest:another");
 
     app.state.mode = { kind: "people", person: "you" };
     const mine = directoryView();
@@ -198,12 +203,15 @@ it("opens a person's page from their name, and shows that person alone with what
     expect(mine.querySelector(".dir-agent")!.textContent).toContain("Concierge");
     expect(mine.querySelector(".ship-stats")!.textContent).toBe("Shipped by DROdio");
     expect(shippingSection).toHaveBeenLastCalledWith(expect.objectContaining({ id: "p" }), "DROdio");
+    expect(mine.querySelector(".person-stub")!.textContent).toBe("host:");
 
     // A Mac's account has no page of shipping: no one makes it Accountable.
     shippingSection.mockClear();
     app.state.mode = { kind: "people", person: `name:${JSON.stringify(["mac-user", "this mac"])}` };
     expect(directoryView().getAttribute("aria-label")).toBe("mac-user in Yoke");
     expect(shippingSection).not.toHaveBeenCalled();
+    // Nothing in the chat is a Mac's account's own.
+    expect(directoryView().querySelector(".person-details")).toBeNull();
 
     // Someone who has left the room: say so, and go back to everyone.
     app.state.mode = { kind: "people", person: "id:gone" };

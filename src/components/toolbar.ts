@@ -14,7 +14,9 @@ import { needsYouCount } from "./needsYouCount";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
-import { memberAvatars } from "../room";
+import { memberAvatars, type Member } from "../room";
+import { personPanelOpen, togglePersonPanel } from "./personPanel";
+import type { Author } from "../thread";
 import { admittedOwner, featuresIn, guestHere, onServer } from "../role";
 import { browserGuest } from "../platform";
 import { shownPerson } from "./directoryView";
@@ -68,7 +70,10 @@ export function toolbar(): HTMLElement {
         : { label: "Shipped", go: () => setView("shipped"), says: `Show what ${p.name} has shipped` }])
       : h("h1", {}, p.name),
     toggle,
-    guest ? null : memberAvatars(p),
+    guest ? null : memberAvatars(p, {
+      open: (m) => togglePersonPanel(p, memberAuthor(m)),
+      pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),
+    }),
     h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `${onServer(p.id) ? "" : `The project owner's ${conciergeName(p)}`}${state.joined ? `${onServer(p.id) ? "You're" : " · you're"} ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
     availability(),
@@ -207,3 +212,6 @@ function conciergeMark(p: Project): HTMLElement {
   mark.setAttribute("aria-label", label);
   return h("span", { class: `concierge-mark mark-${shown?.color ?? "gray"}` }, mark);
 }
+
+/** A room member as the person panel knows them: an invited person, by their room id. */
+const memberAuthor = (m: Member): Author => ({ id: m.id, name: m.name, role: "guest" });

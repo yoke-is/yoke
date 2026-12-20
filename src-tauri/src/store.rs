@@ -595,6 +595,31 @@ impl Store {
         kitchen: KitchenRef,
         plan: crate::storage::Plan,
     ) -> io::Result<Project> {
+        self.add_record(id, name, folder, kitchen, plan, None)
+    }
+
+    /// Record one of the person's other Macs: a swarm there that shows with their Macs in every
+    /// project, never under Projects. Written once, so it is never a project even for a moment.
+    pub fn add_mac(&self, name: &str, folder: &str, kitchen: KitchenRef) -> io::Result<Project> {
+        self.add_record(
+            new_id(),
+            name,
+            folder,
+            kitchen,
+            Default::default(),
+            Some(true),
+        )
+    }
+
+    fn add_record(
+        &self,
+        id: String,
+        name: &str,
+        folder: &str,
+        kitchen: KitchenRef,
+        plan: crate::storage::Plan,
+        remote_agent: Option<bool>,
+    ) -> io::Result<Project> {
         let _g = self.lock();
         let mut file = self.load_projects_file()?.unwrap_or_default();
         let p = Project {
@@ -604,7 +629,7 @@ impl Store {
             kitchen,
             chief: String::new(),
             subtitle: String::new(),
-            remote_agent: None,
+            remote_agent,
             improving: false,
         };
         validate(&p)?;
@@ -1087,6 +1112,24 @@ mod tests {
         assert_eq!(reopened.get_project(&a.id).unwrap().chief, "AD");
         assert_eq!(s.set_chief(&a.id, " ").unwrap().chief, "");
         assert!(s.set_chief("nope", "AD").is_err());
+    }
+
+    #[test]
+    fn a_mac_is_written_as_a_mac_in_one_save() {
+        let (d, s) = store();
+        let kitchen = KitchenRef {
+            host: "mini.local".into(),
+            name: "k".into(),
+        };
+        let m = s
+            .add_mac("Mac mini", "/Users/me/Projects", kitchen)
+            .unwrap();
+        assert_eq!(m.remote_agent, Some(true));
+        let reopened = Store::new(d.path().join("is.yoke.app"));
+        assert_eq!(
+            reopened.get_project(&m.id).unwrap().remote_agent,
+            Some(true)
+        );
     }
 
     #[test]

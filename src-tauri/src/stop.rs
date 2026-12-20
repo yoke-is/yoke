@@ -472,8 +472,9 @@ impl Stop {
         }
     }
 
-    /// Record whether this Mac's node failed to take the last Stop (`true`) or took it, isn't
-    /// running, or was sent a Resume since (`false`). The bar is told when that changes.
+    /// Record whether this Mac's node failed to take the last Stop, or one that ran here isn't
+    /// running to take it (`true`), or took it, never ran here, or was sent a Resume since
+    /// (`false`). The bar is told when that changes.
     pub fn set_node_unconfirmed(&self, unconfirmed: bool) {
         if self.node_unconfirmed.swap(unconfirmed, Ordering::SeqCst) != unconfirmed {
             self.changed();
@@ -1142,6 +1143,9 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("machine_update", "update Yoke's node on a Mac"),
     ("memory_read", "update Memory"),
     ("node_agent_start", "start an agent"),
+    ("node_macs", "list your Macs"),
+    ("node_pair", "pair this Mac"),
+    ("node_unpair", "unpair this Mac"),
     ("open_local_web", "open the local web app"),
     ("page_preview_open", "load a live page preview"),
     ("phone_pair", "pair a phone"),
@@ -1226,7 +1230,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "tts_voices",
     // Cancel remains available; worker::act refuses every other action while stopped.
     "worker_setup",
-    // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.
+    // A few seconds of Bonjour browsing on the local network, and asking this Mac's Tailscale for its
+    // peers; it connects to no Mac and starts nothing.
     "deploy_inspect",
     "deploy_merged_count",
     "deploy_note_read",
@@ -1254,7 +1259,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "auth_cancel_sign_in",
     "auth_delete_account",
     "auth_person",
+    // Deleting the account goes on while everything is stopped, so what it warns with does too.
+    "auth_project_read",
+    "auth_projects",
     "auth_remove_mac",
+    "auth_save_export",
     "auth_sign_in",
     "auth_sign_out",
     "presence_configure",
@@ -1287,7 +1296,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "rename_project",
     "set_badge",
     "set_chief",
-    "set_remote_agent",
     "team_offer",
     // Writes one line into the project's folder and starts nothing; its Undo works while stopped too.
     "chat_cancel",
@@ -1467,6 +1475,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_shares_made_before",
     "room_delete",
     "room_link_revoke",
+    "room_links_revoke_all",
     "room_old_link_revoke",
     "room_old_links",
     "room_owned",
