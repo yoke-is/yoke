@@ -8,19 +8,10 @@ fn waiting(rig: &Rig) {
 }
 
 fn dismissible(rig: &Rig) {
-    let tool = rig.dir.path().join("kitchen");
-    let s = fs::read_to_string(&tool).unwrap();
-    fs::write(
-        &tool,
-        s.replace(
-            "  type|press) case",
-            &format!(
-                "  press) rm -f {}; echo '{{\"ok\":true}}' ;;\n  type|press) case",
-                crate::quote::sh_quote(rig.dir.path().join("peek.json").to_str().unwrap())
-            ),
-        ),
-    )
-    .unwrap();
+    rig.kitchen_cases(&format!(
+        "  press) rm -f {}; echo '{{\"ok\":true}}' ;;",
+        crate::quote::sh_quote(rig.dir.path().join("peek.json").to_str().unwrap())
+    ));
 }
 
 #[test]
@@ -122,16 +113,10 @@ fn changed_prompt_is_not_pressed() {
     let rig = Rig::new();
     let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
     waiting(&rig);
-    let tool = rig.dir.path().join("kitchen");
-    let original = fs::read_to_string(&tool).unwrap();
     let path = crate::quote::sh_quote(rig.dir.path().join("peek.json").to_str().unwrap());
-    let replacement =
-        format!("  peek) if [ -e {path} ]; then cat {path}; rm -f {path}; exit 0; fi\n");
-    fs::write(
-        tool,
-        original.replace("  peek) [ -e", &(replacement + "    [ -e")),
-    )
-    .unwrap();
+    rig.kitchen_cases(&format!(
+        "  peek) if [ -e {path} ]; then cat {path}; rm -f {path}; exit 0; fi; exit 99 ;;"
+    ));
     assert!(Threads::new(rig.bridge.store().dir())
         .send(&rig.bridge, &p.id, &p, "continue")
         .is_err());
