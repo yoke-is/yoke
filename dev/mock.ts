@@ -180,6 +180,7 @@
 //                       waiting=again one let in before who is asking to join again
 //   worker-cleanup-pending  Worker setup: a cleanup needs attention
 //   worker-code-fail    Worker setup: the Claude code exchange fails once
+//   worker-codex-waits  Worker setup: the Codex sign-in is never finished, so Yoke keeps checking
 //   worker-history-unreadable  Worker setup: its cleanup history can't be read
 //   worker-low-disk     Worker setup: the worker is low on disk
 //   worker-no-macs      Worker setup finds no other Macs
@@ -1902,7 +1903,8 @@ mockIPC(async (cmd, args) => {
     case "worker_install": workerSupervisorSigned = false; return { provider:"claude",phase:"signin",free_gb:39.6,tools:[{id:"Codex",ready:true,for_yoke:true},{id:"Rust",ready:true},{id:"Node.js",ready:true,for_yoke:true},{id:"Swarm engine",ready:true,for_yoke:true},{id:"Session host",ready:true,for_yoke:true},{id:"Supervisor",ready:true,for_yoke:true}],detail:"Tools are ready. Sign in to Claude for the supervisor, then Codex for workers.",demo:true };
     case "worker_login": return workerSupervisorSigned ? { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true } : {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor, then Codex for workers.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true};
     case "worker_login_code": workerSupervisorSigned = true; return {provider:"codex",phase:"signin",free_gb:39.6,tools:[],detail:"Supervisor sign-in complete. Sign in to Codex for workers.",demo:true};
-    case "worker_status": return !workerSupervisorSigned ? {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true} : { phase:"ready",free_gb:39.6,tools:[],detail:"Signed in. Ready to start agents on your worker Mac.",demo:true };
+    case "worker_status": if (workerSupervisorSigned && params.has("worker-codex-waits")) return { phase:"signin",free_gb:39.6,tools:[],detail:"Waiting for you to sign in to Codex in your browser.",code:"DEMO-CODE",url:"https://auth.openai.com/codex/device",provider:"codex",demo:true };
+      return !workerSupervisorSigned ? {provider:"claude",phase:"signin",free_gb:39.6,tools:[],detail:"Sign in to Claude for the supervisor.",url:"https://claude.ai/oauth/authorize?browser-preview=1",demo:true} : { phase:"ready",free_gb:39.6,tools:[],detail:"Signed in. Ready to start agents on your worker Mac.",demo:true };
     case "worker_start": return { phase:"running",free_gb:39.6,tools:[],detail:"Worker agents are running on the preview Mac.",demo:true };
     case "worker_disconnect": return {phase:"blocked",free_gb:0,tools:[],detail:"Worker disconnected. Installed tools and project files were kept.",demo:true};
     case "worker_cancel": return { phase:"blocked",free_gb:39.6,tools:[],detail:"Cancellation requested. Check this Mac to confirm setup stopped. Installed tools and your project files were kept.",demo:true };
