@@ -752,11 +752,53 @@ const RECEIPTS: &str = "receipts=\"$root/receipts\"";
 /// sous is left. A test's stubbed `status` should list it too.
 fn open_with_receipt(target: &Target, attempt: &str, resume: bool) -> String {
     format!(
-        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nkitchen open --detach {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nexit $opened",
+        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nstarted=$(date +%s)\nkitchen open --detach {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nprintf '\\n%s %s\\n' {STATUS_MARK} \"$started\"\ncat \"$r\" 2>/dev/null\nexit $opened",
         a = sh_quote(attempt),
         f = sh_quote(&target.folder),
         resume = if resume { "--resume" } else { "" }
     )
+}
+/// Printed, with the time the open began, before the folder's `kitchen status` in the open's
+/// own output.
+const STATUS_MARK: &str = "YOKE-WORKER-STATUS";
+/// Why kitchen says the supervisor is stuck, from the status after a failed open: kitchen's
+/// own sentence for a person, kept to one line of at most 600 characters. Only a block kitchen
+/// marked since this open began counts, so an earlier attempt's reason isn't shown as this one's.
+fn supervisor_blocked(stdout: &str) -> Option<String> {
+    let (_, rest) = stdout.rsplit_once(&format!("\n{STATUS_MARK} "))?;
+    let (started, status) = rest.split_once('\n')?;
+    let started: u64 = started.trim().parse().ok()?;
+    let status: serde_json::Value = serde_json::from_str(status.trim()).ok()?;
+    let blocked = status
+        .get("agents")?
+        .as_array()?
+        .iter()
+        .find(|a| a.get("role").and_then(|r| r.as_str()) == Some("sous"))?
+        .get("blocked")?;
+    if blocked.get("since").and_then(|s| s.as_u64())? < started {
+        return None;
+    }
+    let reason = blocked.get("reason")?.as_str()?;
+    // Terminal colour codes would leave stray text on screen; the plain message is better.
+    if reason.contains('\u{1b}') {
+        return None;
+    }
+    let line: String = reason
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(600)
+        .collect();
+    if line.is_empty() {
+        return None;
+    }
+    Some(if line.ends_with(['.', '!', '?']) {
+        line
+    } else {
+        format!("{line}.")
+    })
 }
 enum Receipt {
     /// The open never started on the worker, so it made nothing.
@@ -1388,13 +1430,12 @@ pub fn act(
                     new_engine.attempt = Some(attempt.clone());
                     new_engine.armed = created_engine;
                     let body = open_with_receipt(&target, &attempt, matching.is_some());
-                    if !remote
-                        .run(&script(&target, &body), Duration::from_secs(90))?
-                        .success()
-                    {
-                        return Err(failed(
-                            "The swarm supervisor couldn't start. Existing swarms were kept.",
-                        ));
+                    let opened = remote.run(&script(&target, &body), Duration::from_secs(90))?;
+                    if !opened.success() {
+                        return Err(match supervisor_blocked(&opened.stdout) {
+                            Some(reason) => BridgeError::Refused(format!("The swarm supervisor couldn't start. Kitchen says: {reason} Existing swarms were kept.")),
+                            None => failed("The swarm supervisor couldn't start. Existing swarms were kept."),
+                        });
                     }
                     wait_for_engine(
                         || b.list_kitchens(&target.host),
@@ -2985,6 +3026,156 @@ printf '%s\n' "$!" > "$1/helper""#,
             std::fs::read_to_string(global).unwrap(),
             "global account kept byte-for-byte"
         );
+    }
+    #[test]
+    fn leftover_mcp_servers_above_the_project_are_declined_in_the_supervisor_profile_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("projects");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(
+            dir.path().join(".mcp.json"),
+            r#"{"mcpServers":{"swarm":{"command":"old"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            project.join(".mcp.json"),
+            r#"{"mcpServers":{"tools":{"command":"x"}}}"#,
+        )
+        .unwrap();
+        let profile = dir.path().join(".local/share/yoke-worker/claude");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(
+            profile.join("settings.json"),
+            r#"{"theme":"kept","disabledMcpjsonServers":["earlier"]}"#,
+        )
+        .unwrap();
+        let personal = dir.path().join(".claude.json");
+        std::fs::write(&personal, "personal profile kept byte-for-byte").unwrap();
+        let mut t = target();
+        t.folder = project.display().to_string();
+        let result = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &script(&t, include_str!("worker/supervisor-ready.sh")),
+            ])
+            .env("HOME", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(profile.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(settings["theme"], "kept");
+        let names = |v: &serde_json::Value| -> Vec<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|n| n.as_str().unwrap().to_string())
+                .collect()
+        };
+        // Other folders above the temp dir may hold a .mcp.json too, so only these are pinned.
+        let declined = names(&settings["disabledMcpjsonServers"]);
+        assert!(declined.contains(&"earlier".to_string()), "{declined:?}");
+        assert!(declined.contains(&"swarm".to_string()), "{declined:?}");
+        assert!(!declined.contains(&"tools".to_string()), "{declined:?}");
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(profile.join(".claude.json")).unwrap()).unwrap();
+        let canonical = std::fs::canonicalize(&project).unwrap();
+        let per_project = &config["projects"][canonical.display().to_string()];
+        assert_eq!(per_project["hasTrustDialogAccepted"], true);
+        let declined = names(&per_project["disabledMcpjsonServers"]);
+        assert!(declined.contains(&"swarm".to_string()), "{declined:?}");
+        assert!(!declined.contains(&"tools".to_string()), "{declined:?}");
+        // A settings file that can't be read changes neither file.
+        std::fs::write(profile.join("settings.json"), "{not json").unwrap();
+        let before = std::fs::read(profile.join(".claude.json")).unwrap();
+        let mut other = target();
+        let second = dir.path().join("projects/second");
+        std::fs::create_dir(&second).unwrap();
+        other.folder = second.display().to_string();
+        let refused = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &script(&other, include_str!("worker/supervisor-ready.sh")),
+            ])
+            .env("HOME", dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(refused.status.code(), Some(22));
+        assert_eq!(std::fs::read(profile.join(".claude.json")).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(personal).unwrap(),
+            "personal profile kept byte-for-byte"
+        );
+        assert!(std::fs::read_to_string(dir.path().join(".mcp.json"))
+            .unwrap()
+            .contains("swarm"));
+    }
+    #[test]
+    fn kitchens_blocked_reason_is_read_from_the_status_after_the_open() {
+        let out = |since: u64, reason: &str| {
+            let status = serde_json::json!({"agents":[
+                {"name":"worker","role":"eng","blocked":{"since":200,"reason":"not this one"}},
+                {"name":"sous","role":"sous","blocked":{"id":"startup","since":since,"reason":reason}}
+            ]});
+            format!("opening...\n{STATUS_MARK} 100\n{status}\n")
+        };
+        assert_eq!(
+            supervisor_blocked(&out(150, "Claude may be\nwaiting at a popup")).as_deref(),
+            Some("Claude may be waiting at a popup.")
+        );
+        assert_eq!(
+            supervisor_blocked(&out(100, "Stuck at a prompt.")).as_deref(),
+            Some("Stuck at a prompt.")
+        );
+        // A block from before this open began belongs to an earlier attempt.
+        assert_eq!(supervisor_blocked(&out(99, "old reason")), None);
+        assert_eq!(
+            supervisor_blocked(&out(150, "\u{1b}[31mred\u{1b}[0m")),
+            None
+        );
+        assert_eq!(supervisor_blocked("no marker at all"), None);
+        let ready = serde_json::json!({"agents":[{"role":"sous","blocked":null}]});
+        assert_eq!(
+            supervisor_blocked(&format!("\n{STATUS_MARK} 100\n{ready}")),
+            None
+        );
+        let long = supervisor_blocked(&out(150, &"x".repeat(5000))).unwrap();
+        assert_eq!(long.chars().count(), 601);
+        assert!(long.ends_with("x."));
+    }
+    #[test]
+    fn a_supervisor_blocked_at_startup_says_what_kitchen_says() {
+        let (dir, bridge, stop, target, log) = reuse_rig(&[]);
+        let blocked = serde_json::json!({"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"blocked","backend":"claude","blocked":{"id":"startup","since":4_000_000_000_u64,"reason":"Claude may be waiting at a popup: check with kitchen peek."}}]}).to_string();
+        let kitchen = dir.path().join("kitchen");
+        let before = std::fs::read_to_string(&kitchen).unwrap();
+        let body = before
+            .replacen("hire) ", "open) exit 3 ;;\nhire) ", 1)
+            .replacen(
+                "status) ",
+                &format!("status) printf '%s\\n' {} ;;\nnever) ", sh_quote(&blocked)),
+                1,
+            );
+        assert_ne!(body, before);
+        std::fs::write(&kitchen, body).unwrap();
+        let ssh = dir.path().join("ssh");
+        let rig = std::fs::read_to_string(&ssh).unwrap();
+        let signed_in = rig.replace("supervisor_signed_in=0", "supervisor_signed_in=1");
+        assert_ne!(signed_in, rig);
+        std::fs::write(&ssh, signed_in).unwrap();
+        let error = act(bridge, stop, target, Action::Start).unwrap_err();
+        assert!(matches!(error, BridgeError::Refused(_)), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            "The swarm supervisor couldn't start. Kitchen says: Claude may be waiting at a popup: check with kitchen peek. Existing swarms were kept."
+        );
+        let actions = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(actions.lines().any(|l| l == "open"), "{actions}");
+        assert!(!actions.lines().any(|l| l == "hire"), "{actions}");
     }
     #[test]
     fn invalid_auth_codes_and_unexpected_signin_urls_are_rejected() {
