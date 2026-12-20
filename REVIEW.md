@@ -142,7 +142,8 @@ change doesn't pass review while they fail.
 
 A diff that adds or changes a command in docs or comments passes only when the PR body
 shows that command run as written and the output line proving it did what the text says
-(see `AGENTS.md`); without one, run it yourself.
+(see `AGENTS.md`). When that line is missing, a reviewer that can run commands runs it; a
+review that can't run anything reports the missing line as a finding.
 
 Before merging, rebase on the latest `origin/main` and rerun the affected checks.
 For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
