@@ -2,7 +2,8 @@
 // with their avatar: this Mac, then the other Mac, each with its lead and the lead's agents nested.
 // A guest's agents follow under their own header. Clicking the other Mac's name, or its lead's live
 // screen, shows that screen over this project's chat and leaves the window in this project; its
-// chat opens from the row's menu, with the way back.
+// chat opens from the row's menu, with the way back. A remote agent's Instructions, Autonomy and task
+// open over this project as well.
 //   python3 scripts/check-ui.py -- node dev/agentsByMac.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -78,6 +79,31 @@ try {
   assert.deepEqual(await where(), before, 'opening AP\'s live screen stays in Yoke');
   assert.equal(await page.locator('.live-view').getAttribute('aria-label'), 'Live view of AP');
   await page.locator('.live-view > header > .live-close:not(.live-popout)').click();
+
+  // A remote agent's Instructions and Autonomy open over this project too, as does its task.
+  const ph1 = panel.locator('.remote-cook[data-cook="ph-1"]');
+  if ((await ph1.locator('.caret').first().getAttribute('aria-expanded')) !== 'true') await ph1.locator('.caret').first().click();
+  for (const [item, title, shot] of [['Instructions', 'Instructions for ph-1', 'instructions'], ['Autonomy', "ph-1's autonomy", 'autonomy']]) {
+    await ph1.hover();
+    await ph1.locator('.more-btn').click();
+    await ph1.getByRole('menuitem', { name: item, exact: true }).click();
+    const dialog = page.locator(`[role=dialog][aria-label="${title}"]`);
+    await dialog.waitFor();
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: `${out}/agents-by-mac-${shot}-${tag}.png` });
+    assert.deepEqual(await where(), before, `${item} stays in Yoke`);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+  }
+  await ph1.locator('.task-pill').first().click();
+  const task = page.locator('.task-panel');
+  await task.waitFor();
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: `${out}/agents-by-mac-task-${tag}.png` });
+  assert.deepEqual(await where(), before, 'its task stays in Yoke');
+  assert.match(await task.textContent(), /ph1|ph-1/i, 'the task is ph-1\'s');
+  await page.keyboard.press('Escape');
+  await task.waitFor({ state: 'detached' });
 
   // Its chat opens from the row's menu, with a visible way back.
   await panel.locator('.remote-mac').hover();

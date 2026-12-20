@@ -13,7 +13,8 @@ import { blobToBase64 } from "../base64";
 import { h, keepingFocus } from "../dom";
 import { liveOwnerLine, ownerTitle } from "../ownerLogic";
 import { markdown } from "./markdownView";
-import { isRemoteAgent, type AgentState, type Project, type UiError } from "../logic";
+import type { AgentState, Project, UiError } from "../logic";
+import { macOverChat } from "./macOverChat";
 import { isGuestIn } from "../role";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
@@ -142,8 +143,7 @@ export function closeLive() {
 export function liveOverlay(): HTMLElement | null {
   if (!live) return null;
   const mac = live.project.id;
-  const anyChat = isRemoteAgent(live.project) && state.projects.some((p) => p.id === mac) && !!state.selected && !isGuestIn(state.selected);
-  const shown = state.selected === mac || anyChat;
+  const shown = state.selected === mac || !!macOverChat(mac);
   if (!shown || state.view !== "chat" || state.mode.kind !== "view") {
     closeLive();
     return null;

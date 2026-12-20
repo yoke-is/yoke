@@ -33,6 +33,7 @@ import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers
 import { jobsForm } from "./jobsDialog";
 import { auditForm } from "./auditDialog";
 import { autonomyForm } from "./autonomyDialog";
+import { macOverChat } from "./macOverChat";
 
 type Instructions = { kind: "instructions"; project: string; cook: string; shown: string; reset: boolean };
 type Open = { kind: "invite" | "bots"; project: string; bead?: string; canvas?: string }
@@ -171,7 +172,9 @@ function modal(title: string, ...body: (Node | null)[]): HTMLElement {
 }
 
 export function dialogOverlay(): HTMLElement | null {
-  const p = selectedProject();
+  // Another Mac's agent's Instructions and Autonomy open over the project on screen.
+  const agentDialog = open?.kind === "instructions" || open?.kind === "autonomy";
+  const p = agentDialog && open && open.project !== state.selected ? macOverChat(open.project) : selectedProject();
   const guest = p && isGuestIn(p.id);
   const owner = p && !browserGuest ? admittedOwner(p.id) : null;
   // Everyone in a project may read its jobs; the form itself says who may change them. An

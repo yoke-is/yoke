@@ -3,6 +3,7 @@ import { render, select, setView, state } from "../app";
 import { filterBoardLabel, openBead } from "../board";
 import type { Project } from "../logic";
 import { taskDetailsView } from "./boardView";
+import { macOverChat } from "./macOverChat";
 
 interface Request { project: string; view: typeof state.view; id: string; back: HTMLElement | null; msg: string | undefined }
 let requested: Request | null = null;
@@ -15,8 +16,13 @@ export function openChatTask(project: string, id: string, back: HTMLElement | nu
   render();
 }
 
-/** Tasks in the current project open where the person is. Other projects open their own Board. */
+/** Tasks in the current project open where the person is, as do another Mac's over the chat. Other
+ *  projects open their own Board. */
 export function openProjectTask(project: string, id: string, back: HTMLElement | null, beforeOpen?: () => void) {
+  if (!beforeOpen && state.selected !== project && state.mode.kind === "view" && state.view === "chat" && macOverChat(project)) {
+    openChatTask(project, id, back);
+    return;
+  }
   const wasHere = state.selected === project && state.mode.kind === "view";
   beforeOpen?.();
   const isHere = state.selected === project && state.mode.kind === "view";
@@ -33,8 +39,13 @@ function requestInView(project: string): Request | null {
   return requested?.project === project && requested.view === state.view ? requested : null;
 }
 
+/** Another Mac's task open over `project`'s chat. */
+function macRequest(project: string): Request | null {
+  return requested && requested.project !== project && state.selected === project && state.view === "chat" && requested.view === "chat" && macOverChat(requested.project) ? requested : null;
+}
+
 /** A new request lets the task take precedence over an older agent chat log. */
-export const chatTaskRequest = (project: string): object | null => requestInView(project);
+export const chatTaskRequest = (project: string): Request | null => requestInView(project) ?? macRequest(project);
 
 /** The task open over `project`'s current view. */
 export function chatTask(project: string): string | null {
@@ -60,12 +71,15 @@ function close() {
 }
 
 export function chatTaskPanel(p: Project): HTMLElement | null {
-  const request = requestInView(p.id);
-  if (!request || state.view === "board" || state.selected !== p.id) {
+  const request = chatTaskRequest(p.id);
+  const of = request?.project === p.id ? p : request && macOverChat(request.project);
+  if (!request || !of || state.view === "board" || state.selected !== p.id) {
     clearChatTask();
     return null;
   }
-  const el = taskDetailsView(p, close, label => {
+  const el = taskDetailsView(of, close, label => {
+    // The label filters the Board of the task's own project.
+    if (of !== p) select(of.id);
     setView("board");
     filterBoardLabel(label);
   });

@@ -62,12 +62,17 @@ it("lists every remote cook under its Mac with backend marks, live state and the
   expect(rows[2].querySelector('.kind')?.getAttribute('title')).toContain('idle');
   expect(rows[3].querySelector('.now')?.textContent).toContain('permission prompt');
   expect(rows[3].classList).not.toContain('mark-green');
-  let projectAtOpen = "";
-  board.openBead.mockImplementation(() => { projectAtOpen = app.state.selected; });
-  rows[0].querySelector<HTMLButtonElement>('.task-pill')!.click();
-  expect(projectAtOpen).toBe(remote.id);
-  expect(app.setView).toHaveBeenCalledWith('board');
-  expect(board.openBead).toHaveBeenCalledWith('yoke-ph1');
+});
+
+it("a remote cook's task pill opens the task over the chat on screen, which stays selected", async () => {
+  const el = await view();
+  el.querySelector<HTMLButtonElement>('.remote-cook[data-cook="ph-1"] .task-pill')!.click();
+  expect([app.state.selected, app.select.mock.calls.length, app.setView.mock.calls.length]).toEqual(["local", 0, 0]);
+  const { chatTask, chatTaskRequest, clearChatTask } = await import("./chatTaskPanel");
+  expect(chatTaskRequest("local")).toMatchObject({ project: "remote", id: "yoke-ph1" });
+  // Going back to this project names no task of the other Mac's.
+  expect(chatTask("local")).toBeNull();
+  clearChatTask();
 });
 
 it("a remote cook is closed by default like a local one: its mark and its task's pill, and the caret opens it", async () => {
@@ -133,16 +138,22 @@ it("a remote cook's live screen opens over the project on screen, which stays se
   (await import("./agentPreview")).stopPreviews();
 });
 
-it("a remote cook's Instructions select its Mac's project first, so the dialog stays open", async () => {
+it.each([
+  ["Instructions", "Instructions for ph-1"],
+  ["Reset instructions", "Reset ph-1's instructions"],
+  ["Autonomy", "ph-1's autonomy"],
+])("a remote cook's %s opens over the project on screen, which stays selected", async (label, title) => {
   const { setOpen } = await import("../agentOpen");
   setOpen(remote.id, "ph-1", true);
   (await view()).querySelector<HTMLButtonElement>('.remote-cook[data-cook="ph-1"] .acts button')!.click();
   const menu = (await view()).querySelector<HTMLElement>('.remote-cook[data-cook="ph-1"]')!;
-  const item = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent === "Instructions")!;
+  const item = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent === label)!;
   item.click();
-  expect(app.state.selected).toBe(remote.id);
-  const { dialogOverlay } = await import("./dialogs");
-  expect(dialogOverlay()).not.toBeNull();
+  expect([app.state.selected, app.select.mock.calls.length]).toEqual(["local", 0]);
+  const { closeDialog, dialogOverlay } = await import("./dialogs");
+  const dialog = dialogOverlay();
+  expect(dialog?.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toBe(title);
+  closeDialog();
   (await import("./agentPreview")).stopPreviews();
 });
 
