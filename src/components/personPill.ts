@@ -14,9 +14,23 @@ import { factsIn, personPanelOpen, togglePersonPanel } from "./personPanel";
 export function personPill(p: Project, who: Author): HTMLElement {
   const facts = factsIn(p, who);
   const pill = button(h("b", {}, facts.name), () => togglePersonPanel(p, who), "person-pill");
+  pill.dataset.personRole = who.role;
+  if (who.id) pill.dataset.personId = who.id;
   pill.setAttribute("aria-pressed", String(personPanelOpen(p.id, who)));
   pill.setAttribute("title", `About ${facts.name}`);
   return pill;
+}
+
+/** Says again, on each person pill among `nodes`, whether that person's panel is open: a message
+ *  kept from an earlier draw keeps the pill it was built with. */
+export function repaintPersonPills(p: Project, nodes: readonly Node[]): void {
+  for (const node of nodes) {
+    if (!(node instanceof Element)) continue;
+    for (const pill of node.querySelectorAll<HTMLElement>(".person-pill[data-person-role]")) {
+      const who = { name: "", role: pill.dataset.personRole as Author["role"], ...(pill.dataset.personId ? { id: pill.dataset.personId } : {}) };
+      pill.setAttribute("aria-pressed", String(personPanelOpen(p.id, who)));
+    }
+  }
 }
 
 /** Whom a direct message from their panel goes to: null for the viewer themselves, someone not let
