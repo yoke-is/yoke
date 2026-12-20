@@ -2542,28 +2542,45 @@ fn the_node_works_with_the_real_relay() {
     assert!(!online(), "paired, not yet connected");
 
     ask("f1", "node.follow", json!({"projects": [room]}));
+    // An agent in the followed project, with output to send and no process.
+    let start = json!({"name": "a1", "project": room, "folder": home.path(), "prompt": "work"});
+    let start = serde_json::from_value(start).unwrap();
+    n.shared.lock().agents.begin("a1", &start).unwrap();
+    let out = n.shared.lock().agents.output("a1");
+    fs::create_dir_all(out.parent().unwrap()).unwrap();
+    fs::write(&out, "one\n").unwrap();
+    // Saved only once the relay acknowledged it.
+    let sent = || super::data::Sent::read(&n.dir).agents.get("a1").copied();
     let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let data = std::thread::spawn(move || super::data::data_loop(&s, &q));
     let (s, q) = (n.shared.clone(), quit.clone());
     // one-shot: ends when the test sets `quit`.
     let up = std::thread::spawn(move || super::uplink::uplink_loop(&s, &q));
     wait_for("the relay to list the node online", &online);
     say("before Stop");
     wait_for("the message", &|| kept() == ["before Stop"]);
+    wait_for("the relay to take the output", &|| sent() == Some(4));
 
     ask("x1", "stop", json!({}));
     wait_for("the relay to list the node offline", &|| !online());
     say("while stopped");
+    fs::write(&out, "one\ntwo\n").unwrap();
     // Longer than an idle node waits to look again.
     std::thread::sleep(Duration::from_secs(3));
     assert!(!online(), "a stopped node stays away");
     assert_eq!(kept(), ["before Stop"]);
+    assert_eq!(sent(), Some(4), "a stopped node sends no output");
 
     ask("x2", "resume", json!({}));
     wait_for("the relay to list the node online again", &online);
     wait_for("what it missed", &|| {
         kept() == ["before Stop", "while stopped"]
     });
+    wait_for("the relay to take the rest", &|| sent() == Some(8));
     quit.store(true, Ordering::SeqCst);
+    data.join().unwrap();
     up.join().unwrap();
 }
 
