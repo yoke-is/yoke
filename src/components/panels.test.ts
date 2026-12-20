@@ -99,8 +99,11 @@ describe("agents panel", () => {
       channelsOf("p");
       await vi.waitFor(() => expect(channelsOf("p").channels).toHaveLength(2));
       choose("p", "c1");
-      expect((await panel()).querySelector(".plow-group")).toBeNull();
-      choose("p", "general");
+      try {
+        expect((await panel()).querySelector(".plow-group")).toBeNull();
+      } finally {
+        choose("p", "general");
+      }
       expect((await panel()).querySelector(".plow-group")).not.toBeNull();
     } finally {
       call.mockImplementation(async () => null);
