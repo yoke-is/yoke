@@ -61,7 +61,7 @@ export function workerSetup(): HTMLElement {
     macs.replaceChildren(...found.map(m => {
       const radio = h("input", { type: "radio", name: "worker-mac", value: m.host }) as HTMLInputElement;
       radio.addEventListener("change", () => choose(m));
-      return h("label", { class: "worker-mac" }, radio, h("span", {}, m.name), h("small", {}, m.host));
+      return h("label", { class: "worker-mac" }, radio, h("span", {}, m.name), h("small", {}, m.via === "tailscale" ? `${m.host}, over Tailscale` : m.host));
     }));
     const again = [...macs.querySelectorAll<HTMLInputElement>("input")].find(r => r.value === host.input.value);
     if (again) again.checked = true;

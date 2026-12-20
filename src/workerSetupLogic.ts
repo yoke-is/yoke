@@ -1,5 +1,5 @@
-/** A Mac on this network that accepts SSH, as Bonjour names it. */
-export interface NearbyMac { name: string; host: string }
+/** One of the person's Macs that accepts SSH: on this network as Bonjour names it, or on their tailnet as Tailscale names it. */
+export interface NearbyMac { name: string; host: string; via?: "network" | "tailscale" }
 /** One folder on a worker Mac and the folders inside it. */
 export interface WorkerFolders { path: string; folders: string[] }
 /** The folder that holds `path`, or null at the top. */
