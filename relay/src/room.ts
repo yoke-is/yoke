@@ -201,8 +201,9 @@ const ADDRESS_INVITES_TABLE =
 const ADDRESS_INVITES_MAX = 200;
 type AddressInvite = { address: string; id: string; role: RoomRole; created: number };
 
-/** A project as someone in it, or waiting for Admit, sees it in their list. */
-export interface ListedProject { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string }
+/** A project as someone in it, or waiting for Admit, sees it in their list. `onServer: false`: the
+ *  project is still kept on its creator's Mac, so it can't open from the server yet. */
+export interface ListedProject { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string; onServer?: false }
 
 export function randomToken(bytes = 32): string {
   const b = crypto.getRandomValues(new Uint8Array(bytes));
@@ -1254,7 +1255,11 @@ export class Room extends DurableObject<RoomEnv> {
     const place = () => user === this.meta("owner") ? { role: "owner" as RoomRole, admitted: 1 }
       : this.exists() ? this.sql.exec<{ role: RoomRole; admitted: number }>("SELECT role, admitted FROM members WHERE id = ?", user).toArray()[0] : undefined;
     if (!place() || (await this.ownerDeleted())) return "not_member";
-    if (this.meta("kind") !== "project" || !this.meta("tasks_on_server")) return "not_here";
+    if (this.meta("kind") !== "project") return "not_here";
+    // A room still on a Mac counts once its creator's app has used it or someone is in it: one kept for
+    // a project's shared links alone is never connected to and lets no one in. `host_app` and `registry`
+    // also mark rooms the host's app used before `host_seen` was recorded.
+    if (!this.meta("tasks_on_server") && !this.meta("host_seen") && !this.meta("host_app") && !this.meta("registry") && !this.sql.exec("SELECT 1 FROM members LIMIT 1").toArray().length) return "not_here";
     try {
       if (!(await this.person(user, issuer))) return "not_here";
     } catch (e) {
@@ -1263,7 +1268,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     const now = place();
     if (!now) return "not_member";
-    return { project: this.meta("room")!, name: this.meta("name") ?? null, role: now.role, admitted: now.admitted === 1, host: this.hostName() };
+    return { project: this.meta("room")!, name: this.meta("name") ?? null, role: now.role, admitted: now.admitted === 1, host: this.hostName(), ...(!this.meta("tasks_on_server") && { onServer: false as const }) };
   }
 
   /** The invite to `address` waiting here, as whoever owns it sees it. */
@@ -1877,6 +1882,8 @@ export class Room extends DurableObject<RoomEnv> {
       // A room the host's app reads, in a version that posts replies from a shared item's page:
       // one stored here reaches the chat. An older app would drop it.
       if (att.role === "host" && msg.shareReplies === true && !this.meta("host_app")) this.setMeta("host_app", "1");
+      // The host's app has used this room, whatever its version: lists put it among their projects.
+      if (att.role === "host" && !this.meta("host_seen")) this.setMeta("host_seen", "1");
       this.hello(ws, att);
       this.replay(ws, att);
       await this.schedule();

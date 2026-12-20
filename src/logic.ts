@@ -22,6 +22,8 @@ export interface Project {
   remote_agent?: boolean;
   /** Keep improving: tickets end with a retro, and an improver works its lessons. */
   improving?: boolean;
+  /** In the web app: listed from the server but still kept on its creator's Mac, so it can't open here yet. */
+  on_mac?: true;
 }
 
 export interface AgentState {
@@ -129,8 +131,8 @@ export function agentRow(a: AgentState): AgentRow {
   const busy = a.state === "busy";
   return {
     name: a.name,
-    // The sous is named the Concierge; it carries no role label.
-    role: a.role === "sous" ? "" : a.role,
+    // The sous is the project lead, named and labelled the Concierge.
+    role: a.role === "sous" ? "concierge" : a.role,
     busy,
     line: busy ? (a.active ? `Working on ${a.active}` : "Working") : "",
   };

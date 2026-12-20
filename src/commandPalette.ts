@@ -7,7 +7,7 @@ import { h, button } from "./dom";
 import { Bot, CornerDownRight, Folder, Hash, Inbox, MessageSquare, MessagesSquare, Search, Settings, SquareCheck, User } from "lucide";
 import type { Icon } from "./components/icons";
 import { icon } from "./components/icons";
-import { messageMatches, PALETTE_SETTINGS, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
+import { byKind, messageMatches, PALETTE_SETTINGS, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
 import { chat } from "./chat";
 import { knownMentions, showInChat } from "./components/chatView";
 import { channelsOf, choose, hasChannels } from "./components/channelsPanel";
@@ -143,7 +143,7 @@ export function closeCommandPalette(restore = true) {
 
 function draw(current: Palette, keepSelection = true) {
   const selectedId = keepSelection ? current.results[current.selected]?.id : undefined;
-  current.results = [...paletteMatches(current.entries, current.input.value), ...messageResults(current.input.value), ...inboxResult(current.input.value)];
+  current.results = [...byKind(paletteMatches(current.entries, current.input.value)), ...messageResults(current.input.value), ...inboxResult(current.input.value)];
   current.selected = Math.max(0, current.results.findIndex((e) => e.id === selectedId));
   current.list.replaceChildren();
   let group = "";
