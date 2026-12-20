@@ -392,9 +392,13 @@ case \"$1 $2\" in 'schedule ls') printf '%s' \"$EXISTING\";; status*) printf '%s
         );
         let before = sh(&home, &idle, "", false);
         let kept = home.path().join(".yoke/keep-busy/kitchen");
+        // A file that can't run: the stand-in's script, without its execute bit.
+        let plain = home.path().join("kitchen-noexec");
+        std::fs::write(&plain, "#!/bin/sh\nexit 9\n").unwrap();
         for gone in [
             "/nowhere/kitchen".to_string(),
             home.path().join("bin").display().to_string(),
+            plain.display().to_string(),
         ] {
             std::fs::write(&kept, &gone).unwrap();
             assert_eq!(sh(&home, &idle, "", false), before, "kept {gone}");
