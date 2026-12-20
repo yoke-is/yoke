@@ -217,12 +217,18 @@ describe("In progress, not updated in", () => {
   it("stops listening for clicks and keys once the board is stopped", async () => {
     const add = vi.spyOn(document, "addEventListener");
     const remove = vi.spyOn(document, "removeEventListener");
-    const { el } = host([task("t-1", { updated_at: ago(HOUR) })]);
-    await vi.waitFor(() => expect(shown(el)).toEqual(["t-1"]));
-    const mine = add.mock.calls.filter(([type]) => type === "click" || type === "keydown");
-    expect(mine.map(([type]) => type).sort()).toEqual(["click", "keydown"]);
-    stopBoard();
-    for (const [type, fn] of mine) expect(remove).toHaveBeenCalledWith(type, fn, true);
+    try {
+      const { el } = host([task("t-1", { updated_at: ago(HOUR) })]);
+      await vi.waitFor(() => expect(shown(el)).toEqual(["t-1"]));
+      // The board's own: added in the capture phase.
+      const mine = add.mock.calls.filter(([type, , capture]) => (type === "click" || type === "keydown") && capture === true);
+      expect(mine.map(([type]) => type)).toEqual(expect.arrayContaining(["click", "keydown"]));
+      stopBoard();
+      for (const [type, fn] of mine) expect(remove).toHaveBeenCalledWith(type, fn, true);
+    } finally {
+      add.mockRestore();
+      remove.mockRestore();
+    }
   });
 
   it("hands focus back to its button once a choice is made", async () => {
