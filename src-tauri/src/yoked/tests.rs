@@ -2372,6 +2372,195 @@ fn a_project_the_server_cant_read_is_attached_again_after_a_growing_wait() {
     up.join().unwrap();
 }
 
+/// A paired node following `projects`, its connection signed in to the stand-in server and
+/// running with `unread` as its wait before attaching again a project the server couldn't read.
+fn following(
+    home: &Path,
+    projects: &[&str],
+    unread: (Duration, Duration),
+) -> (
+    Node,
+    Client,
+    ServerSide,
+    Arc<AtomicBool>,
+    std::thread::JoinHandle<()>,
+) {
+    let n = node(home, Arc::new(StandInKitchen::default()), Timing::default());
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let (l, server) = stand_in_server();
+    let mut c = Client::connected(&n);
+    let r = c.ask("f1", "node.follow", json!({ "projects": projects }));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    pair_with(&mut c, "p1", &server, &key.id());
+    let waits = super::uplink::Waits {
+        drop: (Duration::from_millis(50), Duration::from_secs(1)),
+        unread,
+        steady: Duration::from_secs(60),
+    };
+    let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let up = std::thread::spawn(move || super::uplink::uplink_with(&s, &q, waits));
+    let ws = sign_in(&l, &key, "nonce-1");
+    (n, c, ws, quit, up)
+}
+
+/// The next frame that isn't a ping, answering each ping so the node keeps the connection.
+fn answered(ws: &mut ServerSide) -> Value {
+    loop {
+        let f = frame(ws);
+        if f["type"] != "ping" {
+            return f;
+        }
+        post(ws, json!({"type": "pong"}));
+    }
+}
+
+/// Answer pings until `until`, failing on any other frame.
+fn only_pings(ws: &mut ServerSide, until: Instant, why: &str) {
+    while Instant::now() < until {
+        let f = frame(ws);
+        assert_eq!(f["type"], "ping", "{why}: {f}");
+        post(ws, json!({"type": "pong"}));
+    }
+}
+
+#[test]
+fn a_project_unfollowed_in_its_wait_is_attached_at_once_when_followed_again() {
+    let home = tempfile::tempdir().unwrap();
+    let a = "a".repeat(32);
+    let (n, mut c, mut ws, quit, up) = following(
+        home.path(),
+        &[&a],
+        (Duration::from_secs(4), Duration::from_secs(60)),
+    );
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    post(
+        &mut ws,
+        json!({"type": "detached", "project": a, "reason": "unread"}),
+    );
+    // Its 4 s wait is under way: unfollow it, and once the node has taken that in, follow it again.
+    only_pings(
+        &mut ws,
+        Instant::now() + Duration::from_millis(300),
+        "`a` waits",
+    );
+    let r = c.ask("f2", "node.follow", json!({"projects": []}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    wait_for("the unfollow taken in", &|| {
+        n.shared.lock().uplink["projects"]
+            .as_object()
+            .is_some_and(|p| p.is_empty())
+    });
+    let asked = Instant::now();
+    let r = c.ask("f3", "node.follow", json!({ "projects": [a] }));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    let took = asked.elapsed();
+    assert!(
+        took < Duration::from_secs(2),
+        "followed again, `a` was attached after {took:?}: the wait it had when unfollowed went with it"
+    );
+    let _ = ws.close(None);
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
+#[test]
+fn a_project_unfollowed_and_followed_again_before_the_node_looked_is_attached_at_once() {
+    let home = tempfile::tempdir().unwrap();
+    let a = "a".repeat(32);
+    let (n, _c, mut ws, quit, up) = following(
+        home.path(),
+        &[&a],
+        (Duration::from_secs(4), Duration::from_secs(60)),
+    );
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    post(
+        &mut ws,
+        json!({"type": "detached", "project": a, "reason": "unread"}),
+    );
+    only_pings(
+        &mut ws,
+        Instant::now() + Duration::from_millis(300),
+        "`a` waits",
+    );
+    // Both changes reach the connection as one, as two `node.follow` calls can between two of
+    // its looks: made under one lock, it never sees `a` unfollowed.
+    let asked = Instant::now();
+    {
+        let dir = home.path().join("yoked");
+        let mut s = n.shared.lock();
+        s.follow.set(&dir, &[]).unwrap();
+        s.follow.set(&dir, std::slice::from_ref(&a)).unwrap();
+        s.refollow = true;
+    }
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    let took = asked.elapsed();
+    assert!(
+        took < Duration::from_secs(2),
+        "followed again, `a` was attached after {took:?}: the wait it had when unfollowed went with it"
+    );
+    let _ = ws.close(None);
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
+#[test]
+fn an_unread_detach_for_a_project_not_attached_doesnt_lengthen_its_wait() {
+    let home = tempfile::tempdir().unwrap();
+    let a = "a".repeat(32);
+    let (_n, _c, mut ws, quit, up) = following(
+        home.path(),
+        &[&a],
+        (Duration::from_millis(1500), Duration::from_secs(60)),
+    );
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    let failed = Instant::now();
+    post(
+        &mut ws,
+        json!({"type": "detached", "project": a, "reason": "unread"}),
+    );
+    // A late second answer for `a`, which isn't attached while it waits: no new wait from it.
+    only_pings(
+        &mut ws,
+        Instant::now() + Duration::from_millis(200),
+        "`a` waits",
+    );
+    post(
+        &mut ws,
+        json!({"type": "detached", "project": a, "reason": "unread"}),
+    );
+    assert_eq!(
+        answered(&mut ws),
+        json!({"type": "attach", "project": a, "since": 0})
+    );
+    let took = failed.elapsed();
+    assert!(
+        took < Duration::from_millis(2600),
+        "`a` was attached again after {took:?}, not its first 1.5 s wait"
+    );
+    let _ = ws.close(None);
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
 /// Read what the node still sends until it closes the connection, within a few seconds.
 fn closes(ws: &mut ServerSide) {
     let until = Instant::now() + Duration::from_secs(3);
