@@ -47,7 +47,10 @@
 //   filed               a task filed from a chat message names that message
 //   firstsignin         the person is DROdio in a 'Yoke project' organization
 //   folder              a Claude login in its own folder, not yet asked about your projects
-//   grok                a Plow alias for Grok is configured
+//   grok                a Plow alias for Grok is configured: the only flag that adds a Plow chat
+//                       (Settings, the agents panel). It is saved in localStorage (yoke-mock-bots), as is
+//                       a chat added on the page, so a browser that ran once with it keeps one
+//                       without the flag: start a check from cleared storage
 //   hands               the Inbox lists two things only you can do
 //   held                with members: an admitted member's message to @AD waits for the host's Approve.
 //                       With mode=guest, the messages Sam sends wait for it instead, and with
