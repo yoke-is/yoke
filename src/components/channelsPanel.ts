@@ -3,7 +3,7 @@
 // them (`state.joined.channels`), and can't change them.
 import { call, render, state, type GuestView } from "../app";
 import { button, h } from "../dom";
-import type { Project, UiError } from "../logic";
+import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { GENERAL, ONLY_GENERAL, channelAgentsLine, channelGoneLine, channelOf, channelOldLine, channelPeopleLine, cleanChannelName, goneAgents, guestChannels, inChannel, readChannels, shownChannel, waitingByChannel, type Channel, type ChannelsView } from "../channelsLogic";
 import { isGuestIn } from "../role";
 
@@ -82,7 +82,7 @@ async function loadChannels(project: string) {
   } catch (e) {
     // Refused before the swarm is ready: the app draws once it is, and that draw reads again. Not
     // drawn now, or the draw would ask at once and be refused again.
-    if ((e as UiError | null)?.kind === "preparing") {
+    if (refusedWhilePreparing(e)) {
       asked.delete(project);
       return;
     }

@@ -9,6 +9,11 @@ interface Stored {
 const shelves = new Map<string, Stored[]>();
 const removed = new Map<string, Stored>();
 const replaced = new Map<string, Stored>();
+/** Who added an item over the room: an Owner then, or someone else. Items added on the host's
+ *  Mac have none, as the core's `room_adder`. A Team lead may change only a "member" one, a
+ *  short form of `lead_may_change` in src-tauri/src/room.rs, which also counts an adder who is
+ *  an Owner now. */
+const adders = new Map<string, "owner" | "member">();
 let seq = 0;
 
 /** An id shaped like the core's ULIDs, so references to mock items work as they would. */
@@ -85,21 +90,33 @@ const OPENS = new Set(["pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "tif"
 const opens = (file?: string) => !!file && OPENS.has(/\.([^./]+)$/.exec(file)?.[1].toLowerCase() ?? "");
 
 /** An item as the core gives it to the window, with whether Open works on it. */
-const shown = (i: LibraryItem, guest: boolean): LibraryItem => ({ ...i, opens: !guest && opens(i.file) });
+const shown = (i: LibraryItem, guest: Opts["guest"]): LibraryItem => ({
+  ...i,
+  opens: !guest && opens(i.file),
+  ...(guest?.access === "lead" && adders.get(i.id) === "member" && { lead_edit: true }),
+});
 
 /** `guest`: the page is a guest's, whose asks the host's app answers as their role allows. */
 export function libraryMock(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
   const out = answer(cmd, a, opts);
   if (!["library_list", "library_add", "library_add_attachment", "library_edit", "library_remove", "library_restore"].includes(cmd)) return out;
-  return Array.isArray(out) ? out.map((i: LibraryItem) => shown(i, !!opts.guest)) : shown(out as LibraryItem, !!opts.guest);
+  return Array.isArray(out) ? out.map((i: LibraryItem) => shown(i, opts.guest)) : shown(out as LibraryItem, opts.guest);
 }
 
 function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
   const id = String(a.id);
-  if (!shelves.has(id)) shelves.set(id, [...(opts.demo ? demo(opts.picture()) : []), ...(opts.priya ? personPanelItems(opts.picture()) : [])]);
+  if (!shelves.has(id)) {
+    shelves.set(id, [...(opts.demo ? demo(opts.picture()) : []), ...(opts.priya ? personPanelItems(opts.picture()) : [])]);
+    // Priya, a Collaborator, added her two over the room.
+    if (opts.priya) [demoId(20), demoId(21)].forEach((i) => adders.set(i, "member"));
+  }
   const shelf = shelves.get(id)!;
   const g = opts.guest;
-  if (g && g.access !== "owner" && (cmd === "library_remove" || cmd === "library_restore" || cmd === "library_edit")) throw { kind: "invalid", message: "Only Owners can change or remove Library items." };
+  // The host's own refusals (OWNERS_EDIT and LEAD_EDIT in src-tauri/src/library_room.rs).
+  if (g && g.access !== "owner" && (cmd === "library_remove" || cmd === "library_restore" || cmd === "library_edit")) {
+    if (g.access !== "lead") throw { kind: "invalid", message: "Only Owners and Team leads can change or remove Library items" };
+    if (adders.get(String(a.item)) !== "member") throw { kind: "invalid", message: "A Team lead can't change or remove what an Owner or the host added" };
+  }
   if (g?.access === "viewer" && cmd === "library_add") throw { kind: "invalid", message: "Viewers can only look." };
   switch (cmd) {
     case "library_list":
@@ -122,6 +139,7 @@ function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
         s = { item: { ...base, title: n.title || (n.kind === "audio" ? "Voice recording" : "Untitled file"), mime: (n.mime ?? "").split(";")[0] || "application/octet-stream", size, excerpt: "", file: `${itemId}${extension}` }, data: n.data };
       }
       shelf.push(s);
+      if (g) adders.set(itemId, g.access === "owner" ? "owner" : "member");
       return s.item;
     }
     // The real one reads the file the message attached on the host's Mac; here, a 1x1 picture.

@@ -1,11 +1,11 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { gitFixtureEnv } from "./git-fixture-env";
-import { pick, rustFilters } from "./test-affected.mjs";
+import { checkCommand, knownFlakes, pick, rustFilters } from "./test-affected.mjs";
 
 // Put together here, because a test with either of them in its text counts as reading folders, and always runs.
 const READ_FOLDER = `${"readdir"}Sync`, SHELL_TESTS = `${"scripts/tests"}/*.test.sh`;
@@ -134,6 +134,43 @@ it("names the changed files it found no test for", () => {
   expect(picked("README.md", "docs/guide.md", "src/cart.ts", "package.json", "src-tauri/src/bin/probe.rs", "relay/src/room.ts", "src-tauri-ios/src/store.rs").untested).toEqual(["README.md"]);
 });
 
+describe("the browser checks a change may break", () => {
+  const opens = "await page.goto(process.env.YOKE_MOCK_URL);";
+  const checks: Record<string, string> = {
+    "dev/menu.mjs": "export const openMenu = 1;",
+    "dev/badge.check.mjs": `${opens} page.locator('.share-badge').click(); page.locator('.row').first();`,
+    "dev/leave.check.mjs": `${opens} page.locator('nav.side'); page.getByRole('navigation', { name: 'Projects' }); page.locator(\`.row-\${item.id}\`);`,
+    "dev/menu.check.mjs": "import { openMenu } from './menu.mjs'; // dev/menu.mjs, '/src/noted.ts'\nopen('http://a.test/'); import('/src/app.ts'); import('../relay/src/room.ts'); say('AGENTS.md');",
+    "dev/pressed.check.mjs": `${opens} // '.share-badge' is gone\nrow.getAttribute('aria-pressed');`,
+    ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [`dev/row${n}.check.mjs`, `${opens} page.locator('.row');`])),
+  };
+  const found = (diff: string, ...changed: string[]) => pick([...new Set([...Object.keys(checks), ...changed])], (f: string) => checks[f] ?? "", changed, diff).checks;
+  const diffOf = (file: string, ...changedLines: string[]) => `diff --git ${file} ${file}\n--- ${file}\n+++ ${file}\n@@ -1 +1 @@\n${changedLines.join("\n")}\n`;
+
+  it("are those that name a class or label on a changed line, but not one that most checks name", () => {
+    expect(found(diffOf("src/side.ts", '-  button(text, open, "share-badge"), h("nav", { class: "side row", "aria-label": "Projects" })'))).toEqual([
+      { check: "dev/leave.check.mjs", why: [".side", "Projects"] },
+      { check: "dev/badge.check.mjs", why: [".share-badge"] },
+    ]);
+    expect(found(diffOf("src/side.css", "-.share-badge { color: red; }"))).toEqual([{ check: "dev/badge.check.mjs", why: [".share-badge"] }]);
+  });
+  it("don't come from code, comments or attributes", () => {
+    expect(found(diffOf("src/side.ts", '+  // "share-badge" and "Projects"', "+  `${row.id}`;", '+  el.toggleAttribute("aria-pressed");'))).toEqual([]);
+  });
+  it("include those that use a changed file, and leave out those the branch changed", () => {
+    expect(found("", "dev/menu.mjs", "dev/menu.check.mjs")).toEqual([]);
+    expect(found("", "src/app.ts", "dev/menu.mjs", "relay/src/room.ts")).toEqual([{ check: "dev/menu.check.mjs", why: ["dev/menu.mjs", "src/app.ts", "relay/src/room.ts"] }]);
+  });
+  it("don't use a file they name only in a comment or a label, or one with the same name in another folder", () => {
+    for (const f of ["src/noted.ts", "AGENTS.md", "src/room.ts", "web/app.ts"]) expect(found("", f), f).toEqual([]);
+  });
+  it("come with the command that runs each", () => {
+    expect(checkCommand("dev/a.check.mjs", opens)).toBe("python3 scripts/check-ui.py -- node dev/a.check.mjs");
+    expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs OUT\n${opens} process.argv[2]`)).toBe('python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs "$(mktemp -d)"');
+    for (const setup of ["// npm run build:web &&", "// PAGE_FIXTURE=...", "const out = process.env.VOICE_SHOTS; //"]) expect(checkCommand("dev/a.check.mjs", `${setup} check-ui.py\n${opens}`)).toBe("see the top of dev/a.check.mjs for how to run it");
+  });
+});
+
 describe("on a real checkout", () => {
   const made: string[] = [];
   afterEach(() => { for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -178,6 +215,21 @@ describe("on a real checkout", () => {
     expect(stdout).toMatch(/UI test files: 5 of \d+: src\/colors\.test\.ts src\/new\.test\.ts src\/pill\.test\.ts src\/price\.test\.ts src\/shop\.test\.ts$/m);
     expect(stdout).toMatch(/Script tests: 3 of 4: /);
     expect(stdout).toContain("Rust modules: 0 of");
+  });
+
+  it("counts a merge of main that isn't committed yet as main's, not the branch's", () => {
+    const dir = checkout();
+    write(dir, { "src/shop.ts": "export const shop = 2;" });
+    git(dir, "commit", "-q", "-am", "shop");
+    git(dir, "switch", "-q", "main");
+    write(dir, { "src/pill.ts": "export const pill = 2;" });
+    git(dir, "commit", "-q", "-am", "main moves on");
+    git(dir, "switch", "-q", "work");
+    git(dir, "merge", "-q", "--no-commit", "--no-ff", "main");
+    const { stdout, status } = list(dir);
+    expect(status).toBe(0);
+    expect(stdout).toContain("1 file changed since main");
+    expect(stdout).toMatch(/UI test files: 2 of \d+: src\/colors\.test\.ts src\/shop\.test\.ts$/m);
   });
 
   it("runs what it picked, and fails by name when a part fails or can't run", () => {
@@ -254,9 +306,63 @@ describe("on a real checkout", () => {
     expect(installed.status).toBe(0);
   }, 60_000);
 
+  it("names at most six browser checks, and how many more there are", () => {
+    const dir = checkout({ "src/side.ts": 'button("share-badge");\n', ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((n) => [`dev/side${n}.check.mjs`, "process.env.YOKE_MOCK_URL; page.locator('.share-badge');"])) });
+    expect(list(dir).stdout).not.toContain("Browser checks");
+    write(dir, { "src/side.ts": "" });
+    const { stdout } = list(dir);
+    expect(stdout.match(/^  \.share-badge: python3 scripts\/check-ui\.py -- node dev\/side\d\.check\.mjs$/gm)).toHaveLength(6);
+    expect(stdout).toContain("(1 more share less with it)");
+  });
+
   it("stops, and says what to do, when there is nothing to compare with", () => {
     const { stderr, status } = list(checkout(), "origin/main");
     expect(status).toBe(2);
     expect(stderr).toContain("pass --base REF");
+  });
+});
+
+describe("a Rust test that fails", () => {
+  // As `cargo test -- --quiet` prints it.
+  const QUIET = [
+    "running 3 tests",
+    "m::flaky --- FAILED",
+    "m::broken --- FAILED",
+    ".",
+    "failures:",
+    "",
+    "---- m::flaky stdout ----",
+    "thread 'm::flaky' panicked at src/m.rs:4:5:",
+    "",
+    "---- m::broken stdout ----",
+    "",
+    "failures:",
+    "    m::flaky",
+    "    m::broken",
+    "",
+    "test result: FAILED. 1 passed; 2 failed",
+  ].join("\n");
+
+  it("is named with its bead when the known-flaky list has it, and not otherwise", () => {
+    const list = "# a comment\n\nm::flaky yoke-abc12\nm::passes yoke-def34\nm::broken\n";
+    expect(knownFlakes(QUIET, list)).toEqual(["m::flaky is a known flake: yoke-abc12 tracks it."]);
+    expect(knownFlakes("test result: ok. 3 passed", list)).toEqual([]);
+  });
+
+  it("is looked up in a list whose every line names a test in src-tauri and a bead", () => {
+    const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+    const lines = readFileSync(join(root, "scripts/known-flaky.txt"), "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) {
+      const [test, bead, ...rest] = line.trim().split(/\s+/);
+      expect(bead, line).toMatch(/^yoke-[a-z0-9]+(\.[0-9]+)*$/);
+      expect(rest, line).toEqual([]);
+      // `a::b::tests::name` is in src/a/b.rs, src/a/b/mod.rs, or its own src/a/b/tests.rs.
+      const parts = test.split("::");
+      const fn = parts.pop()!;
+      const mod = (parts.at(-1) === "tests" ? parts.slice(0, -1) : parts).join("/");
+      const files = [`${mod}.rs`, `${mod}/mod.rs`, `${mod}/tests.rs`].map((f) => join(root, "src-tauri/src", f)).filter((f) => existsSync(f));
+      expect(files.some((f) => readFileSync(f, "utf8").includes(`fn ${fn}(`)), test).toBe(true);
+    }
   });
 });

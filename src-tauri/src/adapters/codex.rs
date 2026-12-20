@@ -94,7 +94,9 @@ struct Talk {
 impl Talk {
     /// Open the thread, limited to its folder: read-only at [`Access::Ask`], writable at
     /// [`Access::Edit`]; at [`Access::Bypass`], with no sandbox at all. `config` is the person's
-    /// own: the sandbox covers commands only, so each tool server in it is turned off, with apps
+    /// own, as `config/read` with the folder as `cwd` gives it: their config merged with a
+    /// trusted folder's `.codex/config.toml`, so it names the folder's tool servers too. The
+    /// sandbox covers commands only, so each tool server in it is turned off, with apps
     /// and plugins, which add more, and hooks, which an agent could write into its folder for a
     /// later one to run.
     fn open_thread(&self, config: &Value) -> String {
