@@ -151,12 +151,32 @@ describe("agents panel", () => {
     expect(host.querySelector(".owner-head")!.getAttribute("title")).toBe("Owner: DROdio, signed in to Yoke");
     app.state.role = "guest";
     try {
-      expect(tree(await panel())).toEqual(["# DROdio", "Concierge", "  app", "# Mark", "ops", "rev"]);
+      // A guest's own row comes first, even with none of their agents in the project yet.
+      expect(tree(await panel())).toEqual(["# You", "# DROdio", "Concierge", "  app", "# Mark", "ops", "rev"]);
+      for (const a of app.state.status.get("p").agents) a.owner = dro;
+      expect(tree(await panel())).toEqual(["# You", "# DROdio", "Concierge", "  app", "  ops", "  rev"]);
     } finally {
       app.state.role = "host";
     }
-    for (const a of app.state.status.get("p").agents) a.owner = dro;
+    // The host, not signed in, sees its own agents with no header.
     expect((await panel()).querySelector(".owner-head")).toBeNull();
+  });
+  it("puts the signed-in viewer's own row above another owner's agents, with their own agents under it", async () => {
+    const signin = await import("../signin");
+    const spy = vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_erica", name: "Erica", email: "erica@example.com", org: null, org_name: null });
+    const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
+    const erica = { name: "Erica", user_id: "user_erica", this_mac: false };
+    const tree = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("ul.agents > .owner-head, ul.agents > .agent")]
+      .map((li) => li.classList.contains("owner-head") ? `# ${li.querySelector(".owner-name")!.textContent}` : `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
+    try {
+      for (const a of app.state.status.get("p").agents) a.owner = dro;
+      expect(tree(await panel())).toEqual(["# Erica", "# DROdio", "Concierge", "  app", "  ops", "  rev"]);
+      const owners: Record<string, typeof dro> = { sous: dro, app: dro, rev: erica, ops: erica };
+      for (const a of app.state.status.get("p").agents) a.owner = owners[a.name];
+      expect(tree(await panel())).toEqual(["# Erica", "ops", "rev", "# DROdio", "Concierge", "  app"]);
+    } finally {
+      spy.mockRestore();
+    }
   });
   it("closes each agent to its mark, caret and name, or its task's pill in place of the name; the caret opens today's detail and the choice is kept", async () => {
     rows.allOpen = false;
