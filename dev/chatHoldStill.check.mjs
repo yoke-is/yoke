@@ -60,6 +60,15 @@ function turnOf(at) {
 /** Where a place is, for the log: its message and offset, or that none was found. */
 const at = (p) => (p.msg ? `${p.msg} at ${p.offset.toFixed(1)}px` : 'no message in view');
 
+/** Where the first message after message `key` starts below the view's top, and the view's height. */
+const nextAfter = (page, key) => page.evaluate((key) => {
+  const t = document.querySelector('.thread');
+  const m = t.querySelector(`[data-msg="${CSS.escape(key)}"]`);
+  const end = m.getBoundingClientRect().bottom;
+  const n = [...t.querySelectorAll('[data-msg]')].find((x) => !x.contains(m) && x.getBoundingClientRect().top > end - 1);
+  return n ? { top: Math.round(n.getBoundingClientRect().top - t.getBoundingClientRect().top), height: t.clientHeight } : null;
+}, key);
+
 /** Scroll the thread with the wheel, as a person does, and wait for it to settle. */
 async function wheel(page, dy) {
   const box = await page.locator('.thread').boundingBox();
@@ -160,12 +169,19 @@ async function run(engine) {
       await settle(page);
       await page.waitForTimeout(400);
       const before = await place(page, cut);
-      const next = await page.evaluate((key) => { const t = document.querySelector('.thread'); const b = t.getBoundingClientRect(); const all = [...t.querySelectorAll('[data-msg]')]; const m = all.find((m) => !m.contains(document.querySelector(`.thread [data-msg="${CSS.escape(key)}"]`)) && m.getBoundingClientRect().top > document.querySelector(`.thread [data-msg="${CSS.escape(key)}"]`).getBoundingClientRect().bottom - 1); return m ? Math.round(m.getBoundingClientRect().top - b.top) : null; }, cut);
-      await page.evaluate(() => document.querySelector('.thread .grows-here').append(document.createElement('br'), 'A line that arrived late.', document.createElement('br'), 'And another.'));
+      const next = await nextAfter(page, cut);
+      // The case needs the long message cut off at the top and the next one in the lower half.
+      if (!(before.offset < 0) || next === null || next.top <= next.height / 2) failures.push(`${name}, growth inside a long message: not set up (${at(before)}, next message ${JSON.stringify(next)})`);
+      const grew = await page.evaluate(() => {
+        const here = document.querySelector('.thread .grows-here');
+        here?.append(document.createElement('br'), 'A line that arrived late.', document.createElement('br'), 'And another.');
+        return !!here;
+      });
+      if (!grew) failures.push(`${name}, growth inside a long message: a redraw took away the lines it added`);
       await page.waitForTimeout(600);
       await settle(page);
       const after = await place(page, cut);
-      console.log(`${name}, growth inside a long message the view starts inside (next message ${next}px down): ${at(before)} -> ${at(after)}`);
+      console.log(`${name}, growth inside a long message the view starts inside (next message ${next?.top}px down): ${at(before)} -> ${at(after)}`);
       if (!before.msg || Math.abs(after.offset - before.offset) > 2) failures.push(`${name}, growth inside a long message the view starts inside: the view moved (${at(before)} became ${at(after)})`);
     }
 

@@ -694,7 +694,10 @@ function topVisible(el: HTMLElement, cutOnly = false): Anchor | null {
     const r = m.getBoundingClientRect();
     if (r.bottom <= view.top) continue;
     const at = { id: anchorId(m), key: m.dataset.msg!, offset: r.top - view.top };
-    if (!cutOnly && r.top >= view.top - 0.5) return r.top < view.top + view.height / 2 || !cut ? at : cut;
+    if (!cutOnly && r.top >= view.top - 0.5) {
+      if (r.top >= view.bottom) return cut;
+      return r.top < view.top + view.height / 2 || !cut ? at : cut;
+    }
     cut ??= at;
     if (cutOnly) return cut;
   }
