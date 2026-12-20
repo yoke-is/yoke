@@ -58,6 +58,7 @@ class Sketch {
       e.preventDefault();
       e.stopPropagation();
       this.expand(false);
+      this.expander.focus();
     });
     void this.start();
   }
@@ -67,6 +68,9 @@ class Sketch {
     if (this.expanded === on) return;
     this.expanded = on;
     this.root.classList.toggle("expanded", on);
+    // Over the whole window it is a modal view of its own; inline it is a section of the composer.
+    if (on) { this.root.setAttribute("role", "dialog"); this.root.setAttribute("aria-modal", "true"); }
+    else { this.root.removeAttribute("role"); this.root.removeAttribute("aria-modal"); }
     const label = on ? "Collapse sketch back above the message box" : "Expand sketch to the whole window";
     this.expander.replaceChildren(icon(on ? Minimize2 : Maximize2));
     this.expander.setAttribute("aria-label", label);

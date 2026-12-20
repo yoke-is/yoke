@@ -56,18 +56,23 @@ it("expands the same sketch over the window and collapses it back, drawing and n
  expect(expander().getAttribute("aria-label")).toBe("Expand sketch to the whole window");
  expander().click();
  expect(root.classList.contains("expanded")).toBe(true);expect(inlineSketch("p1")).toBe(root);
+ expect(root.getAttribute("role")).toBe("dialog");expect(root.getAttribute("aria-modal")).toBe("true");
  expect(expander().getAttribute("aria-label")).toBe("Collapse sketch back above the message box");
  expander().click();
- expect(root.classList.contains("expanded")).toBe(false);
+ expect(root.classList.contains("expanded")).toBe(false);expect(root.hasAttribute("role")).toBe(false);expect(root.hasAttribute("aria-modal")).toBe(false);
  expect(r.mount).toHaveBeenCalledTimes(1);expect(r.destroy).not.toHaveBeenCalled();expect(root.querySelector("input")!.value).toBe("Bigger logo");
 });
 it("Escape collapses an expanded sketch, except on the drawing, where the canvas keeps it",async()=>{
  const r=rig();const root=await r.open();const outside=vi.fn();window.addEventListener("keydown",outside);
+ const note=root.querySelector("input")!;
+ note.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));expect(outside).toHaveBeenCalledTimes(1);
  root.querySelector<HTMLButtonElement>(".sketch-expand")!.click();
+ note.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,isComposing:true}));expect(root.classList.contains("expanded")).toBe(true);
  root.querySelector(".inline-sketch-editor")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
  expect(root.classList.contains("expanded")).toBe(true);
  root.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
- expect(root.classList.contains("expanded")).toBe(false);expect(outside).toHaveBeenCalledTimes(1);
+ expect(root.classList.contains("expanded")).toBe(false);expect(outside).toHaveBeenCalledTimes(3);
+ expect(document.activeElement).toBe(root.querySelector(".sketch-expand"));
  window.removeEventListener("keydown",outside);
 });
 it("Keep draft while expanded reopens the sketch inline",async()=>{

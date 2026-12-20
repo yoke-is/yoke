@@ -26,12 +26,12 @@ try {
   await page.screenshot({ path: `${out}/1-inline.png` });
 
   await sketch.getByRole('button', { name: 'Expand sketch to the whole window' }).click();
-  await page.waitForTimeout(800);
+  await page.waitForFunction(() => document.querySelector('.inline-sketch-editor').getBoundingClientRect().height > 750);
   const box = await sketch.boundingBox();
   assert.deepEqual([box.x, box.y, box.width, box.height], [0, 0, 1280, 1000], 'sketch covers the window');
   const editor = await sketch.locator('.inline-sketch-editor').boundingBox();
   assert.ok(editor.height > 750, `editor fills the window, got ${editor.height}px`);
-  assert.equal(await page.evaluate(() => { const r = document.querySelector('.inline-sketch').getBoundingClientRect(); return document.elementFromPoint(r.width / 2, r.height / 2)?.closest('.inline-sketch') !== null; }), true, 'nothing sits over the sketch');
+  assert.equal(await page.evaluate(() => { const r = document.querySelector('.inline-sketch').getBoundingClientRect(); return [[r.width / 2, r.height / 2], [2, 2], [r.width - 2, 2], [2, r.height - 2], [r.width - 2, r.height - 2]].every(([x, y]) => document.elementFromPoint(x, y)?.closest('.inline-sketch')); }), true, 'nothing sits over the sketch, centre or corners');
   assert.equal(await sketch.locator('.excalidraw').getAttribute('data-mark'), 'first-mount', 'same editor, not remounted');
   await page.screenshot({ path: `${out}/2-expanded.png` });
 
