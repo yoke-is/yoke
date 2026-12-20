@@ -1,4 +1,8 @@
 //! `yoked` end to end: a real client on the node's real socket, with a stand-in kitchen.
+//!
+//! Run one copy of these tests at a time on a Mac. Their agents carry fixed tags and process
+//! names, so a second copy finds and stops the first's processes. To stress one test, repeat it
+//! alone (`-- --exact NAME`).
 
 use super::agents::{Agent, Life};
 use super::call::{self, Timing};
