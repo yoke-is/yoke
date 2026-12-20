@@ -206,6 +206,8 @@ Read [DESIGN.md](DESIGN.md) before any UI, site, copy or agent-interaction work.
 A spec or Done-when that names a screen names one the app has: a `View` in `src/context.ts`, Settings, or a panel in `src/components/`.
 A screen that doesn't exist yet gets its own chunk in the spec, named where the other chunks cite it.
 
+- A visual ask that names a new shape for a mark that already exists (a red dot where a red bar is) adds the new shape and keeps the old one, unless the ask says to drop it. Say in the PR which reading you took.
+
 ## Conventions the code won't tell you
 - The Rust core (`src-tauri/`) owns state, process calls and anything that must be correct. The TypeScript UI (`src/`) renders and sends intents. Keep business logic out of the UI; pure UI logic goes in a `*Logic.ts` file with tests.
 - A new `agent_*` command needs a handler in `dev/mockAgents.ts`, or the mock page throws.
