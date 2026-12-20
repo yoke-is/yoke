@@ -1411,6 +1411,61 @@ pub fn path(app_dir: &Path, project: &str) -> PathBuf {
     app_dir.join("rooms").join(format!("{project}.json"))
 }
 
+/// Where the host's app keeps its latest read of the relay's member list for `project`, as plain
+/// JSON this Mac account (and so its agents) can read: who the relay lists (and marks as back after a removal), and
+/// whom the host removed. It holds nothing the Share dialog doesn't show: no token, key, link,
+/// email or photo. Kept apart from `rooms/`, which holds the room's key.
+pub fn members_path(app_dir: &Path, project: &str) -> PathBuf {
+    app_dir.join("room-members").join(format!("{project}.json"))
+}
+
+/// Delete `project`'s member-list read, with its room, and any half-written copy of it.
+pub fn forget_members(app_dir: &Path, project: &str) {
+    let file = members_path(app_dir, project);
+    for path in [file.with_extension("tmp"), file] {
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                eprintln!("yoke: forgetting {project}'s member list: {e}");
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One member as the relay's member list gave them.
+#[derive(Serialize)]
+struct ListedMember<'a> {
+    id: &'a str,
+    name: &'a str,
+    role: RoomRole,
+    /// The relay lets them in.
+    admitted: bool,
+    /// The relay marks them as removed by the host and back through an invite since.
+    returning: bool,
+}
+
+/// One member the host removed, as the host's app records it.
+#[derive(Serialize)]
+struct RemovedMember<'a> {
+    id: &'a str,
+    /// The relay said it recorded the removal; until then the host's app sends it again.
+    relay_recorded: bool,
+}
+
+/// The file `members_path` names.
+#[derive(Serialize)]
+struct MembersRead<'a> {
+    project: &'a str,
+    room: &'a str,
+    /// When the host's app read the list (ms).
+    read_at: u64,
+    /// The host removed someone while this read was on its way, so its word that someone is back
+    /// waits for the next read.
+    raced_a_removal: bool,
+    relay: Vec<ListedMember<'a>>,
+    removed: Vec<RemovedMember<'a>>,
+}
+
 impl HostRoom {
     pub fn new(app_dir: &Path, room: Room) -> io::Result<HostRoom> {
         let h = HostRoom::open(app_dir, room)?;
@@ -1516,6 +1571,9 @@ impl HostRoom {
             return Ok(());
         }
         self.closed = true;
+        if let Some(dir) = self.rooms_parent() {
+            forget_members(dir, &self.room.project);
+        }
         match std::fs::remove_file(&self.path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -3692,6 +3750,7 @@ impl HostRoom {
     /// invite since, left them let in here alone.
     pub fn merge_read(&mut self, list: Vec<Member>, before: u64) {
         let fresh = self.removals == before;
+        self.write_members_read(&list, fresh);
         if fresh {
             for id in std::mem::take(&mut self.unchecked_leaves) {
                 if !list.iter().any(|m| m.id == id && m.admitted) {
@@ -3713,6 +3772,59 @@ impl HostRoom {
             }
         }
         self.persist();
+    }
+
+    /// Keep this read of the relay's member list in `members_path`, so someone on the Mac (an agent
+    /// sorting out who is in the room) can see what the relay says without the host's sign-in.
+    fn write_members_read(&self, list: &[Member], fresh: bool) {
+        use std::os::unix::fs::OpenOptionsExt;
+        let Some(dir) = self.rooms_parent() else {
+            return;
+        };
+        if self.closed {
+            return;
+        }
+        let read = MembersRead {
+            project: &self.room.project,
+            room: &self.room.room,
+            read_at: crate::chat::now_ms(),
+            raced_a_removal: !fresh,
+            relay: (list.iter())
+                .map(|m| ListedMember {
+                    id: &m.id,
+                    name: &m.name,
+                    role: m.role,
+                    admitted: m.admitted,
+                    returning: m.returning,
+                })
+                .collect(),
+            removed: (self.room.revoked.iter())
+                .map(|id| RemovedMember {
+                    id,
+                    relay_recorded: self.room.recorded.contains(id),
+                })
+                .collect(),
+        };
+        let path = members_path(dir, &self.room.project);
+        let tmp = path.with_extension("tmp");
+        let write = || -> io::Result<()> {
+            std::fs::create_dir_all(path.parent().expect("a folder"))?;
+            // A copy left by a failed write may have other permissions, which truncating keeps.
+            let _ = std::fs::remove_file(&tmp);
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            let text = serde_json::to_string_pretty(&read).map_err(io::Error::other)?;
+            io::Write::write_all(&mut f, text.as_bytes())?;
+            std::fs::rename(&tmp, &path)
+        };
+        if let Err(e) = write() {
+            let _ = std::fs::remove_file(&tmp);
+            eprintln!("yoke: keeping {}'s member list: {e}", self.room.project);
+        }
     }
 
     /// The relay says someone the host removed redeemed an invite since: they show again, and
@@ -10545,6 +10657,89 @@ pub(crate) mod tests {
         h.admit("m1", &sous, &sam_back()).1.unwrap();
         h.merge_read(sam_back().0, before);
         assert!(h.room.members[0].admitted && h.room.returned.is_empty());
+    }
+
+    #[test]
+    fn each_relay_member_read_is_kept_in_a_plain_file_without_photos_and_goes_with_the_room() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let file = d
+            .path()
+            .join("room-members")
+            .join(format!("{}.json", h.room.project));
+        // Removed on the relay, which recorded it; then back through an invite, with a photo.
+        h.revoke("m1", &Recording::new(true, Vec::new())).unwrap();
+        let back = FakeMembers(vec![Member {
+            id: "m1".into(),
+            name: "Sam".into(),
+            photo: Some("https://img.clerk.com/sam".into()),
+            role: RoomRole::Viewer,
+            returning: true,
+            ..Default::default()
+        }]);
+        let before = h.removals();
+        h.revoke("m2", &Recording::new(false, Vec::new())).unwrap();
+        h.merge_read(back.0.clone(), before);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let read: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(read["project"], h.room.project.as_str());
+        assert_eq!(read["room"], h.room.room.as_str());
+        assert_eq!(read["raced_a_removal"], true);
+        assert_eq!(
+            read["relay"],
+            serde_json::json!([
+                {"id": "m1", "name": "Sam", "role": "viewer", "admitted": false, "returning": true}
+            ])
+        );
+        assert_eq!(
+            read["removed"],
+            serde_json::json!([
+                {"id": "m1", "relay_recorded": true},
+                {"id": "m2", "relay_recorded": false}
+            ])
+        );
+        assert!(read["read_at"].as_u64().unwrap() > 0);
+        assert!(!text.contains("img.clerk.com"), "{text}");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "this account's alone, as the room's own file");
+        // The next read replaces it; closing the room deletes it with the room's own file.
+        h.merge_read(Vec::new(), h.removals());
+        let read: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(read["relay"], serde_json::json!([]));
+        assert_eq!(read["raced_a_removal"], false);
+        let half_written = file.with_extension("tmp");
+        std::fs::write(&half_written, "{").unwrap();
+        h.close().unwrap();
+        assert!(!file.exists() && !half_written.exists());
+        // A read that lands after the room closed writes nothing.
+        h.merge_read(back.0, h.removals());
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_member_list_read_never_keeps_a_loose_or_half_written_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let file = members_path(d.path(), &h.room.project);
+        let tmp = file.with_extension("tmp");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // A copy a failed write left, readable by everyone on the Mac.
+        std::fs::write(&tmp, "{").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        h.merge_read(sam().0, h.removals());
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert!(!tmp.exists());
+        // A write that can't land (a folder where the read goes) leaves no copy behind.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        h.merge_read(sam().0, h.removals());
+        assert!(!tmp.exists());
     }
 
     #[test]
