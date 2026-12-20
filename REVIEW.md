@@ -131,6 +131,13 @@ gets declined.
    Letting a Team lead ask for the project's links without filtering them, for example, would
    hand it the Owner link's secret (`link_views` in `src-tauri/src/room.rs`), and with it
    the Owner role.
+12. **A read for many ids answers every id.** When one backend call answers for a list (each task's comments, each Mac's state), tell its three outcomes apart from the first version: a value, a failed read, and not applicable (an id the backend skips by design).
+   A failed read left out reads as nothing to show, so the window never asks again, and a skipped id answered as failed is asked for forever.
+   `blocked_comments` in `src-tauri/src/beads.rs` answers `None` for a failed read and leaves out only the ids no read would help; it took three review rounds to get there.
+13. **A tracker or ssh read on a path someone waits on has a time budget.** A `bd` read can take 1 s or 42 s on the shared tracker, and a remote one rides ssh with a 120 s timeout.
+   A new call on a thread that also keeps a connection alive (the room's `gather`, `on_frame`) or before a ticket goes names its wall-clock budget, like `ASKS_FOR` in `src-tauri/src/room.rs` or `beads::list_within`, and its test gives the fake a delay (`read_takes`), since a fake that answers at once can't show the stall.
+14. **An unconfirmed peer shows as unconfirmed from the request.** When the other side answers only after doing the work (a node ends its agents, then acks a Stop), mark the state unconfirmed when the request goes out and clear it on the answer, not after the first failed try: until then the screen says done while the work still runs (`follow` in `src-tauri/src/node_local.rs`).
+   A peer that isn't running while its children can outlive it is "try again", not "done".
 
 ## Checks
 
