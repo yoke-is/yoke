@@ -683,6 +683,8 @@ class Board {
   /** The people field whose name box was opened, by the box's key: by removing the one shown, or
    *  by +. One at a time, and only on the task that is open. */
   private peopleOpen: string | null = null;
+  /** The box + is opening on this draw, which lists who can be added as it takes focus. */
+  private peopleSuggest: string | null = null;
 
   /** The four ARCI rows of `b`'s panel, each with its letter: who is Accountable, who is
    *  Responsible, whom to Consult and whom to Inform. A row the window can't show (a guest's board
@@ -2746,15 +2748,19 @@ class Board {
         key, label: title, inputClass: `${which}-pick`, names: labels, busy,
         faces: names.map((entry, i) => this.faceOf(selected[i] ?? entry, labels[i])),
         choices: left.map((entry) => ({ name: label(entry), face: this.faceOf(entry, label(entry)), pick: () => {
-          this.peopleOpen = null;
+          // Like a recipients box, it stays open for the next name while anyone is left to add.
+          this.peopleOpen = left.length > 1 ? key : null;
           void this.setList(b, which, [...names, entry]);
           this.render();
         } })),
         remove: (_, index) => void this.setList(b, which, names.filter((_, i) => i !== index)),
         open,
+        suggest: this.peopleSuggest === key,
         add: left.length ? () => {
           this.peopleOpen = key;
+          this.peopleSuggest = key;
           this.render();
+          this.peopleSuggest = null;
         } : undefined,
         close: open ? shut : undefined,
       });
