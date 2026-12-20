@@ -165,6 +165,18 @@ impl Unread {
         self.until.get(project).is_some_and(|t| Instant::now() < *t)
     }
 
+    /// Forget a project's wait and backoff, which no longer follows it.
+    fn forget(&mut self, project: &str) {
+        self.backoff.remove(project);
+        self.until.remove(project);
+    }
+
+    /// Forget the waits of every project `followed` no longer names.
+    fn keep_only(&mut self, followed: &BTreeMap<String, u64>) {
+        self.backoff.retain(|p, _| followed.contains_key(p));
+        self.until.retain(|p, _| followed.contains_key(p));
+    }
+
     /// Whether a wait ended since last asked.
     fn due(&mut self) -> bool {
         let before = self.until.len();
@@ -397,6 +409,7 @@ fn follow_loop(
         let changed = {
             let mut s = shared.lock();
             std::mem::take(&mut s.refollow).then(|| {
+                unread.keep_only(&s.follow.projects);
                 let add: Vec<(String, u64)> = s
                     .follow
                     .projects
@@ -471,7 +484,9 @@ fn follow_loop(
                     unread.backoff.remove(&project);
                 }
             }
-            "detached" if v["reason"] == "unread" => {
+            // Only for a project this connection has attached: a late answer to an attach since
+            // replaced, or one for a project already waiting, starts no wait of its own.
+            "detached" if v["reason"] == "unread" && attached.contains_key(&project) => {
                 attached.remove(&project);
                 if shared.lock().follow.projects.contains_key(&project) {
                     unread.failed(&project);
@@ -480,6 +495,7 @@ fn follow_loop(
             // Only for a project this connection has attached: a late answer to the node's own
             // detach doesn't undo a follow made since.
             "detached" if attached.remove(&project).is_some() => {
+                unread.forget(&project);
                 let mut s = shared.lock();
                 s.follow.projects.remove(&project);
                 let _ = s.follow.save(dir);
