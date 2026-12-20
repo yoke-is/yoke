@@ -10,18 +10,19 @@
 // names, ids, selectors, compared values, log text. It is a reading list, not a complete one. It misses:
 //   - text from the Rust core, CSS, images and JSON, and from relay code that isn't a page
 //   - labels that are one lowercase word, which look like code
+//   - text under a key in CODE_KEYS (kind, type), or handed to a call in CODE_CALLS (get, remove, join)
 //   - a label that changed only in which variable fills it (shown as "…")
 //   - a rename whose old and new text aren't in the same edit: it shows as one removed, one added
 // and text only an agent reads, or an error few people meet, can be in it.
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 
 const PAGES = /^src\/(?!.*(\.test\.ts|TestHelpers\.ts|Fixtures?\.ts|\.d\.ts)$)(?!agentPrompts|.*\/upstream\/).*\.ts$|^relay\/src\/(.*-client\.js|.*Page\.ts|join\.ts|sign-in\.(ts|html))$/;
 const CODE_KEYS = /^(class|className|type|id|role|style|href|src|rel|for|kind|key|data-.*|aria-(?!label$|description$).*)$/;
-const CODE_CALLS = /^(querySelector(All)?|closest|matches|getElementById|(add|remove)EventListener|add|remove|toggle|has|get|set|getAttribute|createElement(NS)?|call|RegExp|startsWith|endsWith|includes|indexOf|split|join|log|warn|error|debug)$/;
+const CODE_CALLS = /^(querySelector(All)?|closest|matches|getElementById|(add|remove)EventListener|remove|toggle|has|get|getAttribute|createElement(NS)?|call|RegExp|startsWith|endsWith|includes|indexOf|split|join|log|warn|debug)$/;
 /** The arguments of the app's element helpers that are a tag or a class. */
 const CODE_ARGS = { h: [0], el: [0, 1], img: [1], button: [2] };
 /** CSS, a content security policy or a regular expression. */
@@ -31,7 +32,7 @@ const COMPARES = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.E
 /** Whether the string `node` is used as code, by what it is handed to. */
 function isCode(node) {
   for (let n = node, p = n.parent; p && !ts.isBlock(p); n = p, p = n.parent) {
-    if (ts.isImportDeclaration(p) || ts.isExportDeclaration(p) || ts.isTypeNode(p) || ts.isElementAccessExpression(p) || ts.isCaseClause(p) && p.expression === n) return true;
+    if (ts.isImportDeclaration(p) || ts.isExportDeclaration(p) || ts.isTypeNode(p) || ts.isElementAccessExpression(p) && p.argumentExpression === n || ts.isCaseClause(p) && p.expression === n) return true;
     if (ts.isBinaryExpression(p) && COMPARES.has(p.operatorToken.kind) || ts.isConditionalExpression(p) && p.condition === n) return true;
     if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && CODE_KEYS.test(p.left.name?.text)) return true;
     if (ts.isPropertyAssignment(p) && (p.name === n || CODE_KEYS.test(p.name.text))) return true;
@@ -74,13 +75,13 @@ const alike = (a, b) => { const x = words(a), y = words(b); return [...x].filter
 
 /** What changed from tag `from` to tag `to`, by file. `git` runs git and gives its output. */
 export function changedCopy(git, from, to) {
-  const paths = git(["diff", "--name-only", "--no-renames", from, to, "--", "src", "relay/src"]).split("\n").filter((p) => PAGES.test(p));
-  const at = (tag, path) => (git(["ls-tree", tag, "--", path]) ? copyIn(path, git(["show", `${tag}:${path}`])) : []);
+  const paths = git(["diff", "--name-only", "--no-renames", "--end-of-options", from, to, "--", "src", "relay/src"]).split("\n").filter((p) => PAGES.test(p));
+  const at = (tag, path) => (git(["ls-tree", "--end-of-options", tag, "--", path]) ? copyIn(path, git(["show", "--end-of-options", `${tag}:${path}`])) : []);
   const files = paths.map((path) => ({ path, old: at(from, path), now: at(to, path), renamed: [], added: [], removed: [] }));
   const all = (side) => new Set(files.flatMap((f) => f[side].map((c) => c.text)));
   const before = all("old"), after = all("now");
   for (const f of files) {
-    for (const [, a, an = 1, b, bn = 1] of git(["diff", "-U0", "--no-renames", "--no-ext-diff", from, to, "--", f.path]).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
+    for (const [, a, an = 1, b, bn = 1] of git(["diff", "-U0", "--no-renames", "--no-ext-diff", "--end-of-options", from, to, "--", f.path]).matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)) {
       const within = (list, start, n) => [...new Set(list.filter((c) => c.line >= +start && c.line < +start + +n).map((c) => c.text))];
       const was = within(f.old, a, an), is = within(f.now, b, bn);
       const gone = was.filter((t) => !is.includes(t)), come = is.filter((t) => !was.includes(t));
@@ -99,6 +100,8 @@ export function changedCopy(git, from, to) {
   return files.filter((f) => f.renamed.length + f.added.length + f.removed.length);
 }
 
+const pagesIn = (folder) => readdirSync(folder, { recursive: true }).filter((f) => /\.(html|md)$/.test(f)).sort();
+
 /** Where `texts` stand in the folder's pages, across line breaks and tags, as "file:line: text".
  *  A text with a variable in it is looked up by its longest part, when that is three words or more. */
 export function stillIn(folder, texts) {
@@ -106,7 +109,7 @@ export function stillIn(folder, texts) {
     const [part] = t.split("…").map((p) => p.replace(/^\W+|\W+$/g, "")).sort((a, b) => b.length - a.length);
     return /^[A-Z]\w{2}/.test(part) && (part.split(" ").length > 2 || !t.includes("…")) ? [part] : [];
   }))];
-  return readdirSync(folder, { recursive: true }).filter((f) => /\.(html|md)$/.test(f)).sort().flatMap((f) => {
+  return pagesIn(folder).flatMap((f) => {
     const page = readFileSync(join(folder, f), "utf8");
     return phrases.flatMap((p) => {
       const find = new RegExp(`(?<!\\w)${p.split(" ").map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’]/g, "(?:['’]|&#39;|&rsquo;)")).join("(?:\\s|<[^>]*>)+")}(?!\\w)`, "g");
@@ -118,20 +121,17 @@ export function stillIn(folder, texts) {
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const [from, to, docs] = process.argv.slice(2);
   if (!to) { console.error("Usage: node scripts/changed-copy.mjs FROM_TAG TO_TAG [DOCS_FOLDER]"); process.exit(1); }
+  if (docs !== undefined && !(statSync(docs, { throwIfNoEntry: false })?.isDirectory() && pagesIn(docs).length)) { console.error(`No docs pages (.html or .md) in "${docs}".`); process.exit(1); }
   const run = (args, cwd) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 1 << 28, env: { ...process.env, GIT_NO_LAZY_FETCH: "1" } });
   const root = run(["rev-parse", "--show-toplevel"]).trim();
   const files = changedCopy((args) => run(args, root), from, to);
   const count = (k) => files.reduce((n, f) => n + f[k].length, 0);
   const short = (t) => (t.length > 120 ? `${t.slice(0, 120)} [cut]` : t);
   console.log(`${from} to ${to}: ${count("renamed")} renamed, ${count("added")} added, ${count("removed")} removed\n`);
-  for (const f of files) {
-    console.log(f.path);
-    for (const [o, n] of f.renamed) console.log(`  renamed  ${short(o)}  →  ${short(n)}`);
-    for (const t of f.added) console.log(`  added    ${short(t)}`);
-    for (const t of f.removed) console.log(`  removed  ${short(t)}`);
+  // Renames first: a big release adds hundreds of lines, which would bury them.
+  for (const kind of ["renamed", "removed", "added"]) for (const f of files) {
+    if (f[kind].length) console.log(f.path);
+    for (const t of f[kind]) console.log(`  ${kind.padEnd(7)}  ${[t].flat().map(short).join("  →  ")}`);
   }
-  if (docs) {
-    const left = stillIn(docs, files.flatMap((f) => [...f.renamed.map(([o]) => o), ...f.removed]));
-    console.log(["\nOld text still in the docs:", ...(left.length ? left : ["none found"])].join("\n  "));
-  }
+  if (docs) console.log(`\nOld text still in the docs:\n  ${stillIn(docs, files.flatMap((f) => [...f.renamed.map(([o]) => o), ...f.removed])).join("\n  ") || "none found"}`);
 }

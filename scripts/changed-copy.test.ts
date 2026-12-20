@@ -20,39 +20,41 @@ const run = (...args: string[]) => execFileSync(process.execPath, [fileURLToPath
 it("lists renamed, added and removed text by file, without code, moves or tests, and the old text left in the docs", () => {
   release("v1", {
     "src/inbox.ts": 'section("Needs your answer", n);\nconst a = 1;\nh("p", {}, "Moved words");\nconst b = 2;\nh("p", {}, `Send to ${who}`);\nconst c = 3;\nh("b", {}, "Discard");\n',
-    "src/other.ts": "",
-    "src/inbox.test.ts": "",
-    "relay/src/sharedItemPage.ts": "const PAGE = `<style>p{color:red}</style>\n<p>Old page words</p>`;\n",
+    "src/other.ts": "", "src/inbox.test.ts": "", "relay/src/sharedItemPage.ts": "const PAGE = `<style>p{color:red}</style>\n<p>Old page words</p>`;\n",
   });
   release("v2", {
     "src/inbox.ts": `section("Needs you", n);\nconst a = 1;\nconst b = 2;\nh("p", {}, \`Send it to \${who} now\`);\nconst c = 3;\n// "Comment words"
 h("div", { class: "Big card", title: "Shown on hover" }, kind === "Kind word" ? "Status" : null);
-button("Press me", go, "Primary wide"); img(url, "Logo class", "Alt words");
-el.className = "Some class"; el.textContent = "Set words"; el.querySelector("Dialog p"); console.log("Log words");
+button({ a: "Press me" }[kind], go, "Primary wide"); img(url, "Logo class", "Alt words");
+el.className = "Some class"; errors.set(names["Index words"], "Set words"); toast.error("Failed words"); el.querySelector("Dialog p"); console.log("Log words");
 const same = kind === "Other kind"; const csp = "default-src 'none'; img-src https://example.com"; import("./a"); box.setAttribute("aria-label", "Spoken words"); box.setAttribute("class", "Not shown");\n`,
-    "src/other.ts": 'h("p", {}, "Moved words");\n',
-    "src/inbox.test.ts": 'it("Test words", go);\n',
+    "src/other.ts": 'h("p", {}, "Moved words");\n', "src/inbox.test.ts": 'it("Test words", go);\n',
     "relay/src/sharedItemPage.ts": 'const PAGE = `<style>p{color:blue}</style>\n<p>New page words</p>\n<a title="Link words">x</a>`;\n',
   });
   write({ "docs/a.html": "<p>See\n<b>Needs your\nanswer</b>. Send to a friend.</p>\n<p>Discard it. Discarded.</p>", "docs/b.md": "Needs you" });
-  expect(run("v1", "v2", "docs")).toBe(`v1 to v2: 3 renamed, 7 added, 1 removed
+  expect(run("v1", "v2", "docs")).toBe(`v1 to v2: 3 renamed, 8 added, 1 removed
 
 relay/src/sharedItemPage.ts
   renamed  Old page words  →  New page words
-  added    Link words
 src/inbox.ts
   renamed  Needs your answer  →  Needs you
   renamed  Send to …  →  Send it to … now
+src/inbox.ts
+  removed  Discard
+relay/src/sharedItemPage.ts
+  added    Link words
+src/inbox.ts
   added    Shown on hover
   added    Status
   added    Press me
   added    Alt words
   added    Set words
+  added    Failed words
   added    Spoken words
-  removed  Discard
 
 Old text still in the docs:
   a.html:2: Needs your answer
   a.html:4: Discard
 `);
+  for (const [from, folder, said] of [["v1", "src", 'in "src".'], ["v1", "nowhere", 'in "nowhere".'], ["--output=stray", "docs", "Command failed"]]) expect(() => run(from, "v2", folder)).toThrow(said);
 });
