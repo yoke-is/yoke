@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 const ASK_TIMEOUT: Duration = Duration::from_secs(60);
 /// What [`ask`] says when nothing listens on the node's socket: [`ensure`] then installs it.
 pub const NOT_RUNNING: &str = "This Mac's Yoke node isn't running.";
+
+/// How [`ask`] begins the node's refusal of a request.
+const REFUSED: &str = "This Mac's Yoke node refused: ";
 /// How long the Stop follower waits before it first sends a state the node didn't confirm again.
 /// Each further try waits twice as long, up to [`RETRY_CAP`].
 const RETRY: Duration = Duration::from_secs(5);
@@ -109,7 +112,7 @@ pub fn ask(dir: &Path, method: &str, params: Value) -> Result<Map<String, Value>
                 return Ok(body);
             }
             let why = body.get("error").and_then(Value::as_str).unwrap_or("");
-            return Err(format!("This Mac's Yoke node refused: {why}"));
+            return Err(format!("{REFUSED}{why}"));
         }
     }
 }
@@ -352,7 +355,13 @@ pub fn inside(folder: &Path, project: &Path) -> bool {
 
 /// End the node agent `agent`'s whole process tree: the node's outcome.
 pub fn stop_agent(home: &Path, agent: &str) -> Result<String, String> {
-    let body = ask(&contract::dir(home), "agent.stop", json!({"agent": agent}))?;
+    let body = ask(&contract::dir(home), "agent.stop", json!({"agent": agent})).map_err(|e| {
+        // Processes that outlived the stop are the agent's state, not a fault of the node.
+        match e.strip_prefix(REFUSED) {
+            Some(why) if why == contract::STILL_RUNNING => why.to_string(),
+            _ => e,
+        }
+    })?;
     Ok(body
         .get("result")
         .and_then(Value::as_str)
@@ -658,6 +667,32 @@ mod tests {
                 writeln!(out, "{}", m.to_line()).unwrap();
             }
         });
+    }
+
+    #[test]
+    fn a_stop_that_leaves_processes_running_says_so_in_a_plain_sentence() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(contract::dir(d.path())).unwrap();
+        stand_in(&contract::dir(d.path()), |id| {
+            Message::error(id, contract::STILL_RUNNING)
+        });
+        let e = stop_agent(d.path(), "a1").unwrap_err();
+        assert_eq!(
+            format!("Atlas didn't stop: {e}"),
+            "Atlas didn't stop: some of its processes are still running."
+        );
+
+        // Any other refusal still says it came from the node.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(contract::dir(d.path())).unwrap();
+        stand_in(&contract::dir(d.path()), |id| {
+            Message::error(id, "agent.stop names the agent")
+        });
+        let e = stop_agent(d.path(), "a1").unwrap_err();
+        assert_eq!(
+            e,
+            "This Mac's Yoke node refused: agent.stop names the agent"
+        );
     }
 
     #[test]

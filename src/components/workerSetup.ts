@@ -1,7 +1,7 @@
 import { call } from "../app";
 import { button, h } from "../dom";
 import { copyButton } from "./copyButton";
-import { macLabel, parentFolder, signinStep, workerProblem, type NearbyMac, type WorkerFolders, type WorkerTarget, type WorkerCheck, unreadableHistory } from "../workerSetupLogic";
+import { macLabel, parentFolder, signinStep, workerProblem, type NearbyMac, type WorkerFolders, type WorkerTarget, type WorkerCheck, unreadableHistory, WORKER_FOLDER } from "../workerSetupLogic";
 import "../workerSetup.css";
 
 /** The worker's own refusals are worded for the person; anything else may be raw tool output. */
@@ -62,7 +62,7 @@ export function workerSetup(): HTMLElement {
     macs.replaceChildren(...found.map(m => {
       const radio = h("input", { type: "radio", name: "worker-mac", value: m.host }) as HTMLInputElement;
       radio.addEventListener("change", () => choose(m));
-      return h("label", { class: "worker-mac" }, radio, h("span", {}, m.name), h("small", {}, m.host));
+      return h("label", { class: "worker-mac" }, radio, h("span", {}, m.name), h("small", {}, m.via === "tailscale" ? `${m.host}, over Tailscale` : m.host));
     }));
     const again = [...macs.querySelectorAll<HTMLInputElement>("input")].find(r => r.value === host.input.value);
     if (again) again.checked = true;
@@ -160,7 +160,9 @@ export function workerSetup(): HTMLElement {
     result.replaceChildren(h("div", {},
       c.demo ? h("p", { class: "note" }, "Browser preview — no Mac is contacted.") : null,
       c.tools.length ? h("p", {}, `${c.free_gb.toFixed(1)} GB available`) : null,
-      h("ul", { class: "worker-tools" }, ...c.tools.map(t => h("li", {}, h("span", { class: t.ready ? "worker-ready" : "worker-missing" }, t.ready ? "Ready" : "Needed"), t.id))),
+      h("ul", { class: "worker-tools" }, ...c.tools.map(t => h("li", {}, h("span", { class: t.ready ? "worker-ready" : "worker-missing" }, t.ready ? "Ready" : "Needed"), h("span", {}, t.id,
+        // Setup's own copy isn't on the Mac's PATH, so say where it is rather than leave it to be looked for.
+        t.ready && t.for_yoke ? h("span", { class: "worker-private", title: WORKER_FOLDER }, " · installed for Yoke") : null)))),
       // The sign-in step says what the Mac's own line would, naming the app and the Mac.
       step ? null : h("p", {}, c.detail),
       c.phase === "blocked" && c.tools.length > 0 && c.free_gb < 6 ? button("Clean old setup downloads", () => void run("worker_cleanup"), "btn") : null,
