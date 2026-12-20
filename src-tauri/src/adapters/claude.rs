@@ -6,10 +6,18 @@
 // sign-in check (`launch`, `check_login`, `login_status`); the agent runs headless (`-p` with
 // stream-json in and out) instead of in a terminal UI, so kitchen's plugins, status line, remote
 // control, role prompt, mailbox and folder rules are left out; its messages go on stdin, read
-// by `Talk`; and the permission mode is always `default`, so no `defaultMode` in the person's or
-// the folder's settings applies. Only the mode is fixed: the person's allow rules, hooks and
-// subagent files still load and can still let a tool run without asking (kitchen's `auto` and
-// `yolo` are for an agent a person approved, which needs Touch ID on a node).
+// by `Talk`; the permission mode always comes from the agent's access (`default`, `acceptEdits`,
+// or `bypassPermissions` for YOLO); and no user, project or local settings file loads
+// (`--setting-sources ""`), so neither the person's nor the folder's mode, allow rules, deny
+// rules, hooks, skills or subagents apply, and no configured MCP server starts
+// (`--strict-mcp-config`).
+// Only Yoke's own `--settings` file applies: at `acceptEdits` it turns on Claude Code's sandbox,
+// so commands run unasked but write only to the folder (and temp folders) with no network: at
+// Teammate and Senior an agent can't push, open a PR, fetch packages, write caches under `~`, or
+// commit in a worktree whose git folder is outside it, as with Codex's writable folder. The
+// folder's CLAUDE.md still loads, through `--add-dir`, but not a parent folder's or the
+// person's own. A sign-in kept in a settings file (an `apiKeyHelper`, a provider's `env`)
+// doesn't carry over: the agent uses Claude Code's own sign-in.
 
 //! Claude Code, as `claude -p` with a JSON message per line each way.
 
@@ -37,7 +45,17 @@ impl Adapter for Claude {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         // A long command such as a review may take its Bash call up to an hour, as an explicit
         // timeout.
-        let settings = json!({"env": {"BASH_MAX_TIMEOUT_MS": "3600000"}});
+        let mut settings = json!({"env": {"BASH_MAX_TIMEOUT_MS": "3600000"}});
+        if want.access == Access::Edit {
+            // No settings file can allow a command, so without the sandbox an agent that may
+            // edit couldn't run its tests: in it, a command runs unasked but can't write outside
+            // the folder or reach the network, and one it refuses can't go again unsandboxed.
+            settings["sandbox"] = json!({
+                "enabled": true,
+                "autoAllowBashIfSandboxed": true,
+                "allowUnsandboxedCommands": false,
+            });
+        }
         let file = dir.join("settings.json");
         std::fs::write(&file, serde_json::to_vec_pretty(&settings).expect("json"))
             .map_err(|e| format!("couldn't write the agent's settings: {e}"))?;
@@ -74,7 +92,17 @@ impl Adapter for Claude {
             Some(id) => args.extend(["--resume".into(), id.into()]),
             None => args.extend(["--session-id".into(), session_id(want.id)]),
         }
+        // No user, project or local settings file loads, so neither the person's nor the
+        // folder's allow rules, hooks, skills or subagents can let a tool run unasked, and no MCP
+        // server from the person's config or the folder's `.mcp.json` starts. Claude Code still
+        // reads `--settings` and the sign-in (OAuth in the Keychain). With no project source it
+        // skips the folder's CLAUDE.md, so the folder is added for it to be read from there.
         args.extend([
+            "--setting-sources".into(),
+            String::new(),
+            "--strict-mcp-config".into(),
+            "--add-dir".into(),
+            want.folder.display().to_string(),
             "--name".into(),
             want.name.into(),
             "--settings".into(),
@@ -88,6 +116,7 @@ impl Adapter for Claude {
         let env = [
             ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
             ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION", "false"),
+            ("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1"),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -300,6 +329,94 @@ mod tests {
     }
 
     #[test]
+    fn no_access_loads_the_persons_or_the_folders_own_settings() {
+        for access in [Access::Ask, Access::Edit, Access::Bypass] {
+            let d = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
+            let want = Want {
+                id: "a1",
+                name: "Atlas",
+                folder: work.path(),
+                model: None,
+                effort: None,
+                resume: None,
+                access,
+            };
+            let l = Claude.launch(d.path(), &want).unwrap();
+            assert!(
+                l.args.windows(2).any(|w| w == ["--setting-sources", ""]),
+                "{access:?}: {:?}",
+                l.args
+            );
+            assert!(
+                l.args.iter().any(|a| a == "--strict-mcp-config"),
+                "{access:?}"
+            );
+            assert!(!l.args.iter().any(|a| a == "--mcp-config"), "{access:?}");
+            // Yoke's own file still applies: Claude Code reads --settings whatever the sources.
+            let file = d.path().join("settings.json").display().to_string();
+            assert!(l
+                .args
+                .windows(2)
+                .any(|w| w == ["--settings", file.as_str()]));
+            // The folder's CLAUDE.md still loads, through the one folder the agent works in.
+            let folder = work.path().display().to_string();
+            let added: Vec<_> = l
+                .args
+                .windows(3)
+                .filter(|w| w[0] == "--add-dir")
+                .map(|w| w[1..].to_vec())
+                .collect();
+            assert_eq!(added.len(), 1, "{access:?}: {:?}", l.args);
+            assert_eq!(added[0][0], folder, "{access:?}");
+            // --add-dir takes every value up to the next flag, so a flag must follow the folder.
+            assert!(added[0][1].starts_with("--"), "{access:?}: {:?}", l.args);
+            assert_eq!(
+                l.env
+                    .get("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD")
+                    .map(String::as_str),
+                Some("1"),
+                "{access:?}"
+            );
+        }
+    }
+
+    /// Yoke's own settings file, as a launch at `access` writes it.
+    fn settings_at(access: Access) -> Value {
+        let d = tempfile::tempdir().unwrap();
+        let want = Want {
+            id: "a1",
+            name: "Atlas",
+            folder: d.path(),
+            model: None,
+            effort: None,
+            resume: None,
+            access,
+        };
+        Claude.launch(d.path(), &want).unwrap();
+        serde_json::from_slice(&std::fs::read(d.path().join("settings.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn only_an_agent_that_may_edit_runs_commands_unasked_and_only_in_the_sandbox() {
+        let edit = settings_at(Access::Edit);
+        assert_eq!(
+            edit["sandbox"],
+            json!({
+                "enabled": true,
+                "autoAllowBashIfSandboxed": true,
+                "allowUnsandboxedCommands": false,
+            })
+        );
+        assert_eq!(edit["env"]["BASH_MAX_TIMEOUT_MS"], "3600000");
+        for access in [Access::Ask, Access::Bypass] {
+            let s = settings_at(access);
+            assert!(s.get("sandbox").is_none(), "{access:?}: {s}");
+            assert!(s.get("permissions").is_none(), "{access:?}: {s}");
+        }
+    }
+
+    #[test]
     fn a_launch_is_headless_with_no_permission_beyond_the_defaults() {
         let d = tempfile::tempdir().unwrap();
         let want = Want {
@@ -324,9 +441,7 @@ mod tests {
             .args
             .windows(2)
             .any(|w| w == ["--permission-mode", "default"]));
-        for risky in ["--dangerously-skip-permissions", "--add-dir"] {
-            assert!(!l.args.iter().any(|a| a == risky), "{risky}");
-        }
+        assert!(!l.args.iter().any(|a| a == "--dangerously-skip-permissions"));
         assert!(d.path().join("settings.json").is_file());
         let s = session_id("a1");
         assert_eq!(s, session_id("a1"));
