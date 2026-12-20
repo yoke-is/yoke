@@ -10,7 +10,11 @@
 //   queued→delivered  Kitchen queue until the cook's mailbox accepted it (<ticket>.accepted)
 //   delivered→answer  the cook's work until the answer file (~/.yoke/replies/<id>.md) was written
 // and groups them by the cook that took the ticket, so the Concierge (role sous) and pool
-// reviewers (role reviewer) are reported apart.
+// reviewers (role reviewer) are reported apart, with a pooled row for every cook but the
+// Concierge. A cook that has left the kitchen counts as a reviewer, and a ticket's delivery is
+// found in whichever mailbox took it: a cook that restarted or left has a mailbox under an
+// execution state.json no longer names. Kitchen deletes some mailbox files once a ticket is done,
+// so those tickets still have no delivery time.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -40,8 +44,21 @@ const until = Date.parse(opt("until", "9999-01-01T00:00:00Z"));
 
 const state = JSON.parse(fs.readFileSync(path.join(kitchen, "state.json"), "utf8"));
 const agents = Array.isArray(state.agents) ? state.agents : Object.values(state.agents);
-const role = new Map(agents.map((a) => [a.name, a.role]));
-const execution = new Map(agents.map((a) => [a.name, a.execution]));
+const roles = new Map(agents.map((a) => [a.name, a.role]));
+// Reply checks go only to the Concierge (always named sous) and to reviewers, so a cook that has
+// left the kitchen was a reviewer.
+const roleOf = (cook) => roles.get(cook) ?? (cook === "sous" ? "sous" : "reviewer");
+// Every mailbox's accepted tickets, whichever execution they belong to: ticket id → file.
+const accepted = new Map();
+const agentsDir = path.join(kitchen, "agents");
+for (const exec of fs.existsSync(agentsDir) ? fs.readdirSync(agentsDir) : []) {
+  const box = path.join(agentsDir, exec, "mailbox");
+  let names = [];
+  try {
+    names = fs.readdirSync(box);
+  } catch {}
+  for (const n of names) if (n.endsWith(".accepted")) accepted.set(n.slice(0, -".accepted".length), path.join(box, n));
+}
 const ticketFor = new Map();
 for (const t of state.tickets) {
   const m = /^\[Yoke preamble v\d+ · message (\w+)\]/.exec(t.text ?? "");
@@ -65,6 +82,7 @@ const birth = (p) => {
   }
 };
 
+const POOL = "pool (every cook but the Concierge)";
 const groups = new Map();
 let unmatched = 0;
 let unanswered = 0;
@@ -90,19 +108,21 @@ for (const name of fs.readdirSync(reviews)) {
   }
   // Kitchen records queued_at in seconds.
   const queued = ticket.queued_at * 1000;
-  const mailbox = path.join(kitchen, "agents", execution.get(ticket.cook) ?? "-", "mailbox");
-  const delivered = birth(path.join(mailbox, `${ticket.id}.accepted`));
-  const key = `${role.get(ticket.cook) ?? "?"} (${ticket.cook})`;
-  if (!groups.has(key)) groups.set(key, { total: [], toQueue: [], queue: [], work: [] });
-  const g = groups.get(key);
-  g.total.push(answer - review.at);
-  g.toQueue.push(queued - review.at);
-  if (delivered !== null) {
-    g.queue.push(delivered - queued);
-    g.work.push(answer - delivered);
-  } else {
-    undelivered++;
+  const file = accepted.get(ticket.id);
+  const delivered = file ? birth(file) : null;
+  const role = roleOf(ticket.cook);
+  const keys = [`${role} (${ticket.cook})`, ...(role === "sous" ? [] : [POOL])];
+  for (const key of keys) {
+    if (!groups.has(key)) groups.set(key, { total: [], toQueue: [], queue: [], work: [] });
+    const g = groups.get(key);
+    g.total.push(answer - review.at);
+    g.toQueue.push(queued - review.at);
+    if (delivered !== null) {
+      g.queue.push(delivered - queued);
+      g.work.push(answer - delivered);
+    }
   }
+  if (delivered === null) undelivered++;
 }
 
 const pct = (xs, p) => {
