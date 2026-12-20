@@ -107,3 +107,10 @@ it("keeps a stroke made while a delete that then fails was under way",async()=>{
  expect(vi.mocked(r.io.save).mock.calls.at(-1)).toEqual([{scene:scene("during"),note:""}]);
  expect(root.textContent).toContain("Couldn't delete this sketch's saved draft.");
 });
+it("keeps an edit made just before the X when the delete then fails",async()=>{
+ vi.useFakeTimers();const r=rig();r.io.save=vi.fn(async draft=>{if(draft===null)throw Error("disk busy");});
+ const root=await r.open();r.edit("just before");discardX(root).click();dialogButton("Discard sketch").click();
+ await vi.advanceTimersByTimeAsync(0);await flush();
+ expect(vi.mocked(r.io.save).mock.calls).toEqual([[null],[{scene:scene("just before"),note:""}]]);
+ expect(root.textContent).toContain("Couldn't delete this sketch's saved draft.");
+});

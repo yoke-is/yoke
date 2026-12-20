@@ -155,7 +155,6 @@ class Sketch {
     if (this.busy || this.disposed) return;
     clearTimeout(this.timer);
     this.busy = this.discarding = true;
-    const at = this.revision;
     this.attach.disabled = true;
     this.status.textContent = "Discarding this sketch…";
     try {
@@ -172,8 +171,10 @@ class Sketch {
       if (!this.disposed) {
         // From the sketch as it is now: its draft may have finished opening meanwhile.
         this.attach.disabled = !this.editor || this.empty;
-        // Keep what was drawn or typed while the delete ran, now that the draft stays.
-        if (this.revision !== at) {
+        // The draft stays, so save it as it is now: edits made just before the X, or while the
+        // delete ran, were never written. The failure message stays; the save's own status
+        // replaces only "Keeping draft…".
+        if (this.editor) {
           const said = this.status.textContent;
           this.persist(true);
           this.status.textContent = said;
