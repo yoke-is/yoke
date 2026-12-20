@@ -1570,22 +1570,39 @@ export const SCENES = {
   },
   'new-messages': {
     alt: 'The chat scrolled up, with a New messages pill above the message box',
-    query: 'silent&prompts=30',
     steps: [
       { text: 'Scrolled up, the chat stays where you put it.', at: 'main.chat .thread' },
       { text: 'New messages wait below. Press the pill to go to the end.', at: '.chat-new-messages' },
     ],
     run: async ({ page }) => {
+      // A long thread, read from the mock's storage, with a question still waiting so the chat polls.
+      await page.evaluate(() => {
+        const id = '01SEEDLOCAL';
+        const events = Array.from({ length: 40 }, (_, i) => [
+          { type: 'sent', id: `rq${i}`, at: 1_000 + i * 10, to: id, label: 'Concierge', text: `Can you check step ${i + 1} of the launch list?` },
+          { type: 'reply', id: `rq${i}`, at: 1_001 + i * 10, file: `rq${i}.md`, seq: null, is_final: true, text: `Step ${i + 1} is done.\n\nI checked it against the plan and left a note on the task.` },
+        ]).flat();
+        events.push({ type: 'sent', id: 'rwait', at: Date.now(), to: id, label: 'Concierge', text: 'Is the new build up?' });
+        localStorage.setItem(`yoke-mock-thread-${id}`, JSON.stringify(events));
+      });
+      // The chat loads a thread once: forget it, and it is read again from storage.
+      await page.evaluate(async () => {
+        const [{ state, select }, { chat, loadThreads }] = await Promise.all([import('/src/app.ts'), import('/src/chat.ts')]);
+        select('01SEEDLOCAL');
+        chat.threads.delete('01SEEDLOCAL');
+        await loadThreads(state.projects);
+      });
       await view(page, 'chat');
-      await page.locator('main.chat .thread [data-msg]').first().waitFor();
+      await page.locator('.thread [data-msg="rq20#0"]').waitFor({ state: 'attached' });
+      await page.waitForTimeout(1000);
       await page.evaluate(() => { const t = document.querySelector('main.chat .thread'); t.scrollTop = Math.max(0, t.scrollHeight - t.clientHeight - 1500); });
       await page.waitForTimeout(500);
       await page.evaluate(async () => {
-        const { call, state } = await import('/src/app.ts');
-        await call('chat_record', { id: state.selected, event: { type: 'posted', id: 'release-post', at: Date.now(), file: 'release-post.md', text: 'The new build is up.' } });
+        const { call } = await import('/src/app.ts');
+        await call('chat_record', { id: '01SEEDLOCAL', event: { type: 'reply', id: 'rwait', at: Date.now(), file: 'rwait.md', seq: null, is_final: true, text: 'Yes: the new build is up.' } });
       });
-      await page.locator('.chat-new-messages').waitFor();
-      return { selector: '.window', pad: 0 };
+      await page.locator('.chat-new-messages').waitFor({ timeout: 10_000 });
+      return { selector: '.chat-new-messages', pad: 220 };
     },
   },
   'settled-ask': {
@@ -1598,7 +1615,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await page.locator('.working.note.settled').waitFor();
       await settled(page, '.working.note.settled');
-      return { selector: '.window', pad: 0 };
+      return { selector: '.working.note.settled', pad: 220 };
     },
   },
   'arci-rows': {
@@ -1661,7 +1678,7 @@ export const SCENES = {
       await page.keyboard.press('Escape');
       await page.locator('.node-agents .node-agent', { hasText: 'Running' }).waitFor();
       await settled(page, '.node-agents');
-      return { selector: 'aside.panel', pad: 0 };
+      return { selector: '.node-agents', pad: 120 };
     },
   },
   'agent-counts': {
@@ -1695,23 +1712,24 @@ export const SCENES = {
   },
   'one-year-token': {
     alt: 'A Claude account’s card in Settings → Accounts, with Use a one-year token',
-    query: 'accounts&tokens',
+    query: 'accounts&folder',
     steps: [
-      { text: 'Press Use a one-year token to run this account’s agents on a token.', at: '.settings .account[data-id="01jamforge"] button.use-token' },
+      { text: 'Press Use a one-year token to run this account’s agents on a token.', at: '.settings .account[data-id="01jteam"] button.use-token' },
+      { text: 'Sign in as the account’s own email: another one is refused.', at: '.settings .account[data-id="01jteam"]' },
     ],
     run: async ({ page }) => {
       await settings(page, 'Accounts');
-      const card = page.locator('.settings .account[data-id="01jamforge"]');
-      await card.locator('button.use-token').waitFor();
-      await settled(page, '.settings .account[data-id="01jamforge"]');
-      return { selector: '.settings .account[data-id="01jamforge"]', pad: 24 };
+      await page.locator('.settings .account[data-id="01jteam"] button.use-token').waitFor();
+      await settled(page, '.settings .account[data-id="01jteam"]');
+      return { selector: '.settings .account[data-id="01jteam"]', pad: 24 };
     },
   },
   'keep-improving': {
     alt: 'Settings opening on Keep improving, above Autonomy',
     query: 'silent=1&update=none',
     steps: [
-      { text: 'Keep improving is now the first section of Settings.', at: '.keep-improving-settings label' },
+      { text: 'Keep improving is now the first section of Settings.', at: '.keep-improving-settings h2' },
+      { text: 'A project you add with Beads tasks starts with it on.', at: '.keep-improving-settings label' },
     ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'settings' }));
