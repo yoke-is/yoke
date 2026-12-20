@@ -18,6 +18,8 @@ export type SecretLinkTarget = {
   id: string;
   title: string;
   text: string;
+  /** Who sent a message, for its link's card when the host turns its preview on. */
+  author?: string;
 };
 
 export type SecretItemPublisher = {

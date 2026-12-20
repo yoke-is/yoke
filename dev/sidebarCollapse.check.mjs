@@ -35,9 +35,13 @@ try {
   assert.equal(await inbox.getAttribute('title'), 'Inbox');
   const count = await inbox.locator('.inbox-badge').textContent();
   assert.match(count, /^[1-9][0-9]*$/, 'the bell carries the Inbox count');
-  assert.equal(await page.locator('nav.side .proj .mono').count(), await page.locator('nav.side .proj').count());
+  // Folded, every project stays listed, each by its initial.
+  const rows = await page.locator('nav.side .proj').count();
+  assert.ok(rows > 0, 'the folded sidebar lists projects');
+  assert.equal(await page.locator('nav.side .proj .mono').count(), rows, 'every project row has its initial');
   // Each folded row keeps its words as its tooltip.
-  for (const name of ['People', 'Library', 'Search', 'Hands']) assert.equal(await page.locator('nav.side button', { hasText: name }).first().getAttribute('title'), name);
+  for (const name of ['People', 'Library']) assert.equal(await page.locator('nav.side button', { hasText: name }).first().getAttribute('title'), name);
+  assert.equal(await page.locator('nav.side .side-top').getByRole('button', { name: 'Search' }).getAttribute('title'), 'Search (⌘K)');
   await page.screenshot({ path: join(output, `sidebar-collapsed${tag}.png`) });
   // The account menu opens whole beside the rail.
   await page.locator('nav.side :is(.account-row[aria-haspopup], .account-more)').first().click();

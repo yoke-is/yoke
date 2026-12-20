@@ -1,6 +1,6 @@
 // Headless check: a message that @-mentions the host turns its project's sidebar row and its Inbox
 // entry blue until it is opened. Opening one from the Inbox clears both, as opening the other from
-// the chat's rail does.
+// the chat's rail does; with neither left, the Inbox has no Mentions section.
 //   python3 scripts/check-ui.py -- node dev/mentionRows.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -56,7 +56,10 @@ try {
   state = await rowState();
   assert.deepEqual([state.blue, state.badge], [false, null], 'opening the other from the rail clears the row');
   await page.locator('nav.side button', { hasText: 'Inbox' }).first().click();
-  await page.locator('section[aria-label="Mentions"]').waitFor();
+  await page.locator('main.inbox').waitFor();
+  // The Inbox draws a section only while something is in it, so with both mentions opened the
+  // Mentions section is gone, not left empty.
+  await page.locator('section[aria-label="Mentions"]').waitFor({ state: 'detached' });
   blue = await inboxBlue();
   assert.equal(blue.length, 0, 'and its Inbox entry');
   await page.locator('nav.side').screenshot({ path: `${out}/mention-rows${tag}-cleared.png` });

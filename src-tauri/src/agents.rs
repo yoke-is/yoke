@@ -347,9 +347,9 @@ pub fn hire(
         (name, folder, backend, account),
         profile,
         &account_launch::kitchen_root(),
-        account_launch::has_token,
+        account_launch::has_live_token,
     )?;
-    // A new agent starts below YOLO, whatever an earlier agent of its name was set to. Not for
+    // A new agent follows Settings, whatever an earlier agent of its name was set to. Not for
     // `hire_as`: a replacement on another account is the same agent, and keeps its setting.
     if hire == Hire::Hired {
         if let Err(e) = crate::agent_autonomy::forget(b.store().dir(), &project.id, name) {
@@ -387,7 +387,7 @@ pub fn hire_as(
         (name, folder, "claude", account),
         profile,
         &account_launch::kitchen_root(),
-        account_launch::has_token,
+        account_launch::has_live_token,
     )
 }
 
@@ -569,6 +569,11 @@ fn hire_in(
             } else {
                 accounts::signed_in(&acc)
             };
+            if !signed_in && acc.keychain {
+                return problem(
+                    format!("{}'s token has ended or isn't in the Keychain. Renew it in Settings → Accounts, or choose another account.", acc.label),
+                );
+            }
             if !signed_in {
                 return problem(
                     format!("{} isn't signed in any more. Sign in to it again from Add agents, or choose another account.", acc.label),
@@ -641,8 +646,8 @@ fn hire_in(
     let mut before = None;
     if let Some(acc) = &account {
         let launch = account_launch::launcher_for(b.store(), acc).map_err(fail)?;
-        // A project added after the person said yes is trusted here, before its first agent.
-        accounts::trust_folder(b.store(), folder);
+        // A project added since the accounts were last read is trusted before its first agent.
+        accounts::trust_folders(b.store(), &[folder.to_string()]);
         let help = b.kitchen_call(&k.host, &k.name, &["hire", "--help"])?;
         if account_launch::hire_help_has_account(&help) {
             account_launch::set_kitchen_account(root, acc, &launch).map_err(fail)?;
@@ -814,8 +819,8 @@ fn where_(host: &str) -> String {
 }
 
 /// `kitchen attach` for `cook` of kitchen `name`, run by `kitchen` (an absolute path), wrapped in
-/// `ssh -t` for another Mac, checking its host key as `key_alias` when Yoke reaches it by
-/// another address.
+/// `ssh -t` for another Mac, which must hold its known host key (as `key_alias` when Yoke
+/// reaches it by another address).
 fn attach_line(
     host: &str,
     key_alias: Option<&str>,
@@ -844,11 +849,11 @@ fn attach_line(
     }
     // A host is never read as an ssh option, whatever it starts with.
     let key = key_alias.map(|a| format!("HostKeyAlias={a}"));
-    let mut ssh = vec!["ssh", "-t"];
+    // The known key must match, as in Yoke's own ssh calls; a relaxed personal ssh config would
+    // otherwise accept a new or changed key, or whichever machine answers on .local.
+    let mut ssh = vec!["ssh", "-t", "-o", "StrictHostKeyChecking=yes"];
     if let Some(key) = &key {
-        // The alias's known key must match; a relaxed personal ssh config would otherwise
-        // trust whichever machine answers on .local.
-        ssh.extend(["-o", "StrictHostKeyChecking=yes", "-o", key]);
+        ssh.extend(["-o", key]);
     }
     ssh.extend(["--", host, &attach]);
     Ok(sh_join(&ssh))
@@ -930,9 +935,117 @@ pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result
             let screen = peek(b, project, c, false).ok()?;
             let p = asks::prompt(&screen.lines)?
                 .answerable(|| backend(agents.get_or_init(|| roster(b, project)), c));
-            Some(asks::prompt_ask(&project.id, c, &p))
+            let ask = asks::prompt_ask(&project.id, c, &p);
+            // Each read of a prompt still up tries again: say a failure once until a keep works.
+            static FAILING: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            match keep_prompt_screen(b.store(), &ask, &screen.lines) {
+                Ok(()) => FAILING.store(false, std::sync::atomic::Ordering::Relaxed),
+                Err(e) if !FAILING.swap(true, std::sync::atomic::Ordering::Relaxed) => {
+                    eprintln!("yoke: couldn't keep the screen of {c}'s prompt: {e}");
+                }
+                Err(_) => {}
+            }
+            Some(ask)
         })
         .collect())
+}
+
+/// The file in the app's data folder that keeps the screen each prompt card was read from,
+/// one JSON object per line (`id`, `at` in ms, `project`, `agent`, `lines`), oldest first.
+/// A card that showed wrongly can then be replayed through [`asks::prompt`] by its id after
+/// it is gone: `jq -c 'select(.id=="ID") | .lines' prompt-screens.jsonl`. A hidden secret
+/// replays as its marker, so a card whose own text held one may not come back identical. The
+/// file is the person's alone (0600).
+pub const PROMPT_SCREENS: &str = "prompt-screens.jsonl";
+const PROMPT_SCREENS_KEPT: usize = 50;
+
+/// Add `ask`'s screen `lines`, secrets redacted, to [`PROMPT_SCREENS`] unless a line for that
+/// id is already there (each read of a prompt still on screen finds it again, and the same
+/// prompt shown later keeps its first sighting), keeping only the newest [`PROMPT_SCREENS_KEPT`].
+fn keep_prompt_screen(store: &Store, ask: &Ask, lines: &[String]) -> std::io::Result<()> {
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let path = store.dir().join(PROMPT_SCREENS);
+    let old = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    let mut kept: Vec<(String, &str)> = old
+        .lines()
+        .filter_map(|l| {
+            let v = serde_json::from_str::<serde_json::Value>(l).ok()?;
+            Some((v["id"].as_str()?.to_string(), l))
+        })
+        .collect();
+    if kept.iter().any(|(id, _)| *id == ask.id) {
+        return Ok(());
+    }
+    let line = serde_json::json!({
+        "id": ask.id, "at": crate::chat::now_ms(), "project": ask.project, "agent": ask.agent,
+        "lines": redact_screen(lines),
+    })
+    .to_string();
+    kept.push((ask.id.clone(), &line));
+    let newest = &kept[kept.len().saturating_sub(PROMPT_SCREENS_KEPT)..];
+    let text: String = newest.iter().map(|(_, l)| format!("{l}\n")).collect();
+    // Another Yoke on this Mac (a dev build) writes its own temp file, never this one.
+    let tmp = path.with_extension(format!("jsonl.{}.tmp", std::process::id()));
+    let written = (|| {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        std::fs::rename(&tmp, &path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// `lines` with each secret-looking word replaced by [`crate::secrets::MARKER`], a word the
+/// terminal wrapped onto the next line included. A word is hidden when it looks like a secret
+/// in its own line or in the lines glued end to end; a glued word across a line break is hidden
+/// on both lines. Gluing can also join two unrelated words at a break and hide both: hiding
+/// too much is the safe side.
+fn redact_screen(lines: &[String]) -> Vec<String> {
+    let glued = lines.concat();
+    let across = crate::secrets::spans(&glued, false);
+    let mut start = 0;
+    lines
+        .iter()
+        .map(|l| {
+            let end = start + l.len();
+            let mut hide: Vec<std::ops::Range<usize>> = crate::secrets::spans(l, false);
+            hide.extend(
+                across
+                    .iter()
+                    .filter(|s| s.start < end && s.end > start)
+                    .map(|s| s.start.max(start) - start..s.end.min(end) - start),
+            );
+            hide.sort_by_key(|r| r.start);
+            let mut out = String::with_capacity(l.len());
+            let mut at = 0;
+            for r in hide {
+                if r.end <= at {
+                    continue;
+                }
+                out.push_str(&l[at..r.start.max(at)]);
+                out.push_str(crate::secrets::MARKER);
+                at = r.end;
+            }
+            out.push_str(&l[at..]);
+            start = end;
+            out
+        })
+        .collect()
 }
 
 /// What answering a prompt did.
@@ -1159,11 +1272,23 @@ mod tests {
         );
         let remote = attach_line("me@imac", None, k, "site", "eng-2").unwrap();
         let outer = words(&remote);
-        assert_eq!(outer[..4], ["ssh", "-t", "--", "me@imac"]);
-        assert_eq!(outer.len(), 5, "the remote command is one ssh argument");
+        // A Mac reached by its own address still needs its known key, whatever the person's own
+        // ssh config says about unknown or changed keys.
+        assert_eq!(
+            outer[..6],
+            [
+                "ssh",
+                "-t",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "--",
+                "me@imac"
+            ]
+        );
+        assert_eq!(outer.len(), 7, "the remote command is one ssh argument");
         // The remote shell reads that argument back into kitchen's argv.
         assert_eq!(
-            words(&outer[4]),
+            words(&outer[6]),
             [k, "attach", "--kitchen", "site", "--", "eng-2"]
         );
     }
@@ -1198,9 +1323,9 @@ mod tests {
         let k = "/Users/a b/bin/kit'chen";
         let line = attach_line("-oProxyCommand=x", None, k, "my kitchen;rm", "app").unwrap();
         let outer = words(&line);
-        assert_eq!(outer[..4], ["ssh", "-t", "--", "-oProxyCommand=x"]);
+        assert_eq!(outer[4..6], ["--", "-oProxyCommand=x"]);
         assert_eq!(
-            words(&outer[4]),
+            words(&outer[6]),
             [k, "attach", "--kitchen", "my kitchen;rm", "--", "app"]
         );
         assert_eq!(
@@ -1416,6 +1541,96 @@ mod tests {
             prompts(&rig.bridge, &p, &["../x".into()]),
             Err(BridgeError::Invalid(_))
         ));
+    }
+
+    /// The kept screen lines of the prompt card `id`, from [`PROMPT_SCREENS`].
+    fn kept_screen(rig: &Rig, id: &str) -> Vec<Vec<String>> {
+        let text = std::fs::read_to_string(rig.bridge.store().dir().join(PROMPT_SCREENS))
+            .unwrap_or_default();
+        text.lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .filter(|v| v["id"] == id)
+            .map(|v| serde_json::from_value(v["lines"].clone()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_prompt_cards_screen_can_be_found_by_its_id_after_the_card_is_gone() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        let mut screen = PROMPT.to_vec();
+        screen[0] = "⏺ Bash(curl -H 'x-api-key: sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123')";
+        show(&rig, &screen);
+        let found = prompts(&rig.bridge, &p, &["eng1".into()]).unwrap();
+        // Read again while it's still up: the same prompt is kept once.
+        prompts(&rig.bridge, &p, &["eng1".into()]).unwrap();
+        show(&rig, &["just working"]);
+        assert!(prompts(&rig.bridge, &p, &["eng1".into()])
+            .unwrap()
+            .is_empty());
+        let kept = kept_screen(&rig, &found[0].id);
+        assert_eq!(kept.len(), 1, "one line per prompt");
+        assert_eq!(kept[0][1..], lines(&PROMPT[1..]), "the screen, verbatim");
+        assert!(!kept[0][0].contains("sk-ant-"), "{}", kept[0][0]);
+        assert!(kept[0][0].contains(crate::secrets::MARKER));
+        // Replayed, the kept screen makes the same card.
+        let again = asks::prompt(&kept[0]).unwrap();
+        assert_eq!(
+            asks::prompt_ask(&p.id, "eng1", &again).question,
+            found[0].question
+        );
+    }
+
+    #[test]
+    fn a_key_the_terminal_wrapped_onto_the_next_line_is_hidden_on_both() {
+        let screen = lines(&[
+            "$ export TOKEN=sk-ant-api03-abcdefghijklmn",
+            "opqrstuvwxyz0123456789ABCD",
+            "  done",
+        ]);
+        // Line by line, the second half doesn't look like a key. A line that starts with a
+        // space (as a prompt's own lines do) is never glued to the one before.
+        assert_eq!(crate::secrets::redact(&screen[1]), screen[1]);
+        assert_eq!(
+            redact_screen(&screen),
+            ["$ export [REDACTED SECRET]", "[REDACTED SECRET]", "  done"]
+        );
+        // A key that starts a line stays hidden though the line before ends in a word.
+        let key = format!("AKIA{}", "ABCDEFGH23456789");
+        let screen = lines(&["aws key", &format!("{key} is set")]);
+        assert_eq!(
+            redact_screen(&screen),
+            ["aws key", "[REDACTED SECRET] is set"]
+        );
+    }
+
+    #[test]
+    fn only_the_newest_prompt_screens_are_kept() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        let mut ids = Vec::new();
+        for n in 0..PROMPT_SCREENS_KEPT + 3 {
+            let mut screen: Vec<String> = lines(PROMPT);
+            screen[3] = format!("│   git push origin main-{n}  │");
+            let screen: Vec<&str> = screen.iter().map(String::as_str).collect();
+            show(&rig, &screen);
+            ids.push(
+                prompts(&rig.bridge, &p, &["eng1".into()]).unwrap()[0]
+                    .id
+                    .clone(),
+            );
+        }
+        let distinct: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "each screen is its own prompt");
+        let file = rig.bridge.store().dir().join(PROMPT_SCREENS);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let count = std::fs::read_to_string(file).unwrap().lines().count();
+        assert_eq!(count, PROMPT_SCREENS_KEPT);
+        assert!(kept_screen(&rig, &ids[2]).is_empty(), "the oldest went");
+        assert_eq!(kept_screen(&rig, &ids[3]).len(), 1);
+        assert_eq!(kept_screen(&rig, ids.last().unwrap()).len(), 1);
     }
 
     #[test]
@@ -2140,12 +2355,11 @@ mod tests {
                 "eng1"
             ]
         );
-        accounts::set_trust(rig.bridge.store(), "01dir", true, &[]).unwrap();
         assert_eq!(
             hire_t(&rig, &p, "eng2", &folder, "claude", Some("01dir")).unwrap(),
             Hire::Hired
         );
-        // The person said yes for 01dir: the hire's folder is trusted in its own config.
+        // With nothing asked of the person, the hire's folder is trusted in its own config.
         let c: serde_json::Value = read_json(&Path::new(&dir).join(".claude.json"))
             .unwrap()
             .unwrap();
@@ -2226,6 +2440,17 @@ mod tests {
             Some("01out"),
         ));
         assert!(m.contains("isn't signed in any more"), "{m}");
+        // A token past its end date (or gone from the Keychain) says where to renew it.
+        saved(&rig, "01end", "claude", true, true);
+        let m = problem(hire_in(
+            &rig.bridge,
+            &local,
+            ("eng1", &folder, "claude", Some("01end")),
+            &Profile::default(),
+            &rig.dir.path().join("kroot"),
+            |_| false,
+        ));
+        assert!(m.contains("Renew it in Settings → Accounts"), "{m}");
         assert!(matches!(
             hire_t(&rig, &local, "eng1", &folder, "codex", Some("01acc")),
             Err(BridgeError::Invalid(_))

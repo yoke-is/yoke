@@ -1,3 +1,4 @@
+import { projectStorage } from "./components/projectStorage";
 /** Host setup: the first-launch checklist that gets a fresh Mac ready to host. */
 import { open } from "@tauri-apps/plugin-dialog";
 import { call, loadProjects, render, select, state } from "./app";
@@ -21,6 +22,7 @@ let error: string | null = null;
 /** Why the steps couldn't be checked, if they couldn't. */
 let checkError: string | null = null;
 let signingIn = false;
+let storage: ReturnType<typeof projectStorage> | undefined;
 
 /** Set while a host that chose to host hasn't finished or skipped setup: a later launch resumes it. */
 export const SETUP_PENDING = "yoke.setupPending";
@@ -56,6 +58,7 @@ export async function refreshSetup(): Promise<boolean> {
 }
 
 function leave() {
+  storage = undefined;
   localStorage.removeItem(PENDING);
   state.setup = false;
 }
@@ -96,13 +99,20 @@ let all = false;
 
 async function openSous() {
   if (working || all) return;
+  const issue = storage?.error();
+  if (issue) {
+    error = issue;
+    render();
+    return;
+  }
+  const request = storage?.value();
   const folder = await open({ directory: true, multiple: false });
-  if (typeof folder !== "string") return;
+  if (typeof folder !== "string" || !state.setup || working || all) return;
   working = "open";
   error = null;
   render();
   try {
-    const p = await call<Project>("setup_open", { folder });
+    const p = await call<Project>("setup_open", { folder, storage: request });
     leave();
     await loadProjects();
     select(p.id);
@@ -122,6 +132,7 @@ function disable(b: HTMLButtonElement, off: boolean) {
 export function setupView(): HTMLElement {
   const ready = steps.length > 0 && steps.every((s) => s.done);
   const busy = working !== null || all;
+  if (ready) (storage ??= projectStorage()).element.disabled = busy;
   const row = (s: Step) => {
     const [name, act] = LABELS[s.id] ?? [s.id, "Do it"];
     return h(
@@ -143,6 +154,7 @@ export function setupView(): HTMLElement {
       ? h("p", { class: "note" }, "Sign in in the Terminal window, then come back. ", button("Check again", () => void refreshSetup(), "link"))
       : null,
     checkError ? h("p", { class: "error" }, `Couldn't check the steps: ${checkError} `, button("Check again", () => void refreshSetup(), "link")) : null,
+    ready ? storage?.element : null,
     error ? h("p", { class: "error" }, error) : null,
     ready ? h("p", { class: "note" }, "Opening a folder tells Claude to trust it: its agents can read, edit and run what's in it, including its own Claude settings. Open only a folder you trust.") : null,
     h(

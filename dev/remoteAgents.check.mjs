@@ -1,4 +1,4 @@
-// Headless look at the Agents panel's Remote group: another Mac's agents are closed by default
+// Headless look at the Agents panel's other Macs: another Mac's agents are closed by default
 // like this Mac's, the caret opens one to its task, and its live screen opens and stays open.
 //   python3 scripts/check-ui.py -- node dev/remoteAgents.check.mjs OUT_DIR
 // SHOTS_ONLY=1 takes the pictures without the checks (for a build from before the change).
@@ -15,12 +15,12 @@ try {
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(`${process.env.YOKE_MOCK_URL}?update=none`);
     await page.locator('html[data-mock-ready]').waitFor();
-    const group = page.locator('aside.panel .remote-group');
+    const group = page.locator('aside.panel .remote-cooks');
     await group.locator('.remote-cook').first().waitFor();
     await group.scrollIntoViewIfNeeded();
     await group.screenshot({ path: `${out}/remote-closed-${width}.png` });
     if (check) {
-      const cooks = group.locator('.remote-cook');
+      const cooks = group.locator('.remote-cook.agent-child');
       assert.ok((await cooks.count()) > 0, 'remote cooks listed');
       assert.equal(await group.locator('.remote-cook .caret[aria-expanded="true"]').count(), 0, 'closed by default');
       assert.equal(await group.locator('.remote-cook .task-pill').count(), 0, 'nothing under a closed name');

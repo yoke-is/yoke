@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { env } from 'cloudflare:test';
+import worker from '../src/index';
 import { signInPage } from '../src/sign-in';
 const config = { CLERK_ISSUER: 'https://clerk.yoke.test', CLERK_AUDIENCE: 'desktop-test', CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('clerk.yoke.test$').replace(/=+$/, '') };
 
@@ -48,6 +50,16 @@ describe('hosted Yoke sign-in page', () => {
     expect(html.indexOf(`<body><script nonce="${nonce}">`)).toBeGreaterThan(0);
     expect(html.indexOf(`<body><script nonce="${nonce}">`)).toBeLessThan(html.indexOf('<main'));
     expect(html).toContain("sessionStorage.getItem('yoke-sign-in-continue')");
+  });
+  it("keeps a phone's browser from zooming in on its fields, and gives the log-in link a full tap", async () => {
+    const html = await signInPage(config).text();
+    const rule = (selector: string) => new RegExp(`(?:^|[}>])${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\{([^}]*)\\}`).exec(html)?.[1] ?? '';
+    const px = (decls: string, prop: string) => Number(new RegExp(`(?:^|;)${prop}:(\\d+(?:\\.\\d+)?)px`).exec(decls)?.[1] ?? NaN);
+    // iPhone Safari zooms the page when a field under 16px takes focus.
+    for (const selector of ['input', '.team']) expect(px(rule(selector), 'font-size'), selector).toBeGreaterThanOrEqual(16);
+    const link = rule('.switch');
+    expect(link).toContain('display:block');
+    expect(px(link, 'min-height')).toBeGreaterThanOrEqual(44);
   });
   it('rejects incomplete or mismatched public configuration', () => {
     for (const value of [{}, { ...config, CLERK_ISSUER: 'http://evil.test' }, { ...config, CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('other.test$').replace(/=+$/, '') }])
@@ -100,5 +112,22 @@ describe('the sign-in page with a second Clerk instance', () => {
 
   it("refuses a second instance whose key names another host", () => {
     expect(signInPage({ ...both, CLERK_ALT_PUBLISHABLE_KEY: pk('clerk.other.test') }, { search: resume('https://clerk.next.test') }).status).toBe(503);
+  });
+});
+
+describe('where the page sends someone once Clerk is done', () => {
+  const live = { ...env, CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('clerk.yoke.test$').replace(/=+$/, '') };
+  const home = async (url: string) => {
+    const page = await worker.fetch(new Request(url), live);
+    expect(page.status, url).toBe(200);
+    return JSON.parse(/mountEmailPage\(window\.Clerk, (\{.*?\})\);/.exec(await page.text())![1]).home;
+  };
+  it("lands in the web app after signing up or in from yoke.is, with nothing to resume", async () => {
+    expect(await home('https://yoke.is/sign-up')).toBe('https://app.yoke.is/');
+    expect(await home('https://yoke.is/sign-in')).toBe('https://app.yoke.is/');
+  });
+  it('keeps the default on any other host', async () => {
+    expect(await home('https://relay-staging.yoke.is/sign-up')).toBe('https://yoke.is/');
+    expect(await home('https://app.yoke.is.evil.test/sign-in')).toBe('https://yoke.is/');
   });
 });

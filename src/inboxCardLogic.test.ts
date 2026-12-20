@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { approvalMessage, askCard, taskCard } from "./inboxCardLogic";
+import { approvalMessage, askCard, taskCard, mergePrs } from "./inboxCardLogic";
 import { NEEDS_ANSWER_MARKER } from "./thread";
 
 it("reads labelled lines of an agent's question as its why and recommendation", () => {
@@ -146,4 +146,22 @@ it("names no recommendation when the agent's names nothing", () => {
     expect(card.recommended).toBe(false);
     expect(card.recommend).toMatch(/No recommendation was given/);
   }
+});
+
+it("lists every pull request a merge approval names, once, only when it asks about merging", () => {
+  const card = (needs: string, recommend = "") => ({ needs, why: "", recommend, approve: true, recommended: false });
+  expect(mergePrs(card("Approve merging PR #1072."))).toEqual([{ repo: null, number: 1072 }]);
+  expect(mergePrs(card("Approve merging yoke-is/yoke-site#12 after CI."))).toEqual([{ repo: "yoke-is/yoke-site", number: 12 }]);
+  expect(mergePrs(card("Approve merging PR #30 once #12 lands."))).toEqual([{ repo: null, number: 30 }, { repo: null, number: 12 }]);
+  expect(mergePrs(card("Approve merging PR #49.", "Merge PR #49 once CI is green."))).toEqual([{ repo: null, number: 49 }]);
+  expect(mergePrs(card("Merge o/r#12 and O/R#12."))).toEqual([{ repo: "o/r", number: 12 }]);
+  expect(mergePrs(card("Approve: Hazel merges #12."))).toEqual([{ repo: null, number: 12 }]);
+  expect(mergePrs(card("Approve merging the release PR."))).toBeNull();
+  expect(mergePrs(card("Approve asking for microphone access, see #12."))).toBeNull();
+  expect(mergePrs(card("PR #5 was merged earlier; approve the release."))).toBeNull();
+  expect(mergePrs(card("Approve queueing #12 in the merge queue."))).toBeNull();
+  expect(mergePrs(card("Approve; the merge request for #12 is open."))).toBeNull();
+  expect(mergePrs(card("Approve the release; merge window opens Monday, see #12."))).toBeNull();
+  expect(mergePrs(card("Approve release, PR #12 is mergeable."))).toBeNull();
+  expect(mergePrs(card("Approve the merger announcement, see #12."))).toBeNull();
 });

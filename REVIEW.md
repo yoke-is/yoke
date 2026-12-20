@@ -19,10 +19,13 @@ command per block; flag such a step where an in-app button would do.
 
 ## Light by design
 
-- Yoke is a viewer and a messenger. The swarm runtime runs the agents, beads holds the work
-  graph, and the lead agent does the thinking. Code that starts running, nudging or reviving agents
-  itself, or that calls a model API, is in the wrong place. The exceptions are the worker-setup
+- Yoke runs agents through its node (`src-tauri/src/yoked/`); agents not yet moved there run in
+  the swarm runtime. Beads holds the work graph, and the lead agent does the thinking. Code outside
+  the node that starts running, nudging or reviving agents itself, or that calls a model API, is in
+  the wrong place. The exceptions are the worker-setup
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
+  Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
+  Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
   and opt-in automatic staffing (`docs/automatic-staffing.md`). Automatic staffing uses the existing
   swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
@@ -33,13 +36,59 @@ command per block; flag such a step where an in-app button would do.
   adds them.
 - Commands are `async`; nothing slow runs on the main thread.
 
+## What the bar is
+
+Yoke is pre-PMF. The bottleneck is iteration speed, and every maintained code path taxes
+the next change.
+
+- **Simple, concise code.** Prefer fewer lines, branches and concepts. Complexity is the
+  cost a PR must justify, not the default.
+- **Generalize; no whack-a-mole.** A special case for one input, caller or edge is a smell:
+  name the general rule that makes the whole class disappear. When the same class of
+  finding recurs, name the one seam change that retires it, not the next leaf fix.
+- **Fix at the cause.** No stopgap that leaves the cause in place. When a bug comes from two
+  copies of one fact, delete one copy rather than bridging them.
+- **Cheap enough to run every time beats a mark that says when to run.** A cache, version
+  mark or once-only gate that each round finds a new way to go stale ("what if someone
+  forgets to raise it") is the wrong shape: make the gated work cheap enough to run
+  unconditionally, as an upgrade that reads zero rows when there is nothing to do.
+- **A probe proves its precondition before its claim.** A test that shows something is
+  refused or can't happen first asserts that its setup ran (the process was alive, the
+  request was sent), then the claim. Re-check it red against the old code after each
+  related fix: a probe that runs after a step the fix changed can pass because the setup
+  no longer happens.
+- **Each piece of a split design works on its own.** When a design note splits work into
+  pieces, each piece's Done-when says what a person can do between it and the next. A
+  piece that adds a hold, a lock or a hidden state ships with the way to clear it, or it
+  holds things for good until a later piece lands.
+- **Boy Scout rule.** In files the PR touches, point out dead code, near-duplicates that want
+  one helper, stale comments and one-off conditionals that can go. Cleanups that are
+  net-neutral or net-negative on lines and concepts belong in the same PR.
+- **Net-neutral and net-negative PRs are the goal.** Credit a PR that deletes more than it
+  adds and keeps behavior. For a net-positive PR, ask whether a smaller shape gives the same
+  result, and name it.
+
+Frame scope findings as questions that name the cost ("this adds a branch for a case
+nobody has hit; drop it?"). A finding that says "add X" without naming what breaks today
+gets declined.
+
 ## Rules a change must keep
 
 1. **Nothing on screen that isn't true.** Every status, count and light states something
-   measured. When the app can't tell, it says so; it never guesses "fine".
+   measured. When the app can't tell, it says so; it never guesses "fine". A status line
+   built from several inputs (an agent's state, what a message shows, where it sits in the
+   queue) comes with a grid in the PR: every combination that can occur (say which can't,
+   and why), its one true line, and a test per row. Ask for the grid when it's missing.
+   It never guesses "no" either: a failed read of a yes/no state (signed in, connected,
+   paired, owner) is a third answer, "couldn't check", and logs why with no secret in it.
+   Look for `.ok().flatten()`, `unwrap_or_default()` and `.catch(() => null)` on such a
+   read: each turns an offline start, a server outage or a Keychain refusal into
+   "signed out".
 2. **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
-   it scrolls.
+   it scrolls. One exception, which the host asked for (msg-01MA7JK653A2HHBR1F91VBD7MV):
+   Needs you and Only you can do collapse from their heading, and Only you can do starts
+   closed; the heading keeps the section's count, and an error notice in it stays shown.
 3. **An acknowledgement that only queues says so.** "Sent" means the other side has it.
    If a call only queued the work, its result and its UI say "queued", and there is a
    way to see whether it landed.
@@ -69,6 +118,40 @@ command per block; flag such a step where an in-app button would do.
    the test helpers make by default. When a route is built ahead of its client (a later
    change adds the web page that calls it), the change names that client's credential and
    tests it, or a green suite can hide a route every real call is refused by.
+9. **A guest of an older host sees nothing it can't back up.** A host on an older Yoke
+   sends a room frame without a field a newer change adds. For any change to what a room
+   frame carries, ask what a guest shows when that field is missing: nothing it can't
+   back up, never a fallback that looks real (an age worked out from a missing time).
+   The new host sends an explicit `null` for "none", so missing and empty differ, and
+   each case has a test. The usual way that `null` gets lost is
+   `#[serde(skip_serializing_if = "Option::is_none")]` on the new field. The guest can lose
+   it too: a plain `Option<T>` reads a missing key and `null` both as `None`, and so does
+   `Option<Option<T>>` with only `#[serde(default)]`. Read it as `Option<Option<T>>` and
+   keep `default` beside a `deserialize_with` that wraps what it reads in `Some`
+   (`#[serde(default, deserialize_with = "…")]`, with `Option::deserialize(d).map(Some)`),
+   so missing is `None` and `null` is `Some(None)`. Without `default`, an older host's frame
+   fails to parse.
+10. **A new node request says what an older node does with it.** The app and the Yoke node
+   update at different times, so the app can send a method the running node has never heard
+   of. The node answers with an error ("doesn't take"), which is not "busy": a caller that
+   retries it as busy waits for good. A change that adds a method says what the caller does
+   with that answer and tests it. It also decides whether the method belongs in
+   `WHILE_STOPPED` (`src-tauri/src/yoked/server.rs`): a stopped node refuses any method not
+   listed there, before it looks at whether it knows it.
+11. **A role that gains an ask gets only its role's share of the answer.** Guarding what
+   the ask does is half of it: also list what its answer carries (secret links, room keys,
+   member ids, addresses) and filter that by the asker's role, with a test from that role.
+   Letting a Team lead ask for the project's links without filtering them, for example, would
+   hand it the Owner link's secret (`link_views` in `src-tauri/src/room.rs`), and with it
+   the Owner role.
+12. **A new ssh line copies `ssh_args`' safety options.** Every ssh command Yoke runs or hands
+   out sets `StrictHostKeyChecking=yes`, as `ssh_args` in `src-tauri/src/bridge.rs` does, whatever
+   other helper it was modelled on: without it, a Mac reached by its own address falls back to the
+   person's `~/.ssh/config`, which may accept a new or changed host key. A line that runs with
+   nobody at a prompt (Yoke's own calls, and the helper a connected session's client starts) also
+   sets `BatchMode=yes`, `ConnectTimeout` and `ServerAliveInterval`. A line a person runs in their
+   own terminal needs only `StrictHostKeyChecking=yes`, and never `BatchMode`, which would refuse
+   their key's passphrase. Its test asserts that line's own set for a route with no `HostKeyAlias`.
 
 ## Checks
 
@@ -83,7 +166,17 @@ about its tests. When the diff touches `src-tauri/`, and above all when it adds
 adding the `--features voice,dev-tools` pair when the diff touches voice code. A Rust
 change doesn't pass review while they fail.
 
+A diff that adds or changes a command in docs, a comment or a help text passes only when
+the PR body shows that command run as written and the output line proving it did what the
+text says, or, for a command that changes state (merge, push, deploy, release, send), a dry
+run, a throwaway target or the reason it wasn't run (see `AGENTS.md`). A missing line is
+reported as a finding. A reviewer may run such a command only when it just reads or tests;
+never run one that changes state to check it.
+
 Before merging, rebase on the latest `origin/main` and rerun the affected checks.
 For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
 if the branch passed its earlier checks: main may have added a formatting gate
 since the branch was created. Confirm CI passes on the rebased head before merging.
+
+A hand review posts its verdict on the PR as a comment that names the head SHA it reviewed.
+Each High or Medium finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over can read the finding itself, not a relay of it.

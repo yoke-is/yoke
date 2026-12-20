@@ -6,6 +6,7 @@
 //! parsed exactly once, by `/bin/sh`, through `quote::sh_quote`. One shared ssh
 //! connection per host (ControlMaster) keeps polling cheap.
 
+use crate::builder_index;
 use crate::chat::{display_name, Author, Role};
 use crate::exec::{self, ExecError, Output, Spec};
 use crate::preamble;
@@ -190,6 +191,14 @@ pub struct Reply {
     pub text: String,
 }
 
+/// What a note Yoke leaves beside an outbox post says: that Yoke holds it for now, or that it
+/// was not sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutboxNote {
+    Held,
+    Refused,
+}
+
 /// A message the Concierge left in `~/.yoke/outbox/<project id>/` to post unprompted.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Outgoing {
@@ -231,6 +240,12 @@ pub(crate) fn with_library(
         Ok(library) => library.with_refs(text),
         Err(_) => text.to_string(),
     }
+}
+
+/// What an agent on a task's Informed list is sent: the line, marked as Yoke's, and leave to end
+/// its turn with a silent report so no one else is woken by it.
+pub(crate) fn notice_body(text: &str) -> String {
+    format!("Yoke notice, not from a person: {text} No action is needed. Make your entire final message exactly SILENT.")
 }
 
 /// The swarm has no agent by the name a ticket went to, for example one clocked out since.
@@ -589,6 +604,16 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Forget `host`'s looked-up tool paths, so the next use looks them up again: for a path
+    /// someone else found gone (worker setup's probe).
+    pub(crate) fn forget_tools(&self, host: &str) -> Result<()> {
+        let mut c = self.config.lock().unwrap();
+        if c.remote_tools.remove(host).is_some() {
+            self.save_config(&c)?;
+        }
+        Ok(())
+    }
+
     /// Absolute tool paths on `host`, resolving and caching remote ones on first use.
     pub fn tools(&self, host: &str) -> Result<ToolPaths> {
         self.tools_within(host, RESOLVE_TIMEOUT)
@@ -660,6 +685,115 @@ impl KitchenBridge {
         next.no_ai_enabled = !on;
         self.save_config(&next)?;
         *c = next;
+        Ok(on)
+    }
+
+    /// Turning it off also deletes what was kept of the sessions.
+    pub fn set_agent_sessions(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Agent sessions weren't changed.".into(),
+            ));
+        }
+        let mut c = self.config.lock().unwrap();
+        let mut next = c.clone();
+        next.no_agent_sessions = !on;
+        self.save_config(&next)?;
+        *c = next;
+        drop(c);
+        if !on {
+            crate::agent_sessions::forget(self.store().dir())?;
+        }
+        Ok(on)
+    }
+
+    /// Turn the Builder Index report on or off (from Settings → Integrations); the choice changes
+    /// only once its config write succeeds. Turning it on with the username and key already set
+    /// is the person's consent; turning it off withdraws it.
+    pub fn set_builder_index(&self, on: bool, keys: &dyn builder_index::Keys) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. The Builder Index switch wasn't changed.".into(),
+            ));
+        }
+        // Asked before the lock: a Keychain read can be slow.
+        let has_key = on && keys.exists().unwrap_or(false);
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.builder_index = on;
+        if on {
+            builder_index::record_consent(&mut next, has_key, crate::limit_move::now_secs());
+        } else {
+            next.builder_index_consented_at = None;
+        }
+        self.save_config(&next)?;
+        *config = next;
+        Ok(on)
+    }
+
+    /// Save the Builder Index username, and the API key when one is given (an empty `key`
+    /// keeps the saved one). The key goes to the Keychain only; saving both while the switch is
+    /// on is the person's consent.
+    pub fn set_builder_index_account(
+        &self,
+        username: &str,
+        key: &str,
+        keys: &dyn builder_index::Keys,
+    ) -> Result<()> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. The Builder Index account wasn't saved.".into(),
+            ));
+        }
+        let username = builder_index::check_username(username).map_err(BridgeError::Invalid)?;
+        let key = if key.trim().is_empty() {
+            None
+        } else {
+            Some(builder_index::check_key(key).map_err(BridgeError::Invalid)?)
+        };
+        if let Some(k) = &key {
+            keys.set(k).map_err(BridgeError::Failed)?;
+        }
+        let has_key = key.is_some() || keys.exists().unwrap_or(false);
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        builder_index::save_username(&mut next, username, has_key, crate::limit_move::now_secs());
+        self.save_config(&next)?;
+        *config = next;
+        Ok(())
+    }
+
+    /// Turn the Builder Index report off and forget its account: the key leaves the Keychain
+    /// first, and nothing else changes if it can't.
+    pub fn forget_builder_index(&self, keys: &dyn builder_index::Keys) -> Result<()> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. The Builder Index account wasn't forgotten.".into(),
+            ));
+        }
+        keys.delete().map_err(BridgeError::Failed)?;
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.builder_index = false;
+        next.builder_index_username = None;
+        next.builder_index_consented_at = None;
+        self.save_config(&next)?;
+        *config = next;
+        Ok(())
+    }
+
+    /// Let the watcher move agents paused on a limit, or not (from Settings).
+    pub fn set_move_paused(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. Moving paused agents wasn't changed.".into(),
+            ));
+        }
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.move_paused = on;
+        self.save_config(&next)?;
+        *config = next;
         Ok(on)
     }
 
@@ -1110,7 +1244,7 @@ impl KitchenBridge {
         Ok(out.stdout)
     }
 
-    fn kitchen_call_within(
+    pub(crate) fn kitchen_call_within(
         &self,
         host: &str,
         kitchen: &str,
@@ -1305,7 +1439,11 @@ impl KitchenBridge {
 
     /// `list_kitchens` with one deadline for all of it: finding the host's tools, if they
     /// aren't known yet, and then the listing, in whatever time is left.
-    fn list_kitchens_by(&self, host: &str, budget: Duration) -> Result<Vec<KitchenInfo>> {
+    pub(crate) fn list_kitchens_by(
+        &self,
+        host: &str,
+        budget: Duration,
+    ) -> Result<Vec<KitchenInfo>> {
         let deadline = Instant::now() + budget;
         let left = || deadline.saturating_duration_since(Instant::now());
         let tools = self.tools_within(host, left().min(RESOLVE_TIMEOUT))?;
@@ -1483,6 +1621,100 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// An invited person's pictures come inside their message, not as files on this Mac: each
+    /// is kept as a file where the agent runs, and the ticket names it, as a host's attachment is.
+    /// One that can't be kept stops the send, so the sender learns it didn't go.
+    fn with_guest_images(&self, host: &str, author: &Author, text: &str) -> Result<String> {
+        if author.role != Role::Guest {
+            return Ok(text.to_string());
+        }
+        let batch = ulid::Ulid::new();
+        crate::chat::with_saved_images(
+            text,
+            |n, ext, bytes| {
+                self.put_temp_file(host, &format!("yoke-guest-image-{batch}-{n}.{ext}"), bytes)
+                    .map_err(|e| e.to_string())
+            },
+            // The message didn't go, so nothing will read the ones kept before the failure.
+            |path| {
+                let _ = if host == LOCAL {
+                    fs::remove_file(path).map_err(BridgeError::from)
+                } else {
+                    self.ssh(host, &format!("rm -f -- {}", sh_quote(path)), CALL_TIMEOUT)
+                        .map(|_| ())
+                };
+            },
+        )
+        .map_err(|e| {
+            crate::report::record(&format!("an invited person's image couldn't be kept: {e}"));
+            BridgeError::Refused(
+                "The host's Yoke couldn't pass your image on to the agents, so this message wasn't sent. Try again, or send the picture as a link.".into(),
+            )
+        })
+    }
+
+    /// [`Self::with_guest_images`] for a message to `project`'s agents.
+    pub(crate) fn guest_images_for(
+        &self,
+        project: &Project,
+        author: &Author,
+        text: &str,
+    ) -> Result<String> {
+        if author.role != Role::Guest {
+            return Ok(text.to_string());
+        }
+        self.with_guest_images(&self.kitchen_of(project)?.host, author, text)
+    }
+
+    /// Ticket `agent` one informational line from Yoke, with no preamble, and return the id
+    /// its kitchen gave the ticket. A refusal before queueing is `NotDelivered`; any other
+    /// failure may have queued it, so it is `Unconfirmed` and must not be sent again.
+    pub(crate) fn send_notice(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+    ) -> Result<Option<String>> {
+        self.ticket_from_yoke(project, agent, &notice_body(text))
+    }
+
+    /// A one-line ask from Yoke, not a person, that `agent` is expected to act on, with the same
+    /// delivery and errors as [`Self::send_notice`].
+    pub(crate) fn send_yoke_ask(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+    ) -> Result<Option<String>> {
+        self.ticket_from_yoke(project, agent, &format!("Yoke, not a person, asks: {text}"))
+    }
+
+    fn ticket_from_yoke(
+        &self,
+        project: &Project,
+        agent: &str,
+        body: &str,
+    ) -> Result<Option<String>> {
+        crate::agents::check_cook(agent)?;
+        let k = self.kitchen_of(project)?;
+        let out = self
+            .kitchen_call(&k.host, &k.name, &["ticket", "--", agent, body])
+            .map_err(|error| match error {
+                BridgeError::Failed(detail) if refused_before_queueing(&detail) => {
+                    BridgeError::NotDelivered(detail)
+                }
+                BridgeError::Failed(detail)
+                | BridgeError::Timeout(detail)
+                | BridgeError::Unreachable(detail) => BridgeError::Unconfirmed(detail),
+                other => other,
+            })?;
+        Ok(Sent {
+            message_id: String::new(),
+            ticket: out,
+        }
+        .ticket_id())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn send_ticket_id_with(
         &self,
@@ -1534,11 +1766,14 @@ impl KitchenBridge {
             }
         };
         let text = with_library(self.store.dir(), project, thread, author, text);
+        let text = self.with_guest_images(&k.host, author, &text)?;
         let guidelines = self.store.guidelines_or_empty();
         let mut scope = self.scope(project);
+        scope.storage = crate::storage::brief(self.store(), project)?;
         let jobs =
             crate::jobs::for_ticket(self.store.dir(), &project.id).map_err(BridgeError::Invalid)?;
         scope.jobs = preamble::jobs_brief(&jobs, agent);
+        scope.asked = self.asked_lines(project, author, thread, threads, context, &text);
         let body = preamble::render_with_risks(
             id,
             &scope,
@@ -1573,6 +1808,52 @@ impl KitchenBridge {
             }
         }
         Ok(sent)
+    }
+
+    /// Who asked for, and who is Accountable for, each task or epic a person's message names,
+    /// when that is someone else ([`crate::accountable::asked_lines`]). Best effort: a tracker
+    /// or file that can't be read leaves the lines out rather than holding the message.
+    fn asked_lines(
+        &self,
+        project: &Project,
+        author: &Author,
+        thread: &str,
+        threads: &crate::chat::Threads,
+        context: Option<&str>,
+        text: &str,
+    ) -> Vec<String> {
+        let text = format!("{}\n{text}", context.unwrap_or_default());
+        if !matches!(author.role, Role::Host | Role::Guest)
+            || !crate::accountable::names_a_bead(&text)
+        {
+            return Vec::new();
+        }
+        let dir = self.store.dir();
+        let read = || -> std::result::Result<Vec<String>, String> {
+            // The message doesn't wait long on a slow tracker: the line is a nicety.
+            let beads = crate::beads::list_within(self, project, Duration::from_secs(5))
+                .map_err(|e| e.to_string())?;
+            let chosen = crate::accountable::saved(dir, &project.id).map_err(|e| e.to_string())?;
+            let room = crate::room::HostRoom::load(dir, &project.id).map_err(|e| e.to_string())?;
+            let (members, names) = room
+                .map(|h| (h.room.members, h.room.member_names))
+                .unwrap_or_default();
+            let events = threads.load(thread).map_err(|e| e.to_string())?;
+            Ok(crate::accountable::asked_lines(
+                &text,
+                author,
+                &beads,
+                &chosen,
+                &self.host_author().name,
+                &members,
+                &names,
+                |id| crate::task_changes::message_author(&events, id),
+            ))
+        };
+        read().unwrap_or_else(|e| {
+            eprintln!("yoke: who asked for the tasks a message names: {e}");
+            Vec::new()
+        })
     }
 
     /// Ticket the desk directly. It never runs prompt recovery or the operational preamble.
@@ -1793,6 +2074,68 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// The reply files still in each slot, as `(slot, file)`.
+    pub(crate) fn left_replies(
+        &self,
+        project: &Project,
+        slots: &[String],
+    ) -> Result<Vec<(String, String)>> {
+        for slot in slots {
+            check_id(slot)?;
+        }
+        if slots.is_empty() {
+            return Ok(Vec::new());
+        }
+        let script = format!("set -- {}\n{LEFT_SCRIPT}", sh_join(slots));
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "listing replies: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(out
+            .stdout
+            .lines()
+            .filter_map(|line| {
+                let (slot, file) = line.split_once(' ')?;
+                (slots.iter().any(|s| s == slot) && parse_reply_name(slot, file).is_some())
+                    .then(|| (slot.to_string(), file.to_string()))
+            })
+            .collect())
+    }
+
+    /// Move reply files that were never shown into `~/.yoke/replies/late/`, each `(slot, file,
+    /// message)` with a `<file>.msg` naming the message it came for.
+    pub(crate) fn set_aside_late_replies(
+        &self,
+        project: &Project,
+        files: &[(String, String, String)],
+    ) -> Result<()> {
+        let mut args = Vec::new();
+        for (slot, file, message) in files {
+            check_id(message)?;
+            if parse_reply_name(slot, file).is_none() {
+                return Err(BridgeError::Invalid(format!(
+                    "not a reply file for {slot}: {file}"
+                )));
+            }
+            args.push(format!("{file}:{message}"));
+        }
+        if args.is_empty() {
+            return Ok(());
+        }
+        let script = format!("set -- {}\n{LATE_SCRIPT}", sh_join(&args));
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "moving late replies: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
     /// Finished files in the project's outbox on the sous's machine, by name.
     pub fn poll_outbox(&self, project: &Project) -> Result<Vec<Outgoing>> {
         check_id(&project.id)?;
@@ -1803,6 +2146,41 @@ impl KitchenBridge {
             .filter(|(f, _)| outbox_name(f))
             .map(|(file, text)| Outgoing { file, text })
             .collect())
+    }
+
+    /// Leave the sender of outbox file `file` a note beside it saying why Yoke holds it or didn't
+    /// send it: a sender that reads neither the chat nor a session's inbox, such as the project's
+    /// chief, otherwise sees only its file sit in `claimed/`. Nothing is written once the file has
+    /// left `claimed/`.
+    pub fn note_outbox(
+        &self,
+        project: &Project,
+        file: &str,
+        note: OutboxNote,
+        text: &str,
+    ) -> Result<()> {
+        check_id(&project.id)?;
+        if !outbox_name(file) {
+            return Err(BridgeError::Invalid(format!("not an outbox file: {file}")));
+        }
+        let kind = match note {
+            OutboxNote::Held => "held",
+            OutboxNote::Refused => "why",
+        };
+        let script = format!(
+            "set -- {} {} {kind} {}\n{OUTBOX_NOTE_SCRIPT}",
+            sh_quote(&project.id),
+            sh_quote(file),
+            sh_quote(text)
+        );
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "leaving an outbox note: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
     }
 
     /// Move posted outbox files into its `sent/` folder.
@@ -1928,6 +2306,64 @@ impl KitchenBridge {
             BridgeError::Unreachable(_) => BridgeError::Unreachable(host.into()),
             other => other,
         })
+    }
+
+    /// Whether the normal background connection reaches a worker Mac yet, and if not which
+    /// first-contact step is missing, with the address and host key name ssh checked it by.
+    pub(crate) fn worker_reach(
+        &self,
+        host: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<WorkerReach> {
+        self.no_guest()?;
+        if host == LOCAL {
+            return Err(BridgeError::Invalid("Choose another Mac.".into()));
+        }
+        let ssh = self.ssh_program();
+        fs::create_dir_all(&self.control_dir)?;
+        set_private(&self.control_dir);
+        let mut last = (host.to_string(), None::<String>);
+        let reached = self.ssh_resolving(host, timeout, &mut |address, alias, timeout| {
+            last = (address.to_string(), alias.map(str::to_string));
+            exec::run_until(
+                Spec {
+                    program: &ssh,
+                    args: &ssh_key_args(ssh_args(&self.control_dir, address), alias),
+                    cwd: Path::new("/"),
+                    path: &exec::path_for(&[&ssh]),
+                    stdin: Some("true\n"),
+                    timeout,
+                },
+                cancelled,
+            )
+            .map_err(|_| BridgeError::Failed("Yoke couldn't reach that Mac over SSH.".into()))?
+            .ok_or_else(|| BridgeError::Failed("Stopped.".into()))
+        });
+        let (address, alias) = last;
+        let step = match reached {
+            Ok(_) => ReachStep::Ready,
+            Err(e) if host_key_unconfirmed_error(&e) => ReachStep::HostKey,
+            Err(BridgeError::Unreachable(d)) if d.contains("Permission denied") => ReachStep::Login,
+            Err(BridgeError::Unreachable(_)) => ReachStep::Unreachable,
+            Err(e) => return Err(e),
+        };
+        Ok(WorkerReach {
+            step,
+            address,
+            alias,
+        })
+    }
+
+    /// The ssh program the bridge runs.
+    pub(crate) fn ssh_program(&self) -> String {
+        self.config
+            .lock()
+            .unwrap()
+            .tools
+            .ssh
+            .clone()
+            .unwrap_or_else(|| "/usr/bin/ssh".into())
     }
 
     /// The project's kitchen, discovering (and saving) it when not yet known.
@@ -2179,6 +2615,8 @@ pub fn scope_of(project: &Project, projects: &[Project]) -> preamble::Scope {
         share: None,
         library: None,
         jobs: None,
+        storage: Default::default(),
+        asked: Vec::new(),
     }
 }
 
@@ -2405,6 +2843,27 @@ done
 exit "$missing"
 "#;
 
+/// Each argument is a reply slot: prints `<slot> <file>` for each reply file still in it.
+const LEFT_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+for slot; do
+  for f in "$d/$slot".*.md "$d/$slot".md; do
+    if [ -f "$f" ]; then printf '%s %s\n' "$slot" "${f##*/}"; fi
+  done
+done
+"#;
+
+/// Each argument is `<file>:<message id>`: the file moves to `late/`, with a `<file>.msg` naming
+/// the message. One already gone is skipped.
+const LATE_SCRIPT: &str = r#"d="$HOME/.yoke/replies"
+mkdir -p "$d/late" || exit 1
+for pair; do
+  n=${pair%%:*}; id=${pair#*:}
+  [ -e "$d/$n" ] || continue
+  mv -f "$d/$n" "$d/late/$n" || exit 1
+  printf 'msg-%s\n' "$id" > "$d/late/$n.msg" || exit 1
+done
+"#;
+
 /// Each finished file is first claimed (renamed into `claimed/`), so what is read is what the
 /// ack moves even if the Concierge writes the same name again; that one waits for the next poll.
 /// Claimed files are printed until acked.
@@ -2432,6 +2891,17 @@ t=$(mktemp "$d/presence.json.XXXXXXXX") || exit 1
 printf '%s\n' "$1" > "$t" && mv -f "$t" "$d/presence.json" || { rm -f "$t"; exit 1; }
 "#;
 
+/// `set -- PROJECT FILE KIND TEXT`: leaves TEXT in `claimed/FILE.KIND` while FILE is still claimed
+/// there, replaced whole so its sender never reads half of it. The ack removes a `held` note and
+/// moves a `why` note into `sent/` with its file.
+const OUTBOX_NOTE_SCRIPT: &str = r#"c="$HOME/.yoke/outbox/$1/claimed"
+[ -e "$c/$2" ] || exit 0
+t=$(mktemp "$c/.note.XXXXXXXX") || exit 1
+printf '%s\n' "$4" > "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
+# An ack that moved the file meanwhile left nothing to clear this note.
+[ -e "$c/$2" ] || rm -f "$c/$2.$3"
+"#;
+
 /// After the files, `--` and then (file, message id) pairs: each sent file named there gets a
 /// `<file>.msg` beside it holding `msg-<id>`. A moved file loses any older note of its name.
 const OUTBOX_ACK_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; shift
@@ -2440,7 +2910,11 @@ while [ $# -gt 0 ] && [ "$1" != -- ]; do
   n=$1; shift
   [ -e "$d/claimed/$n" ] || continue
   mv -f "$d/claimed/$n" "$d/sent/$n" || exit 1
-  rm -f "$d/sent/$n.msg"
+  rm -f "$d/sent/$n.msg" "$d/sent/$n.why" "$d/claimed/$n.held"
+  # A note is only advice: one that won't move is dropped, never a reason to stop the ack.
+  if [ -e "$d/claimed/$n.why" ]; then
+    mv -f "$d/claimed/$n.why" "$d/sent/$n.why" 2>/dev/null || rm -f "$d/claimed/$n.why"
+  fi
 done
 [ $# -gt 0 ] && shift
 while [ $# -gt 1 ]; do
@@ -2488,6 +2962,11 @@ fn parse_resolved(stdout: &str) -> ToolPaths {
     t
 }
 
+/// A PATH that holds this Mac's `kitchen`, `bd`, `plow` and `ssh`, as its login shell finds them.
+pub fn local_tools_path() -> Result<String> {
+    resolve_tools_locally().map(|t| local_path(&t))
+}
+
 fn local_path(tools: &ToolPaths) -> String {
     let all: Vec<&str> = ["kitchen", "bd", "plow", "ssh"]
         .iter()
@@ -2497,7 +2976,9 @@ fn local_path(tools: &ToolPaths) -> String {
 }
 
 /// Load only PATH from a login shell; profiles cannot read the payload or keep SSH
-/// channels open through background children. On failure keep the inherited PATH.
+/// channels open through background children. On failure keep the inherited PATH. Either way,
+/// the usual tool folders follow it: a bare SSH PATH would start a kitchen supervisor that
+/// can't find tmux, and keeps that PATH for as long as it runs.
 fn login_script(script: &str) -> String {
     let capture = format!(
         "exec /bin/sh -c {}",
@@ -2522,8 +3003,12 @@ fn login_script(script: &str) -> String {
   trap - EXIT HUP INT TERM
 }}
 yoke_bridge_login_path
+for yoke_bridge_dir in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin; do
+  case ":$PATH:" in *":$yoke_bridge_dir:"*) ;; *) PATH=${{PATH:+$PATH:}}$yoke_bridge_dir ;; esac
+done
+export PATH
 unset -f yoke_bridge_login_path
-unset yoke_bridge_shell yoke_bridge_path_file yoke_bridge_path YOKE_BRIDGE_LOGIN_PATH_FILE
+unset yoke_bridge_shell yoke_bridge_path_file yoke_bridge_path yoke_bridge_dir YOKE_BRIDGE_LOGIN_PATH_FILE
 {script}"#,
         capture = sh_quote(&capture)
     )
@@ -2611,6 +3096,26 @@ exit "$rc"
 "#,
         plain = remote_script(cwd, argv),
     )
+}
+
+/// Which first-contact step a worker Mac still needs before Yoke's background calls reach it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReachStep {
+    Ready,
+    /// ssh refused the Mac's host key: none saved for it, or a different one.
+    HostKey,
+    /// The Mac answered but doesn't let this Mac's SSH key log in.
+    Login,
+    Unreachable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerReach {
+    pub step: ReachStep,
+    /// The address ssh dialled (a short name may have become `<name>.local`).
+    pub address: String,
+    /// The `HostKeyAlias` Yoke gave ssh for it, if any.
+    pub alias: Option<String>,
 }
 
 /// One ssh run at an address, with the host key alias to check it under, within a timeout.
@@ -2799,7 +3304,7 @@ fn parse_replies(id: &str, stdout: &str) -> Vec<Reply> {
     out
 }
 
-fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
+pub(crate) fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
     #[derive(Deserialize)]
     struct Ls {
         kitchens: Vec<KitchenInfo>,
@@ -2811,7 +3316,7 @@ fn parse_kitchens(stdout: &str) -> Result<Vec<KitchenInfo>> {
 
 /// The usage rows of a `kitchen status`, each under the account `saved` gives for kitchen's name
 /// of it, else that name.
-fn parse_usage(
+pub(crate) fn parse_usage(
     stdout: &str,
     saved: &BTreeMap<String, String>,
 ) -> Vec<(Option<String>, serde_json::Value)> {
@@ -2853,12 +3358,42 @@ pub(crate) fn parse_status(stdout: &str) -> Result<KitchenStatus> {
         kitchen_id: String,
         agents: Vec<AgentState>,
     }
-    serde_json::from_str::<St>(stdout)
-        .map(|s| KitchenStatus {
-            kitchen_id: s.kitchen_id,
-            agents: s.agents,
-        })
-        .map_err(|e| BridgeError::Parse(format!("kitchen status: {e}")))
+    let parse = |e: serde_json::Error| BridgeError::Parse(format!("kitchen status: {e}"));
+    let raw: serde_json::Value = serde_json::from_str(stdout).map_err(parse)?;
+    let mut s = St::deserialize(&raw).map_err(parse)?;
+    let rows = raw["agents"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for (a, row) in s.agents.iter_mut().zip(rows) {
+        if a.state == "paused" && a.paused.is_none() {
+            a.paused = window_used_up(&row["rate_limits"]);
+        }
+    }
+    Ok(KitchenStatus {
+        kitchen_id: s.kitchen_id,
+        agents: s.agents,
+    })
+}
+
+/// Plain `kitchen status` says an agent is paused but not why: only `--full` carries the reason,
+/// in an output many megabytes long. It does carry the agent's plan windows, so a paused agent
+/// with one used up is read as paused on that limit, in the words its CLI uses.
+fn window_used_up(rate_limits: &serde_json::Value) -> Option<String> {
+    let (window, _) = rate_limits.as_object()?.iter().find(|(_, w)| {
+        w["used_percentage"]
+            .as_f64()
+            .is_some_and(|used| used >= 100.0)
+    })?;
+    let name = match window.as_str() {
+        "five_hour" => "5-hour".to_string(),
+        "seven_day" => "weekly".to_string(),
+        other => match other.strip_prefix("seven_day_") {
+            Some(model) => format!("weekly {model}"),
+            None => other.replace('_', " "),
+        },
+    };
+    Some(format!("rate_limit: You've hit your {name} limit"))
 }
 
 /// The script a remote login shell runs (fed on stdin) to save `bytes` to a
@@ -3137,6 +3672,75 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn outbox_notes_sit_beside_a_claimed_file_and_go_with_it() {
+        let home = tempfile::tempdir().unwrap();
+        let d = home.path().join(".yoke/outbox").join(ID);
+        fs::create_dir_all(d.join("sent")).unwrap();
+        let sh = |script: String| {
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .env_clear()
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let poll = || parse_files(&sh(format!("set -- {ID}\n{OUTBOX_POLL_SCRIPT}")));
+        let note = |file: &str, kind: &str, text: &str| {
+            sh(format!(
+                "set -- {ID} {file} {kind} {}\n{OUTBOX_NOTE_SCRIPT}",
+                sh_quote(text)
+            ))
+        };
+        let ack = |file: &str| sh(format!("set -- {ID} {file}\n{OUTBOX_ACK_SCRIPT}"));
+        fs::write(d.join("a.md"), "post").unwrap();
+        fs::write(d.join("sent/c.md.why"), "an older c.md's reason").unwrap();
+        fs::write(d.join("c.md"), "again").unwrap();
+        assert_eq!(poll().len(), 2);
+        // A file that isn't claimed gets no note.
+        note("b.md", "why", "nobody wrote this");
+        assert!(!d.join("claimed/b.md.why").exists());
+        note("a.md", "held", "held for now");
+        note("a.md", "why", "not sent");
+        assert_eq!(
+            fs::read_to_string(d.join("claimed/a.md.held")).unwrap(),
+            "held for now\n"
+        );
+        // A note is never read as a post.
+        assert_eq!(
+            poll(),
+            [
+                ("a.md".into(), "post".into()),
+                ("c.md".into(), "again".into())
+            ]
+        );
+        ack("a.md");
+        assert!(!d.join("claimed/a.md.held").exists(), "a hold ends with it");
+        assert_eq!(
+            fs::read_to_string(d.join("sent/a.md.why")).unwrap(),
+            "not sent\n"
+        );
+        ack("c.md");
+        assert!(!d.join("sent/c.md.why").exists(), "an older reason goes");
+        // A note that can't be moved is dropped, and the ack still succeeds.
+        fs::write(d.join("e.md"), "last").unwrap();
+        poll();
+        note("e.md", "why", "not sent");
+        // A folder in the way, with one of the same name inside, makes the move fail.
+        fs::create_dir_all(d.join("sent/e.md.why/e.md.why/x")).unwrap();
+        ack("e.md");
+        assert!(d.join("sent/e.md").exists());
+        assert!(!d.join("claimed/e.md.why").exists());
+        let left: Vec<_> = fs::read_dir(d.join("claimed"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
     fn presence_for_agents_replaces_the_whole_file_and_leaves_no_temporary_one() {
         let home = tempfile::tempdir().unwrap();
         let write = |json: &str| {
@@ -3237,6 +3841,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn plain_status_reads_a_paused_agent_with_a_used_up_window_as_limit_paused() {
+        // As this Mac's Kitchen printed it: paused, with no reason, and its week used up.
+        let plain = include_str!("../../test-fixtures/kitchen-status-plain.json");
+        let st = parse_status(plain).unwrap();
+        let reasons: Vec<_> = (st.agents.iter())
+            .map(|a| (a.name.as_str(), a.paused.as_deref()))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                ("iris", Some("rate_limit: You've hit your weekly limit")),
+                ("sous", None)
+            ]
+        );
+        assert!(crate::limit_move::is_limit_pause(
+            st.agents[0].paused.as_deref().unwrap()
+        ));
+        let paused = |limits: &str| {
+            parse_status(&format!(
+                r#"{{"agents":[{{"name":"a","state":"paused","rate_limits":{limits}}}]}}"#
+            ))
+            .unwrap()
+            .agents[0]
+                .paused
+                .clone()
+        };
+        assert_eq!(
+            paused(r#"{"five_hour":{"used_percentage":100},"seven_day":{"used_percentage":60}}"#)
+                .as_deref(),
+            Some("rate_limit: You've hit your 5-hour limit")
+        );
+        // Paused with room left on every window: not a limit Yoke can name.
+        assert_eq!(paused(r#"{"seven_day":{"used_percentage":99}}"#), None);
+        assert_eq!(paused("null"), None);
+        // Kitchen's own reason, when it gives one, wins; an agent at 100% that isn't paused has none.
+        let st = parse_status(
+            r#"{"agents":[{"name":"a","state":"paused","paused":"billing_error: low","rate_limits":{"seven_day":{"used_percentage":100}}},{"name":"b","state":"busy","rate_limits":{"seven_day":{"used_percentage":100}}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(st.agents[0].paused.as_deref(), Some("billing_error: low"));
+        assert_eq!(st.agents[1].paused, None);
+    }
+
+    #[test]
     fn a_pause_reason_that_isnt_text_keeps_the_row() {
         let st = parse_status(
             r#"{"agents":[{"name":"a","state":"paused","paused":{"kind":"rate_limit"}},{"name":"b","state":"paused","paused":true},{"name":"c","state":"idle","paused":false}]}"#,
@@ -3278,6 +3926,35 @@ pub(crate) mod tests {
         assert!(parse_usage("not json", &saved).is_empty());
     }
 
+    #[test]
+    fn the_rigs_call_log_keeps_each_call_whole_when_calls_run_at_once() {
+        let rig = Rig::new();
+        let kitchen = rig.dir.path().join("kitchen");
+        let runs: Vec<_> = (0..60)
+            .map(|i| {
+                std::process::Command::new(&kitchen)
+                    .args(["peek", "eng1", "--lines", "40", &format!("call-{i}")])
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for mut r in runs {
+            r.wait().unwrap();
+        }
+        let mut calls = rig.calls();
+        calls.sort();
+        let mut want: Vec<Vec<String>> = (0..60)
+            .map(|i| {
+                ["peek", "eng1", "--lines", "40", &format!("call-{i}")]
+                    .map(String::from)
+                    .to_vec()
+            })
+            .collect();
+        want.sort();
+        assert_eq!(calls, want);
+    }
+
     /// Every SSH invocation is handled by this private script, including failures.
     pub(crate) fn mdns_rig() -> Rig {
         use std::os::unix::fs::PermissionsExt;
@@ -3309,6 +3986,27 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
 "#, root = sh_quote(d.to_str().unwrap()))).unwrap();
         fs::set_permissions(d.join("ssh"), fs::Permissions::from_mode(0o755)).unwrap();
         rig
+    }
+
+    #[test]
+    fn a_tests_kitchen_cases_answer_first_and_hand_every_other_call_on() {
+        let rig = Rig::new();
+        rig.kitchen_cases("  ls) echo 'from the test' ;;\n  move) exit 3 ;;\n  status) exit 99 ;;");
+        let run = |args: &[&str]| {
+            std::process::Command::new(rig.dir.path().join("kitchen"))
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let ls = run(&["ls"]);
+        assert_eq!(String::from_utf8_lossy(&ls.stdout), "from the test\n");
+        assert_eq!(run(&["move", "--help"]).status.code(), Some(3));
+        let status = run(&["status"]);
+        assert!(status.status.success());
+        assert!(String::from_utf8_lossy(&status.stdout).contains("\"agents\""));
+        assert!(fs::read_to_string(rig.dir.path().join("kitchen.log"))
+            .unwrap()
+            .contains("move"));
     }
 
     /// The mDNS rig's stand-in host finds the rig's own runtimes even when the outer login
@@ -3781,8 +4479,12 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
                 "kitchen",
                 format!(
                     r#"#!/bin/sh
-for a; do printf '%s\0' "$a"; done >> {log}
-printf '\036' >> {log}
+# Each call goes in with one write, so calls running at once can't interleave their records.
+rec=$(mktemp "${{TMPDIR:-/tmp}}/rig-call.XXXXXX")
+for a; do printf '%s\0' "$a"; done > "$rec"
+printf '\036' >> "$rec"
+cat "$rec" >> {log}
+rm -f "$rec"
 # An `old-kitchen` file makes it one that predates per-cook instructions.
 if [ -e {dir}/old-kitchen ]; then
   case " $* " in
@@ -3802,6 +4504,8 @@ if [ "$1" = ticket ]; then
   [ -e {dir}/ticket-disconnect ] && exit 255
   [ -e {dir}/ticket-fails ] && {{ cat {dir}/ticket-fails >&2; exit 1; }}
 fi
+# A `kitchen-hook` script (`Rig::kitchen_cases`) answers first; its exit 99 hands the call on.
+if [ -e {dir}/kitchen-hook ]; then sh {dir}/kitchen-hook "$@"; rc=$?; [ $rc -eq 99 ] || exit $rc; fi
 case "$1" in
   instructions) cat {dir}/instructions.json 2>/dev/null || echo '{{"instructions":null}}' ;;
   ls) echo '{{"kitchens":[{{"id":"i0","name":"old","cwd":"/old","running":false}},{{"id":"i1","name":"chef","cwd":"/work/chef","running":true}}]}}' ;;
@@ -3809,6 +4513,11 @@ case "$1" in
   hire) case "$*" in
       *--help*) if [ -e {dir}/kitchen-accounts ]; then echo '      --account <ACCOUNT>  Run a Claude cook under a kitchen.json account'; fi ;;
       *failhire*) echo "no running kitchen" >&2; exit 1 ;;
+    esac ;;
+  # A `kitchen-move` file (and no earlier `move` case) makes it a kitchen with `move --account`.
+  move) case "$*" in
+      *--help*) if [ -e {dir}/kitchen-move-fails ]; then exit 1; fi
+        if [ -e {dir}/kitchen-move ]; then echo '      --account <ACCOUNT>  Switch the agent to a kitchen.json account'; fi ;;
     esac ;;
   # A `ticket-reply-unreadable` file makes ticket queue the message, then fail reading the reply.
   # A `ticket-refused` file holds an error kitchen prints before it queues anything.
@@ -3830,8 +4539,15 @@ case "$1" in
   # A `list-delay` file holds how many seconds `list` takes, like bd on a loaded Mac.
   # A `show.json` file is what `show` prints.
   show) [ -e {dir}/show.json ] && exec cat {dir}/show.json ;;
-  # A `comments-<id>.json` file is what `comments <id>` prints.
-  comments) [ -e {dir}/comments-$2.json ] && exec cat {dir}/comments-$2.json ;;
+  # A `comments-<id>.json` file is what `comments <id>` prints. Each read is also a line in
+  # comments.log, which reads running at once can't interleave. A `comments-together` file makes
+  # each one wait, up to 5 s, until another is reading too, and leave `comments-alone` if none came.
+  comments) echo "$2" >> {dir}/comments.log
+    if [ -e {dir}/comments-together ]; then : > {dir}/reading-$2; i=0
+      while [ "$(ls {dir} | grep -c '^reading-')" -lt 2 ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+      [ $i -lt 50 ] || : > {dir}/comments-alone
+    fi
+    [ -e {dir}/comments-$2.json ] && exec cat {dir}/comments-$2.json ;;
   list) [ -e {dir}/list-delay ] && sleep "$(cat {dir}/list-delay)"
     [ -e {dir}/list.json ] && exec cat {dir}/list.json
     pwd; echo '[{{"id":"r-1","title":"Remote bead","status":"in_progress","issue_type":"task"}}]' ;;
@@ -3890,6 +4606,18 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
 
         pub(crate) fn review_replies(&self) {
             self.bridge.config.lock().unwrap().no_reply_review = false;
+        }
+
+        /// Arms of a `case "$1" in` the fake kitchen tries before its own, so a test overrides a
+        /// subcommand without editing the script. A call no arm matches, or one whose arm ends in
+        /// `exit 99`, goes on to the rig's own arms. `$(dirname "$0")` is the rig's folder. Each
+        /// call replaces the earlier arms.
+        pub(crate) fn kitchen_cases(&self, arms: &str) {
+            fs::write(
+                self.dir.path().join("kitchen-hook"),
+                format!("case \"$1\" in\n{arms}\n  *) exit 99 ;;\nesac\n"),
+            )
+            .unwrap();
         }
 
         /// Run the fake ssh and kitchen once. macOS checks a newly written script the first time
@@ -4262,7 +4990,15 @@ esac
                 )
                 .unwrap();
             assert!(out.success(), "profile exit {code}: {out:?}");
-            assert_eq!(out.stdout, "/usr/bin:/bin", "profile exit {code}");
+            // The tool folders follow the inherited PATH, which stays first.
+            assert_eq!(
+                out.stdout,
+                format!(
+                    "/usr/bin:/bin:{}/.local/bin:/opt/homebrew/bin:/usr/local/bin",
+                    rig.dir.path().display()
+                ),
+                "profile exit {code}"
+            );
         }
     }
 
@@ -4280,6 +5016,41 @@ esac
         assert_eq!(
             rig.bridge.status(&project).unwrap().sous().unwrap().state,
             "idle"
+        );
+    }
+
+    #[test]
+    fn remote_calls_add_the_tool_folders_after_the_login_path_even_when_it_fails() {
+        let rig = Rig::new();
+        let home = rig.dir.path();
+        let h = home.to_str().unwrap();
+        // The bare PATH sshd gives a command, as the iMac's supervisor had on 2026-12-20.
+        fs::write(
+            home.join("ssh"),
+            format!(
+                "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nHOME={h} ZDOTDIR={h} SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin exec /bin/sh -c \"$1\"\n",
+                h = sh_quote(h)
+            ),
+        )
+        .unwrap();
+        let path = |profile: &str| {
+            fs::write(home.join(".zprofile"), profile).unwrap();
+            let out = rig
+                .bridge
+                .ssh("box", "printf '%s' \"$PATH\"", Duration::from_secs(10))
+                .unwrap();
+            assert!(out.success(), "{}", out.stderr);
+            out.stdout
+        };
+        assert_eq!(
+            path("exit 3\n"),
+            format!(
+                "/usr/bin:/bin:/usr/sbin:/sbin:{h}/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+            )
+        );
+        assert_eq!(
+            path("export PATH=/opt/homebrew/bin:/login/bin\n"),
+            format!("/opt/homebrew/bin:/login/bin:{h}/.local/bin:/usr/local/bin")
         );
     }
 
@@ -4431,6 +5202,21 @@ esac
         for host in [LOCAL, "box"] {
             let rig = Rig::new();
             let p = rig.project(host, "chef", "/work/chef");
+            let store = rig.bridge.store();
+            store
+                .registry(
+                    &p.id,
+                    Some(crate::registry::Edit {
+                        revision: 0,
+                        repositories: vec!["team/site".into()],
+                    }),
+                )
+                .unwrap();
+            crate::room::HostRoom::new(
+                store.dir(),
+                crate::room::new_room(&p.id, "https://relay.test", "abc123", "org", 0),
+            )
+            .unwrap();
             let sent = rig
                 .bridge
                 .send_to_sous(&p, "it's $HOME `x`\nline two")
@@ -4446,11 +5232,65 @@ esac
             let body = &argv[5];
             assert!(body.contains(&format!("~/.yoke/replies/{}.md", sent.message_id)));
             assert!(body.contains("from Pat"));
+            assert!(body.contains(&format!("Yoke project ID {}, room abc123", p.id)));
+            assert!(body.contains("team/site"));
             assert!(
                 body.ends_with("it's $HOME `x`\nline two\n"),
                 "host {host}: {body:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_ticket_naming_a_task_someone_else_asked_for_says_who_asked() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        fs::write(
+            rig.dir.path().join("list.json"),
+            r#"[{"id":"yoke-ex1","title":"Export","status":"open","issue_type":"task","description":"From msg-01ANA: a CSV."}]"#,
+        )
+        .unwrap();
+        let ana = Author::guest("ana", "Ana");
+        // Ana is an admitted Owner of the project's room.
+        let mut room = crate::room::new_room(&p.id, "https://relay.invalid", "r1", "org", 0);
+        room.members.push(crate::room::Member {
+            id: "ana".into(),
+            name: "Ana".into(),
+            admitted: true,
+            role: crate::room::RoomRole::Owner,
+            ..Default::default()
+        });
+        crate::room::HostRoom::new(rig.bridge.store().dir(), room).unwrap();
+        let asked: crate::chat::Event = serde_json::from_value(serde_json::json!({
+            "type": "sent", "id": "01ANA", "at": 1, "text": "Make the export a CSV",
+            "to": p.id, "label": "chef", "author": ana,
+        }))
+        .unwrap();
+        // As the window's send recorded Ana's message, in the project's thread.
+        let file = rig.bridge.store().dir().join("threads");
+        fs::create_dir_all(&file).unwrap();
+        fs::write(
+            file.join(format!("{}.jsonl", p.id)),
+            format!("{}\n", serde_json::to_string(&asked).unwrap()),
+        )
+        .unwrap();
+        let send = |text: &str, author: &Author| {
+            rig.bridge
+                .send_ticket_with_id(&p, "sous", text, None, author, &store::new_id())
+                .map(|_| rig.calls().iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone())
+                .unwrap()
+        };
+        let line = "  - task-ex1 was asked for by Ana in msg-01ANA; Ana is Accountable.\n";
+        let body = send("Make task-ex1 a PDF", &rig.bridge.host_author());
+        assert!(body.contains(line), "{body}");
+        // Ana asked for it and is Accountable: nothing to tell her own ticket.
+        assert!(!send("Make task-ex1 a TSV", &ana).contains("Who asked for the work"));
+        // A tracker that can't be read leaves the line out; the message still goes.
+        fs::write(rig.dir.path().join("list.json"), "not json").unwrap();
+        let body = send("Make task-ex1 a PDF", &rig.bridge.host_author());
+        assert!(body.contains("Make task-ex1 a PDF") && !body.contains("Who asked for the work"));
     }
 
     #[test]
@@ -4513,6 +5353,33 @@ esac
         assert_eq!(rig.calls().len(), before, "nothing reached the swarm");
     }
 
+    /// `ticket` with the minute it was rendered in (`said::stamp`, in the memory trailer) blanked,
+    /// so two tickets sent on either side of a minute boundary compare equal.
+    fn without_minute(ticket: &str) -> String {
+        regex::Regex::new(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
+            .unwrap()
+            .replace_all(ticket, "MINUTE")
+            .into_owned()
+    }
+
+    #[test]
+    fn without_minute_blanks_only_the_rendered_minute() {
+        let at = |ms| {
+            format!(
+                "(said by Pat, {}, yoke message 01JOBS) on 2026-12-19",
+                crate::said::stamp(ms)
+            )
+        };
+        // 2026-12-19 21:13:59 and 21:14:00 UTC: the two sides of the boundary the queue run hit.
+        let (before, after) = (at(1_797_714_839_000), at(1_797_714_840_000));
+        assert_ne!(before, after);
+        assert_eq!(without_minute(&before), without_minute(&after));
+        assert_eq!(
+            without_minute(&before),
+            "(said by Pat, MINUTE, yoke message 01JOBS) on 2026-12-19"
+        );
+    }
+
     #[test]
     fn a_project_without_jobs_sends_the_same_ticket_as_before() {
         let rig = Rig::new();
@@ -4522,7 +5389,8 @@ esac
             rig.bridge
                 .send_ticket_with_id(&p, agent, "hi", None, &rig.bridge.host_author(), "01JOBS")
                 .unwrap();
-            rig.calls().iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone()
+            let ticket = rig.calls().iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone();
+            without_minute(&ticket)
         };
         let none = [send("sous"), send("ash")];
         // A job that's off here, and one that's on in another project, change nothing.
@@ -4646,6 +5514,72 @@ esac
                     "{host} {role:?}: {body}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn an_invited_persons_image_reaches_the_agent_as_a_file_it_can_read() {
+        let image = "![Inbox mockup](data:image/png;base64,aGVsbG8=)";
+        let text = format!("Here are the mockups\n\n{image}");
+        for role in [Role::Guest, Role::Host] {
+            let rig = Rig::new();
+            let p = rig.project(LOCAL, "chef", "/work/chef");
+            let author = Author {
+                role,
+                name: "Mark".into(),
+                ..Author::default()
+            };
+            rig.bridge
+                .send_ticket_with_id(&p, "sous", &text, None, &author, &store::new_id())
+                .unwrap();
+            let calls = rig.calls();
+            let body = &calls.iter().find(|c| c[0] == "ticket").unwrap()[5];
+            assert!(
+                !body.contains("aGVsbG8="),
+                "{role:?}: no image bytes in a ticket"
+            );
+            let listed: Vec<&str> = body
+                .lines()
+                .skip_while(|l| *l != "Attached:")
+                .skip(1)
+                .take_while(|l| l.starts_with("- "))
+                .map(|l| &l[2..])
+                .collect();
+            if role == Role::Guest {
+                assert_eq!(listed.len(), 1, "{body}");
+                assert_eq!(std::fs::read(listed[0]).unwrap(), b"hello");
+                let _ = std::fs::remove_file(listed[0]);
+            } else {
+                // A host's picture is already a file on this Mac, listed by the composer.
+                assert!(listed.is_empty(), "{body}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_invited_persons_image_that_cant_be_kept_stops_the_message_and_says_so() {
+        for host in [LOCAL, "box"] {
+            let rig = Rig::new();
+            let p = rig.project(host, "chef", "/work/chef");
+            let guest = Author {
+                role: Role::Guest,
+                name: "Mark".into(),
+                ..Author::default()
+            };
+            // Base64 of a length no picture has: drawn as an image, but holding no bytes.
+            let text = "Mockups\n\n![Torn](data:image/png;base64,abcde)";
+            let error = rig
+                .bridge
+                .send_ticket_with_id(&p, "sous", text, None, &guest, &store::new_id())
+                .unwrap_err();
+            assert!(
+                matches!(&error, BridgeError::Refused(m) if m.contains("couldn't pass your image on")),
+                "{host}: {error:?}"
+            );
+            assert!(
+                !rig.calls().iter().any(|c| c[0] == "ticket"),
+                "{host}: no ticket"
+            );
         }
     }
 
@@ -5646,6 +6580,194 @@ esac
         fs::create_dir(&file).unwrap();
         assert!(b.set_ai_enabled(false).is_err());
         assert!(!b.config().no_ai_enabled);
+    }
+
+    #[test]
+    fn agent_sessions_count_by_default_and_turning_them_off_deletes_what_was_kept() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().no_agent_sessions);
+        let kept = bridge.store().dir().join(crate::agent_sessions::FILE);
+        fs::write(&kept, "{}").unwrap();
+        assert!(!bridge.set_agent_sessions(false).unwrap());
+        assert!(bridge.store().load_config().unwrap().no_agent_sessions);
+        assert!(!kept.exists());
+        assert!(bridge.set_agent_sessions(true).unwrap());
+        assert!(!bridge.store().load_config().unwrap().no_agent_sessions);
+    }
+
+    #[test]
+    fn the_builder_index_switch_defaults_off_and_is_saved() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        let keys = builder_index::tests::Fake::default();
+        assert!(!bridge.config().builder_index, "off by default");
+        assert!(!bridge.store().load_config().unwrap().builder_index);
+        assert!(bridge.set_builder_index(true, &keys).unwrap());
+        assert!(bridge.config().builder_index);
+        assert!(bridge.store().load_config().unwrap().builder_index);
+        assert!(!bridge.set_builder_index(false, &keys).unwrap());
+        assert!(!bridge.store().load_config().unwrap().builder_index);
+    }
+
+    #[test]
+    fn builder_index_consent_needs_the_switch_the_username_and_the_key() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        let keys = builder_index::tests::Fake::default();
+        let ready = || builder_index::ready(&bridge.store().load_config().unwrap(), &keys);
+
+        // Switched on before any account: no consent.
+        bridge.set_builder_index(true, &keys).unwrap();
+        assert_eq!(ready(), Err(builder_index::Skip::NoConsent));
+        // A username alone isn't enough.
+        bridge.set_builder_index_account("ada", "", &keys).unwrap();
+        assert_eq!(ready(), Err(builder_index::Skip::NoConsent));
+        assert_eq!(
+            bridge
+                .store()
+                .load_config()
+                .unwrap()
+                .builder_index_consented_at,
+            None
+        );
+        // Saving the key while it's on completes the set.
+        bridge
+            .set_builder_index_account("ada", "bi_fake_key_1", &keys)
+            .unwrap();
+        assert_eq!(ready(), Ok(()));
+        assert_eq!(keys.key.lock().unwrap().as_deref(), Some("bi_fake_key_1"));
+
+        // Off withdraws consent; on again, with both saved, gives it again.
+        bridge.set_builder_index(false, &keys).unwrap();
+        assert_eq!(
+            bridge
+                .store()
+                .load_config()
+                .unwrap()
+                .builder_index_consented_at,
+            None
+        );
+        assert_eq!(ready(), Err(builder_index::Skip::Off));
+        bridge.set_builder_index(true, &keys).unwrap();
+        assert_eq!(ready(), Ok(()));
+
+        // With the switch on and a key saved, saving another username is the person's own act
+        // that completes the set: consent is recorded for it.
+        bridge.set_builder_index_account("lin", "", &keys).unwrap();
+        let saved = bridge.store().load_config().unwrap();
+        assert_eq!(saved.builder_index_username.as_deref(), Some("lin"));
+        assert!(saved.builder_index_consented_at.is_some());
+        assert_eq!(ready(), Ok(()));
+
+        // Saving while off gives no consent; the empty key field keeps the saved key.
+        bridge.set_builder_index(false, &keys).unwrap();
+        bridge
+            .set_builder_index_account("grace", "", &keys)
+            .unwrap();
+        assert_eq!(keys.key.lock().unwrap().as_deref(), Some("bi_fake_key_1"));
+        let saved = bridge.store().load_config().unwrap();
+        assert_eq!(saved.builder_index_username.as_deref(), Some("grace"));
+        assert_eq!(saved.builder_index_consented_at, None);
+    }
+
+    #[test]
+    fn the_builder_index_key_never_reaches_the_config_file() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        let keys = builder_index::tests::Fake::default();
+        bridge.set_builder_index(true, &keys).unwrap();
+        bridge
+            .set_builder_index_account(" ada ", " bi_fake_secret_9 ", &keys)
+            .unwrap();
+        let text = std::fs::read_to_string(bridge.store().dir().join("config.json")).unwrap();
+        assert!(!text.contains("bi_fake_secret_9"), "{text}");
+        assert!(
+            text.contains("\"builder_index_username\": \"ada\""),
+            "{text}"
+        );
+        assert_eq!(
+            keys.key.lock().unwrap().as_deref(),
+            Some("bi_fake_secret_9")
+        );
+    }
+
+    #[test]
+    fn a_bad_builder_index_account_saves_nothing() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        let keys = builder_index::tests::Fake::default();
+        assert!(bridge
+            .set_builder_index_account("", "bi_fake_key", &keys)
+            .is_err());
+        assert!(bridge
+            .set_builder_index_account("ada", "bi fake key", &keys)
+            .is_err());
+        assert_eq!(*keys.key.lock().unwrap(), None);
+        assert_eq!(
+            bridge.store().load_config().unwrap().builder_index_username,
+            None
+        );
+
+        // A Keychain that refuses the key leaves the username unsaved too.
+        let broken = builder_index::tests::Fake {
+            broken: true,
+            ..Default::default()
+        };
+        let e = bridge
+            .set_builder_index_account("ada", "bi_fake_key", &broken)
+            .unwrap_err()
+            .to_string();
+        assert!(!e.contains("bi_fake_key"), "{e}");
+        assert_eq!(
+            bridge.store().load_config().unwrap().builder_index_username,
+            None
+        );
+    }
+
+    #[test]
+    fn forgetting_builder_index_deletes_the_key_and_resets_the_account() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        let keys = builder_index::tests::Fake::default();
+        bridge.set_builder_index(true, &keys).unwrap();
+        bridge
+            .set_builder_index_account("ada", "bi_fake_key", &keys)
+            .unwrap();
+        assert_eq!(builder_index::ready(&bridge.config(), &keys), Ok(()));
+
+        // A Keychain that can't delete the key forgets nothing.
+        let broken = builder_index::tests::Fake {
+            broken: true,
+            ..Default::default()
+        };
+        assert!(bridge.forget_builder_index(&broken).is_err());
+        assert_eq!(
+            bridge.config().builder_index_username.as_deref(),
+            Some("ada")
+        );
+
+        bridge.forget_builder_index(&keys).unwrap();
+        assert_eq!(*keys.key.lock().unwrap(), None);
+        let saved = bridge.store().load_config().unwrap();
+        assert!(!saved.builder_index);
+        assert_eq!(saved.builder_index_username, None);
+        assert_eq!(saved.builder_index_consented_at, None);
+        assert_eq!(
+            builder_index::ready(&saved, &keys),
+            Err(builder_index::Skip::Off)
+        );
+    }
+
+    #[test]
+    fn moving_paused_agents_defaults_off_and_is_saved() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().move_paused);
+        assert!(bridge.set_move_paused(true).unwrap());
+        assert!(bridge.store().load_config().unwrap().move_paused);
+        assert!(!bridge.set_move_paused(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().move_paused);
     }
 
     #[test]

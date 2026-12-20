@@ -76,6 +76,22 @@ pub struct Item {
     /// file's name is shown as it is. Older entries have no record of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) titled: bool,
+    /// Who in a room added it, as the host knew them then. None for an item added on this Mac,
+    /// or over a room before adders were kept: a Team lead may change neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) room_adder: Option<RoomAdder>,
+    /// In the host's answer to a Team lead: they may change or remove this item. The host sets it
+    /// on each answer from [`RoomAdder`]; the Library's own files never hold it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) lead_edit: bool,
+}
+
+/// The member who added a Library item over a room.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RoomAdder {
+    pub member: String,
+    /// They were an Owner when they added it.
+    pub owner: bool,
 }
 
 impl Item {
@@ -94,6 +110,8 @@ impl Item {
             inline_text: kind == Kind::Text && !from_room,
             host_added: !from_room,
             titled: false,
+            room_adder: None,
+            lead_edit: false,
         }
     }
 
@@ -103,6 +121,23 @@ impl Item {
         }
         self.excerpt = url.to_string();
         self.url = Some(url.to_string());
+    }
+}
+
+/// An item as the window lists it: with whether Open hands its file to its default app on this
+/// Mac ([`Library::openable`]), so the window offers Open only where it works.
+#[derive(Serialize, Debug)]
+pub struct Shown {
+    #[serde(flatten)]
+    pub item: Item,
+    pub opens: bool,
+}
+
+impl Item {
+    /// The item for the window. `host`: the Library is this Mac's; a guest's never opens a file.
+    pub fn shown(self, host: bool) -> Shown {
+        let opens = host && self.file.as_deref().is_some_and(opens_file);
+        Shown { item: self, opens }
     }
 }
 
@@ -363,7 +398,7 @@ impl Library {
     }
 
     pub fn add(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
-        self.add_item(new, by, now, false, &|| Ok(true))
+        self.add_item(new, by, now, None, &|| Ok(true))
     }
 
     /// `add` to project `project`'s Library, refused once Forget has removed the project. The file
@@ -377,25 +412,51 @@ impl Library {
         now: u64,
     ) -> io::Result<Item> {
         let still = || in_yoke(store, project);
-        Self::of(store.dir(), project)?.add_item(new, by, now, false, &still)
+        Self::of(store.dir(), project)?.add_item(new, by, now, None, &still)
     }
 
-    /// `add_for`, for an item an invited person added from a room.
+    /// `add_for`, for an item `adder`, an invited person, added from a room.
     pub(crate) fn add_from_room_for(
         store_dir: &Path,
         project: &str,
         new: NewItem,
         by: &str,
+        adder: RoomAdder,
         now: u64,
     ) -> io::Result<Item> {
         let store = Store::new(store_dir.to_path_buf());
         let still = || in_yoke(&store, project);
-        Self::of(store_dir, project)?.add_item(new, by, now, true, &still)
+        let lib = Self::of(store_dir, project)?;
+        lib.add_item(new, by, now, Some(adder), &still)
     }
 
     #[cfg(test)]
     pub(crate) fn add_from_room(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
-        self.add_item(new, by, now, true, &|| Ok(true))
+        let adder = RoomAdder {
+            member: by.into(),
+            owner: false,
+        };
+        self.add_from_room_as(new, by, adder, now)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_from_room_as(
+        &self,
+        new: NewItem,
+        by: &str,
+        adder: RoomAdder,
+        now: u64,
+    ) -> io::Result<Item> {
+        self.add_item(new, by, now, Some(adder), &|| Ok(true))
+    }
+
+    /// Who in a room added `item`, listed or removed; None when it wasn't added over a room or
+    /// its adder wasn't kept.
+    pub(crate) fn room_adder(&self, item: &str) -> io::Result<Option<RoomAdder>> {
+        let index = self.read()?;
+        let removed = index.removed.iter().map(|r| &r.item);
+        let found = index.items.iter().chain(removed).find(|i| i.id == item);
+        Ok(found.ok_or_else(|| not_found(item))?.room_adder.clone())
     }
 
     fn add_item(
@@ -403,13 +464,14 @@ impl Library {
         new: NewItem,
         by: &str,
         now: u64,
-        from_room: bool,
+        room_adder: Option<RoomAdder>,
         still: &dyn Fn() -> io::Result<bool>,
     ) -> io::Result<Item> {
         let kind = new
             .kind
             .ok_or_else(|| invalid("Say what kind of item this is."))?;
-        let mut item = Item::new(kind, &new.title, by, now, from_room);
+        let mut item = Item::new(kind, &new.title, by, now, room_adder.is_some());
+        item.room_adder = room_adder;
         item.titled = kind != Kind::File && new.titled && !new.title.trim().is_empty();
         let bytes: Vec<u8> = match kind {
             Kind::Url => {
@@ -741,13 +803,8 @@ impl Library {
     /// (an app, a script, a shortcut, a web page, a format that carries macros or script) is
     /// refused here and can only be downloaded, where the copy is quarantined.
     pub fn openable(&self, item: &str) -> io::Result<PathBuf> {
-        let (_, path) = self.stored(item)?;
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if OPENS.contains(&ext.as_str()) {
+        let (found, path) = self.stored(item)?;
+        if found.file.as_deref().is_some_and(opens_file) {
             Ok(path)
         } else {
             Err(invalid("This file can only be downloaded."))
@@ -769,31 +826,7 @@ impl Library {
             }
             _ => (name, ext.to_string()),
         };
-        for n in 1..1000 {
-            let to = dir.join(if n == 1 {
-                format!("{stem}.{ext}")
-            } else {
-                format!("{stem} {n}.{ext}")
-            });
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&to)
-            {
-                Ok(mut f) => {
-                    // A copy that's partly written or can't be quarantined isn't left behind.
-                    let done = io::copy(&mut source, &mut f).and_then(|_| quarantine(&to));
-                    if let Err(e) = done {
-                        let _ = fs::remove_file(&to);
-                        return Err(e);
-                    }
-                    return Ok(to);
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        Err(invalid("Too many copies of this file in Downloads."))
+        save_copy(&mut source, dir, &stem, &ext)
     }
 
     /// `text` with, after it, what an agent needs to use each item it names (`lib-<id>`), in
@@ -1326,6 +1359,49 @@ const OPENS: &[&str] = &[
     "tsv", "json", "rtf", "log", "mp3", "m4a", "wav", "ogg", "webm", "aac", "flac", "mp4", "mov",
     "m4v", "docx", "xlsx", "pptx", "key", "numbers", "pages",
 ];
+
+/// Whether a saved file of this name is one [`OPENS`] lets open.
+fn opens_file(file: &str) -> bool {
+    Path::new(file)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| OPENS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Save `source` in `dir` as "stem.ext", or "stem 2.ext" and so on when that is taken, marked as
+/// downloaded. Returns where it went.
+fn save_copy(source: &mut impl io::Read, dir: &Path, stem: &str, ext: &str) -> io::Result<PathBuf> {
+    for n in 1..1000 {
+        let to = dir.join(if n == 1 {
+            format!("{stem}.{ext}")
+        } else {
+            format!("{stem} {n}.{ext}")
+        });
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&to)
+        {
+            Ok(mut f) => {
+                // A copy that's partly written or can't be quarantined isn't left behind.
+                let done = io::copy(source, &mut f).and_then(|_| quarantine(&to));
+                if let Err(e) = done {
+                    let _ = fs::remove_file(&to);
+                    return Err(e);
+                }
+                return Ok(to);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(invalid("Too many copies of this file in Downloads."))
+}
+
+/// Save `text` in `dir` as a JSON file named after `title`.
+pub fn save_json(dir: &Path, title: &str, text: &str) -> io::Result<PathBuf> {
+    save_copy(&mut text.as_bytes(), dir, &file_name(title), "json")
+}
 
 /// Mark a file as downloaded, with the attribute and value format browsers write.
 #[cfg(target_os = "macos")]
@@ -1864,6 +1940,13 @@ mod tests {
         assert_eq!(e.to_string(), "That file isn't on this Mac any more.");
     }
 
+    fn bo() -> RoomAdder {
+        RoomAdder {
+            member: "m-bo".into(),
+            owner: false,
+        }
+    }
+
     fn add_url(l: &Library, url: &str, title: &str, at: u64) -> Item {
         l.add(
             NewItem {
@@ -1932,7 +2015,18 @@ mod tests {
         ] {
             let i = add_file(&l, risky, "", b"#!");
             assert!(l.openable(&i.id).is_err(), "{risky}");
+            assert!(!i.shown(true).opens, "{risky}");
         }
+        // The window is told the same, so it offers Open only where Open works.
+        assert!(deck.clone().shown(true).opens);
+        assert!(shouty.shown(true).opens);
+        // The window reads the item's fields and `opens` side by side.
+        let v = serde_json::to_value(deck.clone().shown(true)).unwrap();
+        assert_eq!(v["opens"], true);
+        assert_eq!(v["id"], deck.id.as_str());
+        assert!(v.get("item").is_none());
+        // A guest's Library never opens a file on the host's Mac.
+        assert!(!deck.shown(false).opens);
         let link = l
             .add(
                 NewItem {
@@ -1945,6 +2039,7 @@ mod tests {
             )
             .unwrap();
         assert!(l.openable(&link.id).is_err());
+        assert!(!link.clone().shown(true).opens);
         assert!(l.download(&link.id, Path::new("/nonexistent")).is_err());
         assert!(l.openable("missing").is_err());
     }
@@ -2640,7 +2735,9 @@ mod tests {
 
         // Nor does an add that starts after Forget, from this Mac or from a room.
         assert!(Library::add_for(store, &project.id, file(), "Ada", 3).is_err());
-        assert!(Library::add_from_room_for(store.dir(), &project.id, file(), "Bo", 4).is_err());
+        assert!(
+            Library::add_from_room_for(store.dir(), &project.id, file(), "Bo", bo(), 4).is_err()
+        );
         assert!(!library.dir.exists());
     }
 

@@ -257,6 +257,26 @@ it("Escape leaves a full-window panel, but not from a field or under a dialog", 
   expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
 });
 
+it("Escape that closes a dialog over a panel leaves the panel open, even when the dialog is gone by the time the window hears it", () => {
+  dispose = installShortcuts();
+  for (const kind of ["settings", "inbox", "people"] as const) {
+    app.state.mode = { kind };
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    const button = document.createElement("button");
+    dialog.append(button);
+    // Closes itself on Escape and redraws, without marking the key handled.
+    dialog.addEventListener("keydown", (e) => e.key === "Escape" && dialog.remove());
+    document.body.append(dialog);
+    press("Escape", {}, button);
+    expect(dialog.isConnected, kind).toBe(false);
+    expect(app.setMode, kind).not.toHaveBeenCalled();
+  }
+  // The next Escape, with no dialog up, leaves the panel.
+  press("Escape");
+  expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+});
+
 it("Escape closes only the topmost overlay: the report, then What's new, then the account menu, then the full-window panel", () => {
   dispose = installShortcuts();
   app.state.mode = { kind: "settings" };
@@ -426,6 +446,19 @@ it("takes no screenshot from ⌘⇧2 in a guest's window or with no project open
   app.selectedProject.mockReturnValueOnce(undefined as never);
   pressedAnywhere();
   expect(attachments.screenshot).not.toHaveBeenCalled();
+});
+
+it("takes no screenshot from ⌘⇧2 on a Mac that hosts while the project it joined is on screen", () => {
+  dispose = installShortcuts();
+  Object.assign(app.state, { selected: "b", joined: { room: "b" } });
+  app.selectedProject.mockReturnValueOnce({ id: "b" });
+  pressedAnywhere();
+  expect(attachments.screenshot).not.toHaveBeenCalled();
+  // Its own project, open beside the joined one, still takes it.
+  app.state.selected = "a";
+  pressedAnywhere();
+  expect(attachments.screenshot).toHaveBeenCalledWith({ id: "a" });
+  Object.assign(app.state, { joined: undefined });
 });
 
 it("takes the screenshot from ⌘⇧2 inside Yoke too, and leaves ⌘2 to the second project", () => {

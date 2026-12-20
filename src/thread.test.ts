@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
+import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -332,6 +332,47 @@ describe("turns", () => {
     expect(mergePolled([sent], [sent, cancel]).thread).toEqual([sent, cancel]);
   });
 
+  it("drops a message its sender deleted, for everyone, and only that one", () => {
+    const events: ChatEvent[] = [
+      { type: "sent", id: "a", group_id: "g", at: 0, text: "@ap @dragon hi", to: "I", label: "AP" },
+      { type: "sent", id: "b", group_id: "g", at: 1, text: "@ap @dragon hi", to: "Y", label: "Dragon", cook: "dragon" },
+      { type: "sent", id: "c", at: 2, text: "keep me", to: "I", label: "AP" },
+      { type: "sent", id: "d", at: 3, text: "only cancelled", to: "I", label: "AP" },
+      { type: "cancelled", id: "a", at: 4, deleted: true },
+      { type: "cancelled", id: "b", at: 4, deleted: true },
+      { type: "cancelled", id: "d", at: 4 },
+    ];
+    expect(turns(events).map((t) => [t.id, !!t.cancelled])).toEqual([["c", false], ["d", true]]);
+    // A delete that stopped after one send of a group leaves the message showing, the rest open.
+    const partway = events.filter((e) => !(e.type === "cancelled" && e.id === "b"));
+    expect(turns(partway).map((t) => [t.id, !!t.cancelled])).toEqual([["a", true], ["b", false], ["c", false], ["d", true]]);
+  });
+
+  it("lets the owner delete their own message only while no agent has replied to any send of it", () => {
+    const now = 1_000;
+    const mine = (id: string, extra: Partial<ChatEvent> = {}): ChatEvent => ({ type: "sent", id, group_id: "g", at: 0, text: "hi", to: "I", label: "AP", ...extra } as ChatEvent);
+    const group = (more: ChatEvent[] = []) => turns([mine("a"), mine("b", { cook: "dragon" }), ...more]);
+    expect(canDelete(group(), HOST, now)).toBe(true);
+    // The front desk's receipt is a note, not an agent's reply.
+    const receipt: ChatEvent = { type: "reply", id: "b", at: 1, file: "b.md", seq: null, is_final: false, text: "<!-- yoke:front-desk-receipt -->Passed on." };
+    expect(canDelete(group([receipt]), HOST, now)).toBe(true);
+    for (const after of [
+      { type: "reply", id: "b", at: 1, file: "b.md", seq: 1, is_final: false, text: "On it." },
+      { type: "reply", id: "a", at: 1, file: "a.md", seq: null, is_final: true, text: "Done." },
+      { type: "cancelled", id: "a", at: 1 },
+    ] as ChatEvent[]) expect(canDelete(group([after]), HOST, now)).toBe(false);
+    // Someone else's message, an invited person's own, or one past the day isn't theirs to delete here.
+    const guest: Author = { role: "guest", id: "g1", name: "Lena" };
+    expect(canDelete(group(), guest, now)).toBe(false);
+    expect(canDelete(turns([mine("x", { author: guest })]), guest, now)).toBe(false);
+    expect(canDelete(group(), HOST, 24 * 60 * 60 * 1000)).toBe(false);
+    expect(canDelete([], HOST, now)).toBe(false);
+    // A delete that stopped after one send can be finished; once all are deleted there's nothing left.
+    expect(canDelete(group([{ type: "cancelled", id: "a", at: 1, deleted: true }]), HOST, now)).toBe(true);
+    const both = group([{ type: "cancelled", id: "a", at: 1, deleted: true }]).map((t) => ({ ...t, deleted: true }));
+    expect(canDelete(both, HOST, now)).toBe(false);
+  });
+
   it("makes a posted message its own answered turn that isn't the viewer's", () => {
     const events: ChatEvent[] = [
       { type: "sent", id: "A", at: 1, text: "hi", to: "P", label: "AD" },
@@ -380,6 +421,11 @@ describe("turns", () => {
     expect([authorPlace(HOST), authorPlace({ id: "m9", name: "Sam", role: "guest" })]).toEqual(["owner", "invited"]);
     const [meGuest] = turns([by("D", { id: "m3", name: "me", role: "guest" })]);
     expect(isMine(meGuest, HOST)).toBe(false);
+  });
+  it("shows Yoke's notice to an agent as Yoke's, answered from the start and no one's own", () => {
+    const yoke: Author = { name: "Yoke", role: "notice" };
+    const [notice] = turns([{ type: "sent", id: "N", at: 1, text: "@fern task-1 (Ship it) is done.", to: "Y", label: "fern", cook: "fern", author: yoke }]);
+    expect([authorName(notice.author), authorPlace(notice.author), notice.answered, isMine(notice, HOST)]).toEqual(["Yoke", "automatic", true, false]);
   });
   it("shows a reply file recorded twice only once", () => {
     const r = reply("A", 9, true);
@@ -458,20 +504,87 @@ describe("mayNameBeads", () => {
 
 describe("queuedBehind", () => {
   const sam: Author = { id: "m1", name: "Sam", role: "guest" };
-  const sent = (id: string, at: number, author?: Author): ChatEvent => ({ type: "sent", id, at, text: id, to: "P", label: "AD", author });
+  const sent = (id: string, at: number, author?: Author, cook?: string): ChatEvent => ({ type: "sent", id, at, text: id, to: "P", label: "AD", author, ...(cook ? { cook } : {}) });
   const done = (id: string): ChatEvent => ({ type: "reply", id, at: 0, file: `${id}.md`, seq: null, is_final: true, text: "ok" });
+  const mine = (id: string, at: number, cook?: string) => ({ id, at, to: "P", ...(cook ? { cook } : {}) });
+  const MIN = 60 * 1000;
 
-  it("names the earliest unanswered message someone else sent first", () => {
+  it("names the earliest unanswered message someone else sent the same agent first", () => {
     const all = turns([sent("a", 1), done("a"), sent("b", 2), sent("c", 3, sam), sent("d", 4)]);
-    expect(queuedBehind(all, { id: "c", at: 3 }, sam, 10)?.id).toBe("b");
-    // A message still in the outbox waits behind the same one.
-    expect(queuedBehind(all, { at: 9 }, sam, 10)?.id).toBe("b");
+    expect(queuedBehind(all, mine("c", 3), sam, 10)?.id).toBe("b");
   });
 
   it("is nothing when the way is clear, or what waits is the viewer's own or a day old", () => {
-    expect(queuedBehind(turns([sent("a", 1), done("a"), sent("c", 3, sam)]), { id: "c", at: 3 }, sam, 10)).toBeNull();
-    expect(queuedBehind(turns([sent("b", 2, sam), sent("c", 3, sam)]), { id: "c", at: 3 }, sam, 10)).toBeNull();
-    expect(queuedBehind(turns([sent("b", 2)]), { at: 3 }, sam, 2 + 24 * 60 * 60 * 1000)).toBeNull();
+    expect(queuedBehind(turns([sent("a", 1), done("a"), sent("c", 3, sam)]), mine("c", 3), sam, 10)).toBeNull();
+    expect(queuedBehind(turns([sent("b", 2, sam), sent("c", 3, sam)]), mine("c", 3), sam, 10)).toBeNull();
+    expect(queuedBehind(turns([sent("b", 2)]), { at: 3, to: "P" }, sam, 2 + 24 * 60 * 60 * 1000)).toBeNull();
+  });
+
+  it("doesn't blame a message to another agent", () => {
+    // DROdio's message waits on the Build agent; Sam's goes to the project's lead.
+    const all = turns([sent("b", 2, undefined, "build"), sent("c", 3, sam)]);
+    expect(queuedBehind(all, mine("c", 3), sam, 10)).toBeNull();
+    // Nor, the other way round, a lead's message for one to an agent.
+    expect(queuedBehind(turns([sent("b", 2), sent("c", 3, sam, "build")]), mine("c", 3, "build"), sam, 10)).toBeNull();
+  });
+
+  it("doesn't blame a request the lead already handed off", () => {
+    const receipt: ChatEvent = { type: "reply", id: "b", at: 2, file: "b.1.md", seq: 1, is_final: false, text: "<!-- yoke:front-desk-receipt -->\nHanded to Build" };
+    expect(queuedBehind(turns([sent("b", 2), receipt, sent("c", 3, sam)]), mine("c", 3), sam, 10)).toBeNull();
+  });
+
+  it("doesn't blame a stale message: one past the 10 minutes the thread calls slow, or one the agent has moved past", () => {
+    const now = 30 * MIN;
+    expect(queuedBehind(turns([sent("b", 5 * MIN), sent("c", 29 * MIN, sam)]), mine("c", 29 * MIN), sam, now)).toBeNull();
+    // The agent answered a later message, so the earlier unanswered one isn't ahead of Sam's.
+    expect(queuedBehind(turns([sent("b", 2), sent("x", 3), done("x"), sent("c", 4, sam)]), mine("c", 4), sam, 10)).toBeNull();
+  });
+
+  it("doesn't blame a message that needs no answer, as a reaction", () => {
+    const all = turns([sent("b", 2), sent("c", 3, sam)]);
+    expect(queuedBehind(all, mine("c", 3), sam, 10, (t) => t.id === "b")).toBeNull();
+  });
+
+  it("is nothing for a message whose agent isn't known yet, as one still in the outbox", () => {
+    expect(queuedBehind(turns([sent("b", 2)]), { at: 9 }, sam, 10)).toBeNull();
+  });
+});
+
+describe("pickupConfirmed", () => {
+  const yoke = (id: string, text = "note"): ChatEvent => ({ type: "agent_chat", id, at: 2, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false, text } as never);
+  const reply = (text: string): ChatEvent => ({ type: "reply", id: "m1", at: 2, file: "m1.1.md", seq: 1, is_final: false, text });
+  const mine = (file: string): ChatEvent => ({ ...(yoke("a1") as object), from: { name: "AD", project: "p" }, file } as never);
+
+  it("is a progress reply, the agent's own line, or Yoke's pickup note, whichever came last", () => {
+    expect(pickupConfirmed([reply("Looking now")], "m1")).toBe(true);
+    expect(pickupConfirmed([mine("a1.md")], "m1")).toBe(true);
+    expect(pickupConfirmed([yoke("picked-up-m1")], "m1")).toBe(true);
+    expect(pickupConfirmed([yoke("picked-up-m1"), yoke("not-picked-up-m1", "<!-- yoke:needs-answer -->\nNot picked up")], "m1")).toBe(false);
+    expect(pickupConfirmed([reply("Looking now"), yoke("not-picked-up-m1", "<!-- yoke:needs-answer -->\nNot picked up")], "m1")).toBe(false);
+  });
+
+  it("isn't a progress reply the agent has since moved past, by answering a later message to it", () => {
+    const sent = (id: string, at: number, cook?: string): ChatEvent => ({ type: "sent", id, at, text: id, to: "p", label: "AD", ...(cook ? { cook } : {}) });
+    const done = (id: string): ChatEvent => ({ type: "reply", id, at: 4, file: `${id}.md`, seq: null, is_final: true, text: "ok" });
+    expect(pickupConfirmed([sent("m1", 1), reply("Looking now"), sent("m2", 3), done("m2")], "m1")).toBe(false);
+    expect(pickupConfirmed([sent("m1", 1), yoke("picked-up-m1"), sent("m2", 3), done("m2")], "m1")).toBe(false);
+    // A later message still waiting, or one answered by another agent, says nothing about m1.
+    expect(pickupConfirmed([sent("m1", 1), reply("Looking now"), sent("m2", 3)], "m1")).toBe(true);
+    expect(pickupConfirmed([sent("m1", 1), reply("Looking now"), sent("m2", 3, "build"), done("m2")], "m1")).toBe(true);
+  });
+
+  it("leaves Yoke's note that it cut the ticket short unsure, not confirmed", () => {
+    const cut = yoke("cut-short-m1", "<!-- yoke:needs-answer -->\nAD isn't working on your message.");
+    expect(pickupConfirmed([reply("Looking now"), cut], "m1")).toBe(false);
+    expect(pickupUnsure([reply("Looking now"), cut], "m1")).toBe(true);
+    expect(pickupUnsure([cut, reply("Looking now")], "m1")).toBe(false);
+    expect(pickupUnsure([yoke("not-picked-up-m1", "<!-- yoke:needs-answer -->\nNot picked up")], "m1")).toBe(false);
+    expect(pickupUnsure([], "m1")).toBe(false);
+  });
+
+  it("isn't the front desk's handoff receipt, or nothing at all", () => {
+    expect(pickupConfirmed([reply("<!-- yoke:front-desk-receipt -->\nHanded to Build")], "m1")).toBe(false);
+    expect(pickupConfirmed([], "m1")).toBe(false);
   });
 });
 
@@ -709,6 +822,102 @@ describe("messages that wait on the person's answer", () => {
     expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), sent("g", 3, { id: "u1", name: "Sam", role: "guest" })], HOST, new Set())).toBe(1);
   });
 
+  it("names the message that settled a question on the question itself", () => {
+    const post = (id: string, at: number, text: string): ChatEvent => ({ type: "posted", id, at, file: `${id}.md`, text });
+    const done = (id: string) => `<!-- yoke:resolved msg-${id} -->\nWithdrawn: I sorted it myself.`;
+    expect(settledAsks([post("o1", 1, ask), post("o2", 2, done("o1"))])).toEqual(new Map([["posted|o1", "o2"]]));
+    // Only a later word from the agent that asked settles it, and only a question.
+    expect(settledAsks([post("o0", 0, done("o1")), post("o1", 1, ask)]).size).toBe(0);
+    expect(settledAsks([post("o1", 1, `${ask}\n<!-- yoke:resolved msg-o1 -->`)]).size).toBe(0);
+    expect(settledAsks([post("o1", 1, "Merged."), post("o2", 2, done("o1"))]).size).toBe(0);
+    expect(settledAsks([post("o1", 1, ask), post("o2", 2, "`<!-- yoke:resolved msg-o1 -->`")]).size).toBe(0);
+    const toApp: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
+    expect(settledAsks([toApp, sent("m", 2), reply("c", 3, ask), reply("m", 4, done("c"))]).size).toBe(0);
+    // A reply that settles it is named as the reply drawn, not its turn's message.
+    expect(settledAsks([sent("m", 1), sent("n", 2), reply("m", 3, ask), reply("n", 4, done("m"))])).toEqual(new Map([["reply|m|m.md", "n#0"]]));
+    expect(settledAsks([sent("m", 1), sent("n", 2), reply("m", 3, ask), reply("n", 4, "Looking.", false), { type: "reply", id: "n", at: 5, file: "n.2.md", seq: null, is_final: true, text: done("m") }])).toEqual(new Map([["reply|m|m.md", "n#1"]]));
+    expect(settledAsks([post("o1", 1, ask), post("o2", 2, done("o1")), post("o3", 3, done("o1"))])).toEqual(new Map([["posted|o1", "o2"]]));
+    // A later question in the same turn isn't settled by a marker that named the earlier one.
+    const second: ChatEvent = { type: "reply", id: "m", at: 4, file: "m.2.md", seq: null, is_final: true, text: ask };
+    expect(settledAsks([sent("m", 1), reply("m", 2, ask), post("o2", 3, done("m")), second])).toEqual(new Map([["reply|m|m.md", "o2"]]));
+    // A later reply to the same message doesn't name its own message as what settled it.
+    expect(settledAsks([sent("m", 1), reply("m", 2, ask), reply("m", 3, done("m"))]).size).toBe(0);
+    // In agent chat, a later line from the same agent to the same recipient settles it; another
+    // recipient's, a progress line's or an activity's doesn't.
+    const line = (id: string, at: number, text: string, to = "you", extra: Partial<Extract<ChatEvent, { type: "agent_chat" }>> = {}): ChatEvent => ({ type: "agent_chat", id, at, from: { name: "AD", project: "p" }, to: { name: to, project: "p" }, text, ...extra });
+    expect(settledAsks([line("a1", 1, ask), line("a2", 2, done("a1"))])).toEqual(new Map([["agent_chat|a1", "a2"]]));
+    expect(settledAsks([line("a1", 1, ask), line("a2", 2, done("a1"), "AP")]).size).toBe(0);
+    expect(settledAsks([line("a1", 1, ask), line("a2", 2, done("a1"), "you", { is_final: false })]).size).toBe(0);
+    // It stays settled after the person writes again, unlike the waiting count.
+    expect(settledAsks([post("o1", 1, ask), sent("x", 2), post("o2", 3, done("o1"))])).toEqual(new Map([["posted|o1", "o2"]]));
+  });
+
+  it("reads a reviewer's edit as the message it corrects", () => {
+    const post = (id: string, at: number, text: string): ChatEvent => ({ type: "posted", id, at, file: `${id}.md`, text });
+    const shown = "_Shown before review._\n\nNoted.";
+    // An edit post that settles a question is drawn as the post it corrects, so that one is named.
+    const withdrawn = "_Reviewer edit: tightened_\n\n<!-- yoke:resolved msg-q -->\nWithdrawn: sorted.\n\nReply check for msg-o1.";
+    expect(settledAsks([post("q", 1, ask), post("o1", 2, shown), post("e1", 3, withdrawn)])).toEqual(new Map([["posted|q", "o1"]]));
+    // With nothing to correct, the edit stands as a post of its own.
+    expect(settledAsks([post("q", 1, ask), post("e1", 3, withdrawn)])).toEqual(new Map([["posted|q", "e1"]]));
+    // An edit that makes a reply a question is keyed as that reply, which is what the chat draws.
+    const edit = (text: string): ChatEvent => ({ type: "reply", id: "m", at: 3, file: "m.2.md", seq: null, is_final: true, text });
+    const asked = edit(`${NEEDS_ANSWER_MARKER}\n_Reviewer edit: asks first_\n\nWhich account?\n\n<!-- yoke:reviews m.md -->`);
+    const done = `<!-- yoke:resolved msg-m -->\nWithdrawn: billed the team.`;
+    expect(settledAsks([sent("m", 1), reply("m", 2, "_Shown before review._\n\nBilling it."), asked, post("o2", 4, done)])).toEqual(new Map([["reply|m|m.md", "o2"]]));
+    // An edit that takes the question out leaves nothing to mark settled.
+    const plain = edit("_Reviewer edit: no question_\n\nBilled the team.\n\n<!-- yoke:reviews m.md -->");
+    expect(settledAsks([sent("m", 1), reply("m", 2, `${NEEDS_ANSWER_MARKER}\n_Shown before review._\n\nWhich account should I bill?`), plain, post("o2", 4, done)]).size).toBe(0);
+    // An edit rewords the reply that settled it but keeps the settle: the agent's mark decides.
+    const reworded: ChatEvent = { type: "reply", id: "n", at: 5, file: "n.2.md", seq: null, is_final: true, text: "_Reviewer edit: tone_\n\nWithdrawn: billed the team.\n\n<!-- yoke:reviews n.md -->" };
+    const kept = [sent("m", 1), sent("n", 2), reply("m", 3, ask), reply("n", 4, `_Shown before review._\n\n${done}`), reworded];
+    expect(settledAsks(kept)).toEqual(new Map([["reply|m|m.md", "n#0"]]));
+    expect(waitingAsks(kept, HOST, new Set())).toEqual([]);
+    // An edit that makes a post a question, settled later: it no longer waits on anyone either.
+    const edited = [post("t", 1, "_Shown before review._\n\nDeploying now."), post("e", 2, `${NEEDS_ANSWER_MARKER}\n_Reviewer edit: asks first_\n\nProd or staging?\n\nReply check for msg-t.`), post("r", 3, "<!-- yoke:resolved msg-t -->\nWent with staging.")];
+    expect(settledAsks(edited)).toEqual(new Map([["posted|t", "r"]]));
+    expect(waitingAsks(edited, HOST, new Set())).toEqual([]);
+  });
+
+  it("counts a reviewer's edit as the one message the chat draws, asking as the edit reads", () => {
+    const post = (id: string, at: number, text: string): ChatEvent => ({ type: "posted", id, at, file: `${id}.md`, text });
+    const followUp = (text: string): ChatEvent => ({ type: "reply", id: "m", at: 3, file: "m.2.md", seq: null, is_final: true, text });
+    const shownAsk = reply("m", 2, `${NEEDS_ANSWER_MARKER}\n_Shown before review._\n\nWhich account should I bill?`);
+    const waiting = (events: ChatEvent[]) => waitingAsks(events, HOST, new Set()).map((e) => [eventKey(e), "text" in e ? e.text : ""]);
+    // A question whose follow-up still asks is one question, read as reworded.
+    const stillAsks = followUp(`${NEEDS_ANSWER_MARKER}\n_Reviewer edit: names the plan_\n\nWhich plan should I bill?\n\n<!-- yoke:reviews m.md -->`);
+    expect(waiting([sent("m", 1), shownAsk, stillAsks])).toEqual([["reply|m|m.md", `${NEEDS_ANSWER_MARKER}\nWhich plan should I bill?`]]);
+    // A follow-up that takes the question out leaves nothing waiting.
+    const answered = followUp("_Reviewer edit: no question_\n\nBilled the team.\n\n<!-- yoke:reviews m.md -->");
+    expect(waiting([sent("m", 1), shownAsk, answered])).toEqual([]);
+    // A posted correction that asks waits as the post it corrects, the row the chat draws.
+    const deploying = post("t", 1, "_Shown before review._\n\nDeploying now.");
+    const correction = post("e", 2, `${NEEDS_ANSWER_MARKER}\n_Reviewer edit: asks first_\n\nProd or staging?\n\nReply check for msg-t.`);
+    expect(waiting([deploying, correction])).toEqual([["posted|t", `${NEEDS_ANSWER_MARKER}\nProd or staging?`]]);
+    // Its agent's resolve mark may name the correction's own id.
+    expect(waiting([deploying, correction, post("r", 3, "<!-- yoke:resolved msg-e -->\nWent with staging.")])).toEqual([]);
+    // A resolve mark before the correction that made it a question settles it, as settledAsks reads it.
+    const early = [deploying, post("r", 2, "<!-- yoke:resolved msg-t -->\nWent with staging."), { ...correction, at: 3 }];
+    expect(settledAsks(early)).toEqual(new Map([["posted|t", "r"]]));
+    expect(waiting(early)).toEqual([]);
+    // A correction that asks after the person wrote still waits: they haven't answered it.
+    expect(waiting([deploying, { type: "sent", id: "x", at: 2, text: "thanks", to: "p", label: "Concierge" }, { ...correction, at: 3 }])).toEqual([["posted|t", `${NEEDS_ANSWER_MARKER}\nProd or staging?`]]);
+    // So does a follow-up that asks after the person wrote, until they write again.
+    const wrote = { type: "sent", id: "x", at: 2.5, text: "ok", to: "p", label: "Concierge" } as ChatEvent;
+    expect(waiting([sent("m", 1), shownAsk, wrote, stillAsks])).toEqual([["reply|m|m.md", `${NEEDS_ANSWER_MARKER}\nWhich plan should I bill?`]]);
+    expect(waiting([sent("m", 1), shownAsk, wrote, stillAsks, { ...wrote, id: "y", at: 4 }])).toEqual([]);
+    // A follow-up recorded ahead of the reply it corrects still waits as that reply.
+    expect(waiting([sent("m", 1), { ...stillAsks, at: 2 }, { ...shownAsk, at: 3 }])).toEqual([["reply|m|m.md", `${NEEDS_ANSWER_MARKER}\nWhich plan should I bill?`]]);
+    // A second copy of that follow-up doesn't take the reply's place.
+    expect(waitingAsksAt([sent("m", 1), { ...stillAsks, at: 2 }, { ...stillAsks, at: 2.5 }, { ...shownAsk, at: 3 }], HOST, new Set()).map((w) => w.at)).toEqual([3]);
+  });
+
+  it("marks a question in the second of two bot lines sent the same moment", () => {
+    const bot = (id: string, role: "me" | "bot", text: string, at = 2): ChatEvent => ({ type: "bot", id, at, alias: "grok", role, from: role === "me" ? "me" : "Grok", text });
+    const events = [bot("b", "me", "hi", 1), bot("b", "bot", "first"), bot("b", "bot", ask), bot("c", "me", "next", 3), bot("c", "bot", "<!-- yoke:resolved msg-b -->\nSorted.", 4)];
+    expect(settledAsks(events)).toEqual(new Map([["bot|b|bot|2#1", "c#0"]]));
+  });
+
   it("drops a question only once the agent that asked it marks it resolved", () => {
     const post = (id: string, at: number, text: string): ChatEvent => ({ type: "posted", id, at, file: `${id}.md`, text });
     const done = (id: string) => `<!-- yoke:resolved msg-${id} -->\nSorted it myself.`;
@@ -738,6 +947,17 @@ describe("messages that wait on the person's answer", () => {
     expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), reply("m", 3, done("m"), false)], HOST, new Set())).toBe(1);
     const yoke = (id: string, at: number, text: string): ChatEvent => ({ ...agent(id, "Yoke", at, text), to: { name: "AD", project: "p" } });
     expect(waitingOnYou([yoke("y1", 1, ask), yoke("y2", 2, done("y1"))], HOST, new Set())).toBe(1);
+  });
+
+  it("counts the host's post into the agents' thread, and a steer, as the host writing", () => {
+    const paused: ChatEvent = { type: "posted", id: "p1", at: 1, file: "p1.md", text: ask };
+    const box: ChatEvent = { type: "agent_chat", id: "h1", at: 2, from: { name: "Ana", project: "p", person: true }, to: { name: "AD", project: "p" }, text: "@AD go on" };
+    const steer: ChatEvent = { type: "steered", id: "s1", at: 2, text: "go on", to: "p", label: "app", cook: "app", entered: true };
+    expect(waitingOnYou([paused], HOST, new Set())).toBe(1);
+    expect(waitingOnYou([paused, box], HOST, new Set())).toBe(0);
+    expect(waitingOnYou([paused, steer], HOST, new Set())).toBe(0);
+    // An agent's line in the thread isn't the host's word.
+    expect(waitingOnYou([paused, { ...box, from: { name: "AD", project: "p" } }], HOST, new Set())).toBe(1);
   });
 });
 

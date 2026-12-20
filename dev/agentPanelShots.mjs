@@ -32,7 +32,7 @@ try {
     await page.waitForTimeout(200);
     await page.screenshot({ path: `${out}/agent-menu-${width}.png` });
     await target.locator('.more-btn').click();
-    const remoteRow = panel.locator('.remote-group ul.remote > li.agent').first();
+    const remoteRow = panel.locator('li.remote-mac').first();
     await remoteRow.scrollIntoViewIfNeeded();
     await remoteRow.hover();
     await remoteRow.locator('.more-btn').click();

@@ -15,8 +15,12 @@ export interface LibraryItem {
   url?: string;
   /** The content's file name in the project's Library folder; absent for a link. */
   file?: string;
+  /** The host's Mac hands this file to its default app; the rest can only be downloaded. */
+  opens?: boolean;
   /** Recorded on this Mac and never changed over the room. Older items may omit it. */
   host_added?: boolean;
+  /** From the host to a Team lead: no Owner or the host added it, so the lead may change it. */
+  lead_edit?: boolean;
   added_by: string;
   added_at: number;
 }
@@ -174,11 +178,18 @@ export function recordingTitle(at: Date): string {
 }
 
 /** What someone may do in a project's Library: the host everything; a guest as their role
- *  allows: Owners add, edit and remove; Collaborators only add; Viewers only look.
+ *  allows: Owners add, edit and remove; Team leads add, and change what `mayChange` says;
+ *  Collaborators only add; Viewers only look.
  *  The host's app checks the role again on every guest add, edit and removal. */
 export function libraryRights(role: string, access: string | null | undefined): { add: boolean; edit: boolean; remove: boolean } {
   if (role === "host" || access === "owner") return { add: true, edit: true, remove: true };
-  return { add: access === "collaborator", edit: false, remove: false };
+  return { add: access === "lead" || access === "collaborator", edit: false, remove: false };
+}
+
+/** Whether someone may edit and remove `item`: whoever may change every item, and a Team lead
+ *  the items the host marked for them, which no Owner or the host added. */
+export function mayChange(role: string, access: string | null | undefined, item: Pick<LibraryItem, "lead_edit">): boolean {
+  return libraryRights(role, access).edit || (role !== "host" && access === "lead" && !!item.lead_edit);
 }
 
 /** The item that takes keyboard focus once `removed` leaves the list as shown: the next one, or

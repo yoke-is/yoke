@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, laneSummary, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, APPROVED, type Bead } from "./boardLogic";
+import { NEEDS_YOU_COLOR, STATUS_COLOR, beadMark, laneSummary, epicColumn, statusColumn, blockedWhy, summarizeEpic, beadIdsIn, pillDot, pillWords, buildBoard, plainLabels, citedMessages, columnOf, startRefusal, sameBeads, epicLine, epicRankOrder, isNoBeads, lightCounts, moveTo, priorityCode, priorityLabel, rankWrites, readBeadsAnswer, sizeOf, toggleFilter, undoRankWrites, unblockPlan, epicDrop, epicStopQuestion, epicStartTicket, epicStopTicket, epicWithdrawTicket, sameTasks, APPROVED, type Bead, type Column } from "./boardLogic";
 
 function bead(id: string, over: Partial<Bead> = {}): Bead {
   return {
@@ -450,6 +450,19 @@ describe("an epic's status", () => {
 
 describe("unblockPlan", () => {
   const c = (text: string, author = "ops") => ({ author, text, created_at: "2026-12-13T05:00:00Z" });
+  it("speaks for a task held for one reading, and says when its card couldn't be read", () => {
+    const t = bead("t", { status: "open", labels: ["one-reading"] });
+    const byId = new Map([["t", t]]);
+    expect(unblockPlan(t, byId, [c("Unblock: approve the staging deploy.")], true, { card: true })).toMatchObject({
+      approve: false, how: "Answer the card in the chat.", proposal: "The Concierge's card in the chat shows both asks and its proposed reading.",
+    });
+    expect(unblockPlan(t, byId, [])).toMatchObject({
+      approve: false, proposal: "The Concierge posts both asks and its proposed reading in the project's chat.", how: "Answer it in the project's chat.",
+    });
+    expect(unblockPlan(t, byId, [], true, { card: false })).toMatchObject({
+      proposal: "The agent's question couldn't be read.", how: "Ask the Concierge to post both asks and its proposed reading again.",
+    });
+  });
   it("has nothing to say about a task that isn't blocked and doesn't need you", () => {
     const t = bead("t", { status: "in_progress", assignee: "eng1" });
     expect(unblockPlan(t, new Map([["t", t]]), [])).toBeNull();
@@ -636,6 +649,97 @@ describe("readBeadsAnswer", () => {
   });
 });
 
+describe("dragging an epic between lanes", () => {
+  const epic = bead("e", { issue_type: "epic", title: "Ship it" });
+  const kid = (id: string, over: Partial<Bead> = {}) => bead(id, { parent: "e", title: `Task ${id}`, ...over });
+  const working = (id: string, who = "eng1") => kid(id, { status: "in_progress", assignee: who });
+  const plan = (kids: Bead[], to: Column, e = epic) => {
+    const all = [e, ...kids];
+    return epicDrop(e, to, all, new Map(all.map((x) => [x.id, x])));
+  };
+
+  it("goes from Backlog to In progress: the Concierge is asked to start it, and nothing stops", () => {
+    expect(plan([kid("a"), kid("b")], "in_progress")).toEqual({ kind: "start", tasks: 2 });
+    expect(plan([], "in_progress")).toEqual({ kind: "start", tasks: 0 });
+    // Only tasks waiting in Backlog count: a blocked one isn't picked up.
+    expect(plan([kid("a"), kid("b", { labels: ["blocked"] })], "in_progress")).toEqual({ kind: "refuse", why: "its tasks hold it in Blocked" });
+    expect(plan([kid("a"), bead("sub", { parent: "e", issue_type: "epic" })], "in_progress")).toEqual({ kind: "start", tasks: 1 });
+  });
+
+  it("isn't started twice: once asked, a second drag forward is refused", () => {
+    expect(plan([kid("a")], "in_progress", { ...epic, status: "in_progress" })).toEqual({
+      kind: "refuse", why: "it's already marked started, and it shows In progress once one of its tasks starts",
+    });
+  });
+
+  it("takes back a start dragged back to Backlog before any task started; an unstarted one does nothing", () => {
+    expect(plan([kid("a")], "backlog", { ...epic, status: "in_progress" })).toEqual({ kind: "withdraw" });
+    expect(plan([kid("a")], "backlog")).toEqual({ kind: "none" });
+  });
+
+  it("predicts where it lands with its own start taken back too", () => {
+    expect(plan([working("a")], "backlog", { ...epic, status: "in_progress" })).toMatchObject({ kind: "stop", after: "backlog" });
+  });
+
+  it("tells two lists of the same tasks apart from changed ones", () => {
+    expect(sameTasks([working("a"), working("b")], [working("b"), working("a")])).toBe(true);
+    expect(sameTasks([working("a")], [working("a"), working("b")])).toBe(false);
+    expect(sameTasks([working("a"), working("b")], [working("a"), working("c")])).toBe(false);
+  });
+
+  it("goes back from In progress to Backlog, stopping every task under way and only those", () => {
+    const p = plan([working("a"), working("b", "eng2"), kid("c"), kid("d", { status: "closed" })], "backlog");
+    expect(p.kind).toBe("stop");
+    if (p.kind !== "stop") return;
+    expect(p.tasks.map((t) => t.id)).toEqual(["a", "b"]);
+    // Done tasks keep it In progress after the stop, and the person is told so beforehand.
+    expect(p.after).toBe("in_progress");
+    expect(plan([working("a"), kid("c")], "backlog")).toMatchObject({ kind: "stop", after: "backlog" });
+  });
+
+  it("is refused onto Blocked or Done: its tasks put it there", () => {
+    for (const to of ["blocked", "done"] as const) {
+      const p = plan([working("a")], to);
+      expect(p.kind).toBe("refuse");
+      if (p.kind === "refuse") expect(p.why).toBe(`its tasks decide when it's ${to === "done" ? "Done" : "Blocked"}`);
+    }
+  });
+
+  it("is refused out of Blocked or Done, where its tasks hold it", () => {
+    expect(plan([working("a"), kid("b", { status: "blocked" })], "backlog")).toEqual({ kind: "refuse", why: "its tasks hold it in Blocked" });
+    expect(plan([kid("a", { status: "closed" })], "in_progress")).toEqual({ kind: "refuse", why: "its tasks hold it in Done" });
+  });
+
+  it("does nothing dropped on its own lane", () => {
+    expect(plan([working("a")], "in_progress")).toEqual({ kind: "none" });
+    expect(plan([kid("a")], "backlog")).toEqual({ kind: "none" });
+  });
+
+  it("is refused back to Backlog when nothing is under way: only done tasks keep it In progress", () => {
+    expect(plan([kid("a", { status: "closed" }), kid("b")], "backlog")).toEqual({ kind: "refuse", why: "none of its tasks is under way, so there's nothing to stop" });
+  });
+
+  it("asks before stopping, naming each task and who has it", () => {
+    const a = working("a");
+    const b = working("b", "eng2");
+    expect(epicStopQuestion(epic, [a, b], "backlog")).toBe(
+      "Move epic-e back to Backlog? This stops work on 2 tasks: task-a “Task a” (eng1) and task-b “Task b” (eng2). They go back to Backlog, and the Concierge tells their agents to stop.",
+    );
+    expect(epicStopQuestion(epic, [a], "in_progress")).toBe(
+      "Move epic-e back to Backlog? This stops work on 1 task: task-a “Task a” (eng1). It goes back to Backlog, and the Concierge tells its agent to stop. The epic stays In progress, since some of its tasks are done.",
+    );
+  });
+
+  it("tells the Concierge to start or to stop, naming the tasks", () => {
+    expect(epicStartTicket(epic, 2)).toBe("Moved e “Ship it” to In progress on the board. Start its work: pick up its tasks in Backlog.");
+    expect(epicStartTicket(epic, 0)).toBe("Moved e “Ship it” to In progress on the board. Start its work: none of its tasks waits in Backlog, so plan what comes next.");
+    expect(epicWithdrawTicket(epic)).toBe("Moved e “Ship it” back to Backlog on the board before any of its tasks started. Don't start its work.");
+    expect(epicStopTicket(epic, [working("a"), working("b", "eng2")])).toBe(
+      "Moved e “Ship it” back to Backlog on the board. Stop all work on it: a “Task a” (eng1) and b “Task b” (eng2) are back in Backlog. Tell their agents to stop.",
+    );
+  });
+});
+
 describe("board columns shared with the Mac app's shared-item snapshot", () => {
   it("gives every bead in test-fixtures/board-columns.json its listed status", () => {
     const shared = JSON.parse(readFileSync(new URL("../test-fixtures/board-columns.json", import.meta.url), "utf8")) as {
@@ -652,5 +756,34 @@ describe("board columns shared with the Mac app's shared-item snapshot", () => {
       return [id, [statusColumn(b, all, byId), beadMark(b, all, byId).color === NEEDS_YOU_COLOR]];
     }));
     expect(got).toEqual(shared.expected);
+  });
+});
+
+describe("one-reading", () => {
+  const all = (...b: Bead[]) => [b, new Map(b.map((x) => [x.id, x]))] as const;
+  it("needs a person: red on the Board, in Blocked, and counted", () => {
+    const t = bead("t", { status: "in_progress", assignee: "eng1", labels: ["one-reading"] });
+    const [list, byId] = all(t);
+    expect(columnOf(t, byId)).toBe("blocked");
+    expect(beadMark(t, list, byId).color).toBe(NEEDS_YOU_COLOR);
+    expect(blockedWhy(t, byId)).toBe("Two people's asks need one reading");
+    expect(lightCounts(list).needsYou).toBe(1);
+  });
+  it("says what else it waits on, and keeps a needs-you task's own note and Approve", () => {
+    const a = bead("a", { status: "open" });
+    const t = bead("t", { labels: ["one-reading"], dependencies: [{ depends_on_id: "a", type: "blocks" }] });
+    expect(blockedWhy(t, new Map([["a", a], ["t", t]]))).toBe("Two people's asks need one reading; waiting on a");
+    const both = bead("b", { labels: ["one-reading", "needs-you"] });
+    const byId = new Map([["b", both]]);
+    expect(blockedWhy(both, byId)).toBe("Needs you");
+    expect(unblockPlan(both, byId, [{ author: "ops", text: "Unblock: approve the staging deploy.", created_at: null }])).toMatchObject({ approve: true, how: "approve the staging deploy." });
+  });
+  it("turns its epic red too, and stops once closed", () => {
+    const e = bead("e", { issue_type: "epic" });
+    const t = bead("e.1", { parent: "e", labels: ["one-reading"] });
+    const [list, byId] = all(e, t);
+    expect(beadMark(e, list, byId).color).toBe(NEEDS_YOU_COLOR);
+    const done = { ...t, status: "closed" };
+    expect(columnOf(done, new Map([["e.1", done]]))).toBe("done");
   });
 });

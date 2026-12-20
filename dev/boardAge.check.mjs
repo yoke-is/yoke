@@ -25,4 +25,16 @@ try {
   console.log({ before, kept });
   assert(kept.length > 0 && kept.length < before && kept.every(t => / days? ago$/.test(t)), 'Over 1 day keeps only cards quiet for a day or more');
   await page.screenshot({ path: `${out}/board-age-over-1-day.png` });
+  // A guest's Board, from the tasks the host sent with each one's newest comment time: the same line and filter.
+  const guest = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await guest.goto(`${process.env.YOKE_MOCK_URL}?mode=guest&signedin=1&silent=1&update=none`);
+  await guest.locator('html[data-mock-ready]').waitFor();
+  await guest.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+  const guestAges = guest.locator('.lane-in_progress .card .card-age');
+  await guestAges.first().waitFor();
+  const guestTexts = await guestAges.allTextContents();
+  console.log({ guestAges: guestTexts });
+  assert(guestTexts.length > 0 && guestTexts.every(t => /^Last update \d+ (second|minute|hour|day)s? ago$/.test(t)));
+  await guest.locator('.board-stale select[name="stale"]').waitFor();
+  await guest.screenshot({ path: `${out}/board-age-guest-${process.env.SHOT_TAG ?? 'after'}.png` });
 } finally { await browser.close(); }

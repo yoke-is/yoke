@@ -9,6 +9,11 @@ interface Stored {
 const shelves = new Map<string, Stored[]>();
 const removed = new Map<string, Stored>();
 const replaced = new Map<string, Stored>();
+/** Who added an item over the room: an Owner then, or someone else. Items added on the host's
+ *  Mac have none, as the core's `room_adder`. A Team lead may change only a "member" one, a
+ *  short form of `lead_may_change` in src-tauri/src/room.rs, which also counts an adder who is
+ *  an Owner now. */
+const adders = new Map<string, "owner" | "member">();
 let seq = 0;
 
 /** An id shaped like the core's ULIDs, so references to mock items work as they would. */
@@ -66,13 +71,52 @@ async function imagePreview(mime: string, data: string): Promise<string | null> 
   return canvas.toDataURL("image/png");
 }
 
+type Opts = { demo: boolean; picture: () => string; pdfPage: () => string; guest: { name: string; access: string } | null; priya?: boolean };
+
+/** `?personpanel`: two things Priya added from her Mac over the room, so this Mac doesn't decode them
+ *  unasked, and a picture the host added on this Mac, under the name host_name gives. */
+function personPanelItems(picture: string): Stored[] {
+  const at = Date.UTC(2026, 11, 16, 17);
+  const brief = "Onboarding copy, second pass: shorter welcome line, one sentence per step.";
+  return [
+    { item: { id: demoId(20), kind: "file", title: "Welcome screen draft.png", mime: "image/png", size: 18_400, excerpt: "", file: `${demoId(20)}.png`, added_by: "Priya Nair", added_at: at }, data: picture.split(",")[1] },
+    { item: { id: demoId(21), kind: "text", title: "Copy notes", mime: "text/plain", size: brief.length, excerpt: brief, file: `${demoId(21)}.txt`, added_by: "Priya Nair", added_at: at - 3_600_000 }, data: b64(brief) },
+    { item: { id: demoId(22), kind: "file", title: "Pricing page.png", mime: "image/png", size: 18_400, excerpt: "", file: `${demoId(22)}.png`, added_by: "Me", added_at: at, host_added: true }, data: picture.split(",")[1] },
+  ];
+}
+
+/** The saved-file extensions the core opens (`OPENS` in src-tauri/src/library.rs). */
+const OPENS = new Set(["pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "tif", "tiff", "bmp", "txt", "md", "csv", "tsv", "json", "rtf", "log", "mp3", "m4a", "wav", "ogg", "webm", "aac", "flac", "mp4", "mov", "m4v", "docx", "xlsx", "pptx", "key", "numbers", "pages"]);
+const opens = (file?: string) => !!file && OPENS.has(/\.([^./]+)$/.exec(file)?.[1].toLowerCase() ?? "");
+
+/** An item as the core gives it to the window, with whether Open works on it. */
+const shown = (i: LibraryItem, guest: Opts["guest"]): LibraryItem => ({
+  ...i,
+  opens: !guest && opens(i.file),
+  ...(guest?.access === "lead" && adders.get(i.id) === "member" && { lead_edit: true }),
+});
+
 /** `guest`: the page is a guest's, whose asks the host's app answers as their role allows. */
-export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { demo: boolean; picture: () => string; pdfPage: () => string; guest: { name: string; access: string } | null }): unknown {
+export function libraryMock(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
+  const out = answer(cmd, a, opts);
+  if (!["library_list", "library_add", "library_add_attachment", "library_edit", "library_remove", "library_restore"].includes(cmd)) return out;
+  return Array.isArray(out) ? out.map((i: LibraryItem) => shown(i, opts.guest)) : shown(out as LibraryItem, opts.guest);
+}
+
+function answer(cmd: string, a: Record<string, unknown>, opts: Opts): unknown {
   const id = String(a.id);
-  if (!shelves.has(id)) shelves.set(id, opts.demo ? demo(opts.picture()) : []);
+  if (!shelves.has(id)) {
+    shelves.set(id, [...(opts.demo ? demo(opts.picture()) : []), ...(opts.priya ? personPanelItems(opts.picture()) : [])]);
+    // Priya, a Collaborator, added her two over the room.
+    if (opts.priya) [demoId(20), demoId(21)].forEach((i) => adders.set(i, "member"));
+  }
   const shelf = shelves.get(id)!;
   const g = opts.guest;
-  if (g && g.access !== "owner" && (cmd === "library_remove" || cmd === "library_restore" || cmd === "library_edit")) throw { kind: "invalid", message: "Only Owners can change or remove Library items." };
+  // The host's own refusals (OWNERS_EDIT and LEAD_EDIT in src-tauri/src/library_room.rs).
+  if (g && g.access !== "owner" && (cmd === "library_remove" || cmd === "library_restore" || cmd === "library_edit")) {
+    if (g.access !== "lead") throw { kind: "invalid", message: "Only Owners and Team leads can change or remove Library items" };
+    if (adders.get(String(a.item)) !== "member") throw { kind: "invalid", message: "A Team lead can't change or remove what an Owner or the host added" };
+  }
   if (g?.access === "viewer" && cmd === "library_add") throw { kind: "invalid", message: "Viewers can only look." };
   switch (cmd) {
     case "library_list":
@@ -95,6 +139,7 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
         s = { item: { ...base, title: n.title || (n.kind === "audio" ? "Voice recording" : "Untitled file"), mime: (n.mime ?? "").split(";")[0] || "application/octet-stream", size, excerpt: "", file: `${itemId}${extension}` }, data: n.data };
       }
       shelf.push(s);
+      if (g) adders.set(itemId, g.access === "owner" ? "owner" : "member");
       return s.item;
     }
     // The real one reads the file the message attached on the host's Mac; here, a 1x1 picture.
@@ -122,7 +167,11 @@ export function libraryMock(cmd: string, a: Record<string, unknown>, opts: { dem
     case "library_download": {
       const s = shelf.find((x) => x.item.id === a.item);
       if (!s?.item.file) throw { kind: "invalid", message: "A link has no saved content." };
-      return cmd === "library_open" ? null : s.item.title;
+      if (cmd === "library_open" && !opens(s.item.file)) throw { kind: "invalid", message: "This file can only be downloaded." };
+      if (cmd === "library_open") return null;
+      // The core names the copy by its title, with the saved file's extension when the title lacks it.
+      const ext = /\.[^./]+$/.exec(s.item.file)?.[0] ?? ".bin";
+      return s.item.title.toLowerCase().endsWith(ext.toLowerCase()) ? s.item.title : `${s.item.title}${ext}`;
     }
     case "library_edit": {
       const s = shelf.find((x) => x.item.id === a.item);

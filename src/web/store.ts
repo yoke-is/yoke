@@ -1,6 +1,7 @@
 /** Browser ownership and room writes share a transaction, so a purge fences stale tabs. */
 export interface BrowserRecord { sub: string; name: string; signedIn: boolean }
 export interface RoomRecord {
+  registry?: import('../registryLogic').Registry;
   room: string; relay: string; key: string; name: string; secret?: string; member?: string;
   projectName?: string; join_id?: string;
   last_seq?: number; events?: Record<string, unknown>; beads?: unknown; agents?: unknown;
@@ -11,6 +12,9 @@ export interface RoomRecord {
   /** A newer invite opened while this join was pending. It is redeemed only if the relay has no
    * membership from the first one. */
   fallback?: Invite;
+  /** The channels the host's app says this person can read, the keys of their private ones (oldest
+   * first), private messages no key has opened yet, and when this browser last said it reads them. */
+  shared?: import('./channels').SharedChannels; channel_keys?: Record<string, string[]>; sealed?: string[]; reads_said?: number;
 }
 export type Invite = Pick<RoomRecord, 'secret' | 'key' | 'key_token' | 'key_ask'>;
 /** Swap a pending join over to its newer invite, keeping its history and outbox. */
@@ -23,7 +27,7 @@ export function takeFallback(room: RoomRecord) {
   delete room.key_token; delete room.key_ask; delete room.key_asked;
   if (next.key_token && next.key_ask) { room.key_token = next.key_token; room.key_ask = next.key_ask; }
 }
-export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; ack?: { status: string; error?: string; message?: string } }
+export interface Pending { id: string; text: string; at: number; context?: unknown; cook?: string; channel?: string; ack?: { status: string; error?: string; message?: string } }
 export const sameJoin = (a: RoomRecord, b: RoomRecord) => a.room === b.room && a.relay === b.relay && a.join_id === b.join_id;
 export class RoomChangedError extends Error {
   constructor() { super('This browser no longer has this project open. Open it again or ask the host for a new link.'); }

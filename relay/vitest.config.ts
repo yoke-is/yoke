@@ -1,6 +1,12 @@
 import { generateKeyPairSync } from "node:crypto";
+import { availableParallelism, loadavg } from "node:os";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+import { loadedTimeout } from "../scripts/vitest-slot.mjs";
+
+// Each test calls a real Worker and its Durable Objects many times over, so one that takes a
+// second alone can pass vitest's 5 s on a slow CI runner. A Mac loaded past its cores gets longer.
+const timeout = Math.max(20_000, loadedTimeout(loadavg()[0], availableParallelism()));
 
 // A local keypair stands in for the Clerk instance's signing key.
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -8,6 +14,7 @@ const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 20
 const apns = generateKeyPairSync("ec", { namedCurve: "P-256" });
 
 export default defineConfig({
+  test: { testTimeout: timeout, hookTimeout: timeout },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.toml" },

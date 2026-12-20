@@ -1,0 +1,285 @@
+{
+ "about": "What the host's app sends an invited person (m1) about channels, and what their window then shows. Read by guest.rs and src/web/channels.test.ts, so the Mac app and the web app agree. A frame with no key is sealed with the room key.",
+ "host": "host-me",
+ "member": "m1",
+ "steps": [
+  {
+   "name": "before the host shares its channels, the whole thread",
+   "frames": [
+    {
+     "type": "event",
+     "id": "e0",
+     "plain": {
+      "type": "sent",
+      "id": "s0",
+      "at": 1,
+      "text": "before channels",
+      "to": "P",
+      "label": "Concierge",
+      "author": {
+       "role": "host",
+       "name": "Dan"
+      }
+     }
+    },
+    {
+     "type": "event",
+     "id": "e1",
+     "plain": {
+      "type": "sent",
+      "id": "s1",
+      "at": 1,
+      "text": "ship it",
+      "to": "P",
+      "label": "Concierge",
+      "author": {
+       "role": "host",
+       "name": "Dan"
+      },
+      "channel": "c-launch"
+     }
+    },
+    {
+     "type": "channel",
+     "id": "e2",
+     "key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+     "plain": {
+      "type": "sent",
+      "id": "s2",
+      "at": 1,
+      "text": "first plan",
+      "to": "P",
+      "label": "Concierge",
+      "author": {
+       "role": "host",
+       "name": "Dan"
+      }
+     }
+    },
+    {
+     "type": "channel",
+     "id": "e3",
+     "key": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+     "plain": {
+      "type": "sent",
+      "id": "s3",
+      "at": 1,
+      "text": "not for m1",
+      "to": "P",
+      "label": "Concierge",
+      "author": {
+       "role": "host",
+       "name": "Dan"
+      }
+     }
+    }
+   ],
+   "channels": null,
+   "thread": [
+    "s0",
+    "s1"
+   ]
+  },
+  {
+   "name": "the list and the keys open what came before them, and place older messages",
+   "frames": [
+    {
+     "type": "dm",
+     "id": "dk-1",
+     "plain": {
+      "kind": "channels",
+      "from": "host-me",
+      "to": "m1",
+      "keys": {
+       "c-plans": [
+        "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+        "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI"
+       ]
+      },
+      "shared": {
+       "channels": [
+        {
+         "id": "c-launch",
+         "name": "Launch",
+         "at": 5
+        },
+        {
+         "id": "c-plans",
+         "name": "Plans",
+         "at": 6,
+         "agents": [
+          "app"
+         ],
+         "people": [
+          "m1",
+          "m2"
+         ]
+        }
+       ],
+       "names": {
+        "m1": "Sam",
+        "m2": "Bo"
+       },
+       "placed": {
+        "s0": "c-launch"
+       }
+      }
+     }
+    },
+    {
+     "type": "channel",
+     "id": "e4",
+     "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+     "plain": {
+      "type": "sent",
+      "id": "s4",
+      "at": 1,
+      "text": "second plan",
+      "to": "P",
+      "label": "Concierge",
+      "author": {
+       "role": "host",
+       "name": "Dan"
+      }
+     }
+    },
+    {
+     "type": "event",
+     "id": "e5",
+     "plain": {
+      "type": "sent",
+      "id": "s5",
+      "at": 1,
+      "text": "hello all",
+      "to": "P",
+      "label": "Concierge",
+      "author": {
+       "role": "host",
+       "name": "Dan"
+      }
+     }
+    }
+   ],
+   "channels": {
+    "channels": [
+     {
+      "id": "general",
+      "name": "General",
+      "at": 0
+     },
+     {
+      "id": "c-launch",
+      "name": "Launch",
+      "at": 5
+     },
+     {
+      "id": "c-plans",
+      "name": "Plans",
+      "at": 6,
+      "agents": [
+       "app"
+      ],
+      "people": [
+       "m1",
+       "m2"
+      ]
+     }
+    ],
+    "placed": {
+     "s0": "c-launch",
+     "s1": "c-launch",
+     "s2": "c-plans",
+     "s4": "c-plans"
+    },
+    "names": {
+     "m1": "Sam",
+     "m2": "Bo"
+    }
+   },
+   "thread": [
+    "s0",
+    "s1",
+    "s2",
+    "s4",
+    "s5"
+   ]
+  },
+  {
+   "name": "out of a private channel, neither it nor what was said there shows",
+   "frames": [
+    {
+     "type": "dm",
+     "id": "dk-2",
+     "plain": {
+      "kind": "channels",
+      "from": "host-me",
+      "to": "m1",
+      "keys": {},
+      "shared": {
+       "channels": [
+        {
+         "id": "c-launch",
+         "name": "Launch",
+         "at": 5
+        }
+       ],
+       "names": {
+        "m1": "Sam",
+        "m2": "Bo"
+       },
+       "placed": {
+        "s0": "c-launch"
+       }
+      }
+     }
+    },
+    {
+     "type": "channel",
+     "id": "e6",
+     "key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+     "plain": {
+      "type": "sent",
+      "id": "s6",
+      "at": 1,
+      "text": "third plan",
+      "to": "P",
+      "label": "Concierge",
+      "author": {
+       "role": "host",
+       "name": "Dan"
+      }
+     }
+    }
+   ],
+   "channels": {
+    "channels": [
+     {
+      "id": "general",
+      "name": "General",
+      "at": 0
+     },
+     {
+      "id": "c-launch",
+      "name": "Launch",
+      "at": 5
+     }
+    ],
+    "placed": {
+     "s0": "c-launch",
+     "s1": "c-launch",
+     "s2": "c-plans",
+     "s4": "c-plans"
+    },
+    "names": {
+     "m1": "Sam",
+     "m2": "Bo"
+    }
+   },
+   "thread": [
+    "s0",
+    "s1",
+    "s5"
+   ]
+  }
+ ]
+}

@@ -22,7 +22,7 @@ try {
     await page.waitForTimeout(800);
     await panel.screenshot({ path: `${out}/${shot}-${tag}.png` });
     const lines = await panel.locator('ul.agents:not(.remote-cook-list):not(.remote) > .owner-head, ul.agents:not(.remote-cook-list):not(.remote) > .agent').evaluateAll((els) =>
-      els.map((el) => el.classList.contains('owner-head') ? `# ${el.textContent.trim()}` : `${el.classList.contains('agent-child') ? '  ' : ''}${el.querySelector('.name')?.textContent.trim()}`));
+      els.map((el) => el.classList.contains('owner-head') ? `# ${el.querySelector('.owner-name').textContent.trim()}` : `${el.classList.contains('agent-child') ? '  ' : ''}${el.querySelector('.name')?.textContent.trim()}`));
     assert.deepEqual(errors, []);
     await page.close();
     return lines;

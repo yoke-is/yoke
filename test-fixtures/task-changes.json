@@ -5,6 +5,7 @@
     { "id": "label-blocked", "status": "open" },
     { "id": "label-stalled", "status": "in_progress" },
     { "id": "label-needs-you", "status": "in_progress" },
+    { "id": "label-one-reading", "status": "in_progress" },
     { "id": "blocker", "status": "closed" },
     { "id": "blocker-reopened", "status": "open", "dependencies": [{ "depends_on_id": "blocker", "type": "blocks" }] },
     { "id": "waits-on-finished", "status": "open" },
@@ -24,6 +25,7 @@
     { "id": "label-blocked", "status": "open", "labels": ["blocked"] },
     { "id": "label-stalled", "status": "in_progress", "labels": ["stalled"] },
     { "id": "label-needs-you", "status": "in_progress", "labels": ["needs-you"] },
+    { "id": "label-one-reading", "status": "in_progress", "labels": ["one-reading"] },
     { "id": "blocker", "status": "open" },
     { "id": "blocker-reopened", "status": "open", "dependencies": [{ "depends_on_id": "blocker", "type": "blocks" }] },
     { "id": "waits-on-finished", "status": "open", "dependencies": [{ "depends_on_id": "finished", "type": "blocks" }] },
@@ -44,6 +46,7 @@
     "label-blocked": "blocked",
     "label-stalled": "blocked",
     "label-needs-you": "blocked",
+    "label-one-reading": "blocked",
     "blocker-reopened": "blocked",
     "blocked-then-finished": "done",
     "reopened-as-blocked": "blocked"
@@ -109,5 +112,41 @@
     "asked-by-a-viewer": { "name": "Dan", "from": "host" },
     "asked-by-a-viewer-then-ana": { "name": "Ana", "from": "message" },
     "picked-epic": { "name": "Ana", "from": "message" }
+  },
+  "with_project": {
+    "project": "Émile",
+    "accountable": {
+      "picked": "Ana",
+      "picked-with-an-accent": "Émile",
+      "picked-who-left": "Ben",
+      "picked-in-epic": "Ben",
+      "in-epic": "Ana",
+      "in-agents-epic": "Ben",
+      "asked-in-agents-epic": "Ana",
+      "in-unlisted-epic": "Ben",
+      "by-a-person": "Ben",
+      "by-an-agent": "Émile",
+      "by-nobody": "Émile",
+      "asked-by-ana": "Ana",
+      "asked-by-the-host": "Dan",
+      "asked-by-a-viewer": "Émile",
+      "asked-by-a-viewer-then-ana": "Ana",
+      "asked-by-ana-filed-by-ben": "Ben",
+      "not-a-message": "Émile",
+      "anas-epic": "Ana",
+      "agents-epic": "Émile",
+      "picked-epic": "Ben",
+      "asked-in-picked-epic": "Ben",
+      "loop-a": "Ben",
+      "loop-b": "Ana"
+    },
+    "defaults": {
+      "asked-in-agents-epic": { "name": "Ana", "from": "message" },
+      "asked-by-ana": { "name": "Ana", "from": "message" },
+      "asked-by-the-host": { "name": "Dan", "from": "message" },
+      "asked-by-a-viewer": { "name": "Émile", "from": "project" },
+      "asked-by-a-viewer-then-ana": { "name": "Ana", "from": "message" },
+      "picked-epic": { "name": "Ana", "from": "message" }
+    }
   }
 }

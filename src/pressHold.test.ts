@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { holdForPress, installPressHold, PRESS_HOLD_MS, resetPressHold } from "./pressHold";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { holdForPress, holdWhileSelecting, installPressHold, PRESS_HOLD_MS, resetPressHold, SELECT_HOLD_MS } from "./pressHold";
 
 let now = 0;
 installPressHold(document);
@@ -128,4 +128,49 @@ it("a click on something else doesn't end the hold", () => {
   press("b");
   document.getElementById("d")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   expect(holdForPress(vi.fn())).toBe(true);
+});
+
+describe("a press selecting text", () => {
+  /** The text-selection handler's mousedown sees a press on text. */
+  const select = () => {
+    fire("pointerdown", "d");
+    holdWhileSelecting();
+  };
+
+  it("holds redraws however far the drag goes, and runs the last one after the release", () => {
+    const first = vi.fn();
+    const last = vi.fn();
+    select();
+    expect(holdForPress(first)).toBe(true);
+    fire("pointermove", "d", 300, 10);
+    expect(first).not.toHaveBeenCalled();
+    expect(holdForPress(last)).toBe(true);
+    now += PRESS_HOLD_MS * 3;
+    vi.advanceTimersByTime(PRESS_HOLD_MS * 3);
+    expect(last).not.toHaveBeenCalled();
+    fire("pointerup", "d", 300, 10);
+    vi.advanceTimersByTime(0);
+    expect(first).not.toHaveBeenCalled();
+    expect(last).toHaveBeenCalledTimes(1);
+    expect(holdForPress(vi.fn())).toBe(false);
+  });
+
+  it("never holds redraws for good when the release is lost", () => {
+    const draw = vi.fn();
+    select();
+    expect(holdForPress(draw)).toBe(true);
+    now += SELECT_HOLD_MS;
+    vi.advanceTimersByTime(SELECT_HOLD_MS);
+    expect(draw).toHaveBeenCalledTimes(1);
+    expect(holdForPress(vi.fn())).toBe(false);
+  });
+
+  it("ends when the window loses focus mid-drag", () => {
+    const draw = vi.fn();
+    select();
+    expect(holdForPress(draw)).toBe(true);
+    window.dispatchEvent(new Event("blur"));
+    vi.advanceTimersByTime(0);
+    expect(draw).toHaveBeenCalledTimes(1);
+  });
 });

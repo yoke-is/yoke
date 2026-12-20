@@ -366,3 +366,26 @@ it('reports a finished join as settled only once the key has come and every queu
   expect(waiting).not.toHaveBeenCalled();
   keyless.stop();
 });
+
+it('only accepts a registry for this room from its host after admission, independently of chat', async () => {
+  const store = await BrowserStore.open(new IDBFactory());
+  await store.signIn({ sub: 'A', name: 'A', signedIn: true });
+  const record = { room, relay, key: encode(key), name: 'A', member: 'm', last_seq: 10 };
+  const env = { fetch, token: async () => 'test', socket: () => { throw Error('unused'); }, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => 100000 };
+  const g = new GuestRoom(store, 'A', record, env);
+  await store.write('A', record);
+  const hello = { type: 'hello', host: 'h', member: 'm', access: 'viewer' };
+  const registry = { project_id: 'project', repositories: ['team/app'], revision: 3, storage: { tasks: 'linear', memories: 'beads', chat: 'jsonl' } };
+  const frame = (id: string) => ({ type: 'registry', from: 'h', body: seal(key, 'host', 'registry', id, 'version', new TextEncoder().encode(JSON.stringify(registry))) });
+  await g.onFrame({ ...hello, admitted: false });
+  await g.onFrame(frame(room));
+  await g.onFrame({ ...hello, admitted: true });
+  await g.onFrame({ ...frame(room), from: 'someone' });
+  await expect(g.onFrame(frame('b'.repeat(32)))).rejects.toThrow();
+  expect(g.view().registry).toBeUndefined();
+  await g.onFrame(frame(room));
+  expect(g.view()).toMatchObject({ registry, last_seq: 10, host_online: false });
+  expect((await store.rooms('A'))[0].registry).toEqual(registry);
+  await g.onFrame({ ...hello, admitted: false });
+  expect(g.view().registry).toBeUndefined();
+});

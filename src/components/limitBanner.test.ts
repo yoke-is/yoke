@@ -11,7 +11,7 @@ vi.mock("../settings", () => ({ focusSettingsSection }));
 vi.mock("../stop", () => ({ stop }));
 type Modules = typeof import("./limitBanner") & typeof import("./bannerClose") & typeof import("../accounts") & typeof import("../dom") & { agents: typeof import("../agents").agents };
 let limitBar: Modules["limitBar"], refreshLimits: Modules["refreshLimits"], setLastMove: Modules["setLastMove"], setLimitAccounts: Modules["setLimitAccounts"];
-let setLimitAccountsFromSettings: Modules["setLimitAccountsFromSettings"], setLimitSwitchAt: Modules["setLimitSwitchAt"], resetClosedBanners: Modules["resetClosedBanners"];
+let setLimitAccountsFromSettings: Modules["setLimitAccountsFromSettings"], setLimitSwitchAt: Modules["setLimitSwitchAt"], setLimitMovePaused: Modules["setLimitMovePaused"], resetClosedBanners: Modules["resetClosedBanners"];
 let beginAccountsRead: Modules["beginAccountsRead"], keepingFocus: Modules["keepingFocus"], agents: Modules["agents"];
 
 // limitBanner and bannerClose keep their state in module variables, so each test loads them anew
@@ -25,7 +25,7 @@ beforeEach(async () => {
   state.status.clear();
   stop.state = null;
   for (const mock of [call, setMode, focusSettingsSection]) mock.mockReset();
-  ({ limitBar, refreshLimits, setLastMove, setLimitAccounts, setLimitAccountsFromSettings, setLimitSwitchAt } = await import("./limitBanner"));
+  ({ limitBar, refreshLimits, setLastMove, setLimitAccounts, setLimitAccountsFromSettings, setLimitSwitchAt, setLimitMovePaused } = await import("./limitBanner"));
   ({ resetClosedBanners } = await import("./bannerClose"));
   ({ beginAccountsRead } = await import("../accounts"));
   ({ keepingFocus } = await import("../dom"));
@@ -44,6 +44,20 @@ const chip = (bar: ParentNode) => bar.querySelector<HTMLButtonElement>(".limit-c
 const details = (bar: ParentNode) => bar.querySelector<HTMLElement>("#limit-details")!;
 
 describe("limitBar", () => {
+  it("names a signed-out account at the top and opens Settings → Accounts", () => {
+    const out = { ...work, logged_in: false, sign_in: "out" as const, label: "DROdio AmForge" };
+    setLimitAccounts([reading(5), out]);
+    const bar = limitBar(NOW * 1000)!;
+    expect(bar.classList.contains("limit-danger")).toBe(true);
+    expect(bar.querySelector(".limit-signed-out")?.textContent).toContain("Claude account “DROdio AmForge” is signed out and needs to sign in again.");
+    expect(live().textContent).toContain("is signed out");
+    bar.querySelector<HTMLButtonElement>(".signed-out-open")!.click();
+    expect(setMode).toHaveBeenCalledWith({ kind: "settings" });
+    expect(focusSettingsSection).toHaveBeenCalledWith("Accounts");
+    setLimitAccounts([reading(5), { ...out, logged_in: false, sign_in: "unchecked" as const }]);
+    expect(limitBar(NOW * 1000)).toBeNull();
+  });
+
   it("shows a collapsed red chip for a host near its limit, and nothing for a guest", () => {
     state.role = "host";
     setLimitAccounts([main]);
@@ -505,8 +519,18 @@ describe("agents Yoke holds", () => {
   });
 });
 
+it("promises no move when neither running nor paused agents move on their own", () => {
+  state.role = "host";
+  setLimitAccounts([main, work]);
+  setLimitSwitchAt(0);
+  expect(limitBar(NOW * 1000)!.querySelector(".limit-plan")).toBeNull();
+  setLimitMovePaused(true);
+  expect(limitBar(NOW * 1000)!.querySelector(".limit-plan")!.textContent).toContain("if they pause on a limit");
+});
+
 it("keeps the saved switch setting when an older poll finishes", async () => {
   state.role = "host";
+  setLimitMovePaused(true);
   setLimitAccounts([main, work]);
   setLimitSwitchAt(90);
   const plan = () => limitBar(NOW * 1000)!.querySelector(".limit-plan")!.textContent;

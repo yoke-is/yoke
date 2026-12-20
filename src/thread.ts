@@ -9,14 +9,15 @@ import type { AgentChat } from "./agentChatLogic";
 import { beadIdsIn } from "./boardLogic";
 import { routeBot, type BotSettings } from "./bots";
 import type { Project } from "./logic";
-import { closesCodeFence, codeFenceMarker, parseMarkdown, type Inline } from "./markdown";
+import { closesCodeFence, codeFenceMarker, parseMarkdown, type Block, type Inline } from "./markdown";
 
 /** Who sent a message. Lines recorded before authors existed are the host's. */
 export interface Author {
   /** The room member id the relay authenticated; absent for the host outside a room. */
   id?: string;
   name: string;
-  role: "host" | "guest";
+  /** "notice": Yoke's own line to an agent on a task's Informed list, which wants no reply. */
+  role: "host" | "guest" | "notice";
 }
 
 export const HOST: Author = { name: "", role: "host" };
@@ -36,8 +37,9 @@ export type ChatEvent =
   | { type: "steered"; id: string; at: number; text: string; to: string; label: string; cook: string; entered: boolean; author?: Author }
   /** The host pressed Escape on `cook`, ending the turn it was in the middle of. */
   | { type: "interrupted"; id: string; at: number; to: string; label: string; cook: string; author?: Author }
-  /** The human cancelled message `id` before it was answered. */
-  | { type: "cancelled"; id: string; at: number }
+  /** The human cancelled message `id` before it was answered; `deleted` when they deleted it before
+   *  any agent replied, so it isn't shown to anyone. */
+  | { type: "cancelled"; id: string; at: number; deleted?: boolean }
   /** `author` put `emoji` on the message whose reply source is `target`; `on` false takes it back. */
   | { type: "reaction"; id: string; at: number; target: string; emoji: string; on: boolean; author?: ReactionAuthor };
 
@@ -88,6 +90,8 @@ export interface Turn {
   posted?: boolean;
   /** Cancelled by the human before an answer came. */
   cancelled?: boolean;
+  /** Cancelled because the host deleted it; a message to several agents shows until each send is. */
+  deleted?: boolean;
   /** Typed into the cook's live session mid-task: "entered", or "typed" when Enter didn't go through. */
   steered?: "entered" | "typed";
   /** The host pressed Escape on the cook mid-turn; the turn has no words of its own. */
@@ -108,22 +112,31 @@ export function authorName(a: Author): string {
   return a.name.trim() || (a.role === "host" ? "Owner" : "Invited person");
 }
 
-/** How a message's header names its author's place: the project's owner, or someone invited to it. */
+/** How a message's header names its author's place: the project's owner, someone invited to it, or Yoke itself. */
 export function authorPlace(a: Author): string {
-  return a.role === "host" ? "owner" : "invited";
+  return a.role === "notice" ? "automatic" : a.role === "host" ? "owner" : "invited";
 }
 
 /**
- * The message `mine` waits behind: the earliest unanswered one someone else
- * sent before it (the sous takes tickets in order). Older than a day doesn't count.
+ * The message `mine` waits behind, only when the thread shows it is ahead in the same agent's
+ * line (an agent takes its tickets in order): the earliest one someone else sent that agent
+ * before it that is still open. Not one handed off, one past the 10 minutes the thread calls
+ * slow, one that needs no answer (`answerless`, such as a reaction), or one the agent moved past
+ * by answering a later message. A message whose agent isn't known yet (`to` unset, as one still
+ * in the outbox) waits behind nobody Yoke can name.
  */
-export function queuedBehind(all: Turn[], mine: { id?: string; at: number }, viewer: Author, now: number): Turn | null {
-  for (const t of all) {
-    if (t.id === mine.id || t.at > mine.at) break;
-    if (!t.answered && !t.cancelled && !t.bot && !isMine(t, viewer) && now - t.at < 24 * 60 * 60 * 1000) return t;
-  }
-  return null;
+export function queuedBehind(all: Turn[], mine: { id?: string; at: number; to?: string; cook?: string }, viewer: Author, now: number, answerless: (t: Turn) => boolean = () => false): Turn | null {
+  if (mine.to === undefined) return null;
+  const sameAgent = (t: Turn) => !t.bot && !t.posted && !answerless(t) && t.to === mine.to && (t.cook ?? "") === (mine.cook ?? "");
+  const before = all.filter((t) => t.id !== mine.id && t.at <= mine.at && sameAgent(t));
+  return before.find((t, i) =>
+    !t.answered && !t.cancelled && !t.handedOff && !isMine(t, viewer) && now - t.at < SLOW_MS
+    && !before.slice(i + 1).some((later) => later.answered && !later.steered && !later.interrupted),
+  ) ?? null;
 }
+
+/** How the front desk's handoff receipt starts: the desk is no longer working the message. */
+const RECEIPT = "<!-- yoke:front-desk-receipt -->";
 
 /** After this long with no answer the thread says so and offers "Ask again". */
 export const SLOW_MS = 10 * 60 * 1000;
@@ -133,7 +146,7 @@ export function turns(events: ChatEvent[]): Turn[] {
   const byId = new Map<string, Turn>();
   for (const e of events) {
     if (e.type === "sent") {
-      const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: false, author: e.author ?? HOST };
+      const t: Turn = { id: e.id, at: e.at, text: e.text, to: e.to, label: e.label, replies: [], answered: e.author?.role === "notice", author: e.author ?? HOST };
       if (e.context) t.context = e.context;
       if (e.cook) t.cook = e.cook;
       if (e.group_id) t.group_id = e.group_id;
@@ -158,6 +171,8 @@ export function turns(events: ChatEvent[]): Turn[] {
     }
   }
   const seen = new Set<string>();
+  // Messages their sender deleted before any agent replied: shown to no one.
+  const deleted = new Set<string>();
   for (const e of events) {
     if (e.type === "bot" && e.role !== "me") {
       byId.get(e.id)?.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: true, from: e.from, note: e.role === "note" });
@@ -166,6 +181,8 @@ export function turns(events: ChatEvent[]): Turn[] {
     if (e.type === "cancelled") {
       const c = byId.get(e.id);
       if (c) c.cancelled = true;
+      if (c && e.deleted) c.deleted = true;
+      if (e.deleted) deleted.add(e.id);
       continue;
     }
     const t = e.type === "reply" ? byId.get(e.id) : undefined;
@@ -173,10 +190,9 @@ export function turns(events: ChatEvent[]): Turn[] {
     // Two writers (the app and yoke-chat) can record the same file once each.
     if (seen.has(`${e.id}/${e.file}`)) continue;
     seen.add(`${e.id}/${e.file}`);
-    const receipt = "<!-- yoke:front-desk-receipt -->";
-    if (!e.is_final && e.text.startsWith(receipt)) {
+    if (!e.is_final && e.text.startsWith(RECEIPT)) {
       t.handedOff = true;
-      t.replies.push({ key: eventKey(e), at: e.at, text: e.text.slice(receipt.length), isFinal: false, note: true });
+      t.replies.push({ key: eventKey(e), at: e.at, text: e.text.slice(RECEIPT.length), isFinal: false, note: true });
     } else {
       t.replies.push({ key: eventKey(e), at: e.at, text: e.text, isFinal: e.is_final, ...(e.from ? { from: e.from } : {}) });
       t.answered ||= e.is_final;
@@ -199,7 +215,11 @@ export function turns(events: ChatEvent[]): Turn[] {
     turn.text = withPublishedPages(turn.text, publications);
     for (const reply of turn.replies) reply.text = withPublishedPages(reply.text, publications);
   }
-  return out;
+  if (!deleted.size) return out;
+  // A message to several agents goes only once every send of it is deleted: one whose delete
+  // stopped partway still shows, with its other sends open.
+  const kept = new Set(out.filter((t) => t.group_id && !deleted.has(t.id)).map((t) => t.group_id));
+  return out.filter((t) => !deleted.has(t.id) || kept.has(t.group_id));
 }
 
 export function waitState(t: Turn, now: number): "answered" | "cancelled" | "working" | "slow" {
@@ -585,7 +605,7 @@ export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
 export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER);
 // Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
 /** The text's lines outside code, trimmed: a marker counts only on a line of its own there. */
-const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
+export const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
   .split(/\r?\n/).map(line => line.trim());
 const hasMarker = (text: string, marker: string) => markerLines(text).includes(marker);
 
@@ -656,6 +676,30 @@ export function waitingOnYou(events: ChatEvent[], viewer: Author, reachable: Rea
 /** The message a line of Yoke's own is about. An agent's lines on a message come from a file. */
 const yokeLineOn = (e: ChatEvent): string | undefined => (e.type === "agent_chat" && !e.file ? e.reply_to : undefined);
 
+/** Whether its agent is known to be on message `id`: the latest word on it (read as
+ *  [`pickupDoubted`] reads it) is a progress reply, the agent's own line about it, or Yoke's line
+ *  that the agent picked it up. */
+export function pickupConfirmed(events: ChatEvent[], id: string): boolean {
+  const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
+  const said = last?.type === "reply" ? !last.text.startsWith(RECEIPT) : last?.type === "agent_chat" && (!!last.file || last.id.startsWith("picked-up-"));
+  return said && !movedPast(turns(events), id);
+}
+
+/** Whether the latest word on message `id` is Yoke's that it cut the ticket short: its agent may
+ *  have started on it before the ticket ended, so it is neither known to be on it nor still to pick it up. */
+export function pickupUnsure(events: ChatEvent[], id: string): boolean {
+  const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
+  return last?.type === "agent_chat" && !last.file && last.id.startsWith("cut-short-") && !movedPast(turns(events), id);
+}
+
+/** Whether the agent has since answered a later message to it, so what it said on message `id` is stale. */
+function movedPast(all: Turn[], id: string): boolean {
+  const i = all.findIndex((t) => t.id === id && !t.posted);
+  if (i < 0) return false;
+  const t = all[i];
+  return all.slice(i + 1).some((later) => later.answered && !later.bot && !later.posted && !later.steered && !later.interrupted && later.to === t.to && (later.cook ?? "") === (t.cook ?? ""));
+}
+
 /** Whether the last word on message `id` is Yoke's, that its agent isn't known to be on it. */
 export function pickupDoubted(events: ChatEvent[], id: string): boolean {
   const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
@@ -670,25 +714,44 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
  * project, is answered by the viewer's next message to no agent instead. So is Yoke's note that a
  * message wasn't picked up, which also closes once that message is answered, cancelled or picked
  * up, or the viewer writes to its agent again. An agent's question also closes once that agent's
- * later final word marks it settled with `<!-- yoke:resolved msg-<id> -->`.
+ * later final word marks it settled with `<!-- yoke:resolved msg-<id> -->`. A reviewer's edit waits
+ * as the reply it corrects, where the chat draws it, and asks as the edit reads: one question, given
+ * back as a copy with the corrected words, that a mark naming either one settles. It is open when
+ * the viewer hasn't written since the reply or since the edit.
  */
 export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
-  const asks: ChatEvent[] = [];
+  return waitingAsksAt(events, viewer, reachable).map((w) => w.ask);
+}
+
+/** `waitingAsks`, each with the index in `events` of the event the chat draws it as. */
+export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): { ask: ChatEvent; at: number }[] {
+  const asks: { ask: ChatEvent; at: number }[] = [];
   const answeredAgents = new Set<string>();
   const movedOn = new Set<string>();
   const resolved = new Set<string>();
-  const recipients = new Map<string, string>();
-  for (const e of events) {
-    if (e.type === "sent" && !recipients.has(e.id)) recipients.set(e.id, e.cook ?? CONCIERGE);
-    else if (e.type === "agent_chat" && !recipients.has(e.id)) recipients.set(e.id, e.to.name);
-  }
+  const recipients = recipientsOf(events);
+  const drawn = drawnReplies(events);
+  const places = drawnPlaces(events);
+  // Only the event a reply is drawn at can wait; the ids of the edits and copies drawn with it can
+  // settle it too.
+  const foldedIds = new Map<string, Set<string>>();
+  places.forEach((d, i) => {
+    if (d.place !== i) foldedIds.set(d.key, (foldedIds.get(d.key) ?? new Set()).add(events[i].id));
+  });
+  const openEdits = new Set<string>();
   let wrote = false;
   let wroteToNoAgent = false;
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
-    if ((e.type === "sent" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
+    // The host's own post into the agents' thread is the host writing, to the agent it went to.
+    if (e.type === "agent_chat" && e.from.person && sameAuthor(HOST, viewer)) {
       wrote = true;
-      if (e.type === "sent" && e.cook !== undefined) answeredAgents.add(e.cook);
+      answeredAgents.add(e.to.name);
+      continue;
+    }
+    if ((e.type === "sent" || e.type === "steered" || (e.type === "bot" && e.role === "me")) && sameAuthor(e.author ?? HOST, viewer)) {
+      wrote = true;
+      if ((e.type === "sent" || e.type === "steered") && e.cook !== undefined) answeredAgents.add(e.cook);
       else wroteToNoAgent = true;
       continue;
     }
@@ -696,8 +759,15 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
     const about = yokeLineOn(e);
     const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
     const asker = finalWordBy(recipients, e);
-    const asked = "text" in e && needsAnswer(e.text);
-    if (open && asked && !moot() && !(asker !== undefined && resolved.has(`${asker}\0${e.id}`))) asks.push(e);
+    const shown = drawn[i];
+    const { key, place, edit } = places[i];
+    if (place !== i && edit && open) openEdits.add(key);
+    // Asks as the chat draws it, after any reviewer's edit; settled as settledAsks reads it.
+    const asked = place === i && "text" in e && needsAnswer(shown?.text ?? e.text);
+    const ids = [shown?.id ?? e.id, ...(foldedIds.get(key) ?? [])];
+    if ((open || openEdits.has(key)) && asked && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
+      asks.push({ ask: shown && "text" in e && shown.text !== e.text ? { ...e, text: shown.text } : e, at: i });
+    }
     if (asker !== undefined && "text" in e) {
       for (const line of markerLines(e.text)) {
         const id = RESOLVED.exec(line)?.[1];
@@ -708,6 +778,113 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
     else if (e.type === "agent_chat" && e.reply_to) movedOn.add(e.reply_to);
   }
   return asks;
+}
+
+/** Which agent each message went to: a sent message's cook (CONCIERGE when none), an agent chat
+ *  line's recipient. */
+function recipientsOf(events: ChatEvent[]): Map<string, string> {
+  const recipients = new Map<string, string>();
+  for (const e of events) {
+    if (e.type === "sent" && !recipients.has(e.id)) recipients.set(e.id, e.cook ?? CONCIERGE);
+    else if (e.type === "agent_chat" && !recipients.has(e.id)) recipients.set(e.id, e.to.name);
+  }
+  return recipients;
+}
+
+const settledCache = new WeakMap<ChatEvent[], ReadonlyMap<string, string>>();
+
+/**
+ * The questions their own agent later marked settled (`<!-- yoke:resolved msg-<id> -->`), by
+ * their `eventKey`, each with the chat key of the message that did (`id#n` for a turn's reply), so
+ * the question can say so where it stands. A reviewer's edit settles as the reply it corrects,
+ * since that is where its words are drawn, even when that reply stands above the question. Unlike
+ * waitingAsks it doesn't depend on who reads or whether they wrote since: a settled question stays
+ * settled.
+ */
+export function settledAsks(events: ChatEvent[]): ReadonlyMap<string, string> {
+  const cached = settledCache.get(events);
+  if (cached) return cached;
+  const recipients = recipientsOf(events);
+  const drawn = drawnReplies(events);
+  const by = new Map<string, Drawn>();
+  const settled = new Map<string, string>();
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    const asker = finalWordBy(recipients, e);
+    if (asker === undefined || !("text" in e)) continue;
+    const at = drawn[i] ?? { key: eventKey(e), id: e.id, show: e.id, text: e.text };
+    const resolver = by.get(`${asker}\0${at.id}`);
+    // Keyed by the reply as drawn: the replies of one turn share its id, and a later question there
+    // isn't settled by a marker that named an earlier one. A later reply to the same message can't
+    // point at itself as what settled it.
+    if (resolver !== undefined && resolver.id !== at.id && needsAnswer(at.text)) settled.set(at.key, resolver.show);
+    // A reviewer's edit rewords a reply but carries no resolve mark: the agent's own words decide.
+    for (const line of markerLines(e.text)) {
+      const id = RESOLVED.exec(line)?.[1];
+      // Walking back, the last one set is the first to settle it.
+      if (id) by.set(`${asker}\0${id}`, at);
+    }
+  }
+  settledCache.set(events, settled);
+  return settled;
+}
+
+/** A reply as the chat draws it: its key in its turn (`eventKey`, numbered `#n` like a second bot
+ *  line of the same moment), its message id, the key that shows it (a posted message's id, else
+ *  `id#n`) and its text after any reviewer's edit. */
+type Drawn = { key: string; id: string; show: string; text: string };
+
+const drawnCache = new WeakMap<ChatEvent[], (Drawn | undefined)[]>();
+
+/** For each event, the reply `turns` draws it as, if any. A reviewer's edit folded into the reply
+ *  it corrects stands for that reply. */
+function drawnReplies(events: ChatEvent[]): (Drawn | undefined)[] {
+  const cached = drawnCache.get(events);
+  if (cached) return cached;
+  const byKey = new Map<string, Drawn>();
+  for (const t of turns(events)) {
+    t.replies.forEach((r, n) => {
+      if (!byKey.has(r.key)) byKey.set(r.key, { key: r.key, id: t.id, show: t.posted ? t.id : `${t.id}#${n}`, text: r.text });
+    });
+  }
+  const seen = new Map<string, number>();
+  const drawn = events.map((e) => {
+    const key = eventKey(e);
+    const n = seen.get(key) ?? 0;
+    seen.set(key, n + 1);
+    // A second copy of the same reply file is drawn once, as the first.
+    const own = (n ? byKey.get(`${key}#${n}`) : undefined) ?? byKey.get(key);
+    if (own || !("text" in e)) return own;
+    const posted = e.type === "posted" ? POSTED_EDIT.exec(e.text) : null;
+    const reviews = e.type === "reply" ? REVIEWS.exec(e.text) : null;
+    return posted ? byKey.get(`posted|${posted[2]}`) : reviews ? byKey.get(`reply|${e.id}|${reviews[1]}`) : undefined;
+  });
+  drawnCache.set(events, drawn);
+  return drawn;
+}
+
+/** For each event, the key of the reply the chat draws it as, else its own `eventKey`; `place`, the
+ *  index of the event drawn there (the reply's own first copy, else the first event with the key);
+ *  and `edit`, that it is a reviewer's edit drawn in place of another reply. */
+export function drawnPlaces(events: ChatEvent[]): { key: string; place: number; edit: boolean }[] {
+  const drawn = drawnReplies(events);
+  const keys = events.map((e, i) => drawn[i]?.key ?? eventKey(e));
+  // An event whose own key came before is the same file delivered again: a copy, which is neither
+  // another edit nor where its reply is drawn while the first of its file stands.
+  const firstOf = new Map<string, number>();
+  events.forEach((e, i) => {
+    if (!firstOf.has(eventKey(e))) firstOf.set(eventKey(e), i);
+  });
+  const copies = events.map((e, i) => firstOf.get(eventKey(e)) !== i);
+  const edits = events.map((e, i) => keys[i] !== eventKey(e) && !copies[i]);
+  const place = new Map<string, number>();
+  keys.forEach((k, i) => {
+    if (!edits[i] && !copies[i] && !place.has(k)) place.set(k, i);
+  });
+  keys.forEach((k, i) => {
+    if (!place.has(k)) place.set(k, i);
+  });
+  return keys.map((k, i) => ({ key: k, place: place.get(k)!, edit: edits[i] && place.get(k) !== i }));
 }
 
 /** Who said `e`, when it is an agent's or bot's final word to people: a final answer (to a message
@@ -891,9 +1068,9 @@ const SNIPPET = 110;
 /** The message's Markdown as one line of inline runs: blocks and list items joined by a space,
  *  a code block as inline code, runs of whitespace as one space. */
 function oneLine(text: string): Inline[] {
-  const runs: Inline[][] = parseMarkdown(text).flatMap((b) =>
-    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.items,
-  );
+  const blockRuns = (b: Block): Inline[][] =>
+    b.kind === "table" ? [...b.header, ...b.rows.flat()] : b.kind === "image" ? [] : b.kind === "p" ? [b.inline] : b.kind === "code" ? [[{ kind: "code", text: pageSummary(b) ?? b.text } as Inline]] : b.kind === "quote" ? b.blocks.flatMap(blockRuns) : b.items;
+  const runs: Inline[][] = parseMarkdown(text).flatMap(blockRuns);
   let space = true;
   const squash = (x: Inline): Inline | null => {
     if (x.kind === "text" || x.kind === "code") {
@@ -951,14 +1128,29 @@ function snippetAround(text: string, id: string): Pick<BeadMention, "snippet" | 
   const first = runs.findIndex((r) => r.bead);
   if (first < 0) return null;
   const at = runs.slice(0, first).reduce((n, r) => n + r.text.length, 0);
-  const start = Math.max(0, at - 40);
-  const end = Math.min(flat.length, start + SNIPPET);
+  const after = at + runs[first].text.length;
+  // Cut between words, so a word at either end (another id, say) is whole or left out.
+  let start = Math.max(0, at - 40);
+  if (start > 0 && flat[start - 1] !== " ") {
+    const space = flat.indexOf(" ", start);
+    start = space >= 0 && space < at ? space + 1 : start;
+  }
+  let end = Math.min(flat.length, start + SNIPPET);
+  if (end < flat.length && flat[end] !== " ") {
+    const space = flat.lastIndexOf(" ", end);
+    end = space >= after ? space : end;
+  }
   const parts: Inline[] = [
     ...(start > 0 ? [{ kind: "text", text: "…" } as Inline] : []),
     ...sliceInline(line, start, end),
     ...(end < flat.length ? [{ kind: "text", text: "…" } as Inline] : []),
   ];
   return { snippet: inlineText(parts), parts };
+}
+
+/** Whether `text`'s words name `id` as a whole bead id (as `beadMentions` counts one). */
+export function namesBead(text: string, id: string): boolean {
+  return text.includes(id.slice(id.lastIndexOf("-") + 1)) && snippetAround(text, id) !== null;
 }
 
 /** Every message and reply in `turns` whose words name `id` as a whole bead id, newest first. Status lines don't count. */
@@ -977,4 +1169,15 @@ export function beadMentions(turns: Turn[], id: string): BeadMention[] {
     });
   }
   return out.sort((a, b) => b.at - a.at);
+}
+
+/** Whether `viewer` may delete the message drawn for `group` (one turn, or one per agent it went
+ *  to): their own, sent as the project's owner, still waiting on every agent, and no agent has
+ *  replied to any send of it yet (`Threads::delete` in src-tauri/src/chat.rs). */
+export function canDelete(group: readonly Turn[], viewer: Author, now: number): boolean {
+  // Sends an earlier delete already took are done: the rest may still be deleted.
+  return group.some((t) => !t.deleted) && group.every((t) =>
+    viewer.role === "host" && isMine(t, viewer) && !t.bot && !t.steered && !t.interrupted
+    && (t.deleted || (!t.answered && !t.cancelled)) && now - t.at < 24 * 60 * 60 * 1000
+    && !t.replies.some((r) => !r.note));
 }

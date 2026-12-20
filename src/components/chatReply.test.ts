@@ -6,7 +6,7 @@ import { encodeReply } from "../replyLogic";
 import type { ChatEvent } from "../thread";
 const events: ChatEvent[] = [{ type: "sent", id: "original", at: 1, text: "The original question", to: "p", label: "AD" }];
 it("puts a Reply button before More, choosing the original visible words and id", () => {
-  const thread = { events: () => events, choose: vi.fn(), show: vi.fn() };
+  const thread = { project: "p", events: () => events, choose: vi.fn(), show: vi.fn() };
   const [reply, menu] = replyActions("original", () => "The original question", thread) as [HTMLButtonElement, HTMLDetailsElement];
   expect([reply.tagName, reply.className, reply.getAttribute("aria-label"), reply.dataset.tip]).toEqual(["BUTTON", "message-reply", "Reply", "Reply"]);
   expect(document.documentElement.style.getPropertyValue("--reply-icon")).toMatch(/^url\("data:image\/svg\+xml,/);
@@ -18,7 +18,7 @@ it("puts a Reply button before More, choosing the original visible words and id"
   expect(thread.choose).toHaveBeenCalledWith(expect.objectContaining({ id: "original", text: "The original question" }));
 });
 it("renders persisted quotes with a working source link while older selection contexts keep their tag", () => {
-  const thread = { events: () => events, choose: vi.fn(), show: vi.fn() };
+  const thread = { project: "p", events: () => events, choose: vi.fn(), show: vi.fn() };
   const ref = { id: "original", source: "message|original", from: "Host", text: "The original question" };
   const quote = quotedContext(encodeReply(ref), thread);
   expect(quote.className).toBe("reply-quote");
@@ -30,7 +30,7 @@ const A = "data:image/png;base64,QUFB", B = "data:image/png;base64,QkJC";
 const pictures: ChatEvent[] = [...events, { type: "sent", id: "looks", at: 2, text: `Two looks\n\n![Option A](${A})\n\n![Option B](${B})`, to: "p", label: "AD" }];
 const imageQuote = (image: number, label: string) => encodeReply({ id: "looks", source: "message|looks", from: "AD", text: `[Image ${image}: ${label}]`, image });
 it("shows a quoted image as a thumbnail with its label, opening large on a click, instead of its words", () => {
-  const thread = { events: () => pictures, choose: vi.fn(), show: vi.fn() };
+  const thread = { project: "p", events: () => pictures, choose: vi.fn(), show: vi.fn() };
   const quote = quotedContext(imageQuote(2, "Option B"), thread);
   document.body.replaceChildren(quote);
   const img = quote.querySelector<HTMLImageElement>(".reply-quote-media .message-image img")!;
@@ -42,7 +42,7 @@ it("shows a quoted image as a thumbnail with its label, opening large on a click
   document.querySelector<HTMLButtonElement>(".image-scrim .btn")!.click();
 });
 it("falls back to the quote's words when the quoted image can't be shown", () => {
-  const thread = { events: () => pictures, choose: vi.fn(), show: vi.fn() };
+  const thread = { project: "p", events: () => pictures, choose: vi.fn(), show: vi.fn() };
   const broken = quotedContext(imageQuote(1, "Option A"), thread);
   broken.querySelector(".reply-quote-media img")!.dispatchEvent(new Event("error"));
   expect([broken.querySelector(".reply-quote-media"), broken.querySelector(".reply-quote-text")?.textContent]).toEqual([null, "[Image 1: Option A]"]);

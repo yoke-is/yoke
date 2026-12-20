@@ -7,14 +7,17 @@ export type PaletteTarget =
   | { kind: "project"; project: string }
   | { kind: "task"; project: string; task: string }
   | { kind: "agent"; project: string; agent: string }
+  | { kind: "person"; project: string; person: string }
+  | { kind: "chat"; project: string; channel: string }
   | { kind: "agent-log"; project: string }
   | { kind: "setting"; section: string }
   | { kind: "action"; action: string }
-  | { kind: "message"; project: string; key: string };
+  | { kind: "message"; project: string; key: string }
+  | { kind: "inbox"; query: string };
 export interface PaletteEntry { id: string; label: string; detail: string; keywords?: string; target: PaletteTarget }
 
-const KIND_ORDER: PaletteTarget["kind"][] = ["project", "task", "agent", "agent-log", "setting", "action"];
-const normalized = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const KIND_ORDER: PaletteTarget["kind"][] = ["project", "task", "person", "agent", "chat", "agent-log", "setting", "action"];
+export const normalized = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 /** All query words must match; exact names precede prefixes and other matches. No result cap. */
 export function paletteMatches(entries: PaletteEntry[], query: string): PaletteEntry[] {
   const q = normalized(query.trim());
@@ -26,12 +29,24 @@ export function paletteMatches(entries: PaletteEntry[], query: string): PaletteE
   }).filter((x) => x.matches).sort((a, b) => a.rank - b.rank || KIND_ORDER.indexOf(a.entry.target.kind) - KIND_ORDER.indexOf(b.entry.target.kind) || a.index - b.index).map((x) => x.entry);
 }
 
+/** `ranked` grouped by kind, so each kind is one run under one heading: kinds in the order of
+ *  their best match (the best match stays first), and rank order kept inside each. */
+export function byKind(ranked: PaletteEntry[]): PaletteEntry[] {
+  const runs = new Map<string, PaletteEntry[]>();
+  for (const entry of ranked) {
+    const run = runs.get(entry.target.kind);
+    if (run) run.push(entry);
+    else runs.set(entry.target.kind, [entry]);
+  }
+  return [...runs.values()].flat();
+}
+
 export const PALETTE_SETTINGS = [
   ["Autonomy", "approval ask before merging risk autonomous"], ["Guidelines", "instructions preferences"],
   ["Risk levels", "risk low medium high very high"], ["Text replacements", "voice dictation words"],
   ["Agents", "default instructions backend claude codex"], ["Memory", "sparkle api key chat projects"],
   ["Plow", "home folder"], ["Updates", "automatic download restart version"], ["Help", "support report problem"],
-  ["Idle agents", "retire delay keep"], ["Tool paths on this Mac", "kitchen bd plow ssh executable"],
+  ["Idle agents", "retire delay keep"], ["Shipped chart", "agent sessions claude code codex activity"], ["Tool paths on this Mac", "kitchen bd plow ssh executable"],
   ["Accounts", "claude codex sign in subscription"], ["Your phone", "iphone pair notifications"],
   ["1Password", "vault backup env"], ["AI Enabled", "ai integrations"], ["Stop everything", "emergency resume"],
 ] as const;

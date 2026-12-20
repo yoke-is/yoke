@@ -259,11 +259,28 @@ it("names the stored recipient on a held message, and Approve sends it or Deny d
   mount(p);
   await vi.waitFor(() => expect(find("Approve")).toBeDefined());
   expect(document.querySelector(".room-held")?.textContent).toContain("Sam → @app");
+  // One an older Yoke held has no time to show.
+  expect(document.querySelector(".room-held-since")).toBeNull();
   expect(document.body.textContent).toContain("wait for your Approve before any agent starts on them");
   find("Approve")!.click();
   expect(app.call).toHaveBeenCalledWith("room_act", { id: p.id, act: "approve", member: "user_sam", msg: "m1" });
   find("Deny")!.click();
   expect(app.call).toHaveBeenCalledWith("room_act", { id: p.id, act: "discard", member: "user_sam", msg: "m1" });
+});
+
+it("says how long a held message has waited", async () => {
+  const p = project("sharing-held-since");
+  const at = Date.now() - 3 * 3_600_000;
+  answers.mockImplementation(async (cmd: string) => cmd === "room_view" ? {
+    ...openRoom,
+    members: [{ id: "user_sam", name: "Sam", role: "collaborator", admitted: true }],
+    held: [{ member: "user_sam", id: "m1", text: "hi", held_at: at }],
+  } : cmd === "room_links" ? [] : null);
+  mount(p);
+  await vi.waitFor(() => expect(document.querySelector(".room-held-since")?.textContent).toBe("held 3 h ago"));
+  expect(document.querySelector(".room-held")?.textContent).toContain("held 3 h ago · Approve");
+  // The clock tick redraws it from this.
+  expect(document.querySelector<HTMLElement>(".room-held-since")!.dataset.heldAt).toBe(String(at));
 });
 
 it("a person held in two projects, or held again after being listed, reads who has joined each time", async () => {
@@ -809,6 +826,51 @@ it("lists every invite with who made it, where it stands and who joined, and rea
   // Unfolded stays unfolded across the redraw.
   expect(document.querySelector<HTMLDetailsElement>(".share-history")!.open).toBe(true);
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length).toBeGreaterThanOrEqual(2);
+});
+
+it("revokes every open link from the invite history at once, and offers it only while one is open", async () => {
+  let open = true;
+  const entry = (id: string, reusable: boolean, status: string) => ({ id, role: "viewer", reusable, created: 1, expires: null, status, revoked: null, by: "host", revoked_by: null, people: [] });
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return openRoom;
+    if (cmd === "room_links") return open ? [link("owner", 0), link("viewer", 0)] : [];
+    if (cmd === "room_history")
+      return open ? [entry("l-owner", true, "active"), entry("l-viewer", true, "active"), entry("once", false, "used")] : [entry("l-owner", true, "revoked"), entry("l-viewer", true, "revoked"), entry("once", false, "used")];
+    if (cmd === "room_links_revoke_all") return (open = false), { links: 2, invites: 0 };
+    return null;
+  });
+  const p = project("sharing-revoke-all");
+  mount(p);
+  await vi.waitFor(() => expect(find("Revoke all links")).toBeTruthy());
+  find("Revoke all links")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("2 secret links revoked. No one else can join with them. People already in the project stay until you remove them."));
+  expect(app.call).toHaveBeenCalledWith("room_links_revoke_all", { id: p.id });
+  await vi.waitFor(() => expect(find("Revoke all links")).toBeUndefined());
+  expect(document.querySelector(".share-history")).not.toBeNull();
+  expect(find("Share secret link")).toBeUndefined();
+});
+
+it("reads the invites again when Revoke all links fails partway, and shows why", async () => {
+  let closed = false;
+  const entry = (status: string) => ({ id: "l-owner", role: "owner", reusable: true, created: 1, expires: null, status, revoked: null, by: "host", revoked_by: null, people: [] });
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return openRoom;
+    if (cmd === "room_links") return closed ? [] : [link("owner", 0)];
+    if (cmd === "room_history") return [entry(closed ? "revoked" : "active")];
+    if (cmd === "room_links_revoke_all") {
+      closed = true;
+      throw { message: "Sharing is busy right now." };
+    }
+    return null;
+  });
+  mount(project("sharing-revoke-all-fails"));
+  await vi.waitFor(() => expect(find("Revoke all links")).toBeTruthy());
+  const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length;
+  const before = reads();
+  find("Revoke all links")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Sharing is busy right now."));
+  await vi.waitFor(() => expect(find("Revoke all links")).toBeUndefined());
+  expect(reads()).toBeGreaterThan(before);
 });
 
 it("reads the invites again when they changed during a read, and says so when they can't load", async () => {

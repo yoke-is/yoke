@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const app = { call: vi.fn(async () => null), render: vi.fn(), state: { projects: [] as unknown[], role: "host" } };
+const app = { call: vi.fn(async (_cmd: string): Promise<unknown> => null), render: vi.fn(), state: { projects: [] as unknown[], role: "host" } };
 vi.mock("../app", () => app);
 vi.mock("../components/composer", () => ({
   parkComposer: async () => {},
@@ -96,13 +96,85 @@ describe("selection popover", () => {
     expect(sent).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     vi.useRealTimers();
-    expect(sent).toHaveBeenCalledWith(p, "Tell me about this.", "[Selected] y");
+    expect(sent).toHaveBeenCalledWith(p, "Tell me about this.", "[Selected] y", true, undefined, [], false);
     await new Promise((r) => setTimeout(r, 0));
     expect(pop.el.querySelector(".yk-pop-composer")!.children).toHaveLength(1);
     expect(pop.el.querySelector(".yk-pop-composer .muted")).toBeNull();
     // Wide enough for the controls in one row, Auto-send included.
     expect(pop.el.style.width).toBe("520px");
     await pop.close();
+  });
+
+  it("opened again on the same selection, shows what was asked before and doesn't ask it again", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    const block = "[Selected] autonomy";
+    // Asked an hour ago, in an Ask window since closed.
+    const at = Date.now() - 3_600_000;
+    chat.threads.set("p", [
+      { type: "sent", id: "h1", at, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "h1", at: at + 1, file: "h1.md", seq: null, is_final: true, text: "It sets how freely agents act." },
+      { type: "sent", id: "h2", at, text: "Tell me about this.", to: "p", label: "Concierge", context: "[Selected] other" },
+      { type: "reply", id: "h2", at: at + 1, file: "h2.md", seq: null, is_final: true, text: "About something else." },
+    ]);
+    vi.useFakeTimers();
+    try {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, block, () => {});
+      expect(pop.el.textContent).toContain("It sets how freely agents act.");
+      expect(pop.el.textContent).not.toContain("About something else.");
+      await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS * 2);
+      expect(sent).not.toHaveBeenCalled();
+      await pop.close();
+    } finally {
+      vi.useRealTimers();
+      chat.threads.delete("p");
+    }
+  });
+
+  it("asks again when the earlier opening question went unanswered and is past waiting for", async () => {
+    const { chat } = await import("../chat");
+    const { openPopover, OPENING_GRACE_MS } = await import("./popover");
+    app.state.projects = [p];
+    sent.mockClear();
+    const block = "[Selected] stale";
+    chat.threads.set("p", [{ type: "sent", id: "u1", at: Date.now() - 3_600_000, text: "Tell me about this.", to: "p", label: "Concierge", context: block }]);
+    vi.useFakeTimers();
+    try {
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, block, () => {});
+      await vi.advanceTimersByTimeAsync(OPENING_GRACE_MS);
+      expect(sent.mock.calls.map((c) => c[1])).toEqual(["Tell me about this."]);
+      await pop.close();
+    } finally {
+      vi.useRealTimers();
+      chat.threads.delete("p");
+    }
+  });
+
+  it("opened over the chat, asks in the channel on screen then, even once another is shown", async () => {
+    const { openPopover } = await import("./popover");
+    const { channelsOf, choose } = await import("../components/channelsPanel");
+    app.state.projects = [p];
+    app.call.mockImplementation(async (cmd: string) => (cmd === "channels_list" ? { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "people", at: 1 }], placed: {} } : null));
+    try {
+      channelsOf(p.id);
+      await vi.waitFor(() => expect(channelsOf(p.id).channels).toHaveLength(2));
+      choose(p.id, "c1");
+      Object.assign(app.state, { view: "chat" });
+      sent.mockClear();
+      const pop = openPopover(p as never, { left: 0, top: 0, right: 10, bottom: 10 } as never, "[Selected] secret", () => {});
+      choose(p.id, "general");
+      await vi.waitFor(() => expect(composerSend).not.toBeNull());
+      await composerSend!("What is this?");
+      // The opening question goes first, from the same place.
+      expect(sent.mock.calls.map((c) => [c[1], c[6]])).toEqual([["Tell me about this.", "c1"], ["What is this?", "c1"]]);
+      await pop.close();
+    } finally {
+      choose(p.id, "general");
+      Object.assign(app.state, { view: undefined });
+      app.call.mockImplementation(async () => null);
+    }
   });
 
   it("sends nothing when it closes (Esc, ×) before the opening question goes", async () => {

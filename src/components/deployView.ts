@@ -1,5 +1,5 @@
 import "../deploy.css";
-import { call, render, setView } from "../app";
+import { call, render, setView, swarmPreparing } from "../app";
 import { sendMessage, threadTurns } from "../chat";
 import { stop } from "../stop";
 import { button, h } from "../dom";
@@ -246,6 +246,9 @@ async function refresh(p: Project, state: Loaded) {
 }
 
 export function deployView(p: Project): HTMLElement {
+  // Each section draws as it starts to read, and a read is refused until the swarm is ready: started
+  // now, they would restart each other without end. The app draws again once it is ready.
+  if (swarmPreparing(p.id)) return h("main", { class: "deploy-view", "aria-label": "Deploy" }, h("p", { role: "status" }, "Getting this project's swarm ready…"));
   let state = loaded.get(p.id);
   if (!state) {
     state = { loading: true, sending: false, sent: false };
@@ -305,7 +308,7 @@ export function discoveryView(p: Project, state: Loaded, refresh: () => void): H
     reply ? h("section", { class: "deploy-note deploy-reply", "aria-label": "Concierge's reply" },
       h("h3", {}, "Concierge's reply"),
       h("p", {}, "Its final answer in Chat to the request to document deployment."),
-      h("div", { class: "deploy-note-body" }, ...markdown(reply, undefined, undefined, "", undefined, p.id))) : null,
+      h("div", { class: "deploy-note-body" }, ...markdown(reply, undefined, undefined, "", undefined, p.id, undefined, /* agent */ true))) : null,
     shippingSection(p),
   );
 }

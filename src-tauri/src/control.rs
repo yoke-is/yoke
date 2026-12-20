@@ -249,7 +249,8 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             let mut unread = agents.is_err();
             for a in agents.iter().flatten().filter(|a| a.blocked.is_some()) {
                 match host.screen(&id, &a.name) {
-                    Ok(s) => prompts.extend(asks::prompt(&s).map(|p| {
+                    // An optional offer or tip waits on nobody: the phone isn't told of it.
+                    Ok(s) => prompts.extend(asks::prompt(&s).filter(|p| !p.optional).map(|p| {
                         let p = p.answerable(|| a.backend.clone());
                         asks::prompt_ask(&id, &a.name, &p)
                     })),
@@ -301,7 +302,7 @@ fn mentions(text: &str, name: &str) -> bool {
 /// Known limits: the first name is kept even when someone else in the room shares it, which the
 /// app would drop, and the app's CJK space-joining and script-change hyphens (`scriptRuns`) and
 /// its dropping of script-less letters (ʻokina) aren't ported, so those names don't match yet.
-fn handles(name: &str) -> Vec<String> {
+pub(crate) fn handles(name: &str) -> Vec<String> {
     let key = mention_key(name);
     let word = |c: char| {
         c.is_alphanumeric()
@@ -919,9 +920,7 @@ impl Control {
                 found.extend(
                     beads
                         .iter()
-                        .filter(|b| {
-                            b.status != "closed" && b.labels.iter().any(|l| l == asks::NEEDS_YOU)
-                        })
+                        .filter(|b| b.status != "closed" && asks::waits_on_person(&b.labels))
                         .map(|b| asks::task_ask(&p.id, &b.id, &b.title)),
                 );
                 let v = serde_json::to_value(beads).unwrap_or_default();
@@ -967,8 +966,7 @@ impl Control {
         };
         let mut out = Vec::new();
         for e in &events[from..] {
-            // Phones built before these variants can't decode them.
-            if matches!(e, Event::AgentChat { .. } | Event::Reaction { .. }) {
+            if crate::chat::stays_on_this_mac(e) {
                 continue;
             }
             out.push(self.out(
@@ -1128,6 +1126,10 @@ pub mod api {
             ureq::Error::Status(401, _) => "the relay didn't accept your sign-in".into(),
             ureq::Error::Status(403, _) => {
                 "the relay refused: you're not in that organization".into()
+            }
+            // The relay answered, but the phones' room on it failed: not a sign-in problem.
+            ureq::Error::Status(503, r) if r.header("x-yoke-error") == Some("room_unavailable") => {
+                "the relay can't open your phone pairing right now. Try again in a minute.".into()
             }
             ureq::Error::Status(503, _) => "the relay can't reach Yoke's sign-in service".into(),
             ureq::Error::Status(c, _) => format!("the relay answered {c}"),
@@ -1316,7 +1318,7 @@ impl Host for AppHost {
         self.tell(
             &p,
             &format!(
-                "{actor} commented on {}:\n\n{text}\n\nPass it to whichever agent holds {bead}; they answer with `bd comment {bead}`, which shows on the card.",
+                "{actor} commented on {}:\n\n{text}\n\nPass it to whichever agent holds {bead}. Ask them to reply in a comment on that task in the project’s tracker.",
                 self.title(&p, bead)
             ),
         )
@@ -1375,6 +1377,17 @@ pub struct Phones {
     pub devices: Vec<api::Device>,
     /// Why the list couldn't be read; unpairing works without it.
     pub error: Option<String>,
+    /// The pairing is on Yoke's test server while this app uses the live one. Its phones keep
+    /// working there; pairing again moves them, since the phone holds the relay from the code.
+    pub test_server: bool,
+}
+
+/// Whether a control room saved on `relay` sits on Yoke's test server while the app uses the
+/// live one (`base`), so pairing again moves it there.
+fn on_test_server(relay: &str, base: &str) -> bool {
+    let norm = |s: &str| s.trim_end_matches('/').to_ascii_lowercase();
+    norm(relay) == norm(crate::relay::STAGING_RELAY)
+        && norm(base) == norm(crate::relay::PRODUCTION_RELAY)
 }
 
 /// This Mac's control room, kept connected on its own thread once it exists.
@@ -1531,6 +1544,7 @@ impl Controls {
                     paired: false,
                     devices: Vec::new(),
                     error: None,
+                    test_server: false,
                 })
             }
             // The key may still be on disk: keep Unpair on offer, which removes it.
@@ -1541,6 +1555,7 @@ impl Controls {
                     paired: true,
                     devices: Vec::new(),
                     error: Some("the saved pairing couldn't be read. Unpair to clear it".into()),
+                    test_server: false,
                 });
             }
         };
@@ -1550,6 +1565,7 @@ impl Controls {
         };
         Ok(Phones {
             paired: true,
+            test_server: on_test_server(&relay, &crate::relay::base()),
             devices,
             error,
         })
@@ -1807,6 +1823,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pairing_on_the_test_server_is_named_so_only_while_the_app_uses_another_relay() {
+        let (staging, live) = (crate::relay::STAGING_RELAY, crate::relay::PRODUCTION_RELAY);
+        assert!(on_test_server(staging, live));
+        assert!(on_test_server("https://Relay-Staging.yoke.is/", live));
+        // An app pointed at the test server pairs there on purpose.
+        assert!(!on_test_server(staging, staging));
+        assert!(!on_test_server(live, live));
+        assert!(!on_test_server("http://127.0.0.1:8787", live));
+        // Pairing again would go to a relay of the person's own, not the live server.
+        assert!(!on_test_server(staging, "http://127.0.0.1:8787"));
+    }
+
+    #[test]
     fn reflected_host_ciphertext_cannot_become_a_phone_command() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, host) = (control(d.path()), Fake::new());
@@ -2032,6 +2061,36 @@ mod tests {
         });
         assert_eq!(open(&ctl.lock().unwrap(), &answer)["n"], 7);
         assert!(took < TICK / 2, "answered on arrival: {took:?}");
+    }
+
+    #[test]
+    fn a_phone_list_the_room_failed_is_not_blamed_on_sign_in() {
+        let listed = |header: &'static str| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", l.local_addr().unwrap());
+            let relay = std::thread::spawn(move || {
+                use std::io::{BufRead, Write};
+                let (tcp, _) = l.accept().unwrap();
+                let mut lines = std::io::BufReader::new(&tcp).lines();
+                let asked = lines.next().unwrap().unwrap();
+                while !lines.next().unwrap().unwrap().is_empty() {}
+                write!(
+                    &tcp,
+                    "HTTP/1.1 503 Service Unavailable\r\n{header}content-length: 2\r\nconnection: close\r\n\r\n{{}}"
+                )
+                .unwrap();
+                asked
+            });
+            let token: crate::relay::Token = Arc::new(|| Ok("tok".into()));
+            let got = api::devices(&base, "r1", &token).unwrap_err();
+            assert_eq!(relay.join().unwrap(), "GET /api/rooms/r1/devices HTTP/1.1");
+            got
+        };
+        assert_eq!(
+            listed("x-yoke-error: room_unavailable\r\n"),
+            "the relay can't open your phone pairing right now. Try again in a minute."
+        );
+        assert_eq!(listed(""), "the relay can't reach Yoke's sign-in service");
     }
 
     #[test]
@@ -3167,6 +3226,19 @@ mod tests {
     }
 
     #[test]
+    fn an_optional_offer_on_a_blocked_agent_is_not_an_ask() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.blocked(&format!(
+            "{}\n Teach auto mode about your environment?\n\n ❯ 1. Yes\n   2. Not now\n   3. Don't show again",
+            "─".repeat(40)
+        ));
+        let out = c.tick(&h);
+        assert!(!kinds(&out).contains(&"ask") && !kinds(&out).contains(&"notify"));
+        assert!(c.asks().is_empty());
+    }
+
+    #[test]
     fn a_prompt_cut_off_after_it_was_offered_is_not_pressed() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -3423,6 +3495,24 @@ mod tests {
     }
 
     #[test]
+    fn a_task_held_for_one_reading_waits_on_the_person_too() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        *h.beads.borrow_mut() = serde_json::json!([
+            {"id": "yoke-6", "title": "Export format", "status": "in_progress", "labels": ["one-reading"]},
+            {"id": "yoke-5", "title": "Settled", "status": "closed", "labels": ["one-reading"]}
+        ]);
+        let out = c.tick(&h);
+        let asks: Vec<_> = out
+            .iter()
+            .filter(|f| f.kind == "ask")
+            .map(|f| open(&c, f))
+            .collect();
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0]["ask"]["bead"], "yoke-6");
+    }
+
+    #[test]
     fn a_needs_you_task_is_an_ask_answered_with_a_comment() {
         let d = tempfile::tempdir().unwrap();
         let (mut c, h) = (control(d.path()), Fake::new());
@@ -3554,6 +3644,28 @@ mod tests {
         let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
         assert_eq!(events.len(), 1, "the message goes, the reaction doesn't");
         assert_eq!(open(&c, events[0])["event"]["type"], "sent");
+    }
+
+    #[test]
+    fn yokes_notices_to_agents_are_not_sent_to_the_phone() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.thread.borrow_mut().push(sent(
+            "n",
+            "@fern task-1 (Ship it) is done.",
+            Author {
+                role: Role::Notice,
+                name: "Yoke".into(),
+                ..Author::default()
+            },
+        ));
+        h.thread
+            .borrow_mut()
+            .push(sent("human", "Public update", Author::default()));
+        let out = c.tick(&h);
+        let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
+        assert_eq!(events.len(), 1, "the message goes, the notice doesn't");
+        assert_eq!(open(&c, events[0])["event"]["id"], "human");
     }
 
     #[test]

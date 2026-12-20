@@ -68,22 +68,28 @@ export function workerLine(workers: readonly Worker[]): string {
   return workers.map((w) => [w.agent, ownerLine(w.owner)].filter(Boolean).join(" · ")).join(", ");
 }
 
-/** Whether the viewer owns agents of `o`: by sign-in id, or, with nobody signed in on the host's
- *  own Mac, an owner named from this Mac's account. A guest's view names the host's Mac account. */
+/** Whether the viewer owns agents of `o`: by sign-in id, or on the viewer's own Mac an owner named
+ *  from this Mac's account, recorded while nobody was signed in: that is the person at this Mac,
+ *  whichever Yoke account they sign in to now. A guest's view names the host's Mac account. */
 function own(o: AgentOwner, viewer: string | null, guest: boolean): boolean {
-  return o.user_id ? o.user_id === viewer : o.this_mac && !viewer && !guest;
+  return o.user_id ? o.user_id === viewer : o.this_mac && !guest;
 }
 
 /** One person's agents in the agents panel; `owner` is null for agents whose owner is unknown. */
 export interface OwnerGroup<A> {
   key: string;
   owner: AgentOwner | null;
+  /** The viewer's own agents, under every name they were recorded by (sign-in and Mac account). */
+  you: boolean;
   agents: A[];
 }
 
+/** The viewer's own group; `ownerKey` never returns it, since its keys are prefixed. */
+const YOU = "you";
+
 /** Two people can share a name, so a signed-in owner is told apart by account id. A name alone
  *  doesn't say who signed in later, so an owner named from a Mac account stays a group of its own
- *  even when a signed-in owner has the same name. */
+ *  even when a signed-in owner has the same name, except in the viewer's own view (`own`). */
 function ownerKey(o: AgentOwner | null | undefined): string {
   const name = o?.name.trim();
   if (!o || !name) return "";
@@ -91,18 +97,22 @@ function ownerKey(o: AgentOwner | null | undefined): string {
 }
 
 /** The agents split by whose they are, keeping their order within each person. The viewer's own
- *  come first, then the lead's owner's, then the rest by name, and agents with no known owner last.
- *  A panel that has a single group shows no header. */
+ *  are one group however their owner was recorded, and come first; then the lead's owner's, then
+ *  the rest by name, and agents with no known owner last. A panel that has a single group shows no
+ *  header. */
 export function ownerGroups<A extends { role: string; owner?: AgentOwner | null }>(agents: readonly A[], viewer: string | null, guest = false): OwnerGroup<A>[] {
+  const keyOf = (o: AgentOwner | null | undefined) => (o && ownerKey(o) && own(o, viewer, guest) ? YOU : ownerKey(o));
   const groups = new Map<string, OwnerGroup<A>>();
   for (const a of agents) {
-    const key = ownerKey(a.owner);
-    const g = groups.get(key) ?? { key, owner: key ? a.owner! : null, agents: [] };
+    const key = keyOf(a.owner);
+    const g = groups.get(key) ?? { key, owner: key ? a.owner! : null, you: key === YOU, agents: [] };
+    // A signed-in owner names the person better than a Mac account does.
+    if (g.you && g.owner?.this_mac && a.owner?.user_id) g.owner = a.owner;
     g.agents.push(a);
     groups.set(key, g);
   }
-  const lead = ownerKey(agents.find((a) => a.role === "sous")?.owner);
+  const lead = keyOf(agents.find((a) => a.role === "sous")?.owner);
   const rank = (g: OwnerGroup<A>) =>
-    !g.key ? 3 : own(g.owner!, viewer, guest) ? 0 : g.key === lead ? 1 : 2;
+    !g.key ? 3 : g.you ? 0 : g.key === lead ? 1 : 2;
   return [...groups.values()].sort((x, y) => rank(x) - rank(y) || (x.owner?.name.trim() ?? "").localeCompare(y.owner?.name.trim() ?? ""));
 }

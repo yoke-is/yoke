@@ -171,6 +171,10 @@ pub struct StopState {
     pub saved: bool,
     /// Whether ⌃⌥⌘. works system-wide; false when macOS refused it (another app holds it).
     pub global_key: bool,
+    /// While stopped: this Mac's node was asked to stop its agents and hasn't confirmed it, so
+    /// they may still run. Yoke keeps asking (`node_local::Follower`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub node_unconfirmed: bool,
 }
 
 type Listener = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
@@ -231,6 +235,8 @@ pub struct Stop {
     /// Held while a governed piece halts or resumes.
     turning: Mutex<()>,
     global_key: AtomicBool,
+    /// This Mac's node didn't take the last Stop it was sent.
+    node_unconfirmed: AtomicBool,
     kitchens: OnceLock<Arc<dyn Kitchens>>,
     kitchen_turn: Turn,
     cleanup: OnceLock<Watcher>,
@@ -301,6 +307,7 @@ impl Stop {
             unsaved: AtomicBool::new(false),
             turning: Mutex::new(()),
             global_key: AtomicBool::new(false),
+            node_unconfirmed: AtomicBool::new(false),
             saved: Mutex::new(saved),
             listeners: Mutex::new(Vec::new()),
             kitchens: OnceLock::new(),
@@ -439,6 +446,8 @@ impl Stop {
             left_suspended: self.dropped.lock().unwrap().clone(),
             saved: !self.unsaved.load(Ordering::SeqCst),
             global_key: self.global_key.load(Ordering::SeqCst),
+            node_unconfirmed: self.flag.load(Ordering::SeqCst)
+                && self.node_unconfirmed.load(Ordering::SeqCst),
         }
     }
 
@@ -460,6 +469,15 @@ impl Stop {
         let watchers: Vec<Watcher> = self.watchers.lock().unwrap().clone();
         for f in watchers {
             f();
+        }
+    }
+
+    /// Record whether this Mac's node failed to take the last Stop, or one that ran here isn't
+    /// running to take it (`true`), or took it, never ran here, or was sent a Resume since
+    /// (`false`). The bar is told when that changes.
+    pub fn set_node_unconfirmed(&self, unconfirmed: bool) {
+        if self.node_unconfirmed.swap(unconfirmed, Ordering::SeqCst) != unconfirmed {
+            self.changed();
         }
     }
 
@@ -1038,6 +1056,7 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
+    ("bd_mirror_now", "bring the task copy up to date"),
     ("blog_connect", "connect a blog"),
     ("blog_draft", "save a blog draft"),
     ("blog_undo", "delete a blog draft"),
@@ -1045,6 +1064,10 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("dm_send", "send a direct message"),
     ("hands_refresh", "checking tasks for the daily checklist"),
     ("pull_request", "read pull request state"),
+    (
+        "pull_request_stage",
+        "read where a pull request has shipped",
+    ),
     (
         "set_front_desk",
         "Choose a front desk after resuming the swarm.",
@@ -1054,6 +1077,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_hire", "hire an agent"),
     ("agent_paste_image", "send to an agent"),
     ("agent_press", "send to an agent"),
+    ("agent_thread_post", "post to the agent thread"),
     ("agent_type", "send to an agent"),
     ("auth_photo", "load your photo"),
     ("autoscale_undo", "undo the latest staffing change"),
@@ -1089,6 +1113,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("pdf_pages", "show a PDF's pages"),
     // Draws a card thumbnail with sips.
     ("account_add", "sign in an account"),
+    ("account_sign_in_again", "sign in an account"),
     ("account_signin_code", "sign in an account"),
     ("account_signin_name", "sign in an account"),
     ("account_signin_start", "sign in an account"),
@@ -1098,6 +1123,8 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("agent_move_plan", "read which agents can move"),
     ("agent_retire", "retire an agent"),
     ("bd_init", "set up beads"),
+    ("change_memory_provider", "change memory storage"),
+    ("change_task_tracker", "change task trackers"),
     ("ensure_project_swarms", "prepare project swarms"),
     ("env_backup", "back up to 1Password"),
     ("give_own_team", "prepare a project swarm"),
@@ -1112,9 +1139,18 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("item_share_visibility", "change link visibility"),
     ("library_make_memories", "make memories from a Library item"),
     ("library_preview", "draw Library previews"),
+    ("linear_destinations", "load Linear teams and projects"),
+    ("machine_pair", "pair a Mac with Yoke's node"),
+    ("machine_update", "update Yoke's node on a Mac"),
     ("memory_read", "update Memory"),
+    ("node_agent_start", "start an agent"),
+    ("node_macs", "list your Macs"),
+    ("node_pair", "pair this Mac"),
+    ("node_unpair", "unpair this Mac"),
+    ("open_local_web", "open the local web app"),
     ("page_preview_open", "load a live page preview"),
     ("phone_pair", "pair a phone"),
+    ("reading_retry", "tell the Concierge your answer"),
     ("reveal_file", "show a file in Finder"),
     ("room_act", "manage sharing"),
     ("room_create", "share a project"),
@@ -1124,8 +1160,12 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("room_link", "invite someone"),
     ("room_move", "move a shared project"),
     ("screenshot_take", "take a screenshot"),
+    ("set_environment", "change the project environment"),
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
+    ("setup_open", "add a project"),
+    ("stream_create", "start a live stream"),
+    ("sync_project_tasks", "sync tasks"),
     ("tts_charge", "read a reply aloud"),
     ("tts_natural", "read a reply aloud"),
     ("tts_preview", "preview a voice"),
@@ -1141,12 +1181,38 @@ pub const REFUSED: &[(&str, &str)] = &[
     ),
     ("env_restore", "restore from 1Password"),
     ("stop_retry_reopen", "reopen a swarm"),
+    ("worker_contact", "connect a worker Mac"),
+    ("worker_contact_undo", "connect a worker Mac"),
+    (
+        "worker_default_folder",
+        "make a project folder on a worker Mac",
+    ),
     ("worker_folders", "browse a worker Mac's folders"),
+    ("worker_trust", "connect a worker Mac"),
 ];
 
 /// What still runs while stopped: reading, settings, signing in to Yoke, the person's own terminals and
 /// drawings, managing rooms (nothing is deleted on its own), and the stop itself.
 pub const SAFE_WHILE_STOPPED: &[&str] = &[
+    // Reads this Mac's agent history; a look checks the stop between files and starts nothing.
+    "agent_sessions",
+    "set_agent_sessions",
+    // The Builder Index switch and account only read or save the person's choice, the key in the
+    // Keychain; they send nothing.
+    "builder_index_status",
+    "forget_builder_index",
+    "set_builder_index",
+    "set_builder_index_account",
+    // Channels are a view of the thread kept on this Mac; adding one sends nothing.
+    "channel_add",
+    "channel_agents",
+    "channel_people",
+    "channel_remove",
+    "channels_list",
+    // An answer to two asks is saved while stopped; its message to the Concierge waits for Resume.
+    "reading_answer",
+    "reading_undo",
+    "readings_list",
     // Blogs: reading the list and forgetting one stay on this Mac.
     "blog_disconnect",
     "blog_list",
@@ -1158,7 +1224,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "dm_forget",
     "dm_unforget",
     "hands_list",
-    "hands_seen",
     "hands_set_done",
     // Add agent's model list reads a local file and starts nothing.
     "agent_models",
@@ -1179,16 +1244,27 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "tts_voices",
     // Cancel remains available; worker::act refuses every other action while stopped.
     "worker_setup",
-    // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.
+    // A few seconds of Bonjour browsing on the local network, and asking this Mac's Tailscale for its
+    // peers; it connects to no Mac and starts nothing.
     "deploy_inspect",
     "deploy_merged_count",
     "deploy_note_read",
     "nearby_macs",
+    "node_agent_stop",
+    // Reads the node's list of its agents; it starts nothing, not even the node.
+    "node_agents",
+    // Clears this Mac's list of tasks the bd copy put back; it reads and sends nothing.
+    "bd_mirror_seen",
     "site_deploy_state",
     // Reads deploys.jsonl and the thumbnails beside it.
     "product_thumbnail",
     "products",
     "starter_ci_state",
+    // A live stream's stop and narrowing end exposure, so they go while stopped; its state reads
+    // streams.json alone; widening is refused while stopped.
+    "stream_set_visibility",
+    "stream_state",
+    "stream_stop",
     // Reads the latest move from the log; moving back is refused.
     "agent_last_move",
     "autoscale_kept",
@@ -1199,7 +1275,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "auth_cancel_sign_in",
     "auth_delete_account",
     "auth_person",
+    // Deleting the account goes on while everything is stopped, so what it warns with does too.
+    "auth_project_read",
+    "auth_projects",
     "auth_remove_mac",
+    "auth_save_export",
     "auth_sign_in",
     "auth_sign_out",
     "presence_configure",
@@ -1223,12 +1303,15 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "kitchens_overview",
     "list_kitchens",
     "list_projects",
+    // Reading pairings; Unpair only revokes and removes, and starts nothing.
+    "machine_state",
+    "machine_unpair",
     "notify",
+    "project_registry",
     "remove_project",
     "rename_project",
     "set_badge",
     "set_chief",
-    "set_remote_agent",
     "team_offer",
     // Writes one line into the project's folder and starts nothing; its Undo works while stopped too.
     "chat_cancel",
@@ -1249,7 +1332,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "accountable_set",
     "arci_list_set",
     "arci_lists",
+    "audit_log",
     "bead_activity",
+    "bead_blocked_comments",
+    "bead_comments",
     "bead_field_changes",
     "bead_set_priority",
     "bead_show",
@@ -1267,6 +1353,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "project_accountable",
     "project_accountable_set",
     "room_accountable",
+    "room_memory",
     "room_task_changes",
     // A person's own drawing on a room's canvas, over a room that is already open.
     "canvas_export",
@@ -1277,10 +1364,12 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_accept",
     "account_keep_duplicate",
     "account_meter_on",
+    "account_pending_done",
     "account_remove",
     "account_rename",
     "account_signin_cancel",
     "account_signin_poll",
+    "account_stop_token",
     "account_trust",
     "accounts_list",
     "agent_aliases",
@@ -1292,6 +1381,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_instructions",
     "agent_instructions_reset",
     "agent_instructions_set",
+    "agent_keep_paused",
     "agent_peek",
     "agent_prompts",
     "ai_status",
@@ -1349,6 +1439,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_default_instructions",
     "set_guidelines",
     "set_knightwatch_mode",
+    "set_move_paused",
     "set_plow_home",
     "set_replacements",
     "set_risk_levels",
@@ -1376,7 +1467,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "screenshot_access",
     "screenshot_open_settings",
     "screenshot_request_access",
-    "setup_open",
     "sketch_draft",
     "take_join_link",
     "take_shared_item_link",
@@ -1398,8 +1488,10 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_share_get",
     "item_share_members_apart",
     "item_share_revoke",
+    "item_shares_made_before",
     "room_delete",
     "room_link_revoke",
+    "room_links_revoke_all",
     "room_old_link_revoke",
     "room_old_links",
     "room_owned",
@@ -1643,6 +1735,42 @@ mod tests {
         assert!(!s.state().global_key, "not until macOS takes it");
         s.set_global_key(true);
         assert!(s.state().global_key);
+    }
+
+    #[test]
+    fn a_node_that_missed_stop_shows_only_while_stopped_and_tells_the_bar() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(Stop::load(d.path()));
+        let told = Arc::new(AtomicUsize::new(0));
+        let t = told.clone();
+        s.watch(move || {
+            t.fetch_add(1, Ordering::SeqCst);
+        });
+        s.stop("key");
+        let before = told.load(Ordering::SeqCst);
+        s.set_node_unconfirmed(true);
+        assert!(s.state().node_unconfirmed);
+        assert_eq!(told.load(Ordering::SeqCst), before + 1);
+        s.set_node_unconfirmed(true);
+        assert_eq!(
+            told.load(Ordering::SeqCst),
+            before + 1,
+            "no change, no redraw"
+        );
+        let json = serde_json::to_value(s.state()).unwrap();
+        assert_eq!(json["node_unconfirmed"], true);
+        s.set_node_unconfirmed(false);
+        assert!(!s.state().node_unconfirmed);
+        assert_eq!(
+            serde_json::to_value(s.state())
+                .unwrap()
+                .get("node_unconfirmed"),
+            None
+        );
+        // Once resumed, an old miss isn't shown as a stop that failed.
+        s.set_node_unconfirmed(true);
+        s.resume(&[]).unwrap();
+        assert!(!s.state().node_unconfirmed);
     }
 
     #[test]

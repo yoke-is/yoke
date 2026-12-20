@@ -138,3 +138,17 @@ it("says a post didn't go when sending throws, and drops the reason once the wor
   again.dispatchEvent(new Event("input"));
   expect(el.querySelector(".drawer .discussion-error")).toBeNull();
 });
+
+it("draws an agent's line about the epic with a pill that opens the agent-to-agent chat log", async () => {
+  const show = vi.fn();
+  const key = "agent_chat|01MA2R7PVQZH4EQDN36ZJBBQ9J";
+  const agentLine: DiscussionLine = { key, turn: "01MA2R7PVQZH4EQDN36ZJBBQ9J", who: "otter", at: Date.parse("2026-12-17T10:02:00Z"), text: "@ash demo-ep needs a test plan", reply: false, agent: true };
+  const { el, ready } = open({ discussion: () => [...lines, agentLine], discuss: async () => null, show });
+  await ready;
+  const section = el.querySelector<HTMLElement>(".drawer .epic-discussion")!;
+  expect(section.querySelector("h3")?.textContent).toBe("Discussion (3)");
+  const pill = section.querySelector<HTMLElement>(`.discussion-line[data-msg="${CSS.escape(key)}"] .msg-pill`)!;
+  expect(pill.title).toBe("Show in the agent-to-agent chat log");
+  pill.click();
+  expect(show).toHaveBeenCalledWith(key);
+});

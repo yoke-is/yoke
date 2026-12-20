@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { PRIORITIES, STATUS_COLOR } from "./boardLogic";
 
 // WCAG 2.x contrast for the text colours the app actually sets, on the surfaces they sit on.
-const css = ["styles.css", "board.css", "agents.css", "voice/voice.css", "canvas/canvas.css"]
+const css = ["styles.css", "board.css", "agents.css", "voice/voice.css", "canvas/canvas.css", "web/shell.css"]
   .map((f) => readFileSync(new URL(f, import.meta.url), "utf8"))
   .join("\n");
 
@@ -115,6 +115,12 @@ describe("text contrast", () => {
       expect(contrast(fg!, bg!)).toBeGreaterThanOrEqual(4.5);
     });
   }
+
+  it("the web app's Yoke for Mac banner is ink on amber, at least 4.5:1", () => {
+    const rule = square(".web-mac-banner");
+    expect(prop(rule, "background")).toBe("var(--amber)");
+    expect(contrast(prop(rule, "color")!, prop(rule, "background")!)).toBeGreaterThanOrEqual(4.5);
+  });
 
   it("a text colour given as var(--x, fallback) reads on white, as the variable or its fallback", () => {
     // `color: var(--warn, #e07b00)` drew a 3:1 status orange as text.

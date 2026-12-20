@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { discussionMessage, discussionOf, discussionSignature } from "./epicDiscussionLogic";
 import { HOST, turns, type ChatEvent } from "./thread";
+import type { AgentChat } from "./agentChatLogic";
 
 const sent = (id: string, at: number, text: string, extra: object = {}): ChatEvent => ({ type: "sent", id, at, text, to: "Y", label: "AD", author: HOST, ...extra });
 const reply = (id: string, at: number, text: string, is_final = true): ChatEvent => ({ type: "reply", id, at, file: `${id}-${at}.md`, seq: null, is_final, text });
@@ -22,6 +23,26 @@ describe("discussionOf", () => {
       ["01C", "Owner", false, "@otter anything for epic-ep1 today?"],
       ["01C#0", "Otter", true, "Filed two tasks."],
     ]);
+  });
+
+  it("takes in agents' lines to each other that name the epic, by time between whole turns", () => {
+    const thread = turns([sent("01A", 1, "re: yoke-ep1 first"), reply("01A", 5, "late answer"), sent("01B", 6, "re: yoke-ep1 second")]);
+    const agent = (id: string, at: number, text: string): AgentChat => ({ type: "agent_chat", id, at, from: { name: "otter", project: "P" }, to: { name: "ash", project: "P" }, text });
+    const lines = discussionOf(thread, "yoke-ep1", [agent("a3", 7, "epic-ep1 is done"), agent("a1", 2, "unrelated"), agent("a2", 3, "@ash epic-ep1 needs a test plan")]);
+    expect(lines.map((l) => [l.key, l.who, l.agent ?? false, l.text])).toEqual([
+      ["01A", "Owner", false, "first"],
+      // A late reply stays under its message; the agent line comes before the next turn.
+      ["01A#0", "AD", false, "late answer"],
+      ["agent_chat|a2", "otter", true, "@ash epic-ep1 needs a test plan"],
+      ["01B", "Owner", false, "second"],
+      ["agent_chat|a3", "otter", true, "epic-ep1 is done"],
+    ]);
+    // A child task's id isn't its epic's; a child id is named by its display alias.
+    const child = [agent("c1", 1, "task-ep1.2 is blocked"), agent("c2", 2, "yoke-ep12 is unrelated")];
+    expect(discussionOf([], "yoke-ep1", child)).toEqual([]);
+    expect(discussionOf([], "yoke-ep1.2", child).map((l) => l.key)).toEqual(["agent_chat|c1"]);
+    // With no turn about the epic, its agent lines are the whole discussion.
+    expect(discussionOf([], "yoke-ep1", [agent("a2", 3, "epic-ep1 needs a test plan")]).map((l) => l.key)).toEqual(["agent_chat|a2"]);
   });
 
   it("keeps a late reply under its own message, not under one sent after it", () => {

@@ -8,7 +8,7 @@ const access = () => ({ guest: false, running: () => true, open: vi.fn(async () 
 
 it.each(["Sam", undefined])("puts the exact source reply pill between image and caption (author: %s)", (author) => {
   const io = access();
-  const grid = taskMediaGrid([{ ...image, source: { task: "demo-1", message: key, author } }], io)!;
+  const grid = taskMediaGrid([{ ...image, source: { task: "demo-1", message: key, author } }], "p", io)!;
   const media = grid.querySelector(".message-media")!;
   const pill = media.querySelector<HTMLButtonElement>(".msg-pill")!;
   expect(pill).not.toBeNull();
@@ -25,6 +25,6 @@ it.each(["Sam", undefined])("puts the exact source reply pill between image and 
 
 it("does not invent a message link for task-only media or a view without chat access", () => {
   const io = access();
-  expect(taskMediaGrid([image], io)!.querySelector(".msg-pill")).toBeNull();
-  expect(taskMediaGrid([{ ...image, source: { task: "demo-1", message: key } }], { ...io, show: undefined })!.querySelector(".msg-pill")).toBeNull();
+  expect(taskMediaGrid([image], "p", io)!.querySelector(".msg-pill")).toBeNull();
+  expect(taskMediaGrid([{ ...image, source: { task: "demo-1", message: key } }], "p", { ...io, show: undefined })!.querySelector(".msg-pill")).toBeNull();
 });

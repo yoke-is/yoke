@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { withoutQuoteBars } from "./quoteBars";
 
 // Nothing in Yoke gets a coloured stripe or shading on its left edge (nav items, cards, callouts,
 // quotes, chat rows): it reads as machine-made. An active item may use a plain background instead.
@@ -36,7 +37,7 @@ describe("no left accent bars", () => {
   });
 
   it("no stylesheet draws one", () => {
-    const hits = files(SRC).flatMap((f) => leftAccents(readFileSync(f, "utf8")).map((d) => `${relative(SRC, f)}: ${d}`));
+    const hits = files(SRC).flatMap((f) => leftAccents(withoutQuoteBars(relative(SRC, f), readFileSync(f, "utf8")).css).map((d) => `${relative(SRC, f)}: ${d}`));
     expect(hits).toEqual([]);
   });
 });

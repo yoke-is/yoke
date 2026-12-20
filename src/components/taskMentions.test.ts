@@ -109,10 +109,11 @@ describe("task mentions in the composer", () => {
     expect(document.querySelector<HTMLElement>(".mentions")!.hidden).toBe(true);
   });
 
-  it("doesn't list the whole graph on a bare @; guests can reference shared tasks without agent choices", async () => {
+  it("lists tasks and epics on a bare @ by their display ids; guests can reference shared tasks without agent choices", async () => {
     const { type } = await load();
     type("@");
     expect(document.querySelector(".mentions")?.textContent).not.toContain("yoke-msd7");
+    expect([...document.querySelectorAll(".mentions .mention-group-title")].map((t) => t.textContent)).toEqual(expect.arrayContaining(["Epics", "Tasks"]));
     app.state.role = "guest";
     try {
       type("@msd7");

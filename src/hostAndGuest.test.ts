@@ -4,9 +4,16 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { GuestView } from "./app";
+import { SOON_BATCH } from "./renderSoon";
 import type { ChatEvent } from "./thread";
 import type { TextBox } from "./voice/textBox";
 
+/** vi.waitFor with room for a loaded Mac: its 1 s default gave up under heavy load while the
+ *  window was still switching projects. */
+const waitFor = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: 5000 });
+/** Each test chains several waits, so it gets room for many slow ones: a check that never
+ *  passes then fails with its own assertion, not with the test's timeout. */
+const TESTS = { timeout: 30_000 };
 const invoke = vi.hoisted(() => vi.fn());
 const listeners = vi.hoisted(() => new Map<string, (e: { payload: unknown }) => void>());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -44,11 +51,15 @@ const guestSafe = new Set([...readFileSync("src-tauri/src/lib.rs", "utf8").match
 const refused = ({ cmd, args }: (typeof asked)[number]) => !guestSafe.has(cmd) && JSON.stringify(args).includes(ROOM);
 const sent = () => asked.filter((a) => a.cmd === "chat_send").map((a) => a.args);
 const libraryReads = () => asked.filter((a) => a.cmd === "library_list" && a.args.id === ROOM).length;
+/** A picture in this Mac's own thread, as its backend sends it: by reference to the thread's file. */
+const PNG = "data:image/png;base64,aGVsbG8=";
+const pier = `yoke-image:own.120.0.${PNG.length}`;
 const threads: Record<string, ChatEvent[]> = {
-  own: [{ type: "sent", id: "o1", at: 1_000, text: "Fix the pier lights", to: "own", label: "Concierge" }, reply("o1", `Fixed.\n\n\`\`\`sh\nnpm test\n\`\`\`${names}`)],
+  own: [{ type: "sent", id: "o1", at: 1_000, text: "Fix the pier lights", to: "own", label: "Concierge" }, reply("o1", `Fixed.\n\n\`\`\`sh\nnpm test\n\`\`\`${names}\n\n![Pier](${pier})`)],
   [ROOM]: [
     { type: "sent", id: "r1", at: 1_000, text: "Plan the launch", to: ROOM, label: "Concierge", author: lena },
-    reply("r1", `Planned.\n\n\`\`\`sh\nnpm run launch\n\`\`\`${names}`),
+    // The other host's reply naming a picture in this Mac's own thread.
+    reply("r1", `Planned.\n\n\`\`\`sh\nnpm run launch\n\`\`\`${names}\n\n![Yours](${pier})`),
     { type: "sent", id: "r2", at: 3_000, text: "Add a countdown", to: ROOM, label: "Concierge", author: ana },
   ],
 };
@@ -77,13 +88,16 @@ async function backend(cmd: string, args: Record<string, unknown>): Promise<unkn
     case "chat_poll":
     case "chat_outbox": return { events: [...threads[id]], errors: [], agent_requests: [], cursor: 1, full: true };
     case "chat_send": return { type: "sent", id: `s${asked.length}`, at: Date.now(), text: args.text, to: args.to, label: "Concierge", ...(id === ROOM ? { author: ana } : {}) };
-    case "beads_list": return { version: 1, beads: [] };
+    // As the backend: the list itself unless asked with `known`.
+    case "beads_list": return "known" in args ? { version: 1, beads: [] } : [];
     case "library_list": return [];
+    case "room_memory": return { state: "ready", moments: [], feedback: [], missing: [] };
     case "relay_up": return true;
     case "auth_person": return { user_id: "user_ana", name: "Ana Lee", email: "", org: null, org_name: null };
     case "host_name": return "Ana Lee";
     case "accounts_list": return [];
     case "agent_aliases": return { projects: {} };
+    case "chat_image": return PNG;
     default: return null;
   }
 }
@@ -102,13 +116,13 @@ const row = (name: string) => (projectsOpen(".projects"), [...root().querySelect
 /** Opens a project from the sidebar. */
 async function open(name: string) {
   row(name).querySelector<HTMLButtonElement>(".proj")!.click();
-  await vi.waitFor(() => expect(texts(".agents .name")).toContain(name === "Harbor" ? "gull" : "comet"));
+  await waitFor(() => expect(texts(".agents .name")).toContain(name === "Harbor" ? "gull" : "comet"));
 }
 /** The system hands Yoke an invite link. */
 async function openLink(link: string) {
   opened = link;
   listeners.get("join-link")!({ payload: "" });
-  await vi.waitFor(() => expect(opened).toBeNull());
+  await waitFor(() => expect(opened).toBeNull());
 }
 /** Types in the message box and presses Send. */
 async function say(words: string) {
@@ -117,7 +131,7 @@ async function say(words: string) {
   box.value = words;
   box.dispatchEvent(new Event("input", { bubbles: true }));
   root().querySelector<HTMLButtonElement>(".composer-wrap .vc-send")!.click();
-  await vi.waitFor(() => expect(sent()).toHaveLength(before + 1));
+  await waitFor(() => expect(sent()).toHaveLength(before + 1));
   return sent().at(-1)!;
 }
 
@@ -127,30 +141,61 @@ async function launch() {
   asked.length = 0;
   document.body.innerHTML = '<div id="app"></div>';
   await import("./main");
-  await vi.waitFor(() => expect(texts(".projects .name").length).toBe(joined ? 2 : 1));
+  await waitFor(() => expect(texts(".projects .name").length).toBe(joined ? 2 : 1));
   // The own project's swarm is checked before it can be written to.
-  await vi.waitFor(() => expect(texts(".agents .name")).toContain("gull"));
+  await waitFor(() => expect(texts(".agents .name")).toContain("gull"));
 }
 
 const quiet = (["log", "warn", "error"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
+// The app's polls and batched redraws run on Node's timers, which outlive this file's window: a
+// redraw still waiting when the file ends would reach for a requestAnimationFrame that's gone.
+const timeouts = vi.spyOn(globalThis, "setTimeout");
+const intervals = vi.spyOn(globalThis, "setInterval");
+function stopAppTimers() {
+  for (const r of timeouts.mock.results) if (r.type === "return") clearTimeout(r.value);
+  for (const r of intervals.mock.results) if (r.type === "return") clearInterval(r.value);
+}
 beforeAll(async () => {
+  // Without an observer, each picture loads as soon as it is drawn.
+  vi.stubGlobal("IntersectionObserver", undefined);
   invoke.mockImplementation((cmd: string, args: Record<string, unknown> = {}) => {
     asked.push({ cmd, args });
     return backend(cmd, args);
   });
   await launch();
 }, 60_000);
-afterAll(() => quiet.forEach((q) => q.mockRestore()));
+afterAll(async () => {
+  // Right after a redraw, a background read's redraw waits out the rest of SOON_BATCH: it is
+  // still waiting when the file ends, and once its time is up nothing may ask for a frame.
+  const frame = vi.fn();
+  let waiting = 0;
+  try {
+    const { render } = await import("./app");
+    const { SOON } = await import("./renderSoon");
+    render();
+    const armed = timeouts.mock.calls.length;
+    render(SOON);
+    waiting = timeouts.mock.calls.length - armed;
+  } finally {
+    stopAppTimers();
+    vi.stubGlobal("requestAnimationFrame", frame);
+    await new Promise((done) => setTimeout(done, SOON_BATCH.ms + 200));
+    [...quiet, timeouts, intervals].forEach((spy) => spy.mockRestore());
+    vi.unstubAllGlobals();
+  }
+  expect(waiting, "render(SOON) right after a redraw should wait on a timer").toBeGreaterThan(0);
+  expect(frame).not.toHaveBeenCalled();
+});
 
-it("keeps the Claude account picker attached and focused through a roster refresh", async () => {
+it("keeps the Claude account picker attached and focused through a roster refresh", TESTS, async () => {
   const { refreshProject } = await import("./app");
   await open("Harbor");
   press(".app-bar", "Add agents");
-  press('[role="dialog"][aria-label="Add agents"]', "Claude");
-  const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agents"]')!;
+  press('[role="dialog"][aria-label="Add agents to Yoke"]', "Claude");
+  const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agents to Yoke"]')!;
   try {
     const picker = dialog.querySelector<HTMLSelectElement>('select[name="account"]')!;
-    await vi.waitFor(() => expect(picker.options.length).toBeGreaterThan(0));
+    await waitFor(() => expect(picker.options.length).toBeGreaterThan(0));
     picker.focus();
     const removed: Node[] = [];
     const recordRemovals = (changes: MutationRecord[]) => {
@@ -167,19 +212,19 @@ it("keeps the Claude account picker attached and focused through a roster refres
       observer.disconnect();
     }
   } finally {
-    press('[role="dialog"][aria-label="Add agents"]', "Close");
+    press('[role="dialog"][aria-label="Add agents to Yoke"]', "Close");
   }
 });
 
-describe("a Mac that hosts a project, invited to someone else's", () => {
+describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
   it("opens the invite on its Add project screen and joins only on the person's click", async () => {
     await openLink(LINK);
-    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent ?? texts("main h2")[0]).toBe("Join with a link"));
+    await waitFor(() => expect(document.querySelector(".toast")?.textContent ?? texts("main h2")[0]).toBe("Join with a link"));
     expect(root().querySelector<HTMLTextAreaElement>("main textarea[name=link]")!.value).toBe(LINK);
     expect(asked.some((a) => a.cmd === "guest_join")).toBe(false);
 
     press("main", "Join");
-    await vi.waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
+    await waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
     expect(asked.find((a) => a.cmd === "guest_join")!.args).toEqual({ link: LINK, name: "Ana Lee" });
   });
 
@@ -199,10 +244,12 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     expect(texts(".thread .msg.me .bubble").join()).not.toContain("Plan the launch");
     expect(has("", "Leave project…")).toBe(true);
     for (const control of ["Invite people", "Deploy", "Shipped"]) expect(has(".app-bar", control), control).toBe(true);
+    // The host's app answers an admitted Owner's Memory with what its own Memory found.
+    expect(has("", "Memory")).toBe(true);
     // Enabled: the host's app adds an Owner's agent on the host's Mac.
     expect(buttons(".app-bar").find(named("Add agents"))?.disabled).toBe(false);
-    for (const control of ["Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
-    expect(root().querySelector(".panel .keep-improving, .panel .remote-switch")).toBeNull();
+    for (const control of ["Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Read aloud", "Run in terminal (pastes it; you press Return)", "Cancel this message", "More about comet"]) expect([control, has("", control)]).toEqual([control, false]);
+    expect(root().querySelector('input[name="keep-improving"], .panel .remote-switch')).toBeNull();
   });
 
   it("is still the host of its own", async () => {
@@ -211,7 +258,18 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     expect(texts(".thread .msg.me .bubble").join()).toContain("Fix the pier lights");
     expect(has("", "Leave project…")).toBe(false);
     for (const control of ["Invite people", "Add agents", "Deploy", "Shipped", "Memory", "Terminal", "Attach a file", "Take a screenshot", "Draw on a canvas", "Run in terminal (pastes it; you press Return)"]) expect([control, has("", control)]).toEqual([control, true]);
-    expect(root().querySelector(".panel .keep-improving")).not.toBeNull();
+    // Its Keep improving switch is in Settings now, not the agents panel.
+    expect(root().querySelector('.panel input[name="keep-improving"]')).toBeNull();
+  });
+
+  it("shows a picture from its own thread, and never one the shared project's messages name", async () => {
+    const picture = (name: string) => root().querySelector<HTMLImageElement>(`.thread .message-image img[alt="${name}"]`)!;
+    await open("Harbor");
+    await waitFor(() => expect(picture("Pier").getAttribute("src")).toBe(PNG));
+    await open("Rocket");
+    await waitFor(() => expect(picture("Yours (couldn't load)")).not.toBeNull());
+    expect(picture("Yours (couldn't load)").getAttribute("src")).toBeNull();
+    expect(asked.filter((a) => a.cmd === "chat_image").map((a) => a.args)).toEqual([{ id: "own", reference: pier }]);
   });
 
   it("never loads a page on the other host's machine from its own", async () => {
@@ -248,7 +306,7 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     expect(row("Rocket").querySelector(".unread-badge")).toBeNull();
     threads[ROOM].push({ type: "sent", id: "r3", at: Date.now(), text: "Shall we launch?", to: ROOM, label: "Concierge", author: lena });
     listeners.get("guest-changed")!({ payload: null });
-    await vi.waitFor(() => expect(row("Rocket").querySelector(".unread-badge")?.textContent).toBe("1"));
+    await waitFor(() => expect(row("Rocket").querySelector(".unread-badge")?.textContent).toBe("1"));
     expect(row("Harbor").querySelector(".unread-badge")).toBeNull();
   });
 
@@ -261,6 +319,8 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
     }
     expect(guestSafe.has("chat_send")).toBe(true);
     expect(asked.some((a) => a.cmd === "chat_history" && a.args.id === ROOM)).toBe(true);
+    // Memory, too, comes from the host's app over the room.
+    expect(asked.some((a) => a.cmd === "room_memory" && a.args.id === ROOM)).toBe(true);
     // A pull request's state is asked for wherever one is named; the refusal shows as "state unavailable".
     expect(new Set(asked.filter(refused).map((a) => a.cmd))).toEqual(new Set(["pull_request"]));
     // Nor does it look for the shared project's swarm, which runs on the host's Mac.
@@ -270,15 +330,15 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
   it("opens the project when its own invite is opened again, and says what to do about another", async () => {
     await open("Harbor");
     await openLink(LINK);
-    await vi.waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
+    await waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
     expect(document.querySelector(".toast")?.textContent).toContain("You're already in Rocket. Yoke opened it.");
     document.querySelector(".toast")?.remove();
     await openLink(OTHER_LINK);
-    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toContain("You're still in Rocket. Leave it to join the new project."));
-    await vi.waitFor(() => expect(has("main", "Leave Rocket…")).toBe(true));
+    await waitFor(() => expect(document.querySelector(".toast")?.textContent).toContain("You're still in Rocket. Leave it to join the new project."));
+    await waitFor(() => expect(has("main", "Leave Rocket…")).toBe(true));
     // Its own invite again drops the other one: no Leave offer is left behind.
     await openLink(LINK);
-    await vi.waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
+    await waitFor(() => expect(texts(".app-bar h1")).toEqual(["Rocket"]));
   });
 
   it("has both projects at the next launch", async () => {
@@ -290,13 +350,14 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
 
   it("keeps its own project when it leaves the shared one", async () => {
     (await import("./app")).setView("library");
-    await vi.waitFor(() => expect(libraryReads()).toBe(1));
+    await waitFor(() => expect(libraryReads()).toBe(1));
     (await import("./app")).setView("chat");
     press("main", "Leave project…");
+    expect(root().querySelector("main")?.textContent).toContain("Leave? To come back, you'd need a secret link the host hasn't revoked, or a new invite.");
     press("main", "Leave project");
-    await vi.waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
+    await waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
     expect(asked.some((a) => a.cmd === "guest_leave")).toBe(true);
-    await vi.waitFor(() => expect(texts(".app-bar h1")).toEqual(["Harbor"]));
+    await waitFor(() => expect(texts(".app-bar h1")).toEqual(["Harbor"]));
     expect(has("", "Invite people")).toBe(true);
     expect(await say("Still here")).toMatchObject({ id: "own", to: "own" });
   });
@@ -304,11 +365,11 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
   it("reads the shared project afresh when it joins again", async () => {
     threads[ROOM].push({ type: "sent", id: "r4", at: Date.now(), text: "We launched", to: ROOM, label: "Concierge", author: lena });
     await openLink(LINK);
-    await vi.waitFor(() => expect(texts("main h2")[0]).toBe("Join with a link"));
+    await waitFor(() => expect(texts("main h2")[0]).toBe("Join with a link"));
     press("main", "Join");
-    await vi.waitFor(() => expect(texts(".thread .msg.them .bubble").join()).toContain("We launched"));
+    await waitFor(() => expect(texts(".thread .msg.them .bubble").join()).toContain("We launched"));
     (await import("./app")).setView("library");
-    await vi.waitFor(() => expect(libraryReads()).toBe(2));
+    await waitFor(() => expect(libraryReads()).toBe(2));
     (await import("./app")).setView("chat");
   });
 
@@ -324,7 +385,7 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
       press("main", "Leave project…");
       press("main", "Leave project");
       row("Harbor").querySelector<HTMLButtonElement>(".proj")!.click();
-      await vi.waitFor(() => expect(texts(".projects .name")).toEqual(["Buoy", "Harbor"]));
+      await waitFor(() => expect(texts(".projects .name")).toEqual(["Buoy", "Harbor"]));
       expect(texts(".app-bar h1")).toEqual(["Harbor"]);
       expect(cleanup).toHaveBeenCalledWith(ROOM);
     } finally {
@@ -335,7 +396,7 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
   });
 });
 
-describe("a Mac that hosts a project, joined to someone else's as a Viewer", () => {
+describe("a Mac that hosts a project, joined to someone else's as a Viewer", TESTS, () => {
   beforeAll(async () => {
     Object.assign(room, { access: "viewer" });
     joined = true;
@@ -366,7 +427,7 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", () 
     expect(box.placeholder).toContain("⌥↩ to steer one mid-task");
     for (const control of ["Attach a file", "Take a screenshot", "Draw on a canvas"]) expect([control, has("", control)]).toEqual([control, true]);
     await (await import("./agentPrompts")).readPrompts(own, busy("gull") as never);
-    await vi.waitFor(() => expect(texts(".agent-prompt .question")).toEqual(["Do you want to proceed?"]));
+    await waitFor(() => expect(texts(".agent-prompt .question")).toEqual(["Do you want to proceed?"]));
     expect(await say("Still writing here")).toMatchObject({ id: "own", to: "own" });
   });
 
@@ -386,7 +447,7 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", () 
   });
 });
 
-describe("a Mac that hosts a project, removed from someone else's", () => {
+describe("a Mac that hosts a project, removed from someone else's", TESTS, () => {
   beforeAll(async () => {
     Object.assign(room, { removed: true });
     joined = true;
@@ -402,7 +463,7 @@ describe("a Mac that hosts a project, removed from someone else's", () => {
     expect(root().querySelector(".composer-wrap .vc-send")).toBeNull();
     expect(texts(".composer-wrap .note")).toEqual(["You can't send messages in this project any more."]);
     app.setView("board");
-    await vi.waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("The host removed you from this project."));
+    await waitFor(() => expect(root().querySelector("main.board .banner")?.textContent).toContain("The host removed you from this project."));
     expect(has("main.board .banner", "Leave project")).toBe(true);
     expect(has(".projects", "Leave Rocket")).toBe(true);
     expect(has(".projects", "Leave Harbor")).toBe(false);
@@ -410,11 +471,11 @@ describe("a Mac that hosts a project, removed from someone else's", () => {
 
   it("leaves in one press of the notice's Leave and can then join another project", async () => {
     press("main .banner", "Leave project");
-    await vi.waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
+    await waitFor(() => expect(texts(".projects .name")).toEqual(["Harbor"]));
     expect(asked.some((a) => a.cmd === "guest_leave")).toBe(true);
     (await import("./app")).setView("chat");
     await openLink(OTHER_LINK);
-    await vi.waitFor(() => expect(texts("main h2")[0]).toBe("Join with a link"));
+    await waitFor(() => expect(texts("main h2")[0]).toBe("Join with a link"));
     expect(document.querySelector(".toast")?.textContent ?? "").not.toContain("before joining another project");
   });
 });

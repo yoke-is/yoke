@@ -62,6 +62,16 @@
 .board-view .lane:first-child { border-left: 0; padding-left: 0; }
 .board-view .lane-cards { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; padding: 1px; min-height: 0; }
 .board-view .lane-empty, .board-view .more { color: var(--b-faint); font-size: 12px; margin: 4px 2px; }
+/* Phone width (a browser only; the Mac window is never this narrow): Epics and the lanes stack, each
+   at full width, and the Board scrolls down instead of sideways. */
+@media (max-width: 720px) {
+  .board-view .board-main { flex-direction: column; overflow-x: hidden; overflow-y: auto; padding: 12px 14px 18px; gap: 14px; }
+  .board-view .epics { width: auto; overflow-y: visible; }
+  .board-view .lanes { grid-template-columns: minmax(0, 1fr); flex: none; min-width: 0; gap: 14px; }
+  .board-view .lane, .board-view .lane:first-child { padding: 0; border-left: 0; }
+  .board-view .lane + .lane { border-top: 1px solid var(--b-rule); padding-top: 10px; }
+  .board-view .lane-cards { overflow-y: visible; }
+}
 
 .board-view .card {
   text-align: left; cursor: pointer; width: 100%;
@@ -82,7 +92,7 @@
 /* A long owner's name ends in an ellipsis; the tooltip has it whole. */
 .board-view .card .s .worker { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
-.board-view .chip:not(:where(.task-id-pill, .msg-pill)), .board-view .drawer .chip:not(:where(.task-id-pill, .msg-pill)) {
+.board-view .chip:not(:where(.task-id-pill, .msg-pill, .mem-pill)), .board-view .drawer .chip:not(:where(.task-id-pill, .msg-pill, .mem-pill)) {
   display: inline-flex; align-items: center; gap: 5px;
   font: 500 11.5px/1 ui-monospace, "SF Mono", Menlo, monospace; padding: 3px 7px 3px 6px;
   border-radius: 5px; background: #fff; border: 1px solid var(--b-rule); color: var(--ink); white-space: nowrap;
@@ -146,6 +156,12 @@
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
   mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
 }
+/* At phone width a read-only title wraps: a touch screen has no tooltip to show the rest. The host's
+   title is an editable one-line field and keeps its fade. */
+@media (max-width: 720px) {
+  .board-view .drawer-head { align-items: flex-start; }
+  .board-view .drawer-head h2.task-title, .board-view .drawer-head h2.task-title:not(:focus) { white-space: normal; overflow-wrap: anywhere; -webkit-mask-image: none; mask-image: none; }
+}
 .board-view .drawer h3 { font-size: 12.5px; color: var(--b-muted); margin: 18px 0 8px; }
 .board-view .drawer dl { display: grid; grid-template-columns: 80px 1fr; gap: 6px 12px; margin: 0 0 12px; font-size: 13px; }
 .board-view .drawer dt { color: var(--b-faint); }
@@ -198,7 +214,7 @@
 
 /* Priority chiclet (P0 red … P3 gray, P4 outlined) and the menu it opens; size is a muted code. */
 /* The pill shape, shared by the priority chiclet and task fields. */
-.board-view .prio, .bead-pill .prio, .board-view .size-pill, .board-view .task-risk, .board-view .task-agent {
+.board-view .prio, .bead-pill .prio, .board-view .size-pill, .board-view .task-agent {
   display: inline-flex; align-items: center; justify-content: center; min-width: 22px; padding: 2px 4px; border-radius: var(--radius-chip); white-space: nowrap;
   font: 700 10.5px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums;
 }
@@ -334,18 +350,14 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .mention-media { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
 .mention-media .message-media { margin: 0; }
 .mention-media .message-image img { width: 80px; height: 60px; object-fit: contain; }
-.board-view .risk-pill:not(.task-risk) {
-  display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px;
-  font: 500 11.5px/1.3 system-ui, sans-serif; color: var(--ink, #15140F);
-  background: #f3f2ee; border: 1px solid var(--b-rule);
-}
-.board-view .task-risk, .board-view .drawer .task-agent {
+.board-view .drawer .task-agent {
   color: var(--ink, #15140F); background: transparent; border: 1px solid var(--field-border, var(--b-rule));
 }
-.board-view .task-risk[data-risk="low"] { --field-border: #2563eb; }
-.board-view .task-risk[data-risk="medium"] { --field-border: #7c3aed; }
-.board-view .task-risk[data-risk="high"] { --field-border: #d65e00; }
-.board-view .task-risk[data-risk="very-high"] { --field-border: var(--bad, #a61b1b); }
+/* Risk: its level's name in a purple outline, the same on a card, an epic, the task panel and the Filter row. */
+.board-view .risk-pill {
+  display: inline-flex; align-items: center; padding: 2px 6px; border-radius: 4px; white-space: nowrap;
+  font: 600 11.5px/1.3 system-ui, sans-serif; color: var(--ink, #15140F); background: #fff; border: 1px solid #7c3aed;
+}
 .board-view .drawer dd.worker { display: flex; flex-wrap: wrap; gap: 4px; }
 .board-view .drawer .task-agent-pick .arci-chip { border-radius: var(--radius-chip); }
 .board-view .drawer :is(.task-assignee, .unblock-actions) button { white-space: nowrap; }
@@ -370,9 +382,17 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .drawer .audit-list { list-style: none; margin: 0; padding: 0; }
 .board-view .drawer .audit-list li { padding: 6px 0; border-top: 1px solid var(--rule); font-size: 12.5px; }
 .board-view .drawer .audit-list .text { white-space: pre-wrap; color: var(--ink); }
-.board-view .task-assignee { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 4px; }
+.board-view .task-assignee { margin: 0 0 4px; }
+/* The four ARCI rows: letter, label, then the people, each column lined up across the rows. */
+.drawer .arci-rows { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: start; gap: 8px 8px; }
+.drawer .arci-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: start; }
+/* Letter and label sit level with the row's first line of people, above a note under them. */
+.drawer .arci-row > .arci { margin: 6px 0 0; font-size: 11px; width: 18px; height: 18px; }
+.drawer .arci-row-label { color: var(--muted); line-height: 30px; }
+.drawer .arci-row-value { display: flex; min-width: 0; min-height: 30px; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.drawer .task-people-add { flex: none; width: 22px; height: 22px; border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 0; background: var(--white); color: var(--muted); cursor: pointer; font-size: 14px; line-height: 1; }
+.drawer .task-people-add:hover { color: var(--ink); }
 /* People attached to a task, with suggestions anchored to the editable tags. */
-.drawer .arci-list { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .drawer .arci-chip { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 1px 4px 1px 8px; font-size: 12px; }
 .drawer .arci-remove { flex: none; border: 0; background: none; padding: 0 4px; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; }
 /* A person in a people field reads like their @mention in chat: face, name, the same soft pill.
@@ -383,9 +403,8 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .drawer .person-pill-chip:hover .arci-remove, .drawer .person-pill-chip:focus-within .arci-remove { opacity: 1; }
 @media (hover: none) { .drawer .person-pill-chip .arci-remove { opacity: 1; } }
 .drawer .arci-note { flex-basis: 100%; font-size: 11px; }
-.drawer .task-person-input, .drawer .arci-add { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 3px 6px; background: var(--white); max-width: 100%; }
+.drawer .task-person-input { border: 1px solid var(--rule); border-radius: var(--radius-control); padding: 3px 6px; background: var(--white); max-width: 100%; }
 .drawer .assignee-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.drawer .assignee-label { display: inline-flex; min-width: 0; align-items: center; gap: 6px; }
 .drawer .task-people-picker { position: relative; display: flex; min-width: 0; max-width: 100%; flex-wrap: wrap; align-items: center; gap: 4px; }
 .drawer .task-people-picker .arci-chip { min-width: 0; max-width: 100%; }
 .drawer .arci-default { color: var(--muted); }
@@ -398,13 +417,17 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   box-shadow: 0 5px 14px rgba(21, 20, 15, .12); font-size: 12px;
 }
 .drawer .task-people-option, .drawer .task-people-group { padding: 3px 6px; }
-.drawer .task-people-option { overflow-wrap: anywhere; border-radius: var(--radius-control); cursor: pointer; }
+.drawer .task-people-option { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; border-radius: var(--radius-control); cursor: pointer; }
 .drawer .task-people-option:is(:hover, [aria-selected="true"]) { background: var(--side-sel); }
 .drawer .task-people-group { font-weight: 600; color: var(--muted); }
+.drawer .task-people-option .member-avatar { flex: none; width: 18px; height: 18px; font-size: 9px; }
 .board-view .lane .lane-claimable { margin: -2px 0 6px; font: 400 11.5px/1.3 system-ui, sans-serif; color: var(--muted); }
 
 /* An in-progress card's last line: how long since its task last moved. */
 .board-view .card .card-age { margin: 6px 0 0; font-size: 11.5px; color: var(--b-faint); }
+/* A done task's shipping stage: PR open, Merged or In production. */
+.board-view .card .card-ship { display: flex; align-items: center; gap: 4px; margin: 6px 0 0; font-size: 11.5px; color: var(--b-faint); }
+.board-view .card .card-ship[hidden] { display: none; }
 /* "In progress, not updated in": always over the lanes on the host's board. */
 .board-view .board-stale select,
 .board-view .board-stale input {
@@ -415,6 +438,19 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
   display: flex; align-items: center; gap: 12px; margin: 12px 22px 0; font-size: 12.5px; color: var(--b-muted);
 }
 .board-view .board-kinds label { display: inline-flex; align-items: center; gap: 5px; color: var(--ink); cursor: pointer; }
+/* Filter: Size, Priority and Risk menus, with each choice as a removable pill. */
+.board-view .board-facets {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 12px 22px 0; font-size: 12.5px; color: var(--b-muted);
+}
+.board-view .board-facets select {
+  padding: 2px 6px; border-radius: 4px; font: inherit; font-size: 12px; color: var(--ink); background: #fff; border: 1px solid var(--b-rule);
+}
+.board-view .board-facets .facet-chip { display: inline-flex; align-items: center; gap: 2px; }
+.board-view .board-facets .facet-clear, .board-view .board-facets button.clear {
+  display: inline-flex; align-items: center; gap: 3px; padding: 2px 4px; border-radius: 4px; cursor: pointer;
+  font-size: 12px; color: var(--ink); background: #fff; border: 1px solid var(--b-rule);
+}
+.board-view .board-facets .facet-clear:hover, .board-view .board-facets button.clear:hover { border-color: #cfccc4; }
 .board-view .board-kinds label:has(input:disabled) { cursor: default; color: var(--b-muted); }
 /* An epic in a lane is a dark card, apart from the tasks around it; its pills keep their white. */
 .board-view .card.epic-card { background: var(--ink, #15140f); color: #fff; box-shadow: none; }

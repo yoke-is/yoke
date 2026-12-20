@@ -25,6 +25,10 @@ export const LEVELS: { key: Level; name: string }[] = [
 
 export const levelName = (l: Level): string => LEVELS.find((x) => x.key === l)?.name ?? l;
 
+/** The level in the agent's row, and where it comes from. */
+export const autonomyLine = (a: { level: Level; inherited: boolean }): string =>
+  `Autonomy: ${levelName(a.level)}, ${a.inherited ? "from Settings" : "set for this agent"}`;
+
 /** What the agent does with other people's requests, at the level it is at. */
 export function requestsLine(level: Level, shown: string, approves: AutonomyPerson[]): string {
   if (level === "yolo") return `${shown} runs other people's requests without asking you. You stay responsible for what it runs.`;

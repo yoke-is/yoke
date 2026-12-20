@@ -1,9 +1,12 @@
 .settings { max-width: 940px; display: flex; flex-direction: column; gap: 8px; }
 .settings-layout { display: grid; grid-template-columns: 172px minmax(0, 1fr); gap: 28px; align-items: start; }
-/* Keep search above the list while content scrolls. Compact row spacing fits the section list at the 520px minimum. */
+/* Keep search above the list while content scrolls. Every section fits from the default window size up; a shorter
+   window scrolls the list, with a scrollbar that stays drawn so the sections below the fold don't look missing. */
 .settings-sidebar { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 6px; max-height: calc(100vh - 104px); }
 .settings-sidebar nav { display: flex; flex-direction: column; min-height: 0; overflow-y: auto; }
 .settings-sidebar nav[hidden] { display: none; }
+.settings-sidebar nav.settings-nav::-webkit-scrollbar { width: 6px; }
+.settings-sidebar nav.settings-nav::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ink-2) 45%, transparent); border-radius: 3px; }
 .settings-search { position: relative; }
 .settings-search > svg { position: absolute; top: 50%; left: 8px; transform: translateY(-50%); color: var(--ink-2); pointer-events: none; }
 .settings .settings-search input { width: 100%; box-sizing: border-box; padding: 5px 27px 5px 26px; font: inherit; font-size: 12px; }
@@ -15,7 +18,7 @@
 .settings .settings-search-results button { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; overflow-wrap: anywhere; }
 .settings-search-results small { font-size: 11px; }
 .settings-search-results p { margin: 6px 10px; color: var(--ink-2); }
-@media (max-height: 790px) {
+@media (max-height: 900px) {
   .settings .settings-nav button { padding: 1px 10px; font-size: 12px; line-height: 1.25; }
 }
 @media (max-height: 585px) {
@@ -61,6 +64,8 @@
 .settings .meter .bar { height: 6px; border-radius: 3px; background: var(--side); overflow: hidden; margin-bottom: 2px; }
 .settings .meter .bar span { display: block; height: 100%; background: var(--ink); }
 .settings .meter .bar.empty span { width: 3px; background: var(--line); }
+.settings .meter.signed-out { color: var(--danger); font-weight: 600; }
+.settings .meters.stale .bar span { opacity: 0.4; }
 .settings .account .muted { color: var(--ink-2); }
 .settings table.replacements { border-collapse: collapse; width: 100%; margin: 0 0 8px; }
 .settings table.replacements th { text-align: left; font-weight: 500; color: var(--ink-2); padding: 0 8px 4px 0; }
@@ -86,6 +91,7 @@
 .settings .instruction-updates blockquote { margin: 0 0 8px; padding: 6px 10px; background: var(--side); white-space: pre-wrap; overflow-wrap: anywhere; }
 .settings .instruction-updates .muted { color: var(--ink-2); }
 .settings .instruction-updates button.link { border: 0; padding: 0; background: none; color: var(--ink); text-decoration: underline; text-align: left; overflow-wrap: anywhere; }
+.settings .autonomy p.help button.link { border: 0; padding: 0; background: none; color: var(--ink); font: inherit; text-decoration: underline; }
 .settings .moment-noise { overflow-x: auto; }
 .settings .moment-noise h3 { font-size: 13.5px; margin: 14px 0 4px; }
 .settings .moment-noise table { border-collapse: collapse; width: 100%; min-width: 500px; font-size: 12.5px; }

@@ -25,7 +25,7 @@ const thread = (...more: unknown[]) => [
 async function toolbar(index = 2) {
   const { imageTools } = await import("./imageFeedback");
   const { messageImage } = await import("./messageImage");
-  const el = messageImage(PNG, "After", imageTools(p as never, "m1#0"), index);
+  const el = messageImage(PNG, "After", "p", imageTools(p as never, "m1#0"), index);
   document.body.replaceChildren(el);
   return el;
 }

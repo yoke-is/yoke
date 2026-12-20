@@ -11,14 +11,14 @@ const open = async (q) => {
   await p.locator("nav.side .project-switch").first().waitFor();
   return p;
 };
-const rows = (p) => p.locator("nav.side > button").allInnerTexts();
+const rows = (p) => p.locator("nav.side .project-sections > button").allInnerTexts();
 try {
   const owner = await open("?mode=guest&access=owner");
   await owner.screenshot({ path: `${out}/${tag}-1-owner-sidebar.png` });
   const sideRows = await rows(owner);
   console.log("owner rows:", sideRows.join(", "));
   if (!sideRows.some((r) => r.includes("People"))) throw new Error("an Owner guest has no People row");
-  await owner.locator("nav.side > button", { hasText: "People" }).click();
+  await owner.locator("nav.side .project-sections > button", { hasText: "People" }).click();
   await owner.locator("main.directory section.dir-person[aria-label=Sam]").waitFor({ timeout: 10000 });
   const people = await owner.locator("main.directory section.dir-person").evaluateAll((s) => s.map((x) => `${x.getAttribute("aria-label")}${x.querySelector("h2").textContent.includes("(you)") ? " (you)" : ""}`));
   console.log("owner People:", people.join(" | "));

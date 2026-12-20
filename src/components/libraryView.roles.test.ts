@@ -11,6 +11,8 @@ const app = {
   state: { role: "host", joined: null as { access: string } | null },
 };
 vi.mock("../app", () => app);
+let browserGuest = false;
+vi.mock("../platform", () => ({ get browserGuest() { return browserGuest; } }));
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
 
@@ -30,6 +32,15 @@ describe("the Library page at each role", () => {
   // A test that swaps in its own answers can't leak them into the next, even when it fails.
   beforeEach(() => {
     call.mockReset().mockImplementation(answer);
+    browserGuest = false;
+  });
+
+  it.each(["owner", "collaborator", "viewer"])("only reads in the web app, for an invited %s", async (access) => {
+    browserGuest = true;
+    const el = await page("guest", access);
+    expect(el.textContent).toContain("Meeting notes");
+    for (const gone of [".lib-adders", '[aria-label^="Remove"]', '[aria-label^="Edit"]', '[aria-label^="Download"]']) expect(el.querySelector(gone)).toBeNull();
+    expect(el.querySelector(".lib-guest")?.textContent).toBe("Kept on the project owner's Mac.");
   });
 
   it("gives a Viewer the items to look at, with nothing to add or remove", async () => {
@@ -148,5 +159,30 @@ describe("the Library page at each role", () => {
     expect(undo.parentElement!.textContent).toContain("Changed Meeting notes.");
     undo.click();
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("library_restore", { id: "p", item: "01ITEM", edit: { before: { title: "Meeting notes", file: "01ITEM.txt" }, expected: { title: "Kickoff notes", file: "01ITEM.edited.txt" } } }));
+  });
+});
+
+describe("the Library's items for another view", () => {
+  beforeEach(() => call.mockReset().mockImplementation(answer));
+
+  it("reads the host's own Library, and again when asked fresh", async () => {
+    vi.resetModules();
+    app.state.role = "host";
+    app.state.joined = null;
+    const { libraryItemsIn } = await import("./libraryView");
+    expect(libraryItemsIn(p as never)).toBe("loading");
+    await vi.waitFor(() => expect(libraryItemsIn(p as never)).toEqual([item]));
+    expect(call.mock.calls.filter(([c]) => c === "library_list")).toHaveLength(1);
+    libraryItemsIn(p as never, true);
+    expect(call.mock.calls.filter(([c]) => c === "library_list")).toHaveLength(2);
+  });
+
+  it("never asks the host's app from an invited person's window, where the Library isn't open", async () => {
+    vi.resetModules();
+    app.state.role = "guest";
+    app.state.joined = { access: "collaborator" };
+    const { libraryItemsIn } = await import("./libraryView");
+    expect(libraryItemsIn(p as never, true)).toBe("unread");
+    expect(call).not.toHaveBeenCalledWith("library_list", expect.anything());
   });
 });

@@ -10,6 +10,31 @@ If the notice fails or Yoke quits before confirming it, the row says **Cancellat
 
 Stop blocks resends. Cancellation remains available. A project can have eight unanswered agent requests; the original still counts while its delivery is uncertain. Wait for an answer or cancel one before sending another. Finished requests and requests whose 24-hour reply window has ended have no actions.
 
+## The agents' thread
+
+Agents reach each other in two ways, both through the project's outbox:
+
+- A **one-shot request** asks one agent one question. Its answer comes back through its own reply file. A project can have eight unanswered requests.
+- A **thread post** joins the project's agent thread, a conversation several agents and you can follow. It goes to each participant its leading @mentions name (at most five), and each one gets the thread so far with it. Thread posts don't count toward the eight, but at most 24 copies can wait for answers at once.
+
+An agent writes either one as a single-use file in `~/.yoke/outbox/PROJECT_ID/`, starting with the line `<!-- yoke:agent-chat -->`. A one-shot request:
+
+```json
+{"from":"AD","text":"@AP check the relay on your Mac"}
+```
+
+A thread post adds `"thread":true`:
+
+```json
+{"from":"AD","text":"@AP @app what should go first?","thread":true}
+```
+
+An agent answers a thread post in its reply file. The answer shows in the thread, and the next post carries it. To bring someone else in, an agent posts again and names them.
+
+You can post to the thread yourself: type in the box under the **Agent-to-agent chat log** and start with the agents you want, such as `@AP @app`. Your post goes to them with the thread so far, marked as yours. Only the host has the box. People invited to the project don't see what agents say to each other.
+
+If agents post six times in a row in the thread with no word from you, Yoke holds their next post. The chat then shows **Agents paused, waiting for you**. Anything you write lets it go: a message in the chat, a steer, or a post to the thread.
+
 ## When a message isn't picked up
 
 Yoke checks that the agent a message went to takes it up, for your messages, messages from people invited to the project, and agents' requests. When nobody has been on one for 5 minutes, the chat shows a **Needs you** note: **Not picked up**, with what is in the way when Yoke knows it (the agent is paused, is blocked or has left the swarm). If the agent may have started on the message before it paused or left, the note says only that it isn't working on it. Time spent waiting behind the agent's other work, or while everything is stopped, doesn't count.

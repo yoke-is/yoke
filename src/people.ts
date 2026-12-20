@@ -69,7 +69,10 @@ export function projectPeople(p: Project): Person[] {
   return members.length ? [{ name: ownName(), self: true }, ...members] : [];
 }
 
-/** The project's people as @-mention handles, clear of the handles in `taken`. */
+/** The project's people as @-mention handles, clear of the handles in `taken`. In a project no
+ *  one else has joined, the person at this Mac alone, to leave themself reminders. */
 export function peopleMentions(p: Project, taken: Iterable<string>): PersonMention[] {
-  return personMentions(p.id, projectPeople(p), taken);
+  const people = projectPeople(p);
+  if (people.length || isGuestIn(p.id) || !ownName()) return personMentions(p.id, people, taken);
+  return personMentions(p.id, [{ name: ownName(), self: true }], taken);
 }

@@ -1,45 +1,58 @@
-// The agents panel's Remote group: other Macs' agents, shown in every project this Mac hosts.
-// Opening one shows its chat, as selecting a project does.
+// The agents panel's other Macs: each of the host's other Macs, with its lead and its agents,
+// shown in every project this Mac hosts. A Mac's name shows its lead's live screen over the chat
+// that is open; its chat opens from the row's menu, as selecting a project does.
 
-import { call, loadProjects, removeProject, select, setMode, showNotice, state } from "../app";
-import { agentTone, conciergeName, kindOf, stateWord } from "../agentLogic";
+import { forgetMac, select, setMode, state } from "../app";
+import { conciergeName } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { isRemote, isRemoteAgent, isUnreachable, orderAgents, type AgentState, type Project, type UiError } from "../logic";
+import { isRemote, isRemoteAgent, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import { ensureBrief } from "../agents";
 import { ensureBeadIds } from "../chat";
 import { cachedForm } from "./forms";
-import { kindIcon } from "./kindIcon";
-import { markColor } from "./agentColor";
 import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
 import { hasAgentTalk } from "./inboxView";
 import { renameForm } from "./sidebar";
 import { trashButton } from "./trash";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
-import { CircleAlert, Unplug } from "lucide";
+import { CircleAlert, Monitor, Unplug } from "lucide";
 import { icon } from "./icons";
 import { menuItem, rowMenu } from "./rowMenu";
 import { isGuestIn } from "../role";
+import { openLive } from "./liveView";
 
 /** Draws one of another Mac's agents: the Agents panel's row, passed in so this module needn't import it. */
 export type AgentRowOf = (r: Project, a: AgentState) => HTMLElement;
 
-/** Remote agents other than `here`, under a Remote heading; null when there are none, and in someone
- *  else's project, whose agents these aren't. */
-export function remoteGroup(here: Project, agentRow: AgentRowOf): HTMLElement | null {
-  if (isGuestIn(here.id)) return null;
-  const remote = state.projects.filter((r) => r.id !== here.id && isRemoteAgent(r));
-  if (!remote.length) return null;
-  const ul = h("ul", { class: "agents remote" });
-  for (const r of remote) ul.append(remoteRow(r), remoteCooks(r, agentRow));
-  // Each keeps its own log, so each with one has a button, named for its Mac.
-  const logs = remote.filter((r) => hasAgentTalk(r.id)).map((r) => agentChatLogButton(r, `${AGENT_CHAT_LOG_TITLE}: ${r.name}`));
-  return h("section", { class: "remote-group" }, h("div", { class: "panel-head" }, h("h2", {}, "Remote"), ...logs), ul);
+/** The Mac the person opened from a project's panel, and that project, for the Mac's way back. */
+let openedFrom: { from: string; to: string } | null = null;
+
+/** The host's other Macs, other than `here`; none in someone else's project, whose agents these aren't. */
+export function otherMacs(here: Project): Project[] {
+  if (isGuestIn(here.id)) return [];
+  return state.projects.filter((r) => r.id !== here.id && isRemoteAgent(r));
+}
+
+/** Each other Mac's row, with `counts` of its agents (how many are working and idle), then its lead
+ *  with its agents nested under it. */
+export function macRows(here: Project, agentRow: AgentRowOf, counts?: (r: Project) => HTMLElement | null): HTMLElement[] {
+  return otherMacs(here).flatMap((r) => {
+    const head = remoteRow(r, here);
+    const badge = counts?.(r);
+    if (badge) head.querySelector(":scope > .who")?.append(badge);
+    return [head, remoteCooks(r, agentRow)].filter((x): x is HTMLElement => !!x);
+  });
+}
+
+/** The heading over this Mac's own agents, when the person has other Macs too. */
+export function thisMacHead(p: Project): HTMLElement {
+  const where = isRemote(p.kitchen.host) ? p.kitchen.host : "This Mac";
+  return h("li", { class: "mac-head" }, h("span", { class: "kind" }, icon(Monitor)), h("span", { class: "name" }, where));
 }
 
 /** Status is already polled for every project; read task facts without opening its chat. */
-function remoteCooks(r: Project, agentRow: AgentRowOf): HTMLElement {
+function remoteCooks(r: Project, agentRow: AgentRowOf): HTMLElement | null {
   const st = state.status.get(r.id);
   const wrap = (...children: HTMLElement[]) => h("li", { class: "remote-cooks" }, ...children);
   if (!st || st === "loading") return wrap(h("p", { class: "note remote-cook-state" }, "Checking agents…"));
@@ -48,76 +61,76 @@ function remoteCooks(r: Project, agentRow: AgentRowOf): HTMLElement {
     ensureBrief(r.id, st.agents);
     ensureBeadIds(r.id);
   }
-  const cooks = orderAgents(st.agents.filter((a) => a.role !== "sous"));
-  if (!cooks.length) return wrap(h("p", { class: "note remote-cook-state" }, "No other agents"));
-  return wrap(h("ul", { class: "agents remote-cook-list", "aria-label": `Agents on ${r.name}` }, ...cooks.map((a) => agentRow(r, a))));
+  // The Mac's lead is drawn as this Mac's is, with its agents nested under it.
+  const all = orderAgents(st.agents);
+  if (!all.length) return null;
+  const lead = all.some((a) => a.role === "sous");
+  const rows = all.map((a) => {
+    const row = agentRow(r, a);
+    if (lead && a.role !== "sous") row.classList.add("agent-child");
+    return row;
+  });
+  return wrap(h("ul", { class: "agents remote-cook-list", "aria-label": `Agents on ${r.name}` }, ...rows));
 }
 
-function remoteRow(r: Project): HTMLElement {
+/** The Mac's own row: its name shows its lead's live screen in place, leaving the window in the
+ *  project it was in, and its menu opens its chat; how it is connected shows here, and its lead's
+ *  state on the lead's row under it. */
+function remoteRow(r: Project, here: Project): HTMLElement {
   const st = state.status.get(r.id);
   const problem = remoteProblem(r, st);
   const checking = !st || st === "loading";
   const sous = !problem && st && typeof st === "object" && "agents" in st ? st.agents.find((a) => a.role === "sous") : undefined;
-  const tone = sous ? agentTone(sous) : null;
-  const status = sous && tone === "ok" ? h("span", { class: "agent-state" }, stateWord(sous)) : null;
-  const kind = kindOf(sous?.backend);
-  const mark = problem ? h("span", { class: "kind" }, icon(problem.connected ? CircleAlert : Unplug)) : kind ? kindIcon(kind) : h("span", { class: "kind" });
-  mark.setAttribute("title", `${conciergeName(r)} on ${r.kitchen.host}${problem ? `, ${problem.label}` : sous ? `, ${stateWord(sous)}` : checking ? ", checking connection" : ", no Concierge in swarm"}`);
-  const open = withContext(button(r.name, () => select(r.id), "name"), controlContext(`Open the chat with ${r.name}, an agent on ${r.kitchen.host}`));
-  open.setAttribute("title", `Message ${conciergeName(r)} on ${r.kitchen.host}`);
+  const mark = h("span", { class: "kind" }, icon(problem ? problem.connected ? CircleAlert : Unplug : Monitor));
+  mark.setAttribute("title", `${r.kitchen.host}${problem ? `, ${problem.label}` : checking ? ", checking connection" : sous ? `, ${conciergeName(r)} leads it` : ", no Concierge in swarm"}`);
   const host = state.role !== "guest";
+  const lead = conciergeName(r);
+  const openChat = () => { openedFrom = { from: here.id, to: r.id }; select(r.id); };
+  const open = sous && host
+    ? withContext(button(r.name, () => openLive(r, sous.name), "name"), controlContext(`Show ${lead}'s live screen on ${r.kitchen.host}`, r))
+    : h("span", { class: "name" }, r.name);
+  if (sous && host) open.setAttribute("title", `Show ${lead}'s live screen`);
   // Renamed here because the sidebar, where projects are renamed, doesn't list it.
   const renaming = host && state.mode.kind === "rename" && state.mode.id === r.id;
   // The sidebar doesn't list it, so forgetting it is here; its question takes a line of its own.
-  const forget = host ? trashButton(`remove:${r.id}`, `Remove ${r.name}`, `Forget ${r.name}?`, "Forget", () => removeProject(r)) : null;
+  const forget = host ? trashButton(`remove:${r.id}`, `Remove ${r.name}`, `Forget ${r.name}?`, "Forget", async () => { await forgetMac(r); }) : null;
   const asking = !!forget?.classList.contains("ask-del");
-  // Its name opens the chat, so Rename is in the ⋯ menu, which leaves the name as it is on hover.
+  // Its name shows the lead's live screen, so Open its chat and Rename are in the ⋯ menu, which
+  // leaves the name as it is on hover.
   const more =
     host && !renaming
       ? rowMenu(
           `remote:${r.id}`,
           r.name,
           [
+            withContext(menuItem("Open its chat", openChat, sous ? `Message ${lead} on ${r.kitchen.host}` : `Open the chat with ${r.name}`), controlContext(`Open the chat with ${r.name}, an agent on ${r.kitchen.host}`)),
             withContext(menuItem("Rename", () => setMode({ kind: "rename", id: r.id }), "Change its name in Yoke"), controlContext(`Rename ${r.name}`)),
             forget && !asking
-              ? withContext(menuItem("Forget", () => forget.click(), `Remove it from Yoke; ${r.kitchen.host} keeps it`), controlContext(`Remove ${r.name}`))
+              ? withContext(menuItem("Forget this Mac", () => forget.click(), `Remove it from Yoke; ${r.kitchen.host} keeps its agents`), controlContext(`Remove ${r.name}`))
               : null,
           ],
         )
       : null;
+  // It keeps its own agent-to-agent log, so it has its own button.
+  const log = hasAgentTalk(r.id) ? agentChatLogButton(r, `${AGENT_CHAT_LOG_TITLE}: ${r.name}`) : null;
   return h(
     "li",
-    { class: `agent ${problem ? problem.connected ? "problem mark-amber" : "disconnected mark-red" : sous ? `${tone} mark-${markColor(r, sous).color}` : checking ? "checking mark-gray" : "idle mark-gray"}` },
-    mark,
-    renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, open, status, h("span", { class: "badge" }, "remote")),
-    more ? h("span", { class: "acts" }, more.button) : null,
+    { class: `agent mac-head remote-mac ${problem ? problem.connected ? "problem mark-amber" : "disconnected mark-red" : checking ? "checking mark-gray" : "idle mark-gray"}` },
+    renaming ? cachedForm(`rename:${r.id}:remote`, () => renameForm(r, false)) : h("span", { class: "who" }, mark, open),
+    more || log ? h("span", { class: "acts" }, log, more?.button) : null,
     more?.menu,
-    h("span", { class: "now" }, `${conciergeName(r)} · ${r.kitchen.host}`),
     problem ? remoteProblemNote(r, problem) : checking ? h("span", { class: "now" }, "Checking connection…") : !sous ? h("span", { class: "now" }, "No Concierge in swarm") : null,
     asking ? forget : null,
   );
 }
 
-const toProject = (r: Project) => withContext(button("Add to Projects list", () => void setRemoteAgent(r, false), "link"), controlContext(`List ${r.name} under Projects again`));
-
-/** For a remote project: offer to show it under Remote instead. For a remote agent, which the
- *  sidebar doesn't list: offer the way back. Null otherwise. */
+/** For one of the person's Macs, opened from a project's panel: the way back to that project. Null
+ *  otherwise: a Mac is never offered as a project, nor a project as a Mac. */
 export function makeRemoteAgent(p: Project): HTMLElement | null {
-  if (isGuestIn(p.id) || !isRemote(p.kitchen.host)) return null;
-  if (isRemoteAgent(p)) return h("p", { class: "note remote-switch" }, "Listed under Remote, not in Projects. ", toProject(p));
-  return h(
-    "p",
-    { class: "note remote-switch" },
-    "Another Mac's agent rather than a repo? ",
-    withContext(button("Show it under Remote", () => void setRemoteAgent(p, true), "link"), controlContext(`Show ${p.name} as a remote agent, not a project`, p)),
-  );
-}
-
-async function setRemoteAgent(p: Project, agent: boolean) {
-  try {
-    await call("set_remote_agent", { id: p.id, agent });
-  } catch (e) {
-    showNotice(`Couldn't change ${p.name}: ${(e as UiError).message}`);
-  }
-  await loadProjects();
+  // The way back lasts while that Mac stays selected; reached another way later, it has none.
+  if (openedFrom && state.selected !== openedFrom.to) openedFrom = null;
+  if (isGuestIn(p.id) || !isRemoteAgent(p)) return null;
+  const from = openedFrom?.to === p.id ? state.projects.find((x) => x.id === openedFrom!.from) : undefined;
+  if (!from) return null;
+  return h("p", { class: "note remote-switch" }, withContext(button(`Back to ${from.name}`, () => select(from.id), "link back"), controlContext(`Go back to ${from.name}`, from)));
 }

@@ -485,12 +485,19 @@ describe("Remove this Mac and Delete account", () => {
   const BO = { ...ANA, user_id: "user_2", name: "Bo Chen", email: "bo@example.com" };
   let who: typeof ANA | null;
   let fail: unknown;
+  let projects: () => unknown;
+  const garden = { project: "a".repeat(32), name: "Garden", people: 3 };
+  const parts: Record<string, unknown> = { events: { events: [], seq: 0, more: false }, tasks: { tasks: [{ id: "t-1", title: "Plant" }] }, channels: { channels: [] }, members: { members: [] }, memories: { memories: [{ key: "water", seq: 3, text: "Water on Mondays" }], seq: 3 } };
 
   async function menu() {
     who = ANA;
     fail = null;
-    app.call.mockImplementation(async (cmd: string) => {
+    projects ??= () => [];
+    app.call.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "auth_person") return who;
+      if (cmd === "auth_projects") return projects();
+      if (cmd === "auth_project_read") return parts[String(args!.part)];
+      if (cmd === "auth_save_export") return `${args!.name}.json`;
       if (cmd === "auth_remove_mac" || cmd === "auth_delete_account") {
         if (fail) throw fail;
         return (who = null);
@@ -512,6 +519,71 @@ describe("Remove this Mac and Delete account", () => {
     box.dispatchEvent(new Event("change"));
   }
 
+  beforeEach(() => void (projects = () => []));
+
+  it("names each project that goes and how many lose it, and deletes only those shown", async () => {
+    projects = () => [garden, { project: "b".repeat(32), name: null, people: 0 }];
+    click(await menu(), "Delete account");
+    expect(dialog().textContent).toContain("Checking which of your projects");
+    expect(dialog().querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled, "nothing to agree to before the list").toBe(true);
+    await settle();
+    expect(confirmButton("Delete account permanently").disabled).toBe(true);
+    agree();
+    expect([...dialog().querySelectorAll(".lost-projects li .lost-name")].map((l) => l.textContent)).toEqual(["Garden3 other people lose it", "Unnamed projectOnly you are in it"]);
+    expect(dialog().textContent).not.toContain("Your projects and chats stay on this Mac");
+    expect(dialog().textContent).toContain("erases these 2 projects for everyone in them, and can't be undone");
+    click(dialog(), "Delete account permanently");
+    await settle();
+    expect(app.call).toHaveBeenCalledWith("auth_delete_account", { expectedUser: "user_1", erases: [garden.project, "b".repeat(32)] });
+  });
+
+  it("deletes nothing while it can't tell what would go, and checks again when asked", async () => {
+    projects = () => { throw { kind: "account", message: "down" }; };
+    click(await menu(), "Delete account");
+    await settle();
+    expect(dialog().querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled).toBe(true);
+    expect(dialog().querySelector("[role=alert]")!.textContent).toContain("can't be deleted yet");
+    expect(confirmButton("Delete account permanently").disabled).toBe(true);
+    projects = () => [garden];
+    click(dialog(), "Check again");
+    await settle();
+    expect(dialog().textContent).toContain("3 other people lose it");
+    agree();
+    expect(confirmButton("Delete account permanently").disabled).toBe(false);
+  });
+
+  it("reads the list again, and asks again, when the projects changed meanwhile", async () => {
+    click(await menu(), "Delete account");
+    await settle();
+    agree();
+    projects = () => [garden];
+    fail = { kind: "account", message: "Your projects changed since this opened, so nothing was deleted." };
+    click(dialog(), "Delete account permanently");
+    await settle();
+    await settle();
+    expect(dialog().textContent).toContain("nothing was deleted");
+    expect(dialog().textContent).toContain("Garden");
+    expect(confirmButton("Delete account permanently").disabled).toBe(true);
+  });
+
+  it("saves a copy of a project, and says where, without deleting anything", async () => {
+    projects = () => [garden];
+    click(await menu(), "Delete account");
+    await settle();
+    click(dialog(), "Save a copy");
+    await settle();
+    await settle();
+    const saved = app.call.mock.calls.find(([c]) => c === "auth_save_export")![1] as { name: string; text: string };
+    expect(saved.name).toMatch(/^Garden \d{4}-\d\d-\d\d$/);
+    expect(JSON.parse(saved.text).tasks).toEqual([{ id: "t-1", title: "Plant", comments: [] }]);
+    expect(JSON.parse(saved.text).memories).toEqual([{ key: "water", text: "Water on Mondays" }]);
+    // Memories are read before the log, so the event that saved each one is in the log read.
+    const reads = app.call.mock.calls.filter(([c]) => c === "auth_project_read").map(([, a]) => (a as { part: string }).part);
+    expect(reads.indexOf("memories")).toBeLessThan(reads.indexOf("events"));
+    expect(dialog().querySelector(".lost-projects [role=status]")!.textContent).toBe(`Saved ${saved.name}.json to Downloads.`);
+    expect(calls()).not.toContain("auth_delete_account");
+  });
+
   it("offers both in the signed-in person's menu, and opening one changes nothing", async () => {
     const m = await menu();
     expect([...m.querySelectorAll("button")].map((b) => b.textContent)).toEqual(expect.arrayContaining(["Sign out", "Remove this Mac", "Delete account"]));
@@ -525,8 +597,10 @@ describe("Remove this Mac and Delete account", () => {
 
   it("deletes the account only after an explicit confirmation, for the person shown", async () => {
     click(await menu(), "Delete account");
+    await settle();
     expect(dialog().textContent).toContain("can't be undone");
     expect(dialog().textContent).toContain("takes down any preview sites you published");
+    expect(dialog().textContent).toContain("turns off links you shared to messages and tasks, except ones shared through Yoke's test server.");
     expect(dialog().textContent).toContain("Your projects and chats stay on this Mac");
     expect(confirmButton("Delete account permanently").disabled).toBe(true);
     click(dialog(), "Delete account permanently");
@@ -536,13 +610,14 @@ describe("Remove this Mac and Delete account", () => {
     expect(confirmButton("Delete account permanently").disabled).toBe(false);
     click(dialog(), "Delete account permanently");
     await settle();
-    expect(app.call).toHaveBeenCalledWith("auth_delete_account", { expectedUser: "user_1" });
+    expect(app.call).toHaveBeenCalledWith("auth_delete_account", { expectedUser: "user_1", erases: [] });
     expect(personChip()).toBeNull();
     expect(signInOverlay()).toBeNull();
   });
 
   it("refuses when a different person is signed in than the one the dialog opened for", async () => {
     click(await menu(), "Delete account");
+    await settle();
     agree();
     who = BO;
     await loadPerson();
@@ -564,6 +639,7 @@ describe("Remove this Mac and Delete account", () => {
 
   it("shows a plain error on failure, never the raw upstream text, and stays signed in to retry", async () => {
     click(await menu(), "Delete account");
+    await settle();
     agree();
     fail = { kind: "auth", message: "sign-in failed: relay answered 502 sk_live_upstream_body" };
     click(dialog(), "Delete account permanently");
@@ -574,11 +650,13 @@ describe("Remove this Mac and Delete account", () => {
     expect(personChip()).not.toBeNull();
     // The backend's own account words are shown as they are.
     fail = { kind: "account", message: "Yoke couldn't delete your Memory, so your account was kept. Try again." };
+    agree();
     click(dialog(), "Delete account permanently");
     await settle();
     await settle();
     expect(dialog().textContent).toContain("so your account was kept");
     fail = null;
+    agree();
     click(dialog(), "Delete account permanently");
     await settle();
     expect(personChip()).toBeNull();
@@ -586,6 +664,7 @@ describe("Remove this Mac and Delete account", () => {
 
   it("after a deletion that signed out but failed locally, says only that, and can't run again", async () => {
     click(await menu(), "Delete account");
+    await settle();
     agree();
     fail = { kind: "account", message: "Your account was deleted. Yoke couldn't remove your Memory files on this Mac. Try again." };
     app.call.mockImplementation(async (cmd: string) => {
@@ -615,5 +694,117 @@ describe("Remove this Mac and Delete account", () => {
     expect(app.call).toHaveBeenCalledWith("auth_remove_mac", { expectedUser: "user_1" });
     expect(calls()).not.toContain("auth_delete_account");
     expect(personChip()).toBeNull();
+  });
+});
+
+const { observeStop } = await import("./stopSignal");
+
+describe("a saved sign-in that couldn't be checked", () => {
+  const rowText = () => accountMenu().querySelector(".account-row")!.textContent;
+  let reachable = false;
+  const offline = () =>
+    app.call.mockImplementation(async (cmd: string) => {
+      if (cmd === "auth_person") {
+        if (!reachable) throw { kind: "unchecked", message: "Couldn't reach sign-in." };
+        return ANA;
+      }
+      return null;
+    });
+  const asked = () => calls().filter((c) => c === "auth_person").length;
+
+  beforeEach(() => {
+    reachable = false;
+    observeStop(false);
+    resetSignIn();
+    offline();
+    app.call.mockClear();
+  });
+
+  it("is not shown as signed out, and is read again when the network comes back", async () => {
+    await loadPerson();
+    expect(signedInPerson()).toBeNull();
+    expect(rowText()).toBe("Couldn't reach sign-in");
+    expect(rowText()).not.toContain("Sign up / Sign in");
+    reachable = true;
+    window.dispatchEvent(new Event("online"));
+    await settle();
+    expect(signedInPerson()?.user_id).toBe("user_1");
+    expect(rowText()).toBe("AAna Lee");
+  });
+
+  it("the network coming back asks nothing while everything is stopped", async () => {
+    await loadPerson();
+    observeStop(true);
+    reachable = true;
+    window.dispatchEvent(new Event("online"));
+    await settle();
+    expect(asked()).toBe(1);
+    expect(signedInPerson()).toBeNull();
+  });
+
+  it("asks again on a timer, but not while everything is stopped", async () => {
+    vi.useFakeTimers();
+    try {
+      await loadPerson();
+      expect(asked()).toBe(1);
+      observeStop(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(asked()).toBe(1);
+      observeStop(false);
+      reachable = true;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(asked()).toBe(2);
+      expect(signedInPerson()?.user_id).toBe("user_1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks within seconds of Resume, however long everything was stopped", async () => {
+    vi.useFakeTimers();
+    try {
+      await loadPerson();
+      observeStop(true);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(asked()).toBe(1);
+      observeStop(false);
+      reachable = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(asked()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("checks again before an action that needs sign-in, instead of starting a second sign-in", async () => {
+    await loadPerson();
+    reachable = true;
+    const then = vi.fn();
+    signedIn("share the Site project", then);
+    await settle();
+    expect(then).toHaveBeenCalledOnce();
+    expect(signInOverlay()).toBeNull();
+    expect(calls()).not.toContain("auth_sign_in");
+  });
+
+  it("offers Sign in for an action when the check still fails", async () => {
+    await loadPerson();
+    signedIn("share the Site project", () => {});
+    await settle();
+    expect(signInOverlay()!.querySelector("h2")!.textContent).toBe("Share the Site project");
+  });
+
+  it("clicking the row asks again", async () => {
+    await loadPerson();
+    reachable = true;
+    accountMenu().querySelector<HTMLButtonElement>(".sign-in-unchecked")!.click();
+    await settle();
+    expect(signedInPerson()?.user_id).toBe("user_1");
+  });
+
+  it("a signed-out answer still says Sign up / Sign in", async () => {
+    app.call.mockImplementation(async () => null);
+    await loadPerson();
+    expect(rowText()).toBe("Sign up / Sign in");
   });
 });

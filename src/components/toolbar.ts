@@ -14,13 +14,15 @@ import { needsYouCount } from "./needsYouCount";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
-import { memberAvatars } from "../room";
-import { admittedOwner, featuresIn, guestHere } from "../role";
+import { memberAvatars, type Member } from "../room";
+import { personPanelOpen, togglePersonPanel } from "./personPanel";
+import type { Author } from "../thread";
+import { admittedOwner, featuresIn, guestHere, onServer } from "../role";
 import { browserGuest } from "../platform";
 import { shownPerson } from "./directoryView";
 
-/** A project's Chat, Board, Deploy and Shipped: the Concierge's mark + project, the Build | Deploy |
- *  Shipped tabs, and the host's Invite people and Add agent. Every other page has a breadcrumb bar.
+/** A project's Chat, Board, Deploy and Shipped: the Concierge's mark (then "Project › Section" on
+ *  Deploy and Shipped), the Build | Deploy | Shipped tabs, and the host's Invite people and Add agent. Every other page has a breadcrumb bar.
  *  The Yoke logo stays in the sidebar; Chat | Board is in `buildBar`. */
 export function toolbar(): HTMLElement {
   const p = selectedProject();
@@ -66,10 +68,14 @@ export function toolbar(): HTMLElement {
       ? crumbNav([projectCrumb(p), state.view === "deploy"
         ? { label: "Deploy", go: () => setView("deploy"), says: `Show how ${p.name} ships` }
         : { label: "Shipped", go: () => setView("shipped"), says: `Show what ${p.name} has shipped` }])
-      : h("h1", {}, p.name),
+      // The sidebar already names the project, so on Build the name is the page's heading for screen readers only.
+      : h("h1", { class: "visually-hidden" }, p.name),
     toggle,
-    guest ? null : memberAvatars(p),
-    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `The project owner's ${conciergeName(p)}${state.joined ? ` · you're ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
+    guest ? null : memberAvatars(p, {
+      open: (m) => togglePersonPanel(p, memberAuthor(m)),
+      pressed: (m) => personPanelOpen(p.id, memberAuthor(m)),
+    }),
+    h("span", { class: "meta", ...(guest ? {} : { title: `${conciergeName(p)} · ${kitchenLabel(p)}` }) }, guest ? `${onServer(p.id) ? "" : `The project owner's ${conciergeName(p)}`}${state.joined ? `${onServer(p.id) ? "You're" : " · you're"} ${state.joined.name}${state.joined.access ? `, ${state.joined.access[0].toUpperCase()}${state.joined.access.slice(1)}` : ""}` : ""}` : conciergeName(p)),
     h("span", { class: "spacer" }),
     availability(),
     can.invite ? h("span", { class: "bar-acts" },
@@ -126,7 +132,7 @@ function pageCrumbs(): Crumb[] | null {
   }
   if (!p) return null;
   if (state.view === "library") return of(p, "Library", () => setView("library"));
-  if (state.view === "memory" && !guestHere()) return of(p, "Memory", () => setView("memory"));
+  if (state.view === "memory" && featuresIn(p.id).memory) return of(p, "Memory", () => setView("memory"));
   return null;
 }
 
@@ -157,7 +163,7 @@ function crumbBar(crumbs: Crumb[], availability: HTMLElement | null): HTMLElemen
 function buildView(): "chat" | "board" | null {
   const { view, selected } = state;
   if (view === "chat" || view === "board") return view;
-  if (view === "library") return null;
+  if (view === "library" || (view === "memory" && featuresIn(selected).memory)) return null;
   if (guestHere() && ((view !== "deploy" && view !== "shipped") || !admittedOwner(selected))) return "chat";
   return null;
 }
@@ -180,7 +186,7 @@ export function buildBar(p: Project): HTMLElement {
   // the Inbox, which lists them; otherwise amber counts tasks waiting on work.
   if (blocked && !needs) board.append(h("span", { class: "badge waiting", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
   const seg = h("div", { class: "sub-seg build-views", role: "group", "aria-label": "Build views" }, tab("Chat", "Chat", `Show the chat with ${conciergeName(p)}`, "chat"), board);
-  return h("div", { class: "sub-bar build-bar" }, seg, needs ? needsYouCount(needs) : null);
+  return h("div", { class: "sub-bar build-bar" }, seg, needs ? needsYouCount(needs, p.id) : null);
 }
 
 /** Puts Build's bar at the top of a project's Chat or Board; every other main is left as it is. */
@@ -207,3 +213,6 @@ function conciergeMark(p: Project): HTMLElement {
   mark.setAttribute("aria-label", label);
   return h("span", { class: `concierge-mark mark-${shown?.color ?? "gray"}` }, mark);
 }
+
+/** A room member as the person panel knows them: an invited person, by their room id. */
+const memberAuthor = (m: Member): Author => ({ id: m.id, name: m.name, role: "guest" });

@@ -22,7 +22,7 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       const saved = { room, relay: 'https://yoke.is', key, member: 'test-member', name: 'Sam', access: 'viewer', admitted: true,
         events: { e1: { type: 'sent', id: 'unanswered', at: Date.now(), text: 'Still waiting for the host to answer', to: 'host-project-id', label: 'Concierge', author: { id: 'test-member', name: 'Sam', role: 'guest' } } } };
       await store.write(sub, saved); let calls = 0, closes = 0;
-      const bridge = createGuestBridge(store, { fetch: async () => { calls++; return new Response(JSON.stringify({ error: 'invite_used_or_unknown' }), { status: 403 }); }, token: async () => 'test', socket: () => ({ close: () => { closes++; } }), persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now() }, () => sub, 'https://yoke.is', ['https://yoke.is']);
+      const bridge = createGuestBridge(store, { fetch: async (url) => { if (!url.endsWith('/api/projects')) calls++; return new Response(JSON.stringify({ error: 'invite_used_or_unknown' }), { status: 403 }); }, token: async () => 'test', socket: () => ({ close: () => { closes++; } }), persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now() }, () => sub, 'https://yoke.is', ['https://yoke.is']);
       await bridge.invoke('guest_open', { room });
       const reopened = await bridge.invoke('guest_join', { link: `https://yoke.is/join/${room}#k=${key}&i=used`, name: 'Sam' });
       const intact = JSON.stringify((await store.rooms(sub))[0]) === JSON.stringify(saved);

@@ -112,6 +112,107 @@ fn budget(cores: f64, bytes: f64) -> Option<usize> {
             .max(1),
     )
 }
+/// Run after `crate::capacity::PROBE`: free GiB on the disk holding the home folder, then the
+/// free disk in GiB that the room check every agent runs before claiming a task
+/// (`crate::preamble::ROOM_OK`) and `scripts/cargo-slot.sh` want, `YOKE_CARGO_MIN_FREE_GIB`
+/// (20; 0 for no limit). It reads that variable where staffing's commands run (the app's own
+/// environment on this Mac, the SSH login's on another), while a claim reads it in the agent's,
+/// so one set only in a shell profile reaches claims and not this. A claim reads the disk of
+/// its project's folder; on a Mac that keeps a project on another volume this reads the home
+/// disk instead. Without an Available figure
+/// from df it prints nothing, so the probe is incomplete. The case pattern opens with `(` as
+/// the claim's does.
+const DISK_PROBE: &str = r#"fl=${YOKE_CARGO_MIN_FREE_GIB:-20}; case $fl in (''|*[!0-9]*) fl=20;; esac
+df -Pk "$HOME" | awk -v floor="$fl" '/^Filesystem/ { d = NR + 1 } NR == d { for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+%$/) { print int($(i - 1) / 1048576), floor + 0; exit } }'
+"#;
+
+/// What staffing measures a Mac with.
+fn room_probe() -> String {
+    format!("{}{DISK_PROBE}", crate::capacity::PROBE)
+}
+
+/// The staffing probe's six numbers: logical cores, memory bytes, free memory %, idle CPU %,
+/// free disk GiB and the free disk wanted in GiB.
+fn probe(text: &str) -> std::result::Result<[f64; 6], &'static str> {
+    let v: Vec<f64> = text
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|_| "Room probe invalid")?;
+    match v[..] {
+        [cores, bytes, memory, idle, free, floor]
+            if v.iter().all(|n| n.is_finite())
+                && (0.0..=100.0).contains(&memory)
+                && (0.0..=100.0).contains(&idle)
+                && free >= 0.0
+                && floor >= 0.0 =>
+        {
+            Ok([cores, bytes, memory, idle, free, floor])
+        }
+        _ => Err("Room probe incomplete (CPU, memory or disk)"),
+    }
+}
+
+/// The idle CPU staffing goes by on a Mac whose probe read `v`: none on a disk under the floor,
+/// where every agent's claim refuses, as under memory pressure (`room_idle`).
+fn room(v: [f64; 6]) -> f64 {
+    let [_, _, memory, idle, free, floor] = v;
+    if floor > 0.0 && free < floor {
+        0.0
+    } else {
+        room_idle(memory, idle)
+    }
+}
+
+/// An agent someone else asked for (an Owner invited to a shared project) is refused on a Mac
+/// with no room: this is for that person to read.
+pub(crate) const NO_ROOM: &str =
+    "The host's Mac is running all the agents it has room for right now. Try again later.";
+/// The same, when the host's Mac couldn't tell whether it has room.
+pub(crate) const ROOM_UNKNOWN: &str =
+    "The host's Mac couldn't check whether it has room for another agent. Try again later.";
+
+/// Whether a Mac whose probe read `text`, running `running` agents, has room for one more by
+/// the rule automatic staffing adds by: under its budget, with CPU, memory and disk to spare. None
+/// when the probe can't be read.
+fn room_for_one(text: &str, running: usize) -> Option<bool> {
+    let v = probe(text).ok()?;
+    Some(running < budget(v[0], v[1])? && room(v) > HIRE_IDLE_CPU)
+}
+
+/// Measured now: whether `host` has room for one more agent, counting every agent in its
+/// running swarms as automatic staffing does. Err is for a person to read.
+pub(crate) fn room_for_another(b: &KitchenBridge, host: &str) -> std::result::Result<(), String> {
+    let measured = (|| -> Option<bool> {
+        let metrics = b
+            .run(
+                host,
+                None,
+                &["/bin/sh".into(), "-c".into(), room_probe()],
+                Duration::from_secs(10),
+            )
+            .ok()
+            .filter(|out| out.success())?;
+        let mut running = 0;
+        for k in b
+            .list_kitchens(host)
+            .ok()?
+            .into_iter()
+            .filter(|k| k.running)
+        {
+            let text = b.kitchen_call(host, &k.id, &["status"]).ok()?;
+            let roster = crate::bridge::parse_status(&text).ok()?;
+            running += roster.agents.iter().filter(|a| a.state != "exited").count();
+        }
+        room_for_one(&metrics.stdout, running)
+    })();
+    match measured {
+        Some(true) => Ok(()),
+        Some(false) => Err(NO_ROOM.into()),
+        None => Err(ROOM_UNKNOWN.into()),
+    }
+}
+
 /// Only build workers can take ready beads. Reviewers stay on their own queue.
 pub(crate) fn free(a: &AgentState) -> bool {
     let builder_role = matches!(a.role.as_str(), "cook" | "eng" | "");
@@ -284,6 +385,7 @@ fn ready(beads: &[crate::beads::Bead]) -> usize {
                     .labels
                     .iter()
                     .any(|l| crate::preamble::PULL_SKIPS.split(',').any(|skip| skip == l))
+                && !crate::beads::held_for_one_reading(b, beads)
                 && !b
                     .dependencies
                     .iter()
@@ -395,7 +497,7 @@ fn pick(state: &mut State, hosts: &[Host], now: i64) -> Option<Change> {
                 } else {
                     // A Mac too busy to add an agent (idle at or under HIRE_IDLE_CPU) keeps the
                     // one it has: retiring it there only re-adds it at the next quiet reading.
-                    // No room at all (no idle CPU, or memory pressure, which room_idle reads as
+                    // No room at all (no idle CPU, or memory pressure or a full disk, which room reads as
                     // zero) still retires it.
                     p.work_known && (p.ready == 0 || h.count > h.capacity || h.idle <= 0.0)
                 };
@@ -916,7 +1018,16 @@ impl Live<'_> {
         })
     }
     fn work_ready(&self, p: &Project, fresh: bool) -> Result<bool> {
-        if self.paused() {
+        // A Linear workflow state alone cannot establish an unblocked, claimable task.
+        if self.paused()
+            || self
+                .b
+                .store()
+                .storage(&p.id)
+                .map_err(|e| e.to_string())?
+                .tasks
+                == crate::storage::Tasks::Linear
+        {
             return Ok(false);
         }
         let check = || {
@@ -937,7 +1048,25 @@ case "$u" in *github.com*) gh auth status >/dev/null 2>&1 ;; *) exit 0 ;; esac"#
         })
     }
     fn ticket(&self, p: &Project, name: &str) -> crate::bridge::Result<()> {
-        self.b.send_ticket_with(p,name,"Run bd prime. Claim ready, unassigned tasks that do not need a person and are not retros. Read each task, implement and verify it, then continue to the next ready task. If no task is ready, report idle without changing any other agent.",None,&self.b.host_author()).map(|_|())
+        let intro = match self.b.store().storage(&p.id)?.tasks {
+            crate::storage::Tasks::Beads => "Run bd prime.",
+            crate::storage::Tasks::Postgres => {
+                "Use the project’s Postgres tracker. Check dependencies before claiming work."
+            }
+            crate::storage::Tasks::Linear => {
+                return Err(crate::bridge::BridgeError::Refused(
+                    "Automatic task claims aren’t available for Linear.".into(),
+                ))
+            }
+        };
+        let body = format!(
+            "{intro} Claim ready, unassigned tasks that do not need a person and are not retros. \
+             Read each task, implement and verify it, then continue to the next ready task. \
+             If no task is ready, report idle without changing any other agent."
+        );
+        self.b
+            .send_ticket_with(p, name, &body, None, &self.b.host_author())
+            .map(|_| ())
     }
 }
 impl Live<'_> {
@@ -969,30 +1098,18 @@ impl Live<'_> {
                     .run(
                         &host,
                         None,
-                        &["/bin/sh".into(), "-c".into(), crate::capacity::PROBE.into()],
+                        &["/bin/sh".into(), "-c".into(), room_probe()],
                         Duration::from_secs(10),
                     )
                     .map_err(|e| e.to_string())?;
                 if !metrics.success() {
-                    return Err("CPU probe failed".into());
+                    return Err("Room probe failed".into());
                 }
-                let v: Vec<f64> = metrics
-                    .stdout
-                    .split_whitespace()
-                    .map(str::parse)
-                    .collect::<std::result::Result<_, _>>()
-                    .map_err(|_| "CPU probe invalid")?;
-                if v.len() != 4
-                    || !v.iter().all(|n| n.is_finite())
-                    || !(0.0..=100.0).contains(&v[3])
-                    || !(0.0..=100.0).contains(&v[2])
-                {
-                    return Err("CPU probe incomplete".into());
-                }
+                let v = probe(&metrics.stdout)?;
                 let mut h = Host {
                     name: host.clone(),
                     capacity: budget(v[0], v[1]).ok_or("Capacity unavailable")?,
-                    idle: room_idle(v[2], v[3]),
+                    idle: room(v),
                     count: 0,
                     reviewers: 0,
                     idle_reviewers: 0,
@@ -1312,6 +1429,143 @@ impl Live<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_agent_fits_only_under_the_budget_staffing_adds_by() {
+        // 18 cores and 128 GiB: a budget of 18 agents. Free memory %, then idle CPU %, then
+        // 100 GiB free on a disk whose floor is 20 GiB.
+        let mac = |memory: f64, idle: f64| format!("18 137438953472 {memory} {idle}\n100 20\n");
+        assert_eq!(room_for_one(&mac(50.0, 40.0), 17), Some(true));
+        assert_eq!(
+            room_for_one(&mac(50.0, 40.0), 18),
+            Some(false),
+            "at its budget"
+        );
+        assert_eq!(room_for_one(&mac(50.0, 40.0), 30), Some(false));
+        assert_eq!(
+            room_for_one(&mac(50.0, 10.0), 0),
+            Some(false),
+            "CPU over 85% busy"
+        );
+        assert_eq!(
+            room_for_one(&mac(20.0, 40.0), 0),
+            Some(false),
+            "memory under the floor"
+        );
+        assert_eq!(
+            room_for_one("18 137438953472 50\n", 0),
+            None,
+            "no CPU sample"
+        );
+        assert_eq!(
+            room_for_one("18 137438953472 50 40\n", 0),
+            None,
+            "no free-disk reading"
+        );
+        assert_eq!(room_for_one("", 0), None);
+    }
+
+    #[test]
+    fn staffing_wants_the_free_disk_a_claim_wants() {
+        let mac = |free: u32, floor: u32| format!("18 137438953472 50 40\n{free} {floor}\n");
+        assert_eq!(
+            room_for_one(&mac(19, 20), 0),
+            Some(false),
+            "under the floor"
+        );
+        assert_eq!(room_for_one(&mac(20, 20), 0), Some(true), "at the floor");
+        assert_eq!(
+            room_for_one(&mac(2, 0), 0),
+            Some(true),
+            "a floor of 0 is no limit"
+        );
+        assert_eq!(
+            room_for_one(&mac(30, 50), 0),
+            Some(false),
+            "the Mac's own floor"
+        );
+        // A full disk reads as no idle CPU, as memory pressure does, so nothing is added.
+        assert_eq!(room(probe(&mac(5, 20)).unwrap()), 0.0);
+        assert_eq!(room(probe(&mac(25, 20)).unwrap()), 40.0);
+    }
+
+    /// The staffing probe run in a shell, with `df` answering `df_out` and the floor set to
+    /// `floor` (unset when None). Its free-disk line, or None when it printed none.
+    fn disk_line(df_out: &str, floor: Option<&str>) -> Option<String> {
+        use std::io::Write as _;
+        use std::process::{Command, Stdio};
+        let script = format!(
+            "df() {{ [ \"$1\" = -Pk ] && [ \"$2\" = \"$HOME\" ] && printf %s {}; }}\n{DISK_PROBE}",
+            crate::quote::sh_quote(df_out)
+        );
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-eu", "-s"])
+            .env("HOME", "/Users/someone")
+            .env_remove("YOKE_CARGO_MIN_FREE_GIB")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if let Some(f) = floor {
+            cmd.env("YOKE_CARGO_MIN_FREE_GIB", f);
+        }
+        let mut child = cmd.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        (!text.trim().is_empty()).then(|| text.trim().to_string())
+    }
+
+    #[test]
+    fn the_whole_staffing_probe_gives_the_six_numbers_staffing_reads() {
+        use std::process::Command;
+        let script = room_probe()
+            .replace(
+                "sysctl -n hw.logicalcpu hw.memsize kern.memorystatus_level",
+                "printf '8\\n34359738368\\n75\\n'",
+            )
+            .replace(
+                "/usr/sbin/iostat -n 0 -c 2 -w 1",
+                "printf ' us sy id\\n 5 5 90\\n 5 5 40\\n'",
+            );
+        assert!(!script.contains("sysctl -n") && !script.contains("/usr/sbin/iostat"));
+        let df = "df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/disk3s5 1 1 31457280 84%% /\\n'; }\n";
+        let run = |home: Option<&str>| {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", &format!("{df}{script}")])
+                .env_remove("YOKE_CARGO_MIN_FREE_GIB");
+            match home {
+                Some(h) => cmd.env("HOME", h),
+                None => cmd.env_remove("HOME"),
+            };
+            String::from_utf8(cmd.output().unwrap().stdout).unwrap()
+        };
+        assert_eq!(
+            probe(&run(Some("/Users/someone"))),
+            Ok([8.0, 34359738368.0, 75.0, 40.0, 30.0, 20.0])
+        );
+        // No home folder to read the disk of: incomplete, so the Mac is unknown, not roomy.
+        assert!(probe(&run(None)).is_err());
+    }
+
+    #[test]
+    fn the_probe_reads_free_disk_on_the_home_disk_and_the_claims_floor() {
+        // 100 GiB free, on a mount whose name has a space in it.
+        let df = "Filesystem 1024-blocks Used Available Capacity Mounted on\n\
+/dev/disk3s5 7811034400 6459051424 104857600 84% /Volumes/Macintosh HD\n";
+        assert_eq!(disk_line(df, None).as_deref(), Some("100 20"));
+        assert_eq!(disk_line(df, Some("0")).as_deref(), Some("100 0"));
+        assert_eq!(disk_line(df, Some("50")).as_deref(), Some("100 50"));
+        // Not a whole number: the claim's default, as preamble.rs reads it.
+        assert_eq!(disk_line(df, Some("lots")).as_deref(), Some("100 20"));
+        assert_eq!(disk_line(df, Some("")).as_deref(), Some("100 20"));
+        // No Available figure: nothing, so the probe is incomplete and the Mac unknown.
+        assert_eq!(disk_line("df: /Users/someone: No such file\n", None), None);
+    }
+
     struct Fake {
         paused: std::cell::Cell<bool>,
         fail: bool,
@@ -2793,6 +3047,13 @@ mod tests {
             ready(&[good, needs, retro, very_high, access, epic, assigned, blocked]),
             1
         );
+        // A task under an epic held for one reading waits with it.
+        let mut held = bead("held-epic");
+        held.issue_type = "epic".into();
+        held.labels.push("one-reading".into());
+        let mut under = bead("under");
+        under.parent = Some("held-epic".into());
+        assert_eq!(ready(&[held, under, bead("free")]), 1);
     }
     #[test]
     fn disabled_by_default_and_off_acknowledges_but_does_not_repeat_uncertain_action() {

@@ -43,13 +43,13 @@ it("numbers claimable tasks as the claim command orders them: priority, then epi
   expect(order.has("marked")).toBe(false);
 });
 
-it("leaves out a task whose epic waits on an open task, as bd's ready list does", () => {
-  const gate = bead("gate");
+it("leaves out a task whose epic waits on an open epic, as bd's ready list does", () => {
+  const gate = bead("gate", { issue_type: "epic" });
   const waiting = bead("epic-w", { issue_type: "epic", dependencies: [{ issue_id: "epic-w", depends_on_id: "gate", type: "blocks" }] as never });
   const child = bead("epic-w.1", { parent: "epic-w", priority: 0 });
   const grandchild = bead("epic-w.1.1", { parent: "epic-w.1", priority: 0 });
-  const order = workOrder([gate, waiting, child, grandchild]);
-  expect([...order.keys()]).toEqual(["gate"]);
+  const order = workOrder([gate, waiting, child, grandchild, bead("free")]);
+  expect([...order.keys()]).toEqual(["free"]);
 });
 
 it("puts a guest's numbered Backlog cards in their order, leaving the others where they were", () => {

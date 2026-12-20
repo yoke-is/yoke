@@ -4,8 +4,8 @@
 # Usage: scripts/verify-bundle.sh --team TEAMID APP [DMG] [--notarized]
 #   Always: the app's signature is valid and strict, signed by a Developer ID Application
 #   certificate of TEAMID, with the hardened runtime and audio-input as its only entitlement, and
-#   Contents/MacOS holds `tmux`, `yoke` and `yoke-session`, with both helpers signed by
-#   TEAMID with the hardened runtime.
+#   Contents/MacOS holds `tmux`, `yoke`, `yoke-session` and the node `yoked`, with each helper
+#   signed by TEAMID with the hardened runtime.
 #   A DMG, if given, is signed by the same team.
 #   --notarized: also the stapled tickets and Gatekeeper's verdict on the app and the DMG, and
 #   the ticket stapled to the copy of the app inside the DMG.
@@ -37,8 +37,8 @@ ok "app signed by team $team with the hardened runtime"
 ok "the only entitlement is audio-input"
 
 bins="$(LC_ALL=C ls -A "$app/Contents/MacOS" | tr '\n' ' ')"
-[ "$bins" = "tmux yoke yoke-session " ] || fail "Contents/MacOS should hold only tmux, yoke and yoke-session, has: $bins"
-for binary in tmux yoke-session; do
+[ "$bins" = "tmux yoke yoke-session yoked " ] || fail "Contents/MacOS should hold only tmux, yoke, yoke-session and yoked, has: $bins"
+for binary in tmux yoke-session yoked; do
   binary_info="$(codesign -dv --verbose=4 "$app/Contents/MacOS/$binary" 2>&1)"
   grep -q "^TeamIdentifier=$team\$" <<<"$binary_info" || fail "$binary TeamIdentifier is not $team"
   grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]*\(.*runtime' <<<"$binary_info" || fail "$binary is not signed with the hardened runtime"

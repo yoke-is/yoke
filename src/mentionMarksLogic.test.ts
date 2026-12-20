@@ -16,33 +16,41 @@ function memory() {
 describe("mentionMarks", () => {
   it("marks someone else's message that @-mentions the viewer", () => {
     const turns = [turn("a", "@dan can you look?"), turn("b", "no mention here"), turn("c", "hi @dan", HOST)];
-    expect(mentionMarks(turns, HOST, me, new Set(), new Set(), NOW).map((t) => t.id)).toEqual(["a"]);
+    expect(mentionMarks(turns, HOST, me, new Set(), new Set(), NOW, []).map((t) => t.id)).toEqual(["a"]);
+  });
+
+  it("marks the viewer's own message that names them, a reminder to themself, but not one to everyone", () => {
+    const turns = [turn("r", "@dan renew the domain on Friday", HOST), turn("g", "@all-people standup moved", HOST), turn("o", "@all-people from Mark")];
+    const handles = ["dan", "all-people"];
+    expect(mentionMarks(turns, HOST, handles, new Set(), new Set(), NOW, ["dan"]).map((t) => t.id)).toEqual(["r", "o"]);
+    // Opened, it is done with, as any mention.
+    expect(mentionMarks(turns, HOST, handles, new Set(["r"]), new Set(), NOW, ["dan"]).map((t) => t.id)).toEqual(["o"]);
   });
 
   it("drops a mention once opened, and leaves it red when it also waits on the viewer's answer", () => {
     const turns = [turn("a", "@dan one"), turn("b", "@dan two")];
-    expect(mentionMarks(turns, HOST, me, new Set(["a"]), new Set(), NOW).map((t) => t.id)).toEqual(["b"]);
-    expect(mentionMarks(turns, HOST, me, new Set(), new Set(["b"]), NOW).map((t) => t.id)).toEqual(["a"]);
+    expect(mentionMarks(turns, HOST, me, new Set(["a"]), new Set(), NOW, []).map((t) => t.id)).toEqual(["b"]);
+    expect(mentionMarks(turns, HOST, me, new Set(), new Set(["b"]), NOW, []).map((t) => t.id)).toEqual(["a"]);
   });
 
   it("counts one message sent to several recipients once, and skips posted and cancelled ones", () => {
     const turns = [turn("a1", "@dan both", mark, { group_id: "g" }), turn("a2", "@dan both", mark, { group_id: "g" }), turn("p", "@dan", mark, { posted: true }), turn("x", "@dan", mark, { cancelled: true })];
-    expect(mentionMarks(turns, HOST, me, new Set(), new Set(), NOW).map((t) => t.id)).toEqual(["a1"]);
-    expect(mentionMarks(turns, HOST, me, new Set(["g"]), new Set(), NOW)).toEqual([]);
+    expect(mentionMarks(turns, HOST, me, new Set(), new Set(), NOW, []).map((t) => t.id)).toEqual(["a1"]);
+    expect(mentionMarks(turns, HOST, me, new Set(["g"]), new Set(), NOW, [])).toEqual([]);
   });
 
   it("leaves a multi-recipient message red when a later delivery waits on the viewer's answer", () => {
     const turns = [turn("a1", "@dan both", mark, { group_id: "g" }), turn("a2", "@dan both", mark, { group_id: "g" })];
-    expect(mentionMarks(turns, HOST, me, new Set(), new Set(["a2"]), NOW)).toEqual([]);
+    expect(mentionMarks(turns, HOST, me, new Set(), new Set(["a2"]), NOW, [])).toEqual([]);
   });
 
   it("marks only mentions from the last week", () => {
     const turns = [turn("old", "@dan long ago", mark, { at: NOW - (MARK_DAYS * 86_400_000 + 1) }), turn("new", "@dan today")];
-    expect(mentionMarks(turns, HOST, me, new Set(), new Set(), NOW).map((t) => t.id)).toEqual(["new"]);
+    expect(mentionMarks(turns, HOST, me, new Set(), new Set(), NOW, []).map((t) => t.id)).toEqual(["new"]);
   });
 
   it("marks nothing when the viewer has no handles", () => {
-    expect(mentionMarks([turn("a", "@dan")], HOST, [], new Set(), new Set(), NOW)).toEqual([]);
+    expect(mentionMarks([turn("a", "@dan")], HOST, [], new Set(), new Set(), NOW, [])).toEqual([]);
   });
 });
 

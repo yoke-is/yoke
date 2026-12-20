@@ -17,13 +17,16 @@ export interface Features {
 
 const HOST: Features = { deploy: true, shipped: true, people: true, library: true, memory: true, invite: true, addAgents: true };
 
-/** An Owner gets what the host gets, except Memory: it is kept on the host's Mac and isn't carried
- *  over the room. An Owner's new agent is started by the host's app, on the host's Mac. */
+/** An Owner gets what the host gets. Their Memory is what the host's Memory found, read from the
+ *  host's app over the room; an Owner's new agent is started by the host's app, on the host's Mac. */
 const FEATURES: Record<Access, Features> = {
   host: HOST,
-  owner: { ...HOST, memory: false },
+  owner: HOST,
   collaborator: { deploy: false, shipped: false, people: false, library: true, memory: false, invite: false, addAgents: false },
   viewer: { deploy: false, shipped: false, people: false, library: true, memory: false, invite: false, addAgents: false },
 };
+
+/** A project on the server has its chat, channels and Board there; the rest is kept on a Mac so far. */
+export const ON_SERVER: Features = { deploy: false, shipped: false, people: false, library: false, memory: false, invite: false, addAgents: false };
 
 export const featuresFor = (access: Access): Features => FEATURES[access];

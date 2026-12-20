@@ -5,6 +5,8 @@
 //! sealed with the room key as `presence` frames under ids `lib-<request>-<part>`: the relay
 //! passes a guest's parts only to the host. It delivers each host reply only to its admitted
 //! requester as transient presence. A guest also checks the sealed recipient before using it.
+//! An admitted Owner reads the project's Memory finds the same way: the host's app answers
+//! with what its own Memory has found, to that Owner only.
 
 use crate::room::Frame;
 use crate::seal::{RoomKey, Sender};
@@ -70,20 +72,27 @@ pub enum Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         edit: Option<crate::library::UndoEdit>,
     },
+    /// What the host's Memory has found in the project's chat: an admitted Owner's only.
+    Memory {},
 }
 
 impl Ask {
-    /// Whether only an Owner may ask it: changing or taking out what's there.
-    pub fn owners_only(&self) -> bool {
-        matches!(
-            self,
-            Ask::Edit { .. } | Ask::Remove { .. } | Ask::Restore { .. }
-        )
+    /// The item it changes or takes out, which only an Owner may, or a Team lead for what no
+    /// Owner added.
+    pub fn changes(&self) -> Option<&str> {
+        match self {
+            Ask::Edit { item, .. } | Ask::Remove { item } | Ask::Restore { item, .. } => Some(item),
+            _ => None,
+        }
     }
 }
 
-/// Why a guest who isn't an Owner can't change or remove an item.
-pub const OWNERS_EDIT: &str = "Only Owners can change or remove Library items";
+/// Why a guest who isn't an Owner or Team lead can't change or remove an item.
+pub const OWNERS_EDIT: &str = "Only Owners and Team leads can change or remove Library items";
+/// Why a Team lead can't change or remove an item an Owner or the host added.
+pub const LEAD_EDIT: &str = "A Team lead can't change or remove what an Owner or the host added";
+/// Why a guest who isn't an admitted Owner can't open the project's Memory.
+pub const OWNERS_MEMORY: &str = "Only an Owner the host let in can open the project's Memory";
 
 /// The host's answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,21 +115,30 @@ pub enum Reply {
     Refused {
         error: String,
     },
+    /// The host's Memory finds, as [`memory_for_guest`] gives them.
+    Memory {
+        moments: Vec<crate::sparkle::Moment>,
+    },
 }
 
 impl Reply {
     /// The reply as a guest receives it: without whether an item is still the host's own or its
     /// title was typed ([`crate::library::Item::host_added`], `titled`), which only the host's
-    /// agents use.
+    /// agents use, or who in the room added it (`room_adder`), which only the host's checks use.
     pub fn for_guests(mut self) -> Self {
         match &mut self {
             Reply::Items { items } => {
                 for item in items {
-                    (item.host_added, item.titled) = (false, false);
+                    (item.host_added, item.titled, item.room_adder) = (false, false, None);
                 }
             }
             Reply::Added { item } | Reply::Changed { item } => {
-                (item.host_added, item.titled) = (false, false);
+                (item.host_added, item.titled, item.room_adder) = (false, false, None);
+            }
+            Reply::Memory { moments } => {
+                for moment in moments {
+                    moment.library_item = None;
+                }
             }
             _ => {}
         }
@@ -197,6 +215,53 @@ pub fn add_ask(new: crate::library::NewItem) -> Result<(Ask, Vec<u8>), String> {
     };
     Ok((ask, payload))
 }
+
+/// The finds the host's Memory keeps for `project` in `dir` (its signed-in person's Memory
+/// folder), as an admitted Owner sees them: none the host dismissed, and without which Library
+/// item a find came from, which stays on the host's Mac. One that came even in part from a
+/// message in `hidden` is left out. Reading sends nothing to Sparkle.
+pub fn memory_for_guest(
+    dir: &std::path::Path,
+    project: &str,
+    hidden: &std::collections::BTreeSet<String>,
+) -> Vec<crate::sparkle::Moment> {
+    // A cache that is missing or can't be read gives no finds, as it does for the host.
+    let (moments, feedback) = match crate::sparkle::cached(dir, project) {
+        crate::sparkle::MemoryState::Ready {
+            moments, feedback, ..
+        } => (moments, feedback),
+        _ => (Vec::new(), Vec::new()),
+    };
+    moments
+        .into_iter()
+        .filter(|m| !feedback.iter().any(|f| f.moment == m.id))
+        .filter(|m| !hidden.iter().any(|h| m.is_from(h)))
+        .map(|mut m| {
+            m.library_item = None;
+            m
+        })
+        .collect()
+}
+
+/// What an Owner's window says when the host's app couldn't answer a Memory ask: an older host
+/// can't read the ask at all, which its parser's own words would only confuse.
+pub fn memory_refusal(error: String) -> String {
+    // Hosts from before Memory was shared answer with this same literal.
+    if error
+        .get(..NOT_AN_ASK.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(NOT_AN_ASK))
+    {
+        return MEMORY_HOST_UPDATE.into();
+    }
+    error
+}
+
+/// How the host's app starts its answer to a header it can't read as an [`Ask`].
+pub const NOT_AN_ASK: &str = "not a Library ask";
+
+/// What an Owner's window says when the host's Yoke predates sharing Memory.
+pub const MEMORY_HOST_UPDATE: &str =
+    "The host's Yoke needs an update before it can share the project's Memory.";
 
 /// A fresh request id.
 pub fn new_req() -> String {
@@ -691,6 +756,8 @@ mod tests {
             inline_text: false,
             host_added: false,
             titled: false,
+            room_adder: None,
+            lead_edit: false,
         };
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 10).is_ok());
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 11).is_err());
@@ -708,5 +775,36 @@ mod tests {
         assert!(serde_json::from_str::<Ask>(r#"{"op":"edit","item":"x","role":"owner"}"#).is_err());
         assert!(serde_json::from_str::<Ask>(r#"{"op":"remove","item":"x"}"#).is_ok());
         assert!(serde_json::from_str::<Ask>(r#"{"op":"list","role":"owner"}"#).is_err());
+        assert!(serde_json::from_str::<Ask>(r#"{"op":"memory"}"#).is_ok());
+        assert!(serde_json::from_str::<Ask>(r#"{"op":"memory","role":"owner"}"#).is_err());
+    }
+
+    #[test]
+    fn an_older_hosts_refusal_reads_as_needing_an_update_however_it_is_cased() {
+        for error in [
+            format!("{NOT_AN_ASK}: unknown variant `memory`."),
+            format!("{}: unknown variant.", NOT_AN_ASK.to_ascii_uppercase()),
+        ] {
+            assert_eq!(memory_refusal(error), MEMORY_HOST_UPDATE);
+        }
+        assert_eq!(memory_refusal(OWNERS_MEMORY.into()), OWNERS_MEMORY);
+        assert_eq!(memory_refusal("é".into()), "é");
+    }
+
+    #[test]
+    fn a_guest_never_learns_which_library_item_a_memory_find_came_from() {
+        let find: crate::sparkle::Moment = serde_json::from_value(serde_json::json!({
+            "id": "m1", "kind": "memory", "title": null, "text": "Ship behind a flag",
+            "speaker": {"key": "human:AD", "name": "AD"}, "at": 1, "turn_ids": [],
+            "library_item": "lib-1",
+        }))
+        .unwrap();
+        let sent = Reply::Memory {
+            moments: vec![find],
+        }
+        .for_guests();
+        let sent = serde_json::to_string(&sent).unwrap();
+        assert!(!sent.contains("lib-1"), "{sent}");
+        assert!(sent.contains("Ship behind a flag"), "{sent}");
     }
 }

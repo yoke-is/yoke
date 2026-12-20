@@ -38,7 +38,7 @@ async function makeShare(root, visibility, item) {
     const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, aes, bytes);
     return Buffer.concat([nonce, Buffer.from(cipher)]).toString("base64url");
   };
-  await request(path, 201, { method: "POST", token: host, body: { visibility, sealed: await refresh(item) } });
+  await request(path, 201, { method: "POST", token: host, body: { visibility, level: "floor", sealed: await refresh(item) } });
   const room = root.split("/").at(-1);
   return { path, url: new URL(`/s/${room}/${id}#k=${key.toString("base64url")}`, base), refresh };
 }
@@ -184,7 +184,7 @@ try {
   assert.equal(await anonymous.getByRole("dialog", { name: JOIN }).isVisible(), false, "the prompt closes so the page can say where to finish");
 
   const updated = { ...publicItem, text: "Updated fixture task snapshot." };
-  await request(publicShare.path, 204, { method: "PUT", token: host, body: { sealed: await publicShare.refresh(updated) } });
+  await request(publicShare.path, 204, { method: "PUT", token: host, body: { level: "floor", sealed: await publicShare.refresh(updated) } });
   await anonymous.reload();
   await anonymous.getByText(updated.text).waitFor();
 
@@ -208,11 +208,12 @@ try {
     await assertDestination(publicMember, room, updated);
     await assertHandBack(publicAuth, publicMember);
     await publicAuth.screenshot({ path: join(directory, "open-in-browser-sign-in-tab.png") });
-    assert.equal(await publicMember.getByRole("button", { name: "Post" }).count(), 0, "a member opens the project to post");
-    assert.equal(await publicMember.getByRole("textbox", { name: "Reply" }).count(), 0, "an empty box goes");
+    assert.equal(await publicMember.getByRole("button", { name: "Post" }).count(), 1, "a member can post a reply here");
+    assert.equal(await publicMember.getByRole("textbox", { name: "Reply" }).isEditable(), true);
   }
 
-  // A member who typed before signing in keeps the draft, read-only, with where to post it.
+  // A member who typed before signing in keeps the draft. No host's app ever connected to this room,
+  // so Post leaves it read-only, with where to post it.
   const draftMember = await (await browserAs(browser, browserGuest)).newPage();
   await draftMember.goto(publicShare.url.href);
   await pressPost(draftMember, "Already on it");
@@ -220,8 +221,10 @@ try {
   await assertDestination(draftMember, room, updated);
   const kept = draftMember.getByRole("textbox", { name: "Reply" });
   assert.equal(await kept.inputValue(), "Already on it");
-  assert.equal(await kept.isEditable(), false);
+  await draftMember.getByRole("button", { name: "Post", exact: true }).click();
   await draftMember.getByText("To post it, open this item in Yoke.", { exact: false }).waitFor();
+  assert.equal(await kept.inputValue(), "Already on it");
+  assert.equal(await kept.isEditable(), false);
   assert.equal(await draftMember.getByRole("button", { name: "Post" }).count(), 0);
 
   const outsider = await (await browserAs(browser, browserVisitor)).newPage();
@@ -241,7 +244,7 @@ try {
   await pressPost(outsider, "Can I help?");
   await signIn(outsider, "Sign up");
   // Yoke for Mac checks its own account, so the app stays on offer; the browser needs a member here.
-  if (await outsider.locator("main").getAttribute("data-web-app")) await outsider.getByText("This account isn't a project member, so it can't open this item in the browser.").waitFor();
+  if (await outsider.locator("main").getAttribute("data-web-app")) await outsider.getByText("This account isn't a member of this project. Ask a project member to add you.").waitFor();
   await outsider.getByRole("link", { name: "Open in app" }).waitFor();
   assert.equal(await outsider.getByRole("textbox", { name: "Reply" }).inputValue(), "Can I help?", "signing in keeps the draft");
   await outsider.getByText(updated.text).waitFor();
@@ -268,7 +271,7 @@ try {
   await outsider.screenshot({ path: join(directory, "already-requested.png") });
 
   const older = { kind: "epic", title: "Older shared item", text: "Saved before item destinations." };
-  await request(publicShare.path, 204, { method: "PUT", token: host, body: { sealed: await publicShare.refresh(older) } });
+  await request(publicShare.path, 204, { method: "PUT", token: host, body: { level: "floor", sealed: await publicShare.refresh(older) } });
   await anonymous.reload();
   await anonymous.getByText(older.text).waitFor();
   assert.equal(await anonymous.getByRole("link", { name: "Open in app" }).count(), 0);

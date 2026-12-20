@@ -108,3 +108,22 @@ export function shippedBy<T extends ClosedTask>(
 
 /** A day's shade, 0 for none and 1 to 4 up to the person's busiest day. */
 export const level = (count: number, busiest: number) => (count <= 0 || busiest <= 0 ? 0 : Math.min(4, Math.ceil((count / busiest) * 4)));
+
+/** A person's agent sessions, as the host's Mac reads them: each one's start time and messages. */
+export type AgentSession = readonly [start: string, messages: number];
+
+/** Agent sessions over `days` (day keys), by the local day each one started. */
+export function sessionsByDay(sessions: readonly AgentSession[], days: readonly string[]): { days: Map<string, number>; total: number } {
+  const shown = new Set(days);
+  const byDay = new Map<string, number>();
+  let total = 0;
+  for (const [start] of sessions) {
+    const at = new Date(start);
+    if (Number.isNaN(at.getTime())) continue;
+    const day = dayKey(at);
+    if (!shown.has(day)) continue;
+    byDay.set(day, (byDay.get(day) ?? 0) + 1);
+    total++;
+  }
+  return { days: byDay, total };
+}

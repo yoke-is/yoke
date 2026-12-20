@@ -20,7 +20,9 @@ skip the DMG; building it arranges its window through Finder, which macOS asks y
 
 A build for other Macs is signed with a Developer ID certificate, notarized by Apple and stapled,
 so Gatekeeper opens it without a warning. On your Mac, with the certificate in your keychain and a
-`notarytool` keychain profile named `yoke-notary` (the script prints how to create one):
+`notarytool` keychain profile named `yoke-notary` (the top of the script says how to create one).
+macOS can't read that profile while the screen is locked, so a run with no terminal needs an App Store
+Connect key instead, which the top of the script also describes:
 
 ```sh
 APPLE_SIGNING_IDENTITY="Developer ID Application: NAME (TEAMID)" scripts/release-local.sh [--install]
@@ -100,7 +102,8 @@ recorded pipeline events; see `dev/voice.ts` for the query parameters).
 
 Parts of the voice code are adapted from Sparkle under the Apache License 2.0; see
 [NOTICE-sparkle](../NOTICE-sparkle) and [LICENSES/Apache-2.0.txt](../LICENSES/Apache-2.0.txt). Each such
-file says so in its header.
+file says so in its header. The agent adapters (`src-tauri/src/adapters/`) are adapted from the open-source
+swarm runtime under the same license, and their notice is beside Sparkle's.
 
 ## Worktree hygiene
 

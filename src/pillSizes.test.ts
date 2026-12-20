@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-// A message pill sits beside task and epic pills in the chat and in a task's panel; it has their height
-// and type. jsdom draws no layout, so this reads the rules; dev/pillSizes.check.mjs measures the drawn pills.
+// Message and memory pills sit beside task and epic pills in the chat and in a task's panel; they have
+// their height and type. jsdom draws no layout, so this reads the rules; dev/pillSizes.check.mjs measures
+// the drawn pills, and dev/pillIcons.check.mjs where each pill's icon sits.
 
 const css = (name: string) => readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
 
@@ -19,16 +20,22 @@ const first = (sheet: string, selector: string, prop: string) => bodies(sheet, s
 describe("message and task pills", () => {
   const styles = css("styles.css");
   const task = ".chip.bead-pill.task-id-pill";
-  const msg = ":is(button, span).chip.msg-pill";
+  const msg = ":is(button, span).chip:is(.msg-pill, .mem-pill)";
 
   it.each(["font", "padding", "min-height", "box-sizing", "vertical-align", "border-radius"])("share %s", (prop) => {
     expect(first(styles, task, prop)).toBeDefined();
     expect(first(styles, msg, prop)).toBe(first(styles, task, prop));
   });
 
+  it("leave the task pill's room between icon and label, the message icon half a pixel low", () => {
+    expect(first(styles, ".task-id-pill .pill-open", "gap")).toBe("5px");
+    expect(first(styles, msg, "gap")).toBe(first(styles, ".task-id-pill .pill-open", "gap"));
+    expect(first(styles, ":is(button, span).chip.msg-pill > .icon", "transform")).toBe("translateY(0.5px)");
+  });
+
   it("keep their box on the board and in the panel", () => {
     const board = css("board.css");
-    for (const sel of [".board-view .chip", ".board-view .drawer .chip"]) expect(board).toContain(`${sel}:not(:where(.task-id-pill, .msg-pill))`);
+    for (const sel of [".board-view .chip", ".board-view .drawer .chip"]) expect(board).toContain(`${sel}:not(:where(.task-id-pill, .msg-pill, .mem-pill))`);
     for (const body of bodies(board, ".board-view .drawer .mentions-list .mention-jump")) {
       for (const prop of ["font", "font-size", "padding", "border", "line-height", "height"]) expect(decl(body, prop), prop).toBeUndefined();
     }

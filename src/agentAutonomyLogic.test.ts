@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { needsResponsible, requestsLine, settingFor, type AutonomyView } from "./agentAutonomyLogic";
+import { autonomyLine, needsResponsible, requestsLine, settingFor, type AutonomyView } from "./agentAutonomyLogic";
 
 const view = (chosen: AutonomyView["chosen"]): AutonomyView => ({ level: chosen ?? "teammate", chosen, follows: "teammate", approves: [], version: 0 });
 
@@ -8,6 +8,11 @@ describe("agent autonomy", () => {
     expect(requestsLine("senior", "Dragon", [])).toBe("Other people's requests to Dragon wait for your Approve in your Inbox.");
     expect(requestsLine("intern", "Dragon", [{ id: "m1", name: "Megan" }])).toContain("Requests from Megan go ahead.");
     expect(requestsLine("yolo", "Dragon", [])).toContain("You stay responsible");
+  });
+
+  it("names the level and whether it comes from Settings", () => {
+    expect(autonomyLine({ level: "yolo", inherited: true })).toBe("Autonomy: YOLO, from Settings");
+    expect(autonomyLine({ level: "teammate", inherited: false })).toBe("Autonomy: Teammate, set for this agent");
   });
 
   it("asks for the owner's tick only when turning YOLO on", () => {

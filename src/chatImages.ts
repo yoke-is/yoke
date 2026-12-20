@@ -3,8 +3,8 @@
 // the image bytes.
 // The window fetches an image's data URL when it shows it, once per reference.
 
-/** The backend's copy of an image; `./app` loads on first use, so drawing a message needs none of it. */
-const fromBackend = async (reference: string) => (await import("./app")).call<string>("chat_image", { reference });
+/** The backend's copy of an image in project `id`'s thread; `./app` loads on first use, so drawing a message needs none of it. */
+const fromBackend = async (id: string, reference: string) => (await import("./app")).call<string>("chat_image", { id, reference });
 
 const REF = /^yoke-image:([A-Za-z0-9]+)\.\d+\.\d+\.(\d+)(?:\.(\d+)\.(\d+))?$/;
 const LINE = /^([ \t]*!\[[^\]\n]*\]\()(yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.\d+(?:\.\d+\.\d+)?)(\)[ \t\r]*)$/gm;
@@ -22,9 +22,11 @@ export function imageRef(src: string): { thread: string; length: number; size?: 
   return m[3] ? { thread: m[1], length: Number(m[2]), size: { width: Number(m[3]), height: Number(m[4]) } } : { thread: m[1], length: Number(m[2]) };
 }
 
-/** The data URL behind `reference`, fetched the first time it's asked for. A failed fetch is
- *  forgotten, so the next time the image shows it tries again. */
-export function imageData(reference: string, fetch: FetchImage = fromBackend): Promise<string> {
+/** The data URL behind `reference` in project `project`'s thread, fetched the first time it's
+ *  asked for. A failed fetch is forgotten, so the next time the image shows it tries again. A
+ *  reference to another thread is refused: a message can name any thread on this Mac. */
+export function imageData(reference: string, project: string | null, fetch: FetchImage = (r) => fromBackend(project ?? "", r)): Promise<string> {
+  if (!project || imageRef(reference)?.thread !== project) return Promise.reject(new Error("That image isn't in this project."));
   let data = fetched.get(reference);
   if (!data) {
     data = fetch(reference);
@@ -34,9 +36,9 @@ export function imageData(reference: string, fetch: FetchImage = fromBackend): P
   return data;
 }
 
-/** The data URL behind `reference` if it has already arrived, so a redraw shows it at once. */
-export function loadedImage(reference: string): string | undefined {
-  return loaded.get(reference);
+/** The data URL behind `reference` in project `project`'s thread if it has already arrived, so a redraw shows it at once. */
+export function loadedImage(reference: string, project: string | null): string | undefined {
+  return project && imageRef(reference)?.thread === project ? loaded.get(reference) : undefined;
 }
 
 /** `text` with thread `thread`'s image references back in place as their data URLs, for text
@@ -44,7 +46,7 @@ export function loadedImage(reference: string): string | undefined {
 export async function inlineImages(thread: string, text: string, fetch?: FetchImage): Promise<string> {
   const refs = [...text.matchAll(LINE)].map((m) => m[2]).filter((r) => imageRef(r)?.thread === thread);
   if (!refs.length) return text;
-  const data = new Map(await Promise.all(refs.map(async (r) => [r, await imageData(r, fetch)] as const)));
+  const data = new Map(await Promise.all(refs.map(async (r) => [r, await imageData(r, thread, fetch)] as const)));
   return text.replace(LINE, (whole, open: string, ref: string, close: string) => (data.has(ref) ? `${open}${data.get(ref)}${close}` : whole));
 }
 

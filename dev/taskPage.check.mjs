@@ -144,7 +144,7 @@ try {
       assert.equal(await header.getByRole('tab', { name: 'Details', exact: true }).count(), 0, 'there is no Details tab');
       await checkHeaderButtons(header);
       const cardRisk = card.locator('.risk-pill');
-      assert.equal(await cardRisk.textContent(), 'High risk');
+      assert.equal(await cardRisk.textContent(), 'High', 'the card names the level, as the task panel does');
       assert.match(await cardRisk.getAttribute('title'), /^High risk: Auth, API keys/);
       assert.equal(await drawer.locator('details:not(.task-audit)').count(), 0, 'only the audit log collapses');
       const audit = drawer.locator('details.task-audit');
@@ -170,7 +170,15 @@ try {
       const input = document.querySelector('.drawer .title-edit');
       return input?.value === value && document.activeElement !== input;
     }, longTitle);
-    await title.scrollIntoViewIfNeeded();
+    // A rename redraws the panel twice in quick succession; the field can be swapped between the wait and the scroll.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await title.scrollIntoViewIfNeeded();
+        break;
+      } catch (error) {
+        if (attempt >= 3 || !/not attached/.test(error.message)) throw error;
+      }
+    }
     if (check) {
       const layout = await title.evaluate(element => {
         const style = getComputedStyle(element);
