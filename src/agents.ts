@@ -18,7 +18,7 @@ export const agents = {
   /** Project id → cook → display name. */
   aliases: {} as Record<string, Record<string, string>>,
   frontDesks: {} as Record<string, string>,
-  updatingFrontDesk: new Set<string>(),
+  clearingFrontDesk: new Set<string>(),
   briefs: new Map<string, Brief>(),
 };
 
@@ -40,18 +40,18 @@ export async function loadFrontDesks() {
   }
 }
 
-export async function chooseFrontDesk(project: string, cook: string) {
-  if (agents.updatingFrontDesk.has(project)) return;
-  agents.updatingFrontDesk.add(project);
+/** Sends a project's chat to its Concierge again, in place of a Front desk an earlier version saved. */
+export async function clearFrontDesk(project: string) {
+  if (agents.clearingFrontDesk.has(project)) return;
+  agents.clearingFrontDesk.add(project);
   render();
   try {
-    await call("set_front_desk", { id: project, cook: cook || null });
-    if (cook) agents.frontDesks[project] = cook;
-    else delete agents.frontDesks[project];
+    await call("set_front_desk", { id: project, cook: null });
+    delete agents.frontDesks[project];
   } catch (e) {
     showNotice((e as UiError).message);
   } finally {
-    agents.updatingFrontDesk.delete(project);
+    agents.clearingFrontDesk.delete(project);
     render();
   }
 }

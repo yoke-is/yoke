@@ -2,7 +2,7 @@ import "../agents.css";
 import { render, select, showNotice, state } from "../app";
 import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
-import { agents, autoRetire, chooseFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
+import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
 import { agentName, agentTone, guestWorkingLine, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds } from "../chat";
@@ -58,7 +58,6 @@ export function agentsPanel(p: Project): HTMLElement {
   const st = state.status.get(p.id);
   const problem = remoteProblem(p, st);
   let body: Node;
-  let frontDesk: HTMLElement | null = null;
   /** Whether this project's agents are listed, with the person's other Macs among them. */
   let listed = false;
   if (problem && !problem.connected) body = remoteProblemNote(p, problem);
@@ -74,7 +73,6 @@ export function agentsPanel(p: Project): HTMLElement {
         void loadBeadIds(p.id);
       }
     } else {
-      frontDesk = frontDeskPicker(p, st.agents);
       ensureBrief(p.id, st.agents);
       ensureBeadIds(p.id);
       // New tickets may name a bead filed since the ids were read, and claims change: read
@@ -139,7 +137,7 @@ export function agentsPanel(p: Project): HTMLElement {
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`), log), makeRemoteAgent(p), frontDesk, body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)));
+  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`), log), makeRemoteAgent(p), only ? null : savedFrontDesk(p, st), body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)));
 }
 
 /** The agents of a project on the server: those that have written in its chat, and whose each is. The
@@ -165,22 +163,16 @@ function personHead(g: OwnerGroup<AgentState>, guest: boolean): HTMLElement {
   return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, h("span", { class: "owner-name" }, name));
 }
 
-/** Choose the existing agent that handles incoming chat in this project. */
-function frontDeskPicker(p: Project, roster: AgentState[]): HTMLElement | null {
-  const selected = agents.frontDesks[p.id] ?? "";
-  const options = roster.filter(a => a.role !== "sous");
-  if (!options.length && !selected) return null;
-  const picker = h("select", { "aria-label": "Front desk" },
-    h("option", { value: "" }, "Project lead"),
-    ...options.map(a => h("option", { value: a.name }, agentName(p, a, agents.aliases[p.id]))),
-  ) as HTMLSelectElement;
-  if (selected && !options.some(a => a.name === selected)) {
-    picker.append(h("option", { value: selected, disabled: "" }, `${selected} is unavailable`));
-  }
-  picker.value = selected;
-  picker.disabled = agents.updatingFrontDesk.has(p.id);
-  picker.addEventListener("change", () => void chooseFrontDesk(p.id, picker.value));
-  return h("label", { class: "keep-improving" }, "Front desk", picker);
+/** A Front desk an earlier version saved still takes the project's chat first: say so, with the way back
+ *  to the Concierge, since the panel no longer offers the choice. One no longer in the swarm takes none:
+ *  the lead gets its messages. */
+function savedFrontDesk(p: Project, st: ReturnType<typeof state.status.get>): HTMLElement | null {
+  const desk = agents.frontDesks[p.id];
+  if (!desk || isGuestIn(p.id)) return null;
+  if (!st || typeof st !== "object" || !("agents" in st) || !st.agents.some((a) => a.name === desk && a.role !== "sous")) return null;
+  const back = button("Send them to the Concierge", () => void clearFrontDesk(p.id), "front-desk-clear");
+  if (agents.clearingFrontDesk.has(p.id)) back.setAttribute("disabled", "");
+  return h("p", { class: "note front-desk-saved" }, `Messages that name no agent go to ${agentName(p, { name: desk }, agents.aliases[p.id])} first. `, back);
 }
 
 /** A row for an agent on another Mac, under that Mac: a local row, live screen and ⋯ actions included.

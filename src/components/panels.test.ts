@@ -129,7 +129,7 @@ describe("agents panel", () => {
       expect(row(el, "rev").querySelector(".task-pill, button.name")).toBeNull();
       // ...and only the role beside it, without the model.
       expect(row(el, "rev").querySelector(".who .role")!.textContent).toBe("reviewer");
-      expect(row(el, "Concierge").querySelector(".role")).toBeNull();
+      expect(row(el, "Concierge").querySelector(".role")!.textContent).toBe("concierge");
       // The Concierge keeps its name closed.
       expect(row(el, "Concierge").querySelector(".caret .name")?.textContent).toBe("Concierge");
       expect(row(el, "Concierge").querySelector(".task-pill")).toBeNull();
@@ -231,10 +231,10 @@ describe("agents panel", () => {
     expect(row(el, "Concierge").querySelector(".more-btn")).toBeNull();
   });
 
-  it("names the sous the Concierge, with no role label, and colours each agent by state", async () => {
+  it("names the sous the Concierge, labels its role concierge, and colours each agent by state", async () => {
     const el = await panel();
     const concierge = row(el, "Concierge");
-    expect(concierge.querySelector(".role")).toBeNull();
+    expect(concierge.querySelector(".role")!.textContent).toBe("concierge");
     expect(el.textContent).not.toMatch(/chief of staff|sous/i);
     expect(concierge.classList.contains("idle")).toBe(true);
     expect(row(el, "app").classList.contains("ok")).toBe(true);
@@ -725,19 +725,29 @@ describe("agents panel", () => {
     expect(row(agentsPanel(p as never), "app").querySelector(".ask-del")).not.toBeNull();
   });
 
-  it("shows a front desk that left the swarm as unavailable, not as the working choice", async () => {
+  it("has no Front desk setting: the project lead takes the person's chat, as the Concierge", async () => {
     const { agents } = await import("../agents");
-    const picker = async () => (await panel()).querySelector<HTMLSelectElement>("select[aria-label='Front desk']")!;
+    agents.frontDesks = {};
+    const el = await panel();
+    expect(el.querySelector("select[aria-label='Front desk']")).toBeNull();
+    expect(el.textContent).not.toMatch(/Front desk|Project lead/);
+    expect(row(el, "Concierge").querySelector(".role")!.textContent).toBe("concierge");
+    expect(el.querySelector(".front-desk-saved")).toBeNull();
+  });
+
+  it("says where a Front desk an earlier version saved sends the chat, and sends it back to the Concierge", async () => {
+    const { agents } = await import("../agents");
     agents.frontDesks = { p: "app" };
-    let shown = await picker();
-    expect(shown.selectedOptions[0].textContent).toBe("app");
-    expect(shown.selectedOptions[0].disabled).toBe(false);
+    const note = (await panel()).querySelector<HTMLElement>(".front-desk-saved")!;
+    expect(note.textContent).toBe("Messages that name no agent go to app first. Send them to the Concierge");
+    call.mockClear();
+    click(note.querySelector(".front-desk-clear"));
+    await vi.waitFor(() => expect(agents.frontDesks).toEqual({}));
+    expect(call).toHaveBeenCalledWith("set_front_desk", { id: "p", cook: null });
+    expect((await panel()).querySelector(".front-desk-saved")).toBeNull();
+    // A desk that left the swarm takes no chat (the lead gets it), so nothing is said.
     agents.frontDesks = { p: "gone" };
-    shown = await picker();
-    expect(shown.value).toBe("gone");
-    expect(shown.selectedOptions[0].textContent).toBe("gone is unavailable");
-    expect(shown.selectedOptions[0].disabled).toBe(true);
-    expect([...shown.options].some((o) => o.textContent === "gone")).toBe(false);
+    expect((await panel()).querySelector(".front-desk-saved")).toBeNull();
   });
 });
 
