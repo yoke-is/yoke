@@ -146,7 +146,8 @@
 //   shared              a second local project, DROdio's
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
-//   signedin            starts signed in; host_name is then the signed-in name (Ana Lee), not "Me"
+//   signedin            starts signed in, as Ana Lee. host_name and the host's own posts, comments and
+//                       picks stay "Me": the app's host_name is the Mac account's name, not the sign-in's
 //   signincheck=fail    the saved sign-in can't be checked: the account row says Couldn't reach sign-in
 //   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
@@ -2183,8 +2184,7 @@ mockIPC(async (cmd, args) => {
     case "bead_blocked_comments":
       return Object.fromEntries(((args as { beads?: string[] }).beads ?? []).map((id) => [id, comments.get(id) ?? []]));
     case "host_name":
-      // As the app's host_author(): the signed-in name, else the Mac account's ("Me" here).
-      return person?.name || "Me";
+      return "Me";
     case "session_launch": {
       // As the core quotes it: the helper here, or the installed one over ssh for another Mac.
       const { project, name } = args as { project: string; name: string };
