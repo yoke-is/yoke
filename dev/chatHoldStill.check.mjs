@@ -50,6 +50,16 @@ const place = (page, msg = null) => page.evaluate((msg) => {
   return { msg: m?.dataset.msg, offset: m ? m.getBoundingClientRect().top - box.top : null, fromEnd: Math.round(t.scrollHeight - t.scrollTop - t.clientHeight) };
 }, msg);
 
+/** The seeded question a place is in: the reactions are aimed by it. */
+function turnOf(at) {
+  const n = Number(/^q(\d+)/.exec(at.msg ?? '')?.[1]);
+  assert.ok(Number.isInteger(n), `the reader's place should be a seeded question or answer, not ${at.msg}`);
+  return n;
+}
+
+/** Where a place is, for the log: its message and offset, or that none was found. */
+const at = (p) => (p.msg ? `${p.msg} at ${p.offset.toFixed(1)}px` : 'no message in view');
+
 /** Scroll the thread with the wheel, as a person does, and wait for it to settle. */
 async function wheel(page, dy) {
   const box = await page.locator('.thread').boundingBox();
@@ -88,8 +98,8 @@ async function run(engine) {
       ["someone's new message", 600, () => record(page, { type: 'posted', id: 'post1', at: Date.now(), file: 'post1.md', text: 'A post while you read.' })],
       ['a progress note', 600, () => record(page, { type: 'reply', id: 'w1', at: Date.now(), file: 'w1.1.md', seq: 1, is_final: false, text: 'Looking into it now.\n\nStill looking.' })],
       ['a reply', 600, () => record(page, { type: 'reply', id: 'w1', at: Date.now(), file: 'w1.md', seq: null, is_final: true, text: 'The answer, at last.\n\nWith a second paragraph.' })],
-      ['a reaction above the view', 600, async () => { const at = await place(page); const n = Number(at.msg.replace(/^q(\d+).*/, '$1')) - 2; await record(page, { type: 'reaction', id: 'r1', at: Date.now(), target: `reply|q${n}|q${n}.md`, emoji: '👍', on: true, author: { name: 'atlas', role: 'agent' } }); }],
-      ['a reaction on the message being read', 600, async () => { const at = await place(page); const n = at.msg.replace(/^q(\d+).*/, '$1'); await record(page, { type: 'reaction', id: 'r2', at: Date.now(), target: `message|q${n}`, emoji: '✅', on: true, author: { name: 'atlas', role: 'agent' } }); }],
+      ['a reaction above the view', 600, async () => { const n = turnOf(await place(page)) - 2; await record(page, { type: 'reaction', id: 'r1', at: Date.now(), target: `reply|q${n}|q${n}.md`, emoji: '👍', on: true, author: { name: 'atlas', role: 'agent' } }); }],
+      ['a reaction on the message being read', 600, async () => { const n = turnOf(await place(page)); await record(page, { type: 'reaction', id: 'r2', at: Date.now(), target: `message|q${n}`, emoji: '✅', on: true, author: { name: 'atlas', role: 'agent' } }); }],
       ['a redraw of the whole window', 600, () => page.evaluate(async () => { const { render } = await import('/src/app.ts'); render(); })],
       ['leaving the chat and coming back', 600, () => page.evaluate(async () => { const { setView } = await import('/src/app.ts'); setView('board'); await new Promise((r) => setTimeout(r, 300)); setView('chat'); })],
       ['a message above the view growing in place, as a pill\'s state arrives', 600, () => page.evaluate(() => {
@@ -122,9 +132,41 @@ async function run(engine) {
       await settle(page);
       const after = await place(page, before.msg);
       const drift = after.msg === before.msg ? Math.abs(after.offset - before.offset) : null;
-      console.log(`${name}, ${kind}: ${before.msg} at ${before.offset.toFixed(1)}px -> ${after.msg} at ${after.offset.toFixed(1)}px`);
-      if (drift === null || drift > 2) failures.push(`${name}, ${kind}: the view moved (${before.msg} at ${before.offset.toFixed(1)}px became ${after.msg} at ${after.offset.toFixed(1)}px)`);
+      console.log(`${name}, ${kind}: ${at(before)} -> ${at(after)}`);
+      if (!before.msg || drift === null || drift > 2) failures.push(`${name}, ${kind}: the view moved (${at(before)} became ${at(after)})`);
       if (out) await page.locator('.thread-box').screenshot({ path: `${out}/hold-still-${name}-${kind.replace(/\W+/g, '-')}${tag}.png` });
+    }
+
+    // A long message cut off at the top fills the upper half of the view, and grows inside
+    // itself, below where the reader reads at the top: the text they read stays put, even though
+    // the next message starts lower in the view.
+    {
+      const cut = await page.evaluate(() => {
+        const t = document.querySelector('.thread');
+        const top = t.getBoundingClientRect().top;
+        const m = [...t.querySelectorAll('[data-msg]')].find((m) => m.getBoundingClientRect().bottom > top + 1 && m.querySelector('p'));
+        const p = [...m.querySelectorAll('p')].at(-1);
+        for (let i = 0; i < 24; i++) {
+          p.append(document.createElement('br'), `A long answer, line ${i}.`);
+          if (i === 6) p.append(Object.assign(document.createElement('span'), { className: 'grows-here' }));
+        }
+        return m.dataset.msg;
+      });
+      // Put its top 200px above the view, and stop, so the place is read with it on screen.
+      await page.waitForTimeout(400);
+      await settle(page);
+      const x = (await place(page, cut)).offset;
+      await page.evaluate((dy) => { document.querySelector('.thread').scrollTop += dy; }, x + 200);
+      await settle(page);
+      await page.waitForTimeout(400);
+      const before = await place(page, cut);
+      const next = await page.evaluate((key) => { const t = document.querySelector('.thread'); const b = t.getBoundingClientRect(); const all = [...t.querySelectorAll('[data-msg]')]; const m = all.find((m) => !m.contains(document.querySelector(`.thread [data-msg="${CSS.escape(key)}"]`)) && m.getBoundingClientRect().top > document.querySelector(`.thread [data-msg="${CSS.escape(key)}"]`).getBoundingClientRect().bottom - 1); return m ? Math.round(m.getBoundingClientRect().top - b.top) : null; }, cut);
+      await page.evaluate(() => document.querySelector('.thread .grows-here').append(document.createElement('br'), 'A line that arrived late.', document.createElement('br'), 'And another.'));
+      await page.waitForTimeout(600);
+      await settle(page);
+      const after = await place(page, cut);
+      console.log(`${name}, growth inside a long message the view starts inside (next message ${next}px down): ${at(before)} -> ${at(after)}`);
+      if (!before.msg || Math.abs(after.offset - before.offset) > 2) failures.push(`${name}, growth inside a long message the view starts inside: the view moved (${at(before)} became ${at(after)})`);
     }
 
     // What came in waits behind the pill, which still goes to the end.
@@ -157,10 +199,10 @@ async function run(engine) {
     await settle(page);
     const after = await place(page, before.msg);
     const loaded = await page.locator('.thread .message-image:not(.loading) img').count();
-    console.log(`${name}, a picture at the top of the view loading late (${loading} loading, then ${loaded} loaded): ${before.msg} at ${before.offset.toFixed(1)}px -> ${after.msg} at ${after.offset.toFixed(1)}px`);
+    console.log(`${name}, a picture at the top of the view loading late (${loading} loading, then ${loaded} loaded): ${at(before)} -> ${at(after)}`);
     if (!loading) failures.push(`${name}: the picture had loaded before the reader stopped, so its late arrival wasn't tested`);
     if (!loaded) failures.push(`${name}: the late picture never loaded`);
-    if (after.msg !== before.msg || Math.abs(after.offset - before.offset) > 2) failures.push(`${name}, a picture at the top of the view loading late: the view moved (${before.msg} at ${before.offset.toFixed(1)}px became ${after.msg} at ${after.offset.toFixed(1)}px)`);
+    if (!before.msg || after.msg !== before.msg || Math.abs(after.offset - before.offset) > 2) failures.push(`${name}, a picture at the top of the view loading late: the view moved (${at(before)} became ${at(after)})`);
     if (out) await page.locator('.thread-box').screenshot({ path: `${out}/hold-still-${name}-picture-loaded${tag}.png` });
 
     assert.deepEqual(errors, []);

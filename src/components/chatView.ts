@@ -682,8 +682,9 @@ function keepFromBottom(el: HTMLElement, fromBottom: number) {
 }
 
 /** What the reader is reading, while the thread is laid out: the first message that starts in the
- *  view, else the one the view starts inside. A message cut off at the top can still change height
- *  (a picture there loads only once it shows), which would move the one being read below it.
+ *  upper half of the view, else the one the view starts inside. A message cut off at the top can
+ *  still change height (a picture there loads only once it shows), which would move the one being
+ *  read below it; one that fills most of the view is where the reader is reading, so it holds.
  *  With `cutOnly`, the message the view starts inside, which the rail's gray dot marks. */
 function topVisible(el: HTMLElement, cutOnly = false): Anchor | null {
   if (!el.isConnected || !el.clientHeight) return null;
@@ -692,8 +693,9 @@ function topVisible(el: HTMLElement, cutOnly = false): Anchor | null {
   for (const m of el.querySelectorAll<HTMLElement>("[data-msg]")) {
     const r = m.getBoundingClientRect();
     if (r.bottom <= view.top) continue;
-    if (!cutOnly && r.top >= view.top - 0.5) return r.top < view.bottom ? { id: anchorId(m), key: m.dataset.msg!, offset: r.top - view.top } : cut;
-    cut ??= { id: anchorId(m), key: m.dataset.msg!, offset: r.top - view.top };
+    const at = { id: anchorId(m), key: m.dataset.msg!, offset: r.top - view.top };
+    if (!cutOnly && r.top >= view.top - 0.5) return r.top < view.top + view.height / 2 || !cut ? at : cut;
+    cut ??= at;
     if (cutOnly) return cut;
   }
   return cut;
@@ -798,8 +800,8 @@ function scroller(id: string): Scroller {
       // view right then would stop a glide.
       clearTimeout(still);
       still = setTimeout(() => {
-        if (made.restore || made.pinned !== null || Math.abs(el.scrollTop - made.top) >= 1) return;
-        made.anchor = topVisible(el);
+        if (made.restore || made.pinned !== null || !el.isConnected || Math.abs(el.scrollTop - made.top) >= 1) return;
+        made.anchor = steadyAnchor(made);
       }, SETTLED_MS);
     });
     // A row the reader opens grows the thread too, but they want it where they opened it.
