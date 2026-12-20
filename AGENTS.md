@@ -35,6 +35,9 @@ A task is not done until you have run the checks for what you touched and pasted
 - Anything calling `kitchen`, `bd` or `ssh`: run `target/debug/yoke-roundtrip --isolated` (built with `--features dev-tools`). It runs the app's scripts in a throwaway home with stand-ins for `ssh` and `kitchen`, for a ticket and its reply, an agent request and its answer, and a request to a connected session and its answer, and never touches `~/.yoke` or a live agent. Against a local swarm too, if you have one, run it without `--isolated`
 - A bug fix comes with a test that fails without the fix
 - A test writes its expected values out (the numbers, the copy as a person reads it, or the recorded fact such as a name), never computed with the code under test: a mutation of that code moves the expectation with it, and the test still passes. Mutation-check each assert you rely on, not only the suite, and read the failing file:line: it must be that assert, since a test stops at its first failing expect. The mutation must undo the change, not restate it
+- A change that tightens a request's contract (a field it now requires, a value it now refuses) greps the method name across the whole repo, `dev/`, `scripts/` and tests included, and updates every caller in the same commit, not only those in the language you changed.
+- After a `git revert`, check that `git diff REVIEWED_SHA HEAD` shows only what you meant before you amend or push: a revert refused for a bad flag runs nothing, and an `--amend` chained after it relabels your fix commit.
+- A feature that reads an existing record type from a second source (another room, a cache, an older node) lists each field and asks whether that source can know it, and reuses the existing predicate instead of writing a new one (a member counts as `admitted` and not in `revoked`, as `src-tauri/src/room.rs` checks).
 
 ## How we work
 - Brainstorm, plan, test first, implement, review.
