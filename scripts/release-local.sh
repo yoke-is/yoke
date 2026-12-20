@@ -249,12 +249,19 @@ else
   [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || version=X.Y.Z
   tag="v$version"
   sha="$(git rev-parse HEAD 2>/dev/null || echo BUMP_COMMIT_SHA)"
+  notes_file="${notes:-docs/releases/$tag.md}"
   q() { printf '%q' "$1"; }
-  echo "To publish it, from this checkout (publishing, the fourth step, can't be undone):"
-  echo "  gh release create $tag --draft --target $sha --title 'Yoke $tag' --notes-file $(q "${notes:-docs/releases/$tag.md}")"
+  echo "To publish it, from this checkout (publishing, the last step, can't be undone):"
+  echo "  gh release create $tag --draft --target $sha --title 'Yoke $tag' --notes-file $(q "$notes_file")"
   echo "  gh release upload $tag $(q "$dmg") $(q "$bundle/Yoke.dmg") $(q "$bundle/updater")/* --clobber"
   echo "  gh release view $tag --json assets -q '.assets[].name'   # Yoke.dmg, latest.json, the .app.tar.gz and its .sig"
-  echo "  gh release edit $tag --draft=false"
+  echo "The release email shows this release's banners and demo stills only if yoke.is has them when it"
+  echo "goes out. Export them into a yoke-is/yoke-site checkout, then merge that PR and let it deploy:"
+  # shellcheck disable=SC2016 # expanded by the shell check-ui.py starts
+  echo '  python3 scripts/check-ui.py --timeout 600 -- sh -c '\''YOKE_APP_DIR="$PWD" YOKE_APP_URL="$YOKE_MOCK_URL" PLAYWRIGHT_MODULE="$PWD/node_modules/playwright-core/index.mjs" node "$@"'\'' sh' \
+    "YOKE_SITE_CHECKOUT/tools/export-release-visuals.mjs $tag $(q "$notes_file")"
+  echo "Publish. This does nothing until yoke.is serves the export made from this commit:"
+  echo "  curl -fsS https://yoke.is/release-visuals/$tag.json | grep -F '\"source\": \"$sha\"' && gh release edit $tag --draft=false"
   echo "Publishing makes the tag, which starts a release.yml build this release doesn't need. Once"
   echo "'gh run list --workflow release.yml --branch $tag' shows it, cancel it with 'gh run cancel ID'."
 fi
