@@ -407,7 +407,6 @@ const HOST_ONLY: &[&str] = &[
     "library_add_attachment",
     "library_download",
     // Whether this Mac's token use goes to the Builder Index is the host's choice.
-    "builder_index_status",
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",
@@ -4486,12 +4485,6 @@ async fn set_ai_enabled(b: State<'_, Bridge>, on: bool) -> R<bool> {
         Ok(enabled)
     })
     .await
-}
-
-/// Whether the person turned on the Builder Index report in Settings → Integrations.
-#[tauri::command]
-async fn builder_index_status(b: State<'_, Bridge>) -> R<bool> {
-    blocking(&b, |b| Ok(b.config().builder_index)).await
 }
 
 #[tauri::command]
@@ -8635,7 +8628,6 @@ pub fn run() {
             set_allocation,
             ai_status,
             set_ai_enabled,
-            builder_index_status,
             forget_builder_index,
             set_builder_index,
             set_builder_index_account,
