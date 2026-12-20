@@ -4,7 +4,7 @@ import type { KitchenCard } from "../kitchensLogic";
 
 const setup = vi.hoisted(() => ({ shown: vi.fn() }));
 vi.mock("./workerSetup", () => ({ workerSetup: () => Object.assign(document.createElement("form"), { className: "worker-form" }), workerSetupShown: setup.shown }));
-const { macsSection } = await import("./macsSection");
+const { macsSection, openMacSetup } = await import("./macsSection");
 
 const card = (over: Partial<KitchenCard>): KitchenCard => ({
   host: "local", name: "yoke", folder: null, projects: [], concierge: false, reach: "ok", problem: null,
@@ -44,6 +44,34 @@ it("Add a Mac opens the worker setup in place", async () => {
   expect([steps.hidden, add.getAttribute("aria-expanded")]).toEqual([false, "true"]);
   expect(steps.querySelector(".worker-form")).not.toBeNull();
   expect(setup.shown).toHaveBeenCalled();
+});
+
+it("opens the worker setup when asked from elsewhere, before or after the section is built", async () => {
+  openMacSetup();
+  const s = macsSection((async () => []) as never);
+  stop = s.stop;
+  const steps = s.element.querySelector<HTMLElement>("#mac-setup")!;
+  expect(steps.hidden).toBe(false);
+  stop();
+  const later = macsSection((async () => []) as never);
+  stop = later.stop;
+  const again = later.element.querySelector<HTMLElement>("#mac-setup")!;
+  // Asked once, opened once: the next Settings opens closed.
+  expect(again.hidden).toBe(true);
+  openMacSetup();
+  expect(again.hidden).toBe(false);
+  // Asking again while it's open keeps it open.
+  openMacSetup();
+  expect(again.hidden).toBe(false);
+});
+
+it("an older section stopped after a newer one is built leaves the newer one answering", async () => {
+  const older = macsSection((async () => []) as never);
+  const newer = macsSection((async () => []) as never);
+  stop = () => { older.stop(); newer.stop(); };
+  older.stop();
+  openMacSetup();
+  expect(newer.element.querySelector<HTMLElement>("#mac-setup")!.hidden).toBe(false);
 });
 
 it("reads again every few seconds until Settings closes, and drops the old rows when a read fails", async () => {

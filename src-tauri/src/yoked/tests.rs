@@ -685,8 +685,9 @@ fn the_node_pings_and_drops_a_silent_client() {
 /// inherited in `leaked.txt`; then waits for ever.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 [ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
-printf '%s\n' "$@" > args.txt
+printf '%s\n' "$@" > args.tmp && mv args.tmp args.txt
 ask() { printf '%s\n' "$1" >&3; read -r line <&3; printf '%s\n' "$line" >> answers.txt; }
+# fake_claude_args_are_never_read_half_written relies on this branch ending when the socket isn't there.
 if [ -f sock.txt ]; then
   perl -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1;
     print $s qq({"request":"c0","method":"connect","versions":[1,1]}\n{"request":"r1","method":"node.status"}\n);
@@ -740,6 +741,49 @@ impl Drop for EndAgents {
     }
 }
 
+#[test]
+fn fake_claude_args_are_never_read_half_written() {
+    // A shell's printf writes each line on its own, so a reader that waits only for a final
+    // newline could take the first lines of args.txt for all of it.
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("claude");
+    fs::write(&script, FAKE_CLAUDE).unwrap();
+    // A socket that isn't there sends the fake down its shortest branch, which exits.
+    fs::write(
+        dir.path().join("sock.txt"),
+        dir.path().join("none").to_str().unwrap(),
+    )
+    .unwrap();
+    let args: Vec<String> = (0..60).map(|i| format!("--arg{i}")).collect();
+    for _ in 0..20 {
+        let _ = fs::remove_file(dir.path().join("args.txt"));
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg(&script)
+            .args(&args)
+            .current_dir(dir.path())
+            .spawn()
+            .unwrap();
+        let mut seen = Vec::new();
+        let until = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > until {
+                child.kill().unwrap();
+                panic!("the fake claude didn't exit");
+            }
+            if let Ok(s) = fs::read_to_string(dir.path().join("args.txt")) {
+                if s.ends_with('\n') {
+                    seen.push(s);
+                }
+            }
+            std::thread::yield_now();
+        }
+        let all = fs::read_to_string(dir.path().join("args.txt")).unwrap();
+        assert_eq!(all.lines().count(), args.len());
+        let half = seen.iter().filter(|s| **s != all).count();
+        assert_eq!(half, 0, "reads of a half-written args.txt");
+    }
+}
+
 /// A node whose `claude` is [`FAKE_CLAUDE`].
 fn agent_node(home: &Path) -> Node {
     agent_node_with(home, Arc::new(StandInKitchen::default()))
@@ -755,7 +799,26 @@ fn agent_node_with(home: &Path, kitchen: Arc<StandInKitchen>) -> Node {
 }
 
 fn file_when_written(f: &Path) -> String {
-    let until = Instant::now() + Duration::from_secs(10);
+    file_written_within(f, Duration::from_secs(10))
+}
+
+#[test]
+fn a_file_that_never_comes_names_what_the_folder_holds() {
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("sock-answer.txt"), "").unwrap();
+    fs::write(d.path().join("sock-done.txt"), "half").unwrap();
+    let err = std::panic::catch_unwind(|| {
+        file_written_within(&d.path().join("sock-done.txt"), Duration::from_millis(50))
+    })
+    .unwrap_err();
+    let msg = err.downcast_ref::<String>().unwrap();
+    assert!(msg.contains("sock-done.txt never came"), "{msg}");
+    assert!(msg.contains("sock-answer.txt (0 bytes)"), "{msg}");
+    assert!(msg.contains("so far: \"half\""), "{msg}");
+}
+
+fn file_written_within(f: &Path, wait: Duration) -> String {
+    let until = Instant::now() + wait;
     while Instant::now() < until {
         if let Ok(s) = fs::read_to_string(f) {
             if s.ends_with('\n') {
@@ -764,7 +827,27 @@ fn file_when_written(f: &Path) -> String {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    panic!("{} never came", f.display());
+    // What the folder holds tells a test that stalled from one whose writer died: an
+    // empty answer file found yoke-hzbph's SIGPIPE where 'never came' alone hid it.
+    let dir = f.parent().unwrap_or(Path::new("."));
+    let mut held: Vec<String> = fs::read_dir(dir)
+        .map(|r| {
+            r.flatten()
+                .map(|e| {
+                    let len = e.metadata().map(|m| m.len()).unwrap_or(0);
+                    format!("{} ({len} bytes)", e.file_name().to_string_lossy())
+                })
+                .collect()
+        })
+        .unwrap_or_else(|e| vec![format!("unreadable: {e}")]);
+    held.sort();
+    let partial = fs::read_to_string(f).map_or(String::new(), |s| format!("; so far: {s:?}"));
+    panic!(
+        "{} never came{partial}; {} holds: {}",
+        f.display(),
+        dir.display(),
+        held.join(", ")
+    );
 }
 
 fn pid_in(f: &Path) -> i32 {
@@ -1403,14 +1486,17 @@ fn own_sleep(dir: &Path) -> PathBuf {
 /// in the folder it runs in: it writes its pid to `asker.pid`, waits for a file `go`, writes
 /// whether it connected to `sock-connect.txt` and the answer to `sock-answer.txt`, then
 /// `sock-done.txt`. With a third argument it first leaves its parent and its session, as a
-/// double fork with `setsid` does, and waits afterwards. Built here, it isn't one of Apple's own
+/// double fork with `setsid` does, and waits afterwards. `ASKER_ASK_AFTER` in its environment makes
+/// it wait, between connecting and asking, for the file it names. Built here, it isn't one of Apple's own
 /// programs, whose environment can't be read.
 fn own_asker(dir: &Path) -> PathBuf {
     let (src, exe) = (dir.join("asker.c"), dir.join("asker"));
     fs::write(
         &src,
         r#"
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -1418,6 +1504,9 @@ fn own_asker(dir: &Path) -> PathBuf {
 static FILE *open_or_die(const char *f) { FILE *o = fopen(f, "w"); if (!o) { perror(f); _exit(2); } return o; }
 static void put(const char *f, const char *s) { FILE *o = open_or_die(f); fputs(s, o); fclose(o); }
 int main(int argc, char **argv) {
+    // The node may close the connection before the request is written: that write must fail,
+    // not kill the asker before it reports.
+    signal(SIGPIPE, SIG_IGN);
     if (argc > 3) {
         pid_t p = getpid();
         if (fork()) return 0;
@@ -1433,6 +1522,8 @@ int main(int argc, char **argv) {
     strncpy(a.sun_path, argv[1], sizeof a.sun_path - 1);
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     int ok = connect(s, (struct sockaddr *)&a, sizeof a) == 0;
+    const char *after = getenv("ASKER_ASK_AFTER");
+    while (after && access(after, F_OK)) usleep(20000);
     put("sock-connect.txt", ok ? "connected\n" : "failed\n");
     FILE *ans = open_or_die("sock-answer.txt");
     if (ok) {
@@ -1461,6 +1552,36 @@ int main(int argc, char **argv) {
         .unwrap();
     assert!(built.status.success(), "{built:?}");
     exe
+}
+
+#[test]
+fn the_asker_reports_when_the_node_closes_before_it_asks() {
+    let home = tempfile::tempdir().unwrap();
+    let sock = home.path().join("s.sock");
+    let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let closed = home.path().join("closed");
+    let mark = closed.clone();
+    // one-shot: takes one connection, closes it, then says so.
+    let closer = std::thread::spawn(move || {
+        drop(l.accept());
+        fs::write(mark, "").unwrap();
+    });
+    let work = home.path().join("w");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("go"), "").unwrap();
+    let ran = std::process::Command::new(own_asker(home.path()))
+        .arg(&sock)
+        .arg("node.status")
+        .current_dir(&work)
+        .env("ASKER_ASK_AFTER", &closed)
+        .status()
+        .unwrap();
+    closer.join().unwrap();
+    assert!(ran.success(), "{ran:?}");
+    assert_eq!(
+        fs::read_to_string(work.join("sock-done.txt")).unwrap(),
+        "done\n"
+    );
 }
 
 /// SIGKILLs its pid when dropped.
@@ -2019,6 +2140,82 @@ fn the_node_signs_in_pings_and_attaches_again_from_the_last_number_it_kept() {
     up.join().unwrap();
 }
 
+#[test]
+fn a_project_the_server_cant_read_is_attached_again_after_a_growing_wait() {
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let (l, server) = stand_in_server();
+    let mut c = Client::connected(&n);
+    let (a, b) = ("a".repeat(32), "b".repeat(32));
+    let r = c.ask("f1", "node.follow", json!({"projects": [a, b]}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    pair_with(&mut c, "p1", &server, &key.id());
+
+    let waits = super::uplink::Waits {
+        drop: (Duration::from_millis(50), Duration::from_secs(1)),
+        unread: (Duration::from_millis(300), Duration::from_secs(10)),
+        steady: Duration::from_secs(60),
+    };
+    let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let up = std::thread::spawn(move || super::uplink::uplink_with(&s, &q, waits));
+
+    // The server can't read `a`: each attach of it is answered `detached`, `unread`.
+    let mut ws = sign_in(&l, &key, "nonce-1");
+    let mut tries: Vec<Instant> = Vec::new();
+    let until = Instant::now() + Duration::from_secs(10);
+    while tries.len() < 4 {
+        assert!(
+            Instant::now() < until,
+            "`a` was attached {} times: a project the server couldn't read stays followed",
+            tries.len()
+        );
+        let f = frame(&mut ws);
+        if f["type"] == "ping" {
+            post(&mut ws, json!({"type": "pong"}));
+            continue;
+        }
+        assert_eq!(f["type"], "attach", "{f}");
+        let project = f["project"].as_str().unwrap().to_string();
+        if project == a {
+            tries.push(Instant::now());
+            post(
+                &mut ws,
+                json!({"type": "detached", "project": a, "reason": "unread"}),
+            );
+        } else {
+            post(
+                &mut ws,
+                json!({"type": "event", "project": b, "seq": 5, "kind": "stop"}),
+            );
+            post(&mut ws, json!({"type": "live", "project": b, "seq": 5}));
+        }
+    }
+    let gaps: Vec<Duration> = tries.windows(2).map(|w| w[1] - w[0]).collect();
+    for (i, g) in gaps.iter().enumerate() {
+        assert!(
+            *g >= Duration::from_millis(300 << i),
+            "wait {i} before attaching again was {g:?}: {gaps:?}"
+        );
+    }
+    assert!(gaps.windows(2).all(|w| w[1] > w[0]), "{gaps:?}");
+    // The other project caught up on the same connection, and `a` is still followed.
+    assert_eq!(n.shared.lock().follow.projects[&b], 5);
+    assert_eq!(n.shared.lock().follow.projects[&a], 0);
+    l.set_nonblocking(true).unwrap();
+    assert!(l.accept().is_err(), "the connection stayed up");
+    let _ = ws.close(None);
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
 /// Read what the node still sends until it closes the connection, within a few seconds.
 fn closes(ws: &mut ServerSide) {
     let until = Instant::now() + Duration::from_secs(3);
@@ -2205,7 +2402,7 @@ fn an_agent_saved_under_an_earlier_boot_is_ended_and_its_stop_ends_nothing() {
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running().is_empty());
-    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500)).unwrap();
     assert_eq!((outcome, ended), (Outcome::AlreadyFinished, true));
     let alive = super::tree::running(pid);
     unsafe { libc::kill(-pid, libc::SIGKILL) };
@@ -2220,12 +2417,38 @@ fn an_agent_from_before_a_restart_is_running_until_it_ends() {
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Running);
     assert_eq!(after.running().len(), 1);
-    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500)).unwrap();
     assert_eq!((outcome, ended), (Outcome::Cancelled, true));
     assert!(!super::tree::running(pid));
     // Nothing in its session runs now, so it's listed as ended.
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running().is_empty());
+}
+
+#[test]
+fn a_stop_that_cant_list_the_macs_processes_fails_and_ends_nothing() {
+    use super::agents::{self, Agents, Life, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    assert_eq!(after.list()[0].life, Life::Running);
+    let grace = Duration::from_millis(500);
+    // A failed listing, and an empty one, which can't be a real listing: it would hold the node.
+    for listed in [None, Some(Vec::new())] {
+        let refused = agents::stop_listing(after.get("a1"), grace, || listed).unwrap_err();
+        assert_eq!(
+            refused,
+            "Stop ended nothing: this Mac's processes couldn't be listed, so the node can't tell what of the agent runs. Try Stop again."
+        );
+        assert!(
+            super::tree::running(pid),
+            "a Stop with no listing ended the agent"
+        );
+    }
+    // Once the processes can be listed, the same Stop ends it.
+    let (outcome, ended) = agents::stop(after.get("a1"), grace).unwrap();
+    assert_eq!((outcome, ended), (Outcome::Cancelled, true));
+    assert!(!super::tree::running(pid));
 }
 
 #[test]
@@ -2257,7 +2480,7 @@ fn stop_ends_what_escaped_an_agent_saved_before_tags_had_a_token() {
     let guard = Kill(escaped.id() as i32);
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.get(id).unwrap().tag, None);
-    let (_, ended) = agents::stop(after.get(id), Duration::from_millis(500));
+    let (_, ended) = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
     let survived = escaped.try_wait().unwrap().is_none();
     let _ = escaped.kill();
     let _ = escaped.wait();
@@ -2283,7 +2506,7 @@ fn a_pid_given_since_to_a_new_session_isnt_the_agent_from_before_a_restart() {
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running().is_empty());
-    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500)).unwrap();
     let alive = super::tree::running(pid);
     super::tree::end(pid, None, Duration::ZERO);
     assert_eq!((outcome, ended), (Outcome::AlreadyFinished, true));
@@ -2328,7 +2551,8 @@ fn stop_ends_what_was_started_for_an_agent_but_not_the_process_given_its_pid_sin
 
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Running);
-    let (_, ended) = agents::stop(after.get("t-pid-given-since"), Duration::from_millis(500));
+    let (_, ended) =
+        agents::stop(after.get("t-pid-given-since"), Duration::from_millis(500)).unwrap();
     let (other, started_for_it) = (super::tree::running(pid), super::tree::running(theirs));
     super::tree::end(pid, None, Duration::ZERO);
     let _ = tagged.kill();
@@ -2392,7 +2616,8 @@ fn an_agent_from_an_earlier_boot_is_still_told_and_stopped_by_its_tag() {
     let (_, ended) = agents::stop(
         after.get("t-earlier-boot-tagged"),
         Duration::from_millis(500),
-    );
+    )
+    .unwrap();
     let (other, started_for_it, bare_left) = (
         super::tree::running(pid),
         super::tree::running(theirs),

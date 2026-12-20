@@ -64,6 +64,9 @@ impl Target {
 pub struct Tool {
     id: &'static str,
     ready: bool,
+    /// Runs from the copy setup installed for Yoke under `~/.local/share/yoke-worker`, which
+    /// isn't on the person's own PATH.
+    for_yoke: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Check {
@@ -137,7 +140,7 @@ fn inspect_with(
         .lines()
         .filter_map(|l| l.split_once('='))
         .collect();
-    let yes = |key| fields.get(key) == Some(&"1");
+    let yes = |key: &str| fields.get(key) == Some(&"1");
     let free_gb = fields
         .get("free_kb")
         .and_then(|s| s.parse::<u64>().ok())
@@ -155,6 +158,7 @@ fn inspect_with(
     .map(|(id, key)| Tool {
         id,
         ready: yes(key),
+        for_yoke: yes(key) && yes(&format!("{key}_for_yoke")),
     })
     .collect();
     let folder = fields
@@ -716,6 +720,9 @@ fn new_attempt_id() -> String {
 const RECEIPTS: &str = "receipts=\"$root/receipts\"";
 /// The open, wrapped so the worker records which engine it made even if SSH drops: an
 /// `.opening` marker first, then `kitchen status` from the folder once the open returns.
+/// `kitchen open` starts the swarm with its supervisor (an agent with role `sous`), so a worker's
+/// swarm always has one beside the cook Start hires; Disconnect suspends the swarm once only the
+/// sous is left. A test's stubbed `status` should list it too.
 fn open_with_receipt(target: &Target, attempt: &str, resume: bool) -> String {
     format!(
         "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nstarted=$(date +%s)\nkitchen open --detach {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nprintf '\\n%s %s\\n' {STATUS_MARK} \"$started\"\ncat \"$r\" 2>/dev/null\nexit $opened",
@@ -2171,7 +2178,8 @@ IFS= read -r code
                 .lines()
                 .map(|line| {
                     if line.starts_with("export PATH=") {
-                        "export PATH=\"$root/bin:/usr/bin:/bin\""
+                        // ~/own-bin stands in for the person's own tools, such as Homebrew's.
+                        "export PATH=\"$root/bin:$HOME/.local/bin:$HOME/own-bin:/usr/bin:/bin\""
                     } else {
                         line
                     }
@@ -2241,6 +2249,53 @@ IFS= read -r code
         )
         .unwrap();
         assert!(check.tools.iter().all(|t| t.ready), "{:?}", check.tools);
+    }
+    #[test]
+    fn a_tool_installed_for_yoke_is_marked_so_and_the_persons_own_is_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = fake_claude_worker(dir.path()).join("bin");
+        let write = |path: &std::path::Path, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // The person's own swarm engine, and a tmux that only setup's shim in ~/.local/bin reaches.
+        std::fs::remove_file(bin.join("kitchen")).unwrap();
+        write(&dir.path().join("own-bin/kitchen"), "#!/bin/sh\nexit 0\n");
+        std::fs::rename(bin.join("tmux"), dir.path().join("private-tmux")).unwrap();
+        write(
+            &dir.path().join(".local/bin/tmux"),
+            "#!/bin/sh\n# Yoke worker tool shim\nexec \"$HOME/private-tmux\" \"$@\"\n",
+        );
+        // A tool of the person's that happens to sit in ~/.local/bin is theirs.
+        std::fs::remove_file(bin.join("rustc")).unwrap();
+        write(&dir.path().join(".local/bin/rustc"), "#!/bin/sh\nexit 0\n");
+        let mut t = target();
+        t.folder = dir.path().display().to_string();
+        let check = inspect(
+            &LocalWorker {
+                home: dir.path().into(),
+            },
+            &t,
+        )
+        .unwrap();
+        let for_yoke: Vec<_> = check
+            .tools
+            .iter()
+            .map(|t| (t.id, t.ready, t.for_yoke))
+            .collect();
+        assert_eq!(
+            for_yoke,
+            [
+                ("Codex", true, true),
+                ("Rust", true, false),
+                ("Node.js", true, true),
+                ("Swarm engine", true, false),
+                ("Session host", true, true),
+                ("Supervisor", true, true),
+            ]
+        );
     }
     #[test]
     fn the_fake_worker_probe_reads_the_faked_free_space_not_the_macs() {
