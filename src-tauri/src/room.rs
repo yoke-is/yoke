@@ -1267,7 +1267,7 @@ pub const AGENT_NAME_RESERVED: &str = "That name is the Concierge's; pick anothe
 const OFFERS_WAITING_MAX: usize = 20;
 /// Why the host turns down an offer past `OFFERS_WAITING_MAX`.
 pub const OFFERS_WAITING_FULL: &str =
-    "Your agents already waiting for the host's Approve are as many as can wait; offer more once the host answers";
+    "Too many of your agents wait for the host's Approve; offer more once the host answers";
 /// How a waiting offer the Owner took back is answered.
 pub const OFFER_WITHDRAWN: &str = "You took that agent back";
 /// Why the host turns down a new agent on any other runtime.
