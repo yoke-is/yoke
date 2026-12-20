@@ -226,6 +226,7 @@ export async function useTestingTokens(ctx, issuer, secret) {
 export async function driveHostedPage(page, { relay, email, shot, team }, finished) {
   // Act once per form step: resubmitting gets the instance to answer 429.
   const done = new Set();
+  const waited = new Set();
   const deadline = Date.now() + 120000;
   let last = "";
   const alert = async () => (await page.locator('[role="alert"]').first().innerText().catch(() => "")).trim();
@@ -246,7 +247,14 @@ export async function driveHostedPage(page, { relay, email, shot, team }, finish
         continue;
       }
       const step = async (name, fill) => {
-        if (done.has(name)) { log("STUCK", name, "::", await alert()); return "stop"; }
+        // A step still on screen after its submit is stuck only under an error: with none, the
+        // page is still answering (WebKit can take seconds), so poll on until the deadline.
+        if (done.has(name)) {
+          const said = await alert();
+          if (said) { log("STUCK", name, "::", said); return "stop"; }
+          if (!waited.has(name)) { waited.add(name); log("WAIT", name, "still on screen, no error"); }
+          return "wait";
+        }
         await fill(); await btn.click({ timeout: 5000 }); done.add(name); log("ACT", name); return "acted";
       };
       let r = null;

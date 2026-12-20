@@ -1366,7 +1366,19 @@ impl Threads {
         } else {
             None
         };
-        let label = if desk.is_some() {
+        // While the lead is busy, the host's message that names no agent goes to an idle
+        // researcher, so they aren't left waiting behind the lead's queue. An invited person's
+        // message was admitted by the lead's autonomy, so it stays with the lead.
+        let researcher = if intake && desk.is_none() && cook.is_none() && author.role == Role::Host
+        {
+            front_desk::idle_researcher(bridge, to)
+        } else {
+            None
+        };
+        let desk = desk.or_else(|| researcher.clone());
+        let label = if let Some(researcher) = researcher.as_deref() {
+            crate::agents::cook_label(bridge, to, researcher).unwrap_or_else(|_| researcher.into())
+        } else if desk.is_some() {
             desk_label(to)
         } else if let Some(cook) = cook {
             crate::agents::check_cook(cook)?;
@@ -1410,8 +1422,8 @@ impl Threads {
             if text.trim().is_empty() {
                 return Err(BridgeError::Invalid("empty message".into()));
             }
-            front_desk::record_route(bridge, thread, to, desk, &id)?;
-            front_desk::desk_prompt(bridge, thread, to, &e)
+            front_desk::record_route(bridge, thread, to, desk, &id, researcher.is_some())?;
+            front_desk::desk_prompt(bridge, thread, to, &e, researcher.is_some())
                 .and_then(|prompt| bridge.send_desk_prompt(to, desk, &id, &prompt))
         } else {
             bridge.send_ticket_in_thread(
@@ -1459,6 +1471,9 @@ impl Threads {
                     unwatched,
                     Some(id.clone()),
                 )?;
+                if researcher.is_some() {
+                    return Ok(sent);
+                }
                 let desk = desk.as_deref().unwrap_or_default();
                 let shown = crate::agents::cook_label(bridge, to, desk)
                     .unwrap_or_else(|_| desk.to_string());
@@ -2307,6 +2322,21 @@ impl Threads {
             self.append(thread, &fresh)?;
             fresh
         };
+        let answered = fresh
+            .iter()
+            .any(|e| matches!(e, Event::Reply { is_final: true, .. }));
+        if let Some(researcher) = answered
+            .then(|| front_desk::researcher_of(bridge, id))
+            .flatten()
+        {
+            let shown = crate::agents::cook_label(bridge, &project, &researcher)
+                .unwrap_or_else(|_| researcher.clone());
+            let note =
+                format!("While you were busy, {shown} answered msg-{id} in the project chat.");
+            if let Err(error) = bridge.send_notice(&project, crate::bridge::CHIEF_OF_STAFF, &note) {
+                eprintln!("yoke: couldn't tell the lead that {researcher} answered {id}: {error}");
+            }
+        }
         let files: Vec<String> = fresh.iter().filter_map(file_of).collect();
         // A failed move leaves the file; it's recorded, so it won't show twice.
         if let Err(e) = bridge.ack_replies_noting(&project, id, &files, true) {
@@ -2359,7 +2389,10 @@ pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
 #[derive(Default)]
 struct OpenIndex {
     read: u64,
-    /// Messages that wait for an answer, oldest first.
+    /// Messages that wait for an answer, oldest first. Two readers share it: `open` picks the
+    /// messages polled for a reply, and pickup's `waiting` the ones looked up for a pickup note.
+    /// To quiet a message's pickup note, filter in `waiting`: leaving it out of `asked` would
+    /// also stop its reply from ever being read.
     asked: Vec<Asked>,
     answered: HashSet<String>,
     /// Messages Yoke has said their agent hasn't picked up, until it does.
@@ -3668,7 +3701,14 @@ mod tests {
         let e = t
             .send_with(&rig.bridge, &p.id, &p, "make it blue", None, &sam)
             .unwrap();
-        let body = &rig.calls()[0][5];
+        // Each send reads the roster first, to see whether the lead is busy.
+        let tickets = || -> Vec<Vec<String>> {
+            rig.calls()
+                .into_iter()
+                .filter(|c| c[0] == "ticket")
+                .collect()
+        };
+        let body = &tickets()[0][5];
         assert!(
             body.contains("This message is from the invited person \"Sam\","),
             "{body}"
@@ -3694,7 +3734,7 @@ mod tests {
         assert!(
             matches!(host, Event::Sent { author: Author { role: Role::Host, ref name, .. }, .. } if name == "Pat")
         );
-        assert!(!rig.calls()[1][5].contains("guest"));
+        assert!(!tickets()[1][5].contains("guest"));
     }
 
     #[test]

@@ -10,7 +10,7 @@ import { forgetList } from "./beadLists";
 import { cancelMessage, chat, forgetThread, isCancelling, replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
 import { button, h, img } from "./dom";
-import type { KitchenStatus, Project, UiError } from "./logic";
+import { plainWords, type KitchenStatus, type Project, type UiError } from "./logic";
 import { HOST, type ChatEvent } from "./thread";
 import { quotedContext } from "./components/chatReply";
 import { channelTurns } from "./components/channelsPanel";
@@ -28,7 +28,7 @@ import { serverPeople } from "./components/serverPeople";
 import { projectAccountableGuest } from "./components/projectAccountable";
 import { browserGuest } from "./platform";
 import { invitationWords, type Invitation } from "./serverProjectLogic";
-import { parseInvitePath } from "./invitePath";
+import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
 import { icon } from "./components/icons";
@@ -85,9 +85,7 @@ function linkField(): HTMLTextAreaElement {
 export async function takeJoinLink() {
   const link = await call<string | null>("take_join_link").catch(() => null);
   if (!link) return;
-  const [head] = link.trim().split("#", 1);
-  const path = head.replace(/^yoke:\/\//, "/").replace(/^https?:\/\/[^/]+/, "");
-  const parsed = parseInvitePath(path.replace(/\/+$/, ""));
+  const parsed = parseInviteLink(link);
   const room = parsed?.room.toLowerCase();
   // Eight characters identify the room in logs without being redacted as a key.
   const prefix = room?.slice(0, 8) ?? "?";
@@ -106,15 +104,14 @@ export async function takeJoinLink() {
         detail: "It isn't letting you in right now. This invite asks to join it again.",
         yes: "Rejoin",
         from: null,
-        act: () => void joinRoom(link, () => {}, (error) => toast(error.message)),
+        act: () => void joinRoom(link, () => {}, (error) => toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't join the project." }))),
       });
       return;
     }
     const gone = state.joined?.deleted || state.joined?.left_org;
-    // The relay lets a removed person back in through a reusable link (it carries the room key,
-    // `k=`) the host hasn't revoked; a single-use invite (`w=`) is spent once used.
-    const reusable = new URLSearchParams(link.split("#")[1] ?? "").has("k");
-    if (state.joined?.removed && !gone && reusable) {
+    // The relay lets a removed person back in through a reusable link the host hasn't revoked;
+    // a single-use invite is spent once used.
+    if (state.joined?.removed && !gone && parsed?.kind === "reusable") {
       return toast(`The host removed you from ${joinedName()}. To come back, leave it from the top of its chat, then open this link again. If the host has revoked the link, ask them for a new invite.`);
     }
     return toast(state.joined?.removed || gone
@@ -234,7 +231,7 @@ export async function openBrowserRoom(id: string, start?: () => void) {
     select(id);
     start?.();
   } catch (error) {
-    if (opening === browserOpen) toast((error as UiError).message);
+    if (opening === browserOpen) toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't open the project." }));
   } finally {
     if (opening === browserOpen) openingRoom = null;
   }
@@ -335,13 +332,14 @@ export function welcome(start: () => void): HTMLElement {
     return h("main", { class: "form-view welcome web-welcome" }, img(logoUrl, "lockup", "Yoke"),
       person && state.projects.length ? h("section", { class: "add-form" },
         h("h2", {}, "Your projects"),
-        h("ul", { class: "web-room-list" }, ...state.projects.map(p => h("li", {}, button(p.name, () => void openBrowserRoom(p.id, enter), "btn"))))) : null,
+        h("ul", { class: "web-room-list" }, ...state.projects.map(p => h("li", {}, button(p.name, () => void openBrowserRoom(p.id, enter), "btn"),
+          p.on_mac ? h("span", { class: "note web-room-later" }, p.subtitle ?? "") : null)))) : null,
       person && !state.projects.length ? h("section", { class: "add-form web-no-projects" },
         h("h2", {}, listFailed ? "Couldn't load your projects" : "No projects yet"),
         h("p", { class: "note" }, listFailed
           ? "Yoke couldn't load them from the server just now. Reload in a minute to try again."
           : `You're signed in as ${shownName(person)}. Projects you make or join show here. Someone can invite you by the email address you signed in with.`),
-        listFailed ? null : h("p", { class: "note" }, "A project kept on your own Mac shows only in Yoke on that Mac.")) : null,
+        listFailed ? null : h("p", { class: "note" }, "A project on your Mac shows here once you share it from Yoke there, and opens fully here once it moves to Yoke's server.")) : null,
       joinForm(enter),
       person
         ? h("div", { class: "actions" }, h("span", {}, shownName(person)), button("Sign out", () => void call("auth_sign_out"), "link"))
@@ -706,7 +704,7 @@ async function leaveRoom(room: string): Promise<"left" | "reloading" | "failed">
     }
     return "left";
   } catch (e) {
-    toast((e as UiError).message);
+    toast(plainWords(call, e, { from: "Yoke", failed: "Couldn't leave the project." }));
     return "failed";
   } finally {
     leavePending = false;
@@ -800,7 +798,7 @@ export function pendingTurns(p: Project): HTMLElement[] {
         ackLine(m, v),
         done || cancel ? " · " : null,
         cancel,
-        done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: UiError) => toast(error.message)), "link") : null,
+        done ? button("Dismiss", () => void call("guest_dismiss", { id: p.id, msg: m.id }).then(refreshGuest, (error: unknown) => toast(plainWords(call, error, { from: "Yoke", failed: "Couldn't dismiss that message." }))), "link") : null,
       ),
     );
   });
