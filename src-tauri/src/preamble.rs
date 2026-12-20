@@ -1955,6 +1955,13 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
     }
 
     #[test]
+    fn says_which_unasked_messages_notify_the_person() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(t.contains("notifies no one, unless it starts with <!-- yoke:needs-answer --> or asks a question. Do so only when they must see it (an ask, a decision, a failure they must act on), never for routine progress."));
+    }
+
+    #[test]
     fn keep_improving_adds_the_retro_line_only_when_on() {
         let off = render("01J", "P", &host("Pat"), "x");
         assert!(!off.contains("Keep improving"));
