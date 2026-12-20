@@ -6868,12 +6868,9 @@ async fn item_share_revoke(
 pub(crate) fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
     match role {
         None => Ok(room::RoomRole::default()),
-        // A Team lead isn't offered yet: the relay that grants it comes first.
-        Some(r) => room::RoomRole::parse(r)
-            .filter(|r| r.offered())
-            .ok_or_else(|| {
-                BridgeError::Invalid("pick Owner, Collaborator or Viewer".into()).into()
-            }),
+        Some(r) => room::RoomRole::parse(r).ok_or_else(|| {
+            BridgeError::Invalid("pick Owner, Team lead, Collaborator or Viewer".into()).into()
+        }),
     }
 }
 
@@ -9046,7 +9043,7 @@ mod tests {
     }
 
     #[test]
-    fn an_invite_role_from_the_window_is_one_of_three_or_refused() {
+    fn an_invite_role_from_the_window_is_one_of_four_or_refused() {
         use crate::room::RoomRole;
         assert_eq!(super::invite_role(None).unwrap(), RoomRole::Collaborator);
         assert_eq!(
@@ -9054,7 +9051,8 @@ mod tests {
             RoomRole::Viewer
         );
         assert_eq!(super::invite_role(Some("owner")).unwrap(), RoomRole::Owner);
-        for bad in ["admin", "Viewer", ""] {
+        assert_eq!(super::invite_role(Some("lead")).unwrap(), RoomRole::Lead);
+        for bad in ["admin", "Viewer", "Team lead", ""] {
             assert!(super::invite_role(Some(bad)).is_err(), "{bad}");
         }
     }

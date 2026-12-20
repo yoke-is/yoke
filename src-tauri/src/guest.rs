@@ -9014,31 +9014,6 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
-    fn an_admitted_owner_cant_make_a_team_lead_invite_or_link_yet() {
-        use crate::room::RoomRole::{Collaborator, Lead, Owner};
-        let d = tempfile::tempdir().unwrap();
-        let (mut h, mut g) = pair(d.path());
-        let sous = FakeSous::default();
-        let relay = people(Owner, Collaborator);
-        h.refresh(&relay).unwrap();
-        h.admit("m1", &sous, &relay).1.unwrap();
-        g.hello(true, None, Some(Owner));
-        let mut seq = 1;
-        for ask in [
-            OwnerAsk::Invite { role: Lead },
-            OwnerAsk::Link { role: Lead },
-        ] {
-            let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
-            assert_eq!(
-                g.answer(&id),
-                Some(Err("Pick Owner, Collaborator or Viewer.".into()))
-            );
-        }
-        assert!(h.room.invites.is_empty());
-        assert!(!d.path().join("host/room-links.jsonl").exists());
-    }
-
-    #[test]
     fn the_host_does_an_ask_only_for_an_admitted_owner_and_only_once() {
         use crate::room::RoomRole::{Collaborator, Owner};
         let d = tempfile::tempdir().unwrap();
@@ -9424,8 +9399,6 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                     let case = format!("{actor:?} asking {ask:?}: {answer:?}");
                     let expected = if !matches!(actor, Owner | Lead) {
                         None
-                    } else if role == Lead {
-                        Some(Err("Pick Owner, Collaborator or Viewer.".to_string()))
                     } else if actor == Lead && role == Owner {
                         Some(Err(format!("{}.", crate::room::LEAD_INVITES)))
                     } else {
@@ -9434,7 +9407,25 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                     let made = !h.room.invites.is_empty() || !h.room.links.is_empty();
                     match expected {
                         None => assert!(matches!(answer, Some(Err(_))) && !made, "{case}"),
-                        Some(Ok(())) => assert!(matches!(answer, Some(Ok(_))) && made, "{case}"),
+                        Some(Ok(())) => {
+                            assert!(made, "{case}");
+                            // Made at the role asked for: a link keeps it, and an invite's
+                            // address carries the relay's secret for it.
+                            match &answer {
+                                Some(Ok(Answer::Links(shown))) if link => {
+                                    let roles: Vec<_> = shown.iter().map(|l| l.role).collect();
+                                    assert_eq!(roles, [role], "{case}");
+                                    let kept: Vec<_> =
+                                        h.room.links.iter().map(|l| l.role).collect();
+                                    assert_eq!(kept, [role], "{case}");
+                                }
+                                Some(Ok(Answer::Link(url))) if !link => {
+                                    let secret = format!("secret-{}", role.label());
+                                    assert!(url.contains(&secret), "{case}");
+                                }
+                                _ => panic!("{case}"),
+                            }
+                        }
                         Some(Err(why)) => {
                             assert_eq!(answer, Some(Err(why)), "{case}");
                             assert!(!made, "{case}");
