@@ -100,7 +100,8 @@ it("hides an untouched sketch on Save as draft without asking for a name",async(
  const r=rig();const root=await r.open();
  button(root,"Save as draft").click();
  expect(inlineSketch("p1")).toBeNull();expect(root.classList.contains("naming")).toBe(false);
- expect(root.querySelector('[role="status"]')!.textContent).not.toBe("Name this sketch to save it as a draft.");
+ expect(root.querySelector('[role="status"]')!.textContent).toBe("Keeping draft on this Mac…");await flush();
+ expect(vi.mocked(r.io.save).mock.calls.at(-1)![0]).toEqual({scene:scene("first"),note:"",name:""});
 });
 it("asks for a name when the sketch has only a note",async()=>{
  const r=rig();const root=await r.open();const note=field(root,"Sketch note");note.value="Move the heading";note.dispatchEvent(new Event("input"));
