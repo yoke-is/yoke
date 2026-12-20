@@ -831,7 +831,14 @@ function messageSecretLink(p: Project, id: string, author: string, read: () => s
   return share && focusKeyed(share, `message-secret-link:${p.id}:${id}`);
 }
 
+/** A turn's nodes; each status line under the message (`.working`) names it in `data-for`, since it sits beside the message's node, not inside. */
 function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
+  const f = turnNodes(p, t, known, after, group);
+  for (const el of f.children) if (el.classList.contains("working")) el.setAttribute("data-for", t.id);
+  return f;
+}
+
+function turnNodes(p: Project, t: Turn, known: Mentionable[], after: Replay[], group: TurnGroup): DocumentFragment {
   const f = document.createDocumentFragment();
   if (t.interrupted) {
     f.append(interruptedNote(p, t));

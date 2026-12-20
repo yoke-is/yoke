@@ -179,7 +179,7 @@ describe("a message Yoke says wasn't picked up", () => {
     const sent = { type: "sent", id: "m1", at: Date.now(), text: "Fix the login page", to: "p", label: "Concierge" } as const;
     const yoke = { type: "agent_chat", at: Date.now(), from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false } as const;
     const note = { ...yoke, id: "not-picked-up-m1", text: "<!-- yoke:needs-answer -->\nNot picked up: Concierge isn't working on your message." } as const;
-    const wait = () => chatView(p as never).querySelector(".working")!.textContent;
+    const wait = (id = "m1") => chatView(p as never).querySelector(`.working[data-for="${id}"]`)!.textContent;
     // Busy may be on someone else's message: only a pickup note or a progress reply says it's this one.
     chat.threads.set("p", [sent]);
     expect(wait()).toMatch(/^Waiting for Concierge, who is busy, /);
@@ -197,7 +197,8 @@ describe("a message Yoke says wasn't picked up", () => {
     const m2Done = { type: "reply", id: "m2", at: Date.now() + 2, file: "m2.md", seq: null, is_final: true, text: "Signup is fixed." } as const;
     const m3 = { ...sent, id: "m3", at: Date.now() + 3, text: "Now the footer" } as const;
     chat.threads.set("p", [sent, progress, m2, m2Done, m3]);
-    expect([...chatView(p as never).querySelectorAll(".working")].map((w) => w.textContent?.replace(/, \d.*/, ""))).toEqual(["Waiting for Concierge, who is busy", "Waiting for Concierge, who is busy"]);
+    expect([...chatView(p as never).querySelectorAll<HTMLElement>(".working")].map((w) => w.dataset.for)).toEqual(["m1", "m3"]);
+    for (const id of ["m1", "m3"]) expect(wait(id), id).toMatch(/^Waiting for Concierge, who is busy, /);
     // Idle or blocked again with no answer, the lead isn't working on it, but it did pick it up.
     for (const state of ["idle", "blocked"]) {
       app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state, active: null }] }]]);
