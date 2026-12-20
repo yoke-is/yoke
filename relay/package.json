@@ -6,6 +6,7 @@
     "test": "vitest run",
     "test:workerd": "node scripts/workerd-local.mjs",
     "test:preview-access": "node scripts/preview-access-local.mjs",
+    "test:shared-item": "../scripts/slot.sh -- node scripts/shared-item-local.mjs",
     "test:hosting": "node scripts/hosting-local.mjs",
     "test:hosting-setup": "node --test ../hosting/scripts/namespace.node-test.mjs",
     "check:hosting": "tsc --project tsconfig.hosting.json && wrangler deploy --dry-run --env=\"\" --config ../hosting/wrangler.toml --outdir ../hosting/dist && wrangler deploy --dry-run --env=\"\" --config ../hosting/outbound.toml --outdir ../hosting/dist-outbound && wrangler deploy --dry-run --env production --config ../hosting/wrangler.toml --outdir ../hosting/dist/production && wrangler deploy --dry-run --env production --config ../hosting/outbound.toml --outdir ../hosting/dist-outbound/production",

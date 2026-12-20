@@ -242,12 +242,12 @@ no item. The host answers by inviting them, so a share link never works as an in
 | `GET /api/rooms/<room>/join-requests` | host | `{requests: [{member, name, email, photo, share, status, created, returning}]}`, oldest first. `status` is `open`, `dismissed` or `invited`. A request goes when its person redeems an invite, or 30 days after it was first made, a dismissed one too: asking again after that starts a new, open request |
 | `PATCH /api/rooms/<room>/join-requests/<user>` `{status}` | host | 204; 400 `bad_status`, 404 `no_request`, 429 `requests_full` when reopening one while 50 are open. Any status to any other, so a dismissal or an invite can be undone |
 
-For the browser check, run `relay/scripts/fake-clerk.mjs <fixture-dir> <port> <relay-origin>`
-and run this relay on loopback with its `relay.env`. Omit the staging custom-domain
-route from the local Wrangler config so the loopback request keeps its own origin.
-From the repo root run
-`node dev/sharedItem.check.mjs <relay-origin> <fixture-dir>`. It creates a synthetic
-room, checks both visibilities, what the sign-in tab offers once signed in, the join prompt that Post opens for a reader who
+For the browser check, run `npm run test:shared-item` here, after `npm ci` in the repo root and in
+this folder. It runs `dev/sharedItem.check.mjs` against this relay on loopback with
+`relay/scripts/fake-clerk.mjs`, on free ports and with a copy of `wrangler.toml` that leaves out the
+staging custom domain, so the loopback request keeps its own origin. It stops what it started and
+deletes its files when it ends, and keeps the screenshots (`YOKE_SCREENSHOTS` names their folder).
+The check creates a synthetic room, checks both visibilities, what the sign-in tab offers once signed in, the join prompt that Post opens for a reader who
 isn't a member, Request to join from that prompt and from a members-only item (recorded once for
 the host, then shown as already asked), and revocation in Chromium, and deletes the room.
 
