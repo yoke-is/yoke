@@ -118,20 +118,7 @@ pub fn list(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
 /// The tracker decides readiness, including deferrals and dependency state.
 pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bead>> {
     if let Some(store) = TaskStore::for_project(b.store(), &project.id)? {
-        let tasks = store.list()?;
-        let blocked = blocked_tasks(&tasks);
-        return Ok(tasks
-            .iter()
-            .filter(|t| {
-                t.status == "open"
-                    && t.issue_type != "epic"
-                    && t.assignee.as_deref().is_none_or(str::is_empty)
-                    && !t.labels.iter().any(|l| l == "retro" || l == "needs-you")
-                    && !blocked.contains(&t.id)
-                    && clear_to_take(t, &tasks)
-            })
-            .cloned()
-            .collect());
+        return Ok(ready_among(&store.list()?));
     }
     let ready = parse_list(&bd(
         b,
@@ -154,6 +141,23 @@ pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bea
     }
     let open = parse_list(&bd(b, project, &["list", "--json", "--limit", "0"])?)?;
     Ok(without_held(ready, &open))
+}
+
+/// The ready work in a tracker that doesn't say itself what is ready.
+fn ready_among(tasks: &[Bead]) -> Vec<Bead> {
+    let blocked = blocked_tasks(tasks);
+    tasks
+        .iter()
+        .filter(|t| {
+            t.status == "open"
+                && t.issue_type != "epic"
+                && t.assignee.as_deref().is_none_or(str::is_empty)
+                && !t.labels.iter().any(|l| l == "retro" || l == "needs-you")
+                && !blocked.contains(&t.id)
+                && clear_to_take(t, tasks)
+        })
+        .cloned()
+        .collect()
 }
 
 /// `ready` without the tasks that aren't `clear_to_take`, looked up in `open` and in `ready`
@@ -2222,6 +2226,16 @@ mod tests {
             .map(|b| b.id)
             .collect();
         assert_eq!(ids, ["b"]);
+    }
+
+    #[test]
+    fn ready_among_a_projects_tasks_is_a_split_tasks_children_and_not_the_task() {
+        let child = Bead {
+            parent: Some("a".into()),
+            ..task("a.1", "open")
+        };
+        let ready = ready_among(&[task("a", "open"), child.clone(), task("b", "open")]);
+        assert_eq!(ready, [child, task("b", "open")]);
     }
 
     /// bd calls a parent ready, and leaves its blocked child out of the same list.

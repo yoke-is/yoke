@@ -99,8 +99,13 @@ export function claimableNow(b: Bead, byId: Map<string, Bead>, now = Date.now())
   return !isEpic(b) && b.status === "open" && !b.assignee?.trim()
     && !b.labels.some((l) => NOT_CLAIMABLE.includes(l)) && openBlockers(b, byId).length === 0
     && !ancestorWaits(b, byId) && !heldForOneReading(b, byId)
-    && ![...byId.values()].some((c) => c.parent === b.id && c.status !== "closed")
+    && !hasOpenChild(b, byId)
     && !(Date.parse(b.defer_until ?? "") > now);
+}
+
+function hasOpenChild(b: Bead, byId: Map<string, Bead>): boolean {
+  for (const c of byId.values()) if (c.parent === b.id && c.status !== "closed") return true;
+  return false;
 }
 
 /** Whether a bead above `b` (an epic, or a task with child tasks) is labelled one-reading: two
