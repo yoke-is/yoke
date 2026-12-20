@@ -236,5 +236,7 @@ bd prime                # Refresh Beads context
 
 - Use `bd` for all task tracking; do not create markdown TODO lists. The `beads` skill at `.agents/skills/beads/SKILL.md` has the workflow.
 - Run `bd prime` when Beads context is missing or stale.
+- Name a PR or commit in a tracker comment only from what the tool printed: run `git push` and `gh pr create` in calls of their own, stop if either fails, and read the number back (`gh pr list --head BRANCH --json number`) before a comment names it.
+- Run each tracker write (`bd comment`, `bd create`, `bd update`) in a call of its own with its output shown, never silenced and never as a placeholder: a comment can't be edited or deleted, so a hidden write that landed on the wrong bead, or twice, stays. Check that one landed with `bd comments ID --json`, whose text isn't wrapped.
 - Keep durable project facts in Beads via `bd remember` rather than in per-tool memory files, which fragment across accounts; per-operator preferences belong in your harness's own memory.
 - Where `bd` or `bd prime` differs from the rest of this file, this file wins: commits, pushes, pull requests and merges follow How we work above.
