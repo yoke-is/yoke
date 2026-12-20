@@ -54,6 +54,8 @@ the next change.
 - **Net-neutral and net-negative PRs are the goal.** Credit a PR that deletes more than it
   adds and keeps behavior. For a net-positive PR, ask whether a smaller shape gives the same
   result, and name it.
+- **A redaction says what it still shows.** Before proposing or taking one, name what the redacted value still reveals.
+  Stripping an address's domain (`n.replace(/@\S+$/, '')`) still writes its local part, often the person's full name or handle; a neutral label hides it.
 
 Frame scope findings as questions that name the cost ("this adds a branch for a case
 nobody has hit; drop it?"). A finding that says "add X" without naming what breaks today
