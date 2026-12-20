@@ -4,7 +4,7 @@ import { ASKED_AGAIN_CHECK, inviteMade, inviteState, inviteTitle, joinedText, li
 describe("share logic", () => {
   it("offers the four roles, most access first, and says what a Team lead can do", () => {
     expect(ROLE_CARDS.map((c) => c.role)).toEqual(["owner", "lead", "collaborator", "viewer"]);
-    expect(ROLE_CARDS[1]).toEqual({ role: "lead", label: "Team lead", can: "Can add and delete, not what an Owner made" });
+    expect(ROLE_CARDS[1]).toEqual({ role: "lead", label: "Team lead", can: "Can add and invite, not as Owner" });
   });
   it("finds a role's link, and none before the list is read", () => {
     const l = { id: "a", role: "viewer" as const, url: "u", created: 0, joined: 0 };
