@@ -685,8 +685,9 @@ fn the_node_pings_and_drops_a_silent_client() {
 /// inherited in `leaked.txt`; then waits for ever.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 [ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
-printf '%s\n' "$@" > args.txt
+printf '%s\n' "$@" > args.tmp && mv args.tmp args.txt
 ask() { printf '%s\n' "$1" >&3; read -r line <&3; printf '%s\n' "$line" >> answers.txt; }
+# fake_claude_args_are_never_read_half_written relies on this branch ending when the socket isn't there.
 if [ -f sock.txt ]; then
   perl -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1;
     print $s qq({"request":"c0","method":"connect","versions":[1,1]}\n{"request":"r1","method":"node.status"}\n);
@@ -737,6 +738,49 @@ impl Drop for EndAgents {
                 super::tree::end(pid, Some(a.tag()), Duration::ZERO);
             }
         }
+    }
+}
+
+#[test]
+fn fake_claude_args_are_never_read_half_written() {
+    // A shell's printf writes each line on its own, so a reader that waits only for a final
+    // newline could take the first lines of args.txt for all of it.
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("claude");
+    fs::write(&script, FAKE_CLAUDE).unwrap();
+    // A socket that isn't there sends the fake down its shortest branch, which exits.
+    fs::write(
+        dir.path().join("sock.txt"),
+        dir.path().join("none").to_str().unwrap(),
+    )
+    .unwrap();
+    let args: Vec<String> = (0..60).map(|i| format!("--arg{i}")).collect();
+    for _ in 0..20 {
+        let _ = fs::remove_file(dir.path().join("args.txt"));
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg(&script)
+            .args(&args)
+            .current_dir(dir.path())
+            .spawn()
+            .unwrap();
+        let mut seen = Vec::new();
+        let until = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > until {
+                child.kill().unwrap();
+                panic!("the fake claude didn't exit");
+            }
+            if let Ok(s) = fs::read_to_string(dir.path().join("args.txt")) {
+                if s.ends_with('\n') {
+                    seen.push(s);
+                }
+            }
+            std::thread::yield_now();
+        }
+        let all = fs::read_to_string(dir.path().join("args.txt")).unwrap();
+        assert_eq!(all.lines().count(), args.len());
+        let half = seen.iter().filter(|s| **s != all).count();
+        assert_eq!(half, 0, "reads of a half-written args.txt");
     }
 }
 
