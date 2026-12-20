@@ -9,7 +9,7 @@ import { readAloudSection } from "./readAloudSettings";
 import "./settings.css";
 import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
-import type { UiError } from "./logic";
+import { plainSentence, plainWords } from "./logic";
 import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
@@ -105,7 +105,6 @@ function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
 /** The yoke.is docs section on who answers for agent work and what YOLO means. */
 const AUTONOMY_DOCS_URL = "https://yoke.is/docs/agents#accountability";
 
-const msg = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
 
 let view: HTMLElement | null = null;
 let removeScrollListener: (() => void) | null = null;
@@ -229,7 +228,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     try {
       data = await call<SettingsData>("get_settings");
     } catch (e) {
-      status = `Can't load settings: ${msg(e)}`;
+      status = `Can't load settings: ${plainWords(call, e, { from: "Yoke", failed: "something went wrong." })}`;
     }
     settingsLoaded = true;
     beforeDraw?.();
@@ -241,7 +240,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       await fn();
       status = done;
     } catch (e) {
-      status = msg(e);
+      status = plainSentence(call, e, { from: "Yoke", failed: "Yoke couldn't save that." });
     }
     await load(beforeDraw);
   };

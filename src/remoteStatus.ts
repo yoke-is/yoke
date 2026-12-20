@@ -1,4 +1,4 @@
-import { isRemote, isRemoteAgent, isUnreachable, problemDetail, type KitchenStatus, type Project, type UiError } from "./logic";
+import { isRemote, isRemoteAgent, isUnreachable, problemDetail, SSH_KEY_PROBLEM, SSH_LOGIN_REFUSED, type KitchenStatus, type Project, type UiError } from "./logic";
 
 const KEY = "yoke.remote-last-seen";
 const seen = new Map<string, number>();
@@ -41,8 +41,8 @@ export function remoteProblem(p: Project, st: KitchenStatus | UiError | "loading
     if (st.kind === "unreachable") {
       if (/host key verification failed|remote host identification has changed|no .+ host key is known|possible dns spoofing|couldn't confirm that the Mac answering/i.test(st.message)) return { label: "Mac identity unverified", action: `Verify the identity of ${where} before reconnecting.`, help: "identity", ...(HAS_CODE.test(st.message) ? { detail: problemDetail(p.kitchen.host, st.message) } : {}) };
       if (/(?:permission denied|operation not permitted)\s*\(os error (?:1|13)\)/i.test(st.message)) return { label: "Local access needs attention", action: "Check SSH setup on this Mac.", help: "local" };
-      if (/load key\b|bad (?:owner|permissions)|unprotected private key file|are too open|sign_and_send_pubkey: signing failed|no such identity|identity file .+ not accessible/i.test(st.message)) return { label: "SSH access unavailable", action: "Check SSH access on this Mac.", help: "local" };
-      if (/permission denied\s*\([a-z][a-z0-9@._-]*(?:,[a-z][a-z0-9@._-]*)*\)|permission denied, please try again|too many authentication failures|authentication failed/i.test(st.message)) return { label: "Connection needs attention", action: `Check Remote Login access on ${where}.`, help: "login" };
+      if (SSH_KEY_PROBLEM.test(st.message)) return { label: "SSH access unavailable", action: "Check SSH access on this Mac.", help: "local" };
+      if (SSH_LOGIN_REFUSED.test(st.message)) return { label: "Connection needs attention", action: `Check Remote Login access on ${where}.`, help: "login" };
     }
     if (isUnreachable(st)) {
       if (/connection refused/i.test(st.message)) return { label: "Connection unavailable", action: `Check Remote Login on ${where}.` };

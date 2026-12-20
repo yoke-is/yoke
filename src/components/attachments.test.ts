@@ -236,7 +236,7 @@ describe("composer attachments", () => {
       await flush();
       expect(dialog()).not.toBeNull();
       expect(destroy).not.toHaveBeenCalled();
-      expect(dialog()!.querySelector(".draw-status")!.textContent).toBe("Couldn't attach the drawing: Couldn't reach imac.");
+      expect(dialog()!.querySelector(".draw-status")!.textContent).toBe("Couldn't attach the drawing: couldn't reach the project's Mac. Try again once it's reachable.");
       expect(btn("Done").disabled).toBe(false);
       expect(document.querySelector(".attach-strip img.attach-thumb")).toBeNull();
       // The picture is already on this Mac: trying again attaches it, without saving another.

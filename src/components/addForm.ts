@@ -1,9 +1,9 @@
 import { projectStorage } from "./projectStorage";
 import { open } from "@tauri-apps/plugin-dialog";
-import { addProject, setMode } from "../app";
+import { addProject, call, setMode } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { isRemote, validateNewProject } from "../logic";
+import { isRemote, plainSentence, validateNewProject } from "../logic";
 
 export function addForm(): HTMLElement {
   const name = h("input", { name: "name", placeholder: "Project name" });
@@ -82,7 +82,11 @@ export function addForm(): HTMLElement {
     busy(true);
     const err = await addProject(f, () => form.isConnected);
     busy(false);
-    if (err) errors.replaceChildren(h("li", {}, err.message));
+    if (!err) return;
+    // A Mac nobody has confirmed: the steps name the command to run, which only the error knows.
+    const steps = /If it is, connect once in Terminal .*? then try again\./.exec(err.message)?.[0];
+    const words = plainSentence(call, err, { from: "that Mac", failed: "Yoke couldn't set it up.", ...(steps ? { unconfirmed: steps } : {}) });
+    errors.replaceChildren(h("li", {}, words));
   });
   return form;
 }

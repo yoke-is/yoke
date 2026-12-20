@@ -11,8 +11,7 @@ import { call, render, state } from "../app";
 import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
 import { blobToBase64, PNG_URL, toBase64 } from "../base64";
 import { button, h } from "../dom";
-import type { Project } from "../logic";
-import type { UiError } from "../logic";
+import { plainWords, type Project, type UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
 import { isGuestIn, roleIn } from "../role";
@@ -25,6 +24,7 @@ interface Note {
   text: string;
 }
 const notes = new Map<string, Note>();
+const why = (e: unknown) => plainWords(call, e, { from: "the project's Mac", failed: "something went wrong." });
 const DENIED = "Turn on Screen Recording for Yoke, then reopen Yoke.";
 
 const attached = (id: string) => files.get(id) ?? [];
@@ -69,8 +69,7 @@ function keepAttachment(p: Project, attachment: DraftAttachment) {
 }
 
 function attachError(p: Project, error: unknown) {
-  const detail = (error as Partial<UiError> | null)?.message;
-  notes.set(p.id, { kind: "error", text: detail ? `Couldn't attach that: ${detail}` : "Couldn't attach that file." });
+  notes.set(p.id, { kind: "error", text: `Couldn't attach that: ${why(error)}` });
   render();
 }
 
@@ -186,7 +185,7 @@ async function capture(p: Project) {
     // Without the permission macOS hands back the desktop picture; the backend threw it away.
     notes.set(
       p.id,
-      err.kind === "screen-denied" ? { kind: "denied", text: DENIED } : { kind: "error", text: err.kind === "stopped" ? err.message : `Couldn't take a screenshot: ${err.message}` },
+      err.kind === "screen-denied" ? { kind: "denied", text: DENIED } : { kind: "error", text: err.kind === "stopped" ? err.message : `Couldn't take a screenshot: ${why(err)}` },
     );
     render();
   }
@@ -329,7 +328,7 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
       busy = false;
       done.disabled = !drawn;
       cancel.disabled = false;
-      status.textContent = `Couldn't attach the drawing: ${(e as UiError).message ?? String(e)}`;
+      status.textContent = `Couldn't attach the drawing: ${why(e)}`;
     }
   }
   document.addEventListener("keydown", onKey, true);
@@ -343,7 +342,7 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
     if (start !== undefined) changed(false);
     return start !== undefined;
   } catch (e) {
-    status.textContent = `Couldn't open the canvas: ${(e as Error).message ?? String(e)}`;
+    status.textContent = `Couldn't open the canvas: ${why(e)}`;
     return false;
   }
 }
