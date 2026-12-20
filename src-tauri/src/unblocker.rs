@@ -65,8 +65,8 @@ struct Review {
     /// before reviews left the Concierge, which is where that one went.
     #[serde(default)]
     reviewer: Option<String>,
-    /// When a review last found no reviewer to take it. Until `MIN_REVIEW_INTERVAL` later, the
-    /// project's tracker and agents aren't read again.
+    /// When a review last found no reviewer to take it. Until `MIN_REVIEW_INTERVAL` later (a
+    /// sweep's `SWEEP_INTERVAL`), the project's tracker and agents aren't read again.
     #[serde(default)]
     no_reviewer_at: u64,
     /// The unblocker generation that dispatched `pending`; a Stop moves to a new one. Not
@@ -340,7 +340,12 @@ fn step(port: &impl Port, state: &mut State, p: &Project, now: u64) -> Result<()
         *state = next;
     }
     let last = state.projects.get(&p.id).cloned().unwrap_or_default();
-    if last.no_reviewer_at > 0 && now.saturating_sub(last.no_reviewer_at) < MIN_REVIEW_INTERVAL {
+    let wait = if sweep {
+        SWEEP_INTERVAL
+    } else {
+        MIN_REVIEW_INTERVAL
+    };
+    if last.no_reviewer_at > 0 && now.saturating_sub(last.no_reviewer_at) < wait {
         return Ok(());
     }
     let elapsed = now.saturating_sub(last.at);
@@ -481,7 +486,7 @@ fn pick_reviewer(agents: &[crate::bridge::AgentState]) -> Option<String> {
         .or_else(|| {
             agents.iter().find(|a| {
                 a.role == "reviewer"
-                    && matches!(a.state.as_str(), "busy" | "active")
+                    && a.state == "busy"
                     && a.queued.unwrap_or(0) <= 1
                     && a.paused.is_none()
                     && a.blocked.is_none()
@@ -948,16 +953,16 @@ mod tests {
     }
 
     #[test]
-    fn a_sweep_without_a_reviewer_reads_the_tracker_once_in_five_minutes() {
+    fn a_sweep_without_a_reviewer_reads_the_tracker_once_in_fifteen_minutes() {
         let port = fake(vec![task("t-1", "open", &["needs-you"])]);
         port.sweep.set(true);
         *port.reviewer.borrow_mut() = None;
         let mut state = State::default();
-        for minute in 0..5 {
+        for minute in 0..15 {
             step(&port, &mut state, &project(), 1_000 + minute * 60_000).unwrap();
         }
         assert_eq!(port.assignment_checks.get(), 1);
-        step(&port, &mut state, &project(), 1_000 + 5 * 60_000).unwrap();
+        step(&port, &mut state, &project(), 1_000 + 15 * 60_000).unwrap();
         assert_eq!(port.assignment_checks.get(), 2);
         assert!(port.sent.borrow().is_empty());
     }
