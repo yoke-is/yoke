@@ -217,6 +217,7 @@ pub(crate) fn change_memory(store: &Store, id: &str, choice: MemoryChoice) -> Re
                 },
             )
         },
+        before == Memories::MemoryStack && to == Memories::MemoryStack,
     )
 }
 

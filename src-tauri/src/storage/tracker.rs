@@ -181,6 +181,7 @@ pub(crate) fn switch(
                 },
             )
         },
+        false,
     )?;
     Ok(to)
 }

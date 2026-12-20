@@ -736,6 +736,7 @@ async fn set_environment(
                 })
             },
             |_, save| Ok(save()?),
+            false,
         )?)
     })
     .await

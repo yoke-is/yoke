@@ -422,6 +422,11 @@ fn memory_provider_matrix_guards_connect_rekey_and_disconnect() {
     assert!(file.contains("memory_changes"));
     assert!(file.contains("memorystack"));
     assert!(!file.contains("fixture"));
+    // A re-key logs its own entry even though the provider enum is unchanged.
+    store.change_storage("stacked", Ok, |_, save| Ok(save()?), true).unwrap();
+    let text = std::fs::read_to_string(dir.path().join("projects.json")).unwrap();
+    let logged: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(logged["memory_changes"]["stacked"].as_array().unwrap().len(), 2);
     // A window that still believes the old provider is refused.
     assert!(store
         .with_memory::<()>("stacked", Memories::MemoryStack, || panic!(

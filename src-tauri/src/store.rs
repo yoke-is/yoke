@@ -506,6 +506,9 @@ impl Store {
             crate::storage::Plan,
             &dyn Fn() -> io::Result<()>,
         ) -> crate::bridge::Result<()>,
+        // A re-key replaces a memory credential without changing the provider;
+        // it still gets a memory_changes entry in the same atomic write.
+        memory_rekey: bool,
     ) -> crate::bridge::Result<()> {
         let _guard = self.lock();
         let mut file = self.load_projects_file()?.unwrap_or_default();
@@ -538,7 +541,7 @@ impl Store {
                     to,
                 });
         }
-        if old.memories != plan.memories {
+        if old.memories != plan.memories || memory_rekey {
             file.memory_changes
                 .entry(id.to_owned())
                 .or_default()
