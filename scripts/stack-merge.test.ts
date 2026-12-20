@@ -76,6 +76,43 @@ it("merges main after the base PR squash-merged, keeping only the stack's own ed
   }
 });
 
+it("re-merges a file git merged with no conflict but with the base PR's lines twice", () => {
+  const dir = mkdtempSync(join(tmpdir(), "stack-merge-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env }).trim();
+  const commit = (data: string) => {
+    writeFileSync(join(dir, "notes.md"), data);
+    git("add", "notes.md");
+    git("commit", "-qm", "fixture");
+    return git("rev-parse", "HEAD");
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    commit(lines("- A", "", "- C"));
+    git("switch", "-qc", "base");
+    const baseHead = commit(lines("- A", "", "- B", "", "- C"));
+    git("switch", "-qc", "stack");
+    commit(lines("- A", "- S", "", "- B", "", "- C"));
+    git("switch", "-q", "main");
+    git("merge", "-q", "--squash", "base");
+    git("commit", "-qm", "base PR (squashed)");
+    commit(lines("- A", "", "- B", "", "- C", "- X", ""));
+    git("switch", "-q", "stack");
+
+    // A plain merge sees two separate inserts of the bullet and keeps both, with no conflict.
+    git("merge", "-q", "--no-edit", "main");
+    expect(readFileSync(join(dir, "notes.md"), "utf8")).toBe(lines("- A", "- S", "", "- B", "", "- B", "", "- C", "- X", ""));
+    git("reset", "-q", "--hard", "HEAD^");
+
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.stdout).toContain("re-merged against the base PR's head: notes.md");
+    expect(run.status).toBe(0);
+    expect(readFileSync(join(dir, "notes.md"), "utf8")).toBe(lines("- A", "- S", "", "- B", "", "- C", "- X", ""));
+    expect(git("status", "--porcelain")).toBe("");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it("leaves a line both the stack and another PR changed for a person, and says so", () => {
   const { dir, git, baseHead } = fixture({
     "board.ts": lines("top", "fn() {", "  a, reviewed", "  x", "  b, theirs", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom"),
