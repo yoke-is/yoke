@@ -1260,10 +1260,13 @@ pub struct HostRoom {
     /// None until a `hello` names it: then everything counts as backlog. The relay sends
     /// `hello` before a connection's replay, so it always comes first.
     backlog_until: Option<u64>,
-    /// How many removals, Admits and returnees' leaves this app has seen since it opened the
-    /// room: a member list read without the room held counts someone as back only if none came
-    /// in between.
-    removals: u64,
+    /// How many removals, Admits, returnees' leaves and new members this app has seen since it
+    /// opened the room: a member list read without the room held counts someone as back only if
+    /// none came in between.
+    changes: u64,
+    /// The count of `changes` each member was added at, since the room opened: a list read
+    /// before that can't have listed them.
+    added: std::collections::HashMap<String, u64>,
     /// People let in whose leave came while the member list couldn't be read: until a list
     /// read with no removal racing it says whether they are still in, their messages wait.
     unchecked_leaves: Vec<String>,
@@ -1343,7 +1346,8 @@ impl HostRoom {
             cursors: Vec::new(),
             cursor_at: std::collections::HashMap::new(),
             backlog_until: None,
-            removals: 0,
+            changes: 0,
+            added: std::collections::HashMap::new(),
             unchecked_leaves: Vec::new(),
             offered: std::collections::HashMap::new(),
             store_dir: app_dir.to_path_buf(),
@@ -3302,7 +3306,7 @@ impl HostRoom {
         }
     }
 
-    /// Take in the relay's member list: new members (not admitted) and names.
+    /// Take in the relay's member list: new members (not admitted), names, and who stopped waiting.
     pub fn refresh(&mut self, members: &dyn Members) -> Result<(), String> {
         self.merge(members.list()?);
         self.resend_removals(members);
@@ -3375,28 +3379,46 @@ impl HostRoom {
 
     /// Take in a member list read from the relay.
     pub fn merge(&mut self, list: Vec<Member>) {
-        self.merge_read(list, self.removals);
+        self.merge_read(list, self.changes);
     }
 
-    /// How many removals this app has made, for `merge_read`.
-    pub fn removals(&self) -> u64 {
-        self.removals
+    /// How many changes to the members this app has seen, for `merge_read`.
+    pub fn changes(&self) -> u64 {
+        self.changes
     }
 
-    /// Take in a member list read without the room held, after `removals()` gave `before`. A
-    /// removal since then may postdate the read, so the list's word that someone is back waits
+    /// Take in a member list read without the room held, after `changes()` gave `before`. A
+    /// change since then may postdate the read, so the list's word that someone is back waits
     /// for the next one. Someone listed after a removal the relay never recorded is back too: it
     /// took them off its list then, and marks as `returning` only those whose removal it recorded.
     /// Someone it lists as waiting waits here too: a leave this Mac missed, and a single-use
     /// invite since, left them let in here alone.
+    ///
+    /// The list also says who is no longer in. Someone waiting whom it doesn't name left, though
+    /// the frame saying so may have aged out while the host was away. Someone let in whose leave
+    /// came while no list could be read (`unchecked_leaves`) left unless it names them as let in;
+    /// that waits for a list no change raced. Either way a list can't have named someone added
+    /// since it was read. Anyone else let in stays until the host removes them.
     pub fn merge_read(&mut self, list: Vec<Member>, before: u64) {
-        let fresh = self.removals == before;
-        if fresh {
-            for id in std::mem::take(&mut self.unchecked_leaves) {
-                if !list.iter().any(|m| m.id == id && m.admitted) {
-                    self.gone(&id);
-                }
+        let fresh = self.changes == before;
+        let out = |m: &Member| {
+            let named = list.iter().find(|l| l.id == m.id);
+            if fresh && self.unchecked_leaves.contains(&m.id) {
+                !named.is_some_and(|l| l.admitted)
+            } else {
+                !m.admitted && named.is_none()
             }
+        };
+        let gone: Vec<String> = (self.room.members.iter())
+            .filter(|m| out(m))
+            .filter(|m| self.added.get(&m.id).is_none_or(|&at| at <= before))
+            .map(|m| m.id.clone())
+            .collect();
+        if fresh {
+            self.unchecked_leaves.clear();
+        }
+        for id in gone {
+            self.gone(&id);
         }
         for m in list {
             let unrecorded =
@@ -3780,15 +3802,19 @@ impl HostRoom {
                 }
                 x.role = role;
             }
-            None => self.room.members.push(Member {
-                id: id.into(),
-                name: name.clone(),
-                photo,
-                admitted: false,
-                role,
-                returning: false,
-                asked_again: false,
-            }),
+            None => {
+                self.changes += 1;
+                self.added.insert(id.into(), self.changes);
+                self.room.members.push(Member {
+                    id: id.into(),
+                    name: name.clone(),
+                    photo,
+                    admitted: false,
+                    role,
+                    returning: false,
+                    asked_again: false,
+                })
+            }
         }
         if let Some((old, admitted)) = old.filter(|(old, _)| !old.eq_ignore_ascii_case(&name)) {
             if admitted && !old.is_empty() {
@@ -3893,7 +3919,7 @@ impl HostRoom {
         self.room.returned.retain(|r| r != member);
         self.room.revoked.retain(|r| r != member);
         self.room.recorded.retain(|r| r != member);
-        self.removals += 1;
+        self.changes += 1;
         if self.member(member).is_none() {
             if let Err(e) = self.refresh(members) {
                 return (Vec::new(), Err(e));
@@ -4491,12 +4517,13 @@ impl HostRoom {
         if self.room.returned.iter().any(|r| r == id) {
             self.room.returned.retain(|r| r != id);
             self.room.revoked.push(id.into());
-            self.removals += 1;
+            self.changes += 1;
         }
         self.room.members.retain(|m| m.id != id);
         self.room.held.retain(|h| h.member != id);
         self.room.asking.retain(|h| h.member != id);
         self.room.key_asks.remove(id);
+        self.added.remove(id);
     }
 
     /// The host's name for the project's audit log, as `config.json` has it.
@@ -4527,7 +4554,7 @@ impl HostRoom {
         let recorded = said?;
         let by = owner.map_or_else(|| self.host_label(), |o| self.name_of(o));
         self.withdraw_held(member, Some(&by));
-        self.removals += 1;
+        self.changes += 1;
         self.room.revoked.push(member.into());
         self.room.recorded.retain(|r| r != member);
         if recorded {
@@ -4536,6 +4563,7 @@ impl HostRoom {
         self.room.returned.retain(|r| r != member);
         self.room.members.retain(|m| m.id != member);
         self.room.held.retain(|h| h.member != member);
+        self.added.remove(member);
         self.room.asking.retain(|h| h.member != member);
         self.room.key_asks.remove(member);
         self.persist();
@@ -9058,7 +9086,7 @@ pub(crate) mod tests {
         let mut h = admitted(d.path(), &sous);
         // The leave frame aged out while the Mac was off; the list read on reconnect is all
         // there is.
-        let before = h.removals();
+        let before = h.changes();
         h.merge_read(m1_waiting().0, before);
         assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
         let out = h.on_frame(
@@ -9076,7 +9104,7 @@ pub(crate) mod tests {
         let sous = FakeSous::default();
         let mut h = host_room(d.path());
         h.refresh(&m1_waiting()).unwrap();
-        let before = h.removals();
+        let before = h.changes();
         h.admit("m1", &sous, &sam()).1.unwrap();
         h.merge_read(m1_waiting().0, before);
         assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && m.admitted));
@@ -9258,6 +9286,64 @@ pub(crate) mod tests {
         h.on_frame(joined(2, "m9", "l0", "reusable"), &sous, &sam());
         assert!(matches!(h.member("m8"), Some(m) if !m.admitted));
         assert!(matches!(h.member("m9"), Some(m) if !m.admitted));
+    }
+
+    #[test]
+    fn a_waiting_guest_the_relay_no_longer_lists_is_no_longer_waiting() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let none = FakeMembers(vec![]);
+        let joined = r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m8","name":"Ada"}"#;
+        h.on_frame(relay_frame(joined), &sous, &none);
+        h.on_frame(
+            send(&h, 2, "m8", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &none,
+        );
+        // Someone the relay doesn't list yet: what they sent waits for them.
+        h.on_frame(
+            send(&h, 3, "m3", "c2", serde_json::json!({"text": "early"})),
+            &sous,
+            &none,
+        );
+        h.room.asking.push(Held {
+            member: "m8".into(),
+            ..h.room.held[0].clone()
+        });
+        h.room.key_asks.insert(
+            "m8".into(),
+            KeyAsk {
+                pk: "pk".into(),
+                token: "t".into(),
+            },
+        );
+        assert_eq!((h.room.members.len(), h.room.held.len()), (2, 2));
+        // Ada left while the host was away, longer than the relay keeps the frame that said so.
+        h.merge(sam().list().unwrap());
+        let ids = |h: &HostRoom| {
+            h.room
+                .members
+                .iter()
+                .map(|m| m.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&h), ["m1"]);
+        let held: Vec<_> = h.room.held.iter().map(|x| x.member.as_str()).collect();
+        assert_eq!(held, ["m3"]);
+        assert!(h.room.asking.is_empty() && h.room.key_asks.is_empty());
+        assert_eq!(
+            ids(&HostRoom::load(d.path(), "P").unwrap().unwrap()),
+            ["m1"]
+        );
+        // Someone admitted stays until the host removes them, listed or not.
+        h.merge(vec![Member {
+            id: "m2".into(),
+            name: "Rae".into(),
+            ..Default::default()
+        }]);
+        assert_eq!(ids(&h), ["m1", "m2"]);
+        assert!(h.room.members[0].admitted);
     }
 
     #[test]
@@ -9649,10 +9735,10 @@ pub(crate) mod tests {
         let mut h = HostRoom::load(d.path(), "P").unwrap().unwrap();
         let new = Recording::new(true, vec![owner.clone()]);
         // A list read before a removal made since says nothing about who is back.
-        h.merge_read(vec![owner.clone()], h.removals() + 1);
+        h.merge_read(vec![owner.clone()], h.changes() + 1);
         assert!(h.room.members.is_empty());
         // The read on connecting, then the first refresh.
-        h.merge_read(vec![owner], h.removals());
+        h.merge_read(vec![owner], h.changes());
         h.refresh(&new).unwrap();
         assert_eq!(*new.asked.borrow(), ["gone"], "only who is still out");
         assert!(
@@ -9702,7 +9788,12 @@ pub(crate) mod tests {
         // While everything is stopped, nothing goes.
         let stopped = d.path().join(crate::stop::FILE);
         std::fs::write(&stopped, "{}").unwrap();
-        let new = Recording::new(true, Vec::new());
+        // m3 still waits on the new relay: a list without them would mean they left.
+        let m3_waiting = Member {
+            id: "m3".into(),
+            ..Default::default()
+        };
+        let new = Recording::new(true, vec![m3_waiting]);
         h.refresh(&new).unwrap();
         assert!(new.asked.borrow().is_empty());
         std::fs::remove_file(&stopped).unwrap();
@@ -10164,7 +10255,7 @@ pub(crate) mod tests {
         let mut h = admitted(d.path(), &sous);
         h.revoke("m1", &sam()).unwrap();
         h.refresh(&sam_back()).unwrap();
-        let before = h.removals();
+        let before = h.changes();
         h.admit("m1", &sous, &sam_back()).1.unwrap();
         h.merge_read(sam_back().0, before);
         assert!(h.room.members[0].admitted && h.room.returned.is_empty());
@@ -10185,7 +10276,7 @@ pub(crate) mod tests {
         assert!(h.room.members.is_empty() && h.room.returned.is_empty());
         assert_eq!(h.room.revoked, vec!["m1"]);
         // A list read from before they left can't bring them back.
-        let before = h.removals() - 1;
+        let before = h.changes() - 1;
         h.merge_read(sam_back().0, before);
         assert!(h.room.members.is_empty() && h.room.revoked == vec!["m1"]);
     }
@@ -10220,15 +10311,79 @@ pub(crate) mod tests {
         )
         .unwrap();
         // Read without the room held; the host removes them before it is taken in.
-        let before = h.removals();
+        let before = h.changes();
         h.revoke("m1", &sam()).unwrap();
         h.merge_read(vec![back.clone()], before);
         assert!(h.room.members.is_empty());
         assert_eq!(h.room.revoked, vec!["m1"]);
         // A read after the removal counts.
-        let before = h.removals();
+        let before = h.changes();
         h.merge_read(vec![back], before);
         assert!(matches!(&h.room.members[..], [m] if m.id == "m1" && !m.admitted));
+    }
+
+    #[test]
+    fn a_list_read_before_someone_joined_doesnt_drop_them() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let ada = Member {
+            id: "m9".into(),
+            name: "Ada".into(),
+            ..Default::default()
+        };
+        // Read without the room held; meanwhile a Refresh takes in a newer list that has Ada,
+        // and she sends something while she waits.
+        let before = h.changes();
+        h.merge(vec![sam().0[0].clone(), ada.clone()]);
+        h.on_frame(
+            send(&h, 1, "m9", "c1", serde_json::json!({"text": "hi"})),
+            &sous,
+            &FakeMembers(vec![sam().0[0].clone(), ada.clone()]),
+        );
+        h.merge_read(sam().0, before);
+        let ids: Vec<_> = h.room.members.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["m1", "m9"]);
+        assert_eq!(h.room.held.len(), 1);
+        // A list read after she joined that no longer has her: she stopped waiting.
+        let before = h.changes();
+        h.merge_read(sam().0, before);
+        assert!(matches!(&h.room.members[..], [m] if m.id == "m1"));
+        assert!(h.room.held.is_empty());
+    }
+
+    #[test]
+    fn a_returnee_the_list_no_longer_has_is_removed_again_and_others_still_come_back() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let rae = Member {
+            id: "m2".into(),
+            name: "Rae".into(),
+            ..Default::default()
+        };
+        h.merge(vec![sam().0[0].clone(), rae.clone()]);
+        h.admit("m2", &sous, &FakeMembers(vec![rae.clone()]))
+            .1
+            .unwrap();
+        h.revoke("m1", &sam()).unwrap();
+        h.revoke("m2", &sam()).unwrap();
+        h.refresh(&sam_back()).unwrap();
+        assert_eq!(h.room.returned, vec!["m1"]);
+        // Sam's invite lapsed while the host was away; Rae came back through hers.
+        let before = h.changes();
+        h.merge_read(
+            vec![Member {
+                returning: true,
+                ..rae
+            }],
+            before,
+        );
+        let ids: Vec<_> = h.room.members.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["m2"]);
+        assert!(!h.room.members[0].admitted);
+        assert_eq!(h.room.returned, vec!["m2"]);
+        assert_eq!(h.room.revoked, vec!["m1"]);
     }
 
     #[test]
@@ -11532,7 +11687,7 @@ pub(crate) mod tests {
             {"id": "m2", "name": "Bo", "role": "collaborator", "admitted": false, "asked_again": true},
         ]))
         .unwrap();
-        h.merge_read(listed, h.removals);
+        h.merge_read(listed, h.changes);
         assert!(h.room.members[0].asked_again);
         assert!(!h.member("m2").unwrap().asked_again);
         h.admit("m1", &sous, &sam()).1.unwrap();
