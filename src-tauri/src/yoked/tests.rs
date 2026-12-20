@@ -3717,6 +3717,36 @@ fn a_start_that_breaks_is_still_answered() {
 }
 
 #[test]
+fn a_call_whose_id_isnt_a_request_id_is_refused_before_it_starts_anything() {
+    let (go, wait) = std::sync::mpsc::channel();
+    let served = super::agents::Served::new(
+        a_concierge("c1"),
+        Arc::new(SlowStarts {
+            go: Mutex::new(wait),
+            panics: true,
+        }),
+    );
+    let params = json!({"name": "h", "prompt": "p"})
+        .as_object()
+        .unwrap()
+        .clone();
+    // A stdio call's id becomes part of the new agent's id, and so of its folder's path.
+    for id in ["../../../../ESCAPED", "", &"a".repeat(65)] {
+        assert_eq!(
+            served.handle(id.into(), "start_agent".into(), params.clone(), |_| {
+                panic!("answered later")
+            }),
+            Some(Message::error(
+                id,
+                "an id is 1 to 64 of A-Z, a-z, 0-9, _ and -"
+            )),
+            "{id}"
+        );
+    }
+    drop(go);
+}
+
+#[test]
 fn only_a_concierge_that_may_start_agents_is_offered_the_tool() {
     use super::agents::{tools_for, Role};
     use crate::risk::Autonomy;

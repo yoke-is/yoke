@@ -671,6 +671,14 @@ impl Served {
         params: Map<String, Value>,
         later: impl FnOnce(Message) + Send + 'static,
     ) -> Option<Message> {
+        // fd 3 checks this when it parses a request; a call over stdio comes with the id Claude
+        // Code gave it, which becomes part of a started agent's id and so of its folder's path.
+        if !contract::valid_id(&id) {
+            return Some(Message::error(
+                &id,
+                "an id is 1 to 64 of A-Z, a-z, 0-9, _ and -",
+            ));
+        }
         if method == "start_agent" {
             use std::sync::atomic::Ordering;
             if self.starting.fetch_add(1, Ordering::SeqCst) >= STARTS_AT_ONCE {
