@@ -191,6 +191,11 @@ input, select { font: inherit; color: inherit; }
 .signin .actions { gap: 8px; }
 .btn.danger { color: var(--danger); box-shadow: inset 0 0 0 1px #e3b9b3; }
 .btn.danger:disabled { opacity: 0.55; }
+/* Every project stays in view of the choice: the list scrolls, the buttons under it don't. */
+.lost-projects ul { max-height: 38vh; overflow-y: auto; margin: 0 0 12px; padding: 0; list-style: none; border-top: 1px solid var(--rule); }
+.lost-projects li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.lost-projects .lost-name { flex: 1 1 10rem; min-width: 0; display: grid; overflow-wrap: anywhere; font-size: 12.5px; }
+.lost-projects li p { flex-basis: 100%; margin: 0; font-size: 12px; overflow-wrap: anywhere; }
 .account-confirm .confirm { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; font-size: 12.5px; line-height: 1.45; }
 .account-confirm .confirm input { flex: none; margin: 2px 0 0; accent-color: var(--amber); }
 .profile-photo { display: flex; align-items: center; gap: 12px; margin: 4px 0 14px; }
@@ -362,9 +367,9 @@ input, select { font: inherit; color: inherit; }
 .dialog .hire .actions { justify-content: flex-end; }
 .dialog .hire .account-pick { display: grid; gap: 8px; }
 .dialog .hire select { width: 100%; min-width: 0; font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
-.dialog .hire .signin { display: grid; gap: 8px; }
-.dialog .hire .signin:empty { display: none; }
-.dialog .hire .signin p { margin: 0; }
+.dialog .hire .signin, .accounts .account .signin { display: grid; gap: 8px; }
+.dialog .hire .signin:empty, .accounts .account .signin:empty { display: none; }
+.dialog .hire .signin p, .accounts .account .signin p { margin: 0; }
 .dialog .hire .device-code { font: 600 20px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; }
 .dialog .hire-status .notice { margin: 0; }
 .dialog .hire-status .code-chip code { font-size: 12px; }
@@ -507,14 +512,32 @@ input, select { font: inherit; color: inherit; }
 .msg .who .member-avatar { align-self: center; color: var(--ink); font-size: 10px; }
 .msg .who:has(> .review-badge) { gap: 4px; }
 .msg .who:has(> .review-badge) > span { white-space: nowrap; }
-.person-pill-wrap { position: relative; display: inline-flex; }
 .person-pill { padding: 0 2px; border: 0; border-radius: var(--radius-chip); background: none; color: inherit; font: inherit; cursor: pointer; }
-.person-pill:hover, .person-pill[aria-expanded="true"] { background: var(--side); }
-.person-card { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; display: flex; gap: 10px; align-items: center; min-width: 200px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--white); box-shadow: 0 6px 20px rgba(0, 0, 0, .12); }
-.person-card .member-avatar, .msg .who .person-card .member-avatar { width: 40px; height: 40px; font-size: 15px; }
-.person-card > div { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
-.person-card .muted, .msg .who .person-card .muted { font-size: 12px; white-space: nowrap; }
-.person-card .person-message { align-self: flex-start; margin-top: 6px; padding: 3px 10px; font-size: 12px; }
+.person-pill:hover, .person-pill[aria-pressed="true"] { background: var(--side); }
+/* A person's side panel and their People page (personPanel.ts). */
+.person-head { display: flex; gap: 10px; align-items: center; margin: 4px 0 12px; }
+.person-head .member-avatar { width: 40px; height: 40px; font-size: 15px; }
+.person-head > div { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.person-section { margin: 0 0 14px; }
+.person-section > summary, .person-section > h4 { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.person-section > summary { cursor: pointer; list-style: none; }
+.person-section > summary::-webkit-details-marker { display: none; }
+.person-section > summary::before { content: ""; width: 6px; height: 8px; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); transition: transform .15s; }
+.person-section[open] > summary::before { transform: rotate(90deg); }
+.person-count { min-width: 18px; padding: 0 5px; border-radius: var(--radius-control); background: var(--side); color: var(--muted); font-size: 11px; font-weight: 400; text-align: center; font-variant-numeric: tabular-nums; }
+.person-section > .muted { margin: 0 0 4px; font-size: 13px; }
+.person-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.person-row { display: flex; gap: 8px; align-items: baseline; width: 100%; padding: 4px 6px; border: 0; border-radius: var(--radius-chip); background: none; color: inherit; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.person-row:hover { background: var(--side); }
+.person-row > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.person-when { flex: none; font-size: 12px; }
+.person-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.lib-tile { display: flex; flex-direction: column; gap: 4px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.lib-tile .lib-preview { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 4px; height: 72px; overflow: hidden; border: 1px solid var(--rule); border-radius: var(--radius-chip); background: var(--side); color: var(--muted); font-size: 11px; }
+.lib-tile .lib-preview img { width: 100%; height: 100%; object-fit: cover; }
+.lib-tile:hover .lib-preview { border-color: var(--ink); }
+.lib-tile-name { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.person-message { margin-top: 4px; }
 /* A two-person conversation (dmPanel.ts): the messages scroll, the box stays at the bottom. */
 .dm-panel .side-panel-body { display: flex; flex-direction: column; padding-bottom: 0; }
 .dm-lines { list-style: none; margin: 0; padding: 0; flex: 1; display: flex; flex-direction: column; gap: 12px; }
@@ -969,6 +992,13 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .stop-bar .stop-error { font-weight: 600; }
 /* Plan-limit banner: blue from 80%, yellow from 90%, red from 95% (src/limitBannerLogic.ts). */
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Links for anyone made before Hide sensitive data (src/components/madeBeforeHide.ts). */
+.made-before-bar { padding: 8px 16px; font-size: 13px; line-height: 1.4; display: flex; flex-direction: column; gap: 4px; border-bottom: 1px solid var(--rule); background: #fff4d6; color: #5c4300; }
+.made-before-bar p { margin: 0; overflow-wrap: anywhere; }
+.made-before-head { display: flex; align-items: center; gap: 12px; font-weight: 600; }
+.made-before-row { display: flex; align-items: center; gap: 12px; }
+.made-before-row > span { min-width: 0; overflow-wrap: anywhere; }
+.made-before-bar button.link { color: inherit; font-weight: 600; }
 .limit-bar { padding: 8px 16px; font-size: 13px; line-height: 1.4; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--rule); }
 .limit-main, .limit-moved { display: flex; align-items: center; gap: 12px; }
 .limit-bar .limit-move { margin-left: auto; flex: none; }

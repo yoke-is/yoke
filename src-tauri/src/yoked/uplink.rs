@@ -355,6 +355,9 @@ fn session(
 /// again never skips one the node didn't keep.
 fn keep(dir: &Path, project: &str, event: &Value) -> std::io::Result<()> {
     use std::io::Write;
+    if !valid_project(project) {
+        return Err(std::io::Error::other("not a room id"));
+    }
     let folder = dir.join("projects");
     std::fs::create_dir_all(&folder)?;
     let mut f = std::fs::OpenOptions::new()
@@ -376,7 +379,11 @@ fn follow_loop(
     over: &dyn Fn() -> bool,
     unread: &mut Unread,
 ) -> Result<End, End> {
+    // The lock is held only to read or change what is followed: socket writes and the disk's
+    // syncs happen outside it, so a stalled server or a slow disk never holds up Stop or status.
     let mut attached: BTreeMap<String, bool> = BTreeMap::new();
+    // The first attach goes through the loop's refollow like every later one, so a project
+    // still waiting out an unread backoff isn't attached at once.
     shared.lock().refollow = true;
     let (mut pinged, mut heard) = (Instant::now(), Instant::now());
     loop {
@@ -387,28 +394,37 @@ fn follow_loop(
         if unread.due() {
             shared.lock().refollow = true;
         }
-        {
+        let changed = {
             let mut s = shared.lock();
-            if std::mem::take(&mut s.refollow) {
-                for (project, since) in &s.follow.projects {
-                    if !attached.contains_key(project) && !unread.waiting(project) {
-                        send(
-                            ws,
-                            json!({"type": "attach", "project": project, "since": since}),
-                        )?;
-                        attached.insert(project.clone(), false);
-                    }
-                }
+            std::mem::take(&mut s.refollow).then(|| {
+                let add: Vec<(String, u64)> = s
+                    .follow
+                    .projects
+                    .iter()
+                    .filter(|(p, _)| !attached.contains_key(*p) && !unread.waiting(p))
+                    .map(|(p, n)| (p.clone(), *n))
+                    .collect();
                 let gone: Vec<String> = attached
                     .keys()
                     .filter(|k| !s.follow.projects.contains_key(*k))
                     .cloned()
                     .collect();
-                for project in gone {
-                    send(ws, json!({"type": "detach", "project": project}))?;
-                    attached.remove(&project);
-                }
+                (add, gone)
+            })
+        };
+        if let Some((add, gone)) = changed {
+            for (project, since) in add {
+                send(
+                    ws,
+                    json!({"type": "attach", "project": project, "since": since}),
+                )?;
+                attached.insert(project, false);
             }
+            for project in gone {
+                send(ws, json!({"type": "detach", "project": project}))?;
+                attached.remove(&project);
+            }
+            publish(shared, &attached);
         }
         if pinged.elapsed() >= ping {
             send(ws, json!({"type": "ping"}))?;
@@ -427,17 +443,25 @@ fn follow_loop(
         };
         heard = Instant::now();
         let project = v["project"].as_str().unwrap_or_default().to_string();
-        let mut s = shared.lock();
         match v["type"].as_str().unwrap_or_default() {
             "event" => {
-                let since = s.follow.projects.get(&project).copied();
+                let since = shared.lock().follow.projects.get(&project).copied();
                 if let (Some(n), Some(since)) = (v["seq"].as_u64(), since) {
                     if n > since {
+                        // Only this loop appends events, so keeping one needs no lock.
                         if let Err(e) = keep(dir, &project, &v) {
                             return Err(End::Dropped(format!("couldn't keep an event: {e}")));
                         }
-                        s.follow.projects.insert(project.clone(), n);
-                        let _ = s.follow.save(dir);
+                        let mut s = shared.lock();
+                        // Unfollowed meanwhile: its number isn't kept.
+                        if s.follow.projects.contains_key(&project) {
+                            s.follow.projects.insert(project.clone(), n);
+                            if let Err(e) = s.follow.save(dir) {
+                                return Err(End::Dropped(format!(
+                                    "couldn't save an event's number: {e}"
+                                )));
+                            }
+                        }
                     }
                 }
             }
@@ -449,14 +473,16 @@ fn follow_loop(
             }
             "detached" if v["reason"] == "unread" => {
                 attached.remove(&project);
-                if s.follow.projects.contains_key(&project) {
+                if shared.lock().follow.projects.contains_key(&project) {
                     unread.failed(&project);
                 }
             }
-            "detached" => {
+            // Only for a project this connection has attached: a late answer to the node's own
+            // detach doesn't undo a follow made since.
+            "detached" if attached.remove(&project).is_some() => {
+                let mut s = shared.lock();
                 s.follow.projects.remove(&project);
                 let _ = s.follow.save(dir);
-                attached.remove(&project);
                 let reason = v["reason"].as_str().unwrap_or_default();
                 let _ = s.record(
                     json!({"kind": "server.detached", "project": project, "reason": reason}),
@@ -464,24 +490,39 @@ fn follow_loop(
             }
             _ => {}
         }
-        let projects: serde_json::Map<String, Value> = s
-            .follow
-            .projects
-            .iter()
-            .map(|(k, n)| {
-                (
-                    k.clone(),
-                    json!({"since": n, "live": attached.get(k) == Some(&true)}),
-                )
-            })
-            .collect();
-        s.uplink["projects"] = projects.into();
+        publish(shared, &attached);
     }
+}
+
+/// Say, in the node's status, each followed project's number and whether it is live.
+fn publish(shared: &Shared, attached: &BTreeMap<String, bool>) {
+    let mut s = shared.lock();
+    let projects: serde_json::Map<String, Value> = s
+        .follow
+        .projects
+        .iter()
+        .map(|(k, n)| {
+            (
+                k.clone(),
+                json!({"since": n, "live": attached.get(k) == Some(&true)}),
+            )
+        })
+        .collect();
+    s.uplink["projects"] = projects.into();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_event_for_what_isnt_a_room_id_is_never_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let event = json!({"type": "event", "seq": 1});
+        assert!(keep(dir.path(), "../outside", &event).is_err());
+        assert!(!dir.path().join("outside.jsonl").exists());
+        keep(dir.path(), &"a".repeat(32), &event).unwrap();
+    }
 
     #[test]
     fn backoff_doubles_to_a_minute_and_starts_over() {

@@ -9,6 +9,7 @@ fn want() -> Want<'static> {
         model: None,
         effort: None,
         resume: None,
+        access: Access::Edit,
     }
 }
 
@@ -176,6 +177,41 @@ fn every_codex_thread_is_limited_to_its_folder_by_a_permission_profile() {
 }
 
 #[test]
+fn codex_reads_only_at_ask_and_runs_without_a_sandbox_only_at_bypass() {
+    let config = json!({"mcp_servers": {"repl": {"command": "node"}}});
+    let ask = Want {
+        access: Access::Ask,
+        ..want()
+    };
+    let (_, open) = opened(&ask, config.clone());
+    let p = &open["params"];
+    assert_eq!(p["permissions"], "yoke-folder");
+    assert_eq!(
+        p["config"]["permissions.yoke-folder.filesystem"][":project_roots"],
+        json!({".": "read"})
+    );
+    assert!(p.get("sandbox").is_none());
+
+    let bypass = Want {
+        access: Access::Bypass,
+        ..want()
+    };
+    let (_, open) = opened(&bypass, config);
+    let p = &open["params"];
+    assert_eq!(p["sandbox"], "danger-full-access");
+    assert_eq!(p["approvalPolicy"], "never");
+    assert!(p.get("permissions").is_none(), "{p}");
+    let c = p["config"].as_object().unwrap();
+    assert!(
+        !c.keys()
+            .any(|k| k.starts_with("permissions") || k == "default_permissions"),
+        "{c:?}"
+    );
+    // The person's tool servers stay off at every level.
+    assert_eq!(c["mcp_servers"], json!({"repl": {"enabled": false}}));
+}
+
+#[test]
 fn codex_opens_no_thread_without_knowing_which_tool_servers_to_turn_off() {
     for answer in [r#"{"id":2,"result":{}}"#, r#"{"id":2,"error":{"code":1}}"#] {
         let mut s = session(&want());
@@ -261,4 +297,158 @@ fn the_library_uses_nothing_else_of_yokes() {
             assert!(!text.contains(word), "{} uses {word}", path.display());
         }
     }
+}
+
+#[test]
+fn claude_code_and_codex_are_driven_through_the_one_interface() {
+    let names: Vec<&str> = ADAPTERS.iter().map(|a| a.name()).collect();
+    assert_eq!(names, ["claude", "codex"]);
+    let d = tempfile::tempdir().unwrap();
+    let want = Want {
+        folder: d.path(),
+        ..want()
+    };
+    for name in names {
+        let a = adapter(name).unwrap();
+        let launch = a.launch(d.path(), &want).unwrap();
+        assert_eq!(launch.program, name);
+        // The first message goes on stdin like any other, so none is on the command line.
+        assert!(!launch.args.iter().any(|x| x == "hi"), "{name}: {launch:?}");
+        let mut s = Session::new(a.protocol(&want));
+        assert!(!s.open().is_empty(), "{name} opens its conversation");
+        assert!(s.send("hi").is_empty(), "{name} waits until it is ready");
+    }
+}
+
+#[test]
+fn a_claude_code_turn_runs_from_message_to_answer() {
+    let mut s = Session::new(adapter("claude").unwrap().protocol(&want()));
+    let open: Value = serde_json::from_str(&s.open()[0]).unwrap();
+    assert_eq!(open["request"]["subtype"], "initialize");
+    assert!(s.send("hi").is_empty(), "nothing goes before it's ready");
+    let step = s.read(
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"open"}}"#,
+    );
+    assert_eq!(step.events, [Event::Ready]);
+    let sent: Value = serde_json::from_str(&step.write[0]).unwrap();
+    assert_eq!(sent["message"]["content"], "hi");
+    let step = s.read(r#"{"type":"system","subtype":"init","session_id":"s1"}"#);
+    assert_eq!(
+        step.events,
+        [Event::Session("s1".into()), Event::TurnStarted]
+    );
+    let sub = r#"{"type":"assistant","parent_tool_use_id":"t9","message":{"content":[{"type":"text","text":"sub"}]}}"#;
+    assert_eq!(s.read(sub), Step::default());
+    let step = s.read(
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"done",
+            "permission_denials":[{"tool_name":"Bash"}]}"#
+            .replace('\n', "")
+            .as_str(),
+    );
+    assert_eq!(
+        step.events,
+        [
+            Event::Refused("Bash".into()),
+            ended(Outcome::Completed, "done")
+        ]
+    );
+    let broken = Session::new(adapter("claude").unwrap().protocol(&want())).read(
+        r#"{"type":"control_response","response":{"subtype":"error","request_id":"open","error":"no"}}"#,
+    );
+    assert_eq!(broken.events, [Event::Broken("no".into())]);
+}
+
+#[test]
+fn a_resumed_claude_code_agent_goes_on_with_its_conversation() {
+    let d = tempfile::tempdir().unwrap();
+    let want = Want {
+        resume: Some("s1"),
+        ..want()
+    };
+    let l = adapter("claude").unwrap().launch(d.path(), &want).unwrap();
+    assert!(l.args.windows(2).any(|w| w == ["--resume", "s1"]));
+    assert!(!l.args.iter().any(|a| a == "--session-id"));
+}
+
+#[test]
+fn a_codex_agent_leaves_out_its_callers_session_but_keeps_its_own_home_and_sign_in() {
+    let d = tempfile::tempdir().unwrap();
+    let launch = adapter("codex").unwrap().launch(d.path(), &want()).unwrap();
+    for var in [
+        "CODEX_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CODEX_TOOL_CALL_ID",
+        "CODEX_SANDBOX",
+    ] {
+        assert!(launch.env_remove.iter().any(|v| v == var), "{var}");
+    }
+    assert!(!launch
+        .env_remove
+        .iter()
+        .any(|v| v == "CODEX_HOME" || v == "OPENAI_API_KEY"));
+}
+
+/// An agent's stdin that fails every write while `fail` is set.
+#[derive(Clone, Default)]
+struct Flaky {
+    wrote: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl std::io::Write for Flaky {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        self.wrote.lock().unwrap().write(b)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A [`Live`] Codex past its handshake, ready for a turn.
+fn live_ready(stdin: &Flaky) -> Live<Flaky> {
+    let live = Live::open(session(&want()), stdin.clone()).unwrap();
+    let out = format!(
+        "{}\n{}\n{THREAD}\n",
+        r#"{"id":1,"result":{}}"#, r#"{"id":2,"result":{"config":{}}}"#
+    );
+    live.pump(out.as_bytes(), |_| {}).unwrap();
+    live
+}
+
+#[test]
+fn a_message_that_didnt_reach_the_agent_leaves_none_queued_behind_it() {
+    let stdin = Flaky::default();
+    let live = live_ready(&stdin);
+    stdin.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(live.send("hi").is_err());
+    stdin.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    let before = stdin.wrote.lock().unwrap().len();
+    assert!(
+        live.send("again").is_err(),
+        "taken as sent, but it waits on a turn the agent never got"
+    );
+    assert_eq!(stdin.wrote.lock().unwrap().len(), before);
+}
+
+#[test]
+fn a_broken_agent_takes_no_more_messages() {
+    let stdin = Flaky::default();
+    let live = Live::open(session(&want()), stdin.clone()).unwrap();
+    let out = format!(
+        "{}\n{}\n{}\n",
+        r#"{"id":1,"result":{}}"#,
+        r#"{"id":2,"result":{"config":{}}}"#,
+        r#"{"id":3,"error":{"code":5,"message":"no"}}"#
+    );
+    let mut events = Vec::new();
+    live.pump(out.as_bytes(), |e| events.push(e)).unwrap();
+    assert!(matches!(events[..], [Event::Broken(_)]), "{events:?}");
+    assert!(
+        live.send("hi").is_err(),
+        "queued for an agent that can't take it"
+    );
+    assert!(live.interrupt().is_ok(), "nothing to end is no failure");
 }
