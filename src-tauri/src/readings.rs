@@ -926,6 +926,25 @@ mod tests {
     }
 
     #[test]
+    fn under_stop_a_moved_projects_answer_waits_for_resume_without_reaching_its_server() {
+        let t = Table::new();
+        std::fs::write(
+            t.rig.dir.path().join("project/.beads/config.yaml"),
+            format!("{}\n", crate::project_tasks::LOCK),
+        )
+        .unwrap();
+        t.stopped.store(true, Ordering::SeqCst);
+        let views = t.answer(Choice::PickA).unwrap();
+        assert_eq!(views[0].waits, Some(Waits::Comment));
+        assert!(t.done().is_empty(), "{:?}", t.done());
+        assert!(t.told().is_empty());
+        // The step says it waits for Resume, rather than failing into the app log.
+        let mut answer = load(t.rig.bridge.store().dir()).unwrap().remove(0);
+        let step = t.on(|d| d.step(&t.project, &mut answer, false));
+        assert!(matches!(step, Ok(false)), "{step:?}");
+    }
+
+    #[test]
     fn an_answer_taken_back_before_resume_tells_agents_nothing() {
         let t = Table::new();
         t.stopped.store(true, Ordering::SeqCst);

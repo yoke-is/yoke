@@ -238,9 +238,13 @@ impl Server for Fake {
                 Ok(json!({ "tasks": *self.tasks.borrow(), "comments": comments }))
             }
             ("GET", "/memories") => Ok(json!({ "memories": *self.memories.borrow() })),
+            // As relay/src/projectLog.ts task(): a task it doesn't have is refused.
             ("GET", one) if one.starts_with("/tasks/") => {
                 let id = one.strip_prefix("/tasks/");
                 let task = self.task(id.unwrap());
+                if task.is_null() {
+                    return refuse("no_task");
+                }
                 Ok(
                     json!({ "task": task, "changes": self.about("task", id), "comments": self.about("comment", id) }),
                 )

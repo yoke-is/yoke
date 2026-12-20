@@ -3616,7 +3616,12 @@ mod tests {
             serde_json::json!({ "status": "open", "assignee": "eng" }),
         );
         server.change("p-1", serde_json::json!({ "assignee": "eng" }));
-        // The copy still says p-4 is eng's; on the server qa took it since.
+        // The copy still says p-4 is eng's; on the server qa took it since. p-5 isn't there at all,
+        // and p-6 became an epic.
+        server.change(
+            "p-6",
+            serde_json::json!({ "status": "open", "assignee": "eng", "issue_type": "epic" }),
+        );
         server.change(
             "p-4",
             serde_json::json!({ "status": "open", "assignee": "qa" }),
@@ -3627,7 +3632,9 @@ mod tests {
                 {"id":"p-1","issue_type":"task","status":"blocked","assignee":"eng"},
                 {"id":"p-2","issue_type":"task","status":"open","assignee":"eng"},
                 {"id":"p-3","issue_type":"task","status":"closed","assignee":"eng"},
-                {"id":"p-4","issue_type":"task","status":"open","assignee":"eng"}
+                {"id":"p-4","issue_type":"task","status":"open","assignee":"eng"},
+                {"id":"p-5","issue_type":"task","status":"open","assignee":"eng"},
+                {"id":"p-6","issue_type":"task","status":"open","assignee":"eng"}
             ]"#,
         )
         .unwrap();
@@ -3644,6 +3651,7 @@ mod tests {
         assert_eq!(server.task("p-1")["assignee"], "eng-moved");
         assert_eq!(server.task("p-2")["assignee"], "eng-moved");
         assert_eq!(server.task("p-4")["assignee"], "qa");
+        assert_eq!(server.task("p-6")["assignee"], "eng");
         // Once before the copy lists the tasks, once after they moved.
         assert_eq!(caught.get(), 2);
         assert_eq!(

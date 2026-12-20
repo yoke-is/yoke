@@ -78,15 +78,20 @@ pub fn label(server: &dyn Server, id: &str, label: &str, on: bool) -> Result<(),
     })
 }
 
-/// Gives task `id` to `to` only while the server still has it open and with `from`; says whether
-/// it did.
+/// Gives task `id` to `to` only while the server still has it as an open task (not an epic) with
+/// `from`; says whether it did. A task the server no longer has isn't handed over.
 pub fn hand_over(server: &dyn Server, id: &str, from: &str, to: &str) -> Result<bool, String> {
     let handed = std::cell::Cell::new(false);
-    change(server, id, |task| {
-        handed.set(task["assignee"] == from && task["status"] != "closed");
+    let changed = change(server, id, |task| {
+        handed.set(
+            task["assignee"] == from && task["status"] != "closed" && task["issue_type"] != "epic",
+        );
         handed.get().then(|| json!({ "assignee": to }))
-    })?;
-    Ok(handed.get())
+    });
+    match changed {
+        Err(e) if e == NO_TASK => Ok(false),
+        done => done.map(|()| handed.get()),
+    }
 }
 
 /// The project's memories as bd would print them (`bd memories --json`): key to text.
@@ -149,6 +154,8 @@ fn labels(task: &Value) -> Vec<String> {
         .collect()
 }
 
+const NO_TASK: &str = "The project server has no such task.";
+
 /// What to tell the person about a write the server didn't take. A refusal that names no code is
 /// Yoke's own words (the server couldn't be reached, or there was no sign-in to send); a code is
 /// the relay's, so each one gets words here and none reaches the person as it is.
@@ -159,7 +166,7 @@ pub(crate) fn words(r: Refusal) -> String {
     match code {
         "tasks_not_here" => "This project's tasks aren't on its server yet.",
         "viewer" => "Viewers can't change this project's tasks.",
-        "no_task" => "The project server has no such task.",
+        "no_task" => NO_TASK,
         "unauthorized" => "Yoke's sign-in has ended. Sign in again, then try once more.",
         "not_member" => "You're no longer in this project on its server.",
         "host_only" | "owner_only" => "Only the project's owner can change that.",
