@@ -406,17 +406,21 @@ fn computer_name() -> String {
 
 /// `text` as it goes to the phone: secret-looking words hidden, wrapped ones included
 /// (`secrets::redact_lines`), except on a line the chat draws as an image, whose base64 would
-/// otherwise read as a key.
+/// otherwise read as a key. An image line also breaks the wrap: the lines around it aren't glued.
 fn phone_text(text: &str) -> String {
-    let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
-    let words: Vec<usize> = (0..lines.len())
-        .filter(|i| crate::chat::image_line(&lines[*i]).is_none())
-        .collect();
-    let shown: Vec<&str> = words.iter().map(|i| lines[*i].as_str()).collect();
-    for (i, line) in words.iter().zip(crate::secrets::redact_lines(&shown)) {
-        lines[*i] = line;
+    let mut out: Vec<String> = Vec::new();
+    let mut run: Vec<&str> = Vec::new();
+    for line in text.split('\n') {
+        if crate::chat::image_line(line).is_some() {
+            out.extend(crate::secrets::redact_lines(&run));
+            run.clear();
+            out.push(line.into());
+        } else {
+            run.push(line);
+        }
     }
-    lines.join("\n")
+    out.extend(crate::secrets::redact_lines(&run));
+    out.join("\n")
 }
 
 /// A thread event as it goes to the phone: the words of a message, reply or post can quote an

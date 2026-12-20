@@ -254,6 +254,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn redact_lines_hides_a_key_wrapped_over_lines_and_keeps_the_rest() {
+        // Built here so no raw text in the file matches a provider's key pattern.
+        let key = format!("gh{}_Q7xZ9kLmP2wR8tY4uN6v", 'p');
+        let (a, b, c) = (&key[..4], &key[4..12], &key[12..]);
+        // Three lines, indented and padded the way a terminal wraps, with accents beside the key
+        // and a CR left by a CRLF line ending.
+        let lines = [
+            format!("  café token: {a}   \r"),
+            format!("   {b}"),
+            format!("   {c} — naïve"),
+            String::new(),
+            "after".to_string(),
+        ];
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        assert_eq!(
+            redact_lines(&lines),
+            [
+                "  café token: [REDACTED SECRET]   \r",
+                "   [REDACTED SECRET]",
+                "   [REDACTED SECRET] — naïve",
+                "",
+                "after",
+            ]
+        );
+        // A key whole on one line is hidden there; a line with none is kept as written.
+        let one = format!("x {key} y");
+        assert_eq!(
+            redact_lines(&[&one, "plain words here"]),
+            ["x [REDACTED SECRET] y", "plain words here"]
+        );
+        assert!(redact_lines(&[]).is_empty());
+    }
+
+    #[test]
     fn shared_outbound_redaction_cases() {
         let cases: Vec<serde_json::Value> =
             serde_json::from_str(include_str!("../../test-fixtures/secret-redaction.json"))
