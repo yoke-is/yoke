@@ -96,7 +96,7 @@ const DIR: &str = "$HOME/.yoke/keep-busy";
 fn prelude(at: u8) -> String {
     format!(
         "export PATH=\"$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin\"\n\
-yk=$(cat \"{DIR}/kitchen\" 2>/dev/null); [ ! -x \"$yk\" ] || kitchen() {{ \"$yk\" \"$@\"; }}\n\
+yk=$(cat \"{DIR}/kitchen\" 2>/dev/null); {{ [ ! -f \"$yk\" ] || [ ! -x \"$yk\" ]; }} || kitchen() {{ \"$yk\" \"$@\"; }}\n\
 id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$@\"; else kitchen \"$@\"; fi; }}\n"
     )
 }
@@ -381,6 +381,24 @@ case \"$1 $2\" in 'schedule ls') printf '%s' \"$EXISTING\";; status*) printf '%s
             .unwrap()
             .lines()
             .any(|l| l == "--kitchen-id k1 status"));
+    }
+
+    #[test]
+    fn a_kept_kitchen_that_is_gone_falls_back_to_the_one_on_path() {
+        let home = home();
+        let idle = format!(
+            "sh \"{}/.yoke/keep-busy/idle-check.sh\" k1",
+            home.path().display()
+        );
+        let before = sh(&home, &idle, "", false);
+        let kept = home.path().join(".yoke/keep-busy/kitchen");
+        for gone in [
+            "/nowhere/kitchen".to_string(),
+            home.path().join("bin").display().to_string(),
+        ] {
+            std::fs::write(&kept, &gone).unwrap();
+            assert_eq!(sh(&home, &idle, "", false), before, "kept {gone}");
+        }
     }
 
     #[test]
