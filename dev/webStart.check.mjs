@@ -56,13 +56,13 @@ async function standIn(page, signedIn) {
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     if (url.pathname === '/sign-in') return route.fulfill({ status: 200, contentType: 'text/html', body: '<title>Sign in</title><h1>Sign in stand-in</h1>' });
     const body = req.postData() ? JSON.parse(req.postData()) : {};
-    if (req.method() !== 'GET') made.push(`${req.method()} ${url.pathname}`);
+    if (req.method() !== 'GET') made.push(`${req.method()} ${url.pathname} ${JSON.stringify(body, (k, v) => (k === 'id' ? undefined : v))}`);
     if (url.pathname === '/api/orgs/own') return send({ org: 'org_check', name: 'Sam Rivera' });
-    if (url.pathname === '/api/rooms') { assert.deepEqual(body, { org: 'org_check', kind: 'project' }); return send({ room: ROOM, org: 'org_check', kind: 'project' }, 201); }
+    if (url.pathname === '/api/rooms') return send({ room: ROOM, org: 'org_check', kind: 'project' }, 201);
     if (url.pathname === '/api/projects') return send({ projects: named ? [{ project: ROOM, name: named, role: 'owner', admitted: true, host: 'Sam Rivera' }] : [], invites: [] });
     const p = `/api/projects/${ROOM}`;
-    if (url.pathname === `${p}/import`) { assert.equal(body.first, true); return send({ tasks: 0, comments: 0, memories: 0, import: 'run-check' }); }
-    if (url.pathname === `${p}/import/finish`) { assert.equal(body.import, 'run-check'); return send({ tasks: 0, comments: 0, memories: 0, seq: 1 }); }
+    if (url.pathname === `${p}/import`) return send({ tasks: 0, comments: 0, memories: 0, import: 'run-check' });
+    if (url.pathname === `${p}/import/finish`) return send({ tasks: 0, comments: 0, memories: 0, seq: 1 });
     if (url.pathname === `${p}/name`) { named = body.name; return send({ seq: 2 }); }
     if (url.pathname === `${p}/channels`) return send({ seq: 2, channels: [{ id: 'general', name: 'General', agents: null, people: null }] });
     if (url.pathname === `${p}/tasks`) return send({ seq: 2, tasks: [] });
@@ -124,6 +124,7 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         const step = page.getByRole('dialog', { name: 'Sign in' });
         assert.match(await step.innerText(), /Make a project on yoke\.is/, `${where}: the sign-in step says what it is for`);
         await shot(page, `${engineName}-${width}-sign-in-step`);
+        assert.equal(await page.evaluate(() => sessionStorage.getItem('yoke.web.createAfterSignIn')), '1', `${where}: Create is remembered through sign-in`);
         await Promise.all([page.waitForURL(`${relay}/sign-in**`), step.getByRole('button', { name: 'Sign up' }).click()]);
         const resume = new URL(new URL(page.url()).searchParams.get('resume'));
         assert.equal(`${resume.origin}${resume.pathname}`, `${issuer}/oauth/authorize`, `${where}: Create's sign-up goes to sign-in`);
@@ -155,7 +156,13 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         await shot(page, `${engineName}-${width}-yoke-name`);
         await page.locator('button.web-make').click();
         await page.locator('.web-welcome').waitFor({ state: 'detached', timeout: 15000 });
-        assert.deepEqual(made, ['POST /api/orgs/own', 'POST /api/rooms', `POST /api/projects/${ROOM}/import`, `POST /api/projects/${ROOM}/import/finish`, `PATCH /api/projects/${ROOM}/name`], `${where}: what was made`);
+        assert.deepEqual(made, [
+          'POST /api/orgs/own {}',
+          'POST /api/rooms {"org":"org_check","kind":"project"}',
+          `POST /api/projects/${ROOM}/import {"first":true}`,
+          `POST /api/projects/${ROOM}/import/finish {"import":"run-check","tasks":0,"comments":0,"memories":0}`,
+          `PATCH /api/projects/${ROOM}/name {"name":"Garden plans"}`,
+        ], `${where}: what was made`);
         assert.equal(name(), 'Garden plans', `${where}: the name the server got`);
         await page.getByText('Garden plans').first().waitFor({ timeout: 10000 });
         // Unreached, the page says so within a few seconds; give it that long.

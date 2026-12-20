@@ -356,6 +356,8 @@ export function welcome(start: () => void): HTMLElement {
 type WebStart = "choose" | "create" | "mac" | "hosted" | "yoke" | "own" | "join";
 let webStep: WebStart = "choose";
 let makingProject = false;
+/** The project name as typed, kept while the page is drawn again (a try that failed included). */
+let makeName = "";
 let makeError: string | null = null;
 /** Kept through the sign-in page, so the person comes back to naming their project. */
 const CREATE_AFTER_SIGN_IN = "yoke.web.createAfterSignIn";
@@ -377,8 +379,11 @@ function signUpForCreate() {
 }
 
 function webStartView(enter: () => void, person: boolean): HTMLElement {
-  if (person && sessionStorage.getItem(CREATE_AFTER_SIGN_IN)) webStep = "yoke";
-  sessionStorage.removeItem(CREATE_AFTER_SIGN_IN);
+  // Read only once someone is signed in: the page is drawn signed out on the way to sign-in and back.
+  if (person && sessionStorage.getItem(CREATE_AFTER_SIGN_IN)) {
+    sessionStorage.removeItem(CREATE_AFTER_SIGN_IN);
+    webStep = "yoke";
+  }
   const section = (title: string, ...body: (Node | null)[]) => h("section", { class: `add-form web-start web-start-${webStep}` }, h("h2", {}, title), ...body);
   switch (webStep) {
     case "choose": return section("Start", h("div", { class: "web-choices" },
@@ -399,6 +404,8 @@ function webStartView(enter: () => void, person: boolean): HTMLElement {
         h("p", { class: "note" }, "Sign up or log in first: the project is made under your Yoke account."),
         h("div", { class: "actions" }, button("Sign up or log in", signUpForCreate, "btn primary web-sign-up")), back("hosted"));
       const name = h("input", { name: "project-name", "aria-label": "Project name", maxlength: "200", autocomplete: "off", required: "" }) as HTMLInputElement;
+      name.value = makeName;
+      name.addEventListener("input", () => { makeName = name.value; });
       const make = h("button", { type: "submit", class: "btn primary web-make" }, makingProject ? "Creating…" : "Create project") as HTMLButtonElement;
       make.disabled = name.disabled = makingProject;
       const form = h("form", { class: `add-form web-start web-start-yoke` }, h("h2", {}, "Create it on yoke.is"),
@@ -430,6 +437,7 @@ async function makeProject(name: string, start: () => void) {
     openingRoom = null;
     leaving = false;
     webStep = "choose";
+    makeName = "";
     becomeGuest(room);
     state.selected = room.room;
     state.mode = { kind: "view" };

@@ -35,7 +35,7 @@ const REFUSED: Record<string, string> = {
   rate_limited: 'Too many tries just now. Wait a minute and try again.', identity_unavailable: "Yoke couldn't check your account just now. Try again.",
   bad_text: 'That is empty, or too long to send in one message.',
   room_quota: "You've reached 50 projects, the most one account can make. Delete one you no longer use to make another.",
-  org_refused: "Yoke couldn't set up your account to make projects. Try again later.", bad_name: 'Give the project a name.',
+  bad_name: 'Give the project a name.',
 };
 /** Why a request didn't go through. `refused`: the server said no, so sending it again won't help. */
 export class ApiError extends Error {

@@ -126,10 +126,14 @@ describe("the web app's start page", () => {
     press("On yoke.is");
     expect(welcome(start).querySelector("input[name=project-name]")).toBeNull();
     press("Sign up or log in");
+    // The sign-in step draws the page again before it leaves for the sign-in page.
+    welcome(start);
     expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).toBe("1");
-    // Back from the sign-in page: a new page load, signed in.
+    // Back from the sign-in page: a new page load, drawn once before it knows who is signed in.
     vi.resetModules();
     ({ welcome } = await import("./guest"));
+    platform.browser = true;
+    welcome(start);
     await signIn("Sam Rivera");
     expect(welcome(start).querySelector("input[name=project-name]")).not.toBeNull();
     expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).toBeNull();
@@ -144,12 +148,16 @@ describe("the web app's start page", () => {
     app.call.mockImplementation(async (cmd: string, args?: { name?: string }) => cmd === "web_create_project" ? (expect(args).toEqual({ name: "Garden" }), answer()) : cmd === "auth_person" ? { user_id: "u", name: "Sam Rivera", email: "", org: null, org_name: null } : true);
     const submit = () => {
       const form = welcome(start).querySelector<HTMLFormElement>("form.web-start-yoke")!;
-      form.querySelector<HTMLInputElement>("input[name=project-name]")!.value = "Garden";
+      const name = form.querySelector<HTMLInputElement>("input[name=project-name]")!;
+      name.value = "Garden";
+      name.dispatchEvent(new Event("input"));
       form.dispatchEvent(new Event("submit", { cancelable: true }));
     };
     submit();
     await vi.waitFor(() => expect(welcome(start).querySelector(".web-start-yoke .error")?.textContent).toBe("Too many tries just now. Wait a minute and try again."));
     expect(start).not.toHaveBeenCalled();
+    // The name typed stays for the next try.
+    expect(welcome(start).querySelector<HTMLInputElement>("input[name=project-name]")!.value).toBe("Garden");
     answer = async () => view({ room: "g", name: "Sam Rivera", admitted: true, access: "owner" });
     submit();
     await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
