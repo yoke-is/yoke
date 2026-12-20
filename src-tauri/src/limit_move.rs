@@ -4422,14 +4422,7 @@ mod tests {
                 r#"{"agents":[{"name":"sous","role":"sous","state":"busy"}]}"#
             };
             let rig = Rig::with_status(status);
-            let script = rig.dir.path().join("kitchen");
-            let original = std::fs::read_to_string(&script).unwrap();
-            let script_text = original.replace(
-                "  hire) case",
-                "  move) case \" $* \" in *\" --help \"*) echo ' --account ACCOUNT --cutover' ;; *) exit 1 ;; esac ;;\n  hire) case",
-            );
-            assert_ne!(script_text, original);
-            std::fs::write(script, script_text).unwrap();
+            rig.kitchen_cases("  move) case \" $* \" in *\" --help \"*) echo ' --account ACCOUNT --cutover' ;; *) exit 1 ;; esac ;;");
             let store = rig.bridge.store();
             let chef = rig.project(LOCAL, "chef", "/work/chef");
             let project = chef.id.clone();

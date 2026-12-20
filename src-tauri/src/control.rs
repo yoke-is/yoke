@@ -249,7 +249,8 @@ fn look_while(host: &dyn Host, go: &dyn Fn() -> bool) -> Option<Look> {
             let mut unread = agents.is_err();
             for a in agents.iter().flatten().filter(|a| a.blocked.is_some()) {
                 match host.screen(&id, &a.name) {
-                    Ok(s) => prompts.extend(asks::prompt(&s).map(|p| {
+                    // An optional offer or tip waits on nobody: the phone isn't told of it.
+                    Ok(s) => prompts.extend(asks::prompt(&s).filter(|p| !p.optional).map(|p| {
                         let p = p.answerable(|| a.backend.clone());
                         asks::prompt_ask(&id, &a.name, &p)
                     })),
@@ -3222,6 +3223,19 @@ mod tests {
         assert_eq!(ack["status"], "refused");
         assert!(ack.to_string().contains("several answers"), "{ack}");
         assert!(h.calls().is_empty());
+    }
+
+    #[test]
+    fn an_optional_offer_on_a_blocked_agent_is_not_an_ask() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        h.blocked(&format!(
+            "{}\n Teach auto mode about your environment?\n\n ❯ 1. Yes\n   2. Not now\n   3. Don't show again",
+            "─".repeat(40)
+        ));
+        let out = c.tick(&h);
+        assert!(!kinds(&out).contains(&"ask") && !kinds(&out).contains(&"notify"));
+        assert!(c.asks().is_empty());
     }
 
     #[test]
