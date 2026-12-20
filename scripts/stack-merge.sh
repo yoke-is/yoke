@@ -26,7 +26,7 @@ keep="grep -v -e '^index ' -e '^@@'"
 changes() { git diff -U0 "$1" "$2" | eval "$keep"; }
 compare() { echo "diff <(git diff -U0 $main_sha HEAD | $keep) <(git diff -U0 $base $1 | $keep)"; }
 # Git merges text, not code: a hunk that merged cleanly can still call what the other side changed.
-build="before you push, build and test the merged tree (scripts/cargo-slot.sh clippy --all-targets, npm run test:affected): a hunk that merged with no conflict can still call code that main or the base PR changed"
+build="before you push, build and test the merged tree (npm run test:affected, and scripts/cargo-slot.sh clippy --all-targets for Rust): a hunk that merged with no conflict can still call code that main or the base PR changed"
 
 # Returns 1 for conflicts left to resolve; any other failure stops here with git's own words.
 merge() {
@@ -41,7 +41,7 @@ merge() {
 
 # Review fixes pushed to the base PR after you branched come in first, as an ordinary merge.
 if ! git merge-base --is-ancestor "$base" HEAD; then
-  merge "$base" || { echo "stack-merge: merging the base PR's last head $base conflicted; resolve it, git add and commit, then run this again"; echo "$build"; exit 1; }
+  merge "$base" || { echo "stack-merge: merging the base PR's last head $base conflicted; resolve it, git add and commit, then run this again"; exit 1; }
 fi
 mine=$(git rev-parse HEAD)
 
