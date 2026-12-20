@@ -97,7 +97,7 @@ export function agentsPanel(p: Project): HTMLElement {
       // Another Mac's agents, and the jobs below, are the project's, never a channel's.
       const macs = only ? [] : otherMacs(p);
       // An Owner who joined has a row of their own on top, to add agents from, before they have any.
-      const ownRow = macs.length > 0 || (isGuestIn(p.id) && canAddAgents(p));
+      const ownRow = macs.length > 0 || (!only && isGuestIn(p.id) && canAddAgents(p));
       if (ownRow && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
       for (const g of groups) {
         const person = groups.length > 1 || ownRow ? personHead(p, g) : null;

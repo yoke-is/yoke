@@ -186,10 +186,18 @@ describe("agents panel", () => {
       st.agents = [];
       expect(heads(await panel())).toEqual(["Mark Add agents to Yoke"]);
       st.agents = roster;
+      // A channel's panel lists only the channel's agents, and adds no row of the Owner's own.
+      const channels = await import("./channelsPanel");
+      const channel = vi.spyOn(channels, "limitedChannel").mockReturnValue({ name: "design", agents: ["sous", "app"] } as never);
+      try {
+        expect(heads(await panel())).toEqual([]);
+      } finally {
+        channel.mockRestore();
+      }
       // A Collaborator can't add agents: no row of their own, and no button where their row is drawn.
       Object.assign(app.state, { joined: { room: "p", access: "collaborator", admitted: true } });
       expect((await panel()).querySelector(".owner-head")).toBeNull();
-      roster[2].owner = { name: "Mark", user_id: "user_mark", this_mac: false };
+      roster.find((a: { name: string }) => a.name === "rev").owner = { name: "Mark", user_id: "user_mark", this_mac: false };
       expect(heads(await panel())).toEqual(["Mark -", "DROdio -"]);
     } finally {
       st.agents = roster;
