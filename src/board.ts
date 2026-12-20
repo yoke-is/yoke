@@ -124,6 +124,7 @@ import type { PageAccess } from "./components/pagePreview";
 import { publishedPage } from "./pagePublicationLogic";
 import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
 import { beadsRead } from "./beadsReads";
+import { NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -603,7 +604,7 @@ class Board {
     else {
       const people = sent.people.filter((n): n is string => typeof n === "string");
       const choices = sentChoices(sent.choices, people);
-      this.roomAccountable = { host: sent.host, people, choices, canChange: access === "owner" || access === "collaborator", defaults: sentDefaults(sent.defaults) };
+      this.roomAccountable = { host: sent.host, people, choices, canChange: access === "owner" || access === "lead" || access === "collaborator", defaults: sentDefaults(sent.defaults) };
       if (gen === this.accountableGen && !this.accounting.size) {
         const picks = sentPicks(sent.chosen, sent.chosen_ids);
         // The project's own Accountable person, whom a task with no other default falls back to.
@@ -2649,8 +2650,8 @@ class Board {
       const missing = unread || this.room ? "—" : null;
       const blocker = plan.blocker ?? knownBlocker ?? missing ?? "No blocker details yet.";
       const proposal = plan.proposal ?? missing ?? "No separate fix was recorded.";
-      return h("section", { class: "unblock needs-you", "aria-label": "What it needs from you" },
-        h("h3", {}, "Needs you"),
+      return needsDisclosure("task", NEEDS_YOU_TITLE, { class: "unblock needs-you", "aria-label": "What it needs from you" },
+        h("h3", {}, NEEDS_YOU_TITLE),
         h("div", { class: "needs-you-part" }, h("strong", {}, "The blocker"), h("div", { class: "why" }, ...this.references(blocker))),
         h("div", { class: "needs-you-part" }, h("strong", {}, "Proposed fix"), h("div", { class: "proposal" }, ...this.references(proposal))),
         h("div", { class: "needs-you-part needs-you-action" }, h("strong", {}, "What you can do"),

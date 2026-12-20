@@ -39,7 +39,7 @@ static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 type Saved = BTreeMap<String, BTreeMap<String, Entry>>;
 
 /// The people who may be Accountable, and may change who is: the host, then
-/// each admitted Owner or Collaborator. Viewers and agents are never here.
+/// each admitted Owner, Team lead or Collaborator. Viewers and agents are never here.
 pub fn people(host: &str, members: &[Member]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |n: &str| {
@@ -50,7 +50,12 @@ pub fn people(host: &str, members: &[Member]) -> Vec<String> {
     };
     add(host);
     for m in members {
-        if m.admitted && matches!(m.role, RoomRole::Owner | RoomRole::Collaborator) {
+        if m.admitted
+            && matches!(
+                m.role,
+                RoomRole::Owner | RoomRole::Lead | RoomRole::Collaborator
+            )
+        {
             add(&m.name);
         }
     }
@@ -67,7 +72,12 @@ pub fn choices(host: &str, members: &[Member]) -> Vec<Entry> {
     }
     for m in members {
         let name = m.name.trim();
-        if !m.admitted || !matches!(m.role, RoomRole::Owner | RoomRole::Collaborator) {
+        if !m.admitted
+            || !matches!(
+                m.role,
+                RoomRole::Owner | RoomRole::Lead | RoomRole::Collaborator
+            )
+        {
             continue;
         }
         let listed = out.iter().any(|e| match e.id() {
@@ -899,6 +909,17 @@ mod tests {
         expect: Expect,
     ) -> Result<Changed> {
         super::set(dir, project, bead, name, None, by, choices, expect)
+    }
+
+    #[test]
+    fn a_team_lead_may_be_accountable_as_a_collaborator_may() {
+        let members = [
+            member("Lee", RoomRole::Lead, true),
+            member("Ben", RoomRole::Collaborator, true),
+            member("Cy", RoomRole::Viewer, true),
+            member("Lou", RoomRole::Lead, false),
+        ];
+        assert_eq!(super::people("DROdio", &members), ["DROdio", "Lee", "Ben"]);
     }
 
     fn people_here() -> Vec<Entry> {

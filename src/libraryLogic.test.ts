@@ -128,6 +128,8 @@ describe("libraryRights", () => {
     expect(libraryRights("host", null)).toEqual(all);
     expect(libraryRights("guest", "owner")).toEqual(all);
     expect(libraryRights("guest", "collaborator")).toEqual({ ...none, add: true });
+    // A Team lead adds as a Collaborator does until its own powers land.
+    expect(libraryRights("guest", "lead")).toEqual({ ...none, add: true });
     expect(libraryRights("guest", "viewer")).toEqual(none);
     // A role this app doesn't know is the least: look only.
     expect(libraryRights("guest", "admin")).toEqual(none);

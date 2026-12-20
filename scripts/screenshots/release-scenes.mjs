@@ -226,6 +226,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await page.locator('.bar-act', { hasText: 'Add agents' }).click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
+      await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Session' }).click();
       const form = dialog.getByRole('form', { name: 'Connect a session' });
       await form.getByRole('textbox', { name: 'Name' }).fill('editor');
@@ -583,6 +584,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await page.locator('.bar-act', { hasText: 'Add agents' }).click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
+      await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
       const model = dialog.getByLabel('Model', { exact: true });
       await model.locator('option[value="opus"]').waitFor({ state: 'attached' });
@@ -1100,6 +1102,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await page.locator('.bar-act', { hasText: 'Add agents' }).click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
+      await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
       await dialog.getByRole('button', { name: 'Point CLAUDE.md at AGENTS.md' }).waitFor();
       return { selector: '[role="dialog"][aria-label="Add agents"] .claude-pointer', pad: 120 };
@@ -1235,6 +1238,8 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
+      // Only you can do starts closed; its heading opens it.
+      await page.locator('section[aria-label="Only you can do"] .needs-toggle').click();
       await page.locator('section[aria-label="Only you can do"] [data-hands-id]').first().waitFor();
       await page.locator('section[aria-label="Tasks that need you"] .inbox-item').first().waitFor();
       return { selector: '.window', pad: 0 };
@@ -1350,7 +1355,7 @@ export const SCENES = {
     ],
     run: async ({ page }) => {
       await page.evaluate(async () => (await import('/src/app.ts')).setMode({ kind: 'inbox' }));
-      await page.locator('section[aria-label="Only you can do"] [data-hands-id]').first().waitFor();
+      await page.locator('section[aria-label="Only you can do"] [data-hands-id]').first().waitFor({ state: 'attached' });
       await page.getByRole('searchbox', { name: 'Search the Inbox' }).fill('signing');
       await page.locator('.inbox-search-note').waitFor();
       return { selector: '.window', pad: 0 };

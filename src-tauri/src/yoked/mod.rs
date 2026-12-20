@@ -20,6 +20,7 @@ pub mod log;
 pub mod pairing;
 pub mod server;
 pub mod tree;
+pub mod uplink;
 pub mod watch;
 pub mod wip;
 
@@ -295,10 +296,7 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     if ended {
         (State::Done, name.to_string())
     } else {
-        (
-            State::Failed,
-            format!("{name}: some of its processes didn't end"),
-        )
+        (State::Failed, contract::STILL_RUNNING.into())
     }
 }
 

@@ -267,6 +267,33 @@ const PLOW_AGENTS: &str =
   recalled. Name the agent you asked in your reply.
 ";
 
+/// How an agent saves and forgets a memory once the project has moved to its server, where bd is a
+/// read-only copy. The host's Yoke reads the request from the outbox and saves it on the server.
+const SERVER_MEMORY: &str =
+    "- If they ask you to remember something for the project, save it on the project's
+  server: bd is a read-only copy here and refuses bd remember. Write a new, single-use
+  .md file in ~/.yoke/outbox/{{project}}/ using a temporary file then rename it to .md.
+  Replace YOUR_ROSTER_NAME with your roster name, short-key with a key of lowercase
+  letters, digits, - . _ and THE MEMORY with the text (keep valid JSON). Run this command:
+```sh
+(
+  set -eu
+  outbox=\"$HOME/.yoke/outbox/{{project}}\"
+  mkdir -p \"$outbox\"
+  request=$(mktemp \"$outbox/memory.tmp.XXXXXXXX\")
+  cat > \"$request\" <<'YOKE_MEMORY_JSON'
+<!-- yoke:memory -->
+{\"from\":\"YOUR_ROSTER_NAME\",\"key\":\"short-key\",\"text\":\"THE MEMORY{{said}}\"}
+YOKE_MEMORY_JSON
+  mv -f \"$request\" \"$request.md\"
+)
+```
+  Keep that ending as written: it names who asked and links back to this message. To forget
+  a memory, send {\"from\":\"YOUR_ROSTER_NAME\",\"key\":\"short-key\",\"forget\":true} the same way.
+  Yoke saves it and says in the chat whether it did, so in your reply say you asked Yoke to
+  save mem-short-key rather than that it is saved.
+";
+
 const AGENT_CHAT: &str =
     "- Reach other agents through Yoke agent chat, never over Plow or iMessage.
   Plow carries only the external agents a \"Plow-chat agents\" list in this
@@ -436,11 +463,19 @@ pub(crate) const PULL_SKIPS: &str =
 /// assignee, so no wording of bd's error is relied on. A task it claimed but couldn't queue is
 /// released again. Any other failure exits 2, so a broken bd or kitchen isn't read as an empty
 /// work order. It needs jq, as the work order itself does.
-/// A claim is atomic only in this Mac's tracker, and other Macs see it at the next sync, so it
-/// pulls the tracker just before choosing and pushes once the claim is queued: two Macs then
-/// race over the sync's minute or two, not the tracker's own schedule. The ticket goes first,
-/// so a tool limit that cuts off a slow push never leaves a task claimed but not queued. Each
-/// sync gets 150 seconds (`YOKE_SYNC_S`): on a large tracker one takes 5 to 90. The preamble
+/// A claim is atomic only in this Mac's tracker, so it pulls the tracker just before choosing
+/// and pushes the claim before queuing it. When another Mac claimed the same task in between,
+/// the push is refused and the pull after it conflicts on the task's row. The cook then reads
+/// the task's owner on the shared tracker itself (a fetch and a read `AS OF 'origin/main'`,
+/// which changes nothing here). Only when that names someone else does it give the task up:
+/// it reverts its own claim commit (only that one, found by bd's commit message in what this
+/// Mac hasn't pushed, so other agents' writes here stay), syncs, and takes the next task.
+/// Anything else (no `dolt`, no answer from the remote, nobody else named) queues the task as
+/// before and says the claim isn't sent yet.
+/// Pushing before queuing means a command cut off between the two leaves a task claimed with no
+/// ticket until someone releases it; queuing first left two cooks on one task, which nothing
+/// noticed.
+/// Each sync gets 150 seconds (`YOKE_SYNC_S`): on a large tracker one takes 5 to 90. The preamble
 /// tells agents to give the command 10 minutes, which covers the room checks and both syncs.
 /// The limit comes from a watchdog in the shell itself: stock macOS has no `timeout`, and a
 /// tool that execs `bd` would skip a shell function standing in for it. The watchdog polls, so
@@ -466,15 +501,21 @@ case $said in 'No room:'*) ;; *) printf '%s\\n' \"$said\" 'No task was claimed: 
 if [ $n -ge 3 ]; then printf '%s\\n' \"$said\" \"No task was claimed: no room in 3 checks, ${{w}} s apart.\"; exit 0; fi; \
 printf '%s Checking again in %s s.\\n' \"$said\" \"$w\"; sleep \"$w\"; n=$((n + 1)); done; \
 t=${{YOKE_SYNC_S:-150}}; case $t in ''|0|*[!0-9]*) t=150;; esac; \
-tracker_sync() {{ bd dolt \"$1\" --remote origin & s=$!; \
+limited() {{ \"$@\" & s=$!; \
 ( i=0; while [ $i -lt $t ] && kill -0 $s 2>/dev/null; do sleep 1; i=$((i + 1)); done; \
 kill -0 $s 2>/dev/null || exit 0; c=$(pgrep -P $s); kill $s $c; sleep 2; for k in $s $c; do kill -0 $k && kill -9 $k; done ) >/dev/null 2>&1 & \
-wait $s; }}; \
+wait $s; }}; tracker_sync() {{ limited bd dolt \"$1\" --remote origin; }}; \
 f=$(mktemp 2>/dev/null) || f=''; [ -z \"$f\" ] || trap 'rm -f \"$f\"' EXIT; \
 sync_or_why() {{ tracker_sync \"$1\" >\"${{f:-/dev/null}}\" 2>&1; r=$?; \
 case $r in 0|137|143) ;; *) sleep 2; [ \"$1\" = pull ] || tracker_sync pull >/dev/null 2>&1; tracker_sync \"$1\" >\"${{f:-/dev/null}}\" 2>&1; r=$?;; esac; \
 [ $r -ne 0 ] || return 0; \
 case $r in 137|143) why=\"no answer in ${{t}}s\";; *) why=$(awk 'NF && !/^hint:/ {{ l = $0 }} END {{ print l }}' \"${{f:-/dev/null}}\");; esac; why=${{why:-exit $r}}; return 1; }}; \
+gave_up() {{ command -v dolt >/dev/null 2>&1 || return 1; b=$(bd where 2>/dev/null | head -n 1); \
+db=\"$b/embeddeddolt/$(jq -r '.dolt_database // empty' \"$b/metadata.json\" 2>/dev/null)\"; [ -d \"$db\" ] || return 1; \
+owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r csv -q \"SELECT assignee FROM issues AS OF 'origin/main' WHERE id = '$1'\" 2>/dev/null | sed -n 2p); \
+[ -n \"$owner\" ] && [ \"$owner\" != \"$me\" ] || return 1; \
+c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $me [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}'); \
+synced=''; [ -n \"$c\" ] && (cd \"$db\" && dolt revert \"$c\" >/dev/null 2>&1) && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
 sync_or_why pull || printf 'Could not pull the tracker first (%s); claiming from the copy on this Mac.\\n' \"$why\" >&2; \
 order=$({order}) || exit 2; \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
@@ -484,11 +525,12 @@ who=$(printf '%s' \"$j\" | jq -r 'if type == \"array\" then .[0] else . end | .a
 [ -n \"$who\" ] && [ \"$who\" != \"$me\" ] && continue; \
 printf '%s\\n' \"$out\" >&2; exit 2; fi; \
 line=$(printf '%s\\n' \"$order\" | awk -v id=\"$id\" '$1 == id {{ sub(/^[^ ]+  P[^ ]*  /, \"\"); print id \": \" $0; exit }}'); \
-if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; \
-sync_or_why push || printf 'Could not send the claim on yet (%s); the next tracker sync will. Another Mac may claim it until then: run bd show %s again before you open a pull request.\\n' \"$why\" \"$id\" >&2; \
-exit 0; fi; \
+if ! sync_or_why push; then \
+if gave_up \"$id\"; then echo \"$id went to $owner first, so this takes the next task.\" >&2; [ -n \"$synced\" ] || echo \"This Mac's copy of the tracker may still name $me on $id. Leave it: $owner holds it on the shared tracker.\" >&2; continue; fi; \
+printf 'Could not send the claim on yet (%s); the next tracker sync will. Another Mac may claim it until then: run bd show %s again before you open a pull request.\\n' \"$why\" \"$id\" >&2; fi; \
+if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
 if bd --actor \"$me\" update \"$id\" --assignee '' --status open >&2; \
-then echo \"Couldn't queue $id, so it is released.\" >&2; \
+then if sync_or_why push; then echo \"Couldn't queue $id, so it is released.\" >&2; else printf 'Couldn\\047t queue %s, so it is released here but not sent on yet (%s): run bd show %s, and release it again if it still names %s.\\n' \"$id\" \"$why\" \"$id\" \"$me\" >&2; fi; \
 else echo \"Couldn't queue $id, and couldn't release it: it is still claimed by $me.\" >&2; fi; exit 2; \
 done; echo 'Nothing in the work order to take.' )"
     )
@@ -833,6 +875,9 @@ pub fn render_with_risks(
 ",
             inline(rules)
         ),
+        None if project.storage.server_memory => {
+            fill(SERVER_MEMORY, &[("project", &project.id), ("said", &said)])
+        }
         None => format!(
             "- If they ask you to remember something for the project, save it with
   bd remember --key SHORT-KEY -- \"THE MEMORY{said}\"
@@ -2075,7 +2120,7 @@ top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
 df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
 bd() {{ case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
-show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
+'where ') return 1;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
 echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 37; \
 [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
 [ \"$1\" = dolt ] && [ '{broken}' = hint ] && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
@@ -2135,7 +2180,7 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
         assert_eq!(code, 0, "{out}");
         assert!(
             out.contains(
-                "bd dolt pull --remote origin\nbd --actor nova update x-1 --claim\nkitchen-ticket\nbd dolt push --remote origin\n"
+                "bd dolt pull --remote origin\nbd --actor nova update x-1 --claim\nbd dolt push --remote origin\nkitchen-ticket\n"
             ),
             "{out}"
         );
@@ -2146,15 +2191,16 @@ kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
         assert!(!out.contains("dolt pull"), "{out}");
     }
 
-    /// A claim it couldn't queue is released before anything is sent, so no other Mac saw it.
+    /// The claim is sent on before it is queued, so one it couldn't queue is released and the
+    /// release sent on too.
     #[test]
-    fn a_released_claim_is_never_sent_on() {
+    fn a_claim_it_couldnt_queue_is_released_everywhere() {
         let (code, out) = pull(READY, "", "", true, false);
         assert_eq!(code, 2, "{out}");
         assert!(
             out.ends_with(
-                "bd --actor nova update x-1 --claim\nkitchen-ticket\n\
-bd --actor nova update x-1 --assignee  --status open\n"
+                "bd --actor nova update x-1 --claim\nbd dolt push --remote origin\nkitchen-ticket\n\
+bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote origin\n"
             ),
             "{out}"
         );
@@ -2227,7 +2273,7 @@ bd --actor nova update x-1 --assignee  --status open\n"
             ),
             "{out}"
         );
-        let sent = "bd dolt push --remote origin\nbd dolt pull --remote origin\nbd dolt push --remote origin\n";
+        let sent = "bd dolt push --remote origin\nbd dolt pull --remote origin\nbd dolt push --remote origin\nkitchen-ticket\n";
         let (_, out) = pull(READY, "", "dolt push", false, false);
         assert!(out.ends_with(sent), "once more, not for ever: {out}");
         assert!(out.contains("Could not send the claim on yet"), "{out}");
@@ -2291,6 +2337,102 @@ bd --actor nova update x-1 --assignee  --status open\n"
             "{out}"
         );
         assert!(!out.contains("update x-1"), "{out}");
+    }
+
+    /// Two Macs racing for one task, with real bd and Dolt: two copies of one tracker share a
+    /// file remote. The other Mac claims the first task and pushes while this one, which pulled
+    /// before that push, claims it too. This Mac's push is refused, so it gives the task up,
+    /// takes the next one and leaves its copy able to sync. Skipped where bd or dolt isn't
+    /// installed.
+    #[test]
+    fn two_macs_claiming_one_task_leave_one_owner_and_the_loser_takes_the_next() {
+        let have = |p: &str| {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &format!("command -v {p}")])
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        if !(have("bd") && have("dolt") && have("jq")) {
+            eprintln!("skipped: needs bd, dolt and jq");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path().canonicalize().unwrap();
+        let sh = |dir: &str, script: &str| {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", script])
+                .current_dir(r.join(dir))
+                .env("HOME", r.join("home"))
+                .env("REMOTE", format!("file://{}", r.join("remote").display()))
+                .env_remove("BEADS_ACTOR")
+                .env_remove("BEADS_DIR")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).to_string()
+                + &String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{script}\n{text}");
+            text
+        };
+        for d in ["home", "remote", "a", "b"] {
+            std::fs::create_dir_all(r.join(d)).unwrap();
+        }
+        sh(
+            "home",
+            "dolt config --global --add user.name t >/dev/null && \
+             dolt config --global --add user.email t@example.invalid >/dev/null",
+        );
+        let made = sh(
+            "a",
+            "git init -q && bd init --prefix rx --quiet >/dev/null 2>&1 && \
+             bd dolt remote add origin \"$REMOTE\" >/dev/null && \
+             bd create --title Contested --type task --priority 1 --json | jq -r .id && \
+             bd create --title Spare --type task --priority 2 --json | jq -r .id && \
+             bd dolt push --remote origin >/dev/null 2>&1",
+        );
+        let ids: Vec<&str> = made.lines().filter(|l| l.starts_with("rx-")).collect();
+        let [first, second] = ids[..] else {
+            panic!("{made}")
+        };
+        sh(
+            "b",
+            &format!(
+                "git init -q && bd init --prefix rx --quiet --remote \"$REMOTE\" >/dev/null 2>&1 && \
+                 bd --actor wren update {first} --claim >/dev/null && \
+                 bd dolt push --remote origin >/dev/null 2>&1"
+            ),
+        );
+        // This Mac's first pull comes before the other Mac's push reaches the remote.
+        let stubs = "sysctl() { echo 80; }; \
+top() { for _ in 1 2 3; do echo 'CPU usage: 5.0% user, 5.0% sys, 90.0% idle'; done; }; \
+df() { echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo '/dev/disk3s5 1 1 104857600 84% /'; }; \
+bd() { if [ \"$1 $2\" = 'dolt pull' ] && [ ! -e \"$HOME/pulled\" ]; then : > \"$HOME/pulled\"; return 0; fi; command bd \"$@\"; }; \
+kitchen() { printf '<%s>' \"$@\"; echo; }";
+        let out = sh(
+            "a",
+            &format!(
+                "KITCHEN_AGENT=nova YOKE_ROOM_WAIT_S=0 YOKE_SYNC_S=60; export KITCHEN_AGENT YOKE_ROOM_WAIT_S YOKE_SYNC_S; {stubs}\n{}",
+                pull_next()
+            ),
+        );
+        assert!(out.contains(&format!("Claimed {second}")), "{out}");
+        assert!(!out.contains(&format!("<{first}:")), "{out}");
+        let owner = |dir: &str, id: &str| {
+            sh(
+                dir,
+                &format!(
+                    "bd dolt pull --remote origin >/dev/null 2>&1; bd show {id} --json | \
+                     jq -r 'if type == \"array\" then .[0] else . end | .assignee // \"\"'"
+                ),
+            )
+            .trim()
+            .to_string()
+        };
+        // Both copies agree, so this Mac's copy syncs again.
+        for dir in ["a", "b"] {
+            assert_eq!(owner(dir, first), "wren", "{dir}: {out}");
+            assert_eq!(owner(dir, second), "nova", "{dir}: {out}");
+        }
+        sh("a", "bd dolt push --remote origin >/dev/null 2>&1");
     }
 
     #[test]
@@ -2976,6 +3118,51 @@ bd --actor nova update x-1 --assignee  --status open\n"
             "{g}"
         );
     }
+    #[test]
+    fn a_moved_project_saves_memories_through_yoke_not_bd_remember() {
+        let at = 1_797_124_859_000;
+        let mut moved = scope("P1");
+        moved.storage.server_memory = true;
+        let t = render_with("01JX9", &moved, &host("Pat"), "", "remember this", at);
+        assert!(!t.contains("bd remember --key"), "{t}");
+        assert!(t.contains("refuses bd remember"), "{t}");
+        assert!(t.contains(r#"outbox="$HOME/.yoke/outbox/P1""#), "{t}");
+        assert!(t.contains("<!-- yoke:memory -->"), "{t}");
+        assert!(
+            t.contains(
+                r#""text":"THE MEMORY (said by Pat, 2026-12-13 01:20 UTC, yoke message 01JX9)"}"#
+            ),
+            "{t}"
+        );
+        assert!(t.contains(r#""forget":true"#), "{t}");
+        // The unmoved project keeps bd remember.
+        let t = render_with("01JX9", &scope("P1"), &host("Pat"), "", "remember this", at);
+        assert!(t.contains("bd remember --key SHORT-KEY") && !t.contains("yoke:memory"));
+    }
+
+    #[test]
+    fn a_name_with_a_quote_keeps_the_memory_request_valid_json() {
+        let mut moved = scope("P1");
+        moved.storage.server_memory = true;
+        let t = render_with(
+            "01JX9",
+            &moved,
+            &host("Pat \"PJ\" Lee"),
+            "",
+            "hi",
+            1_797_124_859_000,
+        );
+        let line = t
+            .lines()
+            .find(|l| l.starts_with(r#"{"from":"YOUR_ROSTER_NAME","key""#))
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert!(
+            v["text"].as_str().unwrap().contains("said by Pat PJ Lee"),
+            "{line}"
+        );
+    }
+
     #[test]
     fn merge_policy_uses_the_configured_threshold_and_approval_path() {
         let t = render("01J", "P", &host("Pat"), "Ship it")
