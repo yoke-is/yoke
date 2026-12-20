@@ -4388,7 +4388,13 @@ impl HostRoom {
             let spent = match h.hire {
                 Some(_) => None,
                 None => match self.cap(&h, sous) {
-                    Ok(spent) => spent,
+                    Ok(spent) => {
+                        // Not full any more: whatever happens next, that reason is gone.
+                        if h.capped.is_some() {
+                            self.set_capped(&h, None);
+                        }
+                        spent
+                    }
                     Err(why) => {
                         if result.is_ok() {
                             result = Err(why.clone());
@@ -7300,7 +7306,7 @@ pub(crate) mod tests {
             [Ack::Answered { .. }]
         ));
         let told = steer(&mut h, 2, "s2", "app", &sous);
-        let error = "app has taken 1 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises the limit in Settings.";
+        let error = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises the limit in Settings.";
         assert_eq!(
             told,
             [Ack::Refused {
@@ -7331,7 +7337,7 @@ pub(crate) mod tests {
     }
 
     /// `app`'s limit of 1 reached, as `m1` is told.
-    const APP_FULL_AT_ONE: &str = "app has taken 1 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises the limit in Settings.";
+    const APP_FULL_AT_ONE: &str = "app has taken 1 request from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises the limit in Settings.";
 
     fn limit_of(dir: &Path, n: u32, expect: usize) {
         let limit = crate::request_cap::Limit { per_day: Some(n) };
@@ -7364,6 +7370,55 @@ pub(crate) mod tests {
         ));
         let error = Some("app has taken 2 requests from other people today on Dan's own subscription. It takes more tomorrow, or when Dan raises the limit in Settings.".into());
         assert_eq!(ask_app(&mut h, 4, "c4", &sous), [Ack::Held { error }]);
+    }
+
+    #[test]
+    fn a_held_request_no_longer_full_drops_its_reason_even_when_its_approval_cant_be_entered() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        limit_of(d.path(), 1, 0);
+        assert!(matches!(
+            ask_app(&mut h, 1, "c1", &sous)[..],
+            [Ack::Sent { .. }]
+        ));
+        assert!(matches!(
+            ask_app(&mut h, 2, "c2", &sous)[..],
+            [Ack::Held { error: Some(_) }]
+        ));
+        let (audit, aside) = (d.path().join("audit"), d.path().join("aside"));
+        std::fs::rename(&audit, &aside).unwrap();
+        std::fs::write(&audit, "").unwrap();
+        *sous.day.borrow_mut() = Some("2026-12-21".into());
+        assert!(h.release_passing(&sous).is_empty());
+        assert_eq!(h.room.held.len(), 1);
+        assert_eq!(h.room.held[0].capped, None);
+    }
+
+    #[test]
+    fn with_the_limit_off_nothing_reads_what_runs_the_agent() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let off = crate::request_cap::Limit { per_day: None };
+        crate::request_cap::set(d.path(), off, "Dan", 0).unwrap();
+        assert!(matches!(
+            ask_app(&mut h, 1, "c1", &sous)[..],
+            [Ack::Sent { .. }]
+        ));
+        assert_eq!(sous.backend_reads.get(), 0);
+        assert!(!d.path().join("request-counts.json").exists());
+    }
+
+    #[test]
+    fn a_limit_that_cant_be_read_holds_the_request_and_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        std::fs::write(d.path().join("request-cap.json"), "not json").unwrap();
+        let error = Some("Yoke couldn't check how many requests from other people app took today, so this one waits. It goes once Yoke can check.".into());
+        assert_eq!(ask_app(&mut h, 1, "c1", &sous), [Ack::Held { error }]);
+        assert!(sous.to_cook.borrow().is_empty());
     }
 
     #[test]

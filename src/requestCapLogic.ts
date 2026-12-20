@@ -2,13 +2,13 @@
 export interface RequestCapView {
   /** null is Off: no limit. */
   per_day: number | null;
+  /** The limit when the host never picked one, which unticking Off offers. */
+  default: number;
   changes: number;
   can_undo: boolean;
 }
 
 export const REQUEST_CAP_MAX = 10_000;
-/** The limit when the host never picked one, as request_cap.rs has it. */
-export const REQUEST_CAP_DEFAULT = 50;
 
 /** The limit to save from the field and the Off box, or why it can't be saved. */
 export function limitToSave(text: string, off: boolean): { per_day: number | null } | { error: string } {

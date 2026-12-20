@@ -3071,7 +3071,7 @@ mockIPC(async (cmd, args) => {
         log.push({ before: now(), after: last.before });
       }
       localStorage.setItem("yoke-mock-request-cap", JSON.stringify(log));
-      return { per_day: now(), changes: log.length, can_undo: log.length > 0 };
+      return { per_day: now(), default: 50, changes: log.length, can_undo: log.length > 0 };
     }
     case "hands_list":
     case "hands_refresh": return hands();

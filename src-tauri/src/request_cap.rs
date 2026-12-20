@@ -62,6 +62,8 @@ pub struct Logged {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct View {
     pub per_day: Option<u32>,
+    /// The limit when the host never picked one, which unticking Off offers.
+    pub default: u32,
     pub changes: usize,
     pub can_undo: bool,
 }
@@ -100,6 +102,7 @@ pub fn view(dir: &Path) -> io::Result<View> {
     let changes = history(dir)?.len();
     Ok(View {
         per_day: limit(dir)?.per_day,
+        default: DEFAULT,
         changes,
         can_undo: changes > 0,
     })
@@ -250,8 +253,9 @@ pub fn full_note(agent: &str, host: &str, limit: u32) -> String {
     } else {
         host
     };
+    let requests = if limit == 1 { "request" } else { "requests" };
     format!(
-        "{agent} has taken {limit} requests from other people today on {host}'s own subscription. It takes more tomorrow, or when {host} raises the limit in Settings."
+        "{agent} has taken {limit} {requests} from other people today on {host}'s own subscription. It takes more tomorrow, or when {host} raises the limit in Settings."
     )
 }
 

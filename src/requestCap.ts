@@ -1,5 +1,5 @@
 import type { Call } from "./settings";
-import { REQUEST_CAP_DEFAULT, capLine, limitToSave, type RequestCapView } from "./requestCapLogic";
+import { capLine, limitToSave, type RequestCapView } from "./requestCapLogic";
 
 const reason = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
@@ -50,7 +50,7 @@ export function requestCapField(call: Call): HTMLElement {
     off.checked = v.per_day === null;
     input.disabled = v.per_day === null;
     // Off since before this window: unticking it offers the default rather than an empty box.
-    input.value = String(v.per_day ?? (input.value || REQUEST_CAP_DEFAULT));
+    input.value = String(v.per_day ?? (input.value || v.default));
     undo.hidden = !v.can_undo;
     line.textContent = capLine(v);
   };
