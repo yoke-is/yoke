@@ -160,6 +160,17 @@ an org admin who didn't create the room is an ordinary member of it.
 If Clerk can't be reached, new joins get 503 or socket close 4013, and sockets
 that are already authenticated stay open.
 
+Each token the relay accepts is counted, by the instance it came from (`primary`, or `alt` for
+`CLERK_ALT_*`), in the Workers Analytics Engine dataset bound as `SIGN_INS`
+(`yoke_relay_staging_sign_ins` on relay-staging, `yoke_relay_sign_ins` on yoke.is). A count holds
+nothing else: no user id, token, email or app. It counts accepted tokens (each authenticated
+request or socket), not people, so it answers "does anyone still sign in with the second
+instance?", which retiring that instance waits on. Read the last 30 days per day with
+`CLOUDFLARE_API_TOKEN=… npm run sign-ins:production` (or `sign-ins:staging`; a token with
+Account Analytics read, and `CLOUDFLARE_ACCOUNT_ID` when it reaches more than one account).
+Analytics Engine keeps 3 months and samples busy days, so a count is an estimate, but a day with
+no alt sign-ins reads exactly 0.
+
 ## HTTP
 
 All bodies are JSON. `<room>` is 32 hex characters. A missing or invalid token
