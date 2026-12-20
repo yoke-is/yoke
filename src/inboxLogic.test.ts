@@ -115,6 +115,12 @@ describe("inboxOf", () => {
     const question: ChatEvent = { type: "posted", id: "q", at: 1, file: "q.md", text: ask("Prod or staging?") };
     const inbox = inboxOf([project("p")], new Map([["p", [question, { ...question, at: 2 }]]]), HOST, ["DROdio"], { p: { k: "gone", n: 1 } });
     expect(inbox.answer.map((i) => [i.key, i.fresh ?? false])).toEqual([["q", false]]);
+    // So does one a reviewer's follow-up reworded, when a second copy of the follow-up comes.
+    const sent: ChatEvent = { type: "sent", id: "m", at: 1, text: "Bill it", to: "p", label: "AD" };
+    const shown: ChatEvent = { type: "reply", id: "m", at: 2, file: "m.md", seq: null, is_final: true, text: ask("_Shown before review._\n\nWhich account should I bill?") };
+    const followUp: ChatEvent = { type: "reply", id: "m", at: 3, file: "m.2.md", seq: null, is_final: true, text: ask("_Reviewer edit: names the plan_\n\nWhich plan should I bill?\n\n<!-- yoke:reviews m.md -->") };
+    const again = inboxOf([project("p")], new Map([["p", [sent, shown, followUp, { ...followUp, at: 4 }]]]), HOST, ["DROdio"], { p: { k: "gone", n: 3 } });
+    expect(again.answer.map((i) => [i.key, i.text, i.fresh ?? false])).toEqual([["m", ask("Which plan should I bill?"), false]]);
   });
 
   it("an answered question leaves; your own messages never count as mentions", () => {

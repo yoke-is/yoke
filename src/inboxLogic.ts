@@ -169,8 +169,8 @@ export function inboxOf(
     const asker = (e: ChatEvent): string | undefined =>
       e.type === "agent_chat" ? e.from.name : e.type === "reply" ? cookOf.get(e.id) : e.type === "bot" ? e.alias : undefined;
     const from = p.id in read ? firstNew(events, read[p.id]) : events.length;
-    // By the reply the chat draws: a reviewer's edit after the cursor makes it new, a second copy
-    // of a reply file doesn't.
+    // By the reply the chat draws: a reviewer's edit after the cursor makes it new, even one that
+    // keeps the question's words, while a second copy of a file doesn't.
     const places = drawnPlaces(events);
     const unseen = new Set(places.flatMap((d, i) => (i >= from && (d.place === i || d.edit) ? [d.key] : [])));
     for (const { ask: e, at } of waitingAsksAt(events, viewer, p.reachable)) {

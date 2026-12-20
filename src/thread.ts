@@ -759,14 +759,14 @@ export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: Re
     const about = yokeLineOn(e);
     const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
     const asker = finalWordBy(recipients, e);
-    const at = drawn[i];
+    const shown = drawn[i];
     const { key, place, edit } = places[i];
     if (place !== i && edit && open) openEdits.add(key);
     // Asks as the chat draws it, after any reviewer's edit; settled as settledAsks reads it.
-    const asked = place === i && "text" in e && needsAnswer(at?.text ?? e.text);
-    const ids = [at?.id ?? e.id, ...(foldedIds.get(key) ?? [])];
+    const asked = place === i && "text" in e && needsAnswer(shown?.text ?? e.text);
+    const ids = [shown?.id ?? e.id, ...(foldedIds.get(key) ?? [])];
     if ((open || openEdits.has(key)) && asked && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
-      asks.push({ ask: at && "text" in e && at.text !== e.text ? { ...e, text: at.text } : e, at: i });
+      asks.push({ ask: shown && "text" in e && shown.text !== e.text ? { ...e, text: shown.text } : e, at: i });
     }
     if (asker !== undefined && "text" in e) {
       for (const line of markerLines(e.text)) {
@@ -869,7 +869,12 @@ function drawnReplies(events: ChatEvent[]): (Drawn | undefined)[] {
 export function drawnPlaces(events: ChatEvent[]): { key: string; place: number; edit: boolean }[] {
   const drawn = drawnReplies(events);
   const keys = events.map((e, i) => drawn[i]?.key ?? eventKey(e));
-  const edits = events.map((e, i) => keys[i] !== eventKey(e));
+  // A second copy of an edit's file is a copy, not another edit.
+  const firstOf = new Map<string, number>();
+  events.forEach((e, i) => {
+    if (!firstOf.has(eventKey(e))) firstOf.set(eventKey(e), i);
+  });
+  const edits = events.map((e, i) => keys[i] !== eventKey(e) && firstOf.get(eventKey(e)) === i);
   const place = new Map<string, number>();
   keys.forEach((k, i) => {
     if (!edits[i] && !place.has(k)) place.set(k, i);

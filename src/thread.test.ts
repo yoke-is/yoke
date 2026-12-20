@@ -902,6 +902,10 @@ describe("messages that wait on the person's answer", () => {
     expect(waiting(early)).toEqual([]);
     // A correction that asks after the person wrote still waits: they haven't answered it.
     expect(waiting([deploying, { type: "sent", id: "x", at: 2, text: "thanks", to: "p", label: "Concierge" }, { ...correction, at: 3 }])).toEqual([["posted|t", `${NEEDS_ANSWER_MARKER}\nProd or staging?`]]);
+    // So does a follow-up that asks after the person wrote, until they write again.
+    const wrote = { type: "sent", id: "x", at: 2.5, text: "ok", to: "p", label: "Concierge" } as ChatEvent;
+    expect(waiting([sent("m", 1), shownAsk, wrote, stillAsks])).toEqual([["reply|m|m.md", `${NEEDS_ANSWER_MARKER}\nWhich plan should I bill?`]]);
+    expect(waiting([sent("m", 1), shownAsk, wrote, stillAsks, { ...wrote, id: "y", at: 4 }])).toEqual([]);
     // A follow-up recorded ahead of the reply it corrects still waits as that reply.
     expect(waiting([sent("m", 1), { ...stillAsks, at: 2 }, { ...shownAsk, at: 3 }])).toEqual([["reply|m|m.md", `${NEEDS_ANSWER_MARKER}\nWhich plan should I bill?`]]);
   });
