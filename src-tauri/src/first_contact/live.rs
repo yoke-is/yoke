@@ -199,8 +199,19 @@ impl Link for Live {
         let _ = feeder.join();
         match result? {
             out if out.success() => Ok(out.stdout),
-            // ssh's own refusal reads "Permission denied (password,…)", and the script, which
-            // prints before it changes anything, never ran.
+            // ssh's own refusal lists the methods it tried: "Permission denied (publickey)." means
+            // that Mac takes no password at all.
+            out if out.stdout.is_empty()
+                && out.stderr.contains("Permission denied (")
+                && !out.stderr.contains("password")
+                && !out.stderr.contains("keyboard-interactive") =>
+            {
+                Err(failed(&format!(
+                    "{}. Choose I'll set up the key myself.",
+                    super::NO_PASSWORDS
+                )))
+            }
+            // A refused password, with nothing from the script, which prints only once it appended.
             out if out.stdout.is_empty() && out.stderr.contains("Permission denied (") => Err(failed(&format!("{}{}", super::WRONG_PASSWORD, " for your account on that Mac. If your account name is different there, type its address as name@address."))),
             _ => Err(failed("Yoke couldn't add this Mac's key on that Mac.")),
         }

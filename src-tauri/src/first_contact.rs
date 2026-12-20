@@ -366,8 +366,11 @@ fn unauthorize_script(line: &str) -> String {
 
 /// That Mac turned the password down, so the script never ran there.
 fn refused_password(e: &BridgeError) -> bool {
-    matches!(e, BridgeError::Refused(m) if m.starts_with(WRONG_PASSWORD))
+    matches!(e, BridgeError::Refused(m) if m.starts_with(WRONG_PASSWORD) || m.starts_with(NO_PASSWORDS))
 }
+
+/// How a Mac that takes no password at all is reported; nothing ran there either.
+pub(crate) const NO_PASSWORDS: &str = "That Mac doesn't take passwords over SSH";
 
 /// How a refused password starts, so authorize knows nothing ran there.
 pub(crate) const WRONG_PASSWORD: &str = "That password didn't work";

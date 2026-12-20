@@ -573,7 +573,7 @@ fn removing_the_key_there_follows_relative_and_chained_links() {
         .unwrap()
         .file_type()
         .is_symlink());
-    // A cycle ends the script instead of looping.
+    // A cycle is no file, so the script's first check ends it before the link walk.
     let cyc = tempfile::tempdir().unwrap();
     let s2 = cyc.path().join(".ssh");
     std::fs::create_dir_all(&s2).unwrap();
