@@ -33,6 +33,7 @@ A task is not done until you have run the checks for what you touched and pasted
 - Anything calling `kitchen`, `bd` or `ssh`: run `target/debug/yoke-roundtrip --isolated` (built with `--features dev-tools`). It runs the app's scripts in a throwaway home with stand-ins for `ssh` and `kitchen`, for a ticket and its reply, an agent request and its answer, and a request to a connected session and its answer, and never touches `~/.yoke` or a live agent. Against a local swarm too, if you have one, run it without `--isolated`
 - A bug fix comes with a test that fails without the fix
 - A test writes its expected values out (the numbers, the copy as a person reads it, or the recorded fact such as a name), never computed with the code under test: a mutation of that code moves the expectation with it, and the test still passes. Mutation-check each assert you rely on, not only the suite, and read the failing file:line: it must be that assert, since a test stops at its first failing expect. The mutation must undo the change, not restate it
+- A test you port, move or cut out of another file or commit: run it alone by name and see the runner count it before trusting the suite: cargo's `test result: ok. 1 passed; …; 2794 filtered out` (`-- --exact PATH`), Vitest's `Tests  1 passed | 6 skipped (7)` (`npx vitest run FILE -t NAME`). A cut that drops the `#[test]` line leaves the suite green with the test never run, and the run by name says `0 passed`.
 
 ## How we work
 - Brainstorm, plan, test first, implement, review.
