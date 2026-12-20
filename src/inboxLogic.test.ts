@@ -91,6 +91,42 @@ describe("inboxOf", () => {
     expect(counted(`Done. Agents mark quiet replies with\n${QUIET_MARKER}`)).toBe(1);
   });
 
+  it("a question a reviewer's correction asks is listed once, as the post the chat draws, in the corrected words", () => {
+    const thread: ChatEvent[] = [
+      { type: "posted", id: "t", at: 1, file: "t.md", text: "_Shown before review._\n\nDeploying now." },
+      { type: "posted", id: "e", at: 2, file: "e.md", text: ask("_Reviewer edit: asks first_\n\nProd or staging?\n\nReply check for msg-t.") },
+    ];
+    const inbox = inboxOf([project("p")], new Map([["p", thread]]), HOST, ["DROdio"], { p: { k: eventKey(thread[0]), n: 0 } });
+    expect(inbox.answer.map((i) => [i.key, i.text, i.fresh ?? false])).toEqual([["t", ask("Prod or staging?"), true]]);
+  });
+
+  it("a reviewer's follow-up to a reply is listed as that reply when it asks, and not at all when it drops the question", () => {
+    const shown: ChatEvent = { type: "reply", id: "m", at: 2, file: "m.md", seq: null, is_final: true, text: ask("_Shown before review._\n\nWhich account should I bill?") };
+    const followUp = (text: string): ChatEvent => ({ type: "reply", id: "m", at: 3, file: "m.2.md", seq: null, is_final: true, text });
+    const sent: ChatEvent = { type: "sent", id: "m", at: 1, text: "Bill it", to: "p", label: "AD" };
+    const reworded = [sent, shown, followUp(ask("_Reviewer edit: names the plan_\n\nWhich plan should I bill?\n\n<!-- yoke:reviews m.md -->"))];
+    const listed = inboxOf([project("p")], new Map([["p", reworded]]), HOST, ["DROdio"], { p: { k: "", n: 0 } });
+    expect(listed.answer.map((i) => [i.key, i.text])).toEqual([["m", ask("Which plan should I bill?")]]);
+    const dropped = [sent, shown, followUp("_Reviewer edit: no question_\n\nBilled the team.\n\n<!-- yoke:reviews m.md -->")];
+    expect(inboxOf([project("p")], new Map([["p", dropped]]), HOST, ["DROdio"], { p: { k: "", n: 0 } }).answer).toEqual([]);
+  });
+
+  it("a question seen before stays seen when a second copy of its reply file comes after the cursor", () => {
+    const question: ChatEvent = { type: "posted", id: "q", at: 1, file: "q.md", text: ask("Prod or staging?") };
+    const inbox = inboxOf([project("p")], new Map([["p", [question, { ...question, at: 2 }]]]), HOST, ["DROdio"], { p: { k: "gone", n: 1 } });
+    expect(inbox.answer.map((i) => [i.key, i.fresh ?? false])).toEqual([["q", false]]);
+    // So does one a reviewer's follow-up reworded, when a second copy of the follow-up comes.
+    const sent: ChatEvent = { type: "sent", id: "m", at: 1, text: "Bill it", to: "p", label: "AD" };
+    const shown: ChatEvent = { type: "reply", id: "m", at: 2, file: "m.md", seq: null, is_final: true, text: ask("_Shown before review._\n\nWhich account should I bill?") };
+    const followUp: ChatEvent = { type: "reply", id: "m", at: 3, file: "m.2.md", seq: null, is_final: true, text: ask("_Reviewer edit: names the plan_\n\nWhich plan should I bill?\n\n<!-- yoke:reviews m.md -->") };
+    const again = inboxOf([project("p")], new Map([["p", [sent, shown, followUp, { ...followUp, at: 4 }]]]), HOST, ["DROdio"], { p: { k: "gone", n: 3 } });
+    expect(again.answer.map((i) => [i.key, i.text, i.fresh ?? false])).toEqual([["m", ask("Which plan should I bill?"), false]]);
+    // A follow-up after the cursor that keeps the question's words still makes it new.
+    const same = { ...followUp, text: ask("_Reviewer edit: tone_\n\nWhich account should I bill?\n\n<!-- yoke:reviews m.md -->") };
+    const kept = inboxOf([project("p")], new Map([["p", [sent, shown, same]]]), HOST, ["DROdio"], { p: { k: "gone", n: 2 } });
+    expect(kept.answer.map((i) => [i.key, i.fresh ?? false])).toEqual([["m", true]]);
+  });
+
   it("an answered question leaves; your own messages never count as mentions", () => {
     const answered: ChatEvent[] = [...events, { type: "sent", id: "s4", at: 60, text: "Yes, deploy. @DROdio note to self", to: "p", label: "AD" }];
     const inbox = inboxOf([project("p")], new Map([["p", answered]]), HOST, ["DROdio"], after(0));
