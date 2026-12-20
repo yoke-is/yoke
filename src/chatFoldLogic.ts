@@ -7,7 +7,7 @@ export type FoldPiece = { kind: "reply"; at: number } | { kind: "fold"; at: numb
 /** Words that can mean a progress update asks something of a person, waits on someone, or reports
  *  being stuck or failing. When in doubt the update stays in view, so these are broad: word stems,
  *  either apostrophe, and the ways an ask is put without a question mark. */
-const ATTENTION = /\b(block\w*|unblock\w*|stuck|approv\w*|need\w*|wait\w* (on|for)|permission\w*|decid\w*|decision\w*|sign[ -]?in|log[ -]?in|password\w*|can[\u0027\u2019]?t|cannot|couldn[\u0027\u2019]?t|won[\u0027\u2019]?t|unable|fail\w*|error\w*|crash\w*|broke\w*|please|confirm\w*|let me know|(could|can|would|will) you|which|whether|urgent|help)\b/i;
+const ATTENTION = /\b(block\w*|unblock\w*|stuck|approv\w*|need\w*|wait\w* (on|for)|permission\w*|decid\w*|decision\w*|sign[ -]?in|log[ -]?in|password\w*|can[\u0027\u2019]?t|cannot|couldn[\u0027\u2019]?t|won[\u0027\u2019]?t|unable|fail\w*|error\w*|crash\w*|broke\w*|please|confirm\w*|let me know|(could|can|would|will) you|whether|urgent)\b/i;
 
 /** Whether a reply is a routine progress update, the only kind the main chat folds away: not a
  *  final answer or status line, not edited by a reviewer, and carrying nothing that asks for a

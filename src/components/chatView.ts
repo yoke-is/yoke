@@ -1061,7 +1061,7 @@ function updatesFold(key: string, names: string[], senders: (AgentState | undefi
   box.open = openFolds.has(key);
   const keep = (open: boolean) => void (open ? openFolds.add(key) : openFolds.delete(key));
   // A press is kept at once, so a redraw before the toggle event lands doesn't undo it.
-  summary.addEventListener("click", () => keep(!box.open));
+  summary.addEventListener("click", (e) => void (e.defaultPrevented || keep(!box.open)));
   box.addEventListener("toggle", () => keep(box.open));
   return box;
 }

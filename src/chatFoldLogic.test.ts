@@ -9,6 +9,7 @@ describe("routine", () => {
   it("folds plain progress updates", () => {
     expect(routine(progress("Reading the onboarding copy."))).toBe(true);
     expect(routine(progress("Drafted the first section; moving on to pricing."))).toBe(true);
+    expect(routine(progress("Picked which sections to rewrite first."))).toBe(true);
   });
 
   it("never folds a final answer, a status line or a reviewer's edit", () => {
