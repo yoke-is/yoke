@@ -136,6 +136,210 @@ fn send(url: &str, key: &str, body: &Value, sent: usize) -> Result<u64, String> 
     }
 }
 
+/// Days each report covers, today included. The server replaces each (client id, day), so
+/// sending the trailing week again heals a missed report without counting a day twice.
+pub const REPORT_DAYS: u32 = 7;
+/// Each attempt's line, in Yoke's data folder; never the key, the username or the counts' body.
+pub const LOG: &str = "builder-index.jsonl";
+/// The first report waits this long after launch, then one goes about every two hours.
+const FIRST_WAIT: u64 = 5 * 60;
+const EVERY: u64 = 2 * 60 * 60;
+const JITTER: u64 = 15 * 60;
+
+/// One line of [`LOG`].
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Entry {
+    /// Unix seconds.
+    pub at: i64,
+    /// Whether anything went to the Builder Index.
+    pub sent: bool,
+    /// Rows (day, model and CLI) in the report.
+    pub rows: usize,
+    /// Accounts whose folders had token use in the window.
+    pub accounts: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// What one report cycle reads the world through, so tests can stand in for each.
+pub struct World<'a> {
+    pub keys: &'a dyn crate::builder_index::Keys,
+    /// Every Claude Code and Codex folder Yoke knows on this Mac.
+    pub homes: &'a [(Kind, std::path::PathBuf)],
+    pub stopped: &'a dyn Fn() -> bool,
+    pub hardware_id: &'a dyn Fn() -> Result<String, String>,
+    pub send: &'a dyn Fn(&str, &Value, usize) -> Result<u64, String>,
+    /// Unix seconds now.
+    pub now: i64,
+}
+
+/// Whether a report may go now: the switch, AI Enabled and Stop, then the account gate.
+fn allowed(config: &crate::store::Config, w: &World) -> bool {
+    crate::builder_index_usage::may_send(config, (w.stopped)())
+        && crate::builder_index::ready(config, w.keys).is_ok()
+}
+
+/// One report cycle. Returns `None` when it may not report (nothing is read, sent or logged),
+/// and otherwise the line it wrote to [`LOG`].
+pub fn run_once(bridge: &crate::bridge::KitchenBridge, w: &World) -> Option<Entry> {
+    let config = bridge.config();
+    if !allowed(&config, w) {
+        return None;
+    }
+    let username = config.builder_index_username.clone()?;
+    let entry = |sent, rows, accounts, stored, error: Option<String>| Entry {
+        at: w.now,
+        sent,
+        rows,
+        accounts,
+        stored,
+        error,
+    };
+    let client_id = match &config.builder_index_client_id {
+        Some(id) => id.clone(),
+        None => match (w.hardware_id)() {
+            Ok(hw) => match bridge
+                .pin_builder_index_client_id(&username, &derive_client_id(&hw, &username))
+            {
+                Ok(Some(id)) => id,
+                // The username changed while this cycle ran: the next one reports for it.
+                Ok(None) => return None,
+                Err(_) => {
+                    return Some(log(
+                        bridge,
+                        entry(
+                            false,
+                            0,
+                            0,
+                            None,
+                            Some("This Mac's Builder Index id couldn't be saved.".into()),
+                        ),
+                    ))
+                }
+            },
+            Err(_) => {
+                return Some(log(
+                    bridge,
+                    entry(
+                        false,
+                        0,
+                        0,
+                        None,
+                        Some("This Mac's hardware id couldn't be read.".into()),
+                    ),
+                ))
+            }
+        },
+    };
+    let today = w.now.div_euclid(86_400);
+    let since = today - i64::from(REPORT_DAYS) + 1;
+    let accounts: Vec<(Kind, Daily)> = w
+        .homes
+        .iter()
+        .map(|(kind, home)| (*kind, crate::builder_index_usage::usage(*kind, home, since)))
+        .filter(|(_, d)| !d.is_empty())
+        .collect();
+    let (report, rows) = body(&username, &client_id, REPORT_DAYS, &accounts);
+    if rows == 0 {
+        return Some(log(bridge, entry(false, 0, 0, None, None)));
+    }
+    // Reading can take a while: the switch, Stop and the account are asked again just before
+    // anything leaves.
+    let now = bridge.config();
+    if !allowed(&now, w) || now.builder_index_username.as_deref() != Some(username.as_str()) {
+        return None;
+    }
+    let key = match w.keys.get() {
+        Ok(Some(k)) => k,
+        _ => {
+            return Some(log(
+                bridge,
+                entry(
+                    false,
+                    rows,
+                    accounts.len(),
+                    None,
+                    Some("The Builder Index API key couldn't be read from the Keychain.".into()),
+                ),
+            ))
+        }
+    };
+    let result = (w.send)(&key, &report, rows);
+    Some(log(
+        bridge,
+        match result {
+            Ok(stored) => entry(true, rows, accounts.len(), Some(stored), None),
+            Err(e) => entry(true, rows, accounts.len(), None, Some(e)),
+        },
+    ))
+}
+
+/// Append `e` to [`LOG`]; a log that can't be written doesn't stop the report.
+fn log(bridge: &crate::bridge::KitchenBridge, e: Entry) -> Entry {
+    use std::io::Write;
+    if let (Ok(line), Ok(mut f)) = (
+        serde_json::to_string(&e),
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(bridge.store().dir().join(LOG)),
+    ) {
+        let _ = writeln!(f, "{line}");
+    }
+    e
+}
+
+/// Seconds until the next report: two hours, give or take fifteen minutes, from `seed`.
+fn next_wait(seed: u64) -> u64 {
+    EVERY - JITTER + seed % (2 * JITTER + 1)
+}
+
+/// Report about every two hours for as long as Yoke runs, the first five minutes after launch.
+/// Each cycle checks every gate itself, and nothing runs while everything is stopped.
+pub fn start(
+    bridge: std::sync::Arc<crate::bridge::KitchenBridge>,
+    stop: std::sync::Arc<crate::stop::Stop>,
+    homes: fn(&crate::store::Store) -> Vec<(Kind, std::path::PathBuf)>,
+) {
+    crate::stop::spawn("builder-index", move || {
+        let mut wait = FIRST_WAIT;
+        loop {
+            for _ in 0..wait {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
+            wait = next_wait(u64::from(now.subsec_nanos()));
+            let listed = homes(bridge.store());
+            let stopped = || stop.is_stopped();
+            let w = World {
+                keys: &crate::builder_index::Keychain,
+                homes: &listed,
+                stopped: &stopped,
+                hardware_id: &crate::yoked::pairing::hardware_uuid,
+                send: &send_report,
+                now: now.as_secs() as i64,
+            };
+            if let Some(e) = run_once(&bridge, &w) {
+                crate::applog::write(&match (&e.error, e.sent) {
+                    (None, true) => format!(
+                        "Builder Index: reported {} rows, {} stored",
+                        e.rows,
+                        e.stored.unwrap_or(0)
+                    ),
+                    (None, false) => {
+                        "Builder Index: no token use in the last week, nothing sent".into()
+                    }
+                    (Some(err), _) => format!("Builder Index: report failed: {err}"),
+                });
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +351,286 @@ mod tests {
             output,
             cache_read,
             cache_write,
+        }
+    }
+
+    mod cycle {
+        use super::super::*;
+        use crate::bridge::tests::Rig;
+        use crate::builder_index::tests::Fake;
+        use crate::builder_index::Keys;
+        use std::cell::RefCell;
+        use std::path::{Path, PathBuf};
+
+        /// 2026-12-19 12:00 UTC.
+        const NOW: i64 = 1_797_681_600;
+
+        fn write(path: &Path, lines: &[&str]) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, lines.join("\n") + "\n").unwrap();
+        }
+
+        /// One Claude Code folder and one Codex folder, each with one turn on 2026-12-19.
+        fn homes(root: &Path) -> Vec<(Kind, PathBuf)> {
+            let claude = root.join("claude-a");
+            write(
+                &claude.join("projects/p/s.jsonl"),
+                &[
+                    r#"{"timestamp":"2026-12-19T09:00:00Z","type":"assistant","requestId":"r1","message":{"id":"m1","model":"claude-opus","usage":{"input_tokens":10,"output_tokens":20,"cache_read_input_tokens":30,"cache_creation_input_tokens":40}}}"#,
+                ],
+            );
+            let codex = root.join("codex-b");
+            write(
+                &codex.join("sessions/2026/12/19/rollout-a.jsonl"),
+                &[
+                    r#"{"timestamp":"2026-12-19T09:00:00Z","type":"turn_context","payload":{"model":"gpt-5"}}"#,
+                    r#"{"timestamp":"2026-12-19T09:00:01Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":7},"last_token_usage":{"input_tokens":7,"cached_input_tokens":2,"output_tokens":3}}}}"#,
+                ],
+            );
+            vec![(Kind::Claude, claude), (Kind::Codex, codex)]
+        }
+
+        /// A rig whose Builder Index is on, consented, with username "ada" and a made-up key.
+        fn ready_rig(keys: &Fake) -> Rig {
+            let rig = Rig::new();
+            rig.bridge.set_builder_index(true, keys).unwrap();
+            rig.bridge
+                .set_builder_index_account("ada", "bi_fake_key", keys)
+                .unwrap();
+            rig
+        }
+
+        struct Sent(RefCell<Vec<(String, Value)>>);
+
+        fn run(
+            rig: &Rig,
+            keys: &Fake,
+            homes: &[(Kind, PathBuf)],
+            stopped: bool,
+            sent: &Sent,
+            reply: Result<u64, String>,
+        ) -> Option<Entry> {
+            let send = |key: &str, body: &Value, _rows: usize| {
+                sent.0.borrow_mut().push((key.to_string(), body.clone()));
+                reply.clone()
+            };
+            let w = World {
+                keys,
+                homes,
+                stopped: &|| stopped,
+                hardware_id: &|| Ok("HW-1".into()),
+                send: &send,
+                now: NOW,
+            };
+            run_once(&rig.bridge, &w)
+        }
+
+        fn log_text(rig: &Rig) -> String {
+            std::fs::read_to_string(rig.bridge.store().dir().join(LOG)).unwrap_or_default()
+        }
+
+        #[test]
+        fn each_account_is_reported_with_the_key_and_a_pinned_client_id() {
+            let keys = Fake::default();
+            let rig = ready_rig(&keys);
+            let d = tempfile::tempdir().unwrap();
+            let sent = Sent(RefCell::new(vec![]));
+            let e = run(&rig, &keys, &homes(d.path()), false, &sent, Ok(2)).unwrap();
+            assert_eq!(
+                e,
+                Entry {
+                    at: NOW,
+                    sent: true,
+                    rows: 2,
+                    accounts: 2,
+                    stored: Some(2),
+                    error: None
+                }
+            );
+            let sent = sent.0.into_inner();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].0, "bi_fake_key");
+            assert_eq!(
+                sent[0].1,
+                json!({
+                    "username": "ada",
+                    // python3: hashlib.sha256(b'HW-1|ada').hexdigest()[:32]
+                    "client_id": "485f6abf5f371a71c70f88683490909e",
+                    "client_version": "1.3.0",
+                    "report_days": 7,
+                    "data": [{"date": "2026-12-19", "modelBreakdowns": [
+                        {"modelName": "claude-opus", "inputTokens": 10, "outputTokens": 20,
+                         "cacheCreationTokens": 40, "cacheReadTokens": 30, "totalTokens": 100,
+                         "source": "claude"},
+                        {"modelName": "gpt-5", "inputTokens": 5, "outputTokens": 3,
+                         "cacheCreationTokens": 0, "cacheReadTokens": 2, "totalTokens": 10,
+                         "source": "codex"}
+                    ]}]
+                })
+            );
+            assert_eq!(
+                rig.bridge.config().builder_index_client_id.as_deref(),
+                Some("485f6abf5f371a71c70f88683490909e"),
+                "pinned"
+            );
+            let log = log_text(&rig);
+            assert_eq!(
+                log,
+                format!("{{\"at\":{NOW},\"sent\":true,\"rows\":2,\"accounts\":2,\"stored\":2}}\n")
+            );
+        }
+
+        #[test]
+        fn nothing_is_read_sent_or_logged_unless_every_gate_holds() {
+            let d = tempfile::tempdir().unwrap();
+            let homes = homes(d.path());
+            let none = |rig: &Rig, keys: &Fake, stopped: bool, why: &str| {
+                let sent = Sent(RefCell::new(vec![]));
+                assert_eq!(run(rig, keys, &homes, stopped, &sent, Ok(1)), None, "{why}");
+                assert!(sent.0.borrow().is_empty(), "{why}: sent");
+                assert_eq!(log_text(rig), "", "{why}: logged");
+                assert_eq!(
+                    rig.bridge.config().builder_index_client_id,
+                    None,
+                    "{why}: read the hardware id"
+                );
+            };
+            // Never turned on.
+            let keys = Fake::default();
+            none(&Rig::new(), &keys, false, "off");
+            // On and complete, but stopped, or AI off.
+            let keys = Fake::default();
+            let rig = ready_rig(&keys);
+            none(&rig, &keys, true, "stopped");
+            let mut c = rig.bridge.config();
+            c.no_ai_enabled = true;
+            rig.bridge.store().save_config(&c).unwrap();
+            let off = crate::bridge::KitchenBridge::open_unresolved(crate::store::Store::new(
+                rig.bridge.store().dir().to_path_buf(),
+            ));
+            let sent = Sent(RefCell::new(vec![]));
+            let w = World {
+                keys: &keys,
+                homes: &homes,
+                stopped: &|| false,
+                hardware_id: &|| Ok("HW-1".into()),
+                send: &|_: &str, _: &Value, _: usize| {
+                    sent.0.borrow_mut().push((String::new(), Value::Null));
+                    Ok(1)
+                },
+                now: NOW,
+            };
+            assert_eq!(run_once(&off, &w), None, "AI off");
+            assert!(sent.0.borrow().is_empty(), "AI off: sent");
+            // Switch on and account saved, but no consent: ticked before the fields existed.
+            let keys = Fake::default();
+            let rig = Rig::new();
+            rig.bridge
+                .set_builder_index_account("ada", "bi_fake_key", &keys)
+                .unwrap();
+            let mut c = rig.bridge.config();
+            c.builder_index = true;
+            rig.bridge.store().save_config(&c).unwrap();
+            let unconsented = crate::bridge::KitchenBridge::open_unresolved(
+                crate::store::Store::new(rig.bridge.store().dir().to_path_buf()),
+            );
+            assert!(unconsented.config().builder_index);
+            assert_eq!(unconsented.config().builder_index_consented_at, None);
+            let w = World { keys: &keys, ..w };
+            assert_eq!(run_once(&unconsented, &w), None, "no consent");
+            assert!(sent.0.borrow().is_empty(), "no consent: sent");
+            // No key in the Keychain.
+            let keys = Fake::default();
+            let rig = ready_rig(&keys);
+            keys.delete().unwrap();
+            none(&rig, &keys, false, "no key");
+        }
+
+        #[test]
+        fn a_failed_send_and_an_empty_week_are_logged_without_the_key() {
+            let keys = Fake::default();
+            let rig = ready_rig(&keys);
+            let d = tempfile::tempdir().unwrap();
+            let sent = Sent(RefCell::new(vec![]));
+            let e = run(
+                &rig,
+                &keys,
+                &homes(d.path()),
+                false,
+                &sent,
+                Err("The Builder Index stored none of the report.".into()),
+            )
+            .unwrap();
+            assert_eq!(
+                e.error.as_deref(),
+                Some("The Builder Index stored none of the report.")
+            );
+            assert!(e.sent);
+            let empty = tempfile::tempdir().unwrap();
+            let sent2 = Sent(RefCell::new(vec![]));
+            let e = run(
+                &rig,
+                &keys,
+                &[(Kind::Claude, empty.path().to_path_buf())],
+                false,
+                &sent2,
+                Ok(1),
+            )
+            .unwrap();
+            assert_eq!(
+                e,
+                Entry {
+                    at: NOW,
+                    sent: false,
+                    rows: 0,
+                    accounts: 0,
+                    stored: None,
+                    error: None
+                }
+            );
+            assert!(sent2.0.borrow().is_empty(), "an empty week sends nothing");
+            let log = log_text(&rig);
+            assert_eq!(log.lines().count(), 2);
+            assert!(
+                !log.contains("bi_fake_key") && !log.contains("ada"),
+                "{log}"
+            );
+        }
+
+        #[test]
+        fn a_hardware_id_that_cant_be_read_sends_nothing() {
+            let keys = Fake::default();
+            let rig = ready_rig(&keys);
+            let d = tempfile::tempdir().unwrap();
+            let homes = homes(d.path());
+            let sent = Sent(RefCell::new(vec![]));
+            let send = |_: &str, _: &Value, _: usize| {
+                sent.0.borrow_mut().push((String::new(), Value::Null));
+                Ok(1)
+            };
+            let w = World {
+                keys: &keys,
+                homes: &homes,
+                stopped: &|| false,
+                hardware_id: &|| Err("no ioreg".into()),
+                send: &send,
+                now: NOW,
+            };
+            let e = run_once(&rig.bridge, &w).unwrap();
+            assert_eq!(
+                e.error.as_deref(),
+                Some("This Mac's hardware id couldn't be read.")
+            );
+            assert!(!e.sent);
+            assert!(sent.0.borrow().is_empty());
+            assert_eq!(rig.bridge.config().builder_index_client_id, None);
+        }
+
+        #[test]
+        fn reports_come_about_every_two_hours() {
+            assert_eq!(next_wait(0), 6300);
+            assert_eq!(next_wait(1800), 8100);
+            assert_eq!(next_wait(1801), 6300);
         }
     }
 

@@ -7977,6 +7977,8 @@ pub fn run() {
     if live_streams.unfinished().is_ok_and(|left| !left.is_empty()) {
         retry_stream_stops(Arc::clone(&live_streams), Arc::clone(&stop));
     }
+    // Reports only while the person has it on in Settings → Integrations; each cycle checks.
+    builder_index_report::start(Arc::clone(&bridge), Arc::clone(&stop), agent_sessions_homes);
     let (forgetting, forgetting_store) = (Arc::clone(&item_shares), Arc::clone(&bridge));
     let forgetting_stop = Arc::clone(&stop);
     let item_share_refresh = {
