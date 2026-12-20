@@ -101,7 +101,7 @@ input, select { font: inherit; color: inherit; }
   /* 12px of gap plus this margin is the 14px the badge's reach takes, so it never covers the Board tab. */
   .compact-guest .build-bar button.badge.needs-step { position: relative; margin-left: 2px; }
   .compact-guest .build-bar button.badge.needs-step::after { content: ""; position: absolute; inset: -14px; }
-  .compact-guest :is(dd button.link, .agent .caret.agent-pill, .channel-row, .dm-row) { min-height: 44px; }
+  .compact-guest :is(dd button.link, .agent .caret.agent-pill, .channel-row) { min-height: 44px; }
   /* A card's id pill: the row under it moves down by the pill's extra reach, so nothing covers it. */
   .compact-guest .card .task-id-pill .pill-open { border-block: 15px solid transparent; margin-block: -15px; background-clip: padding-box; }
   .compact-guest .card .task-id-pill { margin-bottom: 15px; }
@@ -449,6 +449,7 @@ input, select { font: inherit; color: inherit; }
 .channel-add:hover, .channel-add[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
 .channels ul { list-style: none; margin: 0; padding: 0; }
 .dm-list { margin-bottom: 14px; }
+@media (pointer: coarse) { .compact-guest .dm-row { min-height: 44px; } }
 .channels li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; }
 .channel-row-actions { flex: 1 1 100%; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 10px; padding: 0 4px 2px 22px; }
 .channel-row-actions > * { white-space: nowrap; }
