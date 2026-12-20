@@ -261,6 +261,15 @@ describe("Settings: Integrations", () => {
       await flush(); await flush();
       expect(call).toHaveBeenCalledWith("set_builder_index", { on: true });
       expect(el.querySelector<HTMLInputElement>('input[name="builder_index"]')!.checked).toBe(true);
+      expect(el.textContent).toContain("Saved. Yoke will report this Mac's token use once reporting arrives in an update.");
+
+      const again = el.querySelector<HTMLInputElement>('input[name="builder_index"]')!;
+      again.checked = false;
+      again.dispatchEvent(new Event("change"));
+      await flush(); await flush();
+      expect(call).toHaveBeenCalledWith("set_builder_index", { on: false });
+      expect(el.querySelector<HTMLInputElement>('input[name="builder_index"]')!.checked).toBe(false);
+      expect(el.textContent).toContain("Saved. Yoke won't report this Mac's token use.");
     } finally {
       el.remove();
     }
