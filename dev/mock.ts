@@ -483,6 +483,12 @@ const hooliBeads = () => [
 ];
 // Beads: `dev/beads.local.json` (a real `bd list --json --all` dump, not in git)
 // when present, re-read on every poll; else a small built-in set.
+// The built-in set is a handful of tasks (one in Backlog), too few for a count to differ; a dump holds
+// private titles a public PR can't show. A check that needs many tasks routes the file to a
+// made-up list instead, with no mock change:
+//   page.route('**/dev/beads.local.json*', (r) => r.fulfill({ json: list, headers: { etag: '"x"' } }))
+// (dev/needsYou.check.mjs, dev/taskPage.check.mjs). A raw dump leaves out empty `labels` and
+// `dependencies`, so code that runs boardLogic on one directly defaults them, as the Rust Bead does.
 async function beads(): Promise<unknown[]> {
   const r = await fetch(`/dev/beads.local.json?t=${Date.now()}`).catch(() => null);
   if (r && r.ok && (r.headers.get("content-type") ?? "").includes("json")) return r.json();
