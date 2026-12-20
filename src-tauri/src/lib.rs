@@ -22,6 +22,8 @@ mod blog_share;
 pub mod bots;
 pub mod bridge;
 pub mod builder_index;
+pub mod builder_index_report;
+pub mod builder_index_usage;
 pub mod canvas;
 pub mod canvas_room;
 pub mod capacity;
@@ -410,7 +412,6 @@ const HOST_ONLY: &[&str] = &[
     "library_add_attachment",
     "library_download",
     // Whether this Mac's token use goes to the Builder Index is the host's choice.
-    "builder_index_status",
     "forget_builder_index",
     "set_builder_index",
     "set_builder_index_account",
@@ -4564,12 +4565,6 @@ async fn set_ai_enabled(b: State<'_, Bridge>, on: bool) -> R<bool> {
     .await
 }
 
-/// Whether the person turned on the Builder Index report in Settings → Integrations.
-#[tauri::command]
-async fn builder_index_status(b: State<'_, Bridge>) -> R<bool> {
-    blocking(&b, |b| Ok(b.config().builder_index)).await
-}
-
 #[tauri::command]
 async fn set_builder_index(b: State<'_, Bridge>, on: bool) -> R<bool> {
     blocking(&b, move |b| {
@@ -8148,6 +8143,8 @@ pub fn run() {
     if live_streams.unfinished().is_ok_and(|left| !left.is_empty()) {
         retry_stream_stops(Arc::clone(&live_streams), Arc::clone(&stop));
     }
+    // Reports only while the person has it on in Settings → Integrations; each cycle checks.
+    builder_index_report::start(Arc::clone(&bridge), Arc::clone(&stop), agent_sessions_homes);
     let (forgetting, forgetting_store) = (Arc::clone(&item_shares), Arc::clone(&bridge));
     let forgetting_stop = Arc::clone(&stop);
     let item_share_refresh = {
@@ -8715,7 +8712,6 @@ pub fn run() {
             set_allocation,
             ai_status,
             set_ai_enabled,
-            builder_index_status,
             forget_builder_index,
             set_builder_index,
             set_builder_index_account,
