@@ -3,7 +3,7 @@
 // one saves that person, by id, on the host's board and on a guest's.
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, stopBoard } from "./board";
-import { optionTexts, selectPerson, selectedPerson } from "./boardPeopleTestHelpers";
+import { choicesBehindX, pickBehindX, selectedPerson } from "./boardPeopleTestHelpers";
 
 const app = vi.hoisted(() => ({ state: { relayUp: true, joined: { access: "collaborator" } } }));
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
@@ -24,7 +24,7 @@ async function open(guest: boolean, answer: (cmd: string, args: Record<string, u
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   await openBead("demo-1");
-  const acc = () => el.querySelector<HTMLInputElement>(".drawer input.accountable-pick");
+  const acc = () => el.querySelector<HTMLElement>(".drawer .arci-row-a");
   return { el, call, acc };
 }
 
@@ -43,8 +43,8 @@ it("the host's board offers each of two people named alike, and saves the one pi
     }
     return null;
   });
-  await vi.waitFor(() => expect(optionTexts(acc())).toEqual(["DROdio", "Sam (Owner)", "Sam (Collaborator)"]));
-  selectPerson(acc(), "Sam (Collaborator)", "Sam");
+  await vi.waitFor(() => expect(choicesBehindX(acc)).toEqual(["DROdio", "Sam (Owner)", "Sam (Collaborator)"]));
+  pickBehindX(acc, "Sam (Collaborator)", "Sam");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "p", bead: "demo-1", name: "Sam", member: "user_2222", expect: "" }));
   await vi.waitFor(() => expect(el.textContent).toContain("Sam is Accountable now."));
   expect(selectedPerson(acc())).toBe("Sam (Collaborator)");
@@ -64,8 +64,8 @@ it("a guest's board offers each of them too, and asks the host for the one picke
     return null;
   });
   await vi.waitFor(() => expect(selectedPerson(acc())).toBe("Sam (…2222)"));
-  expect(optionTexts(acc())).toEqual(["DROdio", "Sam (…1111)", "Sam (…2222)"]);
-  selectPerson(acc(), "Sam (…1111)", "Sam");
+  expect(choicesBehindX(acc)).toEqual(["DROdio (project owner)", "DROdio", "Sam (…1111)", "Sam (…2222)"]);
+  pickBehindX(acc, "Sam (…1111)", "Sam");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", {
     id: "p", bead: "demo-1", name: "Sam", member: "user_1111", expect: "Sam", expect_member: "user_2222",
   }));

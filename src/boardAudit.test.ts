@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, openBead, POLL_MS, stopBoard } from "./board";
 import { auditLog, createdEntry, splitComments, type FieldChange } from "./boardLogic";
-import { optionTexts, selectPerson } from "./boardPeopleTestHelpers";
+import { choicesBehindX, pickBehindX } from "./boardPeopleTestHelpers";
 import { hostTask } from "./boardTestFixtures";
 
 vi.mock("./app", () => ({ state: { relayUp: false } }));
@@ -159,10 +159,10 @@ describe("the task page's audit log", () => {
     expect(audit().open).toBe(false);
     expect([...drawer.querySelectorAll(".comment .text")].map((n) => n.textContent)).toEqual(["Unblock: approve the colour?", "Make it blue."]);
     expect(audit().querySelector(".audit-list .text")!.textContent).toBe("Tests pass at 78a7916a.");
-    const pick = () => document.querySelector<HTMLInputElement>(".drawer input.accountable-pick");
-    await vi.waitFor(() => expect(optionTexts(pick())).toContain("DROdio"));
+    const pick = () => document.querySelector<HTMLElement>(".drawer .arci-row-a");
+    await vi.waitFor(() => expect(choicesBehindX(pick)).toContain("DROdio"));
     changes.push(made("DROdio"));
-    selectPerson(pick(), "DROdio");
+    pickBehindX(pick, "DROdio");
     await vi.waitFor(() => expect(title()).toBe("Audit log (2)"));
     expect(audit().querySelector(".audit-list li:last-child")!.textContent).toContain("Made DROdio Accountable");
   });

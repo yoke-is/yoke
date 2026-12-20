@@ -20,14 +20,16 @@ import { isOpen, setOpen } from "../agentOpen";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { macRows, makeRemoteAgent, otherMacs, thisMacHead } from "./remoteAgents";
+import { addCounts, countMarks, type MarkCounts } from "../agentCountsLogic";
+import { countsBadge } from "./agentCounts";
 import { avatar } from "../photos";
 import { ownPhoto } from "../profile";
 import { sessionGroup } from "./sessionMembers";
 import { nodeAgents } from "./nodeAgents";
-import { keepImproving } from "./keepImproving";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
+import type { LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
 import { openAutonomy, openInstructions, openSessionSetup } from "./dialogs";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
@@ -96,17 +98,29 @@ export function agentsPanel(p: Project): HTMLElement {
       const macs = only ? [] : otherMacs(p);
       if (macs.length && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
       for (const g of groups) {
-        if (groups.length > 1 || macs.length) ul.append(personHead(g, isGuestIn(p.id)));
+        const person = groups.length > 1 || macs.length ? personHead(g, isGuestIn(p.id)) : null;
+        if (person) ul.append(person);
         const onMacs = g.you && macs.length > 0;
-        if (onMacs && g.agents.length) ul.append(thisMacHead(p));
+        const mac = onMacs && g.agents.length ? thisMacHead(p) : null;
+        if (mac) ul.append(mac);
         const hasLead = g.agents[0]?.role === "sous";
-        for (const a of g.agents) {
+        const rows = g.agents.map((a) => {
           const agent = row(p, a);
           if (hasLead && a.role !== "sous") agent.classList.add("agent-child");
           if (onMacs) agent.classList.add("on-mac");
-          ul.append(withContext(agent, agentContext(p, a)));
-        }
-        if (g.you && !only) ul.append(...macRows(p, (r, a) => remoteAgentRow(r, a, p.id)));
+          return withContext(agent, agentContext(p, a));
+        });
+        ul.append(...rows);
+        // Each other Mac is counted once, for its own row and for the person's.
+        const macCount = new Map((g.you && !only ? macs : []).map((r) => [r.id, macCounts(r, p.id)]));
+        const others = g.you && !only ? macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCount.get(r.id) ?? macCounts(r, p.id))) : [];
+        ul.append(...others);
+        // Each Mac's row counts its own agents; the person's row counts them all, across their Macs.
+        const counts = agentCounts(p, g.agents);
+        const here = countsBadge(counts);
+        if (mac && here) mac.append(here);
+        const all = countsBadge([...macCount.values()].reduce(addCounts, counts));
+        if (person && all) person.append(all);
       }
       return ul;
     };
@@ -116,16 +130,16 @@ export function agentsPanel(p: Project): HTMLElement {
       if (led && a.role !== "sous") agent.classList.add("agent-child");
       return withContext(agent, agentContext(p, a));
     };
-    const ul = only ? (ordered.length ? everyone() : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, everyone, () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id))) ?? everyone();
+    const ul = only ? (ordered.length ? everyone() : h("p", { class: "note" }, "None of this channel's agents are in the project now.")) : leadsList(p, ordered, leadsRow, everyone, () => macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)))) ?? everyone();
     body = problem ? h("div", {}, remoteProblemNote(p, problem), ul) : ul;
     listed = true;
   }
   // While this project's own agents can't be listed, the person's other Macs still are.
-  const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id));
+  const macsAlone = listed || only ? [] : macRows(p, (r, a) => remoteAgentRow(r, a, p.id), (r) => countsBadge(macCounts(r, p.id)));
   if (macsAlone.length) body = h("div", {}, body, h("ul", { class: "agents" }, ...macsAlone));
   // The room never carries what agents say to each other, so a guest's log would always be empty.
   const log = isGuestIn(p.id) ? null : agentChatLogButton(p, AGENT_CHAT_LOG_TITLE, unreadCount(p.id, "agents"));
-  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`), log), makeRemoteAgent(p), keepImproving(p), frontDesk, body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)));
+  return h("aside", { class: "panel" }, h("div", { class: "panel-head" }, h("h2", {}, `Agents in ${only ? `#${only.name}` : p.name}`), log), makeRemoteAgent(p), frontDesk, body, only ? null : nodeAgents(p), only ? null : sessionGroup(p, (name) => openSessionSetup(p.id, name)));
 }
 
 /** The agents of a project on the server: those that have written in its chat, and whose each is. The
@@ -175,6 +189,34 @@ export function remoteAgentRow(r: Project, a: AgentState, panel: string | null =
   return withContext(row(r, a, true, panel), agentContext(r, a));
 }
 
+/** The tickets an agent's row reads, the first of them, and the task it shows. `panel` as for `row`. */
+function rowTaskOf(p: Project, a: AgentState, remote = false, panel: string | null = null) {
+  const tickets = agents.briefs.get(p.id)?.tickets;
+  const first = a.active ? tickets?.[a.active] : undefined;
+  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
+  const task = rowTask(own, first, p.id, remote ? panel : null, chat.beadIds.get(panel ?? "") ?? new Set());
+  return { tickets, first, task };
+}
+
+/** The colour an agent's square is drawn in, and why, given the task its row shows: its row's mark
+ *  and the counts over it both read it here, so they agree whichever rows a folded tree leaves out.
+ *  A borrowed task's state comes from the panel's board, so another Mac's square can stay a calmer colour. */
+function agentMark(p: Project, a: AgentState, task: ReturnType<typeof rowTaskOf>["task"]): { color: LightColor; why: string } {
+  return markColor(p, a, task && task.project !== p.id ? task : undefined);
+}
+
+/** How many of `list`, agents of project `p`, are drawn in each colour, and how many gray ones are stopped. */
+function agentCounts(p: Project, list: readonly AgentState[], remote = false, panel: string | null = null): MarkCounts {
+  const colors = list.map((a) => agentMark(p, a, rowTaskOf(p, a, remote, panel).task).color);
+  return countMarks(colors, list.filter((a, i) => a.state === "stopped" && colors[i] === "gray").length);
+}
+
+/** Another Mac's agents counted as `panel`'s panel draws them; none while they can't be read. */
+function macCounts(r: Project, panel: string): MarkCounts {
+  const st = state.status.get(r.id);
+  return agentCounts(r, st && typeof st === "object" && "agents" in st ? st.agents : [], true, panel);
+}
+
 /** `panel` is the project whose panel shows this row; a remote row's ticket may cite its tasks. */
 function row(p: Project, a: AgentState, remote = false, panel: string | null = null): HTMLElement {
   const r = agentRow(a);
@@ -183,18 +225,18 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const model = modelText(a.model, a.effort);
   const shown = agentName(p, a, agents.aliases[p.id]);
   const sous = a.role === "sous";
-  const tickets = agents.briefs.get(p.id)?.tickets;
-  const first = a.active ? tickets?.[a.active] : undefined;
-  const own = taskBead(a, tickets, chat.beadIds.get(p.id) ?? new Set(), chat.beadClaims.get(p.id));
-  const task = rowTask(own, first, p.id, remote ? panel : null, chat.beadIds.get(panel ?? "") ?? new Set());
+  const { tickets, first, task } = rowTaskOf(p, a, remote, panel);
   const bead = task?.bead ?? null;
   const beadProject = task?.project ?? p.id;
   const borrowed = beadProject !== p.id;
   // The ticket names the pill's bead: its line is the tooltip, and the row keeps its words after the id.
   const named = !!first && !!bead && leadingBead(first, new Set([bead])) === bead;
-  // Closed, a row is its mark and name; open, it shows today's detail. A closed row's screen isn't read.
+  // Closed, a row is its mark and the pill of its task in place of its name (the Concierge keeps its
+  // name, as does an agent with no task); open, it shows its name and today's detail. A closed row's
+  // screen isn't read.
   const opened = isOpen(p.id, a.name);
-  const pill = opened && bead ? taskPill(bead, beadProject, named ? first : undefined, remote && !borrowed ? () => select(p.id) : undefined) : null;
+  const pill = bead ? taskPill(bead, beadProject, named ? first : undefined, remote && !borrowed ? () => select(p.id) : undefined) : null;
+  const closedPill = !opened && !sous ? pill : null;
   // The host sees the agent's screen live; the ticket's words show until it's read, and a
   // held agent's reason stays above it.
   const watchable = !guest;
@@ -226,13 +268,14 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
   const autonomy = opened && a.autonomy ? h("span", { class: "agent-autonomy" }, autonomyLine(a.autonomy)) : null;
   const tone = agentTone(a);
-  const roleLine = (opened ? [r.role, model] : [r.role]).filter(Boolean).join(" · ");
-  const status = !opened && tone === "ok"
+  const roleLine = (opened ? [r.role, model] : closedPill ? [] : [r.role]).filter(Boolean).join(" · ");
+  // A closed row on a task is its mark, arrow and pill alone: the mark's colour says its state.
+  const status = !opened && !closedPill && tone === "ok"
     ? h("span", { class: "agent-state" }, stateWord(a), roleLine ? " ·" : null)
     : null;
   // The mark takes the project square's colours, its task bead's state included; a borrowed task's
   // state comes from the panel's board, so another Mac's square can stay a calmer colour.
-  const { color, why } = markColor(p, a, borrowed && task ? task : undefined);
+  const { color, why } = agentMark(p, a, task);
   const mark = kind ? kindIcon(kind) : h("span", { class: "kind" });
   mark.setAttribute("title", `${kind ? `${kind.label}, ` : ""}${why}`);
   // Retiring is the host's (D9) and never the Concierge's. An idle agent goes at once; a working
@@ -279,16 +322,19 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     ? h("span", { class: "mark" }, mark, h("span", { class: "count", "aria-hidden": "true" }, countdownRing(left / autoRetire.delayMs), h("span", { class: "n", "data-retires-at": at, "data-show": "ring" }, retireText(left, true))))
     : mark;
   // The mark, the arrow and the name are one pill. Closed, all of it opens the row; open, the
-  // mark and arrow close it and the name renames.
+  // mark and arrow close it and the name renames. Closed on a task, the mark and arrow open the row
+  // and the task's pill beside them opens its card.
   const head = opened
     ? h("span", { class: "agent-pill" }, caret(p.id, a.name, shown, true, marked), nameCell(p, a.name, shown, sous))
-    : caret(p.id, a.name, shown, false, marked, h("span", { class: "name", ...(shown === a.name ? {} : { title: `Agent name: ${a.name}` }) }, shown));
+    : closedPill
+      ? closedOnTask(caret(p.id, a.name, shown, false, marked), shown, r.role, stateWord(a))
+      : caret(p.id, a.name, shown, false, marked, h("span", { class: "name", ...(shown === a.name ? {} : { title: `Agent name: ${a.name}` }) }, shown));
   return h(
     "li",
     { class: `agent ${r.busy ? "busy" : "idle"} ${tone} mark-${color}${remote ? " remote-cook" : ""}`, ...(remote ? { "data-cook": a.name } : {}) },
-    h("span", { class: "who" }, head, status, roleLine ? roleText(roleLine) : null),
+    h("span", { class: "who" }, head, closedPill, status, roleLine ? roleText(roleLine) : null),
     h("span", { class: "acts" }, more?.button),
-    pill,
+    opened ? pill : null,
     more?.menu,
     owner,
     autonomy,
@@ -308,6 +354,12 @@ function caret(project: string, cook: string, shown: string, opened: boolean, ma
   b.setAttribute("aria-expanded", String(opened));
   b.setAttribute("aria-label", `Details for ${shown}`);
   return b;
+}
+
+/** A closed row on a task shows no name: its caret says on hover whose row it is, its role and its state. */
+function closedOnTask(caret: HTMLElement, shown: string, role: string, state: string): HTMLElement {
+  caret.title = [shown, role, state].filter(Boolean).join(" · ");
+  return caret;
 }
 
 /** The agent's task as a board pill: its status dot, and a click opens its card on the Board. */

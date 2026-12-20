@@ -70,13 +70,14 @@ it("lists every remote cook under its Mac with backend marks, live state and the
   expect(board.openBead).toHaveBeenCalledWith('yoke-ph1');
 });
 
-it("a remote cook is closed by default like a local one: its mark, name and role, and the caret opens it", async () => {
+it("a remote cook is closed by default like a local one: its mark and its task's pill, and the caret opens it", async () => {
   const el = await view();
   const row = el.querySelector<HTMLElement>('.remote-cook[data-cook="ph-1"]')!;
   const caret = row.querySelector<HTMLButtonElement>('.caret')!;
   expect(caret.getAttribute('aria-expanded')).toBe('false');
-  expect(row.querySelector('.role')?.textContent).toBe('eng');
-  expect(row.querySelector('.task-pill')).toBeNull();
+  // Closed on a task, the task's pill takes the place of its name and role.
+  expect(row.querySelector('.name, .role')).toBeNull();
+  expect(row.querySelector('.who > .task-pill .pill-id')?.textContent).toBe('task-ph1');
   // A held agent's reason stays on a closed row.
   expect(el.querySelector('.remote-cook[data-cook="ph-4"] .now')?.textContent).toContain('permission prompt');
   caret.click();
