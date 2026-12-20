@@ -3,7 +3,16 @@ import { connectionPauseReason } from "../stopSignal";
 import { button, h } from "../dom";
 import "./inlineSketch.css";
 
-export interface SketchDraft { scene: string; note: string }
+/** `entry`: the history entry this draft was kept as, so keeping it again updates that one. */
+export interface SketchDraft { scene: string; note: string; entry?: string }
+/** A sketch kept in the project's history: a draft someone kept, or one they attached. */
+export interface SketchHistoryItem { id: string; name: string; kind: "draft" | "attached"; at: number; thumb: string | null }
+export interface SketchHistory {
+  list(): Promise<SketchHistoryItem[]>;
+  /** Keep `scene` as entry `id`, or as a new one when `id` is null; `thumb` is a small PNG of it. */
+  keep(keep: { id: string | null; name: string; kind: SketchHistoryItem["kind"]; scene: string }, thumb: Blob): Promise<{ id: string }>;
+  scene(id: string): Promise<string>;
+}
 export interface SketchIO {
   load(): Promise<SketchDraft | null>;
   save(draft: SketchDraft | null): Promise<unknown>;
@@ -13,7 +22,13 @@ export interface SketchIO {
   running(): boolean;
   /** `load` gives a scene to start from (a picture to annotate), not a saved draft. */
   seeded?: boolean;
+  /** Where kept and attached sketches are listed, to reopen one. */
+  history?: SketchHistory;
 }
+
+/** The longer side of a history thumbnail, in pixels. */
+const THUMB = 240;
+const UNTITLED = "Untitled sketch";
 
 class Sketch {
   readonly host = h("div", { class: "inline-sketch-editor canvas-host" });
@@ -21,6 +36,7 @@ class Sketch {
   readonly note = h("input", { "aria-label": "Sketch note", placeholder: "What should change?", maxlength: "1000" });
   readonly attach = button("Attach sketch", () => void this.publish(), "btn primary") as HTMLButtonElement;
   readonly root: HTMLElement;
+  readonly history = h("div", { class: "sketch-history", role: "list", "aria-label": "Your sketches" });
   open = true;
   disposed = false;
   busy = false;
@@ -31,18 +47,26 @@ class Sketch {
   private adapter: CanvasAdapter | null = null;
   private revision = 0;
   private attached: SketchDraft | null = null;
+  /** The history entry this sketch is a draft of; null until it's kept, or once it's attached. */
+  private entry: string | null = null;
+  private keeping: Promise<unknown> = Promise.resolve();
   private queue = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(readonly id: string, readonly io: SketchIO) {
     const keep = button("Keep draft", () => {
       this.open = false;
-      if (this.editor) this.persist(true);
+      if (this.editor) {
+        const draft = this.draft();
+        this.persist(true);
+        if (draftInProgress(draft)) void this.remember("draft", draft);
+      }
       io.changed();
     }, "btn");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
       h("header", {}, h("strong", {}, "Sketch a change"), keep), this.host,
-      h("label", {}, "Note ", this.note), h("footer", {}, this.status, this.attach));
+      h("label", {}, "Note ", this.note), h("footer", {}, this.status, this.attach), this.history);
+    this.history.hidden = true;
     this.attach.disabled = this.note.disabled = true;
     this.note.addEventListener("input", () => { this.revision++; this.persist(); });
     void this.start();
@@ -56,12 +80,8 @@ class Sketch {
       this.adapter = await this.io.adapter();
       if (this.disposed) return;
       this.note.value = saved?.note ?? "";
-      this.editor = this.adapter.mount(this.host, saved?.scene ?? null, scene => {
-        this.empty = scene.empty;
-        this.revision++;
-        this.attach.disabled = this.busy || scene.empty;
-        this.persist();
-      });
+      this.entry = (!this.io.seeded && saved?.entry) || null;
+      this.mount(saved?.scene ?? null);
       this.empty = !hasDrawing(saved);
       this.note.disabled = false;
       this.attach.disabled = this.empty;
@@ -72,15 +92,110 @@ class Sketch {
     } finally {
       this.starting = false;
     }
+    void this.showHistory();
   }
 
-  private draft(): SketchDraft { return { scene: this.editor!.toScene(), note: this.note.value }; }
+  private mount(scene: string | null) {
+    this.editor = this.adapter!.mount(this.host, scene, scene => {
+      this.empty = scene.empty;
+      this.revision++;
+      this.attach.disabled = this.busy || scene.empty;
+      this.persist();
+    });
+  }
 
-  private persist(immediate = false) {
+  private draft(): SketchDraft {
+    return { scene: this.editor!.toScene(), note: this.note.value, ...(this.entry ? { entry: this.entry } : {}) };
+  }
+
+  /** Draw the project's kept and attached sketches under the panel, each a button that reopens it. */
+  private async showHistory() {
+    const history = this.io.history;
+    if (!history || this.disposed) return;
+    let items: SketchHistoryItem[];
+    try {
+      items = await history.list();
+    } catch {
+      return;
+    }
+    if (this.disposed || !Array.isArray(items)) return;
+    this.history.replaceChildren(...items.map(item => {
+      const name = item.name || UNTITLED;
+      const kind = item.kind === "attached" ? "Attached" : "Draft";
+      const open = button([
+        item.thumb ? h("img", { src: item.thumb, alt: "" }) : h("span", { class: "sketch-history-blank" }),
+        h("span", { class: "sketch-history-name" }, name),
+        h("span", { class: "sketch-history-kind" }, kind),
+      ], () => void this.reopen(item), "sketch-history-item");
+      open.title = `${name} · ${kind}`;
+      open.setAttribute("aria-label", `Open ${kind.toLowerCase()} sketch ${name}`);
+      if (item.id === this.entry) open.setAttribute("aria-current", "true");
+      return h("div", { role: "listitem" }, open);
+    }));
+    this.history.hidden = items.length === 0;
+  }
+
+  /** Keep `draft` in the history as `kind`: as entry `id`, else as this sketch's own entry once the
+   *  keeps before it finish (so a second Keep updates the entry the first one made). */
+  private remember(kind: SketchHistoryItem["kind"], draft: SketchDraft, id?: string | null): Promise<boolean> {
+    const keeping = this.keeping.then(async () => {
+      const history = this.io.history;
+      if (!history || !this.adapter) return false;
+      const entry = id === undefined ? this.entry : id;
+      try {
+        const thumb = await this.adapter.preview(draft.scene, THUMB);
+        const kept = await history.keep({ id: entry, name: draft.note.trim(), kind, scene: draft.scene }, thumb);
+        if (kind === "draft" && !this.disposed && this.entry === entry) {
+          this.entry = kept.id;
+          this.persist(true);
+        }
+        void this.showHistory();
+        return true;
+      } catch {
+        if (!this.disposed) this.status.textContent = "Couldn't add this sketch to your sketches on this Mac.";
+        return false;
+      }
+    });
+    this.keeping = keeping;
+    return keeping;
+  }
+
+  /** Open `item` here to keep editing it, after keeping what's drawn now as a draft. */
+  private async reopen(item: SketchHistoryItem) {
+    const history = this.io.history;
+    if (!history || !this.editor || this.busy || this.starting) return;
+    if (item.kind === "draft" && item.id === this.entry) return;
+    const current = this.draft();
+    if (draftInProgress(current) && !(await this.remember("draft", current))) return;
+    let scene: string;
+    try {
+      scene = await history.scene(item.id);
+    } catch (e) {
+      this.status.textContent = `Couldn't open that sketch: ${(e as { message?: string }).message ?? String(e)}`;
+      return;
+    }
+    if (this.disposed || this.busy) return;
+    clearTimeout(this.timer);
+    this.editor.destroy();
+    this.host.replaceChildren();
+    // An attached sketch stays as it was sent: editing it again makes a new draft.
+    this.entry = item.kind === "draft" ? item.id : null;
+    this.attached = null;
+    this.note.value = item.name;
+    this.mount(scene);
+    this.empty = !hasDrawing({ scene, note: item.name });
+    this.attach.disabled = this.empty;
+    this.revision++;
+    this.persist(true, { scene, note: item.name, ...(this.entry ? { entry: this.entry } : {}) });
+    void this.showHistory();
+  }
+
+  /** `given`: the draft to keep, for an editor that has just mounted and can't be read yet. */
+  private persist(immediate = false, given?: SketchDraft) {
     clearTimeout(this.timer);
     if (!this.editor || this.disposed) return;
     this.status.textContent = "Keeping draft on this Mac…";
-    const draft = this.draft();
+    const draft = given ?? this.draft();
     const at = this.revision;
     const save = () => {
       this.queue = this.queue.catch(() => {}).then(async () => {
@@ -112,6 +227,10 @@ class Sketch {
         if (this.disposed || !this.io.running()) throw new Error("stopped");
         await this.io.attach(draft, png);
         this.attached = draft;
+        // The draft it was kept as is now the attached sketch; later edits start a new draft.
+        const entry = this.entry;
+        this.entry = null;
+        void this.remember("attached", draft, entry);
       }
       if (!this.io.running()) throw new Error("stopped");
       if (this.revision === at) {

@@ -4,7 +4,7 @@
 import { open } from "@tauri-apps/plugin-dialog";
 import { Paperclip, SquareDashed, X } from "lucide";
 import { loadAdapter, type CanvasAdapter, type CanvasEditor } from "../canvas/adapter";
-import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type SketchDraft } from "./inlineSketch";
+import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchInProgress, type SketchDraft, type SketchHistoryItem } from "./inlineSketch";
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
 import { call, render, state } from "../app";
@@ -223,6 +223,11 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
       load: () => (seed ? Promise.resolve(seed) : load()),
       seeded: !!seed,
       save: draft => call("sketch_draft", { id: p.id, draft, clear: draft === null }),
+      history: {
+        list: () => call<SketchHistoryItem[]>("sketch_history", { id: p.id }),
+        keep: async (keep, thumb) => call<{ id: string }>("sketch_history_keep", { id: p.id, keep, thumb: await blobToBase64(thumb) }),
+        scene: entry => call<string>("sketch_history_scene", { id: p.id, entry }),
+      },
       adapter: () => canvasAdapter(),
       changed: render,
       running: () => connectionsRunning(),

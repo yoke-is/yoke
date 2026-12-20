@@ -114,6 +114,7 @@ mod shared_item_link;
 pub mod shortcuts;
 pub mod site_deploy;
 pub mod sketch;
+pub mod sketch_history;
 pub mod sparkle;
 pub mod sparkle_live;
 #[cfg(feature = "voice")]
@@ -252,6 +253,9 @@ const HOST_ONLY: &[&str] = &[
     "screenshot_request_access",
     "screenshot_take",
     "sketch_draft",
+    "sketch_history",
+    "sketch_history_keep",
+    "sketch_history_scene",
     // Reactions are recorded in the host's thread file; a room doesn't carry them yet.
     "chat_react",
     // Reads an image out of the host's thread file; a guest's room sends its images inline.
@@ -7914,6 +7918,54 @@ async fn sketch_draft(
     .await
 }
 
+/// Project `id`'s kept and attached sketches, newest first, each with its thumbnail.
+#[tauri::command]
+async fn sketch_history(b: State<'_, Bridge>, id: String) -> R<Vec<sketch_history::Listed>> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(sketch_history::list(b.store().dir(), &project.id)?)
+    })
+    .await
+}
+
+/// Keep a sketch in project `id`'s history, with `thumb`, a small PNG of it, in base64.
+#[tauri::command]
+async fn sketch_history_keep(
+    b: State<'_, Bridge>,
+    id: String,
+    keep: sketch_history::Keep,
+    thumb: String,
+) -> R<sketch_history::Entry> {
+    use base64::Engine;
+    let thumb = base64::engine::general_purpose::STANDARD
+        .decode(thumb.as_bytes())
+        .map_err(|_| UiError {
+            kind: "invalid".into(),
+            message: "That sketch thumbnail couldn't be read.".into(),
+        })?;
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(sketch_history::put(
+            b.store().dir(),
+            &project.id,
+            keep,
+            &thumb,
+            chat::now_ms(),
+        )?)
+    })
+    .await
+}
+
+/// The editable scene of entry `entry` in project `id`'s sketch history.
+#[tauri::command]
+async fn sketch_history_scene(b: State<'_, Bridge>, id: String, entry: String) -> R<String> {
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id)?;
+        Ok(sketch_history::scene(b.store().dir(), &project.id, &entry)?)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn screenshot_open_settings() -> R<()> {
     // one-shot: opens System Settings
@@ -8833,6 +8885,9 @@ pub fn run() {
             blog_undo,
             drawing_save,
             sketch_draft,
+            sketch_history,
+            sketch_history_keep,
+            sketch_history_scene,
             page_preview_open,
             screenshot_open_settings,
         ]);
