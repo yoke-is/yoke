@@ -2385,7 +2385,7 @@ fn global_stop_fails_and_ends_no_agent_when_the_processes_cant_be_listed() {
     // It says the kitchens stopped and the agents didn't.
     assert_eq!(
         r["error"].as_str().unwrap_or_default(),
-        format!("Stopped 1 swarms. {}", super::agents::UNLISTED),
+        "Stopped 1 swarms. Stop ended no agent: this Mac's processes couldn't be listed, so the node can't tell which agents run. Try Stop again.",
         "{r:?}"
     );
     assert!(
