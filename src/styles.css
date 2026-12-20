@@ -877,6 +877,8 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .add-form [hidden] { display: none; }
 .add-form input, .add-form select { padding: 7px 9px; border: 1px solid #d9d7d0; border-radius: var(--radius-control); background: var(--white); color: var(--ink); }
 .add-form .row { display: flex; gap: 8px; }
+.add-form .add-existing:not([hidden]) { display: flex; flex-direction: column; gap: 12px; }
+.add-form .add-existing-toggle { align-self: flex-start; padding: 0; color: var(--muted); font-size: 13px; font-weight: 400; }
 .add-form .row input { flex: 1; }
 .add-form .row button { padding: 6px 12px; border-radius: var(--radius-control); box-shadow: inset 0 0 0 1px #cfccc4; }
 .add-form .actions { gap: 10px; }

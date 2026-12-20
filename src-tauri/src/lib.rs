@@ -1550,13 +1550,13 @@ async fn add_project(
         } else {
             b.reachable_host(&host)?
         };
-        Ok(setup::open_with_storage(
-            b,
-            &host,
-            folder.trim(),
-            &name,
-            storage.unwrap_or_default(),
-        )?)
+        let (folder, made) = setup::folder_for_new(&store::home(), &host, &folder, &name)?;
+        let added = setup::open_with_storage(b, &host, &folder, &name, storage.unwrap_or_default());
+        if let (Err(_), Some(dir)) = (&added, made) {
+            // Only an empty folder goes: whatever setup left in it stays for the person to see.
+            let _ = std::fs::remove_dir(dir);
+        }
+        Ok(added?)
     })
     .await
 }

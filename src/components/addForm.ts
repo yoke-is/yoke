@@ -13,7 +13,7 @@ export function addForm(): HTMLElement {
   const swarmInfo = h(
     "p",
     { class: "muted" },
-    "This project gets its own swarm and chat thread.",
+    "It gets a new folder in ~/Projects on this Mac, its own swarm and chat thread.",
   );
   const errors = h("ul", { class: "errors" });
   const submit = h("button", { type: "submit", class: "btn primary" }, "Add project");
@@ -25,6 +25,7 @@ export function addForm(): HTMLElement {
     submit.textContent = on ? "Adding…" : "Add project";
     for (const field of [name, folder, host]) field.readOnly = on;
     pick.disabled = on || isRemote(host.value);
+    useExisting.disabled = on;
     form.setAttribute("aria-busy", String(on));
   };
 
@@ -46,13 +47,27 @@ export function addForm(): HTMLElement {
   host.addEventListener("input", refreshHostField);
   refreshHostField();
 
+  // A new project needs only its name; an existing folder or another Mac sits behind this.
+  const existing = h(
+    "div",
+    { class: "add-existing", hidden: "" },
+    h("label", {}, "Host", host),
+    h("label", {}, "Folder", h("span", { class: "row" }, folder, pick)),
+  );
+  const useExisting = button("Use an existing folder or another Mac…", () => {
+    existing.hidden = false;
+    useExisting.hidden = true;
+    swarmInfo.textContent = "This project gets its own swarm and chat thread.";
+    folder.focus();
+  }, "link add-existing-toggle");
+
   const form = withContext(
     h(
       "form",
       { class: "add-form" },
       h("label", {}, "Name", name),
-      h("label", {}, "Host", host),
-      h("label", {}, "Folder", h("span", { class: "row" }, folder, pick)),
+      existing,
+      useExisting,
       swarmInfo,
       storage.element,
       errors,
@@ -63,7 +78,7 @@ export function addForm(): HTMLElement {
         cancel,
       ),
     ),
-    controlContext("Form for adding a project: name, Mac and folder; its own swarm is prepared automatically"),
+    controlContext("Form for adding a project: its name, which gets a new folder in ~/Projects, or an existing folder on this or another Mac; its own swarm is prepared automatically"),
   );
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
