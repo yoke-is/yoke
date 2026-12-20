@@ -65,6 +65,8 @@ impl Drop for Slot<'_> {
 #[derive(Clone, serde::Serialize)]
 struct Open {
     thread: String,
+    /// The message the banner is about, to bring into view.
+    message: Option<String>,
 }
 
 /// The dock badge: a count, or none to clear it.
@@ -77,9 +79,16 @@ pub async fn set_badge<R: Runtime>(app: AppHandle<R>, count: Option<i64>) -> Res
     }
 }
 
-/// A banner for `thread`. A click brings Yoke forward and asks the window to open the thread.
+/// A banner for `thread`. A click brings Yoke forward and asks the window to open the thread,
+/// and `message` in it when given.
 #[tauri::command]
-pub async fn notify<R: Runtime>(app: AppHandle<R>, thread: String, title: String, body: String) {
+pub async fn notify<R: Runtime>(
+    app: AppHandle<R>,
+    thread: String,
+    title: String,
+    body: String,
+    message: Option<String>,
+) {
     let identifier = banner_app(&app.config().identifier, tauri::is_dev()).map(str::to_owned);
     // one-shot: shows one notification
     std::thread::spawn(move || {
@@ -91,7 +100,7 @@ pub async fn notify<R: Runtime>(app: AppHandle<R>, thread: String, title: String
                 let _ = w.show();
                 let _ = w.set_focus();
             }
-            let _ = app.emit("attention://open", Open { thread });
+            let _ = app.emit("attention://open", Open { thread, message });
         }
         drop(slot);
     });
