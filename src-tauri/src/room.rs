@@ -10418,6 +10418,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_member_list_read_never_keeps_a_loose_or_half_written_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let file = members_path(d.path(), &h.room.project);
+        let tmp = file.with_extension("tmp");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // A copy a failed write left, readable by everyone on the Mac.
+        std::fs::write(&tmp, "{").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        h.merge_read(sam().0, h.removals());
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert!(!tmp.exists());
+        // A write that can't land (a folder where the read goes) leaves no copy behind.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        h.merge_read(sam().0, h.removals());
+        assert!(!tmp.exists());
+    }
+
+    #[test]
     fn a_returnee_who_stops_waiting_is_removed_again_here_as_on_the_relay() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
