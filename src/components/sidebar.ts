@@ -67,9 +67,7 @@ function listenForMenuClose(): void {
   }, true);
   // A press ends in a click (the main button), an auxclick (another) or a context menu (a
   // right-click, or Ctrl-click on the Mac); whichever it is closes the menu.
-  // A native context menu can take the pointerup, so the press is over here too.
   const ended = () => {
-    pressing = false;
     if (!pressedOutside) return;
     pressedOutside = false;
     close();
