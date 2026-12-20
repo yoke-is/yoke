@@ -399,6 +399,9 @@ const HOST_ONLY: &[&str] = &[
     // Reads a file the host attached, on the host's Mac.
     "library_add_attachment",
     "library_download",
+    // Whether this Mac's token use goes to the Builder Index is the host's choice.
+    "builder_index_status",
+    "set_builder_index",
     // Sending chat or Library content to Sparkle is the host's choice.
     "ai_status",
     "allow_memory_agents",
@@ -4412,6 +4415,26 @@ async fn set_ai_enabled(b: State<'_, Bridge>, on: bool) -> R<bool> {
             "AI Enabled turned off in Settings"
         });
         Ok(enabled)
+    })
+    .await
+}
+
+/// Whether the person turned on the Builder Index report in Settings → Integrations.
+#[tauri::command]
+async fn builder_index_status(b: State<'_, Bridge>) -> R<bool> {
+    blocking(&b, |b| Ok(b.config().builder_index)).await
+}
+
+#[tauri::command]
+async fn set_builder_index(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| {
+        let on = b.set_builder_index(on)?;
+        applog::write(if on {
+            "Builder Index report turned on in Settings"
+        } else {
+            "Builder Index report turned off in Settings"
+        });
+        Ok(on)
     })
     .await
 }
@@ -8454,6 +8477,8 @@ pub fn run() {
             set_allocation,
             ai_status,
             set_ai_enabled,
+            builder_index_status,
+            set_builder_index,
             voices_get,
             voices_set,
             set_guidelines,

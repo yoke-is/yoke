@@ -206,6 +206,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let status = "";
   let pendingSweep: boolean | null = null;
   let pendingSessions: boolean | null = null;
+  /** The Builder Index switch as Rust has it saved; null until read, or when it can't be. */
+  let builderIndex: boolean | null = null;
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
 
   const load = async (beforeDraw?: () => void) => {
@@ -214,6 +216,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     } catch (e) {
       status = `Can't load settings: ${msg(e)}`;
     }
+    const saved = await call<boolean>("builder_index_status").catch(() => null);
+    builderIndex = typeof saved === "boolean" ? saved : null;
     settingsLoaded = true;
     beforeDraw?.();
     draw();
@@ -568,6 +572,15 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         () => { pendingSessions = null; });
     });
 
+    const builderBox = h("input", { type: "checkbox", name: "builder_index" });
+    builderBox.checked = builderIndex ?? false;
+    builderBox.disabled = builderIndex === null;
+    builderBox.addEventListener("change", () => {
+      const on = builderBox.checked;
+      builderBox.disabled = true;
+      void save(() => call("set_builder_index", { on }), on ? "Yoke will report this Mac's token use to the Builder Index." : "Yoke no longer reports this Mac's token use to the Builder Index.");
+    });
+
     const sendBoxes = ownProjects().map((p) => {
       const box = h("input", { type: "checkbox", name: `sparkle_${p.id}` });
       box.checked = d?.sparkle?.projects.includes(p.id) ?? false;
@@ -655,6 +668,18 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         keyControl,
         momentNoise(call, ownProjects()),
         otherMemory(call),
+      ),
+      h(
+        "section",
+        { class: "integrations" },
+        h("h2", {}, "Integrations"),
+        h("h3", {}, "Builder Index"),
+        h("p", { class: "help" }, "Share how much you use Claude Code and Codex with the Builder Index on aiworthusing.com."),
+        h("label", { class: "check" }, builderBox, "Report this Mac's token use to the Builder Index"),
+        settingsHelp(
+          "With this on, Yoke sends the Builder Index the token counts of every Claude Code and Codex account it finds on this Mac: input, output and cached tokens, totalled per day and model. The first report covers the last 180 days.",
+          "It never sends a prompt, a reply, a folder, a file name or a sign-in. Nothing is read or sent while this is off, while everything is stopped, or while AI Enabled is off. It's off until you turn it on.",
+        ),
       ),
       knightwatch,
       onePassword,

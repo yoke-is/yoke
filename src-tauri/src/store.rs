@@ -148,6 +148,10 @@ pub struct Config {
     /// Off by default: a move can start their queued tickets again, which may be stale.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub move_paused: bool,
+    /// Whether this Mac's Claude Code and Codex token use goes to the Builder Index. Off unless
+    /// the person turns it on in Settings → Integrations.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub builder_index: bool,
 }
 
 impl Config {

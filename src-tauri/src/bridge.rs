@@ -696,6 +696,22 @@ impl KitchenBridge {
         Ok(on)
     }
 
+    /// Turn the Builder Index report on or off (from Settings → Integrations); the choice changes
+    /// only once its config write succeeds.
+    pub fn set_builder_index(&self, on: bool) -> Result<bool> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. The Builder Index switch wasn't changed.".into(),
+            ));
+        }
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.builder_index = on;
+        self.save_config(&next)?;
+        *config = next;
+        Ok(on)
+    }
+
     /// Let the watcher move agents paused on a limit, or not (from Settings).
     pub fn set_move_paused(&self, on: bool) -> Result<bool> {
         if !self.persist {
@@ -6313,6 +6329,19 @@ esac
         assert!(!kept.exists());
         assert!(bridge.set_agent_sessions(true).unwrap());
         assert!(!bridge.store().load_config().unwrap().no_agent_sessions);
+    }
+
+    #[test]
+    fn the_builder_index_switch_defaults_off_and_is_saved() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        assert!(!bridge.config().builder_index, "off by default");
+        assert!(!bridge.store().load_config().unwrap().builder_index);
+        assert!(bridge.set_builder_index(true).unwrap());
+        assert!(bridge.config().builder_index);
+        assert!(bridge.store().load_config().unwrap().builder_index);
+        assert!(!bridge.set_builder_index(false).unwrap());
+        assert!(!bridge.store().load_config().unwrap().builder_index);
     }
 
     #[test]

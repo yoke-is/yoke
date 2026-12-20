@@ -413,6 +413,7 @@ const autoUpdate = () => localStorage.getItem(AUTO_KEY) !== "off";
 const SWITCH_AT_KEY = "yoke-mock-switch-at";
 /** Settings → Usage limits: whether the watcher moves agents paused on a limit (off unless set). */
 const MOVE_PAUSED_KEY = "yoke-mock-move-paused";
+const BUILDER_INDEX_KEY = "yoke-mock-builder-index";
 /** Agents kept paused on a limit from their ⋯ menu, as `[project, cook]` pairs. */
 const KEPT_PAUSED_KEY = "yoke-mock-kept-paused";
 const keptPaused = (): { project: string; cook: string }[] => {
@@ -2677,6 +2678,11 @@ mockIPC(async (cmd, args) => {
       return a.percent;
     case "set_move_paused":
       localStorage.setItem(MOVE_PAUSED_KEY, String(a.on));
+      return a.on;
+    case "builder_index_status":
+      return localStorage.getItem(BUILDER_INDEX_KEY) === "true";
+    case "set_builder_index":
+      localStorage.setItem(BUILDER_INDEX_KEY, String(a.on));
       return a.on;
     case "set_agent_sessions":
       localStorage.setItem(AGENT_SESSIONS_KEY, a.on ? "on" : "off");

@@ -1189,6 +1189,9 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     // Reads this Mac's agent history; a look checks the stop between files and starts nothing.
     "agent_sessions",
     "set_agent_sessions",
+    // The Builder Index switch only saves the person's choice; nothing is sent while stopped.
+    "builder_index_status",
+    "set_builder_index",
     // Channels are a view of the thread kept on this Mac; adding one sends nothing.
     "channel_add",
     "channel_agents",
