@@ -534,6 +534,19 @@ it("shows a row's words when they start on the line after the task the message i
   expect(inboxLine("re: epic-ep1 what next?\nmore", ["DROdio"])).toBe("re: epic-ep1 what next?");
 });
 
+it("shows a row's words after many markers on one line", async () => {
+  const { inboxLine } = await import("./inboxView");
+  expect(inboxLine(`${"<!-- yoke:quiet -->".repeat(60)}\nplain words`, ["DROdio"])).toBe("plain words");
+});
+
+it("reads the same as the other previews after a review notice", async () => {
+  const { inboxLine } = await import("./inboxView");
+  const { firstLine } = await import("../attention");
+  const text = "_Shown before review._\nre: epic-ep1\n- check this";
+  expect(firstLine(text)).toBe("check this");
+  expect(inboxLine(text, ["DROdio"])).toBe("check this");
+});
+
 it("shows a row's first line as it was when nothing greets you, or there is nothing else", async () => {
   const { inboxLine } = await import("./inboxView");
   expect(inboxLine("**Ship it?**\nmore", ["DROdio"])).toBe("Ship it?");
