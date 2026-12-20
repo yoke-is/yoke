@@ -1,7 +1,7 @@
 import { call } from "../app";
 import { button, h } from "../dom";
 import { copyButton } from "./copyButton";
-import { macLabel, parentFolder, signinStep, workerProblem, type NearbyMac, type WorkerFolders, type WorkerTarget, type WorkerCheck, unreadableHistory, WORKER_FOLDER } from "../workerSetupLogic";
+import { CONTACT_UNDO, contactStep, firstSshCommand, hostKeyCommand, macLabel, parentFolder, signinStep, workerProblem, type NearbyMac, type WorkerContact, type WorkerDefaultFolder, type WorkerFolders, type WorkerTarget, type WorkerCheck, unreadableHistory, WORKER_FOLDER } from "../workerSetupLogic";
 import "../workerSetup.css";
 
 /** The worker's own refusals are worded for the person; anything else may be raw tool output. */
@@ -17,13 +17,18 @@ let firstLook: (() => void) | null = null;
 export function workerSetupShown(): void { const run = firstLook; firstLook = null; run?.(); }
 export function workerSetup(): HTMLElement {
   if (built) return built;
-  const field = (name: string, placeholder: string) => {
-    const input = h("input", { placeholder, required: "", autocomplete: "off" }) as HTMLInputElement;
+  const field = (name: string, placeholder: string, required = true) => {
+    const input = h("input", { placeholder, ...(required ? { required: "" } : {}), autocomplete: "off" }) as HTMLInputElement;
     return { input, label: h("label", {}, name, input) };
   };
   const host = field("Mac address", "you@worker-mac.local");
   host.label.hidden = true;
-  const folder = field("Project folder on that Mac", "/Users/you/projects/app");
+  // Left empty, setup uses ~/Projects on that Mac and makes it when it isn't there.
+  const folder = field("Project folder on that Mac", "~/Projects", false);
+  const madeFolder = h("p", { class: "note worker-made-folder", "aria-live": "polite" });
+  /** The ~/Projects path setup filled in, so picking another Mac works it out again there. */
+  let autoFolder = "";
+  const forgetAutoFolder = () => { if (autoFolder && folder.input.value === autoFolder) folder.input.value = ""; autoFolder = ""; madeFolder.textContent = ""; };
   const name = field("Swarm name", "Worker swarm");
   const result = h("div", { class: "worker-result", "aria-live": "polite" });
   const browser = h("div", { class: "worker-browser", "aria-label": "Folders on that Mac" });
@@ -39,12 +44,13 @@ export function workerSetup(): HTMLElement {
   let picked: NearbyMac | null = null;
   const choose = (m: NearbyMac) => {
     picked = m;
-    if (host.input.value !== m.host) closeBrowser();
+    if (host.input.value !== m.host) { reach = null; closeBrowser(); forgetAutoFolder(); }
     host.input.value = m.host;
     if (!name.input.value.trim() || name.input.value === autoName) name.input.value = autoName = m.name;
   };
   const showAddress = () => { host.label.hidden = false; typeInstead.hidden = true; };
-  host.input.addEventListener("input", () => { picked = null; closeBrowser(); macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false); });
+  folder.input.addEventListener("input", () => { autoFolder = ""; madeFolder.textContent = ""; });
+  host.input.addEventListener("input", () => { picked = null; reach = null; closeBrowser(); forgetAutoFolder(); macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false); });
   let looking = 0;
   async function look() {
     const mine = ++looking;
@@ -91,7 +97,7 @@ export function workerSetup(): HTMLElement {
           ...got.folders.map(f => button(f, () => void openFolder(inside(f)), "worker-folder"))),
         ...(got.folders.length ? [] : [h("p", { class: "note" }, "No folders inside this one.")]),
         h("div", { class: "worker-browser-actions" },
-          button("Use this folder", () => { folder.input.value = got.path; closeBrowser(); }, "btn primary"),
+          button("Use this folder", () => { folder.input.value = got.path; autoFolder = ""; madeFolder.textContent = ""; closeBrowser(); }, "btn primary"),
           button("Close", closeBrowser, "link")));
     } catch {
       if (mine !== browsing) return;
@@ -107,10 +113,12 @@ export function workerSetup(): HTMLElement {
     }
   }
   const browse = button("Choose a folder", () => void openFolder(folder.input.value.trim()), "btn");
-  const form = h("form", { class: "worker-form" }, picker, folder.label, h("div", { class: "worker-browse" }, browse, browser), name.label);
+  const form = h("form", { class: "worker-form" }, picker, folder.label, madeFolder, h("div", { class: "worker-browse" }, browse, browser), name.label);
   let target: WorkerTarget;
   let current: WorkerCheck | null = null;
   let busy = false;
+  /** Asking the Mac for ~/Projects: nothing of setup's runs there yet, so there is nothing to cancel. */
+  let makingFolder = false;
   /** A background check for the sign-in is waiting on the worker: other commands wait, the link and Copy don't. */
   let checking = false;
   let generation = 0;
@@ -136,6 +144,43 @@ export function workerSetup(): HTMLElement {
   const cancel = button("Cancel setup", () => void run("worker_cancel"), "link");
   cancel.hidden = true;
   const error = h("p", { class: "worker-error", role: "alert" });
+  /** The one-time step a Mac needs before setup can check it, while Yoke shows it. */
+  let reach: WorkerContact | null = null;
+  const contactBox = h("div", { class: "worker-contact", "aria-live": "polite" });
+  async function contactAction(command: "worker_trust" | "worker_contact_undo", args: Record<string, unknown>) {
+    if (busy) return;
+    const mine = ++generation;
+    busy = true;
+    error.textContent = "";
+    paint();
+    try {
+      const next = await call<WorkerContact>(command, { host: target.host, ...args });
+      if (mine !== generation) return;
+      reach = next;
+      // A check made before an undo no longer says how that Mac stands.
+      if (command === "worker_contact_undo") { current = null; result.replaceChildren(); }
+    } catch (e) { if (mine === generation) error.textContent = refusal(e) ?? "That step didn't finish. Check the connection and try again."; }
+    finally { if (mine === generation) { busy = false; paint(); } }
+    if (mine === generation && reach && !contactStep(reach, mac) && command !== "worker_contact_undo") void run("worker_check");
+  }
+  const paintContact = () => {
+    const step = reach ? contactStep(reach, mac) : null;
+    // Forgetting the key cuts this Mac off from that Mac, so it isn't offered while its workers run.
+    const undo = current?.phase === "running" ? [] : reach?.undo ?? [];
+    contactBox.replaceChildren(...[
+      step ? h("div", { class: "worker-contact-step" },
+        h("h4", {}, step.title),
+        h("p", {}, step.say),
+        reach!.step === "trust" ? h("p", { class: "worker-fingerprint" }, h("code", { "aria-label": "Key the Mac offers" }, reach!.fingerprint ?? "")) : null,
+        reach!.step === "trust" ? h("p", { class: "worker-key-command" }, h("code", {}, hostKeyCommand(reach!.key_type)), copyButton(() => hostKeyCommand(reach!.key_type), "Copy command")) : null,
+        reach!.step === "trust" ? button("Trust this Mac", () => void contactAction("worker_trust", { fingerprint: reach!.fingerprint }), "btn primary worker-trust") : null,
+        reach!.step === "proxied" ? h("p", { class: "worker-first-ssh" }, h("code", {}, firstSshCommand(reach!.address)), copyButton(() => firstSshCommand(reach!.address), "Copy command")) : null,
+        reach!.step === "proxied" ? button("Check again", () => { reach = null; void run("worker_check"); }, "btn worker-contact-again") : null,
+      ) : null,
+      ...undo.map(what => button(CONTACT_UNDO[what], () => void contactAction("worker_contact_undo", { what }), "link worker-contact-undo")),
+    ].filter((x) => x !== null));
+    contactBox.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy);
+  };
   // One element for the whole setup, so a redraw never drops a half-typed code. The code is never
   // stored or logged; it is cleared once accepted, on cancel, and whenever the Claude step isn't shown.
   const authCode = h("input", { "aria-label": "Claude sign-in code", autocomplete: "off", placeholder: "Code from the sign-in page" }) as HTMLInputElement;
@@ -145,11 +190,12 @@ export function workerSetup(): HTMLElement {
     void run("worker_login_code", code);
   };
   const paint = () => {
+    paintContact();
     check.disabled = busy;
     for (const input of [host.input, folder.input, name.input, ...macs.querySelectorAll<HTMLInputElement>("input")]) input.disabled = busy || !!current;
     lookAgain.disabled = typeInstead.disabled = browse.disabled = busy || !!current;
     if (busy || current) closeBrowser();
-    cancel.hidden = !busy && !signing && (!current || current.phase === "running");
+    cancel.hidden = makingFolder || (!busy && !signing && (!current || current.phase === "running"));
     if (!current) { authCode.value = ""; return; }
     const c = current;
     const supervisor = c.provider === "claude";
@@ -182,7 +228,7 @@ export function workerSetup(): HTMLElement {
       c.phase === "ready" ? button("Start worker agents", () => void run("worker_start"), "btn primary") : null,
       !busy && c.phase !== "running" && c.phase !== "signin" ? button("Check again", () => void run("worker_check"), "link") : null,
       c.phase === "running" || c.project || attemptedStart || c.cleanup_pending ? button("Disconnect worker", () => void run("worker_disconnect"), "btn") : null,
-      !busy && !signing ? button("Choose another Mac", () => { generation++; authCode.value = ""; signing = false; timedOut = false; awaitingExchange = false; attemptedStart = false; current = null; result.replaceChildren(); paint(); }, "link") : null,
+      !busy && !signing ? button("Choose another Mac", () => { generation++; authCode.value = ""; signing = false; timedOut = false; awaitingExchange = false; attemptedStart = false; current = null; reach = null; result.replaceChildren(); paint(); }, "link") : null,
     ));
     // Copying and reopening the sign-in page change nothing on the worker, so they never wait on it.
     result.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy || (checking && b !== reopen && b !== codeCopy && b !== macCopy));
@@ -193,9 +239,41 @@ export function workerSetup(): HTMLElement {
     if (command === "worker_check") {
       target = { host: host.input.value.trim(), folder: folder.input.value.trim(), name: name.input.value.trim() };
       if (!target.host && host.label.hidden) { showAddress(); error.textContent = "Pick a Mac, or type its address."; return; }
-      const problem = workerProblem(target);
+      // An empty folder is ~/Projects, worked out on that Mac below.
+      const problem = workerProblem({ ...target, folder: target.folder || "/" });
       if (problem) { error.textContent = problem; return; }
       mac = macLabel(target.host, picked);
+      if (!target.folder) {
+        const mine = ++generation;
+        busy = makingFolder = true;
+        error.textContent = "";
+        paint();
+        error.textContent = `Getting ~/Projects ready on ${mac}…`;
+        try {
+          // Making ~/Projects goes over SSH, which a Mac whose key isn't trusted yet refuses.
+          if (!(reach && (reach.step === "ready" || reach.step === "login"))) {
+            const seen = await call<WorkerContact>("worker_contact", { host: target.host });
+            if (mine !== generation) return;
+            reach = seen;
+            if (contactStep(seen, mac)) { busy = makingFolder = false; error.textContent = ""; paint(); return; }
+          }
+          const got = await call<WorkerDefaultFolder>("worker_default_folder", { host: target.host });
+          if (mine !== generation) return;
+          makingFolder = false;
+          folder.input.value = autoFolder = target.folder = got.path;
+          madeFolder.textContent = got.made ? `Yoke made ${got.path} on ${mac} for this swarm's projects.` : "";
+        } catch (e) {
+          if (mine !== generation) return;
+          busy = makingFolder = false;
+          // Not reaching the Mac is the same failure a check would have, and gets the same help.
+          const revealed = !refusal(e) && !host.input.value.includes("@");
+          if (!refusal(e)) showAddress();
+          error.textContent = refusal(e) ?? ("Yoke couldn't reach that Mac to get ~/Projects ready. Check the connection and try again." + (revealed ? " If your account name is different on that Mac, type its address as name@address." : ""));
+          paint();
+          return;
+        }
+        busy = false;
+      }
     }
     if (command !== "worker_status") timedOut = false;
     if (command !== "worker_status") noBrowser = false;
@@ -211,7 +289,17 @@ export function workerSetup(): HTMLElement {
     if (busy) error.textContent = command === "worker_install" ? "Setting up tools on your worker Mac…" : "Checking your worker Mac…";
     const previousProvider = current?.provider;
     let succeeded = false;
-    try { const next = await call<WorkerCheck>("worker_setup", { target: signinCode ? {...target, signin_code: signinCode} : target, action: command.slice(7) }); if (mine !== generation) return; current = next; if (command === "worker_disconnect") attemptedStart = false; succeeded = true; error.textContent = ""; }
+    try {
+      // A Mac Yoke has never reached needs its key trusted first.
+      // Once it answered ready or login, it needs no step until something changes; an
+      // unreachable Mac is asked again, since it may have woken up with a key still to trust.
+      if (command === "worker_check" && !current && !(reach && (reach.step === "ready" || reach.step === "login"))) {
+        const got = await call<WorkerContact>("worker_contact", { host: target.host });
+        if (mine !== generation) return;
+        reach = got;
+        if (contactStep(got, mac)) { succeeded = true; error.textContent = ""; return; }
+      }
+      const next = await call<WorkerCheck>("worker_setup", { target: signinCode ? {...target, signin_code: signinCode} : target, action: command.slice(7) }); if (mine !== generation) return; current = next; if (command === "worker_disconnect") attemptedStart = false; succeeded = true; error.textContent = ""; }
     catch (e) { if (mine !== generation) return; // A failed check while waiting says so and keeps the step it was on (an accepted Claude code stays accepted).
       if (signing && command === "worker_status") timedOut = true; else awaitingExchange = false;
       signing = false;
@@ -242,7 +330,7 @@ export function workerSetup(): HTMLElement {
     h("h3", {}, "Set up a worker Mac"),
     h("p", {}, "Yoke checks your other Mac, installs the tools it needs, and starts its agents. You only sign in."),
     h("p", { class: "note" }, "Only Yoke's setup downloads are cleaned up; your files stay put."),
-    form, check, cancel, error, result);
+    form, check, cancel, error, contactBox, result);
   firstLook = () => void look();
   return built;
 }
