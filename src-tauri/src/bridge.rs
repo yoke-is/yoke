@@ -1150,7 +1150,7 @@ impl KitchenBridge {
         Ok(out.stdout)
     }
 
-    fn kitchen_call_within(
+    pub(crate) fn kitchen_call_within(
         &self,
         host: &str,
         kitchen: &str,
@@ -1345,7 +1345,11 @@ impl KitchenBridge {
 
     /// `list_kitchens` with one deadline for all of it: finding the host's tools, if they
     /// aren't known yet, and then the listing, in whatever time is left.
-    fn list_kitchens_by(&self, host: &str, budget: Duration) -> Result<Vec<KitchenInfo>> {
+    pub(crate) fn list_kitchens_by(
+        &self,
+        host: &str,
+        budget: Duration,
+    ) -> Result<Vec<KitchenInfo>> {
         let deadline = Instant::now() + budget;
         let left = || deadline.saturating_duration_since(Instant::now());
         let tools = self.tools_within(host, left().min(RESOLVE_TIMEOUT))?;
