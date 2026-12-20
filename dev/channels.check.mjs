@@ -46,7 +46,8 @@ try {
 
   // A channel holding one agent: the list on the right shows that agent alone, a message naming no
   // one goes to it, and one to the Concierge is refused with the reason.
-  const agents = page.locator("aside.panel .agent .name");
+  // Each listed agent's name: a closed row on a task shows its pill instead, and its caret names it.
+  const agents = { allTextContents: () => page.locator("aside.panel .agent .caret").evaluateAll((els) => els.map((el) => el.getAttribute("aria-label").replace(/^Details for /, ""))) };
   const all = await agents.allTextContents();
   await panel.getByRole("button", { name: "Add a channel" }).click();
   await name.fill("Mark's room");

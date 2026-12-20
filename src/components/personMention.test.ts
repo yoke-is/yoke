@@ -122,11 +122,18 @@ describe("@-mentioning the project's people", () => {
     ]);
     expect(reply.textContent).toContain("@Mark Smith and");
     expect(reply.querySelector("code")!.textContent).toBe("@Mary");
-    // Each one opens: the person's page in People, the agent's live view.
+    // Each one opens: the person's side panel beside the chat, the agent's live view.
+    const { personPanelOpen } = await import("./personPanel");
+    app.setMode.mockClear();
     (pills[1] as HTMLElement).click();
-    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "id:m1" });
+    expect(personPanelOpen("p", { id: "m1", name: "Mark Smith", role: "guest" })).toBe(true);
     (pills[0] as HTMLElement).click();
-    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "you" });
+    expect(personPanelOpen("p", { name: "Ana Lee", role: "host" })).toBe(true);
+    expect(personPanelOpen("p", { id: "m1", name: "Mark Smith", role: "guest" })).toBe(false);
+    // Pressed again, the same pill closes it.
+    (pills[0] as HTMLElement).click();
+    expect(personPanelOpen("p", { name: "Ana Lee", role: "host" })).toBe(false);
+    expect(app.setMode).not.toHaveBeenCalled();
     (pills[2] as HTMLElement).click();
     expect(openLive).toHaveBeenLastCalledWith(p, "marble");
   });
@@ -169,11 +176,12 @@ describe("@-mentioning the project's people", () => {
       ["@marble", false, true],
     ]);
     expect(pills[1].getAttribute("title")).toBe("Mark Smith");
-    // Each person's pill opens their page in People: a room member by their id, the host as themself.
+    // Each person's pill opens their side panel: a room member by their id, the host as themself.
+    const { personPanelOpen } = await import("./personPanel");
     (pills[1] as HTMLElement).click();
-    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "id:m1" });
+    expect(personPanelOpen("p", { id: "m1", name: "Mark Smith", role: "guest" })).toBe(true);
     (pills[0] as HTMLElement).click();
-    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "you" });
+    expect(personPanelOpen("p", { name: "Ana Lee", role: "host" })).toBe(true);
     // The agent's pill opens that agent.
     expect(pills[2].tagName).toBe("BUTTON");
     (pills[2] as HTMLElement).click();
