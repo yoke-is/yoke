@@ -1386,17 +1386,43 @@ fn an_agent_cant_use_the_apps_socket() {
 /// can read: Apple's own hide theirs.
 fn own_sleep(dir: &Path) -> PathBuf {
     let copy = dir.join("own-sleep");
-    fs::copy("/bin/sleep", &copy).unwrap();
+    // Never written over: macOS kills a process whose program's signed pages change under it.
+    if copy.exists() {
+        return copy;
+    }
+    let new = dir.join(format!("own-sleep.{}", crate::store::new_id()));
+    fs::copy("/bin/sleep", &new).unwrap();
     #[cfg(target_os = "macos")]
     {
         let signed = std::process::Command::new("codesign")
             .args(["-f", "-s", "-"])
-            .arg(&copy)
+            .arg(&new)
             .output()
             .unwrap();
         assert!(signed.status.success(), "{signed:?}");
     }
+    fs::rename(&new, &copy).unwrap();
     copy
+}
+
+#[test]
+fn a_second_own_sleep_leaves_one_already_running() {
+    use std::os::unix::fs::MetadataExt;
+    let home = tempfile::tempdir().unwrap();
+    let sleep = own_sleep(home.path());
+    let file = |p: &Path| {
+        let m = fs::metadata(p).unwrap();
+        (m.ino(), m.mtime(), m.mtime_nsec())
+    };
+    let before = file(&sleep);
+    let mut first = std::process::Command::new(&sleep).arg("1").spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    // The kernel kills the running copy only once it pages in a changed page, which needs memory
+    // pressure: what is checked is that its file is never touched.
+    let again = own_sleep(home.path());
+    assert_eq!((again.as_path(), file(&again)), (sleep.as_path(), before));
+    let ended = first.wait().unwrap();
+    assert!(ended.success(), "the first sleep was killed: {ended:?}");
 }
 
 /// A program that asks the node socket its first argument names for the method its second names,
