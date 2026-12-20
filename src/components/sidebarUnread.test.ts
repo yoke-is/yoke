@@ -176,16 +176,22 @@ it("closes the dropdown when a shortcut moves to another project or page, or the
 });
 
 it("closes the dropdown once a right-click, Ctrl-click or middle click outside it ends, not on the press", async () => {
-  for (const end of ["contextmenu", "auxclick"]) {
+  // Ctrl-click on the Mac presses the main button and ends in a context menu, with no click.
+  const presses = [
+    ["right-click", { button: 2 }, "contextmenu"],
+    ["Ctrl-click", { button: 0, ctrlKey: true }, "contextmenu"],
+    ["middle click", { button: 1 }, "auxclick"],
+  ] as const;
+  for (const [how, press, end] of presses) {
     setProjectMenu(true);
     document.body.replaceChildren(sidebar());
     const outside = document.body.appendChild(document.createElement("main"));
-    outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: end === "auxclick" ? 1 : 2 }));
+    outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, ...press }));
     await new Promise((r) => setTimeout(r));
-    expect(sidebar().querySelector(".project-menu"), `${end}: open until the press ends`).not.toBeNull();
-    outside.dispatchEvent(new MouseEvent(end, { bubbles: true }));
+    expect(sidebar().querySelector(".project-menu"), `${how}: open until the press ends`).not.toBeNull();
+    outside.dispatchEvent(new MouseEvent(end, { bubbles: true, ...press }));
     await new Promise((r) => setTimeout(r));
-    expect(sidebar().querySelector(".project-menu"), end).toBeNull();
+    expect(sidebar().querySelector(".project-menu"), how).toBeNull();
   }
   document.body.replaceChildren();
 });
