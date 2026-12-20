@@ -205,7 +205,8 @@ const LIBRARY: &str =
 /// The retro line for a project with Keep improving on.
 const IMPROVING: &str = "- Keep improving is on for this project. End every ticket you give a cook
   (except the improver's) by asking for a short retro: what would have made the
-  work faster, safer or clearer. The cook searches first (bd search), then files
+  work faster, safer or clearer. The cook searches first, by title (bd search TEXT)
+  and by description (bd list --desc-contains TEXT), then files
   each actionable lesson as a bead labeled retro (bd create -l retro), or
   comments on the open bead it matches. The improver cook works those beads, so
   the work order leaves them out. Keep a cook named improver in this project's
@@ -1789,7 +1790,11 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
     #[test]
     fn asks_to_search_before_filing() {
         let t = render("01J", "P", &host("Pat"), "x");
-        assert!(t.contains("Search first (bd search) and comment on a matching open bead"));
+        let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        // bd search reads titles only: a match in a description needs bd list --desc-contains.
+        assert!(t.contains(
+            "Search first, by title (bd search TEXT) and by description (bd list --desc-contains TEXT), and comment on a matching open bead"
+        ));
     }
 
     #[test]
