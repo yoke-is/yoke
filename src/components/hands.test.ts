@@ -13,7 +13,7 @@ vi.mock("./beadChip", () => ({ beadChip: vi.fn() }));
 vi.mock("./markdownView", () => ({ markdown: (text: string) => [document.createTextNode(text)] }));
 vi.mock("../stopSignal", () => ({ connectionsRunning: () => true }));
 const item = { id: "one", project: "p", source: "reply", need: { title: "Finish sign-in", steps: ["Open Accounts.", "Finish browser sign-in."] }, done: false, active: true };
-const snap = (items = [{ ...item }]) => ({ items });
+const snap = (items: (typeof item & { settled?: string })[] = [{ ...item }]) => ({ items });
 beforeEach(() => { vi.resetModules(); app.call.mockReset(); app.render.mockReset(); app.select.mockReset(); app.setMode.mockReset(); app.setView.mockReset(); tellAboutTask.mockReset(); app.state.role = "host"; live.open.clear(); live.sending.clear(); live.note.clear(); document.body.replaceChildren(); });
 const draw = (hands: typeof import("./hands")) => {
   const s = hands.handsSection();
@@ -44,6 +44,23 @@ it("lists each human-only item with its steps in the Inbox, and saves Mark handl
   expect(hands.handsCount()).toBe(0);
   document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("hands_set_done", { id: "one", done: false }));
+});
+it("says why Yoke marked an item handled, and drops that once Undo puts it back", async () => {
+  const hands = await import("./hands");
+  let snapshot = snap([{ ...item, done: true, settled: "You answered it in the chat (msg-01YES)." }]);
+  app.call.mockImplementation(async (cmd, args) => {
+    if (cmd === "hands_set_done") snapshot = snap([{ ...item, done: args.done }]);
+    return structuredClone(snapshot);
+  });
+  await hands.refreshHands(true); draw(hands);
+  document.querySelector<HTMLButtonElement>("section > h2 > .needs-toggle")!.click();
+  expect(document.querySelector(".hands-settled")!.textContent).toBe("Yoke marked this handled: You answered it in the chat (msg-01YES).");
+  expect(hands.handsCount()).toBe(0);
+  document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("hands_set_done", { id: "one", done: false }));
+  await Promise.resolve(); draw(hands);
+  expect(document.querySelector(".hands-settled")).toBeNull();
+  expect(hands.handsCount()).toBe(1);
 });
 it("does not let an older refresh overwrite a completed choice", async () => {
   const hands = await import("./hands");
