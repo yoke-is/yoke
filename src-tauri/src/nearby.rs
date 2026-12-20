@@ -89,6 +89,7 @@ struct TailnetStatus {
     backend_state: String,
     #[serde(rename = "Self")]
     me: Option<TailnetNode>,
+    #[serde(deserialize_with = "null_default")]
     peer: HashMap<String, TailnetNode>,
 }
 
@@ -103,9 +104,19 @@ struct TailnetNode {
     online: bool,
     #[serde(rename = "UserID")]
     user_id: u64,
-    #[serde(rename = "TailscaleIPs")]
+    #[serde(rename = "TailscaleIPs", deserialize_with = "null_default")]
     tailscale_ips: Vec<String>,
     sharee_node: bool,
+}
+
+/// Tailscale is written in Go, whose JSON writes an empty list or map as `null`, which
+/// `#[serde(default)]` alone doesn't accept.
+fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
 /// The person's own Macs on the tailnet that are online now, by the first Tailscale command
@@ -445,6 +456,17 @@ exec sleep 30
             "{:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn reads_a_status_where_go_wrote_an_empty_list_as_null() {
+        let dir = tempfile::tempdir().unwrap();
+        let nulls = STATUS_OUT.replace(
+            "\"TailscaleIPs\": [\"100.64.0.3\"]",
+            "\"TailscaleIPs\": null",
+        );
+        let cli = fake_tailscale(dir.path(), &format!("cat <<'OUT'\n{nulls}\nOUT"));
+        assert_eq!(tailnet_with(&[&cli], Duration::from_secs(60)).len(), 3);
     }
 
     #[test]
