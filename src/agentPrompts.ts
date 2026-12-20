@@ -102,6 +102,12 @@ export function tipAgents(p: Project): string[] {
   return [...new Set((prompts.open.get(p.id) ?? []).filter((x) => x.optional && !real.has(x.agent)).map((x) => x.agent))];
 }
 
+/** Whether the project's agent `name` has an optional tip as its only open prompt: every view that
+ *  draws an agent's state asks here, so none calls it blocked on the person while another doesn't. */
+export function atTip(p: Project, name: string): boolean {
+  return tipAgents(p).includes(name);
+}
+
 const roleOf = (p: Project, name: string): string => {
   const st = state.status.get(p.id);
   const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
