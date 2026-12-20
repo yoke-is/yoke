@@ -115,7 +115,8 @@ export function rustFilters(modules, read) {
 /** For each test that failed in `output` (cargo's: each failure's own header, quiet or not) that `list` (scripts/known-flaky.txt) names:
  *  a line giving its bead, so a known flake isn't proved again against main. */
 export function knownFlakes(output, list) {
-  const beads = new Map(list.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map((l) => l.split(/\s+/)));
+  const lines = list.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  const beads = new Map(lines.map((l) => l.split(/\s+/)).filter((w) => w.length >= 2).map(([test, bead]) => [test, bead]));
   const failed = new Set([...output.matchAll(/^---- (\S+) stdout ----$/gm)].map((m) => m[1]));
   return [...failed].filter((t) => beads.has(t)).map((t) => `${t} is a known flake: ${beads.get(t)} tracks it.`);
 }
@@ -197,7 +198,7 @@ function main() {
   };
   // Quiet about the tests that pass, of which there can be a thousand. One that fails still says why,
   // and one that scripts/known-flaky.txt names gets its bead beside it. The build's progress (stderr)
-  // still shows as it goes.
+  // still shows as it goes; the tests' own output, kept to read the failures, prints when they end.
   const cargo = (name, args, filters = []) =>
     run(name, "src-tauri", "../scripts/cargo-slot.sh", ["test", ...args, "--", "--quiet", ...filters], (out) => flakes.push(...knownFlakes(out, read("scripts/known-flaky.txt"))));
   const usual = ["--features", "dev-tools,update-e2e"];
@@ -218,7 +219,7 @@ function main() {
   if (picked.voice.length) cargo("voice build's tests", ["--lib", "--features", "voice,dev-tools"], rustFilters(picked.voice, read));
   console.log(failed.length ? `\nFailed: ${failed.join(", ")}` : "\nEverything picked passed.");
   // Said again here: the Rust tests' output may have pushed it out of sight.
-  for (const text of [...flakes, ...advice]) console.log(text);
+  for (const text of [...new Set(flakes), ...advice]) console.log(text);
   return failed.length ? 1 : 0;
 }
 

@@ -283,14 +283,14 @@ describe("a Rust test that fails", () => {
   ].join("\n");
 
   it("is named with its bead when the known-flaky list has it, and not otherwise", () => {
-    const list = "# a comment\n\nm::flaky yoke-abc12\nm::passes yoke-def34\n";
+    const list = "# a comment\n\nm::flaky yoke-abc12\nm::passes yoke-def34\nm::broken\n";
     expect(knownFlakes(QUIET, list)).toEqual(["m::flaky is a known flake: yoke-abc12 tracks it."]);
     expect(knownFlakes("test result: ok. 3 passed", list)).toEqual([]);
   });
 
   it("is looked up in a list whose every line names a test in src-tauri and a bead", () => {
     const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-    const lines = readFileSync(join(root, "scripts/known-flaky.txt"), "utf8").split("\n").filter((l) => l.trim() && !l.startsWith("#"));
+    const lines = readFileSync(join(root, "scripts/known-flaky.txt"), "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
     expect(lines.length).toBeGreaterThan(0);
     for (const line of lines) {
       const [test, bead, ...rest] = line.trim().split(/\s+/);
