@@ -131,6 +131,11 @@ gets declined.
    Letting a Team lead ask for the project's links without filtering them, for example, would
    hand it the Owner link's secret (`link_views` in `src-tauri/src/room.rs`), and with it
    the Owner role.
+12. **A terminal screen is redacted as a screen, not line by line.**
+   A terminal wraps a long key onto the next line, so redacting each line alone leaves both halves in plain text.
+   Redacting the lines glued end to end loses a short prefixed key (`AKIA…`, `ghp_…`) that starts a line after one ending in a word, because `secrets::prefixed` needs a character that isn't a letter or digit before the prefix.
+   Code that keeps or sends screen lines (peek lines, prompt excerpts, logs) hides the union of the spans found per line and in the glued text.
+   Its tests cover both: a key wrapped across two lines, and a prefixed key at the start of a line after a word.
 
 ## Checks
 
