@@ -1489,8 +1489,8 @@ fn a_concierge_starts_no_agent_past_the_macs_room() {
 const SLOW_SIGN_IN_CLAUDE: &str = r#"#!/bin/sh
 if [ "$1" = auth ]; then
   d=$(dirname "$0")
-  echo "$$ started" >> "$d/auth-signals"
   trap 'echo "$$ got SIGTERM" >> "$d/auth-signals"; exit 143' TERM
+  echo "$$ started$([ -f "$d/slow-auth" ] && echo ' slow')" >> "$d/auth-signals"
   # In the background, so a SIGTERM runs the trap at once rather than after the sleep.
   [ -f "$d/slow-auth" ] && { sleep 3 & wait $!; }
   echo '{"loggedIn": true}'; exit 0
