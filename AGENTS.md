@@ -206,6 +206,7 @@ Read [DESIGN.md](DESIGN.md) before any UI, site, copy or agent-interaction work.
 - Add a guard script only when it's cheaper than the incident it prevents. One check in `scripts/` beats many.
 - A guard that parses shell text lists in its header, from the first commit, the forms it accepts it misses (`eval`, `bash -c`, `$'...'`) beside the incident forms it must catch, so review judges where the line is drawn instead of finding a new gap one step out each round.
 - A script that wraps a tool (cargo, gh, bd) tests the tool failing before the happy path: it fails before starting (a build error, a refusal), runs nothing, or dies without its usual summary.
+- When a tool call is refused, or the permission check asks you to repeat it, treat every step in that call as not run: write a file a later command reads (a PR body, a test input) in a call of its own, and leave `gh`'s stderr visible on a create, where `2>/dev/null` once hid a missing `--body-file`.
 - License: MIT (`LICENSE`), with third-party licenses in `LICENSES/`. Contributions are MIT.
 
 ## Releasing
