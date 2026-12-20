@@ -21,12 +21,14 @@ let allow: boolean;
 let during: ((path: string) => Promise<void>) | null = null;
 let deployments: { id: string; created_on: string; versions: { version_id: string; percentage: number }[] }[];
 let scanAnswer: unknown;
+let parts: { key: string; type: string; text: string }[];
 
 const b64 = (s: string) => btoa(s);
 const site = (extra: { path: string; data: string }[] = []) => ({ files: [{ path: "/index.html", data: b64("<h1>hi</h1>") }, ...extra] });
 
 beforeEach(async () => {
   calls = [];
+  parts = [];
   deployments = [];
   scanAnswer = { uuid: "scan-1", visibility: "unlisted", message: "Submission successful" };
   fail = null;
@@ -57,6 +59,7 @@ beforeEach(async () => {
     if (typeof body === "string") body = JSON.parse(body);
     else if (body instanceof FormData) {
       const form = body;
+      if (path.includes("/scripts/")) for (const [key, v] of form.entries()) if (typeof v !== "string") parts.push({ key, type: v.type, text: await v.text() });
       body = Object.fromEntries([...form.keys()].map((k) => {
         const v = form.get(k);
         return [k, k === "metadata" ? JSON.parse(String(v)) : path.includes("/workers/assets/upload") ? (v as unknown as Blob).type : k === "index.js" ? v : true];
@@ -478,6 +481,52 @@ describe("namespace hosting", () => {
     expect((await worker.fetch(new Request(`https://relay.internal/api/preview-access/${name}`), settings)).status).toBe(404);
   });
 
+  it("uploads a Worker project's own modules, settings, variables and assets binding into the namespace", async () => {
+    settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
+    settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
+    const response = await call("POST", "worker-app", { files: [{ path: "/logo.svg", data: b64("<svg/>") }], worker: workerCode() });
+    expect(response.status).toBe(200);
+    const name = await scriptName(subject, "worker-app");
+    expect(await response.json()).toEqual({ url: `https://worker-app--${name}.users.example.test` });
+    const put = calls.find(c => c.method === "PUT")!;
+    expect(put.path).toMatch(new RegExp(`/dispatch/namespaces/projects/scripts/${name}-v[a-f0-9]{20}$`));
+    expect((put.body as { metadata: unknown }).metadata).toEqual({
+      main_module: "worker.js",
+      compatibility_date: "2026-11-01",
+      compatibility_flags: ["nodejs_compat"],
+      tags: [expect.stringMatching(/^org-[a-f0-9]{20}$/), `project-${name.slice(4)}`],
+      bindings: [{ type: "assets", name: "STATIC" }, { type: "plain_text", name: "GREETING", text: "hi" }],
+      assets: { jwt: "completion-jwt", config: { html_handling: "auto-trailing-slash", not_found_handling: "single-page-application", run_worker_first: false } },
+    });
+    expect(parts).toEqual([
+      { key: "worker.js", type: "application/javascript+module", text: "export default { fetch() { return new Response('hi'); } };" },
+      { key: "chunks/lib.js", type: "application/javascript+module", text: "export const x = 1;" },
+      { key: "add.wasm", type: "application/wasm", text: "\u0000asm" },
+    ]);
+    expect(parts.some(p => p.key === "index.js")).toBe(false);
+  });
+
+  it("uploads a Worker project with no static files without opening an assets session", async () => {
+    settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
+    settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
+    const code = workerCode({ assets: {}, vars: {} });
+    expect((await call("POST", "api-only", { files: [], worker: code })).status).toBe(200);
+    expect(calls.some(c => c.path.includes("assets"))).toBe(false);
+    const metadata = (calls.find(c => c.method === "PUT")!.body as { metadata: Record<string, unknown> }).metadata;
+    expect(metadata.bindings).toEqual([]);
+    expect("assets" in metadata).toBe(false);
+  });
+
+  it("refuses a Worker project where previews aren't isolated in a namespace, before charging", async () => {
+    const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
+    const before = (await account.account()).balance_units;
+    const response = await call("POST", "legacy-worker", { files: [], worker: workerCode({ assets: {} }) });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "workers_not_hosted" });
+    expect(calls).toHaveLength(0);
+    expect((await account.account()).balance_units).toBe(before);
+  });
+
   it("refuses a same-origin user-content domain and malformed namespace before publishing", async () => {
     settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
     settings.DEPLOY_CONTENT_DOMAIN = "users.yoke.is";
@@ -492,6 +541,68 @@ describe("namespace hosting", () => {
     settings.DEPLOY_DISPATCH_NAMESPACE = undefined;
     expect((await call("POST", "incomplete-config", site())).status).toBe(503);
     expect((await account.account()).balance_units).toBe(before);
+  });
+});
+
+function workerCode(over: Record<string, unknown> = {}) {
+  return {
+    main: "worker.js",
+    modules: [
+      { name: "worker.js", data: b64("export default { fetch() { return new Response('hi'); } };") },
+      { name: "chunks/lib.js", data: b64("export const x = 1;") },
+      { name: "add.wasm", data: b64("\u0000asm") },
+    ],
+    compatibility_date: "2026-11-01",
+    compatibility_flags: ["nodejs_compat"],
+    assets: { binding: "STATIC", not_found_handling: "single-page-application" },
+    vars: { GREETING: "hi" },
+    ...over,
+  };
+}
+
+describe("Worker project bundles", () => {
+  const files = [{ path: "/logo.svg", data: b64("<svg/>") }];
+  const refused = async (worker: unknown, list = files) => { const r = await parseBundle({ files: list, worker }); return "error" in r ? [r.error, r.path] : "taken"; };
+  it("takes a Worker project without an index.html, and with no static files when it binds none", async () => {
+    expect(await refused(workerCode())).toBe("taken");
+    expect(await refused(workerCode({ assets: {} }), [])).toBe("taken");
+  });
+  it("refuses module names that leave the bundle or types the upload can't run", async () => {
+    const named = (name: string) => workerCode({ main: "worker.js", modules: [{ name: "worker.js", data: b64("x") }, { name, data: b64("y") }] });
+    expect(await refused(named("../up.js"))).toEqual(["invalid_module", "../up.js"]);
+    expect(await refused(named("a/../b.js"))).toEqual(["invalid_module", "a/../b.js"]);
+    expect(await refused(named(".hidden.js"))).toEqual(["invalid_module", ".hidden.js"]);
+    expect(await refused(named("/abs.js"))).toEqual(["invalid_module", "/abs.js"]);
+    expect(await refused(named("old.cjs"))).toEqual(["invalid_module", "old.cjs"]);
+    expect(await refused(named("worker.js.map"))).toEqual(["invalid_module", "worker.js.map"]);
+    expect(await refused(named("worker.js"))).toEqual(["invalid_module", "worker.js"]);
+    expect(await refused(workerCode({ modules: [{ name: "worker.js", data: "not base64!" }] }))).toEqual(["invalid_data", "worker.js"]);
+  });
+  it("refuses a main module that isn't one of its JavaScript modules", async () => {
+    expect(await refused(workerCode({ main: "other.js" }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ main: "add.wasm" }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ modules: [] }))).toEqual(["invalid_worker", undefined]);
+  });
+  it("takes plain-text variables only, never a binding to something else", async () => {
+    expect(await refused(workerCode({ vars: { KV: { type: "kv_namespace", id: "x" } } }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ vars: { "bad-name": "x" } }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ vars: { STATIC: "clash with the assets binding" } }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ vars: { LONG: "x".repeat(1025) } }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ vars: Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`V${i}`, "x"])) }))).toEqual(["too_many_vars", undefined]);
+  });
+  it("refuses bad settings, an assets binding with no assets, and too many modules", async () => {
+    expect(await refused(workerCode({ compatibility_date: "tomorrow" }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ compatibility_flags: ["Bad Flag"] }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ assets: { not_found_handling: "everything" } }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ assets: { binding: "env.ASSETS" } }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode(), [])).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ modules: Array.from({ length: 101 }, (_, i) => ({ name: `m${i}.js`, data: b64("x") })) }))).toEqual(["too_many_modules", undefined]);
+  });
+  it("counts its modules toward the bundle's 10 MB", async () => {
+    const half = "A".repeat(Math.ceil(MAX_BUNDLE_BYTES / 2 / 3) * 4);
+    const big = workerCode({ modules: [{ name: "worker.js", data: half }] });
+    expect(await refused(big, [{ path: "/a.bin", data: half }])).toEqual(["bundle_too_large", undefined]);
+    expect(await refused(big, [{ path: "/a.bin", data: b64("small") }])).toBe("taken");
   });
 });
 
