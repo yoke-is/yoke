@@ -1,13 +1,16 @@
-/** A Mac on this network that accepts SSH, as Bonjour names it. */
-export interface NearbyMac { name: string; host: string }
+/** One of the person's Macs that accepts SSH: on this network as Bonjour names it, or on their tailnet as Tailscale names it. */
+export interface NearbyMac { name: string; host: string; via?: "network" | "tailscale" }
 /** One folder on a worker Mac and the folders inside it. */
 export interface WorkerFolders { path: string; folders: string[] }
+/** ~/Projects on a worker Mac, and whether Yoke just made it there. */
+export interface WorkerDefaultFolder { path: string; made: boolean }
 /** The folder that holds `path`, or null at the top. */
 export function parentFolder(path: string): string | null { return path === "/" ? null : path.replace(/\/[^/]+\/?$/, "") || "/"; }
 export interface WorkerTarget { host: string; folder: string; name: string; signin_code?: string }
 export interface WorkerCheck {
   phase: "missing" | "signin" | "ready" | "running" | "blocked";
-  tools: { id: string; ready: boolean }[];
+  /** `for_yoke`: it runs from the copy setup installed for Yoke, off the person's own PATH. */
+  tools: { id: string; ready: boolean; for_yoke?: boolean }[];
   free_gb: number;
   detail: string;
   cleanup_pending?: boolean;
@@ -51,3 +54,44 @@ export function signinStep(c: WorkerCheck, mac: string, at: { exchanging: boolea
     say: (c.code ? "On the page that opened, sign in and type this code." : "Sign in on the page that opened.") + ` ${here} Yoke checks on its own and goes on when you're done.`,
   };
 }
+/** Where a worker Mac stands before setup can check it (`first_contact.rs`). */
+export interface WorkerContact {
+  step: "ready" | "trust" | "changed" | "login" | "proxied" | "unreachable";
+  address: string;
+  fingerprint: string | null;
+  key_type: string | null;
+  undo: "trust"[];
+}
+/** The one-time step a Mac needs before setup goes on, worded for the person; null when none.
+ *  A Mac that doesn't let this Mac's key in goes on to setup's check, which says how to fix it. */
+export function contactStep(c: WorkerContact, mac: string): { title: string; say: string } | null {
+  if (c.step === "trust") return {
+    title: `Is this your ${mac}?`,
+    say: `Yoke hasn't connected to ${mac} (${c.address}) before. It offers the key below. To be sure it's your Mac and not another one answering in its name, open Terminal on ${mac} and run the command below: it shows the same key. Then trust it, once.`,
+  };
+  if (c.step === "changed") return {
+    title: `${mac} doesn't match the Mac Yoke knows`,
+    say: `The key ${mac} (${c.address}) offers isn't the one saved for it. That happens after reinstalling macOS, or when another machine answers in its name. Yoke won't connect until you check why.`,
+  };
+  if (c.step === "proxied") return {
+    title: `Connect to ${mac} once yourself`,
+    say: `Your ssh config reaches ${mac} through another machine, so Yoke can't read the key it offers. Run this in Terminal, check the key ssh shows, and answer yes; then check this Mac again.`,
+  };
+  return null;
+}
+/** The one command that lets ssh itself ask the person to confirm a proxied Mac's key. */
+export function firstSshCommand(address: string): string {
+  return /^[\w.@:%-]+$/.test(address) ? `ssh -- ${address} true` : `ssh -- '${address.replace(/'/g, "'\\''")}' true`;
+}
+/** What Undo takes back for a step Yoke did. */
+export const CONTACT_UNDO: Record<"trust", string> = {
+  trust: "Forget this Mac's key",
+};
+/** The read-only command that prints, on the worker Mac itself, the fingerprint of the key it offers. */
+export function hostKeyCommand(keyType: string | null): string {
+  const kind = keyType === "ssh-rsa" ? "rsa" : keyType?.startsWith("ecdsa") ? "ecdsa" : "ed25519";
+  return `ssh-keygen -lf /etc/ssh/ssh_host_${kind}_key.pub`;
+}
+
+/** Where setup installs the tools it adds on a worker Mac (worker/install.sh's `$root`). */
+export const WORKER_FOLDER = "~/.local/share/yoke-worker";

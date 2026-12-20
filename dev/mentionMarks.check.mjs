@@ -1,6 +1,6 @@
 // Headless check: messages from a room member that @-mention the host get blue marks on the chat's
 // scroll rail, beside the red ones for messages waiting on an answer. Opening one from its mark clears
-// it, and it stays cleared after a reload.
+// it, and it stays cleared after a reload; reading the other on screen with Yoke in front clears it too.
 //   python3 scripts/check-ui.py -- node dev/mentionMarks.check.mjs OUT_DIR
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
@@ -12,6 +12,11 @@ try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  // Yoke starts in the back, so the mentions on screen stay unread until the check brings it to the front.
+  await page.addInitScript(() => {
+    window.__front = false;
+    Document.prototype.hasFocus = () => window.__front;
+  });
   const url = `${process.env.YOKE_MOCK_URL}?people&mentioned&relay=up&signedin=1&silent=1&update=none`;
   await page.goto(url);
   await page.locator('html[data-mock-ready]').waitFor();
@@ -52,6 +57,9 @@ try {
   await page.waitForTimeout(300);
   const reloaded = await marks();
   assert.equal(reloaded.filter((m) => m.mention).length, 1, 'an opened mention stays cleared after a reload');
+
+  await page.evaluate(() => { window.__front = true; window.dispatchEvent(new Event('focus')); });
+  await page.waitForFunction(() => !document.querySelector('.rail-answer.mention'), null, { timeout: 5000 });
   assert.deepEqual(errors, []);
   console.log('ok', { out });
 } finally {

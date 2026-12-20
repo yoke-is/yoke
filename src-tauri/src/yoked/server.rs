@@ -28,7 +28,15 @@ const EFFECTS: &[&str] = &[
     "node.unpaired",
 ];
 /// Everything else this node takes.
-const OTHERS: &[&str] = &["connect", "attach", "ack", "node.status", "agent.list"];
+const OTHERS: &[&str] = &[
+    "connect",
+    "attach",
+    "ack",
+    "node.status",
+    "node.replace",
+    "agent.list",
+    "node.follow",
+];
 /// What a stopped node still takes.
 const WHILE_STOPPED: &[&str] = &[
     "stop",
@@ -37,9 +45,11 @@ const WHILE_STOPPED: &[&str] = &[
     "attach",
     "ack",
     "node.status",
+    "node.replace",
     "agent.stop",
     "agent.list",
     "node.unpaired",
+    "node.follow",
 ];
 /// What the node says while the login Keychain is locked: it waits, never asking.
 pub const LOCKED: &str =
@@ -65,6 +75,8 @@ impl KeyState {
 }
 
 pub const STOPPED: &str = "Everything is stopped on this Mac. Resume to send again.";
+pub const REPLACING: &str =
+    "Yoke is being updated on this Mac, so the agent wasn't started. Try again in a minute.";
 
 pub struct Server {
     yoke: PathBuf,
@@ -83,10 +95,19 @@ pub struct Server {
     key: Option<String>,
     /// The node's own key, once the Keychain gave it.
     pub node_key: KeyState,
+    /// The connection to the project server, as `node.status` shows it.
+    pub uplink: Value,
+    /// Set when the followed projects changed: the connection attaches and detaches.
+    pub refollow: bool,
+    /// The projects the node follows, each with the last event number it saved. Read and
+    /// written only under this lock, by `node.follow` and the connection.
+    pub follow: super::uplink::Follow,
     /// The server and account the person last confirmed pairing for, until `node.paired`.
     pub pending_pair: Option<super::pairing::Pending>,
     /// Connections that sent a request id again while it ran: each gets its final response.
     waiting: HashMap<String, Vec<Sender<Message>>>,
+    /// While a newer node is being installed in this one's place: until when starts are refused.
+    pub(super) replacing: Option<Instant>,
     /// The agents this node started.
     pub agents: Agents,
 }
@@ -150,6 +171,7 @@ impl Server {
     pub fn open(yoke: &Path, kitchen_version: Option<String>) -> io::Result<Server> {
         let dir = yoke.join("yoked");
         fs::create_dir_all(&dir)?;
+        let follow = super::uplink::Follow::read(&dir);
         let log = Log::open(&dir.join("log"))?;
         log.rotate(now_secs() / 86_400)?;
         let done = Done::open(&dir.join("done.jsonl"))?;
@@ -169,8 +191,12 @@ impl Server {
             kitchen_version,
             key: None,
             node_key: KeyState::Waiting,
+            uplink: json!({"state": "unpaired"}),
+            refollow: false,
+            follow,
             pending_pair: None,
             waiting: HashMap::new(),
+            replacing: None,
             agents,
         };
         let present: HashSet<String> = watch::scan(yoke)?.iter().map(|f| f.key()).collect();
@@ -270,6 +296,7 @@ impl Server {
             "kitchens": self.status.clone().unwrap_or(Value::Null),
             "stopped": self.stopped,
             "key": self.node_key.name(),
+            "server": self.uplink,
             "paired": self.signer().ok().and_then(|k| super::pairing::Paired::read(&self.dir, &k)).map(|p| json!({"server": p.server, "node": p.node})),
         })
     }
@@ -430,6 +457,13 @@ impl Server {
         if self.stopped && !WHILE_STOPPED.contains(&method) {
             return reply(Message::error(id, STOPPED));
         }
+        if method == "agent.start" && self.replacing.is_some_and(|until| Instant::now() < until) {
+            let mut m = Message::error(id, REPLACING);
+            if let Message::Response { body, .. } = &mut m {
+                body.insert("retry".into(), true.into());
+            }
+            return reply(m);
+        }
         match method {
             "attach" => match serde_json::from_value(Value::Object(params.clone())) {
                 Ok(a) => self.attach(id, a),
@@ -446,7 +480,31 @@ impl Server {
                 b["uptime"] = self.started.elapsed().as_secs().into();
                 reply(Message::ok(id, b))
             }
+            // Decided with the server held, so no start can come between this and the refusals.
+            "node.replace" => {
+                let idle = !self.done.any_running() && {
+                    let procs = super::tree::snapshot();
+                    !self.agents.list().iter().any(|a| a.may_run(&procs))
+                };
+                self.replacing = idle.then(|| Instant::now() + contract::REPLACING_FOR);
+                reply(Message::ok(id, json!({"replacing": idle})))
+            }
             "agent.list" => reply(Message::ok(id, json!({"agents": self.agents.list()}))),
+            "node.follow" => {
+                let projects: Option<Vec<String>> = params
+                    .get("projects")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                let Some(projects) = projects else {
+                    return reply(Message::error(id, "node.follow sends projects: [room ids]"));
+                };
+                match self.follow.set(&self.dir, &projects) {
+                    Ok(()) => {
+                        self.refollow = true;
+                        reply(Message::ok(id, json!({"projects": self.follow.projects})))
+                    }
+                    Err(e) => reply(Message::error(id, &e)),
+                }
+            }
             "stop" | "resume" | "agent.start" | "agent.stop" | "node.pair" | "node.paired"
             | "node.unpaired" => {
                 if method == "agent.start" {
