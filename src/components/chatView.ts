@@ -192,11 +192,12 @@ showMessagesWith((project, key) => showInChat(project, key));
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by.
  *  In a project this Mac runs, it opens their side panel, as their name on a message does, and
- *  pressed again closes it. The host is the person at this Mac; anyone else is a room member. */
+ *  pressed again closes it. The host is the person at this Mac; anyone else is the room member with
+ *  that id, and one without an id has no panel to open. */
 function personMentionPill(p: Project, m: PersonMention, written: string): HTMLElement {
   const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
-  if (isGuestIn(p.id)) return h("span", { class: "mention person-mention", title: m.label }, face, written);
-  const who: Author = m.person.self || !m.person.id ? { name: m.person.name, role: "host" } : { id: m.person.id, name: m.person.name, role: "guest" };
+  const who: Author | null = isGuestIn(p.id) ? null : m.person.self ? { name: m.person.name, role: "host" } : m.person.id ? { id: m.person.id, name: m.person.name, role: "guest" } : null;
+  if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, written);
   const pill = button([face, written], () => togglePersonPanel(p, who), "mention person-mention");
   pill.setAttribute("title", m.label);
   return pill;
