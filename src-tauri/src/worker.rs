@@ -766,10 +766,20 @@ const STATUS_MARK: &str = "YOKE-WORKER-STATUS";
 /// marked since this open began counts, so an earlier attempt's reason isn't shown as this one's.
 fn supervisor_blocked(stdout: &str) -> Option<String> {
     let (_, rest) = stdout.rsplit_once(&format!("\n{STATUS_MARK} "))?;
-    let (started, status) = rest.split_once('\n')?;
-    let started: u64 = started.trim().parse().ok()?;
+    let (_, status) = rest.split_once('\n')?;
     let status: serde_json::Value = serde_json::from_str(status.trim()).ok()?;
-    sous_blocked(&status, started)
+    sous_blocked(&status, open_started(stdout)?)
+}
+/// When the open began, by the worker's own clock (the one kitchen's `blocked.since` uses), from
+/// the mark the open prints.
+fn open_started(stdout: &str) -> Option<u64> {
+    let (_, rest) = stdout.rsplit_once(&format!("\n{STATUS_MARK} "))?;
+    rest.split_once('\n')?.0.trim().parse().ok()
+}
+fn supervisor_blocked_error(reason: &str) -> BridgeError {
+    BridgeError::Refused(format!(
+        "The swarm supervisor couldn't start. Kitchen says: {reason} Existing swarms were kept."
+    ))
 }
 /// Why the sous in a `kitchen status` is blocked, cleaned up for the person, when it blocked at
 /// or after `not_before` (seconds since the epoch).
@@ -999,10 +1009,14 @@ fn supervisor_wait() -> Duration {
 
 /// Waits until the folder's supervisor (the swarm's `sous`) is ready to take tickets. A read that
 /// fails counts as not ready yet. A kitchen too old to say whether its sous is ready also opened
-/// without `--no-wait`, so its open has already waited: its listed sous counts as ready.
+/// without `--no-wait`, so its open has already waited: its listed sous counts as ready. A sous
+/// kitchen marks blocked at or after `open_began` (the worker's clock) fails at once with kitchen's
+/// reason; an older block (a resumed swarm's) is left to clear, and with no start time read none
+/// counts.
 fn wait_for_supervisor(
     mut status: impl FnMut() -> Result<String>,
     cancelled: impl Fn() -> bool,
+    open_began: Option<u64>,
     pause: Duration,
     wait: Duration,
 ) -> Result<()> {
@@ -1014,9 +1028,10 @@ fn wait_for_supervisor(
         let status = status()
             .ok()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-        // A new swarm's sous can only have blocked since this open began.
-        if let Some(reason) = status.as_ref().and_then(|v| sous_blocked(v, 0)) {
-            return Err(BridgeError::Refused(format!("The swarm supervisor couldn't start. Kitchen says: {reason} Existing swarms were kept.")));
+        if let Some(reason) =
+            open_began.and_then(|since| status.as_ref().and_then(|v| sous_blocked(v, since)))
+        {
+            return Err(supervisor_blocked_error(&reason));
         }
         let ready = status.and_then(|v| {
             v.get("agents")?.as_array()?.iter().find_map(|a| {
@@ -1493,8 +1508,10 @@ pub fn act(
                     let opened = remote.run(&script(&target, &body), Duration::from_secs(90))?;
                     if !opened.success() {
                         return Err(match supervisor_blocked(&opened.stdout) {
-                            Some(reason) => BridgeError::Refused(format!("The swarm supervisor couldn't start. Kitchen says: {reason} Existing swarms were kept.")),
-                            None => failed("The swarm supervisor couldn't start. Existing swarms were kept."),
+                            Some(reason) => supervisor_blocked_error(&reason),
+                            None => failed(
+                                "The swarm supervisor couldn't start. Existing swarms were kept.",
+                            ),
                         });
                     }
                     let engine = wait_for_engine(
@@ -1513,6 +1530,7 @@ pub fn act(
                     wait_for_supervisor(
                         || b.kitchen_call_until(&target.host, &engine.id, &["status"], &cancelled),
                         cancelled,
+                        open_started(&opened.stdout),
                         Duration::from_secs(1),
                         supervisor_wait(),
                     )?;
@@ -2059,6 +2077,7 @@ mod tests {
         wait_for_supervisor(
             || Ok(old.to_string()),
             || false,
+            None,
             Duration::ZERO,
             Duration::ZERO,
         )
@@ -2081,6 +2100,7 @@ mod tests {
                 replies.next().unwrap()
             },
             || false,
+            None,
             Duration::ZERO,
             Duration::from_secs(5),
         )
@@ -2092,6 +2112,7 @@ mod tests {
         let err = wait_for_supervisor(
             || sous(false),
             || false,
+            None,
             Duration::from_millis(1),
             Duration::from_millis(30),
         )
@@ -2112,6 +2133,7 @@ mod tests {
                 Ok(blocked.to_string())
             },
             || false,
+            Some(5),
             Duration::ZERO,
             Duration::from_secs(5),
         )
@@ -2123,6 +2145,48 @@ mod tests {
         assert_eq!(reads, 1);
     }
     #[test]
+    fn a_block_from_before_this_open_is_left_to_clear() {
+        // A resumed swarm's sous can still carry the block it stopped on.
+        let stale = r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"Claude Code needs you to sign in"}}]}"#;
+        let mut replies = vec![Ok(stale.to_string()), sous(true)].into_iter();
+        wait_for_supervisor(
+            || replies.next().unwrap(),
+            || false,
+            Some(10),
+            Duration::ZERO,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    }
+    #[test]
+    fn no_reason_or_no_start_time_keeps_waiting_for_the_supervisor() {
+        let cases = [
+            (
+                r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":null}]}"#,
+                Some(1),
+            ),
+            (
+                r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"\u001b[31mred"}}]}"#,
+                Some(1),
+            ),
+            (
+                r#"{"agents":[{"name":"sous","role":"sous","ready":false,"blocked":{"since":5,"reason":"Claude Code needs you to sign in"}}]}"#,
+                None,
+            ),
+        ];
+        for (first, began) in cases {
+            let mut replies = vec![Ok(first.to_string()), sous(true)].into_iter();
+            wait_for_supervisor(
+                || replies.next().unwrap(),
+                || false,
+                began,
+                Duration::ZERO,
+                Duration::from_secs(5),
+            )
+            .unwrap_or_else(|e| panic!("{first} with {began:?}: {e}"));
+        }
+    }
+    #[test]
     fn a_stopped_setup_stops_waiting_for_the_supervisor() {
         let mut reads = 0;
         let err = wait_for_supervisor(
@@ -2131,6 +2195,7 @@ mod tests {
                 sous(false)
             },
             || true,
+            None,
             Duration::ZERO,
             Duration::from_secs(5),
         )
