@@ -1439,6 +1439,11 @@ mod tests {
             serde_json::to_value(&read).unwrap(),
             serde_json::json!({"prompts": [], "unread": ["failpeek"]})
         );
+        // Every screen failing is still an answer, not an error.
+        let cooks = ["failpeek".to_string(), "failpeek2".to_string()];
+        let read = super::prompts(&rig.bridge, &p, &cooks).unwrap();
+        assert!(read.prompts.is_empty());
+        assert_eq!(read.unread, cooks);
     }
 
     #[test]

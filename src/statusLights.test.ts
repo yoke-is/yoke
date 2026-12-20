@@ -29,6 +29,8 @@ afterEach(() => {
   chat.inProgress.clear();
   chat.beadClaims.clear();
   prompts.open.clear();
+  prompts.note.clear();
+  prompts.missed.clear();
 });
 
 describe("status lights", () => {
@@ -150,7 +152,11 @@ describe("status lights", () => {
     expect(app.state.status.get("p")).toEqual(recovered);
   });
 
-  it("stops calling a held agent's prompt an optional tip once its screen can't be read, and keeps a real one", async () => {
+  it.each([
+    // Every peek failed (ssh down or timed out): the call still answers, and names each agent as unread.
+    ["every screen is unread", async () => ({ prompts: [], unread: ["a", "b"] })],
+    ["the whole call fails", () => Promise.reject({ kind: "failed", message: "no answer" })],
+  ])("stops calling a held agent's prompt an optional tip, and keeps a real one, when %s", async (_, unreadable) => {
     vi.useFakeTimers();
     const p = app.state.projects[0] as never;
     const held = (name: string) => ({ name, role: "eng", state: "busy", active: "t1", blocked: { reason: "Claude blocked, needs approval: Bash" } });
@@ -161,8 +167,8 @@ describe("status lights", () => {
     app.call.mockImplementation((async (cmd: string) => {
       if (cmd === "kitchen_status") return { kitchen_id: "k", agents };
       // No board here: only the agents decide the light.
-      if (cmd !== "agent_prompts" || !screens) throw { kind: "failed", message: "no answer" };
-      return { prompts: screens, unread: [] };
+      if (cmd !== "agent_prompts") throw { kind: "failed", message: "no board" };
+      return screens ? { prompts: screens, unread: [] } : unreadable();
     }) as never);
     const shown = () => prompts.open.get("p")?.map((x) => x.id);
     const atTip = { color: "amber", why: "No agent is working; 1 agent is at an optional tip" };
@@ -189,6 +195,7 @@ describe("status lights", () => {
     screens = null;
     await vi.advanceTimersByTimeAsync(LIGHT_MS * 3);
     expect(shown()).toEqual(["real"]);
+    expect(prompts.note.has("p")).toBe(false);
     expect(lightOf(p)).toEqual({ color: "red", why: "1 agent is blocked; b is waiting on you" });
   });
 
