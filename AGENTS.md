@@ -28,6 +28,7 @@ CI (`.github/workflows/ci.yml`) is the source of truth for the checks; if this l
 
 ## Definition of done
 A task is not done until you have run the checks for what you touched and pasted the command and its result into your report. "Tests pass" without output is not evidence. If you could not run a check, say so and why.
+- Where roborev runs, its commit hook already reviews each commit: wait for that job (`roborev wait SHA`) instead of also running `roborev review --branch` on a one-commit branch, which reviews the same diff again and leaves twice the jobs to close before a push.
 - Rust change: `npm run test:affected`, fmt and clippy, as above
 - UI logic change: `npm run build`, `npm run build:web` and `npm run test:affected`. Only `build:web` runs `scripts/check-web-build.mjs`, which CI's `web` job runs too: it refuses an absolute URL in the web bundle that its `references` set doesn't list, such as a source URL in a new `src/assets/` file
 - UI visual change: open it in the mock page in a headless browser, take a screenshot, and describe what you saw
@@ -215,6 +216,7 @@ Read [DESIGN.md](DESIGN.md) before any UI, site, copy or agent-interaction work.
 - A guard that parses shell text lists in its header, from the first commit, the forms it accepts it misses (`eval`, `bash -c`, `$'...'`) beside the incident forms it must catch, so review judges where the line is drawn instead of finding a new gap one step out each round.
 - A script that wraps a tool (cargo, gh, bd) tests the tool failing before the happy path: it fails before starting (a build error, a refusal), runs nothing, or dies without its usual summary.
 - License: MIT (`LICENSE`), with third-party licenses in `LICENSES/`. Contributions are MIT.
+- A shell `rm` with variables in its path gives each variable its own guard, `rm -rf "${DIR:?}/${NAME:?}"`, so an empty or unset one stops the command: an empty `DIR` would delete from `/`, and an empty `NAME` the whole folder.
 
 ## Releasing
 A release is cut on a person's Mac with `scripts/release-local.sh --notes FILE` from a fresh clone of main, after a version-bump PR. Publishing is irreversible, but needs no person's approval once the release gate and review pass: every PR in it was reviewed before it merged. A very-high-risk release still asks first: before publishing, read the risk label on the task behind each PR since the last tag, and ask if any is `risk:very-high`. A PR that names no task, or whose task has no risk label, is not a reason to ask. If the tracker can't be read, the check hasn't been done: retry it before publishing. When it finishes it prints the publish steps with the version, commit and files filled in: create a draft release at the bump commit with the notes, upload the DMG (also as `Yoke.dmg`) and the update files, check the assets, publish, then cancel the `release.yml` run the new tag starts. Every release also updates the docs, the yoke.is Features page and the changelog:
