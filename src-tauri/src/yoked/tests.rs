@@ -1403,14 +1403,17 @@ fn own_sleep(dir: &Path) -> PathBuf {
 /// in the folder it runs in: it writes its pid to `asker.pid`, waits for a file `go`, writes
 /// whether it connected to `sock-connect.txt` and the answer to `sock-answer.txt`, then
 /// `sock-done.txt`. With a third argument it first leaves its parent and its session, as a
-/// double fork with `setsid` does, and waits afterwards. Built here, it isn't one of Apple's own
+/// double fork with `setsid` does, and waits afterwards. `ASKER_PAUSE_MS` in its environment makes
+/// it wait that long between connecting and asking. Built here, it isn't one of Apple's own
 /// programs, whose environment can't be read.
 fn own_asker(dir: &Path) -> PathBuf {
     let (src, exe) = (dir.join("asker.c"), dir.join("asker"));
     fs::write(
         &src,
         r#"
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -1418,6 +1421,9 @@ fn own_asker(dir: &Path) -> PathBuf {
 static FILE *open_or_die(const char *f) { FILE *o = fopen(f, "w"); if (!o) { perror(f); _exit(2); } return o; }
 static void put(const char *f, const char *s) { FILE *o = open_or_die(f); fputs(s, o); fclose(o); }
 int main(int argc, char **argv) {
+    // The node may close the connection before the request is written: that write must fail,
+    // not kill the asker before it reports.
+    signal(SIGPIPE, SIG_IGN);
     if (argc > 3) {
         pid_t p = getpid();
         if (fork()) return 0;
@@ -1433,6 +1439,8 @@ int main(int argc, char **argv) {
     strncpy(a.sun_path, argv[1], sizeof a.sun_path - 1);
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     int ok = connect(s, (struct sockaddr *)&a, sizeof a) == 0;
+    const char *pause = getenv("ASKER_PAUSE_MS");
+    if (pause) usleep(atoi(pause) * 1000);
     put("sock-connect.txt", ok ? "connected\n" : "failed\n");
     FILE *ans = open_or_die("sock-answer.txt");
     if (ok) {
@@ -1461,6 +1469,31 @@ int main(int argc, char **argv) {
         .unwrap();
     assert!(built.status.success(), "{built:?}");
     exe
+}
+
+#[test]
+fn the_asker_reports_when_the_node_closes_before_it_asks() {
+    let home = tempfile::tempdir().unwrap();
+    let sock = home.path().join("s.sock");
+    let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    // one-shot: takes one connection and closes it.
+    let closer = std::thread::spawn(move || drop(l.accept()));
+    let work = home.path().join("w");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("go"), "").unwrap();
+    let ran = std::process::Command::new(own_asker(home.path()))
+        .arg(&sock)
+        .arg("node.status")
+        .current_dir(&work)
+        .env("ASKER_PAUSE_MS", "300")
+        .status()
+        .unwrap();
+    closer.join().unwrap();
+    assert!(ran.success(), "{ran:?}");
+    assert_eq!(
+        fs::read_to_string(work.join("sock-done.txt")).unwrap(),
+        "done\n"
+    );
 }
 
 /// SIGKILLs its pid when dropped.
