@@ -8,6 +8,8 @@ it("reads the scene, the run count, how many at once and the throttle, and refus
   expect(() => repeatArgs(["--scene", "no-such-scene"])).toThrow("No scene called no-such-scene in scripts/screenshots/release-scenes.mjs");
   expect(() => repeatArgs(["--scene", "retire-now", "--parallel", "0"])).toThrow("--parallel takes a whole number from 1 up, not 0");
   expect(() => repeatArgs(["--scene", "retire-now", "--throttle", "2.5"])).toThrow("--throttle takes a whole number from 1 up, not 2.5");
+  expect(() => repeatArgs(["--scene", "retire-now", "--repeat", "0"])).toThrow("--repeat takes a whole number from 1 up, not 0");
+  expect(() => repeatArgs(["--scene", "retire-now", "--repeat", "abc"])).toThrow("--repeat takes a whole number from 1 up, not abc");
 });
 
 it("runs every index once, never more than the limit at a time, and keeps results in order", async () => {
@@ -38,3 +40,9 @@ it("counts the failed runs and lists each distinct failure once, with the runs i
   ]);
   expect(summary([{ ms: 10 }, { ms: 20 }])).toEqual(["0 of 2 runs failed"]);
 });
+
+it("says to set YOKE_MOCK_URL when it is missing, not a bare Invalid URL", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const run = () => execFileSync("node", ["scripts/screenshots/scene-repeat.mjs", "--scene", "retire-now"], { stdio: "pipe", env: { ...process.env, YOKE_MOCK_URL: "" } });
+  expect(run).toThrow(/Set YOKE_MOCK_URL to the local dev\/mock.html/);
+}, 30_000);

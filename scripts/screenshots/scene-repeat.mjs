@@ -1,6 +1,7 @@
 // Runs one release scene many times at once, on a throttled CPU, to make a flake that shows only
 // on a loaded CI runner fail here too. Each run gets a fresh context of one browser, and none is
-// retried, so every failure counts.
+// retried, so every failure counts. A run ends once everything the scene frames and its steps point
+// at has shown: it doesn't measure the steps or take the picture, so a flake in those isn't caught.
 //   python3 scripts/check-ui.py --timeout 600 -- node scripts/screenshots/scene-repeat.mjs \
 //     --scene ID [--repeat 40] [--parallel 4] [--throttle 6]
 // Prints how many runs failed, each distinct failure with the runs it came from, and exits 1 when
@@ -57,8 +58,8 @@ export function summary(results) {
 
 async function main() {
   const { scene: id, repeat, parallel, throttle } = repeatArgs(process.argv.slice(2));
-  const url = new URL(process.env.YOKE_MOCK_URL ?? '');
-  if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw Error('Set YOKE_MOCK_URL to the local dev/mock.html (run through scripts/check-ui.py)');
+  const url = URL.canParse(process.env.YOKE_MOCK_URL ?? '') ? new URL(process.env.YOKE_MOCK_URL) : null;
+  if (!url || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw Error('Set YOKE_MOCK_URL to the local dev/mock.html (run through scripts/check-ui.py)');
   const csp = JSON.parse(await readFile(join(root, 'src-tauri/tauri.conf.json'), 'utf8')).app.security.csp;
   const browser = await chromium.launch({ headless: true });
   try {
