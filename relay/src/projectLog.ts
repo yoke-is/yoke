@@ -139,7 +139,7 @@ const MEMORY_FIELDS: typeof TASK_FIELDS = {
   text: (v) => text(TEXT_MAX, 1)(v) && new TextEncoder().encode(v as string).length < TEXT_MAX,
 };
 /** Events that belong to a channel, named in `ref`: only its readers see them. */
-const IN_CHANNEL = new Set(["channel", "message", "request"]);
+const IN_CHANNEL = new Set(["channel", "message", "message_deleted", "request"]);
 const NEW_TASK = { description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], closed_at: null };
 
 /** `body` with only known, well-formed fields, or a refusal naming the first that isn't. */
@@ -310,6 +310,23 @@ export class ProjectLog {
     const seq = this.append(author, "message", ref, { id, ...data });
     if (to) this.sql.exec("INSERT INTO requests (id, seq, channel, by, member, agent, at) VALUES (?, ?, ?, ?, ?, ?, ?)", id, seq, ref, author.user, to.member, to.agent, Date.now());
     return { status: 201, body: { id, seq } };
+  }
+
+  /** Deletes a message for whoever wrote it. Its event goes, words and all, so no page, replay or
+   *  request holds it, and one naming only its id takes its place. An agent that hasn't taken it never
+   *  will; one that has keeps what it was sent. */
+  deleteMessage(author: Author, id: string, body: Fields): Answer {
+    checked(body, {});
+    const sees = this.reader(author.user);
+    const about = this.sql.exec<Row>("SELECT * FROM events WHERE kind IN ('message', 'message_deleted') AND json_extract(data, '$.id') = ? ORDER BY seq DESC", id).toArray().filter((e) => sees(eventOf(e)));
+    // The same answer for one that doesn't exist and one in a channel they aren't in.
+    if (!about.length) throw new Refused("no_message", 404);
+    const mine = about.find((e) => e.by === author.user);
+    if (!mine) throw new Refused("not_yours", 403);
+    if (mine.kind === "message_deleted") return { status: 200, body: { id, seq: mine.seq } };
+    for (const r of this.each("seq = ? AND state = 'waiting'", mine.seq)) this.settle(author, r, "cancelled");
+    this.sql.exec("DELETE FROM events WHERE seq = ?", mine.seq);
+    return { status: 200, body: { id, seq: this.append(author, "message_deleted", mine.ref, { id }) } };
   }
 
   /** The requests `user` sent or whose agent is theirs, in channels they can read, each with its message. */

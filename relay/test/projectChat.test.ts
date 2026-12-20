@@ -1,5 +1,6 @@
+import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { CHANNELS_MAX, MESSAGES_PAGE } from "../src/projectLog";
+import { CHANNELS_MAX, logTables, MESSAGES_PAGE } from "../src/projectLog";
 import { call, mockClerk, project, requestId, socket, type Msg, type Someone } from "./projectFixture";
 
 beforeEach(mockClerk);
@@ -115,4 +116,57 @@ it("lets only Owners set channels, and keeps whoever closes one inside it", asyn
   expect((await p.api(olive, "POST", "/channels", { people: null })).body).toEqual({ error: "bad_name" });
   for (let i = 1; i < CHANNELS_MAX; i++) await p.api(olive, "POST", "/channels", { name: `c${i}` });
   expect((await p.api(olive, "POST", "/channels", { name: "One more" })).body).toEqual({ error: "too_many_channels" });
+});
+
+it("deletes a message for its writer: the words are gone from every read, replay and the store", async () => {
+  const p = await project();
+  const [ada, bo] = [await p.member("ada"), await p.member("bo")];
+  const live = await socket(p.room, bo);
+  await live.until((m) => m.type === "live");
+  const id = requestId();
+  const sent = (await p.api(ada, "POST", "/messages", { id, text: "my password is plum", agent: "moss" })).body;
+  await p.api(p.host, "POST", "/messages", { text: "Hi", re: id });
+
+  // Not even the project's creator deletes someone else's.
+  for (const who of [bo, p.host]) expect(await p.api(who, "DELETE", `/messages/${id}`, {})).toEqual({ status: 403, body: { error: "not_yours" } });
+  expect(texts((await p.api(bo, "GET", "/channels/general/messages")).body.messages)).toEqual(["my password is plum", "Hi"]);
+  expect((await p.api(ada, "DELETE", "/messages/never-posted", {})).body).toEqual({ error: "no_message" });
+
+  const once = requestId();
+  const gone = await p.api(ada, "DELETE", `/messages/${id}`, { id: once });
+  expect(gone).toEqual({ status: 200, body: { id, seq: expect.any(Number) } });
+  // Asked again, as the same request or a new one, it answers the same and records nothing more.
+  expect(await p.api(ada, "DELETE", `/messages/${id}`, { id: once })).toEqual(gone);
+  expect(await p.api(ada, "DELETE", `/messages/${id}`, {})).toEqual(gone);
+  expect((await p.api(bo, "DELETE", `/messages/${id}`, {})).body).toEqual({ error: "not_yours" });
+
+  expect(await live.until((m) => m.kind === "message_deleted")).toMatchObject({ seq: gone.body.seq, ref: "general", by: ada.user, data: { id } });
+  const again = await socket(p.room, bo, sent.seq - 1);
+  await again.until((m) => m.type === "live");
+  expect(texts(again.events())).toEqual(["Hi"]);
+  expect(again.events().filter((e) => e.kind === "message_deleted")).toHaveLength(1);
+  for (const who of [p.host, ada, bo]) {
+    expect(texts((await p.api(who, "GET", "/channels/general/messages")).body.messages)).toEqual(["Hi"]);
+    expect(texts((await p.api(who, "GET", "/events")).body.events)).toEqual(["Hi"]);
+  }
+  const stored = await runInDurableObject(p.stub, (_, ctx) => JSON.stringify(logTables().map((t) => ctx.storage.sql.exec(`SELECT * FROM "${t}"`).toArray())));
+  expect(stored).toContain("message_deleted");
+  expect(stored).not.toContain("plum");
+});
+
+it("tells nobody outside a private channel that a message there was deleted", async () => {
+  const p = await project();
+  const [ada, bo] = [await p.member("ada"), await p.member("bo")];
+  const { id: channel } = (await p.api(p.host, "POST", "/channels", { name: "Secret", people: [ada.user] })).body;
+  const { id } = (await p.api(ada, "POST", "/messages", { channel, text: "psst" })).body;
+  const live = await socket(p.room, bo);
+  await live.until((m) => m.type === "live");
+  expect(await p.api(bo, "DELETE", `/messages/${id}`, {})).toEqual({ status: 404, body: { error: "no_message" } });
+  expect((await p.api(ada, "DELETE", `/messages/${id}`, {})).status).toBe(200);
+  expect((await p.api(p.host, "GET", `/channels/${channel}/messages`)).body.messages).toEqual([]);
+  expect((await p.api(p.host, "GET", "/events")).body.events.at(-1)).toMatchObject({ kind: "message_deleted", ref: channel, data: { id } });
+  await p.api(p.host, "POST", "/messages", { text: "public" });
+  await live.until((m) => m.data?.text === "public");
+  expect(live.events().map((e) => e.kind)).toEqual(["message"]);
+  expect(JSON.stringify((await p.api(bo, "GET", "/events")).body)).not.toContain(id);
 });

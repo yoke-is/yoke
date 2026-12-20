@@ -474,6 +474,7 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 | `GET /channels` | `{channels, seq}`: the channels the caller can read, each `{id, name, agents, people}`. `general` is always first and for everyone |
 | `GET /channels/<id>/messages?before=<seq>` | `{messages, more}`: the newest 100 before `before`, as events, oldest first |
 | `POST /messages` | 201 `{id, seq}`. Takes `text`, `channel` (default `general`), `re`, the id of the message it answers, and `to`, `{member, agent}`, to ask an agent of that member's ([Mailbox](#mailbox)). The message's id is the request's |
+| `DELETE /messages/<id>` | `{id, seq}`. Whoever wrote the message only (403 `not_yours`), with a JSON body holding the request's own `id`. Removes its stored words, from every read and replay, and adds a `message_deleted` event; asked again it answers the same. One still waiting for an agent is cancelled; an agent that took it keeps what it was sent, and `GET /requests` stops listing it. 404 `no_message` for one that doesn't exist or is in a channel the caller can't read |
 | `GET /requests` | `{requests, seq}`: those the caller sent or whose agent is theirs, each `{id, seq, channel, by, to, at, state, text}`, with `expires` while it waits and `reason` when it has one |
 | `PATCH /requests/<id>` | Takes `state`: `taken` or `done` from the agent's owner, or `cancelled`, while it waits, from them or whoever sent it. 403 `not_yours`; 409 `request_<state>` when it is past that |
 | `POST /requests/stop` | `{expired}`: the ids of the caller's agents' waiting requests, which now never run; with `name`, that agent's alone |
@@ -496,7 +497,8 @@ Sent again by the same person it answers as it first did and does nothing; from 
 
 **An event** is `{seq, at, by, agent?, kind, ref, data}`. `seq` only goes up, and a client may see gaps in it. `task`: `ref` is the task
 and `data` the fields that changed (all of them for a new task). `comment`: `ref` is the task. `memory`: `ref` is its key and `data` is `{text}`, null when forgotten. `message`,
-`channel` and `request`: `ref` is the channel. `member`: `ref` is who, and `data` is `{role, name?}`, their role now,
+`message_deleted`, `channel` and `request`: `ref` is the channel. `message_deleted`: `data` is `{id}`, and the message's own event is gone, so a
+client that kept it drops it. `member`: `ref` is who, and `data` is `{role, name?}`, their role now,
 or null when they are no longer let in. What the server does by itself has `by` `server`.
 
 ### Your projects, and invites to an address

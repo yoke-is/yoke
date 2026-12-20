@@ -81,6 +81,16 @@ it('keeps a refused message with the reason until it is dismissed', async () => 
   await expect(fixture({ role: 'viewer' }).p.send('hi')).rejects.toThrow('Viewers can read');
 });
 
+it('drops a message its writer deleted, also one sent from here whose own event never came', async () => {
+  const f = fixture(); await f.start();
+  await f.p.send('oops');
+  expect(f.p.view().outbox).toMatchObject([{ text: 'oops', ack: { status: 'sent' } }]);
+  f.say({ type: 'event', seq: 7, at: 7, by: ME, kind: 'message_deleted', ref: 'general', data: { id: f.writes[0].body.id } });
+  f.say({ type: 'event', seq: 8, at: 8, by: 'user_hana', kind: 'message_deleted', ref: 'general', data: { id: 'm1' } });
+  await vi.waitFor(() => expect(f.texts()).toEqual(['hush']));
+  expect(f.p.view().outbox).toEqual([]);
+});
+
 it('drops what was said in a channel the person is taken out of', async () => {
   const f = fixture(); await f.start();
   f.answers['/channels'] = { channels: [f.answers['/channels'].channels[0]], seq: 9 };
