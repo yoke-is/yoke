@@ -129,14 +129,14 @@ mod mac {
         let (page, on_change) = page();
         let monitor = talk_key::monitor(on_change).expect("AppKit refused the Fn monitor");
         dispatch(&app, &all);
+        // SAFETY: `monitor` came from addLocalMonitorForEventsMatchingMask:handler:.
+        unsafe { NSEvent::removeMonitor(&monitor) };
+        talk_key::set_fn_is_talk_key(false);
         assert_eq!(
             take(&page),
             [true, false],
             "Fn changes the installed monitor heard"
         );
         println!("ok: the installed monitor hears Fn dispatched through NSApplication");
-
-        // SAFETY: `monitor` came from addLocalMonitorForEventsMatchingMask:handler:.
-        unsafe { NSEvent::removeMonitor(&monitor) };
     }
 }
