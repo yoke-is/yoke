@@ -185,8 +185,8 @@ it("keeps the Claude account picker attached and focused through a roster refres
   const { refreshProject } = await import("./app");
   await open("Harbor");
   press(".app-bar", "Add agents");
-  press('[role="dialog"][aria-label="Add agents"]', "Claude");
-  const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agents"]')!;
+  press('[role="dialog"][aria-label="Add agents to Yoke"]', "Claude");
+  const dialog = root().querySelector<HTMLElement>('[role="dialog"][aria-label="Add agents to Yoke"]')!;
   try {
     const picker = dialog.querySelector<HTMLSelectElement>('select[name="account"]')!;
     await vi.waitFor(() => expect(picker.options.length).toBeGreaterThan(0));
@@ -206,7 +206,7 @@ it("keeps the Claude account picker attached and focused through a roster refres
       observer.disconnect();
     }
   } finally {
-    press('[role="dialog"][aria-label="Add agents"]', "Close");
+    press('[role="dialog"][aria-label="Add agents to Yoke"]', "Close");
   }
 });
 

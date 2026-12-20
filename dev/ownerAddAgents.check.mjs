@@ -22,7 +22,7 @@ try {
   await add.waitFor();
   if (await add.isDisabled()) throw new Error("an Owner guest's Add agents is disabled");
   await add.click();
-  const dialog = owner.locator('.dialog[aria-label="Add agents"]');
+  const dialog = owner.locator('.dialog[aria-label="Add agents to Yoke"]');
   await dialog.waitFor();
   await owner.screenshot({ path: `${out}/${tag}-1-owner-add-agents.png` });
   await dialog.locator("button.type-tile", { hasText: "Codex" }).click();
