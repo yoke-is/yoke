@@ -52,7 +52,8 @@ pub struct Mac {
     /// and never more than the Mac runs at once less the agents it has. `None` when the Mac's
     /// load couldn't be read.
     pub room: Option<u32>,
-    /// Agents the Mac can run at once, from its cores and memory.
+    /// Agents the Mac can run at once, from its cores and memory alone, so it stays known
+    /// when the load sample is missing and `room` isn't.
     pub capacity: Option<u32>,
     pub free_memory_percent: Option<f64>,
     pub idle_cpu_percent: Option<f64>,
@@ -71,7 +72,8 @@ pub trait Reach: Sync {
     /// The roster of each running kitchen on the Mac. One that can't be read makes the whole
     /// Mac's agents unknown: counts missing a swarm would read as complete.
     fn rosters(&self, host: &str, by: Instant) -> Result<Vec<KitchenStatus>, String>;
-    /// The in-progress tasks of the projects on the Mac (any assignee).
+    /// The in-progress tasks of the projects on the Mac (any assignee). One tracker that can't
+    /// be read makes the Mac's tasks unknown, as with `rosters`: a part would read as all.
     fn in_progress(&self, host: &str, by: Instant) -> Result<Vec<Task>, String>;
 }
 
@@ -89,7 +91,9 @@ fn tally(c: &mut Counts, a: &AgentState) {
 }
 
 /// Whether an agent takes one of the Mac's places: all do but one whose process has exited,
-/// whichever count it falls in.
+/// whichever count it falls in. Any other state kitchen still lists (`gone`, `starting`, not
+/// taking tickets) counts as holding one, since a listed agent may still have its process:
+/// room read too low sends one task elsewhere, room read too high sends it to a full Mac.
 fn holds_a_place(a: &AgentState) -> bool {
     a.state != "exited"
 }
@@ -486,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn a_load_that_doesnt_parse_reads_as_unknown_throughout() {
+    fn a_load_that_doesnt_parse_leaves_room_unknown_and_capacity_known() {
         let mut f = fleet();
         f.0.get_mut("imac").unwrap().load = Some(format!("8 {} 40", 32 * GIB));
         let imac = &read(&f).unwrap()[1];
@@ -542,6 +546,29 @@ mod tests {
         );
         assert!(shown.contains("memory 60% free, CPU 50% idle\n  agents: 2 working, 2 idle, 1 blocked, 1 paused or other; 3 tickets queued\n  tasks claimed: 2\n    ember yoke-1: Counts\n    ember yoke-2: Fleet view\n"), "{shown}");
         assert!(shown.contains("imac\n  room for about 4 more (runs about 6), memory 75% free, CPU 90% idle\n  agents: 0 working, 1 idle, 2 paused or other; 0 tickets queued\n  tasks claimed: 1\n    ph-1 yoke-3: Elsewhere\n"), "{shown}");
+    }
+
+    #[test]
+    fn json_says_unknown_tasks_with_why() {
+        let macs = read(&fleet()).unwrap();
+        let studio = serde_json::to_value(&macs[3]).unwrap();
+        assert_eq!(studio["claimed"], serde_json::Value::Null);
+        assert_eq!(
+            studio["claims_problem"],
+            "couldn't read yoke's tasks: bd timed out"
+        );
+        let mini = serde_json::to_value(&macs[2]).unwrap();
+        assert_eq!(
+            (&mini["agents"], &mini["queued"]),
+            (&serde_json::Value::Null, &serde_json::Value::Null)
+        );
+        assert_eq!(mini["problem"], "Connection timed out");
+        let here = serde_json::to_value(&macs[0]).unwrap();
+        assert_eq!(
+            here["claimed"][0],
+            serde_json::json!({"agent": "ember", "id": "yoke-1", "title": "Counts"})
+        );
+        assert_eq!(here["claims_problem"], serde_json::Value::Null);
     }
 
     #[test]
