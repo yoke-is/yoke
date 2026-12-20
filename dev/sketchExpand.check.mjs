@@ -34,6 +34,13 @@ try {
   assert.equal(await page.evaluate(() => { const r = document.querySelector('.inline-sketch').getBoundingClientRect(); return [[r.width / 2, r.height / 2], [2, 2], [r.width - 2, 2], [2, r.height - 2], [r.width - 2, r.height - 2]].every(([x, y]) => document.elementFromPoint(x, y)?.closest('.inline-sketch')); }), true, 'nothing sits over the sketch, centre or corners');
   assert.equal(await sketch.locator('.excalidraw').getAttribute('data-mark'), 'first-mount', 'same editor, not remounted');
   await page.screenshot({ path: `${out}/2-expanded.png` });
+  // aria-modal holds for the keyboard too: Tab never lands on a control hidden behind the sketch.
+  await sketch.locator('input[aria-label="Sketch note"]').focus();
+  for (let i = 0; i < 60; i++) {
+    await page.keyboard.press('Tab');
+    const inside = await page.evaluate(() => { const a = document.activeElement; return !a || a === document.body || !!a.closest('.inline-sketch'); });
+    assert.ok(inside, `Tab ${i + 1} left the expanded sketch`);
+  }
 
   await sketch.locator('input[aria-label="Sketch note"]').press('Escape');
   await page.waitForTimeout(500);

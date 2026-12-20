@@ -80,3 +80,13 @@ it("Keep draft while expanded reopens the sketch inline",async()=>{
  [...root.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent==="Keep draft")!.click();
  root=await r.open();expect(root.classList.contains("expanded")).toBe(false);
 });
+it("while expanded, focus that lands behind the sketch comes back to it; collapsed or destroyed, it doesn't",async()=>{
+ const r=rig();const root=await r.open();const behind=document.createElement("button");document.body.append(behind);
+ const expander=root.querySelector<HTMLButtonElement>(".sketch-expand")!;
+ behind.focus();expect(document.activeElement).toBe(behind);behind.blur();
+ expander.click();behind.focus();expect(document.activeElement).toBe(expander);
+ expander.click();behind.focus();expect(document.activeElement).toBe(behind);behind.blur();
+ const dialog=document.createElement("dialog");dialog.setAttribute("open","");const confirm=document.createElement("button");dialog.append(confirm);document.body.append(dialog);
+ expander.click();confirm.focus();expect(document.activeElement).toBe(confirm);
+ dropSketches(new Set());behind.focus();expect(document.activeElement).toBe(behind);
+});

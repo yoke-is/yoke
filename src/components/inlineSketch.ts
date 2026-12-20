@@ -38,6 +38,12 @@ class Sketch {
   private queue = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
 
+  /** While expanded, focus that lands behind the sketch comes back to it, so aria-modal stays true.
+   *  A native modal opened over it (the emergency-stop confirmation) keeps its focus. */
+  private readonly keepFocus = (e: FocusEvent) => {
+    const target = e.target as Element;
+    if (this.root.isConnected && !this.root.contains(target) && !target.closest?.("dialog[open]")) this.expander.focus();
+  };
   private readonly expander = iconButton(Maximize2, "Expand sketch to the whole window", () => this.expand(!this.expanded), "btn sketch-expand");
 
   constructor(readonly id: string, readonly io: SketchIO) {
@@ -68,6 +74,8 @@ class Sketch {
     if (this.expanded === on) return;
     this.expanded = on;
     this.root.classList.toggle("expanded", on);
+    if (on) document.addEventListener("focusin", this.keepFocus);
+    else document.removeEventListener("focusin", this.keepFocus);
     // Over the whole window it is a modal view of its own; inline it is a section of the composer.
     if (on) { this.root.setAttribute("role", "dialog"); this.root.setAttribute("aria-modal", "true"); }
     else { this.root.removeAttribute("role"); this.root.removeAttribute("aria-modal"); }
@@ -167,6 +175,7 @@ class Sketch {
 
   destroy() {
     this.disposed = true;
+    document.removeEventListener("focusin", this.keepFocus);
     clearTimeout(this.timer);
     this.editor?.destroy();
     this.root.remove();
