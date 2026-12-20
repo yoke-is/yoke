@@ -486,9 +486,11 @@ pub(crate) const PULL_SKIPS: &str =
 /// and KILL two seconds later if still alive. The pull's words go to a file, not a pipe, which
 /// a child could hold open. A sync that fails before its limit (another bd holds the tracker,
 /// or another Mac pushed first) is tried once more, a push after a fresh pull; one that can't
-/// work (no remote) costs a moment more. A failed pull or push claims from this Mac's copy and
-/// leaves the rest to the tracker's own sync, saying why: the last line that isn't one of bd's
-/// `hint:` lines, which follow the error and name a cause it only guesses at.
+/// work (no remote) costs a moment more. A failed pull claims nothing and exits 2: this Mac's copy
+/// may show a task another Mac holds as free. Only a tracker `bd dolt remote list` shows has no
+/// `origin` claims anyway, as no other Mac shares it. A failed push keeps the claim and leaves it to
+/// the tracker's own sync. Both say why: the last line that isn't one of bd's `hint:` lines,
+/// which follow the error and name a cause it only guesses at.
 pub fn pull_next() -> String {
     let order = WORK_ORDER.replacen(
         "--exclude-label retro,one-reading",
@@ -518,7 +520,9 @@ owner=$(cd \"$db\" && limited dolt fetch origin >/dev/null 2>&1 && dolt sql -r c
 [ -n \"$owner\" ] && [ \"$owner\" != \"$me\" ] || return 1; \
 c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $me [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}'); \
 synced=''; [ -n \"$c\" ] && (cd \"$db\" && dolt revert \"$c\" >/dev/null 2>&1) && sync_or_why pull && sync_or_why push && synced=1; return 0; }}; \
-sync_or_why pull || printf 'Could not pull the tracker first (%s); claiming from the copy on this Mac.\\n' \"$why\" >&2; \
+if ! sync_or_why pull; then \
+if ! o=$(limited bd dolt remote list 2>/dev/null) || printf '%s\\n' \"$o\" | grep -q '^origin '; then \
+printf 'No task was claimed: could not pull the tracker (%s), so a task another Mac has could look free here. Run this again later; if it still fails, tell the lead.\\n' \"$why\" >&2; exit 2; fi; fi; \
 order=$({order}) || exit 2; \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
 if ! out=$(bd --actor \"$me\" update \"$id\" --claim 2>&1); then \
@@ -2095,7 +2099,8 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
 
     /// Runs `pull_next()` as cook `nova` with stubs: `bd` answers the work order's two reads with
     /// `[]` epics and `ready`, refuses a claim on an id in `taken` as already claimed and fails one
-    /// on `broken` (`dolt`, `dolt push`, `slow`, `hint` and `once pull` break the tracker's sync); `kitchen` prints each ticket (or fails when `ticket_fails`); `sysctl` and `top`
+    /// on `broken` (`dolt`, `dolt push`, `slow`, `hint`, `hint push` and `once pull` break the tracker's
+    /// sync, `alone` does on a tracker with no remote, and `unlisted` on one whose remotes can't be read); `kitchen` prints each ticket (or fails when `ticket_fails`); `sysctl` and `top`
     /// report a Mac with room unless `busy`. Every bd call after the reads is printed too.
     fn pull(
         ready: &str,
@@ -2128,10 +2133,10 @@ top() {{ c=$(cat \"$TOP_N\"); echo $((c + 1)) > \"$TOP_N\"; idle=90.0%; [ $c -lt
 for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}; \
 df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
 bd() {{ case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
-'where ') return 1;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
+'where ') return 1;; 'dolt remote') case '{broken}' in alone) echo 'No remotes configured.';; unlisted) return 1;; *) echo 'origin               file:///tracker';; esac; return;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
 echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep {hang}; \
 [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
-[ \"$1\" = dolt ] && [ '{broken}' = hint ] && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
+[ \"$1\" = dolt ] && case '{broken}' in hint|\"hint $2\") true;; *) false;; esac && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|alone|unlisted|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
 [ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
 kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
@@ -2216,7 +2221,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
     }
 
     #[test]
-    fn a_hung_tracker_sync_is_cut_off_and_the_pull_goes_on() {
+    fn a_hung_tracker_sync_is_cut_off_and_claims_nothing() {
         // Another checkout running this test at the same moment has its own stand-in sleep. It is
         // ended when the test ends, passed or not.
         struct Ended(std::process::Child);
@@ -2234,9 +2239,8 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         );
         let start = std::time::Instant::now();
         let (code, out) = pull(READY, "", "slow", false, false);
-        assert_eq!(code, 0, "{out}");
-        assert!(out.contains("Claimed x-1"), "{out}");
-        assert!(out.contains("Could not pull the tracker first"), "{out}");
+        assert_eq!(code, 2, "{out}");
+        assert!(!out.contains("--claim"), "{out}");
         assert!(
             start.elapsed() < std::time::Duration::from_secs(20),
             "{:?}",
@@ -2261,7 +2265,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         let (code, out) = pull(READY, "", "dolt push", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("Claimed x-1"), "{out}");
-        assert!(!out.contains("Could not pull the tracker first"), "{out}");
+        assert!(!out.contains("could not pull the tracker"), "{out}");
         assert!(out.contains("Could not send the claim on yet"), "{out}");
     }
 
@@ -2269,14 +2273,17 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
     /// error's own line.
     #[test]
     fn a_failed_sync_gives_the_error_not_the_hint_after_it() {
-        let (code, out) = pull(READY, "", "hint", false, false);
-        assert_eq!(code, 0, "{out}");
-        assert!(out.contains("Claimed x-1"), "{out}");
         let why = "(Error: push rejected: non-fast-forward)";
+        let (code, out) = pull(READY, "", "hint", false, false);
+        assert_eq!(code, 2, "{out}");
         assert!(
-            out.contains(&format!("Could not pull the tracker first {why}")),
+            out.contains(&format!("could not pull the tracker {why}")),
             "{out}"
         );
+        assert!(!out.contains("GCM"), "{out}");
+        let (code, out) = pull(READY, "", "hint push", false, false);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("Claimed x-1"), "{out}");
         assert!(
             out.contains(&format!("Could not send the claim on yet {why}")),
             "{out}"
@@ -2290,7 +2297,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
     fn a_sync_that_fails_at_once_is_tried_once_more() {
         let (code, out) = pull(READY, "", "once pull", false, false);
         assert_eq!(code, 0, "{out}");
-        assert!(!out.contains("Could not pull the tracker first"), "{out}");
+        assert!(!out.contains("could not pull the tracker"), "{out}");
         assert!(
             out.contains(
                 "bd dolt pull --remote origin\nbd dolt pull --remote origin\nbd --actor nova update x-1 --claim\n"
@@ -2309,15 +2316,30 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         assert!(!out.contains("Could not send the claim on yet"), "{out}");
     }
 
-    /// A tracker with no remote, or one another Mac's change blocks, still claims from this
-    /// Mac's own copy, as before; the sync then settles it.
+    /// A copy another Mac's change blocks may show a task that Mac holds as free, so nothing is
+    /// claimed from it, nor while it can't be told whether another Mac shares the tracker.
     #[test]
-    fn a_failed_tracker_sync_does_not_stop_a_pull() {
-        let (code, out) = pull(READY, "", "dolt", false, false);
+    fn a_failed_tracker_pull_claims_nothing_and_says_why() {
+        for broken in ["dolt", "unlisted"] {
+            let (code, out) = pull(READY, "", broken, false, false);
+            assert_eq!(code, 2, "{broken}: {out}");
+            assert!(
+                out.contains("No task was claimed: could not pull the tracker (merge conflicts in issues require operator resolution)"),
+                "{broken}: {out}"
+            );
+            for not in ["--claim", "kitchen-ticket", "dolt push"] {
+                assert!(!out.contains(not), "{broken}: {out}");
+            }
+        }
+    }
+
+    /// A tracker with no remote has no other Mac to wait for.
+    #[test]
+    fn a_tracker_with_no_remote_still_claims() {
+        let (code, out) = pull(READY, "", "alone", false, false);
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("Claimed x-1"), "{out}");
-        assert!(out.contains("Could not pull the tracker first"), "{out}");
-        assert!(out.contains("Could not send the claim on yet"), "{out}");
+        assert!(!out.contains("No task was claimed"), "{out}");
     }
 
     /// The Board puts a task labelled blocked or stalled in Blocked, so the pull leaves it
