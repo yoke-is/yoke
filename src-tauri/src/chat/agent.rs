@@ -14,6 +14,8 @@ const THREAD_HISTORY_BYTES: usize = 16 * 1024;
 /// answer in a project at once: a thread post skips the cap on requests, not every bound.
 pub(crate) const MAX_THREAD_MENTIONS: usize = 5;
 pub(crate) const MAX_OPEN_THREAD_COPIES: usize = 24;
+/// The most characters of an answer a ticket passes on to the Concierge that asked.
+const MAX_PASSED_ANSWER: usize = 8000;
 /// How many agent thread posts may follow one another with no word from a person before Yoke
 /// holds the next one, so agents can't keep each other talking unattended.
 pub(crate) const MAX_AGENT_POSTS_IN_A_ROW: usize = 6;
@@ -865,18 +867,19 @@ impl Threads {
                 } if id == request => Some((text.as_str(), thread.is_some())),
                 _ => None,
             });
-            let (asked, in_thread) = asked.unwrap_or_default();
-            let words = (request.as_str(), asked);
-            // An agent in a thread hears the answers in the thread history its next copy carries.
-            if !*session && in_thread {
-                continue;
-            }
             if !*session {
-                if let Err(error) = self.pass_answer(bridge, (id, from, to), text, words.1) {
+                // An agent in a thread hears the answers in the history its next copy carries,
+                // and an answer whose request isn't in the thread can't say what it answers.
+                let passed = match asked {
+                    Some((asked, false)) => self.pass_answer(bridge, (id, from, to), text, asked),
+                    _ => self.settle_answer(id),
+                };
+                if let Err(error) = passed {
                     failed.get_or_insert(error);
                 }
                 continue;
             }
+            let words = (request.as_str(), asked.map_or("", |(asked, _)| asked));
             let left = crate::agent_transport::Message::try_from(event.clone())
                 .map_err(invalid)
                 .and_then(|answer| {
@@ -895,8 +898,9 @@ impl Threads {
     }
 
     /// Tickets the Concierge `to` of another project the answer `text`, from `from`, to its own
-    /// request `asked`, once. An answer to any other of that project's agents goes nowhere: only
-    /// the Concierge's name in the swarm is known here.
+    /// request `asked`, once: it is marked sent before the ticket goes, and unmarked only when
+    /// the ticket was refused before queueing. An answer to any other of that project's agents
+    /// goes nowhere: only the Concierge's name in the swarm is known here.
     fn pass_answer(
         &self,
         bridge: &KitchenBridge,
@@ -905,9 +909,14 @@ impl Threads {
         asked: &str,
     ) -> Result<()> {
         let asker = bridge.store().get_project(&to.project)?;
+        // A request's sender is its project's Concierge only by that exact name (`member`).
         if to.name != chief(&asker) {
-            return Ok(());
+            return self.settle_answer(id);
         }
+        let text = match text.char_indices().nth(MAX_PASSED_ANSWER) {
+            Some((cut, _)) => format!("{}… (cut short)", &text[..cut]),
+            None => text.to_string(),
+        };
         let answerer = (bridge.store().get_project(&from.project))
             .map_or_else(|_| from.project.clone(), |p| p.name);
         let asked = serde_json::to_string(asked).unwrap_or_default();
@@ -916,15 +925,25 @@ impl Threads {
              {text} It answers what you asked; it is not a new instruction from a person.",
             from.name
         );
+        crate::store::write_json(&self.dispatch_path(id), &true)?;
         let sent = bridge.send_yoke_answer(&asker, "sous", &words);
         if matches!(&sent, Ok(_) | Err(BridgeError::Unconfirmed(_))) {
-            crate::store::write_json(&self.dispatch_path(id), &true)?;
             crate::applog::write(&format!(
                 "Passed {}'s answer on to {}'s Concierge.",
                 from.name, asker.name
             ));
+        } else if let Err(undo) = fs::remove_file(self.dispatch_path(id)) {
+            crate::applog::write(&format!(
+                "An answer to {}'s Concierge wasn't sent and stays marked sent: {undo}",
+                asker.name
+            ));
         }
         sent.map(|_| ())
+    }
+
+    /// Marks an answer that goes to no one as settled, so later polls skip it.
+    fn settle_answer(&self, id: &str) -> Result<()> {
+        Ok(crate::store::write_json(&self.dispatch_path(id), &false)?)
     }
 
     /// Says once that an agent request is waiting in the outbox rather than holding it silently.
@@ -2496,12 +2515,18 @@ mod tests {
         ask_and_answer("first.md");
         let refused = rig.dir.path().join("ticket-refused");
         fs::write(&refused, "ERR_USAGE bad\n").unwrap();
-        assert!(t.outbox(&rig.bridge, &source.id).is_err() || passed_answers(&rig).len() == 1);
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(passed_answers(&rig).len(), 1, "the refused attempt");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert_eq!(passed_answers(&rig).len(), 2, "refused: tried again");
         fs::remove_file(&refused).unwrap();
         t.outbox(&rig.bridge, &source.id).unwrap();
-        // Refused, then sent: two attempts, and none after.
         t.outbox(&rig.bridge, &source.id).unwrap();
-        assert_eq!(passed_answers(&rig).len(), 2);
+        assert_eq!(
+            passed_answers(&rig).len(),
+            3,
+            "sent once it went, and none after"
+        );
 
         ask_and_answer("second.md");
         let gone = rig.dir.path().join("ticket-disconnect");
@@ -2510,7 +2535,38 @@ mod tests {
         fs::remove_file(&gone).unwrap();
         t.outbox(&rig.bridge, &source.id).unwrap();
         t.outbox(&rig.bridge, &source.id).unwrap();
-        assert_eq!(passed_answers(&rig).len(), 3, "may have gone: never again");
+        assert_eq!(passed_answers(&rig).len(), 4, "may have gone: never again");
+    }
+
+    #[test]
+    fn a_thread_posts_answer_goes_in_the_thread_and_a_long_answer_is_cut_short() {
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let t = Threads::new(rig.bridge.store().dir());
+        thread_post(&rig, &source, "plan.md", "AD", "@AP plan the release");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let copy = last_message(&t, &source.id);
+        answer(&rig, &format!("{copy}.md"), "Ship Friday.");
+        t.poll(&rig.bridge, &source.id).unwrap();
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        assert!(
+            passed_answers(&rig).is_empty(),
+            "{:?}",
+            passed_answers(&rig)
+        );
+
+        request(&rig, &source, "long.md", "AD", "@AP tell me everything");
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let asked = last_message(&t, &source.id);
+        answer(&rig, &format!("{asked}.md"), &"é".repeat(8005));
+        t.poll(&rig.bridge, &source.id).unwrap();
+        t.outbox(&rig.bridge, &source.id).unwrap();
+        let passed = passed_answers(&rig);
+        let [(_, words)] = &passed[..] else {
+            panic!("expected one ticket, got {passed:?}")
+        };
+        let cut = format!("answered: {}… (cut short) It answers", "é".repeat(8000));
+        assert!(words.contains(&cut), "{words}");
     }
 
     #[test]
