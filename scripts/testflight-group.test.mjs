@@ -41,7 +41,14 @@ describe("client", () => {
 
   it("names the status when an error answer isn't JSON (a gateway's HTML page)", async () => {
     const api = client("tok", async () => new Response("<html>502 Bad Gateway</html>", { status: 502 }));
-    await expect(api("GET", "/v1/betaGroups?filter[app]=1")).rejects.toThrow("GET /v1/betaGroups answered 502");
+    const err = await api("GET", "/v1/betaGroups?filter[app]=1").catch((e) => e);
+    expect(err.message).toBe("GET /v1/betaGroups answered 502");
+  });
+
+  it("refuses an OK answer that isn't JSON rather than reading it as empty", async () => {
+    const api = client("tok", async () => new Response("<html>maintenance</html>", { status: 200 }));
+    const err = await api("GET", "/v1/betaGroups?filter[app]=1").catch((e) => e);
+    expect(err.message).toBe("GET /v1/betaGroups answered 200 with a body that isn't JSON");
   });
 
   it("sends the bearer token and JSON body to the API host", async () => {
