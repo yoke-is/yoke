@@ -153,7 +153,7 @@ it("shows each role's link with Copy, Revoke and who joined, and Revoke brings b
   await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
   // Closed, a card with a link shows who joined; its link, copy and Revoke wait until it opens.
   expect(inCard("Owner", "Revoke")).toBeUndefined();
-  expect([...document.querySelectorAll(".share-role-can")].map((e) => e.textContent)).toEqual(["Full access", "Can add, can't delete", "Can only view"]);
+  expect([...document.querySelectorAll(".share-role-can")].map((e) => e.textContent)).toEqual(["Full access", "Can add, like a Collaborator for now", "Can add, can't delete", "Can only view"]);
   expect(card("Owner").querySelector(".share-joined")!.textContent).toBe("2 joined");
   expect(card("Viewer").querySelector(".share-joined")).toBeNull();
   expect(inCard("Collaborator", "Create secret link")).toBeDefined();
@@ -198,7 +198,7 @@ it("a links read that started before Create doesn't undo the new link", async ()
   });
   mount(project("sharing-race"));
   // Before the first read answers, no card offers Create.
-  await vi.waitFor(() => expect(document.querySelectorAll(".share-role").length).toBe(3));
+  await vi.waitFor(() => expect(document.querySelectorAll(".share-role").length).toBe(4));
   expect(find("Create secret link")).toBeUndefined();
   answer([]);
   await vi.waitFor(() => expect(inCard("Viewer", "Create secret link")).toBeDefined());
@@ -259,11 +259,28 @@ it("names the stored recipient on a held message, and Approve sends it or Deny d
   mount(p);
   await vi.waitFor(() => expect(find("Approve")).toBeDefined());
   expect(document.querySelector(".room-held")?.textContent).toContain("Sam → @app");
+  // One an older Yoke held has no time to show.
+  expect(document.querySelector(".room-held-since")).toBeNull();
   expect(document.body.textContent).toContain("wait for your Approve before any agent starts on them");
   find("Approve")!.click();
   expect(app.call).toHaveBeenCalledWith("room_act", { id: p.id, act: "approve", member: "user_sam", msg: "m1" });
   find("Deny")!.click();
   expect(app.call).toHaveBeenCalledWith("room_act", { id: p.id, act: "discard", member: "user_sam", msg: "m1" });
+});
+
+it("says how long a held message has waited", async () => {
+  const p = project("sharing-held-since");
+  const at = Date.now() - 3 * 3_600_000;
+  answers.mockImplementation(async (cmd: string) => cmd === "room_view" ? {
+    ...openRoom,
+    members: [{ id: "user_sam", name: "Sam", role: "collaborator", admitted: true }],
+    held: [{ member: "user_sam", id: "m1", text: "hi", held_at: at }],
+  } : cmd === "room_links" ? [] : null);
+  mount(p);
+  await vi.waitFor(() => expect(document.querySelector(".room-held-since")?.textContent).toBe("held 3 h ago"));
+  expect(document.querySelector(".room-held")?.textContent).toContain("held 3 h ago · Approve");
+  // The clock tick redraws it from this.
+  expect(document.querySelector<HTMLElement>(".room-held-since")!.dataset.heldAt).toBe(String(at));
 });
 
 it("a person held in two projects, or held again after being listed, reads who has joined each time", async () => {
@@ -335,7 +352,7 @@ it("keeps the email invite's role pick across redraws, and lists each person wit
   mount(p);
   await vi.waitFor(() => expect(document.querySelector("select.room-role")).not.toBeNull());
   const pick = () => document.querySelector<HTMLSelectElement>("select.room-role")!;
-  expect([...pick().options].map((o) => o.textContent)).toEqual(["Owner", "Collaborator", "Viewer"]);
+  expect([...pick().options].map((o) => o.textContent)).toEqual(["Owner", "Team lead", "Collaborator", "Viewer"]);
   expect(pick().value).toBe("collaborator");
   pick().value = "viewer";
   pick().dispatchEvent(new Event("change"));
