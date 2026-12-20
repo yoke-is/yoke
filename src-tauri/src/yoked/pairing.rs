@@ -20,14 +20,16 @@ pub fn pairing(user: &str, nonce: &str, machine: &str, key: &str) -> String {
     format!("yoke-node-pair/1\n{user}\n{nonce}\n{machine}\n{key}")
 }
 
-/// What the node signs to open its control connection: relay/src/nodes.ts `connecting`.
-pub fn connecting(user: &str, node: &str, nonce: &str) -> String {
-    format!("yoke-node-connect/1\n{user}\n{node}\n{nonce}")
+/// What the node signs to open its control connection: relay/src/nodes.ts `connecting`. It names
+/// the server the node dialed, so that server can't sign in to another one with it.
+pub fn connecting(server: &str, user: &str, node: &str, nonce: &str) -> String {
+    format!("yoke-node-connect/1\n{server}\n{user}\n{node}\n{nonce}")
 }
 
-/// What the node signs to open its data connection: relay/src/nodeData.ts `dataConnecting`.
-pub fn data_connecting(user: &str, node: &str, nonce: &str) -> String {
-    format!("yoke-node-data/1\n{user}\n{node}\n{nonce}")
+/// What the node signs to open its data connection: relay/src/nodeData.ts `dataConnecting`. It
+/// names the server the node dialed, so that server can't open one on another with it.
+pub fn data_connecting(server: &str, user: &str, node: &str, nonce: &str) -> String {
+    format!("yoke-node-data/1\n{server}\n{user}\n{node}\n{nonce}")
 }
 
 /// The server this node is paired with, as the person and node it is there.
@@ -50,6 +52,15 @@ impl Paired {
         let text = std::fs::read_to_string(Paired::path(dir)).ok()?;
         let Saved { paired, sig } = serde_json::from_str(&text).ok()?;
         (paired.check().is_ok() && key.signed(&paired.message(), &sig)).then_some(paired)
+    }
+
+    /// What `server.json` says, for the app, which doesn't hold the node's key: any process of
+    /// the person's can write it, so never sign in to its server or send a token there untested.
+    pub fn unverified(dir: &Path) -> Option<Paired> {
+        let text = std::fs::read_to_string(Paired::path(dir)).ok()?;
+        serde_json::from_str::<Paired>(&text)
+            .ok()
+            .filter(|p| p.check().is_ok())
     }
 
     /// What the node signs to save this pairing. [`Paired::check`] lets no field hold a newline.
@@ -322,6 +333,15 @@ mod tests {
     }
 
     #[test]
+    fn the_connect_message_is_the_one_the_relay_checks() {
+        // relay/test/nodes.test.ts pins the same text.
+        assert_eq!(
+            connecting("https://yoke.is", "user_abc", "n-0123456789abcdef", "nonce"),
+            "yoke-node-connect/1\nhttps://yoke.is\nuser_abc\nn-0123456789abcdef\nnonce"
+        );
+    }
+
+    #[test]
     fn pairing_refuses_bad_input_before_asking_the_person() {
         let key = crate::yoked::key::for_test();
         let yes = StandIn::new(true);
@@ -339,6 +359,15 @@ mod tests {
             assert!(pair(&key, &yes, &uuid, &params(p.clone())).is_err(), "{p}");
         }
         assert_eq!(yes.asked(), 0);
+    }
+
+    #[test]
+    fn the_data_connect_message_is_the_one_the_relay_checks() {
+        // relay/test/nodeData.test.ts pins the same text.
+        assert_eq!(
+            data_connecting("https://yoke.is", "user_abc", "n-0123456789abcdef", "nonce"),
+            "yoke-node-data/1\nhttps://yoke.is\nuser_abc\nn-0123456789abcdef\nnonce"
+        );
     }
 
     #[test]

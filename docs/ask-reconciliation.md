@@ -25,8 +25,8 @@ side by side, and gets one agreed reading recorded before agents build.
   (multiplayer D3, for a project not moved to the project server).
 - **What the Concierge is told.** Every ticket opens with the preamble (`src-tauri/preamble/v2.md`,
   rendered by `render_with_risks` in `src-tauri/src/preamble.rs`). It already names who sent the
-  message, adds the `GUEST` lines for an invited person, and says "Search first (bd search) and
-  comment on a matching open bead instead of filing a duplicate." It also has each new bead cite
+  message, adds the `GUEST` lines for an invited person, and tells it to search for a matching
+  open bead (by title and by description) and comment there instead of filing a duplicate. It also has each new bead cite
   the message it came from (`msg-<id>` in the description). That is the seed of this design: the
   Concierge already looks for a matching bead, but nothing tells it to care *who* asked for that
   bead, or to stop when the two asks disagree.

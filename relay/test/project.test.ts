@@ -1,7 +1,7 @@
 import { SELF, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PAGE_EVENTS, days } from "../src/projectLog";
-import { BASE, call, clerk, gone, mockClerk, person, project, requestId, socket } from "./projectFixture";
+import { PAGE_CHARS, PAGE_EVENTS, days } from "../src/projectLog";
+import { BASE, call, clerk, gone, mockClerk, person, project, requestId, socket, type Msg } from "./projectFixture";
 
 beforeEach(mockClerk);
 afterEach(() => vi.restoreAllMocks());
@@ -72,7 +72,7 @@ describe("tasks on the server", () => {
     await vi.waitFor(async () => expect(await kinds()).toEqual(["beads", "event"]));
 
     const tasks = [{ id: "yoke-1.2", title: "Old task", status: "in_progress", issue_type: "bug", priority: 0, assignee: "moss", labels: ["a"], parent: "yoke-1", dependencies: [{ depends_on_id: "yoke-2", type: "blocks" }], notes: "n", metadata: { rank: 1 }, created_at: "2026-12-01T00:00:00Z", created_by: "sous", updated_at: "2026-12-02T00:00:00Z", started_at: "2026-12-01T00:30:00Z", comments: [{ author: "moss", text: "Log: began", created_at: "2026-12-01T01:00:00Z" }] }, { id: "yoke-1", title: "Epic" }];
-    const held = { tasks: 2, comments: 1 };
+    const held = { tasks: 2, comments: 1, memories: 1 };
     const coOwner = await p.member("olive", "owner");
     for (const who of [ada, coOwner]) {
       expect((await p.api(who, "POST", "/import", { tasks })).body).toEqual({ error: "host_only" });
@@ -80,21 +80,24 @@ describe("tasks on the server", () => {
       expect((await p.api(who, "GET", "/import")).body).toEqual({ error: "host_only" });
     }
     // An earlier try that stopped half way leaves nothing behind.
-    await p.api(p.host, "POST", "/import", { tasks: [{ id: "stale", title: "Stale" }], first: true });
+    await p.api(p.host, "POST", "/import", { tasks: [{ id: "stale", title: "Stale" }], memories: [{ key: "stale", text: "x" }], first: true });
     const started = (await p.api(p.host, "POST", "/import", { tasks: tasks.slice(0, 1), first: true })).body;
-    expect(started).toEqual({ tasks: 1, comments: 1, import: expect.stringMatching(/^[0-9a-f-]{36}$/) });
-    expect((await p.api(p.host, "POST", "/import", { tasks: tasks.slice(1) })).body).toEqual({ ...held, import: started.import });
-    expect((await p.api(p.host, "GET", "/import")).body).toEqual({ tasks: [tasks[0], { ...tasks[1], comments: [] }], next: null });
+    expect(started).toEqual({ tasks: 1, comments: 1, memories: 0, import: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    expect((await p.api(p.host, "POST", "/import", { tasks: tasks.slice(1), memories: [{ key: "fact", text: "a fact" }] })).body).toEqual({ ...held, import: started.import });
+    expect((await p.api(p.host, "GET", "/import")).body).toEqual({ tasks: [tasks[0], { ...tasks[1], comments: [] }], memories: [{ key: "fact", text: "a fact" }], next: null });
 
     // Until it is finished with the counts that were compared, nothing has moved and the old copy stays.
-    expect((await p.api(p.host, "POST", "/import/finish", { import: started.import, tasks: 1, comments: 1 })).body).toEqual({ error: "import_differs" });
+    for (const other of [{ tasks: 1 }, { comments: 2 }, { memories: 0 }, { memories: undefined }]) {
+      expect((await p.api(p.host, "POST", "/import/finish", { import: started.import, ...held, ...other })).body).toEqual({ error: "import_differs" });
+    }
     expect((await p.api(p.host, "POST", "/tasks", { title: "Early" })).body).toEqual({ error: "tasks_not_here" });
     expect((await p.api(ada, "GET", "/tasks")).body.tasks).toEqual([]);
+    expect((await p.api(ada, "GET", "/memories")).body.memories).toEqual([]);
     expect(await kinds()).toEqual(["beads", "event"]);
 
     const id = requestId();
-    expect((await p.api(p.host, "POST", "/import/finish", { id, import: started.import, ...held })).body).toEqual({ ...held, seq: 4 });
-    expect((await p.api(p.host, "POST", "/import/finish", { id, import: started.import, ...held })).body).toEqual({ ...held, seq: 4 });
+    expect((await p.api(p.host, "POST", "/import/finish", { id, import: started.import, ...held })).body).toEqual({ ...held, seq: 5 });
+    expect((await p.api(p.host, "POST", "/import/finish", { id, import: started.import, ...held })).body).toEqual({ ...held, seq: 5 });
     expect(await kinds()).toEqual(["event"]);
     old.send({ type: "beads", body: "sealed board" });
     expect(await old.until((m) => m.type === "error")).toMatchObject({ error: "tasks_on_server" });
@@ -130,10 +133,10 @@ describe("tasks on the server", () => {
     expect(await sealed()).toBe(1);
     expect((await p.api(p.host, "POST", "/tasks", { title: "Early" })).body).toEqual({ error: "tasks_not_here" });
 
-    expect(await finish({ import: now.import, tasks: 1, comments: 0 })).toEqual({ tasks: 1, comments: 0, seq: 1 });
+    expect(await finish({ import: now.import, tasks: 1, comments: 0, memories: 0 })).toEqual({ tasks: 1, comments: 0, memories: 0, seq: 1 });
     expect(await sealed()).toBe(0);
     // The finished import's id is spent.
-    expect(await finish({ import: now.import, tasks: 1, comments: 0 })).toEqual({ error: "tasks_on_server" });
+    expect(await finish({ import: now.import, tasks: 1, comments: 0, memories: 0 })).toEqual({ error: "tasks_on_server" });
   });
 
   it("takes a batch whole or not at all, and names the task it refuses", async () => {
@@ -144,7 +147,48 @@ describe("tasks on the server", () => {
     expect(await send(fine, { id: "b", title: "B", comments: [{ author: "x", text: "y" }] })).toEqual({ error: "bad_comments", task: "b" });
     expect(await send(fine, { id: "b", title: "B", owner: "x" })).toEqual({ error: "bad_field", task: "b" });
     expect(await send(fine, fine)).toEqual({ error: "task_twice", task: "a" });
-    expect((await p.api(p.host, "GET", "/import")).body).toEqual({ tasks: [], next: null });
+    const remember = async (...memories: Record<string, unknown>[]) => (await p.api(p.host, "POST", "/import", { memories })).body;
+    const fact = { key: "fact", text: "a fact" };
+    expect(await remember(fact, fact)).toEqual({ error: "memory_twice", task: "fact" });
+    expect(await remember(fact, { key: "long", text: "é".repeat(32 * 1024) })).toEqual({ error: "bad_text", task: "long" });
+    expect(await remember(fact, { key: "" })).toEqual({ error: "bad_memories" });
+    expect(await remember(fact, { key: "bell\u0007", text: "x" })).toEqual({ error: "bad_memories" });
+    expect((await p.api(p.host, "GET", "/import")).body).toEqual({ tasks: [], memories: [], next: null });
+  });
+
+  it("moves every memory of a tracker the size of Yoke's own, and keeps what agents remember from then on", async () => {
+    const p = await project({ moved: false });
+    const ada = await p.member("ada"), vic = await p.member("vic", "viewer");
+    const save = (who: typeof ada, body: Msg) => p.api(who, "POST", "/memories", { agent: "fern", ...body });
+    expect((await save(ada, { key: "early", text: "x" })).body).toEqual({ error: "tasks_not_here" });
+
+    // Yoke's tracker holds 361 memories, the longest 4,868 characters.
+    const memories = Array.from({ length: 361 }, (_, i) => ({ key: `memory-${String(i).padStart(3, "0")}`, text: `${i}: "é"\n`.padEnd(i === 7 ? 4868 : 650, "x") }));
+    expect((await p.api(p.host, "POST", "/import", { memories: memories.slice(0, 201), first: true })).body).toEqual({ error: "bad_memories" });
+    await p.api(p.host, "POST", "/import", { memories: memories.slice(0, 200), first: true });
+    const held = (await p.api(p.host, "POST", "/import", { memories: memories.slice(200) })).body;
+    expect(held).toEqual({ tasks: 0, comments: 0, memories: 361, import: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    expect((await p.api(p.host, "GET", "/import")).body.memories).toEqual(memories);
+    expect((await p.api(p.host, "POST", "/import/finish", held)).status).toBe(200);
+    const read = async () => (await p.api(vic, "GET", "/memories")).body.memories as Msg[];
+    expect((await read()).map(({ key, text }) => ({ key, text }))).toEqual(memories);
+
+    const live = await socket(p.room, vic, 361);
+    await live.until((m) => m.type === "live");
+    expect((await save(ada, { key: "memory-000", text: "changed" })).body).toEqual({ key: "memory-000", seq: expect.any(Number) });
+    expect((await save(ada, { key: "new one", text: "kept" })).status).toBe(200);
+    expect((await save(ada, { key: "memory-001", text: null })).status).toBe(200);
+    expect(await live.until((m) => m.ref === "memory-001")).toMatchObject({ kind: "memory", by: ada.user, agent: "fern", data: { text: null } });
+    const now = await read();
+    expect(now).toHaveLength(361);
+    expect(now.find((m) => m.key === "memory-000")?.text).toBe("changed");
+    expect(now.find((m) => m.key === "new one")?.text).toBe("kept");
+    expect(now.some((m) => m.key === "memory-001")).toBe(false);
+
+    expect((await save(vic, { key: "a", text: "x" })).body).toEqual({ error: "viewer" });
+    for (const [body, code] of [[{ key: "memory-001", text: null }, "no_memory"], [{ key: "a" }, "bad_text"], [{ text: "x" }, "bad_key"], [{ key: "a", text: " " }, "bad_text"], [{ key: "a".repeat(201), text: "x" }, "bad_key"], [{ key: "a\u0000b", text: "x" }, "bad_key"], [{ key: "line\nbreak", text: "x" }, "bad_key"], [{ key: "a", text: "x", more: 1 }, "bad_field"]] as const) {
+      expect((await save(ada, body)).body).toEqual({ error: code });
+    }
   });
 
   it("takes an old comment far longer than a new one may be, pictures and all, up to 1 MiB", async () => {
@@ -164,6 +208,41 @@ describe("tasks on the server", () => {
     expect(first.tasks.map((t: any) => t.id)).toEqual(["a", "b"]);
     const rest = (await p.api(p.host, "GET", `/import?after=${first.next}`)).body;
     expect([rest.tasks.map((t: any) => t.id), rest.next]).toEqual([["c"], null]);
+  });
+
+  it("reads memories back in pages of the same size as tasks, after the tasks", async () => {
+    const p = await project({ moved: false });
+    const task = { id: "a", title: "A", notes: "x".repeat(60_000), comments: [] };
+    // 40 memories of 30,000 characters: about 1.2 MB, more than one page holds.
+    const memories = Array.from({ length: 40 }, (_, i) => ({ key: `m-${String(i).padStart(2, "0")}`, text: `${i}`.padEnd(30_000, "y") }));
+    await p.api(p.host, "POST", "/import", { tasks: [task], memories: memories.slice(0, 20), first: true });
+    await p.api(p.host, "POST", "/import", { memories: memories.slice(20) });
+    type Page = { tasks: Msg[]; memories?: Msg[]; next: number | null };
+    const pages: Page[] = [];
+    for (let after = 0; ; ) {
+      const page = (await p.api(p.host, "GET", `/import?after=${after}`)).body as unknown as Page;
+      pages.push(page);
+      if (page.next === null) break;
+      expect(page.next).toBeGreaterThan(after);
+      after = page.next;
+    }
+    expect(pages.length).toBeGreaterThan(1);
+    const size = (page: Page) => JSON.stringify(page.tasks).length + (page.memories ?? []).reduce((n, m) => n + String(m.key).length + String(m.text).length, 0);
+    // A page stops once it holds PAGE_CHARS, so none passes it by more than its last item.
+    for (const page of pages) expect(size(page)).toBeLessThan(PAGE_CHARS + 31_000);
+    expect(pages.flatMap((page) => page.tasks)).toEqual([task]);
+    expect(pages.flatMap((page) => page.memories ?? [])).toEqual(memories);
+  });
+
+  it("refuses a memory key with a control character, and takes every other key bd can forget", async () => {
+    const p = await project({ moved: false });
+    const remember = async (key: string) => (await p.api(p.host, "POST", "/import", { memories: [{ key, text: "x" }] })).body;
+    // DEL and a C1 control are \p{Cc} too.
+    for (const key of ["a\u007fb", "a\u0085b", "a\nb"]) expect(await remember(key), JSON.stringify(key)).toEqual({ error: "bad_memories" });
+    // bd 1.2.2 imports, lists and forgets each of these exactly (checked with bd import, bd memories --json, bd forget --).
+    for (const key of ["café-日本", "a\u2028b", "a\u2029b", "a\u200bb", "a\u202eb", "a\ufeffb"]) expect(await remember(key), JSON.stringify(key)).toMatchObject({ memories: expect.any(Number) });
+    const kept = (await p.api(p.host, "GET", "/import")).body.memories.map((m: Msg) => m.key);
+    expect(kept.sort()).toEqual(["café-日本", "a\u2028b", "a\u2029b", "a\u200bb", "a\u202eb", "a\ufeffb"].sort());
   });
 
   it("sends a client that is already live the tasks an import brought", async () => {

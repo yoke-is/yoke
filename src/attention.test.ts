@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-const { call, showNotice, state, toast } = vi.hoisted(() => ({ call: vi.fn(async () => {}), showNotice: vi.fn(), state: { mode: { kind: "view" }, view: "chat" }, toast: vi.fn() }));
+const { call, showNotice, state, toast } = vi.hoisted(() => ({ call: vi.fn(async () => {}), showNotice: vi.fn(), state: { mode: { kind: "view" }, view: "chat", projects: [] as { id: string; name: string }[], selected: null as string | null, role: "host" }, toast: vi.fn() }));
 vi.mock("./app", () => ({ call, select: vi.fn(), setMode: vi.fn(), setView: vi.fn(), showNotice, state }));
 vi.mock("./components/toast", () => ({ toast }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
@@ -36,24 +36,25 @@ it("a task's news is in sight on whatever page is open while Yoke is in front, a
   let front = true;
   const main = { inert: false };
   vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => front, querySelector: () => main });
-  const news = { title: "Done: Ship it · Proj", body: "You're Accountable for it." };
-  const said = ["Done: Ship it · Proj: You're Accountable for it."];
+  const news = { title: "Done: task-ab1 Ship it · Proj", body: "You're on its Informed list." };
+  const said = ["Done: task-ab1 Ship it · Proj: You're on its Informed list."];
+  const toasted = [...said, { lines: true }];
   const tell = () => {
     for (const f of [call, showNotice, toast]) f.mockClear();
     tellAboutTask("p", news.title, news.body);
     return { line: showNotice.mock.calls, note: toast.mock.calls, banner: call.mock.calls };
   };
-  expect(tell()).toEqual({ line: [said], note: [said], banner: [] });
+  expect(tell()).toEqual({ line: [said], note: [toasted], banner: [] });
   // The Board keeps the notice line in sight, so it is said once there, but not while Settings is
   // open in its place.
   state.view = "board";
   expect(tell()).toEqual({ line: [said], note: [], banner: [] });
   // A narrow window puts another pane over the Board, and the line is out of sight behind it.
   main.inert = true;
-  expect(tell()).toEqual({ line: [said], note: [said], banner: [] });
+  expect(tell()).toEqual({ line: [said], note: [toasted], banner: [] });
   main.inert = false;
   state.mode.kind = "settings";
-  expect(tell()).toEqual({ line: [said], note: [said], banner: [] });
+  expect(tell()).toEqual({ line: [said], note: [toasted], banner: [] });
   front = false;
   expect(tell()).toEqual({ line: [], note: [], banner: [["notify", { thread: "p", ...news }]] });
   vi.unstubAllGlobals();
@@ -73,20 +74,46 @@ it("news told only by banner while Yoke was in the background is said in the win
   listeners.get("w:focus")!();
   front = false;
   for (const f of [call, showNotice, toast]) f.mockClear();
-  tellAboutTask("p", "Done: Ship it · Proj", "You're Accountable for it.");
-  tellAboutTask("p", "Blocked: Test it · Proj", "You're on its Informed list.");
-  tellAboutTask("p", "Done: Ship it · Proj", "You're Accountable for it.");
-  expect([showNotice.mock.calls, toast.mock.calls, call.mock.calls.length]).toEqual([[], [], 3]);
+  tellAboutTask("p", "Done: task-ab1 Ship it · Proj", "");
+  tellAboutTask("p", "Blocked: task-cd2 Test it · Proj", "You're on its Informed list.");
+  tellAboutTask("p", "Done: task-ab1 Ship it · Proj", "");
+  tellAboutTask("p", "2 tasks changed · Proj", "Blocked: task-ef3 Fix it\nDone: task-gh4 Tag it");
+  expect([showNotice.mock.calls, toast.mock.calls, call.mock.calls.length]).toEqual([[], [], 4]);
   // Still away: nothing is said yet.
   listeners.get("w:focus")!();
   expect(showNotice).not.toHaveBeenCalled();
   front = true;
   listeners.get("w:focus")!();
-  const both = "Done: Ship it · Proj: You're Accountable for it. Blocked: Test it · Proj: You're on its Informed list.";
-  expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both]], [[both]]]);
+  // One under another, never one run-on paragraph.
+  const both = "Done: task-ab1 Ship it · Proj\nBlocked: task-cd2 Test it · Proj: You're on its Informed list.\n2 tasks changed · Proj:\nBlocked: task-ef3 Fix it\nDone: task-gh4 Tag it";
+  expect([showNotice.mock.calls, toast.mock.calls]).toEqual([[[both]], [[both, { lines: true }]]]);
   // Said once.
   listeners.get("visibilitychange")!();
   expect(showNotice).toHaveBeenCalledTimes(1);
+  vi.unstubAllGlobals();
+});
+
+it("a mention in a project not on screen is a notice in the window while Yoke is in front, not a Mac banner", async () => {
+  vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => true, querySelector: () => ({ inert: false }) });
+  const { mentionHandlesFrom, noteThread } = await import("./attention");
+  mentionHandlesFrom(() => ["Mark"]);
+  state.projects = [{ id: "q", name: "Site" }];
+  state.selected = "other";
+  state.mode.kind = "view";
+  state.view = "chat";
+  const said = (id: string, text: string): ChatEvent => ({ ...sent(id, sam), text } as ChatEvent);
+  noteThread("q", [], HOST);
+  for (const f of [call, toast]) f.mockClear();
+  noteThread("q", [said("a", "@Mark can you check the copy?")], HOST);
+  expect(toast.mock.calls).toEqual([["Sam mentioned you in Site: @Mark can you check the copy?"]]);
+  expect(call.mock.calls.filter((c: unknown[]) => c[0] === "notify")).toEqual([]);
+  // In the project's chat it is in sight already: no notice.
+  state.selected = "q";
+  toast.mockClear();
+  noteThread("q", [said("a", "@Mark can you check the copy?"), said("b", "@Mark and this one")], HOST);
+  expect(toast).not.toHaveBeenCalled();
+  state.projects = [];
+  state.selected = null;
   vi.unstubAllGlobals();
 });
 
@@ -124,6 +151,20 @@ describe("Attention", () => {
     // A handle in code, or someone else's, is no mention of the viewer.
     expect(a.observe("Y", [...events, said("c", "`@Mark` and @Mary")], HOST, { ...me, now: me.now + 2 })).toBeNull();
     expect(itemsIn([said("d", "@Mark-Smith hi")], HOST, "AD", me.me)[0].mentionsYou).toBe(true);
+  });
+
+  it("tells a mention in the window while Yoke is in front showing something else, and nothing else", () => {
+    const a = new Attention();
+    const said = (id: string, text: string): ChatEvent => ({ ...sent(id, sam), text } as ChatEvent);
+    const front = { ...away, inFront: true, me: ["Mark"] };
+    a.observe("Y", [], HOST, front);
+    expect(a.observe("Y", [said("a", "hello")], HOST, front)).toBeNull();
+    expect(a.observe("Y", [said("a", "hello"), said("b", "@Mark can you look?")], HOST, front)).toEqual({ thread: "Y", title: "Sam mentioned you", body: "@Mark can you look?", inApp: true, message: "b" });
+    // Several at once are one notice, naming how many more came.
+    const three = [said("a", "hello"), said("b", "@Mark can you look?"), said("d", "@Mark one"), said("e", "@Mark two")];
+    expect(a.observe("Y", three, HOST, front)?.title).toBe("Sam mentioned you (+1 more)");
+    // Looking at the thread, the mention is in sight already.
+    expect(a.observe("Y", [...three, said("c", "@Mark again")], HOST, { ...front, looking: true })).toBeNull();
   });
 
   it("tells the viewer an agent mentioned them, in an answer to someone else, and no one else", () => {
