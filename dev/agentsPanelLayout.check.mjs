@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
+import { agentRow } from './agentRow.mjs';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
@@ -33,7 +34,7 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?remotecooks&update=none`);
   await page.locator('html[data-mock-ready]').waitFor();
   const panel = page.locator('aside.panel');
-  const agent = (name) => panel.locator('li.agent', { has: page.getByRole('button', { name: `Details for ${name}`, exact: true }) });
+  const agent = (name) => agentRow(page, name);
   const dragon = agent('Dragon');
   const ap = panel.locator('.remote-cook[data-cook="sous"]');
   const local = [agent('app'), agent('mock')];
