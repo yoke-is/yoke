@@ -25,6 +25,11 @@ describe("routine", () => {
     expect(routine(progress("The build failed twice."))).toBe(false);
   });
 
+  it("never folds an ask put without a question mark, or a word about failing in any form", () => {
+    for (const text of ["Please confirm the domain.", "Let me know which one.", "Could you send the logo.", "Waiting on Priya for the copy.", "I can\u2019t reach staging.", "Two tests are failing.", "The deploy crashed.", "Seeing errors in the log.", "Not sure whether to keep the old page."])
+      expect(routine(progress(text)), text).toBe(false);
+  });
+
   it("never folds a line Yoke marked for the person", () => {
     expect(routine(progress("<!-- yoke:needs-answer -->\nPick one."))).toBe(false);
     expect(routine(progress("<!-- yoke:urgent -->\nThe site is down."))).toBe(false);

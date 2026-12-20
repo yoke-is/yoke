@@ -4,9 +4,10 @@ import { isUrgent, needsAnswer, stripMarkers, type ReplyPart } from "./thread";
  *  routine progress updates folded under one disclosure (`at`: the replies' indexes, in order). */
 export type FoldPiece = { kind: "reply"; at: number } | { kind: "fold"; at: number[] };
 
-/** Words that can mean a progress update asks something of a person, or reports being stuck. When
- *  in doubt the update stays in view, so these are broad. */
-const ATTENTION = /\b(block(ed|er|ing)?|unblock|stuck|approv(e|al|ed)|needs? (you|your)|waiting (on|for) (you|your)|permission|decide|decision|sign[ -]?in|password|can't|cannot|failed|error)\b/i;
+/** Words that can mean a progress update asks something of a person, waits on someone, or reports
+ *  being stuck or failing. When in doubt the update stays in view, so these are broad: word stems,
+ *  either apostrophe, and the ways an ask is put without a question mark. */
+const ATTENTION = /\b(block\w*|unblock\w*|stuck|approv\w*|need\w*|wait\w* (on|for)|permission\w*|decid\w*|decision\w*|sign[ -]?in|log[ -]?in|password\w*|can[\u0027\u2019]?t|cannot|couldn[\u0027\u2019]?t|won[\u0027\u2019]?t|unable|fail\w*|error\w*|crash\w*|broke\w*|please|confirm\w*|let me know|(could|can|would|will) you|which|whether|urgent|help)\b/i;
 
 /** Whether a reply is a routine progress update, the only kind the main chat folds away: not a
  *  final answer or status line, not edited by a reviewer, and carrying nothing that asks for a

@@ -962,8 +962,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
       { class: `msg${elsewhere ? " other" : ""}${r.isFinal ? "" : " progress"}${reading ? " one-reading" : ""}${t.posted ? "" : " under-ask"}`, "data-msg": replyKey, "data-anchor": r.key },
       h("div", { class: "who" },
         who === HELP ? helpName() : h("b", {}, who),
-        // An answer says who gave it: the project's Concierge, or one of its agents.
-        r.isFinal && !t.bot && !help ? h("span", { class: "answer-role" }, t.cook ? "Agent" : "Concierge") : null,
+        r.isFinal && !help ? answerRole(agentFor(target ?? p, t, r.from)) : null,
         h("span", {}, `${where}${r.isFinal ? "" : " · progress"}`),
         reviewBadge(r.text, r.review),
         r.isFinal ? listenButton(`${p.id}:${replyKey}`, (): Element | null => msg.querySelector(":scope > .reply-body"), readAloudVoice) : null,
@@ -987,7 +986,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
   };
   for (const piece of foldReplies(t.replies)) {
     if (piece.kind === "reply") f.append(...replyNodes(piece.at, t.replies[piece.at]));
-    else f.append(updatesFold(`${p.id}|${t.replies[piece.at[0]].key}`, piece.at.map((n) => t.replies[n].from || name), piece.at.map((n) => agentFor(p, t, t.replies[n].from)), piece.at.flatMap((n) => replyNodes(n, t.replies[n]))));
+    else f.append(updatesFold(`${p.id}|${t.replies[piece.at[0]].key}`, piece.at.map((n) => t.replies[n].from || name), piece.at.map((n) => agentFor(target ?? p, t, t.replies[n].from)), piece.at.flatMap((n) => replyNodes(n, t.replies[n]))));
   }
   const ticket = pendingTicket(t);
   // Help is the host's, so filing its ticket is theirs.
@@ -1060,7 +1059,10 @@ function updatesFold(key: string, names: string[], senders: (AgentState | undefi
   const summary = focusKeyed(h("summary", { class: "chat-fold-line" }, ...kinds.map(kindIcon), h("span", {}, foldLabel(names))), `chat-fold:${key}`);
   const box = h("details", { class: "chat-fold", "data-fold": key }, summary, h("div", { class: "chat-fold-body" }, ...nodes)) as HTMLDetailsElement;
   box.open = openFolds.has(key);
-  box.addEventListener("toggle", () => void (box.open ? openFolds.add(key) : openFolds.delete(key)));
+  const keep = (open: boolean) => void (open ? openFolds.add(key) : openFolds.delete(key));
+  // A press is kept at once, so a redraw before the toggle event lands doesn't undo it.
+  summary.addEventListener("click", () => keep(!box.open));
+  box.addEventListener("toggle", () => keep(box.open));
   return box;
 }
 
@@ -1072,12 +1074,19 @@ function unfold(el: HTMLElement) {
   box.open = true;
 }
 
-/** The roster agent that sends a turn's replies: its agent, else the project's Concierge. A bot's
- *  replies come from outside the swarm. */
+/** The roster agent in `p` that sent a reply of `t`: the one it names, else the turn's agent, else
+ *  the project's Concierge. A bot's replies come from outside the swarm. */
 function agentFor(p: Project, t: Turn, from: string | undefined): AgentState | undefined {
-  if (t.bot || from) return undefined;
+  if (t.bot) return undefined;
   const roster = rosterOf(p);
-  return t.cook ? roster.find((a) => a.name === t.cook) : roster.find((a) => a.role === "sous");
+  const name = from || t.cook;
+  return name ? roster.find((a) => a.name === name) : roster.find((a) => a.role === "sous");
+}
+
+/** Who gave an answer, beside their name: the project's Concierge or one of its agents. Nothing when
+ *  the roster doesn't say. */
+function answerRole(a: AgentState | undefined): HTMLElement | null {
+  return a ? h("span", { class: "answer-role" }, a.role === "sous" ? "Concierge" : "Agent") : null;
 }
 
 /** What the chat knows of a project's beads, for a one-reading card. */

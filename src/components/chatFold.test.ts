@@ -87,3 +87,13 @@ it("opens the fold that holds a message asked for from elsewhere", async () => {
   const el = draw();
   expect(el.querySelector('[data-msg="a#1"]')!.closest<HTMLDetailsElement>("details.chat-fold")!.open).toBe(true);
 });
+
+it("labels an answer by who in the roster gave it, and not at all when the roster doesn't say", async () => {
+  const toCook = { ...asked("c", 1, "Fix the footer"), cook: "cx-g", label: "cx-g" };
+  const toGone = { ...asked("d", 2, "Fix the header"), cook: "old-agent", label: "old-agent" };
+  const { draw } = await setup([toCook, answer("c", 3, "Fixed."), toGone, answer("d", 4, "Fixed too.")]);
+  app.state.status.set("p", { kitchen_id: "k", agents: [lead, { name: "cx-g", role: "cook", backend: "codex", state: "idle", active: null }] });
+  const el = draw();
+  expect(el.querySelector('[data-msg="c#0"] .answer-role')!.textContent).toBe("Agent");
+  expect(el.querySelector('[data-msg="d#0"] .answer-role')).toBeNull();
+});
