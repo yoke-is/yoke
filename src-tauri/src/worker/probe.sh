@@ -13,7 +13,13 @@ for t in codex rustc node kitchen tmux claude; do
   # Ready means the tool runs here, not only that its name is on PATH: a leftover shim whose
   # program is gone is found but fails. The kitchen was checked above, as the app's own.
   case "$t" in node) node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)' >/dev/null 2>&1 ;; tmux) tmux -V >/dev/null 2>&1 ;; kitchen) [ "$kitchen_ls" = 1 ] ;; *) "$t" --version >/dev/null 2>&1 ;; esac
-  if [ "$?" -eq 0 ]; then printf '%s=1\n' "$t"; else printf '%s=0\n' "$t"; fi
+  if [ "$?" -eq 0 ]; then printf '%s=1\n' "$t"; else printf '%s=0\n' "$t"; continue; fi
+  # Whether the copy that runs is the one setup installed for Yoke, or the shim it put in ~/.local/bin.
+  # The kitchen that runs is the app's own, wherever PATH points.
+  if [ "$t" = kitchen ]; then at=$yoke_kitchen; else at=$(command -v "$t"); fi
+  case "$at" in "$root"/*) printf '%s_for_yoke=1\n' "$t" ;; *)
+    if [ "$at" = "$HOME/.local/bin/$t" ] && sed -n 2p "$at" 2>/dev/null | grep -qx '# Yoke worker tool shim'; then printf '%s_for_yoke=1\n' "$t"; fi ;;
+  esac
 done
 [ ! -d "$folder" ] || printf 'folder_real=%s\n' "$(cd "$folder" && pwd -P)"
 [ -d "$folder" ] && printf 'folder=1\n' || printf 'folder=0\n'

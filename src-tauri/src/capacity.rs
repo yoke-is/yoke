@@ -30,7 +30,7 @@ pub struct Estimate {
 }
 
 /// The probe's four numbers: logical cores, memory bytes, free memory % and idle CPU %.
-fn sample(text: &str) -> Option<[f64; 4]> {
+pub(crate) fn sample(text: &str) -> Option<[f64; 4]> {
     let values: Vec<f64> = text
         .split_whitespace()
         .map(str::parse)
@@ -50,7 +50,7 @@ fn sample(text: &str) -> Option<[f64; 4]> {
     Some([cores, bytes, memory, idle])
 }
 
-fn estimate(text: &str) -> Option<u32> {
+pub(crate) fn estimate(text: &str) -> Option<u32> {
     let [cores, bytes, memory, idle] = sample(text)?;
     // Reserve 20% memory headroom and 15% CPU. Budget 2 GiB and 1/4 core per
     // interactive agent; multi-core builds still use the separate build-slot gate.

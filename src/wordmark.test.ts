@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 // Every drawing of the "yoke" wordmark: the app's lockups and the README's dark-background copy.
@@ -17,5 +17,12 @@ describe("wordmark", () => {
     const amber = strokeOf(svg, RAKE_BAR);
     expect(amber).toBe("#FFB200");
     expect(strokeOf(svg, O)).toBe(amber);
+  });
+
+  it("every brand kit file with the letters draws its o in the rake's amber", () => {
+    const brand = new URL("../docs/brand/", import.meta.url);
+    const files = ["wordmark", "lockup", "lockup-line"].flatMap((mark) => ["light", "dark"].map((bg) => `yoke-${mark}-on-${bg}.svg`));
+    expect(readdirSync(brand)).toEqual(expect.arrayContaining(files));
+    for (const file of files) expect(strokeOf(readFileSync(new URL(file, brand), "utf8"), O), file).toBe("#FFB200");
   });
 });
