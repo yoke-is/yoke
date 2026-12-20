@@ -2107,6 +2107,12 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         pull_busy_for(ready, taken, broken, ticket_fails, if busy { 3 } else { 0 })
     }
 
+    /// How long the stand-in's hung sync sleeps: a duration of this test process's own, so a
+    /// check for its sleep can't find one that another checkout's run of the test left.
+    fn hang() -> String {
+        format!("37.{}", std::process::id())
+    }
+
     /// `pull`, on a Mac whose CPU reads 95% busy for its first `busy_checks` room checks and
     /// 10% after. The checks are `YOKE_ROOM_WAIT_S=0` apart.
     fn pull_busy_for(
@@ -2123,13 +2129,14 @@ for _ in 1 2 3; do echo \"CPU usage: 5.0% user, 5.0% sys, $idle idle\"; done; }}
 df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \"/dev/disk3s5 1 1 ${{DF_KIB:-104857600}} 84% /\"; }}; \
 bd() {{ case \"$1 $2\" in 'list --limit') echo '[]'; return;; 'ready --unassigned') echo \"ready $*\" >&2; printf '%s' '{ready}' | jq -c --arg x \"$4\" '($x | split(\",\")) as $s | map(select(any(.labels[]?; IN($s[])) | not))'; return;; \
 'where ') return 1;; show\\ *) [ '{broken}' = show ] && return 1; case \" {taken} \" in *\" $2 \"*) echo '{{\"assignee\":\"wren\"}}';; *) echo '[{{}}]';; esac; return;; esac; \
-echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep 37; \
+echo \"bd $*\" >> \"$BD_LOG\"; [ \"$1\" = dolt ] && [ '{broken}' = slow ] && sleep {hang}; \
 [ \"$1\" = dolt ] && [ '{broken}' = \"once $2\" ] && [ $(grep -c \"^bd dolt $2\" \"$BD_LOG\") = 1 ] && {{ echo 'database is locked by another dolt process' >&2; return 1; }}; \
 [ \"$1\" = dolt ] && [ '{broken}' = hint ] && {{ printf 'Error: push rejected: non-fast-forward\\nhint: ensure non-interactive auth is configured for GCM\\n\\n' >&2; return 1; }}; [ \"$1\" = dolt ] && case '{broken}' in dolt|\"dolt $2\") true;; *) false;; esac && {{ echo 'merge conflicts in issues require operator resolution' >&2; return 1; }}; case \" {taken} \" in *\" $4 \"*) [ \"$5\" = --claim ] && {{ echo 'refused'; return 1; }};; esac; \
 [ \"$4\" = '{broken}' ] && [ \"$5\" = --claim ] && {{ echo 'database locked'; return 1; }}; \
 [ '{broken}' = release ] && [ \"$5\" = --assignee ] && return 1; return 0; }}; \
 kitchen() {{ echo kitchen-ticket >> \"$BD_LOG\"; {ticket}; }}",
-            ticket = if ticket_fails { "return 1" } else { "printf '<%s>' \"$@\"; echo" }
+            ticket = if ticket_fails { "return 1" } else { "printf '<%s>' \"$@\"; echo" },
+            hang = hang()
         );
         let log = tempfile::NamedTempFile::new().unwrap();
         let tops = tempfile::NamedTempFile::new().unwrap();
@@ -2210,6 +2217,21 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
 
     #[test]
     fn a_hung_tracker_sync_is_cut_off_and_the_pull_goes_on() {
+        // Another checkout running this test at the same moment has its own stand-in sleep. It is
+        // ended when the test ends, passed or not.
+        struct Ended(std::process::Child);
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let _theirs = Ended(
+            std::process::Command::new("sleep")
+                .arg("37")
+                .spawn()
+                .unwrap(),
+        );
         let start = std::time::Instant::now();
         let (code, out) = pull(READY, "", "slow", false, false);
         assert_eq!(code, 0, "{out}");
@@ -2224,7 +2246,7 @@ bd --actor nova update x-1 --assignee  --status open\nbd dolt push --remote orig
         // The cut-off sync's children went with it: the stand-in's sleep isn't left running.
         std::thread::sleep(std::time::Duration::from_secs(3));
         let left = std::process::Command::new("pgrep")
-            .args(["-f", "^sleep 37$"])
+            .args(["-f", &format!("^sleep {}$", hang().replace('.', "\\."))])
             .output()
             .unwrap();
         assert!(
