@@ -1,16 +1,14 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardView, POLL_MS, stopBoard } from "./board";
-import { beads, room } from "./boardTestFixtures";
+import { beads, room, hostProject as host } from "./boardTestFixtures";
 import type { Bead } from "./boardLogic";
-import type { Project } from "./logic";
 
 afterEach(() => {
   stopBoard();
   vi.useRealTimers();
 });
 
-const host: Project = { id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
 
 /** A host backend that answers `beads_list` with a version, and only the version to a caller holding it. */
 function versioned(list: Bead[]) {

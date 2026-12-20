@@ -36,9 +36,8 @@ vi.mock("./components/dialogs", () => dialogs);
 const picked = vi.hoisted(() => ({ next: [] as (string | null)[] }));
 
 import { boardView, landOn, openBead, stopBoard } from "./board";
-import type { Project } from "./logic";
+import { hostProject as proj } from "./boardTestFixtures";
 
-const proj: Project = { id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
 const bead = (id: string, issue_type: string) => ({
   id, title: `Bead ${id}`, description: "", status: "open", issue_type, priority: 2, assignee: null,
   labels: [] as string[], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null,
