@@ -427,6 +427,10 @@ pub struct Room {
     /// are sent here from there (`Rooms::move_room`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_from: Option<MovedFrom>,
+    /// The project's name as last kept on the relay (`HostRoom::name_due`), so the web app lists
+    /// a project still on this Mac by name. None until it is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name_sent: Option<String>,
     /// Each private channel's keys, by channel id (`HostRoom::channel_keys`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     channel_keys: BTreeMap<String, ChannelKeys>,
@@ -530,6 +534,7 @@ impl Room {
         r.channel_told.clear();
         // The new relay has recorded no removals: they're sent to it (`resend_removals`).
         r.recorded.clear();
+        r.name_sent = None;
         r
     }
 
@@ -731,6 +736,10 @@ pub trait Sous {
     fn front_desk(&self) -> Option<String> {
         None
     }
+    /// The project's name as the host sees it; None when it can't be read.
+    fn project_name(&self) -> Option<String> {
+        None
+    }
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
     fn beads(&self) -> Result<serde_json::Value, String>;
@@ -893,6 +902,10 @@ pub trait Members {
     /// The same relay's secret-link routes, where it has them.
     fn links(&self) -> Option<&dyn Links> {
         None
+    }
+    /// Have the relay keep `name` as the project's name, so the web app can list it by name.
+    fn set_name(&self, _name: &str) -> Result<(), String> {
+        Err("this relay can't keep the project's name".into())
     }
 }
 
@@ -4496,6 +4509,20 @@ impl HostRoom {
         }
     }
 
+    /// The project's name, as the relay should keep it, while that isn't the one last sent.
+    pub fn name_due(&self, name: &str) -> Option<String> {
+        let name = crate::chat::display_name(name);
+        (!name.is_empty() && self.room.name_sent.as_deref() != Some(name.as_str())).then_some(name)
+    }
+
+    /// Record that the relay keeps `name` as the project's name.
+    pub fn name_kept(&mut self, name: String) {
+        self.room.name_sent = Some(name);
+        if let Err(e) = self.save() {
+            eprintln!("yoke: saving the room after sending its name: {e}");
+        }
+    }
+
     /// How many thread events were already broadcast.
     pub fn shown(&self) -> usize {
         self.room.shown
@@ -5169,6 +5196,9 @@ impl Sous for AppSous<'_> {
     ) -> Result<Event, String> {
         self.send_in_room(Some("sous"), text, None, author, message)
     }
+    fn project_name(&self) -> Option<String> {
+        self.project().ok().map(|p| p.name)
+    }
     fn front_desk(&self) -> Option<String> {
         self.bridge.front_desk(&self.project().ok()?)
     }
@@ -5614,6 +5644,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         announcement: None,
         epoch_told: BTreeMap::new(),
         moved_from: None,
+        name_sent: None,
         channel_keys: BTreeMap::new(),
         channel_told: BTreeMap::new(),
         channel_readers: BTreeSet::new(),
@@ -5821,9 +5852,14 @@ pub(crate) mod tests {
         pub asked: RefCell<Vec<Vec<String>>>,
         /// How long reading one task's comments takes.
         pub read_takes: std::cell::Cell<std::time::Duration>,
+        /// Set: the project's name.
+        pub name: RefCell<Option<String>>,
     }
 
     impl Sous for FakeSous {
+        fn project_name(&self) -> Option<String> {
+            self.name.borrow().clone()
+        }
         fn asks(&self, tasks: &[String]) -> BTreeMap<String, Option<Vec<String>>> {
             self.asked.borrow_mut().push(tasks.to_vec());
             std::thread::sleep(self.read_takes.get() * tasks.len() as u32);
@@ -11450,6 +11486,8 @@ pub(crate) mod tests {
         pub marked: RefCell<Vec<(String, JoinStatus)>>,
         pub dropped: RefCell<Vec<String>>,
         pub refuse_marks: bool,
+        /// Each name the host's app had it keep for the project.
+        pub named: RefCell<Vec<String>>,
     }
 
     impl Members for Asking {
@@ -11477,6 +11515,13 @@ pub(crate) mod tests {
                 return Err("relay error".into());
             }
             self.marked.borrow_mut().push((member.into(), status));
+            Ok(())
+        }
+        fn set_name(&self, name: &str) -> Result<(), String> {
+            if self.refuse_marks {
+                return Err("relay error".into());
+            }
+            self.named.borrow_mut().push(name.into());
             Ok(())
         }
     }

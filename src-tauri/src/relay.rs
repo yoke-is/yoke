@@ -920,6 +920,19 @@ impl Members for Api {
             .map_err(|e| e.to_string())?;
         Ok(r.requests)
     }
+    /// `PATCH /api/projects/<room>/name`, which only the room's creator may make. Read from the
+    /// room's connection loop: a short wait, so pings and presence keep going.
+    fn set_name(&self, name: &str) -> Result<(), String> {
+        let url = self.url.replacen("/api/rooms/", "/api/projects/", 1);
+        ureq::AgentBuilder::new()
+            .timeout(JOIN_REQUESTS_WAIT)
+            .build()
+            .request("PATCH", &format!("{url}/name"))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "id": crate::store::new_id(), "name": name }))
+            .map(|_| ())
+            .map_err(identity)
+    }
     fn set_join_request(
         &self,
         member: &str,
@@ -1165,6 +1178,19 @@ pub(crate) fn poll_requests(room: &Mutex<HostRoom>, members: &dyn Members, chang
     }
 }
 
+/// Have the relay keep the project's name when it isn't the one last sent, so the web app lists a
+/// project still on this Mac by name. A failed send is tried again at the next poll.
+pub(crate) fn send_name(room: &Mutex<HostRoom>, sous: &dyn Sous, members: &dyn Members) {
+    let lock = || room.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(name) = sous.project_name().and_then(|n| lock().name_due(&n)) else {
+        return;
+    };
+    match members.set_name(&name) {
+        Ok(()) => lock().name_kept(name),
+        Err(e) => eprintln!("yoke: keeping the project's name on the relay: {e}"),
+    }
+}
+
 pub(crate) type Socket = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
 
 /// The `since` a one-shot connection asks with, so the relay replays nothing: the largest
@@ -1374,6 +1400,7 @@ fn session(
         if greeted && polled.elapsed() >= JOIN_REQUESTS_EVERY {
             polled = Instant::now();
             poll_requests(room, members, changed);
+            send_name(room, sous, members);
         }
         if greeted && resnapped.elapsed() >= RESNAPSHOT_EVERY {
             resnapped = Instant::now();
@@ -1561,6 +1588,61 @@ mod tests {
         assert!(api
             .set_join_request("not a user", JoinStatus::Open)
             .is_err());
+    }
+
+    #[test]
+    fn the_projects_name_goes_to_its_project_route_as_its_creator() {
+        let (base, rx) = reply_each(vec![
+            json_reply("200 OK", r#"{"seq":1}"#),
+            json_reply("403 Forbidden", r#"{"error":"owner_only"}"#),
+        ]);
+        let room = crate::room::new_room("P", &base, "r1", "org_1", 0);
+        let token: Token = std::sync::Arc::new(|| Ok("fake-clerk-token".into()));
+        let api = Api::with_token(&room, token);
+        assert_eq!(api.set_name("Launch plan"), Ok(()));
+        assert_eq!(rx.recv().unwrap(), "PATCH /api/projects/r1/name HTTP/1.1");
+        assert!(api.set_name("Launch plan").is_err());
+    }
+
+    #[test]
+    fn the_relay_is_told_the_projects_name_once_and_again_when_it_changes() {
+        use crate::room::tests::Asking;
+        let d = tempfile::tempdir().unwrap();
+        let room = Mutex::new(host_room(d.path()));
+        let sous = FakeSous::default();
+        let relay = Asking::default();
+        // No name read: nothing goes.
+        send_name(&room, &sous, &relay);
+        assert!(relay.named.borrow().is_empty());
+        *sous.name.borrow_mut() = Some("Launch plan".into());
+        send_name(&room, &sous, &relay);
+        send_name(&room, &sous, &relay);
+        assert_eq!(*relay.named.borrow(), ["Launch plan"]);
+        // Kept with the room, so the app's next launch doesn't send it again.
+        let again = Mutex::new(crate::room::HostRoom::load(d.path(), "P").unwrap().unwrap());
+        send_name(&again, &sous, &relay);
+        assert_eq!(*relay.named.borrow(), ["Launch plan"]);
+        // A failed send is tried again at the next poll.
+        *sous.name.borrow_mut() = Some("Launch plan v2".into());
+        let down = Asking {
+            refuse_marks: true,
+            ..Default::default()
+        };
+        send_name(&room, &sous, &down);
+        send_name(&room, &sous, &relay);
+        assert_eq!(*relay.named.borrow(), ["Launch plan", "Launch plan v2"]);
+        // A room moved to another relay tells that relay too.
+        let moved =
+            room.lock()
+                .unwrap()
+                .room
+                .moved_to("https://other.test", "r2", "org_1", "user_h", 0);
+        let moved = Mutex::new(crate::room::HostRoom::new(d.path(), moved).unwrap());
+        send_name(&moved, &sous, &relay);
+        assert_eq!(
+            *relay.named.borrow(),
+            ["Launch plan", "Launch plan v2", "Launch plan v2"]
+        );
     }
 
     #[test]

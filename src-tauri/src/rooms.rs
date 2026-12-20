@@ -1486,6 +1486,9 @@ impl room::Members for JoinRooms {
     fn links(&self) -> Option<&dyn room::Links> {
         room::Members::links(&self.own)
     }
+    fn set_name(&self, name: &str) -> Result<(), String> {
+        room::Members::set_name(&self.own, name)
+    }
     /// Both rooms' requests, oldest first; someone who asked in both shows once, as the project
     /// room has them. A failed read of the project room keeps the last list; of the links room,
     /// its last requests, so a links room that stays unreadable can't hold up the project's own.
