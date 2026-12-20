@@ -136,12 +136,12 @@
 /* Needs you: the amber box, and Approve. */
 .demo-needs-you { --still: -2.6s; padding: 0; }
 .demo-scene .board-view .drawer { position: static; width: auto; height: 100%; overflow: hidden; border: 0; box-shadow: none; padding: 14px 16px; }
-.demo-scene .unblock-actions > span { padding: 4px 10px; border: 1px solid var(--b-line, #d9d6cc); border-radius: 6px; font-size: 12.5px; }
+.demo-scene .unblock-actions > span { padding: 4px 10px; background: var(--ink); color: var(--white); border-radius: 6px; font-size: 12.5px; }
 .demo-needs-you .unblock { animation: demo-approve-box 6s infinite; }
 .demo-needs-you .demo-approve { animation: demo-approve-press 6s steps(1) infinite; }
 .demo-needs-you .demo-approved { margin: 0; color: var(--muted); opacity: 0; animation: demo-approved 6s infinite; }
 .demo-needs-you .demo-pointer { animation: demo-approve-pointer 6s infinite; }
-@keyframes demo-approve-press { 0% { background: var(--ink); } 44% { background: #3a382f; } 50% { background: var(--ink); } }
+@keyframes demo-approve-press { 0% { background: var(--amber); } 44% { background: var(--amber-strong); } 50% { background: var(--amber); } }
 @keyframes demo-approve-box { 0%, 50% { opacity: 1; } 58%, 90% { opacity: 0.3; } 100% { opacity: 1; } }
 @keyframes demo-approved { 0%, 52% { opacity: 0; } 60%, 90% { opacity: 1; } 100% { opacity: 0; } }
 @keyframes demo-approve-pointer {

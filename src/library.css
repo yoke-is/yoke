@@ -20,10 +20,9 @@
 .library .lib-search { flex: 1; min-width: 0; border: 0; outline: 0; background: none; }
 
 .library .lib-adders { display: flex; flex-wrap: wrap; gap: 6px; }
-.library .lib-add { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); }
-.library .lib-add:hover { background: var(--side-hover); }
-.library .lib-add[aria-expanded="true"] { background: var(--side-sel); }
-.library .lib-add.primary { background: var(--ink); border-color: var(--ink); color: var(--white); }
+.library .lib-add { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); }
+.library .lib-add:is(:hover, [aria-expanded="true"]) { background: var(--ink-2); }
+.library .lib-add.primary { background: var(--amber); color: var(--ink); }
 
 .library .lib-panel { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); }
 .library .lib-panel-row { flex-direction: row; align-items: center; flex-wrap: wrap; }
@@ -32,8 +31,8 @@
 .library .lib-url { flex: 1; min-width: 200px; }
 .library .lib-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .library .lib-memory-disclosure { margin: 0; }
-.library .lib-btn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); }
-.library .lib-btn.primary { background: var(--ink); border-color: var(--ink); color: var(--white); }
+.library .lib-btn { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); }
+.library .lib-btn.primary { background: var(--amber); color: var(--ink); }
 .library .lib-rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ink); }
 .library .lib-rec-time { font-variant-numeric: tabular-nums; }
 .library .lib-take { height: 32px; }

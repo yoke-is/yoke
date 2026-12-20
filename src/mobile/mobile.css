@@ -43,12 +43,11 @@ html.scanning, html.scanning body { background: transparent; }
 .scan { display: flex; flex-direction: column; align-items: center; justify-content: space-between; height: 100%; padding: calc(env(safe-area-inset-top) + 24px) 20px calc(env(safe-area-inset-bottom) + 24px); }
 .scan-hint { margin: 0; padding: 8px 12px; border-radius: 6px; background: var(--ink); color: var(--white); font-size: 15px; }
 .scan-frame { width: 240px; height: 240px; border: 3px solid var(--amber); border-radius: 8px; }
-.scan-cancel { min-height: 44px; padding: 0 24px; border-radius: 6px; background: var(--white); font-weight: 600; }
+.scan-cancel { min-height: 44px; padding: 0 24px; border-radius: 6px; background: var(--ink); color: var(--white); font-weight: 600; }
 /* Stop: in the header on every tab; its question and the Mac's answer show under the link line. */
 .head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.stop-button { min-height: 36px; padding: 0 14px; border-radius: 6px; border: 1px solid var(--ink); font-weight: 600; font-size: 15px; }
+.stop-button { min-height: 36px; padding: 0 14px; border-radius: 6px; background: var(--ink); color: var(--white); font-weight: 600; font-size: 15px; }
 .stop-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; padding: 10px 12px; border-radius: 6px; background: var(--side); }
 .stop-bar p { margin: 0; flex-basis: 100%; font-size: 15px; }
 .stop-bar.danger p { color: var(--danger); }
-.stop-bar .stop-button { background: var(--ink); color: var(--white); }
 .stop-cancel { min-height: 36px; padding: 0 14px; font-weight: 600; font-size: 15px; }
