@@ -55,6 +55,19 @@ try {
     assert.equal(fit.nameCut, false, `name cut at ${width}px`);
     assert.ok(fit.oneLine, `role wraps at ${width}px: ${fit.role}`);
   }
+  // The agent's line starts with a monitor icon, level with its first line; the icon opens its live view.
+  const peek = open.locator('.peek');
+  await peek.locator('.preview .line').first().waitFor();
+  const at = await peek.evaluate((p) => {
+    const [i, l] = ['.icon', '.preview .line'].map((s) => p.querySelector(s).getBoundingClientRect());
+    return { gap: l.left - i.right, off: (i.top + i.bottom) / 2 - (l.top + l.bottom) / 2, line: p.innerText };
+  });
+  assert.ok(at.gap >= 3 && at.gap <= 10, `icon ${at.gap}px left of the line`);
+  assert.ok(Math.abs(at.off) <= 1.5, `icon ${at.off}px off the line's middle`);
+  await panel.screenshot({ path: `${out}/agents-live-line.png` });
+  await peek.locator('.icon').click();
+  await page.locator('.live-view:not(.entering)').waitFor();
+  await page.screenshot({ path: `${out}/agents-live-view.png` });
   console.log(JSON.stringify({ agents: n, closedHeights: heights.map(Math.round), held, opened: name }));
   assert.deepEqual(errors, []);
 } finally {
