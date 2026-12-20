@@ -30,14 +30,21 @@ pub(crate) fn text(project: &Project, me: &str, leads: &[&Project]) -> String {
          machine: a new name each time, written as <name>.md.tmp and then renamed. This holds \
          for a ticket that reached you straight from another agent too."
     );
-    if !leads.is_empty() {
-        let handles: Vec<String> = (leads.iter())
-            .map(|p| format!("@{} ({})", crate::chat::project_handle(&p.name), p.name))
-            .collect();
+    // A handle two projects share reaches neither, and an empty one reaches nobody.
+    let handle = |p: &&Project| crate::chat::project_handle(&p.name);
+    let handles: Vec<String> = (leads.iter())
+        .filter(|p| {
+            let h = handle(p);
+            !h.is_empty() && leads.iter().filter(|q| handle(q) == h).count() == 1
+        })
+        .map(|p| format!("@{} ({})", handle(p), p.name))
+        .collect();
+    if !handles.is_empty() {
+        let from = serde_json::to_string(me).unwrap_or_default();
         text.push_str(&format!(
             " To answer the Concierge of another project, {}, write a file the same way whose \
              first line is <!-- yoke:agent-chat --> and whose second is \
-             {{\"from\":\"{me}\",\"text\":\"@handle your message\"}}, with that project's \
+             {{\"from\":{from},\"text\":\"@handle your message\"}}, with that project's \
              handle in place of @handle; it reaches that Concierge's own thread.",
             handles.join(", ")
         ));
@@ -47,13 +54,16 @@ pub(crate) fn text(project: &Project, me: &str, leads: &[&Project]) -> String {
 }
 
 /// Brief `project`'s Concierge if its current engine hasn't been. True when a ticket went out.
-/// A ticket refused before it was queued is tried at the next look; one that may have gone
-/// counts as sent, so the Concierge is never told twice.
+/// A ticket that wasn't queued is tried at the next look; one that may have gone counts as
+/// sent, so the Concierge is never told twice. One brief runs at a time, so the loop and worker
+/// setup never both send one, nor write over each other's entry.
 pub(crate) fn brief(
     bridge: &KitchenBridge,
     project: &Project,
     stopped: &dyn Fn() -> bool,
 ) -> Result<bool> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     if stopped() {
         return Ok(false);
     }
@@ -85,7 +95,8 @@ pub(crate) fn brief(
             ));
             Ok(true)
         }
-        Err(e @ (BridgeError::NotDelivered(_) | BridgeError::Invalid(_))) => {
+        Err(e @ BridgeError::Unconfirmed(_)) => Err(e),
+        Err(e) => {
             match before {
                 Some(old) => briefed.insert(project.id.clone(), old),
                 None => briefed.remove(&project.id),
@@ -93,7 +104,6 @@ pub(crate) fn brief(
             write_json(&path, &briefed)?;
             Err(e)
         }
-        Err(e) => Err(e),
     }
 }
 
@@ -200,6 +210,36 @@ mod tests {
             !brief(&rig.bridge, &other, &|| false).unwrap(),
             "may have gone: never again"
         );
+        // Every attempt runs `kitchen ticket`, the refused one included: refused, sent, and
+        // the one that may have gone.
         assert_eq!(tickets(&rig).len(), 3);
+    }
+
+    #[test]
+    fn only_a_handle_that_reaches_one_project_is_named() {
+        let rig = crate::bridge::tests::Rig::new();
+        let template = rig.project("box", "chef", "/");
+        let p = |id: &str, name: &str| Project {
+            id: id.into(),
+            name: name.into(),
+            ..template.clone()
+        };
+        let (me, a, b, none, lead) = (
+            p("m", "Mini"),
+            p("a", "Web App"),
+            p("b", "web-app"),
+            p("n", "!!!"),
+            p("l", "Yoke"),
+        );
+        let words = text(&me, "sous \"2\"", &[&a, &b, &none, &lead]);
+        assert!(
+            words.contains(" another project, @yoke (Yoke), write a file "),
+            "{words}"
+        );
+        assert!(
+            words.contains(r#"{"from":"sous \"2\"","text":"@handle your message"}"#),
+            "{words}"
+        );
+        assert!(!text(&me, "sous", &[&a, &b, &none]).contains("another project"));
     }
 }
