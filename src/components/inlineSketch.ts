@@ -51,6 +51,8 @@ class Sketch {
       this.revision++;
       this.persist();
     });
+    // Leaving the title without saving lets Enter go back to ending a rename.
+    this.name.addEventListener("blur", () => { this.naming = false; this.root.classList.remove("naming"); });
     this.name.addEventListener("keydown", e => {
       if (e.key !== "Enter" || e.isComposing) return;
       e.preventDefault();
@@ -59,9 +61,10 @@ class Sketch {
     void this.start();
   }
 
-  /** Saving a draft takes a name: an unnamed sketch asks for one in its title first. */
+  /** Saving a draft takes a name: an unnamed sketch asks for one in its title first. A canvas still
+   *  opening, or one that couldn't open, has nothing to save yet, so it just hides. */
   private saveAsDraft() {
-    if (!this.name.value.trim()) {
+    if (this.editor && !this.name.value.trim()) {
       this.naming = true;
       this.root.classList.add("naming");
       this.status.textContent = "Name this sketch to save it as a draft.";

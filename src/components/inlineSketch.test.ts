@@ -83,3 +83,16 @@ it("attaches again under a name changed after attaching",async()=>{
  button(root,"Attach sketch").click();await flush();
  expect(r.io.attach).toHaveBeenCalledTimes(2);expect(vi.mocked(r.io.attach).mock.calls[1][0]).toEqual({scene:scene("first"),note:"",name:"Wider header"});
 });
+it("hides without asking for a name while the canvas is still opening",async()=>{
+ const r=rig();let release:()=>void=()=>{};r.io.load=vi.fn(()=>new Promise<SketchDraft|null>(resolve=>{release=()=>resolve(null);}));
+ openInlineSketch("p1",r.io);await flush();const root=inlineSketch("p1")!;document.body.replaceChildren(root);
+ button(root,"Save as draft").click();
+ expect(inlineSketch("p1")).toBeNull();expect(root.classList.contains("naming")).toBe(false);release();await flush();
+});
+it("leaving the title after Save as draft asked for a name lets Enter only end a rename again",async()=>{
+ const r=rig();const root=await r.open();r.edit("first");const name=field(root,"Sketch name");
+ button(root,"Save as draft").click();expect(document.activeElement).toBe(name);
+ name.value="Wider header";name.dispatchEvent(new Event("input"));name.blur();
+ name.focus();name.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));await flush();
+ expect(inlineSketch("p1")).toBe(root);
+});
