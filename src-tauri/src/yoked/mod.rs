@@ -295,10 +295,7 @@ fn stop_agent(shared: &Arc<Shared>, id: &str) -> (State, String) {
     if ended {
         (State::Done, name.to_string())
     } else {
-        (
-            State::Failed,
-            format!("{name}: some of its processes didn't end"),
-        )
+        (State::Failed, contract::STILL_RUNNING.into())
     }
 }
 
