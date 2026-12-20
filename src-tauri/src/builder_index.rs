@@ -184,9 +184,20 @@ pub fn record_consent(config: &mut Config, has_key: bool, now: i64) -> bool {
     false
 }
 
-/// What Settings shows: the username, and whether a key is saved, never the key itself.
+/// What Settings shows: the username, and whether a key is saved, never the key itself. The
+/// Keychain is asked only once the person has started (the switch on or a username saved).
 pub fn view(config: &Config, keys: &dyn Keys) -> (Option<String>, bool, Option<&'static str>) {
-    let has_key = keys.exists().unwrap_or(false);
+    let asked = if config.builder_index || has_username(config) {
+        keys.exists()
+    } else {
+        Ok(false)
+    };
+    let Ok(has_key) = asked else {
+        let waiting = config
+            .builder_index
+            .then_some("Yoke couldn't read the Keychain to check your Builder Index API key.");
+        return (config.builder_index_username.clone(), false, waiting);
+    };
     let waiting = match gate(
         config.builder_index,
         config.builder_index_consented_at.is_some(),
@@ -345,5 +356,28 @@ pub mod tests {
         assert!(has_key);
         assert_eq!(waiting, Some(Skip::NoConsent.as_str()));
         assert_eq!(view(&Config::default(), &keys).2, None, "off says nothing");
+    }
+
+    #[test]
+    fn the_view_says_when_the_keychain_cant_be_read_and_leaves_it_alone_until_started() {
+        let broken = Fake {
+            broken: true,
+            ..Fake::default()
+        };
+        // Never started: the Keychain isn't asked, so neither a broken one nor a leftover key shows.
+        assert_eq!(view(&Config::default(), &broken), (None, false, None));
+        let leftover = Fake::default();
+        leftover.set("bi_fake_leftover").unwrap();
+        assert_eq!(view(&Config::default(), &leftover), (None, false, None));
+        let c = Config {
+            builder_index: true,
+            builder_index_consented_at: Some(1),
+            builder_index_username: Some("ada".into()),
+            ..Config::default()
+        };
+        assert_eq!(
+            view(&c, &broken).2,
+            Some("Yoke couldn't read the Keychain to check your Builder Index API key.")
+        );
     }
 }

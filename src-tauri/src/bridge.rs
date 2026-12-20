@@ -6448,6 +6448,14 @@ esac
         bridge.set_builder_index(true, &keys).unwrap();
         assert_eq!(ready(), Ok(()));
 
+        // With the switch on and a key saved, saving another username is the person's own act
+        // that completes the set: consent is recorded for it.
+        bridge.set_builder_index_account("lin", "", &keys).unwrap();
+        let saved = bridge.store().load_config().unwrap();
+        assert_eq!(saved.builder_index_username.as_deref(), Some("lin"));
+        assert!(saved.builder_index_consented_at.is_some());
+        assert_eq!(ready(), Ok(()));
+
         // Saving while off gives no consent; the empty key field keeps the saved key.
         bridge.set_builder_index(false, &keys).unwrap();
         bridge
