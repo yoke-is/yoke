@@ -358,7 +358,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
     h("ul", { class: "inbox-items" }, ...items.map((x) => {
       const key = `${x.project.id} ${x.held.member} ${x.held.id}`;
       // The who column is cut short, so a new agent's name goes with the request's words.
-      const to = x.held.hire ? "a new agent" : heldTo(x.held);
+      const to = x.held.hire ? "a new agent" : x.held.offer ? "their own agent" : heldTo(x.held);
       const busy = answering.has(key);
       const approve = button("Approve", () => answerRequest(x, true), "btn primary");
       approve.title = `${approveTip(x.held)}, in ${x.project.name}`;
@@ -375,7 +375,7 @@ function requestsSection(all: HeldRequest[], f: InboxFilter): HTMLElement | null
         priorityIcon(null),
         h("span", { class: "inbox-project" }, x.project.name),
         h("span", { class: "inbox-who" }, `${x.who} → ${to}`),
-        h("span", { class: "inbox-request-text" }, x.held.hire ? `${x.held.text}. It would run on your Mac and your agent login.` : x.held.text, x.held.context ? h("pre", { class: "room-context" }, x.held.context) : null),
+        h("span", { class: "inbox-request-text" }, x.held.hire ? `${x.held.text}. It would run on your Mac and your agent login.` : x.held.offer ? `${x.held.text}. It runs on their Mac, on their login.` : x.held.text, x.held.context ? h("pre", { class: "room-context" }, x.held.context) : null),
         h("span", { class: "inbox-request-actions" }, since ? h("span", { class: "inbox-held-since muted", "data-held-at": String(x.held.held_at) }, since) : null, x.admitted ? null : h("span", { class: "muted" }, "Admit them first, in Share. "), approve, deny),
         why ? h("p", { class: "room-note", role: "alert" }, why) : null,
       );
