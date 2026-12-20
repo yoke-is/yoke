@@ -737,6 +737,11 @@ pub trait Sous {
     }
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
+    /// Whether the project moved to its server, which then carries its chat
+    /// (`project_chat`): the room shares none of its thread, so there is one copy of it.
+    fn on_server(&self) -> bool {
+        false
+    }
     fn beads(&self) -> Result<serde_json::Value, String>;
     /// `send` to `cook`, one of the project's agents other than its Concierge.
     fn send_to(
@@ -4973,6 +4978,12 @@ pub struct Gathered {
 }
 
 impl Gathered {
+    /// The thread events gathered to share with the room, if any.
+    #[cfg(test)]
+    pub(crate) fn events(&self) -> Option<&[Event]> {
+        self.events.as_deref()
+    }
+
     /// Make the images in events from `from` on smaller where an event is too big for a frame
     /// (`chat::shrink_images`). Slow, so it runs without the room locked; once `give_up` says
     /// so it stops, and what is still too big gets `fit_event`'s notice.
@@ -5006,10 +5017,12 @@ pub fn gather(
     snapshots: bool,
     due: &dyn Fn(&[crate::beads::Bead]) -> Vec<String>,
 ) -> Gathered {
+    // Read even for a project on its server: reading it collects the agents' replies.
     let events = sous
         .thread()
         .map_err(|e| eprintln!("yoke: reading the room's thread: {e}"))
-        .ok();
+        .ok()
+        .filter(|_| !sous.on_server());
     let mut snaps = Vec::new();
     let mut picks = None;
     let mut accountable = None;
@@ -5262,6 +5275,10 @@ impl Sous for AppSous<'_> {
             .poll(self.bridge, &self.project)
             .map(|p| p.events)
             .map_err(|e| e.to_string())
+    }
+    fn on_server(&self) -> bool {
+        self.project()
+            .is_ok_and(|p| crate::bd_mirror::kept_here(&p))
     }
     fn beads(&self) -> Result<serde_json::Value, String> {
         *self.read.lock().unwrap_or_else(|e| e.into_inner()) = None;
