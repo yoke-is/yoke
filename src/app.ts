@@ -10,7 +10,7 @@ import { SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
 import { toast } from "./components/toast";
 import { isGuestIn } from "./role";
-import { toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
+import { plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 
 export interface KitchenInfo {
   id: string;
@@ -380,7 +380,7 @@ export async function addProject(f: { name: string; folder: string; host: string
     void noteLatest(p.id);
     return null;
   } catch (e) {
-    if (!shown()) toast(`Couldn't add ${f.name}: ${(e as UiError).message}`);
+    if (!shown()) toast(`Couldn't add ${f.name}: ${plainWords(call, e, { from: "that Mac", failed: "Yoke couldn't set it up." })}`);
     return e as UiError;
   } finally {
     adding = false;

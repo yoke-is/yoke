@@ -145,6 +145,46 @@ export function toUiError(e: unknown): UiError {
   return { kind: "failed", message: String(e) };
 }
 
+/** Kinds whose message may be a tool's own text; every other kind is worded for the person. */
+const RAW_KINDS = ["failed", "store", "parse", "missing_tool", "unconfirmed", "io"];
+/** Marks of a tool's text: the prefixes `BridgeError` prints, a tool's name, an OS or parser error. */
+const TOOL_TEXT = /^(command failed|timed out|tool not found|unexpected output|not confirmed|can't reach [^ ]+):|\b(bd|ssh|gh|dolt|database|os error|line \d+)\b/i;
+
+/** Yoke's own sentence inside `e`, or null when its text is a tool's. */
+function ownWords(e: UiError): string | null {
+  if (!RAW_KINDS.includes(e.kind)) return e.message;
+  // Setting up a project's swarm words its failure, then sends it as a failed command.
+  const said = e.message.replace(/^settings: |^command failed: (?=Could not prepare this project's swarm\.)/, "");
+  return /^[^\n]*[.!?]$/.test(said) && !TOOL_TEXT.test(said) ? said : null;
+}
+
+/** What didn't answer (`from`), and what to say when there are no better words (`failed`). */
+export interface Refusal {
+  from?: string;
+  failed?: string;
+}
+
+/** Why something didn't happen, in plain words with the next step, for a toast, usually after
+ *  "Couldn't change task-x: ". Words Yoke wrote for the person are shown as they are; a tool's
+ *  own text (a command name, "database is locked") never is. */
+export function refusalWords(e: UiError, { from = "the task list", failed = `${from} didn't take it.` }: Refusal = {}): string {
+  if (e.kind === "timeout") return `${from} didn't answer in time. Try again in a moment.`;
+  if (e.kind === "unreachable") return `couldn't reach ${from}. Try again once it's reachable.`;
+  const own = ownWords(e);
+  if (own !== null) return own;
+  if (/\b(locked|busy)\b/i.test(e.message)) return `${from} is busy with another change. Try again in a moment.`;
+  return `${failed} Try again, and use Report a problem if it keeps happening.`;
+}
+
+/** `refusalWords` for a caught error; text it leaves out goes to the app's log through `call`. */
+export function plainWords(call: (cmd: string, args: Record<string, unknown>) => Promise<unknown>, e: unknown, says?: Refusal): string {
+  const raw = toUiError(e);
+  // A browser's own error (TypeError, a module that didn't load) is never worded for the person.
+  const words = refusalWords(e instanceof Error && e.name !== "Error" ? { kind: "failed", message: `${e.name}: ${e.message}`.replace(/[.!?]$/, "") } : raw, says);
+  if (!raw.message.endsWith(words)) void (async () => call("log_ui", { line: `a toast left out: ${raw.kind}: ${raw.message}` }))().catch(() => {});
+  return words;
+}
+
 export function isUnreachable(e: UiError): boolean {
   return e.kind === "unreachable" || e.kind === "timeout";
 }

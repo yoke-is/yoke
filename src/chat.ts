@@ -8,7 +8,7 @@ import { SOON } from "./renderSoon";
 import type { AgentRequestState } from "./agentRequestLogic";
 import { agentActionError, requestActions } from "./agentRequestLogic";
 import { threadPostError } from "./agentThreadLogic";
-import { isUnreachable, type Project, type UiError } from "./logic";
+import { isUnreachable, plainWords, type Project, type UiError } from "./logic";
 import { workOf } from "./workStateLogic";
 import { sizeOf, beadMark, citedMessages, columnOf, lightCounts, needsYou, readBeadsAnswer, type Bead, type BeadMark, type BeadsAnswer, type Column } from "./boardLogic";
 import { ONE_READING } from "./readingLogic";
@@ -580,7 +580,7 @@ export async function react(p: Project, target: string, emoji: string, on: boole
     render();
     return null;
   } catch (err) {
-    return `Couldn't save your reaction: ${(err as UiError).message}`;
+    return `Couldn't save your reaction: ${plainWords(call, err, { from: "Yoke", failed: "something went wrong." })}`;
   }
 }
 
