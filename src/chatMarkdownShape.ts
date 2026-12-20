@@ -23,6 +23,7 @@ const BLOCKS: [string, string][] = [
   ["hr", "hr"],
   ["ul", "ul"],
   ["ol", "ol"],
+  ["blockquote", "quote"],
   ["p", "p"],
 ];
 const INLINE: [string, string][] = [["strong", "strong"], ["em", "em"], ["code", "code"], ["a", "link"]];

@@ -1,5 +1,5 @@
 // A small, safe Markdown subset for chat messages: paragraphs, bullet and
-// numbered lists, tables, fenced code, headings (shown bold), bold, italic, inline
+// numbered lists, tables, fenced code, `>` quotes, headings (shown bold), bold, italic, inline
 // code, http(s) links and bare domains such as yoke.is. It produces a tree of plain strings, never HTML, so
 // the renderer only ever creates text nodes: markup in a message shows as text.
 
@@ -18,7 +18,9 @@ export type Block =
   | { kind: "ul"; items: Inline[][] }
   | { kind: "ol"; start: number; items: Inline[][] }
   /** `lang`: the fence's language tag (```sh), when it has one. */
-  | { kind: "code"; text: string; lang?: string };
+  | { kind: "code"; text: string; lang?: string }
+  /** Consecutive `>` lines, their markers taken off and read again as blocks of their own. */
+  | { kind: "quote"; blocks: Block[] };
 
 /** The URL if it is a plain http(s) one, else null: the same rules the backend opens by. */
 export function safeHref(href: string): string | null {
@@ -132,6 +134,41 @@ const FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
 const BULLET = /^\s*[-*+]\s+(.*)$/;
 const NUMBERED = /^\s*(\d{1,9})[.)]\s+(.*)$/;
+/** A quote line: up to three spaces, `>`, then a space before its words or nothing after it. A
+ *  `>` with anything else after it (`>= 5`, a `>>>` prompt) stays text. */
+const QUOTE = /^ {0,3}>(?: |$)/;
+/** Quotes in quotes past this depth stay as their `>` text. */
+const QUOTE_DEPTH = 8;
+
+/**
+ * Where `text`'s quote lines are, by offset: each run of consecutive `>` lines outside fenced code
+ * (`quote`, line breaks between its lines included, so the run draws as one piece), and each
+ * line's `>` marker with the space after it (`marker`).
+ */
+export function quoteRanges(text: string): { start: number; end: number; kind: "quote" | "marker" }[] {
+  const out: { start: number; end: number; kind: "quote" | "marker" }[] = [];
+  let fence: string | undefined;
+  let start = 0;
+  let run: { start: number; end: number } | null = null;
+  for (const line of text.split("\n")) {
+    const end = start + line.length;
+    const marker = !fence && QUOTE.exec(line);
+    if (fence) {
+      if (closesCodeFence(line, fence)) fence = undefined;
+    } else if (!marker) fence = codeFenceMarker(line);
+    if (marker) {
+      if (run) run.end = end;
+      else run = { start, end };
+      out.push({ start, end: start + marker[0].length, kind: "marker" });
+    } else if (run) {
+      out.push({ ...run, kind: "quote" });
+      run = null;
+    }
+    start = end + 1;
+  }
+  if (run) out.push({ ...run, kind: "quote" });
+  return out.sort((a, b) => a.start - b.start || (a.kind === "quote" ? -1 : 1));
+}
 
 /** The marker at the start of a fenced code line. */
 export function codeFenceMarker(line: string): string | undefined {
@@ -148,7 +185,7 @@ export type CodeRange = { start: number; end: number; kind: "tick" | "code" };
  * between, to the end when it never closes) and each inline code span, found in each paragraph the
  * way {@link parseInline} finds them: escapes skipped, a run of backticks closed by the next run of its length.
  */
-export function codeRanges(text: string): CodeRange[] {
+export function codeRanges(text: string, depth = 0): CodeRange[] {
   const out: CodeRange[] = [];
   const add = (start: number, end: number, kind: CodeRange["kind"]) => {
     if (end > start) out.push({ start, end, kind });
@@ -183,12 +220,41 @@ export function codeRanges(text: string): CodeRange[] {
     }
     para = null;
   };
+  const lines = text.split("\n");
   let start = 0;
-  for (const line of text.split("\n")) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
     const end = start + line.length;
     // A block's lines take their line breaks, so the block draws as one piece.
     const withBreak = Math.min(end + 1, text.length);
-    if (fence) {
+    if (!fence && depth < QUOTE_DEPTH && QUOTE.test(line)) {
+      // A quote's code is found as the sent message finds it, in its words without their markers,
+      // and each stretch is then put back where those words sit in the draft.
+      flush();
+      const parts: { from: number; at: number; length: number }[] = [];
+      let inner = "";
+      for (; i < lines.length && QUOTE.test(lines[i] ?? ""); i++) {
+        const quoted = lines[i] ?? "";
+        const marker = QUOTE.exec(quoted)?.[0].length ?? 0;
+        if (parts.length) inner += "\n";
+        parts.push({ from: inner.length, at: start + marker, length: quoted.length - marker });
+        inner += quoted.slice(marker);
+        start += quoted.length + 1;
+      }
+      // `start` is already past the quote: step back one line for the loop's own `i++`, and skip the
+      // loop's tail, which would advance `start` again.
+      i--;
+      for (const r of codeRanges(inner, depth + 1)) {
+        for (const [n, part] of parts.entries()) {
+          // A part's line break, when another line follows, is drawn with it.
+          const to = part.from + part.length + (n < parts.length - 1 ? 1 : 0);
+          const from = Math.max(r.start, part.from);
+          const until = Math.min(r.end, to);
+          if (until > from) add(part.at + from - part.from, part.at + until - part.from, r.kind);
+        }
+      }
+      continue;
+    } else if (fence) {
       const closes = closesCodeFence(line, fence);
       add(start, closes ? end : withBreak, closes ? "tick" : "code");
       if (closes) fence = undefined;
@@ -223,12 +289,12 @@ export function parseMarkdown(src: string): Block[] {
   const hit = parsed.get(src);
   if (hit) return hit;
   if (parsed.size > 500) parsed.clear();
-  const blocks = parseBlocks(src);
+  const blocks = parseBlocks(src, 0);
   parsed.set(src, blocks);
   return blocks;
 }
 
-function parseBlocks(src: string): Block[] {
+function parseBlocks(src: string, depth: number): Block[] {
   const lines = src.replace(/\r\n?/g, "\n").split("\n");
   const blocks: Block[] = [];
   let para: string[] = [];
@@ -258,11 +324,27 @@ function parseBlocks(src: string): Block[] {
       }
       continue;
     }
+    // A quote runs over consecutive `>` lines; the line after it, without one, is the person's own.
+    if (depth < QUOTE_DEPTH && QUOTE.test(line)) {
+      flushPara();
+      flushList();
+      const inner: string[] = [];
+      for (; i < lines.length && QUOTE.test(lines[i] ?? ""); i++) inner.push((lines[i] ?? "").replace(QUOTE, ""));
+      i--;
+      blocks.push({ kind: "quote", blocks: parseBlocks(inner.join("\n"), depth + 1) });
+      continue;
+    }
     // A host's thread names its images by reference (chatImages.ts), with their data URL's length.
     const image = /^!\[([^\]\n]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}|yoke-image:[A-Za-z0-9]+\.\d+\.\d+\.(\d+)(?:\.\d+\.\d+)?)\)$/.exec(line.trim());
     if (image) {
       flushPara();
       flushList();
+      // A quoted message's pictures aren't this message's own: they show by name, and only the
+      // message's own top-level images are counted, numbered and offered as media.
+      if (depth > 0) {
+        blocks.push({ kind: "p", inline: [{ kind: "text", text: image[1] ? `Picture: ${image[1]}` : "Picture" }] });
+        continue;
+      }
       blocks.push((image[3] ? Number(image[3]) : image[2].length) <= 6 * 1024 * 1024
         ? { kind: "image", alt: image[1], src: image[2] }
         : { kind: "p", inline: [{ kind: "text", text: "Image too large to display." }] });
@@ -275,7 +357,8 @@ function parseBlocks(src: string): Block[] {
       const marker = fence[1] ?? "```";
       const body: string[] = [];
       for (i++; i < lines.length && !closesCodeFence(lines[i] ?? "", marker); i++) body.push(lines[i] ?? "");
-      const lang = fence[2] ?? "";
+      // In a quote, code is only code: a pasted text or a page preview there isn't this message's.
+      const lang = depth > 0 ? "" : fence[2] ?? "";
       blocks.push({ kind: "code", text: body.join("\n"), ...(lang ? { lang } : {}) });
       continue;
     }

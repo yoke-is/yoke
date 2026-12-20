@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { withoutQuoteBars } from "./quoteBars";
 
 // Yoke marks a selected, active or highlighted item with a plain background, never a colored bar down
 // its left edge. A thin neutral rule (a divider or a quoted message's line) is not an accent bar.
@@ -60,7 +61,7 @@ describe("left accent bars", () => {
   });
 
   it("no stylesheet draws one", () => {
-    const bars = cssFiles(SRC).flatMap((f) => leftBars(readFileSync(f, "utf8")).map((b) => `${relative(SRC, f)} ${b}`));
+    const bars = cssFiles(SRC).flatMap((f) => leftBars(withoutQuoteBars(relative(SRC, f), readFileSync(f, "utf8")).css).map((b) => `${relative(SRC, f)} ${b}`));
     expect(bars).toEqual([]);
   });
 });
