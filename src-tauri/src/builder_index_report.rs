@@ -401,7 +401,8 @@ mod tests {
             rig
         }
 
-        struct Sent(RefCell<Vec<(String, Value)>>);
+        /// What was sent, and how many times the account folders were listed.
+        struct Sent(RefCell<Vec<(String, Value)>>, std::cell::Cell<u32>);
 
         fn run(
             rig: &Rig,
@@ -415,7 +416,10 @@ mod tests {
                 sent.0.borrow_mut().push((key.to_string(), body.clone()));
                 reply.clone()
             };
-            let listed = || homes.to_vec();
+            let listed = || {
+                sent.1.set(sent.1.get() + 1);
+                homes.to_vec()
+            };
             let w = World {
                 keys,
                 homes: &listed,
@@ -436,7 +440,7 @@ mod tests {
             let keys = Fake::default();
             let rig = ready_rig(&keys);
             let d = tempfile::tempdir().unwrap();
-            let sent = Sent(RefCell::new(vec![]));
+            let sent = Sent(RefCell::new(vec![]), Default::default());
             let e = run(&rig, &keys, &homes(d.path()), false, &sent, Ok(2)).unwrap();
             assert_eq!(
                 e,
@@ -449,6 +453,7 @@ mod tests {
                     error: None
                 }
             );
+            assert_eq!(sent.1.get(), 1, "listed once the gates passed");
             let sent = sent.0.into_inner();
             assert_eq!(sent.len(), 1);
             assert_eq!(sent[0].0, "bi_fake_key");
@@ -490,9 +495,10 @@ mod tests {
             let homes = homes(d.path());
             let listed = || homes.clone();
             let none = |rig: &Rig, keys: &Fake, stopped: bool, why: &str| {
-                let sent = Sent(RefCell::new(vec![]));
+                let sent = Sent(RefCell::new(vec![]), Default::default());
                 assert_eq!(run(rig, keys, &homes, stopped, &sent, Ok(1)), None, "{why}");
                 assert!(sent.0.borrow().is_empty(), "{why}: sent");
+                assert_eq!(sent.1.get(), 0, "{why}: listed the account folders");
                 assert_eq!(log_text(rig), "", "{why}: logged");
                 assert_eq!(
                     rig.bridge.config().builder_index_client_id,
@@ -513,7 +519,7 @@ mod tests {
             let off = crate::bridge::KitchenBridge::open_unresolved(crate::store::Store::new(
                 rig.bridge.store().dir().to_path_buf(),
             ));
-            let sent = Sent(RefCell::new(vec![]));
+            let sent = Sent(RefCell::new(vec![]), Default::default());
             let w = World {
                 keys: &keys,
                 homes: &listed,
@@ -556,7 +562,7 @@ mod tests {
             let keys = Fake::default();
             let rig = ready_rig(&keys);
             let d = tempfile::tempdir().unwrap();
-            let sent = Sent(RefCell::new(vec![]));
+            let sent = Sent(RefCell::new(vec![]), Default::default());
             let e = run(
                 &rig,
                 &keys,
@@ -572,7 +578,7 @@ mod tests {
             );
             assert!(e.attempted);
             let empty = tempfile::tempdir().unwrap();
-            let sent2 = Sent(RefCell::new(vec![]));
+            let sent2 = Sent(RefCell::new(vec![]), Default::default());
             let e = run(
                 &rig,
                 &keys,
@@ -608,14 +614,14 @@ mod tests {
             let rig = ready_rig(&keys);
             let d = tempfile::tempdir().unwrap();
             let homes = homes(d.path());
-            let listed = || homes.clone();
-            // Not stopped when the cycle starts; stopped by the time it would send.
-            let asked = std::cell::Cell::new(0);
-            let stopped = || {
-                asked.set(asked.get() + 1);
-                asked.get() > 1
+            // Stop comes while the report's folders are read.
+            let stop = std::cell::Cell::new(false);
+            let listed = || {
+                stop.set(true);
+                homes.clone()
             };
-            let sent = Sent(RefCell::new(vec![]));
+            let stopped = || stop.get();
+            let sent = Sent(RefCell::new(vec![]), Default::default());
             let send = |_: &str, _: &Value, _: usize| {
                 sent.0.borrow_mut().push((String::new(), Value::Null));
                 Ok(1)
@@ -629,11 +635,7 @@ mod tests {
                 now: NOW,
             };
             assert_eq!(run_once(&rig.bridge, &w), None);
-            assert_eq!(
-                asked.get(),
-                2,
-                "asked before reading and again before sending"
-            );
+            assert!(stop.get(), "the folders were read");
             assert!(sent.0.borrow().is_empty());
             assert_eq!(log_text(&rig), "");
         }
@@ -645,7 +647,7 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let homes = homes(d.path());
             let listed = || homes.clone();
-            let sent = Sent(RefCell::new(vec![]));
+            let sent = Sent(RefCell::new(vec![]), Default::default());
             let send = |_: &str, _: &Value, _: usize| {
                 sent.0.borrow_mut().push((String::new(), Value::Null));
                 Ok(1)
