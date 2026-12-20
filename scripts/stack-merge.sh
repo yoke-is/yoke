@@ -48,15 +48,18 @@ mine=$(git rev-parse HEAD)
 conflicted=0
 if git merge-base --is-ancestor "$mine" "$main_sha"; then
   merge "$main"
+  echo "stack-merge: $main merged with no conflicts"
 elif ! merge "$main" --no-commit; then
   conflicted=1
 fi
 if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
   left=()
-  conflicts=$(git diff --name-only --diff-filter=U)
   # Each file git left conflicted, then each file your branch changed that git merged on its own.
   while IFS= read -r -d '' f; do
-    clash=0; grep -qxF -- "$f" <<<"$conflicts" && clash=1
+    clash=0; [ -n "$(git ls-files -u -- "$f")" ] && clash=1
+    # A file git merged on its own is re-merged only when it is a plain file on both sides: a
+    # symlink's blob is its target, and writing it would write through the link.
+    if [ "$clash" -eq 0 ] && { [ -L "$f" ] || ! git ls-tree "$mine" -- "$f" | grep -qE '^100(644|755) blob'; }; then continue; fi
     ours=$(mktemp); theirs=$(mktemp); old=$(mktemp)
     if git show "$mine:$f" >"$ours" 2>/dev/null && git show "$main_sha:$f" >"$theirs" 2>/dev/null && git show "$base:$f" >"$old" 2>/dev/null; then
       status=0; git merge-file -L mine -L "$base" -L "$main" "$ours" "$old" "$theirs" || status=$?

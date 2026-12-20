@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -107,6 +107,44 @@ it("re-merges a file git merged with no conflict but with the base PR's lines tw
     expect(run.stdout).toContain("re-merged against the base PR's head: notes.md");
     expect(run.status).toBe(0);
     expect(readFileSync(join(dir, "notes.md"), "utf8")).toBe(lines("- A", "- S", "", "- B", "", "- C", "- X", ""));
+    expect(git("status", "--porcelain")).toBe("");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("leaves a symlink the stack changed as git merged it, never writing through it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "stack-merge-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env }).trim();
+  try {
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(dir, "old.txt"), "old\n");
+    writeFileSync(join(dir, "new.txt"), "outside the merge\n");
+    symlinkSync("old.txt", join(dir, "link"));
+    git("add", ".");
+    git("commit", "-qm", "start");
+    git("switch", "-qc", "base");
+    writeFileSync(join(dir, "base.ts"), "base\n");
+    git("add", "base.ts");
+    git("commit", "-qm", "base PR");
+    const baseHead = git("rev-parse", "HEAD");
+    git("switch", "-qc", "stack");
+    rmSync(join(dir, "link"));
+    symlinkSync("new.txt", join(dir, "link"));
+    git("add", "link");
+    git("commit", "-qm", "stack points the link elsewhere");
+    git("switch", "-q", "main");
+    git("merge", "-q", "--squash", "base");
+    git("commit", "-qm", "base PR (squashed)");
+    writeFileSync(join(dir, "other.ts"), "other PR\n");
+    git("add", "other.ts");
+    git("commit", "-qm", "other PR");
+    git("switch", "-q", "stack");
+
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.status).toBe(0);
+    expect(readFileSync(join(dir, "new.txt"), "utf8")).toBe("outside the merge\n");
+    expect(readlinkSync(join(dir, "link"))).toBe("new.txt");
     expect(git("status", "--porcelain")).toBe("");
   } finally {
     rmSync(dir, { recursive: true, force: true });
