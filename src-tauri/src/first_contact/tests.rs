@@ -18,6 +18,8 @@ struct Fake {
     uses_other_key: Cell<bool>,
     /// The password login drops after its script ran.
     breaks_off: Cell<bool>,
+    /// How many scripts ran there over the key login.
+    batches: Cell<u32>,
     proxied: Cell<bool>,
     /// keyscan reaches nothing.
     silent: Cell<bool>,
@@ -35,6 +37,7 @@ impl Fake {
             made_key: Cell::new(false),
             uses_other_key: Cell::new(false),
             breaks_off: Cell::new(false),
+            batches: Cell::new(0),
             proxied: Cell::new(false),
             silent: Cell::new(false),
         }
@@ -91,7 +94,7 @@ impl Link for Fake {
     }
     fn with_password(&self, _reach: &WorkerReach, password: &str, script: &str) -> Result<String> {
         if password != self.password {
-            return Err(refused("That password didn't work."));
+            return Err(refused(&format!("{WRONG_PASSWORD}.")));
         }
         let line = script.split('\'').nth(1).unwrap().to_string();
         if self.authorized.borrow().contains(&line) {
@@ -108,10 +111,19 @@ impl Link for Fake {
         Ok(format!("{ADDED}\n"))
     }
     fn batch(&self, _host: &str, script: &str) -> Result<String> {
+        self.batches.set(self.batches.get() + 1);
         if self.step.get() != ReachStep::Ready {
             return Err(refused("no key login"));
         }
-        let line = script.split('\'').nth(1).unwrap().to_string();
+        // The key line is the quoted argument after the script's grep.
+        let line = script
+            .split("xF '")
+            .nth(1)
+            .unwrap()
+            .split('\'')
+            .next()
+            .unwrap()
+            .to_string();
         if script.starts_with("grep -qxF") {
             let there = self.authorized.borrow().contains(&line);
             return Ok(if there {
@@ -490,7 +502,11 @@ fn removing_the_key_there_keeps_a_symlinked_list_and_never_empties_one_it_cant_r
         std::fs::metadata(&real).unwrap().permissions().mode() & 0o777,
         0o644
     );
-    // Unreadable: the script fails and the list is untouched.
+    // Unreadable: the script fails and the list is untouched (root can read anything).
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
     std::fs::write(&real, format!("ssh-rsa AAAAtheirs ana@old\n{line}\n")).unwrap();
     std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o200)).unwrap();
     let out = std::process::Command::new("/bin/sh")
@@ -505,4 +521,15 @@ fn removing_the_key_there_keeps_a_symlinked_list_and_never_empties_one_it_cant_r
         std::fs::read_to_string(&real).unwrap(),
         format!("ssh-rsa AAAAtheirs ana@old\n{line}\n")
     );
+}
+
+#[test]
+fn a_wrong_password_is_not_followed_by_another_connection() {
+    let f = Fake::new(ReachStep::Login);
+    let e = authorize(&f, "Mini.local", "wrong").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m.starts_with(WRONG_PASSWORD)),
+        "{e:?}"
+    );
+    assert_eq!(f.batches.get(), 0);
 }

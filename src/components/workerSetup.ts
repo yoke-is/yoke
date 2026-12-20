@@ -143,8 +143,9 @@ export function workerSetup(): HTMLElement {
     error.textContent = "";
     paint();
     if (command === "worker_authorize") password.value = "";
+    const asked = target.host;
     try {
-      const next = await call<WorkerContact>(command, { host: target.host, ...args });
+      const next = await call<WorkerContact>(command, { host: asked, ...args });
       if (mine !== generation) return;
       reach = next;
       // A check made before an undo no longer says how that Mac stands.
@@ -152,7 +153,10 @@ export function workerSetup(): HTMLElement {
     } catch (e) {
       if (mine === generation) error.textContent = refusal(e) ?? "That step didn't finish. Check the connection and try again.";
       // A failed connect may still have added this Mac's key there; ask again so its undo shows.
-      if (mine === generation && command === "worker_authorize") reach = await call<WorkerContact>("worker_contact", { host: target.host }).catch(() => reach);
+      if (mine === generation && command === "worker_authorize") {
+        const again = await call<WorkerContact>("worker_contact", { host: asked }).catch(() => null);
+        if (mine === generation && again) reach = again;
+      }
     }
     finally { if (mine === generation) { busy = false; paint(); } }
     if (mine === generation && reach && (reach.step === "ready" || reach.step === "unreachable") && command !== "worker_contact_undo") void run("worker_check");

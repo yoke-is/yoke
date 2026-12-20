@@ -305,6 +305,7 @@ pub fn authorize(link: &dyn Link, host: &str, password: &str) -> Result<Contact>
         Ok(out) => out.lines().any(|l| l.trim() == ADDED),
         // The script may have run before the login broke off. If this Mac's key now logs in,
         // the line wasn't working before, so this attempt is what added it.
+        Err(e) if link.stopped() || refused_password(&e) => return Err(e),
         Err(e) => match link.batch(host, &present_script(&line)) {
             Ok(out) if out.lines().any(|l| l.trim() == ADDED) => true,
             _ => return Err(e),
@@ -353,14 +354,23 @@ fn authorize_script(line: &str) -> String {
     )
 }
 
-/// Removes exactly the lines equal to `line` from `~/.ssh/authorized_keys` there, writing
-/// through the file (so a symlink, its owner and mode stay) and leaving it untouched when it
-/// can't be read in full.
+/// Removes exactly the lines equal to `line` from `~/.ssh/authorized_keys` there. It follows a
+/// symlink to the real file and replaces that by an atomic rename beside it, with its mode, so
+/// the list is never seen empty or half-written, and it is left as it was when grep can't read
+/// it in full.
 fn unauthorize_script(line: &str) -> String {
     format!(
-        "set -e\nf=\"$HOME/.ssh/authorized_keys\"\n[ -f \"$f\" ] || exit 0\nt=$(mktemp \"${{TMPDIR:-/tmp}}/yoke-keys.XXXXXX\")\ns=0; grep -vxF '{line}' \"$f\" > \"$t\" || s=$?\nif [ \"$s\" -gt 1 ]; then rm -f \"$t\"; exit 1; fi\ncat \"$t\" > \"$f\"\nrm -f \"$t\"\n"
+        "set -e\nf=\"$HOME/.ssh/authorized_keys\"\n[ -f \"$f\" ] || exit 0\nwhile [ -L \"$f\" ]; do l=$(readlink \"$f\"); case $l in /*) f=$l ;; *) f=$(dirname \"$f\")/$l ;; esac; done\nt=$(mktemp \"$f.yoke.XXXXXX\")\ntrap 'rm -f \"$t\"' EXIT\ns=0; grep -vxF '{line}' \"$f\" > \"$t\" || s=$?\n[ \"$s\" -le 1 ]\nchmod \"$(stat -f %Lp \"$f\" 2>/dev/null || stat -c %a \"$f\")\" \"$t\"\nmv \"$t\" \"$f\"\n"
     )
 }
+
+/// That Mac turned the password down, so the script never ran there.
+fn refused_password(e: &BridgeError) -> bool {
+    matches!(e, BridgeError::Refused(m) if m.starts_with(WRONG_PASSWORD))
+}
+
+/// How a refused password starts, so authorize knows nothing ran there.
+pub(crate) const WRONG_PASSWORD: &str = "That password didn't work";
 
 /// Prints `ADDED` when `line` is in `~/.ssh/authorized_keys` there.
 fn present_script(line: &str) -> String {
@@ -369,9 +379,12 @@ fn present_script(line: &str) -> String {
 
 /// Fails when the log can't take a line, before a step that couldn't be undone without one.
 fn writable(path: &std::path::Path) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
     }
     std::fs::OpenOptions::new()
         .append(true)
