@@ -328,6 +328,31 @@ server.serve_forever()
         self.assertEqual(list(Path(scratch.name).glob("check-ui-base-*")), [])
         self.assert_server_gone()
 
+    def test_base_summary_doesnt_pass_off_a_zero_on_the_base_as_a_pass_and_ignores_a_callers_tag(self):
+        git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        hooks = Path(scratch.name) / "hooks"
+        hooks.mkdir()
+        git("-c", f"core.hooksPath={hooks}", "init", "-q")
+        git("config", "--local", "core.hooksPath", str(hooks))
+        git("add", "server.py")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+        # A check that writes the tag it was given and skips its asserts on the before run.
+        code = 'import os; from pathlib import Path; Path(os.environ["SHOT_TAG"]).touch()'
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, {"SHOT_TAG": "after"}), patch.object(ui.tempfile, "tempdir", scratch.name), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
+                                server_command=self.command, startup_timeout=5)
+        self.assertEqual(result, 0)
+        self.assertTrue((self.repo / "before").exists(), "the base run gets SHOT_TAG=before, not the caller's")
+        self.assertIn("SHOT_TAG=after from your shell is ignored: --base names the runs after and before.", err.getvalue())
+        self.assertIn("Check exited 0 on this checkout and 0 on HEAD. A check that skips its asserts when "
+                      "SHOT_TAG=before also exits 0 there, so read its before shots rather than that status.",
+                      out.getvalue())
+        self.assert_server_gone()
+
     def test_an_unknown_base_runs_nothing(self):
         result = ui.compare(self.repo, [sys.executable, "-c", 'from pathlib import Path; Path("ran").touch()'],
                             "no-such-ref", port=self.port, server_command=self.command, startup_timeout=5)
