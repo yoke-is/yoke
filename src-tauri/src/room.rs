@@ -1352,13 +1352,16 @@ pub fn members_path(app_dir: &Path, project: &str) -> PathBuf {
     app_dir.join("room-members").join(format!("{project}.json"))
 }
 
-/// Delete `project`'s member-list read, with its room.
+/// Delete `project`'s member-list read, with its room, and any half-written copy of it.
 pub fn forget_members(app_dir: &Path, project: &str) {
-    match std::fs::remove_file(members_path(app_dir, project)) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            eprintln!("yoke: forgetting {project}'s member list: {e}");
+    let file = members_path(app_dir, project);
+    for path in [file.with_extension("tmp"), file] {
+        match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                eprintln!("yoke: forgetting {project}'s member list: {e}");
+            }
+            _ => {}
         }
-        _ => {}
     }
 }
 
@@ -3533,9 +3536,11 @@ impl HostRoom {
                 .collect(),
         };
         let path = members_path(dir, &self.room.project);
+        let tmp = path.with_extension("tmp");
         let write = || -> io::Result<()> {
             std::fs::create_dir_all(path.parent().expect("a folder"))?;
-            let tmp = path.with_extension("tmp");
+            // A copy left by a failed write may have other permissions, which truncating keeps.
+            let _ = std::fs::remove_file(&tmp);
             let mut f = std::fs::OpenOptions::new()
                 .write(true)
                 .create(true)
@@ -3544,9 +3549,10 @@ impl HostRoom {
                 .open(&tmp)?;
             let text = serde_json::to_string_pretty(&read).map_err(io::Error::other)?;
             io::Write::write_all(&mut f, text.as_bytes())?;
-            std::fs::rename(tmp, &path)
+            std::fs::rename(&tmp, &path)
         };
         if let Err(e) = write() {
+            let _ = std::fs::remove_file(&tmp);
             eprintln!("yoke: keeping {}'s member list: {e}", self.room.project);
         }
     }
@@ -10402,13 +10408,13 @@ pub(crate) mod tests {
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(read["relay"], serde_json::json!([]));
         assert_eq!(read["raced_a_removal"], false);
+        let half_written = file.with_extension("tmp");
+        std::fs::write(&half_written, "{").unwrap();
         h.close().unwrap();
+        assert!(!file.exists() && !half_written.exists());
+        // A read that lands after the room closed writes nothing.
+        h.merge_read(back.0, h.removals());
         assert!(!file.exists());
-        assert!(!d
-            .path()
-            .join("room-members")
-            .join(format!("{}.tmp", h.room.project))
-            .exists());
     }
 
     #[test]
