@@ -2784,6 +2784,57 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         }
     }
 
+    /// Every ticket carries the preamble and the model reads all of it, so its size is a
+    /// budget: a long command or list belongs in a file Yoke writes, named in one short line.
+    /// A first draft of #1889 put a 50 KB command here. Raise a budget only after measuring
+    /// what the new text adds (`wc -c`) and finding it can't be a file. The person's own
+    /// guidelines and Library items are their data, sized as they choose, so the loaded case
+    /// carries one of each: enough to put every section's own text in.
+    #[test]
+    fn the_preamble_stays_within_its_size_budget() {
+        const PLAIN: usize = 32 * 1024;
+        const LOADED: usize = 38 * 1024;
+        let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
+        let mut s = scope("P");
+        let plain = head(render_with("01J", &s, &host("Pat"), "", "hi", 0));
+        s.improving = true;
+        s.peers = vec![
+            Peer {
+                name: "Site".into(),
+                kitchen: "site".into(),
+                folder: "/p/site".into(),
+            },
+            Peer {
+                name: "Docs".into(),
+                kitchen: "docs".into(),
+                folder: "/p/docs".into(),
+            },
+        ];
+        s.plow = Some(PlowAgents {
+            command: "plow".into(),
+            agents: vec![("ap".into(), "u1".into()), ("dragon".into(), "u2".into())],
+        });
+        s.share = Some(Share {
+            percent: 40,
+            total: 10,
+            lent: 10,
+        });
+        s.jobs = jobs_brief(&marketing(true), "ash");
+        assert!(s.jobs.is_some(), "the lead's jobs section is on");
+        s.library = Some("\n  - lib-01A: pasted text \"Brief\", file \"01A.txt\"".into());
+        s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
+        let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
+        let fix = "Put long text in a file Yoke writes and name the file instead.";
+        assert!(
+            plain <= PLAIN,
+            "the host preamble is {plain} bytes, over {PLAIN}. {fix}"
+        );
+        assert!(
+            loaded <= LOADED,
+            "with every section on the preamble is {loaded} bytes, over {LOADED}. {fix}"
+        );
+    }
+
     fn marketing(on: bool) -> BTreeMap<String, crate::jobs::Job> {
         use crate::jobs::{Check, Job, Rule};
         let job = Job {

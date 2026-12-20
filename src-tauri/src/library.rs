@@ -76,6 +76,18 @@ pub struct Item {
     /// file's name is shown as it is. Older entries have no record of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) titled: bool,
+    /// Who in a room added it, as the host knew them then. None for an item added on this Mac,
+    /// or over a room before adders were kept: a Team lead may change neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) room_adder: Option<RoomAdder>,
+}
+
+/// The member who added a Library item over a room.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RoomAdder {
+    pub member: String,
+    /// They were an Owner when they added it.
+    pub owner: bool,
 }
 
 impl Item {
@@ -94,6 +106,7 @@ impl Item {
             inline_text: kind == Kind::Text && !from_room,
             host_added: !from_room,
             titled: false,
+            room_adder: None,
         }
     }
 
@@ -380,7 +393,7 @@ impl Library {
     }
 
     pub fn add(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
-        self.add_item(new, by, now, false, &|| Ok(true))
+        self.add_item(new, by, now, None, &|| Ok(true))
     }
 
     /// `add` to project `project`'s Library, refused once Forget has removed the project. The file
@@ -394,25 +407,51 @@ impl Library {
         now: u64,
     ) -> io::Result<Item> {
         let still = || in_yoke(store, project);
-        Self::of(store.dir(), project)?.add_item(new, by, now, false, &still)
+        Self::of(store.dir(), project)?.add_item(new, by, now, None, &still)
     }
 
-    /// `add_for`, for an item an invited person added from a room.
+    /// `add_for`, for an item `adder`, an invited person, added from a room.
     pub(crate) fn add_from_room_for(
         store_dir: &Path,
         project: &str,
         new: NewItem,
         by: &str,
+        adder: RoomAdder,
         now: u64,
     ) -> io::Result<Item> {
         let store = Store::new(store_dir.to_path_buf());
         let still = || in_yoke(&store, project);
-        Self::of(store_dir, project)?.add_item(new, by, now, true, &still)
+        let lib = Self::of(store_dir, project)?;
+        lib.add_item(new, by, now, Some(adder), &still)
     }
 
     #[cfg(test)]
     pub(crate) fn add_from_room(&self, new: NewItem, by: &str, now: u64) -> io::Result<Item> {
-        self.add_item(new, by, now, true, &|| Ok(true))
+        let adder = RoomAdder {
+            member: by.into(),
+            owner: false,
+        };
+        self.add_from_room_as(new, by, adder, now)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_from_room_as(
+        &self,
+        new: NewItem,
+        by: &str,
+        adder: RoomAdder,
+        now: u64,
+    ) -> io::Result<Item> {
+        self.add_item(new, by, now, Some(adder), &|| Ok(true))
+    }
+
+    /// Who in a room added `item`, listed or removed; None when it wasn't added over a room or
+    /// its adder wasn't kept.
+    pub(crate) fn room_adder(&self, item: &str) -> io::Result<Option<RoomAdder>> {
+        let index = self.read()?;
+        let removed = index.removed.iter().map(|r| &r.item);
+        let found = index.items.iter().chain(removed).find(|i| i.id == item);
+        Ok(found.ok_or_else(|| not_found(item))?.room_adder.clone())
     }
 
     fn add_item(
@@ -420,13 +459,14 @@ impl Library {
         new: NewItem,
         by: &str,
         now: u64,
-        from_room: bool,
+        room_adder: Option<RoomAdder>,
         still: &dyn Fn() -> io::Result<bool>,
     ) -> io::Result<Item> {
         let kind = new
             .kind
             .ok_or_else(|| invalid("Say what kind of item this is."))?;
-        let mut item = Item::new(kind, &new.title, by, now, from_room);
+        let mut item = Item::new(kind, &new.title, by, now, room_adder.is_some());
+        item.room_adder = room_adder;
         item.titled = kind != Kind::File && new.titled && !new.title.trim().is_empty();
         let bytes: Vec<u8> = match kind {
             Kind::Url => {
@@ -1895,6 +1935,13 @@ mod tests {
         assert_eq!(e.to_string(), "That file isn't on this Mac any more.");
     }
 
+    fn bo() -> RoomAdder {
+        RoomAdder {
+            member: "m-bo".into(),
+            owner: false,
+        }
+    }
+
     fn add_url(l: &Library, url: &str, title: &str, at: u64) -> Item {
         l.add(
             NewItem {
@@ -2683,7 +2730,9 @@ mod tests {
 
         // Nor does an add that starts after Forget, from this Mac or from a room.
         assert!(Library::add_for(store, &project.id, file(), "Ada", 3).is_err());
-        assert!(Library::add_from_room_for(store.dir(), &project.id, file(), "Bo", 4).is_err());
+        assert!(
+            Library::add_from_room_for(store.dir(), &project.id, file(), "Bo", bo(), 4).is_err()
+        );
         assert!(!library.dir.exists());
     }
 

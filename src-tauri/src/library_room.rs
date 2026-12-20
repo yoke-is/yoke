@@ -77,17 +77,20 @@ pub enum Ask {
 }
 
 impl Ask {
-    /// Whether only an Owner may ask it: changing or taking out what's there.
-    pub fn owners_only(&self) -> bool {
-        matches!(
-            self,
-            Ask::Edit { .. } | Ask::Remove { .. } | Ask::Restore { .. }
-        )
+    /// The item it changes or takes out, which only an Owner may, or a Team lead for what no
+    /// Owner added.
+    pub fn changes(&self) -> Option<&str> {
+        match self {
+            Ask::Edit { item, .. } | Ask::Remove { item } | Ask::Restore { item, .. } => Some(item),
+            _ => None,
+        }
     }
 }
 
-/// Why a guest who isn't an Owner can't change or remove an item.
-pub const OWNERS_EDIT: &str = "Only Owners can change or remove Library items";
+/// Why a guest who isn't an Owner or Team lead can't change or remove an item.
+pub const OWNERS_EDIT: &str = "Only Owners and Team leads can change or remove Library items";
+/// Why a Team lead can't change or remove an item an Owner or the host added.
+pub const LEAD_EDIT: &str = "A Team lead can't change or remove what an Owner or the host added";
 /// Why a guest who isn't an admitted Owner can't open the project's Memory.
 pub const OWNERS_MEMORY: &str = "Only an Owner the host let in can open the project's Memory";
 
@@ -121,16 +124,16 @@ pub enum Reply {
 impl Reply {
     /// The reply as a guest receives it: without whether an item is still the host's own or its
     /// title was typed ([`crate::library::Item::host_added`], `titled`), which only the host's
-    /// agents use.
+    /// agents use, or who in the room added it (`room_adder`), which only the host's checks use.
     pub fn for_guests(mut self) -> Self {
         match &mut self {
             Reply::Items { items } => {
                 for item in items {
-                    (item.host_added, item.titled) = (false, false);
+                    (item.host_added, item.titled, item.room_adder) = (false, false, None);
                 }
             }
             Reply::Added { item } | Reply::Changed { item } => {
-                (item.host_added, item.titled) = (false, false);
+                (item.host_added, item.titled, item.room_adder) = (false, false, None);
             }
             Reply::Memory { moments } => {
                 for moment in moments {
@@ -753,6 +756,7 @@ mod tests {
             inline_text: false,
             host_added: false,
             titled: false,
+            room_adder: None,
         };
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 10).is_ok());
         assert!(room_for_guest_add(&[item(GUEST_ADD_MAX_BYTES - 10)], 0, 11).is_err());
