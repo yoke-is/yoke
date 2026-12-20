@@ -196,8 +196,6 @@ input, select { font: inherit; color: inherit; }
 .side .add .icon { width: 20px; color: var(--faint); }
 .side .add[aria-current="page"], .side .add[aria-current="true"] { background: var(--side-sel); color: var(--ink); }
 .signin .actions { gap: 8px; }
-.btn.danger { color: var(--danger); box-shadow: inset 0 0 0 1px #e3b9b3; }
-.btn.danger:disabled { opacity: 0.55; }
 /* Every project stays in view of the choice: the list scrolls, the buttons under it don't. */
 .lost-projects ul { max-height: 38vh; overflow-y: auto; margin: 0 0 12px; padding: 0; list-style: none; border-top: 1px solid var(--rule); }
 .lost-projects li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
@@ -813,12 +811,15 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .team-line .muted { color: var(--muted); }
 .team-line .btn { padding: 4px 10px; }
 .team-line .error { flex-basis: 100%; }
-.btn { padding: 6px 14px; border-radius: var(--radius-control); font-weight: 600; box-shadow: inset 0 0 0 1px #cfccc4; }
-/* The main call to action: amber with ink text (about 11:1 contrast). */
-.btn.primary { background: var(--amber); color: var(--ink); box-shadow: none; }
+/* A regular button is black; amber (.primary) only calls one out, and red (.danger) deletes. Buttons with
+   a rule of their own keep to the same three (dev/buttonColours.check.mjs). */
+.btn { padding: 6px 14px; border-radius: var(--radius-control); font-weight: 600; background: var(--ink); color: var(--white); }
+:is(.btn, .lib-btn, .approve, .hands-list > li > button, .card-chat-box button, .card-chat-foot button, .registry-actions button):disabled { opacity: 0.55; }
+.btn.danger { background: var(--danger); }
+/* Ink on amber is about 11:1 contrast. */
+.btn.primary { background: var(--amber); color: var(--ink); }
 .btn.primary:hover:not(:disabled, [aria-disabled="true"]) { background: var(--amber-strong); }
-.btn.primary:disabled { opacity: 0.55; }
-.banner .btn { box-shadow: inset 0 0 0 1px #e3b9b3; color: var(--danger); padding: 4px 10px; }
+.banner .btn { padding: 4px 10px; }
 
 /* Agents panel (chat view only) */
 /* When the list runs past the bottom, a shade there says there is more. The white cover scrolls
@@ -897,7 +898,7 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .add-form .add-existing:not([hidden]) { display: flex; flex-direction: column; gap: 12px; }
 .add-form .add-existing-toggle { align-self: flex-start; padding: 0; color: var(--muted); font-size: 13px; font-weight: 400; }
 .add-form .row input { flex: 1; }
-.add-form .row button { padding: 6px 12px; border-radius: var(--radius-control); box-shadow: inset 0 0 0 1px #cfccc4; }
+.add-form .row button { padding: 6px 12px; border-radius: var(--radius-control); background: var(--ink); color: var(--white); }
 .add-form .actions { gap: 10px; }
 .project-storage { min-width: 0; padding: 12px 0 0; border: 0; margin: 0; display: grid; gap: 10px; }
 .project-storage legend { padding: 0; font-weight: 600; }
@@ -1092,15 +1093,14 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .limit-bar .limit-signed-out:not(:only-child) { margin: -8px -16px 0; padding: 8px 16px; }
 .limit-signed-out > span { min-width: 0; overflow-wrap: anywhere; }
 .limit-signed-out .signed-out-open { margin-left: auto; }
-.limit-settings, .signed-out-open { flex: none; padding: 6px 12px; color: inherit; background: color-mix(in srgb, var(--white) 65%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent); }
-.limit-settings:hover, .signed-out-open:hover { background: var(--white); }
-.stop-bar .stop-resume { padding: 4px 12px; border: 1px solid #fff; border-radius: 6px; background: #fff; color: var(--ink, #15140F); font-weight: 600; }
+.limit-settings, .signed-out-open { flex: none; padding: 6px 12px; }
+.stop-bar .stop-resume { padding: 4px 12px; border-radius: 6px; background: var(--amber); color: var(--ink); font-weight: 600; }
 .stop-bar .stop-resume:disabled { opacity: 0.6; cursor: default; }
 .stop-bar .stop-kitchens, .stop-bar .stop-picks { flex-basis: 100%; margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
 .stop-bar .stop-kitchens li { display: flex; align-items: center; gap: 8px; }
 .stop-bar .stop-picks { flex-direction: row; flex-wrap: wrap; gap: 4px 12px; }
 .stop-bar .stop-picks label { display: inline-flex; align-items: center; gap: 4px; }
-.stop-bar .stop-retry { padding: 1px 8px; border: 1px solid #fff; border-radius: 6px; background: transparent; color: #fff; font-size: 12px; }
+.stop-bar .stop-retry { padding: 1px 8px; border-radius: 6px; background: var(--ink); color: var(--white); font-size: 12px; }
 
 .msg-pill { display: inline-flex; align-items: center; gap: 4px; }
 .board-view .chip.mem-pill::before, .board-view .chip.msg-pill::before { content: none; }
@@ -1131,7 +1131,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .viewer-head { display: flex; align-items: center; gap: 10px; color: #f4f3ef; font-size: 13px; }
 .viewer-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .viewer-detail { flex: 1; color: #c9c6bd; white-space: nowrap; }
-.viewer-close { flex: none; }
+/* Outlined, so a black button has an edge on the dark backdrop. */
+.viewer-close, .viewer-annotation-actions .btn:not(.primary) { flex: none; box-shadow: inset 0 0 0 1px #cfccc4; }
 .image-dialog:has(> .viewer-actions) > img { max-height: calc(100vh - 168px); }
 .viewer-actions { display: flex; flex-wrap: nowrap; align-self: center; gap: 4px; padding: 4px; border-radius: 6px; background: var(--white); }
 .viewer-action { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 4px; color: var(--ink); cursor: pointer; }
@@ -1260,8 +1261,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .agent-request-controls { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--ink); }
 .agent-request-status { color: #55534b; font-size: 12px; }
 .agent-request-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.agent-request-controls button { padding: 4px 8px; border: 1px solid var(--rule); border-radius: 4px; background: white; }
-.agent-request-controls button:disabled { color: #66645d; background: #f1f0eb; }
+.agent-request-controls button { padding: 4px 8px; border-radius: 4px; background: var(--ink); color: var(--white); }
+.agent-request-controls button:disabled { opacity: 0.55; }
 .agent-request-confirm { margin-top: 8px; padding: 10px; border: 1px solid #ffb200; border-radius: 4px; background: #fff9e8; }
 .agent-request-confirm p, .agent-request-error { margin: 0 0 8px; }
 .agent-request-confirm label { display: flex; align-items: center; gap: 6px; }
@@ -1314,8 +1315,6 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 /* The whole closed card opens it; its own controls stay on top. */
 .share-role:not(.open) .share-role-name::after { content: ""; position: absolute; inset: 0; }
 .share-role .btn { position: relative; z-index: 1; justify-self: center; }
-.share-role .btn.share-existing { background: var(--ink); color: var(--white); box-shadow: none; }
-.share-role .btn.share-existing:hover { background: var(--ink-2); }
 .share-role-can { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
 .share-link { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; }
 .share-url { width: 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--white); font-size: 12px; color: var(--muted); }
@@ -1446,9 +1445,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .merge-ask-title { display: block; margin-top: 4px; font-size: 14px; overflow-wrap: anywhere; }
 .merge-ask-why { margin: 2px 0 0; overflow-wrap: anywhere; }
 .merge-ask-actions { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; }
-.merge-review, .merge-source { padding: 6px 14px; border-radius: var(--radius-control); font-weight: 600; }
-.merge-review { background: var(--ink); color: var(--white); }
-.merge-source { background: var(--white); box-shadow: inset 0 0 0 1px #cfccc4; }
+.merge-review, .merge-source { padding: 6px 14px; border-radius: var(--radius-control); font-weight: 600; background: var(--ink); color: var(--white); }
 .merge-ask.unavailable { background: #fff8e6; border-color: #f0d48a; }
 .merge-ask.unavailable .icon { color: var(--warn-mark, #b05e00); }
 .merge-ask.handled { background: none; border-color: var(--rule); }
@@ -1511,13 +1508,13 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .hands-list h3 { margin: 0 0 4px; font-size: 14px; }
 .hands-list ol { padding-left: 20px; }
 .hands-list .handled h3 { text-decoration: line-through; }
-.hands-list button { border: 1px solid var(--line); border-radius: 4px; padding: 5px 10px; }
+.hands-list > li > button { border-radius: 4px; padding: 5px 10px; background: var(--ink); color: var(--white); }
 .inbox-card h2 { margin: 0 32px 2px 0; font-size: 16px; }
 .inbox-card-part { margin: 12px 0; }
 .inbox-card-part p { margin: 2px 0 0; }
 .inbox-card-actions { display: flex; gap: 8px; margin-top: 16px; }
-.inbox-card-actions button { border: 1px solid var(--line); border-radius: 4px; padding: 5px 12px; }
-.inbox-card-actions .approve { background: var(--ink, #15140F); color: #fff; border-color: transparent; }
+.inbox-card-actions button { border-radius: 4px; padding: 5px 12px; background: var(--ink); color: var(--white); }
+.inbox-card-actions .approve { background: var(--amber); color: var(--ink); }
 /* The card's own conversation with the project lead (inboxCard.ts). */
 .card-chat { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--rule); }
 .card-chat-lines { max-height: 260px; overflow-y: auto; display: grid; gap: 8px; }
@@ -1525,7 +1522,7 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .card-chat-line.reply { padding-left: 12px; }
 .card-chat-box { display: flex; gap: 8px; align-items: flex-end; margin-top: 10px; }
 .card-chat-box textarea { flex: 1; resize: vertical; font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; }
-.card-chat-box button, .card-chat-foot button { border: 1px solid var(--line); border-radius: 4px; padding: 5px 12px; }
+.card-chat-box button, .card-chat-foot button { border-radius: 4px; padding: 5px 12px; background: var(--ink); color: var(--white); }
 .card-chat-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .card-chat-foot p { margin: 0; }
 /* Reactions: chips under a message, and the toolbar's picker (reactions.ts). */
