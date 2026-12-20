@@ -61,18 +61,20 @@ n=$(printf '%s\\n' \"$order\" | grep -c .); \
 
 /// A command that keeps one schedule `name` running `run` every `every` from `folder`, with its
 /// output for `to`, through `kitchen` (the swarm CLI, with any flags that pick the swarm). `to`,
-/// `folder` and `run` are shell words, quoted by the caller. With that schedule already in place
+/// `folder` and `run` are shell words, quoted by the caller. The folder isn't compared, since the
+/// swarm may store it in another spelling, so a moved project keeps its old one. With that schedule
+/// already in place
 /// it does nothing, so running it again never resets the timer, except that one the swarm paused
 /// (after three failed runs, such as a tracker locked for a while) is resumed. A schedule of that
 /// name that differs is removed and the new one added. A removal that fails stops there, so its
 /// own error shows and no duplicate is added.
 pub fn keep(kitchen: &str, name: &str, every: &str, to: &str, folder: &str, run: &str) -> String {
     let args = format!(
-        "--arg name {} --arg when {} --arg to {to} --arg cwd {folder} --arg run {run}",
+        "--arg name {} --arg when {} --arg to {to} --arg run {run}",
         sh_quote(name),
         sh_quote(&format!("every {every}")),
     );
-    let same = "any(.[]; .name == $name and .when == $when and .to == $to and .command.cwd == $cwd and .command.run == $run";
+    let same = "any(.[]; .name == $name and .when == $when and .to == $to and .command.run == $run";
     format!(
         "s=$({kitchen} schedule ls) && \
 if printf %s \"$s\" | jq -e {args} '{same})' >/dev/null; then \
@@ -121,7 +123,7 @@ idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backl
         ("keep.sh", keep_sh),
     ] {
         out.push_str(&format!(
-            "cat > \"$d/{file}.tmp\" <<'YOKE_KEEP_BUSY'\n{body}YOKE_KEEP_BUSY\nmv -f \"$d/{file}.tmp\" \"$d/{file}\" || exit 1\n"
+            "cat > \"$d/{file}.tmp\" <<'YOKE_KEEP_BUSY' || exit 1\n{body}YOKE_KEEP_BUSY\nmv -f \"$d/{file}.tmp\" \"$d/{file}\" || exit 1\n"
         ));
     }
     out
@@ -384,13 +386,16 @@ case \"$1 $2\" in 'schedule ls') printf '%s' \"$EXISTING\";; status*) printf '%s
             [["schedule", "resume", "idle-check"]],
             "a paused one is resumed"
         );
-        // A schedule of that name that differs (here: the project's folder moved) gives way.
-        let moved = calls(&listed([None, None], "/work/old"));
+        // A schedule of that name that differs (here: sent to another agent) gives way. The
+        // folder isn't compared: the swarm may store it in another spelling (a symlink resolved).
+        let other = listed([None, None], folder).replace("\"sous\"", "\"wren\"");
+        let moved = calls(&other);
         assert_eq!(moved.len(), 4, "{moved:?}");
         assert_eq!(moved[0], ["schedule", "rm", "idle-check"]);
         assert_eq!(moved[1], row("idle-check", "5m", "idle-check.sh"));
+        assert!(calls(&listed([None, None], "/private/work/it's here")).is_empty());
         // A removal that fails adds nothing beside the old one.
-        let (ok, failed) = sh(&home, &line, &listed([None, None], "/work/old"), true);
+        let (ok, failed) = sh(&home, &line, &other, true);
         assert!(!ok);
         assert_eq!(failed, [["schedule", "rm", "idle-check"]]);
     }
@@ -411,5 +416,18 @@ case \"$1 $2\" in 'schedule ls') printf '%s' \"$EXISTING\";; status*) printf '%s
             .map(|l| l[1].as_str())
             .collect();
         assert_eq!(who, ["birch", "ash"], "{out:?}");
+        let (ok, out) = sh(
+            &home,
+            "sh \"$HOME/.yoke/keep-busy/backlog-drain.sh\" k1",
+            "",
+            false,
+        );
+        assert!(ok, "{out:?}");
+        let who: Vec<&str> = out
+            .iter()
+            .filter(|l| l[0] == "ticket")
+            .map(|l| l[1].as_str())
+            .collect();
+        assert_eq!(who, ["sous"], "{out:?}");
     }
 }
