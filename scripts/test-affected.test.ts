@@ -251,6 +251,17 @@ describe("on a real checkout", () => {
     expect(bad.status).toBe(1);
   }, 60_000);
 
+  it("doesn't take a node_modules link to a file for installed packages", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "helper/node-modules": "#!/bin/sh\n" });
+    symlinkSync(join(dir, "helper/node-modules"), join(dir, "node_modules"));
+    write(dir, { "src/price.ts": "export const price = 3;" });
+    const { stdout, status } = spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    expect(stdout).not.toContain("ui:");
+    expect(stdout).toContain(`node_modules leads to ${realpathSync(join(dir, "helper/node-modules"))}, a file, not a folder of packages, so the UI tests can't load. Remove that link`);
+    expect(stdout).toContain("Failed: UI tests");
+    expect(status).toBe(1);
+  }, 60_000);
+
   it("says to link a twin worktree's relay packages, by the folder a link there leads to", () => {
     const lock = '{"lockfileVersion":3}';
     const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "relay/package-lock.json": lock });

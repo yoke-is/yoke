@@ -11,7 +11,7 @@
 // is. A change to a package, a build setting or the test setup picks everything. The rest is left
 // to CI. The browser checks in dev/, almost none of which CI runs, are named with their commands, not run.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, posix as path } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -184,6 +184,12 @@ function changedSince(root, base) {
 /** What to do when `folder` ("" or "relay/") has no packages installed: `npm ci`, or, as that installs
  *  software, a link to the packages of another worktree whose lockfile is byte for byte the same.
  *  Where those are a link too, it names the folder they lead to, which outlasts that worktree. */
+/** Whether DIR/node_modules is a folder of packages. A link to a file isn't (say, to the script that
+ *  makes the link), though existsSync says it exists and the tests then fail with 'vitest: command not found'. */
+function hasPackages(dir) {
+  try { return statSync(join(dir, "node_modules")).isDirectory(); } catch { return false; }
+}
+
 function installAdvice(root, folder = "") {
   const lockOf = (dir) => (existsSync(join(dir, "package-lock.json")) ? readFileSync(join(dir, "package-lock.json")) : null);
   const own = lockOf(join(root, folder));
@@ -193,11 +199,16 @@ function installAdvice(root, folder = "") {
     try { listed = execFileSync("git", ["worktree", "list", "--porcelain"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch {}
     twin = listed.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length))
       .filter((dir) => dir !== root).map((dir) => join(dir, folder))
-      .find((dir) => existsSync(join(dir, "node_modules")) && lockOf(dir)?.equals(own));
+      .find((dir) => hasPackages(dir) && lockOf(dir)?.equals(own));
   }
   const link = twin ? ` Or link the packages of a worktree with the same package-lock.json, and remove the link before you commit: ln -s '${realpathSync(join(twin, "node_modules"))}' ${folder}node_modules` : "";
+  const where = folder ? `in ${folder}` : "here";
+  const nm = join(root, folder, "node_modules");
+  if (existsSync(nm)) {
+    return `\n${folder}node_modules leads to ${realpathSync(nm)}, a file, not a folder of packages, so the ${folder ? "relay" : "UI"} tests can't load. Remove that link, then run \`npm ci\` ${where} and this again.${link}`;
+  }
   const missing = folder ? "The relay has packages of its own, which aren't installed" : "This checkout has no node_modules, so the UI tests can't load";
-  return `\n${missing}: run \`npm ci\` ${folder ? `in ${folder}` : "here"}, then this again.${link}`;
+  return `\n${missing}: run \`npm ci\` ${where}, then this again.${link}`;
 }
 
 function main() {
@@ -258,12 +269,12 @@ function main() {
   const cargo = (name, args, filters = []) =>
     run(name, "src-tauri", "../scripts/cargo-slot.sh", ["test", ...args, "--", "--quiet", ...filters], (out) => flakes.push(...knownFlakes(out, read("scripts/known-flaky.txt"))));
   const usual = ["--features", "dev-tools,update-e2e"];
-  if ((ui === "all" || ui.length) && !existsSync(join(root, "node_modules"))) {
+  if ((ui === "all" || ui.length) && !hasPackages(root)) {
     cantRun("UI tests", installAdvice(root));
   } else if (ui === "all") run("UI tests", "", "npm", ["--silent", "test"]);
   else if (ui.length) run("UI tests", "", "npm", ["--silent", "test", "--", ...ui]);
   for (const f of shell) run(f, "", "bash", [f]);
-  if (picked.relay && existsSync(join(root, "relay/node_modules"))) run("relay tests", "relay", "../scripts/slot.sh", ["--", "npm", "test"]);
+  if (picked.relay && hasPackages(join(root, "relay"))) run("relay tests", "relay", "../scripts/slot.sh", ["--", "npm", "test"]);
   else if (picked.relay) {
     cantRun("relay tests", installAdvice(root, "relay/"));
   }
