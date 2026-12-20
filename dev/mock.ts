@@ -2,6 +2,11 @@
 // open /dev/mock.html. Projects persist in localStorage so add/remove/reload
 // can be exercised.
 //
+// Unread Inbox items: the mock opens on the first seed project's chat (Yoke, 01SEEDLOCAL), and
+// showing a chat marks it read, so a message seeded there is never unread. Seed another project
+// (Site, 01SEEDREMOTEREPO) through its `yoke-mock-thread-<id>` and `yoke.inbox.read` keys in an init
+// script, as dev/inboxBadge.check.mjs does.
+//
 // URL flags (`?a&b=2`). Several hide what a check may be looking for: read a flag's line before
 // adding it to a URL, and look here before adding a flag, so one name keeps one meaning.
 // mockFlags.test.ts fails when a flag is read but not listed, or listed but no longer read.
@@ -675,6 +680,7 @@ let ownPhoto = params.has("ownphoto") ? mockFace(5) : null;
 let inviteTaken = false;
 
 const YOKE_SESSION = "/Applications/Yoke.app/Contents/MacOS/yoke-session";
+// The app opens on the first of these, which marks its chat read (see the header on unread Inbox items).
 const seed: Project[] = [
   { id: "01SEEDLOCAL", name: "Yoke", folder: "/Users/me/agents/yoke", kitchen: { host: "local", name: "yoke" }, chief: "AD" },
   { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house-imac", kitchen: { host: "imac", name: "pool-house-imac" }, chief: "AP" },
