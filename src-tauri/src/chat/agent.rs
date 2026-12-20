@@ -483,7 +483,8 @@ impl Threads {
                 self.agent_note(&source.id, &file, &format!("{PAUSED_NOTE}\n**Agents paused, waiting for you.** They have posted {MAX_AGENT_POSTS_IN_A_ROW} times in a row in their thread with no word from you. Write in this chat and Yoke sends their next post."))?;
                 // The sender may read neither the chat nor an inbox: it is told beside its file,
                 // once per run of posts.
-                // It is tried once per run, so a Mac that can't be reached isn't asked on every poll.
+                // One try per run, even a failed one: a Mac that can't be reached isn't asked on
+                // every poll, and its sender has only the chat's note until the next run.
                 let key = format!("{}/{}/{since}", source.id, post.file);
                 if deliver()
                     && self

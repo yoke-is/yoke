@@ -3550,6 +3550,15 @@ pub(crate) mod tests {
         );
         ack("c.md");
         assert!(!d.join("sent/c.md.why").exists(), "an older reason goes");
+        // A note that can't be moved is dropped, and the ack still succeeds.
+        fs::write(d.join("e.md"), "last").unwrap();
+        poll();
+        note("e.md", "why", "not sent");
+        // A folder in the way, with one of the same name inside, makes the move fail.
+        fs::create_dir_all(d.join("sent/e.md.why/e.md.why/x")).unwrap();
+        ack("e.md");
+        assert!(d.join("sent/e.md").exists());
+        assert!(!d.join("claimed/e.md.why").exists());
         let left: Vec<_> = fs::read_dir(d.join("claimed"))
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
