@@ -9,8 +9,9 @@ import type { ChatEvent } from "./thread";
 import type { TextBox } from "./voice/textBox";
 
 /** vi.waitFor with room for a loaded Mac: its 1 s default gave up under heavy load while the
- *  window was still switching projects. */
-const waitFor = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: 5000 });
+ *  window was still switching projects. 3 s stays under vitest's 5 s test timeout, so a check
+ *  that never passes still fails with its own assertion. */
+const waitFor = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: 3000 });
 const invoke = vi.hoisted(() => vi.fn());
 const listeners = vi.hoisted(() => new Map<string, (e: { payload: unknown }) => void>());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
