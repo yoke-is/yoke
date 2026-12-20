@@ -21,14 +21,14 @@ bypass quiet treatment; ordinary human messages retain their existing behavior.
 If review or checklist storage fails, the human request remains visible in Chat.
 This is a quality convenience, not an authorization boundary.
 
-## What notifies the host
+## Which agent posts notify the host
 
 A message an agent posts unasked raises a Mac banner, counts on the dock badge and is copied
 to iMessage while Away only when it needs the host:
 
 - it asks them something (`<!-- yoke:needs-answer -->`): a decision, a login, or a failure they
   must act on;
-- it asks a question outside code, quotes and links, in case its agent left that marker out (a
+- it asks a question outside code and quotes, in case its agent left that marker out (a
   failure stated with neither notifies no one);
 - reply review, or Yoke itself, marked it as an urgent warning; or
 - it holds two people's asks that need one reading (`<!-- yoke:one-reading … -->`).

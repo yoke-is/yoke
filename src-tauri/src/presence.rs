@@ -788,21 +788,18 @@ fn needs_one_reading(text: &str) -> bool {
             .is_some_and(|l| !l.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
     })
 }
-/// Whether a message asks a question outside code, quotes and links, for an ask its agent didn't
-/// mark, as `asksUnmarked` in src/attention.ts decides (test-fixtures/unasked-posts.json).
+/// Whether a message asks a question outside code and quotes, for an ask its agent didn't mark, as
+/// `asksUnmarked` in src/attention.ts decides (test-fixtures/unasked-posts.json).
 fn asks_unmarked(text: &str) -> bool {
     static RE: OnceLock<[Regex; 2]> = OnceLock::new();
-    let [not_asked, question] = RE.get_or_init(|| {
-        [
-            r#"!?\[[^\]\n]*\]\([^)\n]*\)|https?://\S*[^\s?!.,;:)]|"[^"\n]*"|“[^”\n]*”"#,
-            r"[？؟]|\?(?:$|[^\p{L}\p{N}])",
-        ]
-        .map(|p| Regex::new(p).expect("valid"))
+    let [quotation, question] = RE.get_or_init(|| {
+        [r#""[^"]*"|“[^“”]*”"#, r"[？؟]|\?(?:$|[^\p{L}\p{N}])"]
+            .map(|p| Regex::new(p).expect("valid"))
     });
     prose(text)
         .lines()
         .map(str::trim)
-        .any(|line| !line.starts_with('>') && question.is_match(&not_asked.replace_all(line, "")))
+        .any(|line| !line.starts_with('>') && question.is_match(&quotation.replace_all(line, "")))
 }
 /// What an Away copy says: without the markers for Yoke, which agents write at its start or on
 /// lines of their own (after a review notice, say). A marker quoted in a code block stays.

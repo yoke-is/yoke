@@ -34,13 +34,10 @@ export interface Banner {
  *  something urgent, or holds two people's asks that need one reading. */
 const needsPerson = (text: string) => needsAnswer(text) || isUrgent(text) || readingMarker(text) !== undefined;
 
-/** Where a question mark asks nothing: a named link, an address, a quotation. */
-const NOT_ASKED = /!?\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S*[^\s?!.,;:)]|"[^"\n]*"|“[^”\n]*”/g;
-
-/** Whether an agent's message asks a question outside code, quotes and links, for an ask its agent
+/** Whether an agent's message asks a question outside code and quotes, for an ask its agent
  *  didn't mark. presence.rs decides the same for Away (test-fixtures/unasked-posts.json). */
 const asksUnmarked = (text: string) =>
-  markerLines(text).some((line) => !line.startsWith(">") && /[？؟]|\?(?:$|[^\p{L}\p{N}])/u.test(line.replace(NOT_ASKED, "")));
+  markerLines(text).some((line) => !line.startsWith(">") && /[？؟]|\?(?:$|[^\p{L}\p{N}])/u.test(line.replace(/"[^"]*"|“[^“”]*”/g, "")));
 
 /** Another person's message, what the Concierge posted unasked when it needs the viewer or
  *  @-mentions them (its routine updates only show in the chat), and each answer to one of the

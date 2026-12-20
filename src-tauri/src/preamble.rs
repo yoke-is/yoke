@@ -1914,7 +1914,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
     fn says_which_unasked_messages_notify_the_person() {
         let t = render("01J", "P", &host("Pat"), "x");
         let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(t.contains("notifies no one, unless it starts with <!-- yoke:needs-answer -->, asks a question or @-mentions them. Do so only when they must see it (an ask, a decision, a failure they must act on), never for routine progress."));
+        assert!(t.contains("notifies no one, unless it starts with <!-- yoke:needs-answer --> or asks a question. Do so only when they must see it (an ask, a decision, a failure they must act on), never for routine progress."));
     }
 
     #[test]
