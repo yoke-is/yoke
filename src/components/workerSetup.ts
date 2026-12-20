@@ -250,6 +250,13 @@ export function workerSetup(): HTMLElement {
         paint();
         error.textContent = `Getting ~/Projects ready on ${mac}…`;
         try {
+          // Making ~/Projects goes over SSH, which a Mac whose key isn't trusted yet refuses.
+          if (!(reach && (reach.step === "ready" || reach.step === "login"))) {
+            const seen = await call<WorkerContact>("worker_contact", { host: target.host });
+            if (mine !== generation) return;
+            reach = seen;
+            if (contactStep(seen, mac)) { busy = makingFolder = false; error.textContent = ""; paint(); return; }
+          }
           const got = await call<WorkerDefaultFolder>("worker_default_folder", { host: target.host });
           if (mine !== generation) return;
           makingFolder = false;

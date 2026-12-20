@@ -439,6 +439,23 @@ describe('a Mac Yoke has never reached', () => {
   click(view,'Check again');await flush();
   expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length,'a Mac at login is not asked again').toBe(1);
  });
+ it('asks to trust the key before making ~/Projects when the folder is left empty', async () => {
+  const view=await form();
+  const folderInput=view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!;
+  folderInput.value='';
+  app.contact.mockResolvedValueOnce({...ready,step:'trust',fingerprint:fp,key_type:'ssh-ed25519'});
+  click(view,'Check this Mac');await flush();
+  expect(view.querySelector('.worker-contact h4')!.textContent).toBe('Is this your fake-worker.local?');
+  expect(app.call).not.toHaveBeenCalled();
+  expect(view.querySelector('.worker-error')!.textContent).toBe('');
+  app.contact.mockResolvedValue({...ready,step:'login',undo:['trust']});
+  app.call.mockResolvedValueOnce({path:'/Users/fake/Projects',made:true});
+  app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
+  click(view,'Trust this Mac');await flush();
+  expect(app.call.mock.calls.map(c=>c[0])).toEqual(['worker_default_folder','worker_setup']);
+  expect(app.call.mock.calls[1][1].target.folder).toBe('/Users/fake/Projects');
+  expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length).toBe(1);
+ });
  it('asks an unreachable Mac again on the next check', async () => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'unreachable'});
