@@ -1848,22 +1848,19 @@ async fn site_deploy_state(
         // The same choice the deploy makes, with the relay's answer to whether it hosts Workers
         // from the read above (None, when it couldn't be read, tries the Worker as a deploy does).
         let hosts = pack.as_ref().map(|p| p.workers.unwrap_or(false));
-        let relative =
-            |d: &std::path::Path| d.strip_prefix(&p.folder).unwrap_or(d).display().to_string();
-        let (site, worker, refused) = match folder.map(|f| site_deploy::plan(&id, &f, &|| hosts)) {
-            Some(site_deploy::Plan::Worker { config, assets, .. }) => (
-                Some(
-                    assets
-                        .map(|a| a.trim_start_matches("./").trim_end_matches('/').to_string())
-                        .unwrap_or_default(),
-                ),
-                config.file_name().map(|n| n.to_string_lossy().to_string()),
-                None,
-            ),
-            Some(site_deploy::Plan::Static(dir)) => (Some(relative(&dir)), None, None),
-            Some(site_deploy::Plan::WorkerRefused(why)) => (None, None, Some(why)),
-            _ => (None, None, None),
-        };
+        let site_deploy::Shown {
+            site,
+            worker,
+            refused,
+        } = folder
+            .map(|f| {
+                site_deploy::shown(
+                    site_deploy::plan(&id, &f, &|| hosts),
+                    &f,
+                    std::path::Path::new(&p.folder),
+                )
+            })
+            .unwrap_or_default();
         // Only a preview that is up has an access to show: the next deploy sets its own.
         let up = live.is_some() && pack.as_ref().is_none_or(site_deploy::Pack::is_up);
         Ok(SiteState {

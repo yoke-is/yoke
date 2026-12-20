@@ -366,6 +366,7 @@ fn main_module(main: &str) -> Option<String> {
 /// The modules wrangler wrote to `out`, by name, leaving out its README and source maps.
 pub fn read_built(out: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut modules = Vec::new();
+    let mut total = 0u64;
     let mut stack = vec![out.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let entries = std::fs::read_dir(&dir).map_err(|_| "The Worker's build left no output.")?;
@@ -395,6 +396,14 @@ pub fn read_built(out: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
                     "The Worker's build made {name}, a kind of module Yoke can't host yet."
                 ));
             }
+            // Stop reading once the code alone passes what a preview holds.
+            total += e.metadata().map(|m| m.len()).unwrap_or(0);
+            if total > crate::site_deploy::MAX_BYTES {
+                return Err(
+                    "The Worker's code and its assets come to more than 10 MB, the most a preview can hold."
+                        .into(),
+                );
+            }
             let bytes =
                 std::fs::read(&path).map_err(|_| format!("Couldn't read the built {name}."))?;
             modules.push((name, bytes));
@@ -407,6 +416,59 @@ pub fn read_built(out: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     }
     modules.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(modules)
+}
+
+/// Why the assets folder `directory` can't be published, read from its name alone, before the
+/// build that may write it: outside the project, the project itself, or in a folder Yoke never
+/// publishes from. `assets_dir` checks it again once it exists, with its links followed.
+fn assets_path(directory: &str) -> Result<(), String> {
+    use std::path::Component;
+    let path = Path::new(directory);
+    if path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return Err(format!(
+            "The assets folder {directory} isn't inside this project."
+        ));
+    }
+    let parts: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(n.to_string_lossy().to_string()),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        return Err(format!(
+            "The assets folder {directory} is the whole project: name the folder its site files are in."
+        ));
+    }
+    if let Some(name) = parts
+        .iter()
+        .find(|n| crate::site_deploy::is_private(n) || crate::site_deploy::is_unlisted(n))
+    {
+        return Err(format!(
+            "Yoke never publishes from a folder called {name}. Pick another assets folder."
+        ));
+    }
+    Ok(())
+}
+
+/// The module wrangler will write for the Worker `settings` describe, or why the relay couldn't
+/// host it, known before anything is built: what a deploy and the Deploy tab both check.
+pub fn precheck(settings: &Settings) -> Result<String, String> {
+    let main = settings
+        .main
+        .as_deref()
+        .and_then(main_module)
+        .ok_or("The wrangler config names no main module for the Worker.")?;
+    check(settings)?;
+    if let Some(d) = settings
+        .assets
+        .as_ref()
+        .and_then(|a| a.directory.as_deref())
+    {
+        assets_path(d)?;
+    }
+    Ok(main)
 }
 
 /// The assets folder a config names, inside `folder` once its links are followed. A folder outside
@@ -547,12 +609,7 @@ pub fn prepare(
     settings: &Settings,
     stopped: &dyn Fn() -> bool,
 ) -> Result<Built, String> {
-    let main = settings
-        .main
-        .as_deref()
-        .and_then(main_module)
-        .ok_or("The wrangler config names no main module for the Worker.")?;
-    check(settings)?;
+    let main = precheck(settings)?;
     let out = tempfile::tempdir().map_err(|_| "Couldn't make a folder for the Worker's build.")?;
     build(folder, config, out.path(), stopped)?;
     let modules = read_built(out.path())?;
@@ -1057,5 +1114,44 @@ mod tests {
             checked_toml("[assets]\ndirectory = \"p\"\nnot_found_handling = \"spa\"\n").unwrap_err(),
             "Yoke can't host the assets setting not_found_handling = spa: use one of none, 404-page, single-page-application."
         );
+    }
+    #[test]
+    fn refuses_an_assets_folder_by_its_name_before_building() {
+        let ok = |d: &str| assets_path(d);
+        assert_eq!(ok("./public/"), Ok(()));
+        assert_eq!(ok("site/dist"), Ok(()));
+        assert_eq!(
+            ok("../shared").unwrap_err(),
+            "The assets folder ../shared isn't inside this project."
+        );
+        assert_eq!(
+            ok("/var/www").unwrap_err(),
+            "The assets folder /var/www isn't inside this project."
+        );
+        assert_eq!(
+            ok("./").unwrap_err(),
+            "The assets folder ./ is the whole project: name the folder its site files are in."
+        );
+        assert_eq!(
+            ok("build/.cache").unwrap_err(),
+            "Yoke never publishes from a folder called .cache. Pick another assets folder."
+        );
+        assert_eq!(
+            ok("Secrets/site").unwrap_err(),
+            "Yoke never publishes from a folder called Secrets. Pick another assets folder."
+        );
+    }
+
+    #[test]
+    fn stops_reading_a_build_that_passes_10_mb() {
+        let out = tempfile::tempdir().unwrap();
+        std::fs::write(out.path().join("worker.js"), "x").unwrap();
+        std::fs::write(out.path().join("big.bin"), vec![0u8; 10 * 1024 * 1024]).unwrap();
+        assert_eq!(
+            read_built(out.path()).unwrap_err(),
+            "The Worker's code and its assets come to more than 10 MB, the most a preview can hold."
+        );
+        std::fs::write(out.path().join("big.bin"), vec![0u8; 10 * 1024 * 1024 - 1]).unwrap();
+        assert_eq!(read_built(out.path()).unwrap().len(), 2);
     }
 }

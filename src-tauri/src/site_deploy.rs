@@ -470,29 +470,11 @@ fn read(response: ureq::Response) -> Answer {
     serde_json::from_reader(reader).unwrap_or_default()
 }
 
-/// Whether the relay can host a project's own Worker (`workers` in `GET /api/deploys/<id>`); None
-/// when it can't say (signed out, offline). A relay from before Worker projects answers without
-/// the field, which counts as no. Capped at 3 s like `pack_at`.
+/// Whether the relay can host a project's own Worker (`workers` in `GET /api/deploys/<id>`, read
+/// as the Deploy tab reads it, `pack_at`); None when it can't say (signed out, offline). A relay
+/// from before Worker projects answers without the field, which counts as no.
 pub fn hosts_workers_at(base: &str, token: &Token, id: &str) -> Option<bool> {
-    let url = crate::ai::endpoint_for(base, &format!("/api/deploys/{id}")).ok()?;
-    let token = token().ok()?;
-    let response = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(3))
-        .redirects(0)
-        .build()
-        .get(&url)
-        .set("Authorization", &format!("Bearer {token}"))
-        .call()
-        .ok()?;
-    let status: serde_json::Value =
-        serde_json::from_reader(std::io::Read::take(response.into_reader(), 64 * 1024)).ok()?;
-    status.get("state")?;
-    Some(
-        status
-            .get("workers")
-            .and_then(|w| w.as_bool())
-            .unwrap_or(false),
-    )
+    pack_at(base, token, id).map(|p| p.workers.unwrap_or(false))
 }
 
 /// What a deploy of `folder` to preview `id` sends: the Worker its wrangler config names, a static
@@ -531,6 +513,9 @@ pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -
     let wants_worker = settings.as_ref().is_some_and(|(s, _)| s.main.is_some());
     if wants_worker && hosts_workers() != Some(false) {
         let (settings, config) = settings.expect("a Worker project has its config");
+        if let Err(why) = wd::precheck(&settings) {
+            return Plan::WorkerRefused(why);
+        }
         let assets = settings.assets.as_ref().and_then(|a| a.directory.clone());
         return Plan::Worker {
             config,
@@ -555,6 +540,60 @@ pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -
             }
             .into(),
         ),
+    }
+}
+
+/// What the Deploy tab says a deploy will send (`plan`), with folders relative to `project`.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Shown {
+    /// The folder published, relative to the project (empty for the project folder itself, or
+    /// for a Worker with no assets folder); None when there is nothing to deploy.
+    pub site: Option<String>,
+    /// With a Worker: its wrangler config's file name.
+    pub worker: Option<String>,
+    /// Why a project with a wrangler config can't deploy.
+    pub refused: Option<String>,
+}
+
+/// `plan` of `source` (the project folder, or a named product's), as the Deploy tab shows it.
+pub fn shown(plan: Plan, source: &Path, project: &Path) -> Shown {
+    let relative = |d: &Path| {
+        d.strip_prefix(project)
+            .ok()
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                let real = project.canonicalize().ok()?;
+                d.strip_prefix(real).ok().map(Path::to_path_buf)
+            })
+            .unwrap_or_else(|| d.to_path_buf())
+            .display()
+            .to_string()
+    };
+    match plan {
+        Plan::Worker { config, assets, .. } => Shown {
+            site: Some(match assets {
+                Some(a) => relative(
+                    &source.join(
+                        Path::new(&a)
+                            .components()
+                            .filter(|c| matches!(c, std::path::Component::Normal(_)))
+                            .collect::<PathBuf>(),
+                    ),
+                ),
+                None => relative(source),
+            }),
+            worker: config.file_name().map(|n| n.to_string_lossy().to_string()),
+            refused: None,
+        },
+        Plan::Static(dir) => Shown {
+            site: Some(relative(&dir)),
+            ..Shown::default()
+        },
+        Plan::WorkerRefused(why) => Shown {
+            refused: Some(why),
+            ..Shown::default()
+        },
+        Plan::Refused(_) => Shown::default(),
     }
 }
 
@@ -2150,7 +2189,10 @@ pub(crate) mod tests {
         // A Worker with no static site to fall back on says why.
         let d = worker_project(&WORKER_CONFIG.replace("./public", "./dist"), "exit 1");
         std::fs::remove_dir_all(d.path().join("public")).unwrap();
-        let (base, _) = relay(vec![("200 OK", r#"{"state":"none","workers":false}"#)]);
+        let (base, _) = relay(vec![(
+            "200 OK",
+            r#"{"state":"none","paid_until":null,"price_credits":5,"workers":false}"#,
+        )]);
         assert_eq!(
             deploy_at(&base, &token(), "01PROJECT", d.path(), &|| false),
             refused("Yoke's relay can't host a project's own Worker yet, only static sites.")
@@ -2271,6 +2313,90 @@ pub(crate) mod tests {
         assert_eq!(
             plan("01P", plain.path(), &hosts(Some(true))),
             Plan::WorkerRefused("wrangler.toml couldn't be read as a wrangler config.".into())
+        );
+    }
+
+    #[test]
+    fn plans_a_worker_the_deploy_would_refuse_as_refused() {
+        // The Deploy tab must not offer a build that the deploy then refuses.
+        let d = site(&[
+            (
+                "wrangler.toml",
+                "main = \"src/index.ts\"\ncompatibility_date = \"2026-10-01\"\n[[kv_namespaces]]\nbinding = \"CACHE\"\nid = \"abc\"\n",
+            ),
+            ("public/index.html", "x"),
+        ]);
+        assert_eq!(
+            plan("01P", d.path(), &|| Some(true)),
+            Plan::WorkerRefused("This Worker's config sets kv_namespaces: Yoke can host a Worker with no bindings but its assets and plain-text vars for now.".into())
+        );
+        std::fs::write(
+            d.path().join("wrangler.toml"),
+            "main = \"src/index.ts\"\ncompatibility_date = \"2026-10-01\"\n[assets]\ndirectory = \"../elsewhere\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            plan("01P", d.path(), &|| Some(true)),
+            Plan::WorkerRefused("The assets folder ../elsewhere isn't inside this project.".into())
+        );
+    }
+
+    #[test]
+    fn shows_what_a_deploy_sends_relative_to_the_project() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let worker = |config: &str, assets: Option<&str>| Plan::Worker {
+            config: root.join(config),
+            settings: Box::default(),
+            assets: assets.map(String::from),
+        };
+        assert_eq!(
+            shown(worker("wrangler.jsonc", Some("./static/")), root, root),
+            Shown {
+                site: Some("static".into()),
+                worker: Some("wrangler.jsonc".into()),
+                refused: None
+            }
+        );
+        // A named product's Worker: its assets folder is inside the product's folder.
+        let product = root.join("apps/web");
+        assert_eq!(
+            shown(
+                worker("apps/web/wrangler.toml", Some("dist")),
+                &product,
+                root
+            )
+            .site,
+            Some("apps/web/dist".into())
+        );
+        assert_eq!(
+            shown(worker("wrangler.toml", None), root, root),
+            Shown {
+                site: Some("".into()),
+                worker: Some("wrangler.toml".into()),
+                refused: None
+            }
+        );
+        // static_dir gives a folder with its links followed: still shown relative.
+        std::fs::create_dir_all(root.join("public")).unwrap();
+        let real = root.join("public").canonicalize().unwrap();
+        assert_eq!(
+            shown(Plan::Static(real), root, root),
+            Shown {
+                site: Some("public".into()),
+                ..Shown::default()
+            }
+        );
+        assert_eq!(
+            shown(Plan::WorkerRefused("why".into()), root, root),
+            Shown {
+                refused: Some("why".into()),
+                ..Shown::default()
+            }
+        );
+        assert_eq!(
+            shown(Plan::Refused("no site".into()), root, root),
+            Shown::default()
         );
     }
 
