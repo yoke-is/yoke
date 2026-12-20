@@ -15,7 +15,8 @@ export function agentName(p: Pick<Project, "chief">, a: { name: string; role?: s
   if (a.role === "sous") return conciergeName(p);
   // A researcher the lead hands questions to goes by its number (`researcher-2` is "researcher 2").
   const n = a.role === "researcher" ? /^researcher[-_](\d+)$/.exec(a.name)?.[1] : undefined;
-  return aliases?.[a.name]?.trim() || (n ? `researcher ${n}` : a.name);
+  const shown = displayName(a.name, aliases);
+  return n && shown === a.name ? `researcher ${n}` : shown;
 }
 
 /** A few words for an agent's state: "working", "idle", "blocked", "not taking tickets", "stopped" (the global stop suspended its kitchen), else kitchen's own word. */

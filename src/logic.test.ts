@@ -75,6 +75,8 @@ describe("agents", () => {
   it("puts the researchers right after the sous, in their numbers' order, busy or not", () => {
     const order = orderAgents([a("bee", "eng", "busy", "t1"), a("researcher-10", "researcher", "idle"), a("researcher-2", "researcher", "busy", "t2"), a("sous", "sous", "idle"), a("amy", "eng", "idle")]);
     expect(order.map((x) => x.name)).toEqual(["sous", "researcher-2", "researcher-10", "bee", "amy"]);
+    // Numbers in any agent's name compare as numbers.
+    expect(orderAgents([a("eng-10", "eng", "idle"), a("eng-2", "eng", "idle")]).map((x) => x.name)).toEqual(["eng-2", "eng-10"]);
   });
   it("says what a working agent is doing and nothing for an idle one", () => {
     expect(agentRow(a("sous", "sous", "idle"))).toEqual({ name: "sous", role: "", busy: false, line: "" });

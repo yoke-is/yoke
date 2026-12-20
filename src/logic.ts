@@ -111,7 +111,6 @@ export function projectLabel(p: Project, all: readonly Project[]): string {
   return all.some((o) => o.id !== p.id && o.name === p.name) ? `${p.name} · ${kitchenLabel(p)}` : p.name;
 }
 
-/** Sous first, then busy agents, then the rest; alphabetical within each. */
 /** The lead first, then its researchers (busy or idle, so each keeps its place under the lead),
  *  then busy agents, then the rest; by name within each, numbers in a name compared as numbers. */
 export function orderAgents(agents: AgentState[]): AgentState[] {

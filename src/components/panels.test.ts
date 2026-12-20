@@ -85,6 +85,25 @@ describe("agents panel", () => {
       .map((li) => `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
     expect(tree).toEqual(["Concierge", "  researcher 1", "  researcher 2", "  app", "  ops", "  rev"]);
   });
+  it("keeps a closed researcher's name, with its task's pill on the line below and no role", async () => {
+    rows.allOpen = false;
+    try {
+      app.state.status.get("p").agents.push({ name: "researcher-1", role: "researcher", state: "busy", active: "t2" });
+      const { agents } = await import("../agents");
+      agents.briefs.set("p", { tickets: { t2: "yoke-131: Find the release date" }, last_reports: {} });
+      const { chat } = await import("../chat");
+      chat.beadIds.set("p", new Set(["yoke-131"]));
+      const r = row(await panel(), "researcher 1");
+      expect(r.querySelector(".who .caret")!.getAttribute("aria-expanded")).toBe("false");
+      expect(r.querySelector(".who .caret .name")!.textContent).toBe("researcher 1");
+      expect(r.querySelectorAll(".task-pill")).toHaveLength(1);
+      expect(r.querySelector(".who .task-pill")).toBeNull();
+      expect(r.querySelector(":scope > .task-pill .pill-id")!.textContent).toContain("131");
+      expect(r.querySelector(".role")).toBeNull();
+    } finally {
+      rows.allOpen = true;
+    }
+  });
   it("groups two people's agents under a header per person, for the host and for a guest", async () => {
     const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
     const mark = { name: "Mark", user_id: "user_mark", this_mac: false };
