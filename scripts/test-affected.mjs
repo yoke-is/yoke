@@ -9,7 +9,7 @@
 // uses the modules it names and the files it embeds. Tests that read whole folders are always
 // picked. So are Rust's `every_` tests, some of which read the whole source, whenever any Rust test
 // is. A change to a package, a build setting or the test setup picks everything. The rest is left
-// to CI.
+// to CI. The browser checks in dev/, almost none of which CI runs, are named with their commands, not run.
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, posix as path } from "node:path";
@@ -18,10 +18,15 @@ import { parseArgs } from "node:util";
 
 /** How many uses away from the change a test may be. */
 const STEPS = 2;
+/** A name that more browser checks than this share doesn't tell which of them a change is about. */
+const COMMON = 8;
+/** How many browser checks to name: a longer list would go unread. */
+const SHOWN = 6;
 const RUST = "src-tauri/src/";
 
 const isUiTest = (f) => /\.test\.(ts|tsx|mjs|js)$/.test(f) && !f.startsWith("relay/");
 const isShellTest = (f) => /^scripts\/tests\/[^/]+\.test\.sh$/.test(f);
+const isCheck = (f) => /^dev\/[^/]+\.check\.mjs$/.test(f);
 const isBinary = (f) => f === `${RUST}main.rs` || f.startsWith(`${RUST}bin/`);
 const isRelay = (f) => f.startsWith("relay/");
 const isPhone = (f) => f.startsWith("src-tauri-ios/");
@@ -72,8 +77,48 @@ function usesIn(files, read) {
   return { users, modules };
 }
 
-/** The tests that use the files in `changed`, and the changed files no test was found for. */
-export function pick(files, read, changed) {
+/** What a change and a browser check can both name: the classes and the labels in the strings of `text`. */
+function controlsIn(text) {
+  const code = text.replace(/(^[-+]?\s*(\/\/|\*|\/\*)|\s\/\/).*$/gm, "").replace(/\$\{[^}]*\}/g, " ");
+  const found = new Set([...code.matchAll(/class(?:Name)?\s*[:=]\s*["'`]([^"'`]*)/g)].flatMap((m) => m[1].split(/\s+/)).filter((w) => /^[a-z][\w-]*$/.test(w)).map((w) => `.${w}`));
+  for (const [, a, b, c] of code.matchAll(/'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)) {
+    const said = a ?? b ?? c;
+    for (const [name] of said.matchAll(/(?<!\/)\.[a-z][\w-]*/g)) found.add(name);
+    for (const m of said.matchAll(/aria-label[*^]?=\\?["']?([^"'\]\\]+)/g)) found.add(m[1]);
+    if (/^(?!aria-|data-)[a-z]+(-[a-z]+)+$/.test(said)) found.add(`.${said}`);
+    if (/^[A-Z][^.<>]{2,}$/.test(said)) found.add(said);
+  }
+  return found;
+}
+
+/** The browser checks a change may break: `why` is the changed files each one uses and the controls it
+ *  names that the changed lines in `diff` name too, rarest first. The checks sharing the rarest come
+ *  first. A check the branch changed is left out: whoever changed it knows of it. */
+function checksFor(files, read, changed, diff, users) {
+  const touched = new Set(diff.split(/^diff --git /m).flatMap((part) => {
+    const lines = part.split("\n").filter((l) => /^[-+](?!(--|\+\+) )/.test(l)).join("\n");
+    return /^\S+\.css /.test(part) ? lines.match(/\.[a-z][\w-]*/g) ?? [] : [...controlsIn(lines)];
+  }));
+  const used = changed.filter((f) => !isUiTest(f));
+  const shares = files.filter(isCheck).map((check) => ({ check, why: [...used.filter((f) => users.get(f)?.has(check)), ...[...controlsIn(read(check))].filter((name) => touched.has(name))] }));
+  const count = new Map();
+  for (const { why } of shares) for (const w of why) count.set(w, (count.get(w) ?? 0) + 1);
+  const weigh = (why) => why.reduce((sum, w) => sum + 1 / count.get(w), 0);
+  return shares.filter(({ check }) => !changed.includes(check))
+    .map(({ check, why }) => ({ check, why: why.filter((w) => count.get(w) <= COMMON).sort((a, b) => count.get(a) - count.get(b)) }))
+    .filter(({ why }) => why.length).sort((a, b) => weigh(b.why) - weigh(a.why));
+}
+
+/** The command that runs a browser check: one that opens the mock page goes through check-ui.py. */
+export function checkCommand(check, text) {
+  if (!/YOKE_MOCK_URL|check-ui\.py/.test(text)) return `see the top of ${check} for how to run it`;
+  const timeout = text.match(/check-ui\.py.* --timeout (\d+)/)?.[1];
+  return `python3 scripts/check-ui.py ${timeout ? `--timeout ${timeout} ` : ""}-- node ${check}${text.includes("process.argv") ? ' "$(mktemp -d)"' : ""}`;
+}
+
+/** The tests that use the files in `changed`, and the changed files no test was found for. `diff` is
+ *  the changed lines of the app's own code, which the browser checks are matched with. */
+export function pick(files, read, changed, diff = "") {
   const { users, modules } = usesIn(files, read);
   const reach = (from) => {
     const reached = new Set(from.flatMap((f) => [f, ...(modules.get(f) ?? [])]));
@@ -100,6 +145,7 @@ export function pick(files, read, changed) {
     binaries: changed.some(isBinary),
     relay: [...reached].some(isRelay),
     phone: changed.some(isPhone),
+    checks: checksFor(files, read, changed, diff, users),
     untested: changed.filter((f) => ![runsAllUi, runsAllRust, isBinary, isRelay, isPhone, isTested].some((is) => is(f))),
   };
 }
@@ -129,7 +175,8 @@ function changedSince(root, base) {
   let from;
   try { from = git("merge-base", base, "HEAD").trim(); } catch { return null; }
   const changed = [...names("diff", "--name-only", "--no-renames", "-z", from), ...names("ls-files", "-o", "--exclude-standard", "-z")];
-  return { from, changed, files: [...new Set([...names("ls-files", "-co", "--exclude-standard", "-z"), ...changed])].sort() };
+  const diff = git("diff", "-U0", "--no-renames", "--no-prefix", "--no-ext-diff", "--no-color", from, "--", "src", ":!*.test.ts");
+  return { from, changed, diff, files: [...new Set([...names("ls-files", "-co", "--exclude-standard", "-z"), ...changed])].sort() };
 }
 
 /** What to do when `folder` ("" or "relay/") has no packages installed: `npm ci`, or, as that installs
@@ -159,7 +206,7 @@ function main() {
     console.error(`${values.base} isn't a commit in this checkout, so there is nothing to compare with. Fetch it, or pass --base REF.`);
     return 2;
   }
-  const { from, changed, files } = since;
+  const { from, changed, diff, files } = since;
   if (!changed.length) {
     console.log(`Nothing changed since ${values.base} (${from.slice(0, 8)}), so there is nothing to test.`);
     return 0;
@@ -169,7 +216,7 @@ function main() {
     if (!texts.has(f)) texts.set(f, existsSync(join(root, f)) ? readFileSync(join(root, f), "utf8") : "");
     return texts.get(f);
   };
-  const picked = pick(files, read, changed);
+  const picked = pick(files, read, changed, diff);
   // A deleted file counts as changed, but there is nothing left of it to run.
   const here = (tests) => (tests === "all" ? tests : tests.filter((f) => existsSync(join(root, f))));
   const ui = here(picked.ui), shell = here(picked.shell);
@@ -185,6 +232,13 @@ function main() {
   if (left.length) console.log(`Also use ${changed.length === 1 ? "it" : "them"}, but left to CI: ${left.join(", ")}`);
   if (picked.untested.length) console.log(`No test found for: ${picked.untested.join(" ")}`);
   console.log("The rest is left to CI.");
+  const checks = picked.checks.filter((c) => existsSync(join(root, c.check)));
+  if (checks.length) {
+    console.log("\nBrowser checks you didn't change that use or name what you did, likeliest first. They aren't run here, and CI runs almost none of them:");
+    for (const { check, why } of checks.slice(0, SHOWN)) console.log(`  ${why.slice(0, 3).join(", ")}: ${checkCommand(check, read(check))}`);
+    if (checks.length > SHOWN) console.log(`  (${checks.length - SHOWN} more share less with it)`);
+    console.log("One can already fail on main: --base origin/main before the -- runs it there too.");
+  }
   if (values.list) return 0;
 
   const failed = [], advice = [], flakes = [];
