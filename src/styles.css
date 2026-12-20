@@ -679,7 +679,7 @@ input, select { font: inherit; color: inherit; }
 .msg.me .bubble:has(> .message-secret-link) > .msg-menu { right: -9px; }
 .msg.me .bubble .msg-menu .items { left: auto; right: 0; }
 /* Just under the 52px toolbar; text only, so clicks pass through to what it covers. */
-.toast { pointer-events: none; position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 50; max-width: min(560px, 90vw); padding: 9px 14px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); }
+.toast { pointer-events: none; position: fixed; left: 50%; top: 64px; transform: translateX(-50%); z-index: 50; max-width: min(560px, 90vw); padding: 9px 14px; border-radius: 8px; background: var(--ink); color: #fff; font-size: 13px; box-shadow: 0 6px 18px rgba(21, 20, 15, 0.2); white-space: pre-line; }
 .speak-refusal { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 14px; border: 1px solid var(--rule); border-radius: 8px; background: var(--side); color: var(--ink); font-size: 13px; }
 .speak-refusal span { flex: 1 1 240px; }
 .speak-refusal button { color: inherit; text-decoration: underline; white-space: nowrap; }
@@ -759,7 +759,7 @@ button.person-mention:hover, button.person-mention:focus-visible, button.channel
 .mentions .mention-more { padding-left: 31px; font-size: 11.5px; color: var(--faint); }
 .mentions .mention-more[aria-selected="true"], .mentions .mention-more:hover { color: var(--ink); }
 main.chat > .notice { box-sizing: border-box; width: min(680px, calc(100% - 64px)); align-self: center; margin: 0 0 8px; }
-.notice { color: var(--muted); background: var(--side); border-radius: 7px; padding: 8px 12px; margin: 0 0 18px; }
+.notice { color: var(--muted); background: var(--side); border-radius: 7px; padding: 8px 12px; margin: 0 0 18px; white-space: pre-line; }
 button.link { text-decoration: underline; font-weight: 500; }
 button.link-action { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .banner { display: flex; align-items: center; gap: 10px; padding: 9px 20px; background: #fbedeb; color: var(--danger); font-size: 12.5px; border-bottom: 1px solid #f1d3cf; }

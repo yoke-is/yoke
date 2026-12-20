@@ -2219,8 +2219,8 @@ mockIPC(async (cmd, args) => {
     }
     case "room_task_changes":
       return [
-        { at: 1, title: "Sign the Mac build", to: "done", tell: { user_sam: "accountable" } },
-        { at: 2, title: "Hold Space to talk", to: "blocked", tell: { user_sam: "informed" } },
+        { at: 1, id: "yoke-m1", title: "Sign the Mac build", to: "done", tell: { user_sam: "accountable" } },
+        { at: 2, id: "yoke-m2", title: "Hold Space to talk", to: "blocked", tell: { user_sam: "informed" } },
       ].slice(0, hostChanges);
     // A guest's room: who is Accountable, as the host sends it with the tasks.
     case "room_accountable":

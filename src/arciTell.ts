@@ -71,7 +71,7 @@ function tell(projectId: string, heard: Parameters<typeof noticeFor>[0]) {
 }
 
 /** A change as the host's app sends it (`Change` in src-tauri/src/task_changes.rs). */
-interface SentChange extends Pick<TaskChange, "title" | "to"> {
+interface SentChange extends Pick<TaskChange, "id" | "title" | "to"> {
   at: number;
   /** Member id → why they are told. */
   tell: Record<string, TellWhy>;

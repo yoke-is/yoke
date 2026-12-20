@@ -121,7 +121,7 @@ impl Changes {
     pub fn due(&self, beads: &[Bead]) -> Vec<String> {
         let by_id: HashMap<&str, &Bead> = beads.iter().map(|b| (b.id.as_str(), b)).collect();
         let mut due: Vec<String> = (beads.iter())
-            .filter(|b| b.issue_type != "epic")
+            .filter(|b| b.issue_type != "epic" && !improvement_note(b))
             .filter(|b| {
                 let now = state(b, &by_id);
                 now.is_some() && self.was.get(&b.id).is_some_and(|was| *was != now)
@@ -154,7 +154,7 @@ impl Changes {
             let Some(Some(to)) = states.get(b.id.as_str()).copied() else {
                 continue;
             };
-            if (self.was.get(&b.id)).is_none_or(|was| *was == Some(to)) {
+            if (self.was.get(&b.id)).is_none_or(|was| *was == Some(to)) || improvement_note(b) {
                 continue;
             }
             // Its comments weren't read: it stays due, to be read and noted at a later look. One
@@ -198,6 +198,11 @@ impl Changes {
         self.was = was;
         self.tries.retain(|id, _| unread.contains(id.as_str()));
     }
+}
+
+/// An agent's note on how the swarm itself works (label `retro`): its changes are no one's news.
+fn improvement_note(b: &Bead) -> bool {
+    b.labels.iter().any(|l| l == "retro")
 }
 
 /// Each task's (not epic's) state among `beads`: blocked, done or neither.
@@ -441,6 +446,18 @@ mod tests {
             json!(host.changes.latest),
             json!([{"at": 3_000, "id": "t", "title": "Ship it", "to": "done", "tell": {"m1": "accountable", "m2": "informed"}}])
         );
+    }
+
+    #[test]
+    fn an_improvement_note_finishing_tells_no_one() {
+        let mut host = Host::informing_ana(&["t", "r"]);
+        host.picks.chosen.insert("r".into(), "Ana".into());
+        host.look(&json!([{"id": "t", "title": "Ship it"}, {"id": "r", "title": "Retro: x", "labels": ["retro"]}]));
+        let done = host.look(&json!([
+            {"id": "t", "title": "Ship it", "status": "closed"},
+            {"id": "r", "title": "Retro: x", "labels": ["retro"], "status": "closed"},
+        ]));
+        assert_eq!(done, [("t", State::Done)]);
     }
 
     #[test]
