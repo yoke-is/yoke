@@ -1400,7 +1400,7 @@ pub fn act(
             check.phase = "running";
             check.detail="Worker agent is running on your other Mac. Disconnect stops only this worker; installed tools stay.".into();
             if !keep_busy(&remote, &target, &engine.id) {
-                check.detail.push_str(" Its idle check and backlog drain couldn't be added; its Concierge adds them with its next ticket.");
+                check.detail.push_str(" Its idle check and backlog drain couldn't be added: press Start again to add them.");
             }
             check.project = Some(project.id);
             Ok(check)
@@ -2751,6 +2751,12 @@ printf '%s\n' "$!" > "$1/helper""#,
             adds[1].starts_with(&prefix("backlog-drain", "30m")),
             "{}",
             adds[1]
+        );
+        // The checks call the swarm they were added to, not whichever one the folder finds.
+        assert!(
+            adds[0].contains("k=$(kitchen --kitchen-id i1 status)"),
+            "{}",
+            adds[0]
         );
         let status_text = std::fs::read_to_string(dir.path().join("kitchen")).unwrap();
         let held = status_text.replace(
