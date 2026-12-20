@@ -409,6 +409,12 @@ export class ProjectLog {
     this.commit(() => this.append(SERVER, "member", id, { role, ...(name && { name }) }));
   }
 
+  /** Records that the creator opened the project to `domain` at `role`, or closed it (`role` null),
+   *  taking out the `removed` people it had let in. */
+  domain(author: Author, domain: string, role: string | null, removed?: number) {
+    this.commit(() => this.append(author, "domain", domain, { role, ...(removed !== undefined && { removed }) }));
+  }
+
   /** Takes someone who is out of the project out of its channels, so coming back doesn't put them in
    *  again, and settles their requests: nothing they asked for starts, and nothing waits for them. */
   forget(member: string) {

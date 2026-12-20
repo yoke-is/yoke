@@ -17,7 +17,8 @@ import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, in
 import { icon, iconButton } from "./components/icons";
 import { beadLabel } from "./boardLogic";
 import { oldLinks } from "./components/oldLinks";
-import { Check, ChevronDown, History, Link, Mail, Users, X } from "lucide";
+import { domainShare } from "./components/domainShare";
+import { Check, ChevronDown, Globe, History, Link, Mail, Users, X } from "lucide";
 
 /** A guest's role in the room, set by the invite they opened. `lead` is a Team lead: it reads as
  *  its own role but has a Collaborator's powers for now, and isn't offered in the invite pickers
@@ -78,6 +79,8 @@ export interface RoomView {
   channel_readers?: string[] | null;
   held: Held[];
   requests?: JoinRequest[];
+  /** People a sharing domain let in whom the relay took out once their mailbox there lapsed. */
+  left_domain?: { id: string; name: string; photo?: string | null; domain: string }[];
 }
 
 /** Each project's room; null when it has none. */
@@ -779,6 +782,9 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
   if (r.cut_off) {
     return h("div", { class: "room" }, "The people you invited can't reach this project: sharing doesn't recognize your signed-in account. Sign in as whoever shared it and reopen Yoke; if that's you, use Report a problem.");
   }
+  const domain = domainShare(p);
+  // Someone who joined again since is listed as a member, not as gone.
+  const leftDomain = (r.left_domain ?? []).filter((x) => !r.members.some((m) => m.id === x.id));
   const root = h(
     "div",
     { class: "room share" },
@@ -792,7 +798,8 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
       linkError ? h("div", { class: "room-note", role: "alert" }, linkError, " ", tryAgain(p)) : null,
     ),
     section(Mail, "Invite by email", h("div", { class: "share-email" }, rolePicker(p), " ", emailInvite(p, bead, canvas), emailSent(p))),
-    r.members.length || emailed.get(p.id)?.length || r.requests?.length || dismissed.has(p.id)
+    domain ? section(Globe, "Share with a domain", ...domain) : null,
+    r.members.length || emailed.get(p.id)?.length || r.requests?.length || dismissed.has(p.id) || leftDomain.length
       ? section(
           Users,
           "People",
@@ -808,6 +815,15 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
               !m.admitted && m.asked_again ? h("span", { class: "share-person-role", title: ASKED_AGAIN_CHECK }, ASKED_AGAIN) : null,
               m.admitted ? null : tag(button(`Admit ${m.name}`, () => act(p, "admit", { member: m.id }), "link"), `Admit ${m.name} as ${roleLabel(m.role)}`),
               button("Remove", () => act(p, "revoke", { member: m.id }), "link"),
+            ),
+          ),
+          ...leftDomain.map((x) =>
+            h(
+              "div",
+              { class: "share-person left" },
+              memberAvatar(initials(x.name), x.name, photoAt(x.photo), null),
+              h("span", { class: "share-person-name" }, x.name),
+              h("span", { class: "share-person-role" }, `Left ${x.domain}`),
             ),
           ),
           ...(emailed.get(p.id) ?? []).map((x) =>

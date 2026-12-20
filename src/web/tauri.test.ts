@@ -373,14 +373,17 @@ describe('projects on the server', () => {
     let person = 'A';
     const store = await BrowserStore.open(new IDBFactory());
     await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
-    const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201 };
+    const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, refusal: 'not_invited', asked: [] as unknown[] };
     const bridge = createGuestBridge(store, {
       token: async () => person, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now(),
       socket: () => ({ send() {}, close() {} }) as unknown as WebSocket,
-      fetch: (async (url: string) => {
+      fetch: (async (url: string, init?: RequestInit) => {
         const path = url.slice('https://yoke.is/api/projects'.length);
         if (!path) return Response.json(await net.list());
-        if (path.endsWith('/join')) return Response.json(net.join === 201 ? { role: 'viewer', admitted: true } : { error: 'not_invited' }, { status: net.join });
+        if (path.endsWith('/join')) {
+          net.asked.push(JSON.parse(String(init?.body)));
+          return Response.json(net.join === 201 ? { role: 'viewer', admitted: true } : { error: net.refusal }, { status: net.join });
+        }
         return Response.json({ seq: 1, host: 'hana', channels: [{ id: 'general', name: 'General', agents: null, people: null }], tasks: [], requests: [], members: [], messages: [{ seq: 1, at: 1, by: 'hana', ref: 'general', data: { id: 'm1', text: 'hi' } }] });
       }) as typeof fetch,
     }, () => person, 'https://yoke.is', ['https://yoke.is']);
@@ -406,6 +409,21 @@ describe('projects on the server', () => {
       expect(await f.bridge.invoke('web_invites', {})).toMatchObject({ invites: [] });
     } finally { f.end(); vi.useRealTimers(); }
   }, 15_000);
+
+  it('joins a project open to a domain through that domain, and names it when the server says no', async () => {
+    const f = await serverBridge();
+    try {
+      const open = { ...garden, domain: 'ibm.com' };
+      f.net.list = async () => ({ projects: [], invites: [open] });
+      f.net.join = 403;
+      f.net.refusal = 'not_at_domain';
+      await expect(f.bridge.invoke('web_accept_invite', { project: garden.project })).rejects.toThrow('This project is for people at ibm.com. Sign in with your ibm.com email.');
+      f.net.join = 201;
+      await f.bridge.invoke('web_accept_invite', { project: garden.project });
+      expect(f.net.asked).toEqual([{ id: expect.any(String), domain: 'ibm.com' }, { id: expect.any(String), domain: 'ibm.com' }]);
+      expect(await f.bridge.invoke('list_projects', {})).toMatchObject([{ id: garden.project, name: 'Garden' }]);
+    } finally { f.end(); }
+  });
 
   it("keeps a project's line when the server couldn't ask it", async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
