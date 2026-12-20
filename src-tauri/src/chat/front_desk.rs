@@ -48,6 +48,9 @@ struct Dispatch {
     /// When Yoke handed it on, in ms.
     #[serde(default)]
     at: u64,
+    /// No researcher took the lead's handoff, and Yoke asked the lead to answer it.
+    #[serde(default)]
+    lead_asked: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -119,9 +122,17 @@ fn recently_given(b: &KitchenBridge) -> Vec<String> {
             if let Some(id) = name.strip_suffix(".route.json") {
                 // A route is named for its message, whose id says when it was sent.
                 let sent = id.parse::<ulid::Ulid>().ok()?.timestamp_ms();
+                if !recent(sent) {
+                    return None;
+                }
                 let route = read_json::<Route>(&e.path()).ok().flatten()?;
-                (recent(sent) && route.researcher).then_some(route.cook)
+                route.researcher.then_some(route.cook)
             } else if name.ends_with(".handoff.json") {
+                // Skip a record not written lately without reading it; its own time decides.
+                let age = e.metadata().ok()?.modified().ok()?.elapsed().ok()?;
+                if age >= JUST_GIVEN {
+                    return None;
+                }
                 let dispatch = read_json::<Dispatch>(&e.path()).ok().flatten()?;
                 (dispatch.lead && recent(dispatch.at)).then_some(dispatch.helper)
             } else {
@@ -164,6 +175,11 @@ pub(super) fn researchers(b: &KitchenBridge, project: &Project) -> Researchers {
     }
 }
 
+/// A researcher that isn't held or paused.
+fn takes_work(a: &crate::bridge::AgentState) -> bool {
+    a.role == RESEARCHER && a.blocked.is_none() && a.paused.is_none()
+}
+
 /// The researcher to give a message: the lowest-numbered idle one not in `taken`; with
 /// `or_busy`, else the one with the fewest tickets. Never one that is held or paused.
 fn pick_researcher(roster: &KitchenStatus, taken: &[String], or_busy: bool) -> Option<String> {
@@ -171,10 +187,7 @@ fn pick_researcher(roster: &KitchenStatus, taken: &[String], or_busy: bool) -> O
         let n = name.trim_start_matches(|c: char| !c.is_ascii_digit());
         (n.parse::<u64>().unwrap_or(u64::MAX), name.to_string())
     };
-    let free = roster
-        .agents
-        .iter()
-        .filter(|a| a.role == RESEARCHER && a.blocked.is_none() && a.paused.is_none());
+    let free = roster.agents.iter().filter(|a| takes_work(a));
     let idle = free
         .clone()
         .filter(|a| {
@@ -189,7 +202,9 @@ fn pick_researcher(roster: &KitchenStatus, taken: &[String], or_busy: bool) -> O
             .then(|| {
                 free.min_by_key(|a| {
                     let load = a.queued.unwrap_or(0) + u64::from(a.active.is_some());
-                    (load, number(&a.name))
+                    // Its ticket may not show in the roster yet, so it counts as one more.
+                    let given = u64::from(taken.contains(&a.name));
+                    (load + given, number(&a.name))
                 })
             })
             .flatten()
@@ -199,6 +214,9 @@ fn pick_researcher(roster: &KitchenStatus, taken: &[String], or_busy: bool) -> O
 
 /// Shown when the lead's handoff found no researcher to take the message.
 const NO_RESEARCHER: &str = "No researcher could take this, so the project lead will answer it.";
+/// Shown when no researcher took the lead's handoff and the lead couldn't be asked to answer.
+const LEAD_UNREACHED: &str =
+    "No researcher could take this, and Yoke couldn't reach the project lead. Your request is still open.";
 
 /// Whether a message sent to `cook` (None for the project lead) is the one a route to
 /// `routed` stands for.
@@ -206,13 +224,18 @@ fn sent_to(cook: Option<&str>, routed: &str) -> bool {
     cook.unwrap_or(CHIEF_OF_STAFF) == routed
 }
 
-/// The lead handed message `id` off but no researcher took it, so it is asked to answer it.
-fn ask_lead_to_answer(b: &KitchenBridge, project: &Project, id: &str) {
+/// The lead handed message `id` off but no researcher took it, so it is asked to answer it;
+/// false when the ask didn't go.
+fn ask_lead_to_answer(b: &KitchenBridge, project: &Project, id: &str) -> bool {
     let ask = format!(
         "no researcher could take msg-{id}, which you handed off. Answer it yourself: write ~/.yoke/replies/{id}.md using a temporary file and atomic rename."
     );
-    if let Err(error) = b.send_yoke_ask(project, CHIEF_OF_STAFF, &ask) {
-        eprintln!("yoke: couldn't ask the lead to answer {id}: {error}");
+    match b.send_yoke_ask(project, CHIEF_OF_STAFF, &ask) {
+        Ok(_) => true,
+        Err(error) => {
+            eprintln!("yoke: couldn't ask the lead to answer {id}: {error}");
+            false
+        }
     }
 }
 
@@ -352,7 +375,8 @@ impl Dispatch {
         if self.lead {
             return match self.outcome {
                 Outcome::Queued { .. } => format!("@{} is on it.", self.label),
-                Outcome::Refused => NO_RESEARCHER.into(),
+                Outcome::Refused if self.lead_asked => NO_RESEARCHER.into(),
+                Outcome::Refused => LEAD_UNREACHED.into(),
                 Outcome::InFlight | Outcome::Unconfirmed => format!(
                     "Couldn't confirm the handoff to @{}. Check the agent's queue before sending again.",
                     self.label
@@ -452,7 +476,7 @@ impl Threads {
                 roster
                     .agents
                     .iter()
-                    .find(|a| a.name == request.helper && a.role == RESEARCHER)
+                    .find(|a| a.name == request.helper && takes_work(a))
                     .map(|a| a.name.clone())
             };
             match chosen {
@@ -466,9 +490,9 @@ impl Threads {
                         completion: None,
                         lead,
                         at: now_ms(),
+                        lead_asked: ask_lead_to_answer(b, project, id),
                     };
                     write_json(&record, &dispatch)?;
-                    ask_lead_to_answer(b, project, id);
                     return Ok(Some(dispatch.receipt()));
                 }
             }
@@ -533,6 +557,7 @@ impl Threads {
             }),
             lead,
             at: now_ms(),
+            lead_asked: false,
         };
         // A complete record is published exclusively before any ticket can be sent.
         let staged = record.with_extension(format!("{}.tmp", crate::store::new_id()));
@@ -564,10 +589,10 @@ impl Threads {
             ) => Outcome::Unconfirmed,
             Err(_) => Outcome::Refused,
         };
-        write_json(&record, &dispatch)?;
         if lead && matches!(dispatch.outcome, Outcome::Refused) {
-            ask_lead_to_answer(b, project, id);
+            dispatch.lead_asked = ask_lead_to_answer(b, project, id);
         }
+        write_json(&record, &dispatch)?;
         Ok(Some(dispatch.receipt()))
     }
 
@@ -1539,6 +1564,41 @@ mod tests {
         t.poll(&r.bridge, &p.id).unwrap();
         assert_eq!(reply_text(&t, &p.id, &id, true), ["It ran out of disk."]);
         assert_eq!(tickets_to(&r, "sous").len(), 2);
+    }
+
+    #[test]
+    fn a_lead_handoff_no_researcher_takes_says_so_when_the_lead_cant_be_asked_either() {
+        let r = Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[
+            {"name":"sous","role":"sous","state":"idle","queued":0},
+            {"name":"researcher-1","role":"researcher","state":"idle","queued":0,"blocked":{"reason":"held"}}
+        ]}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let t = Threads::new(r.bridge.store().dir());
+        let Event::Sent { id, .. } = t
+            .send(&r.bridge, &p.id, &p, "Why did the build fail?")
+            .unwrap()
+        else {
+            panic!("expected a recorded human ask");
+        };
+        fs::write(
+            r.dir.path().join("ticket-refused"),
+            "ERR_KITCHEN unknown cook sous",
+        )
+        .unwrap();
+        // Naming the held researcher is refused as choosing one would be.
+        write_reply(
+            &r,
+            &format!("{id}.1.md"),
+            "<!-- yoke:front-desk-handoff -->\n{\"helper\":\"researcher-1\"}\n",
+        );
+        t.poll(&r.bridge, &p.id).unwrap();
+        assert_eq!(
+            reply_text(&t, &p.id, &id, false),
+            [format!("{RECEIPT}No researcher could take this, and Yoke couldn't reach the project lead. Your request is still open.")]
+        );
+        assert!(tickets_to(&r, "researcher-1").is_empty());
     }
 
     #[test]

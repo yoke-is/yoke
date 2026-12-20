@@ -191,7 +191,6 @@ pub fn jobs_brief(jobs: &BTreeMap<String, crate::jobs::Job>, reader: &str) -> Op
 /// How the peers sit in the preamble.
 const PEERS: &str = "- These projects have their own Concierge. Use their @project-name in Yoke agent chat; never file their beads here:\n";
 
-/// Where this project's Library is, for a sous on the Mac that keeps it.
 /// For a lead with researchers: hand a slow question to one and stay free for the next.
 const HAND_OFF: &str =
     "- This project has researchers. If answering needs more than about 20 seconds
@@ -204,6 +203,7 @@ const HAND_OFF: &str =
   and tells you once it is answered. Answer quick questions yourself.
 ";
 
+/// Where this project's Library is, for a sous on the Mac that keeps it.
 const LIBRARY: &str =
     "- This project's Library is its canonical source material: the files, pasted text,
   links and recordings people keep for it, on your machine. These are the items the
