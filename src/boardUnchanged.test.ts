@@ -9,7 +9,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-
 /** A host backend that answers `beads_list` with a version, and only the version to a caller holding it. */
 function versioned(list: Bead[]) {
   const store = { version: "v1", list };
