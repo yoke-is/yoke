@@ -27,6 +27,7 @@ CI (`.github/workflows/ci.yml`) is the source of truth for the checks; if this l
 
 ## Definition of done
 A task is not done until you have run the checks for what you touched and pasted the command and its result into your report. "Tests pass" without output is not evidence. If you could not run a check, say so and why.
+- Where roborev runs, its commit hook already reviews each commit: wait for that job (`roborev wait SHA`) instead of also running `roborev review --branch` on a one-commit branch, which reviews the same diff again and leaves twice the jobs to close before a push.
 - Rust change: `npm run test:affected`, fmt and clippy, as above
 - UI logic change: `npm run build`, `npm run build:web` and `npm run test:affected`. Only `build:web` runs `scripts/check-web-build.mjs`, which CI's `web` job runs too: it refuses an absolute URL in the web bundle that its `references` set doesn't list, such as a source URL in a new `src/assets/` file
 - UI visual change: open it in the mock page in a headless browser, take a screenshot, and describe what you saw
@@ -35,7 +36,6 @@ A task is not done until you have run the checks for what you touched and pasted
 - Anything calling `kitchen`, `bd` or `ssh`: run `target/debug/yoke-roundtrip --isolated` (built with `--features dev-tools`). It runs the app's scripts in a throwaway home with stand-ins for `ssh` and `kitchen`, for a ticket and its reply, an agent request and its answer, and a request to a connected session and its answer, and never touches `~/.yoke` or a live agent. Against a local swarm too, if you have one, run it without `--isolated`
 - A bug fix comes with a test that fails without the fix
 - A test writes its expected values out (the numbers, the copy as a person reads it, or the recorded fact such as a name), never computed with the code under test: a mutation of that code moves the expectation with it, and the test still passes. Mutation-check each assert you rely on, not only the suite, and read the failing file:line: it must be that assert, since a test stops at its first failing expect. The mutation must undo the change, not restate it
-- Where roborev runs, its commit hook already reviews each commit: wait for that job (`roborev wait SHA`) instead of also running `roborev review --branch` on a one-commit branch, which reviews the same diff again and leaves twice the jobs to close before a push.
 
 ## How we work
 - Brainstorm, plan, test first, implement, review.
