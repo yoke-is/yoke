@@ -747,10 +747,6 @@ impl KitchenBridge {
         let has_key = key.is_some() || keys.exists().unwrap_or(false);
         let mut config = self.config.lock().unwrap();
         let mut next = config.clone();
-        if next.builder_index_username.as_deref() != Some(username.as_str()) {
-            // A consent given for one username doesn't carry to another.
-            next.builder_index_consented_at = None;
-        }
         next.builder_index_username = Some(username);
         builder_index::record_consent(&mut next, has_key, crate::limit_move::now_secs());
         self.save_config(&next)?;
@@ -6452,7 +6448,7 @@ esac
         bridge.set_builder_index(true, &keys).unwrap();
         assert_eq!(ready(), Ok(()));
 
-        // A new username needs a fresh consent; the empty key field keeps the saved key.
+        // Saving while off gives no consent; the empty key field keeps the saved key.
         bridge.set_builder_index(false, &keys).unwrap();
         bridge
             .set_builder_index_account("grace", "", &keys)
