@@ -49,7 +49,7 @@ pub fn drain_check(kitchen: &str) -> String {
 k=$({kitchen} status) || exit 2; \
 {ROOM_OK} >/dev/null || exit 0; \
 lead=$(printf %s \"$k\" | jq -r 'first(.agents[] | select(.role == \"sous\") | .name) // empty') || exit 2; \
-[ -n \"$lead\" ] || {{ echo 'No Concierge in this swarm.'; exit 2; }}; \
+[ -n \"$lead\" ] || exit 0; \
 free=$(printf %s \"$k\" | jq '[.agents[] | select({FREE})] | length') || exit 2; \
 held=$(printf %s \"$k\" | jq -r '[.agents[] | select(.blocked != null or .paused != null or .state == \"blocked\" or .state == \"exited\") | .name] | if length == 0 then \"none\" else join(\", \") end') || exit 2; \
 n=$(printf '%s\\n' \"$order\" | grep -c .); \
@@ -65,18 +65,26 @@ n=$(printf '%s\\n' \"$order\" | grep -c .); \
 /// schedule of that name that differs is removed and the new one added. A removal that fails stops
 /// there, so its own error shows and no duplicate is added.
 pub fn keep(kitchen: &str, name: &str, every: &str, to: &str, folder: &str, run: &str) -> String {
-    let same = format!(
-        "--arg run {} 'any(.[]; .name == \"{name}\" and .when == \"every {every}\" and .command.run == $run",
+    let args = format!(
+        "--arg name {} --arg when {} --arg run {}",
+        sh_quote(name),
+        sh_quote(&format!("every {every}")),
         sh_quote(run)
     );
+    let same = "any(.[]; .name == $name and .when == $when and .command.run == $run)";
+    let paused = "any(.[]; .name == $name and .when == $when and .command.run == $run and (.paused // false) != false)";
+    let named = "any(.[]; .name == $name)";
     format!(
         "s=$({kitchen} schedule ls) && \
-if printf %s \"$s\" | jq -e {same})' >/dev/null; then \
-{{ ! printf %s \"$s\" | jq -e {same} and .paused != null)' >/dev/null || {kitchen} schedule resume {name}; }}; \
-else {{ ! printf %s \"$s\" | jq -e 'any(.[]; .name == \"{name}\")' >/dev/null || {kitchen} schedule rm {name}; }} && \
-{kitchen} schedule add {name} --every {every} --to {to} --cwd {folder} --run {run}; fi",
+if printf %s \"$s\" | jq -e {args} '{same}' >/dev/null; then \
+{{ ! printf %s \"$s\" | jq -e {args} '{paused}' >/dev/null || {kitchen} schedule resume {qname}; }}; \
+else {{ ! printf %s \"$s\" | jq -e {args} '{named}' >/dev/null || {kitchen} schedule rm {qname}; }} && \
+{kitchen} schedule add {qname} --every {qevery} --to {qto} --cwd {folder} --run {qrun}; fi",
+        qname = sh_quote(name),
+        qevery = sh_quote(every),
+        qto = sh_quote(to),
         folder = sh_quote(folder),
-        run = sh_quote(run),
+        qrun = sh_quote(run),
     )
 }
 
@@ -228,7 +236,8 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
         let lone = r#"{"agents":[{"name":"birch","role":"cook","state":"idle","active":null,"queued":0}]}"#;
         assert_eq!(
             run(&drain_check("kitchen"), READY, lone, "", false),
-            (2, "No Concierge in this swarm.\n".to_string())
+            (0, String::new()),
+            "a swarm with no Concierge has no one to tell"
         );
     }
 
@@ -323,7 +332,7 @@ kitchen() {{ if [ \"$1\" = status ]; then printf '%s' '{status}'; else printf '<
         // One the swarm paused after failed runs is resumed, not left paused for good.
         let paused = serde_json::json!([
             {"name": "idle-check", "when": "every 5m", "paused": "3 failures", "command": {"run": idle_check("kitchen --kitchen-id k1")}},
-            {"name": "backlog-drain", "when": "every 30m", "paused": null, "command": {"run": drain_check("kitchen --kitchen-id k1")}},
+            {"name": "backlog-drain", "when": "every 30m", "paused": false, "command": {"run": drain_check("kitchen --kitchen-id k1")}},
         ]);
         assert_eq!(
             calls(&paused.to_string()),
