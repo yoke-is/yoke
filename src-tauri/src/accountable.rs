@@ -213,6 +213,23 @@ impl PersonKey {
     }
 }
 
+/// Whether a name given without a room id is the host's.
+fn is_host(host: &str, name: &str) -> bool {
+    !name_key(host).is_empty() && name_key(name) == name_key(host)
+}
+
+/// The member `name` (or the room `id`) means among those who may be Accountable: a Viewer
+/// never is.
+fn accountable_member<'a>(
+    members: &'a [Member],
+    prior_names: &MemberNames,
+    name: &str,
+    id: Option<&str>,
+) -> Option<&'a Member> {
+    let eligible = members.iter().filter(|m| m.role != RoomRole::Viewer);
+    member_for_identity(eligible, prior_names, name, id)
+}
+
 /// Whom `name` (with a room `id`, when known) means among those who may be Accountable.
 pub fn person_key(
     host: &str,
@@ -224,12 +241,10 @@ pub fn person_key(
     if let Some(id) = id.filter(|id| !id.is_empty()) {
         return PersonKey::Member(id.to_string());
     }
-    if name_key(name) == name_key(host) {
+    if is_host(host, name) {
         return PersonKey::Host;
     }
-    // A Viewer is never Accountable, so a name is matched among those who may be.
-    let eligible = members.iter().filter(|m| m.role != RoomRole::Viewer);
-    match member_for_identity(eligible, prior_names, name, None) {
+    match accountable_member(members, prior_names, name, None) {
         Some(m) => PersonKey::Member(m.id.clone()),
         None => PersonKey::Name(name_key(name)),
     }
@@ -254,14 +269,11 @@ pub fn person_for<'a>(
     }
     static CITED: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\bmsg-([0-9A-Za-z]+)").expect("valid"));
-    let host = name_key(host);
     let person = |name: &str, id: Option<&str>| {
-        if id.is_none() && !host.is_empty() && name_key(name) == host {
+        if id.is_none() && is_host(host, name) {
             return Some(Person::Host);
         }
-        // A Viewer is never Accountable, so a name is matched among those who may be.
-        let eligible = members.iter().filter(|m| m.role != RoomRole::Viewer);
-        member_for_identity(eligible, prior_names, name, id).map(Person::Member)
+        accountable_member(members, prior_names, name, id).map(Person::Member)
     };
     // The task, its epic, and so on up.
     let mut line = vec![bead];
@@ -353,12 +365,10 @@ pub fn default_for<'a>(
 ) -> (DefaultPerson, bool) {
     let owner = || (host.to_string(), PersonKey::Host);
     let person = |name: &str, id: Option<&str>| -> Option<Found> {
-        if id.is_none() && !name_key(host).is_empty() && name_key(name) == name_key(host) {
+        if id.is_none() && is_host(host, name) {
             return Some(owner());
         }
-        // A Viewer is never Accountable, so a name is matched among those who may be.
-        let eligible = members.iter().filter(|m| m.role != RoomRole::Viewer);
-        member_for_identity(eligible, prior_names, name, id)
+        accountable_member(members, prior_names, name, id)
             .map(|m| (m.name.clone(), PersonKey::Member(m.id.clone())))
     };
     let asked = |id: &str| {
@@ -1098,6 +1108,35 @@ mod tests {
             default_lines(&ana2),
             ["task-ex1 was asked for by Ana in msg-01ANA; Ana is Accountable."]
         );
+        // A child with no message of its own takes its epic's default, room id and all.
+        let mut child = bead("yoke-ex1.1", "No message cited.");
+        child.parent = Some("yoke-ex1".into());
+        let family = [beads[0].clone(), child];
+        let child_lines = |by: &Author, chosen: &BTreeMap<String, Entry>| {
+            asked_lines(
+                "task-ex1.1",
+                by,
+                &family,
+                chosen,
+                "Dan",
+                &two,
+                &none,
+                |id| authors.get(id),
+            )
+        };
+        assert!(child_lines(&ana, &chosen).is_empty());
+        assert_eq!(
+            child_lines(&ana2, &chosen),
+            ["Ana is Accountable for task-ex1.1."]
+        );
+        // The epic picked by a name both have can't say which Ana: each of them is told.
+        let by_name = BTreeMap::from([("yoke-ex1".to_string(), Entry::Name("Ana".into()))]);
+        for asker in [&ana, &ana2] {
+            assert_eq!(
+                child_lines(asker, &by_name),
+                ["Ana is Accountable for task-ex1.1."]
+            );
+        }
         // An epic is written as one, whatever the message called it.
         let mut epic = bead("yoke-ep1", "From msg-01ANA: exports.");
         epic.issue_type = "epic".into();
