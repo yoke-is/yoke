@@ -7,6 +7,9 @@ import { macView, type FleetMac } from "./fleetLogic";
 let found: FleetMac[] | undefined;
 let reading = false;
 let failed: string | undefined;
+/** The section on screen: a redraw of Settings during a read makes a new one, which the read's
+ *  end must repaint rather than the one it started from. */
+let live: (() => void) | undefined;
 
 /**
  * Every Mac Yoke reaches: its agents, room for more, queued tickets and the tasks its agents
@@ -42,8 +45,9 @@ export function fleetSection(call: Call): HTMLElement {
       const err = e as { kind?: string; message?: string } | null;
       failed = err?.kind === "stopped" && err.message ? err.message : "Couldn't read your Macs. Try again.";
     }
-    finally { reading = false; draw(); }
+    finally { reading = false; live?.(); }
   };
+  live = draw;
   draw();
   return box;
 }

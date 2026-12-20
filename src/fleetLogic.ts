@@ -1,5 +1,7 @@
 // What the fleet read (`fleet_read`, src-tauri/src/fleet.rs) says about each Mac, as lines a
-// person reads. Unknown stays unknown, with why: never a zero or a missing Mac.
+// person reads. Unknown stays unknown, never a zero or a missing Mac.
+
+import { beadLabel } from "./boardLogic";
 
 export interface FleetMac {
   host: string;
@@ -10,6 +12,7 @@ export interface FleetMac {
   capacity: number | null;
   free_memory_percent: number | null;
   idle_cpu_percent: number | null;
+  /** Tasks, never epics (fleet.rs `in_progress`), its agents hold. */
   claimed: { agent: string; id: string; title: string }[] | null;
   claims_problem: string | null;
 }
@@ -23,6 +26,11 @@ export interface MacView {
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
+/** Why a Mac's agents weren't read: fleet.rs's own timeout sentence, else plain words, since the
+ *  rest carry the bridge's or ssh's own error text. */
+const agentsWhy = (problem: string | null) =>
+  problem && /didn't answer within \d+ s$/.test(problem) ? problem : "Yoke couldn't read this Mac's agents";
+
 export function macView(m: FleetMac): MacView {
   const name = m.host === "local" ? "This Mac" : m.host;
   const room = m.room === null
@@ -32,17 +40,17 @@ export function macView(m: FleetMac): MacView {
     ? `; memory ${Math.round(m.free_memory_percent)}% free, CPU ${Math.round(m.idle_cpu_percent)}% idle`
     : "";
   const lines = [room + load];
-  if (!m.agents || m.problem) {
-    lines.push(`Agents unknown: ${m.problem ?? "not read"}`);
+  if (!m.agents) {
+    lines.push(`Agents unknown: ${agentsWhy(m.problem)}`, "Tasks claimed unknown");
     return { name, lines, claims: [] };
   }
   const c = m.agents;
   const parts = [`${c.working} working`, `${c.idle} idle`, ...(c.blocked ? [`${c.blocked} blocked`] : []), ...(c.other ? [`${c.other} paused or other`] : [])];
-  lines.push(`Agents: ${parts.join(", ")}; ${plural(m.queued ?? 0, "ticket")} queued`);
+  lines.push(`Agents: ${parts.join(", ")}; ${m.queued === null ? "queue unknown" : `${plural(m.queued, "ticket")} queued`}`);
   if (m.claimed === null) {
-    lines.push(`Tasks claimed: unknown: ${m.claims_problem ?? "not read"}`);
+    lines.push("Tasks claimed unknown: Yoke couldn't read this Mac's tasks");
     return { name, lines, claims: [] };
   }
   lines.push(m.claimed.length ? `Tasks claimed: ${m.claimed.length}` : "Tasks claimed: none");
-  return { name, lines, claims: m.claimed.map((t) => `${t.agent} ${t.id}: ${t.title}`) };
+  return { name, lines, claims: m.claimed.map((t) => `${t.agent} ${beadLabel(t.id, false)}: ${t.title}`) };
 }

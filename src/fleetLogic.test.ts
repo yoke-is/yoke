@@ -8,7 +8,7 @@ describe("a Mac in the fleet", () => {
     expect(macView(read)).toEqual({
       name: "This Mac",
       lines: ["Room for about 4 more (runs about 12); memory 41% free, CPU 64% idle", "Agents: 3 working, 1 idle, 1 blocked, 2 paused or other; 1 ticket queued", "Tasks claimed: 1"],
-      claims: ["oak yoke-7k2.4: Fleet view"],
+      claims: ["oak task-7k2.4: Fleet view"],
     });
   });
 
@@ -19,7 +19,12 @@ describe("a Mac in the fleet", () => {
 
   it("shows what it couldn't read as unknown, with why, never as zero", () => {
     const gone = { ...read, host: "imac", problem: "imac didn't answer within 60 s", agents: null, queued: null, room: null, capacity: null, claimed: null };
-    expect(macView(gone)).toEqual({ name: "imac", lines: ["Room unknown: its load couldn't be read; memory 41% free, CPU 64% idle", "Agents unknown: imac didn't answer within 60 s"], claims: [] });
-    expect(macView({ ...read, claimed: null, claims_problem: "bd failed" }).lines[2]).toBe("Tasks claimed: unknown: bd failed");
+    expect(macView(gone)).toEqual({ name: "imac", lines: ["Room unknown: its load couldn't be read; memory 41% free, CPU 64% idle", "Agents unknown: imac didn't answer within 60 s", "Tasks claimed unknown"], claims: [] });
+    expect(macView({ ...read, claimed: null, claims_problem: "couldn't read yoke's tasks: bd: exit 1" }).lines[2]).toBe("Tasks claimed unknown: Yoke couldn't read this Mac's tasks");
+    expect(macView({ ...read, queued: null }).lines[1]).toBe("Agents: 3 working, 1 idle, 1 blocked, 2 paused or other; queue unknown");
+  });
+
+  it("keeps a bridge's or ssh's own error text off the screen", () => {
+    expect(macView({ ...read, problem: "ssh: connect to host imac port 22: Operation timed out", agents: null }).lines[1]).toBe("Agents unknown: Yoke couldn't read this Mac's agents");
   });
 });

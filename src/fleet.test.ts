@@ -17,10 +17,24 @@ describe("Settings → Your Macs", () => {
     expect(box.querySelector<HTMLButtonElement>("button.fleet-read")!.disabled).toBe(true);
     await settle();
     expect(call).toHaveBeenCalledWith("fleet_read");
-    expect([...box.querySelectorAll(".fleet-mac h3, .fleet-mac p, .fleet-claims li")].map((e) => e.textContent)).toEqual(["This Mac", "Room for about 2 more (runs about 4)", "Agents: 1 working, 0 idle; 0 tickets queued", "Tasks claimed: 1", "oak yoke-1: One"]);
+    expect([...box.querySelectorAll(".fleet-mac h3, .fleet-mac p, .fleet-claims li")].map((e) => e.textContent)).toEqual(["This Mac", "Room for about 2 more (runs about 4)", "Agents: 1 working, 0 idle; 0 tickets queued", "Tasks claimed: 1", "oak task-1: One"]);
     expect(box.querySelector("button.fleet-read")!.textContent).toBe("Read again");
     // A redraw of Settings keeps what was read.
     expect(fleetSection(call as never).querySelectorAll(".fleet-mac")).toHaveLength(1);
+  });
+
+  it("shows a read that ends after Settings redrew in the section now on screen", async () => {
+    vi.resetModules();
+    const { fleetSection } = await import("./fleet");
+    let done: (v: FleetMac[]) => void = () => {};
+    const call = vi.fn(() => new Promise<FleetMac[]>((r) => (done = r)));
+    fleetSection(call as never).querySelector<HTMLButtonElement>("button.fleet-read")!.click();
+    const shown = fleetSection(call as never);
+    expect(shown.querySelector("button.fleet-read")!.textContent).toBe("Reading…");
+    done([mac]);
+    await settle();
+    expect(shown.querySelector("button.fleet-read")!.textContent).toBe("Read again");
+    expect(shown.querySelectorAll(".fleet-mac")).toHaveLength(1);
   });
 
   it("says why while everything is stopped, and a plain retry otherwise", async () => {
