@@ -1403,8 +1403,8 @@ fn own_sleep(dir: &Path) -> PathBuf {
 /// in the folder it runs in: it writes its pid to `asker.pid`, waits for a file `go`, writes
 /// whether it connected to `sock-connect.txt` and the answer to `sock-answer.txt`, then
 /// `sock-done.txt`. With a third argument it first leaves its parent and its session, as a
-/// double fork with `setsid` does, and waits afterwards. `ASKER_PAUSE_MS` in its environment makes
-/// it wait that long between connecting and asking. Built here, it isn't one of Apple's own
+/// double fork with `setsid` does, and waits afterwards. `ASKER_ASK_AFTER` in its environment makes
+/// it wait, between connecting and asking, for the file it names. Built here, it isn't one of Apple's own
 /// programs, whose environment can't be read.
 fn own_asker(dir: &Path) -> PathBuf {
     let (src, exe) = (dir.join("asker.c"), dir.join("asker"));
@@ -1439,8 +1439,8 @@ int main(int argc, char **argv) {
     strncpy(a.sun_path, argv[1], sizeof a.sun_path - 1);
     int s = socket(AF_UNIX, SOCK_STREAM, 0);
     int ok = connect(s, (struct sockaddr *)&a, sizeof a) == 0;
-    const char *pause = getenv("ASKER_PAUSE_MS");
-    if (pause) usleep(atoi(pause) * 1000);
+    const char *after = getenv("ASKER_ASK_AFTER");
+    while (after && access(after, F_OK)) usleep(20000);
     put("sock-connect.txt", ok ? "connected\n" : "failed\n");
     FILE *ans = open_or_die("sock-answer.txt");
     if (ok) {
@@ -1476,8 +1476,13 @@ fn the_asker_reports_when_the_node_closes_before_it_asks() {
     let home = tempfile::tempdir().unwrap();
     let sock = home.path().join("s.sock");
     let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-    // one-shot: takes one connection and closes it.
-    let closer = std::thread::spawn(move || drop(l.accept()));
+    let closed = home.path().join("closed");
+    let mark = closed.clone();
+    // one-shot: takes one connection, closes it, then says so.
+    let closer = std::thread::spawn(move || {
+        drop(l.accept());
+        fs::write(mark, "").unwrap();
+    });
     let work = home.path().join("w");
     fs::create_dir_all(&work).unwrap();
     fs::write(work.join("go"), "").unwrap();
@@ -1485,7 +1490,7 @@ fn the_asker_reports_when_the_node_closes_before_it_asks() {
         .arg(&sock)
         .arg("node.status")
         .current_dir(&work)
-        .env("ASKER_PAUSE_MS", "300")
+        .env("ASKER_ASK_AFTER", &closed)
         .status()
         .unwrap();
     closer.join().unwrap();
