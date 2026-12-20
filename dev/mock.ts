@@ -120,7 +120,8 @@
 //   ownphoto            the signed-in person has a photo
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
-//   people              the People page as a host sees it, with two guests in the first room
+//   people              the People page as a host sees it, with two guests in the first room; the first
+//                       project's agents become ranker, tests and crawler (no sous, app or mock)
 //   personpanel         with people and dms: AP asks Priya a question that waits on her answer, and
 //                       the first project's Library holds two things she added and a picture the host added
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
@@ -155,7 +156,8 @@
 //   shared              a second local project, DROdio's
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
-//   signedin            starts signed in
+//   signedin            starts signed in, as Ana Lee. host_name and the host's own posts, comments and
+//                       picks stay "Me": the app's host_name is the Mac account's name, not the sign-in's
 //   signincheck=fail    the saved sign-in can't be checked: the account row says Couldn't reach sign-in
 //   signedout           (with accounts) one folder login signed out, with a stale reading, and one unchecked
 //   signin=fail|noemail Add agents → account sign-in fails, or asks for a name
