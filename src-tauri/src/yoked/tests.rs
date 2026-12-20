@@ -1180,7 +1180,11 @@ fn a_start_is_refused_while_the_node_is_replaced_and_taken_after() {
     assert_eq!(body(&r)["ok"], true, "{r:?}");
 
     // Never replaced after all: the first node takes starts again once its time is up.
-    n.shared.lock().replacing = Instant::now().checked_sub(Duration::from_secs(1));
+    n.shared.lock().replacing = Some(
+        Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .expect("a second after boot"),
+    );
     let r = start(&mut c, "a2", &work);
     assert_eq!(body(&r)["ok"], true, "{r:?}");
 }

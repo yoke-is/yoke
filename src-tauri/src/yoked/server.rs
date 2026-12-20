@@ -480,12 +480,12 @@ impl Server {
                 b["uptime"] = self.started.elapsed().as_secs().into();
                 reply(Message::ok(id, b))
             }
-            // Decided with the server held, so no start can come between this and the refusals.
             // The app gave up on the install it asked for: starts are taken again at once.
             "node.replace" if params.get("cancel") == Some(&Value::Bool(true)) => {
                 self.replacing = None;
                 reply(Message::ok(id, json!({"replacing": false})))
             }
+            // Decided with the server held, so no start can come between this and the refusals.
             "node.replace" => {
                 let idle = !self.done.any_running() && {
                     let procs = super::tree::snapshot();

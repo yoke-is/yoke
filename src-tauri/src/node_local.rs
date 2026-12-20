@@ -225,7 +225,13 @@ fn ensure_from(
 ) -> Result<(), String> {
     match find(&contract::dir(home), bundled)? {
         Found::Current | Found::OlderBusy => Ok(()),
-        Found::Missing | Found::Older => match install(home, bundled, launchctl, wait) {
+        found @ (Found::Missing | Found::Older) => match install(
+            home,
+            bundled,
+            launchctl,
+            wait,
+            matches!(found, Found::Older),
+        ) {
             Err(e) if e == BUSY_NOW => Ok(()),
             done => done,
         },
@@ -261,7 +267,7 @@ fn update_from(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) ->
         }
         Err(_) => false,
         Ok(Found::Older) => {
-            let done = install(home, bundled, launchctl, wait);
+            let done = install(home, bundled, launchctl, wait, true);
             if done.as_ref().is_err_and(|e| e == BUSY_NOW) {
                 return false;
             }
@@ -279,8 +285,16 @@ fn update_from(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) ->
 }
 
 /// Install `bundled` in `~/.yoke/yoked/bin` and load its launchd agent, in place of any node
-/// already there. The caller holds [`NODE`].
-fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Result<(), String> {
+/// already there. `replacing` when an older node said it can be replaced: it is asked again just
+/// before it goes, and given its starts back if the install stops short. The caller holds
+/// [`NODE`].
+fn install(
+    home: &Path,
+    bundled: &Path,
+    launchctl: &Path,
+    wait: Duration,
+    replacing: bool,
+) -> Result<(), String> {
     let dir = contract::dir(home);
     if !bundled.is_file() {
         return Err("This build of Yoke has no node to run agents with.".into());
@@ -293,7 +307,9 @@ fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Res
     // Until the old node is taken down, a step that fails gives its starts back at once.
     let give_up = |e: String| {
         let _ = std::fs::remove_file(&tmp);
-        let _ = ask(&dir, "node.replace", json!({"cancel": true}));
+        if replacing {
+            let _ = ask(&dir, "node.replace", json!({"cancel": true}));
+        }
         e
     };
     let staged = std::fs::copy(bundled, &tmp)
@@ -305,12 +321,13 @@ fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Res
         });
     staged.map_err(give_up)?;
     // Asked again now, so starts stay refused from here through bootout however long the copy
-    // took, and a start that came meanwhile keeps the old node. One not running has nothing to
-    // keep.
-    let go = match ask(&dir, "node.replace", json!({})) {
-        Ok(b) => b.get("replacing") == Some(&Value::Bool(true)),
-        Err(e) => e == NOT_RUNNING || doesnt_know(&e, "node.replace"),
-    };
+    // took, and a start that came meanwhile keeps the old node, as does one that doesn't answer.
+    // One not running has nothing to keep.
+    let go = !replacing
+        || match ask(&dir, "node.replace", json!({})) {
+            Ok(b) => b.get("replacing") == Some(&Value::Bool(true)),
+            Err(e) => e == NOT_RUNNING || doesnt_know(&e, "node.replace"),
+        };
     if !go {
         let _ = std::fs::remove_file(&tmp);
         return Err(BUSY_NOW.into());
@@ -838,7 +855,7 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&launchctl, std::fs::Permissions::from_mode(0o755)).unwrap();
         // The stand-in loads nothing, so no node answers: install says so after its wait.
-        let e = install(h, &bundled, &launchctl, Duration::from_millis(300)).unwrap_err();
+        let e = install(h, &bundled, &launchctl, Duration::from_millis(300), false).unwrap_err();
         assert_eq!(e, "This Mac's Yoke node didn't start.");
         let bin = contract::binary(h);
         assert_eq!(std::fs::read_to_string(&bin).unwrap(), "the node");
@@ -1046,6 +1063,16 @@ mod tests {
         mac.set_replace(json!([{"replacing": true}, {"replacing": false}]));
         mac.ensure().unwrap();
         assert_eq!(mac.did(), (String::new(), false));
+    }
+
+    #[test]
+    fn a_node_installed_where_none_ran_goes_ahead_whatever_answers_meanwhile() {
+        let mac = Mac::running("0.1.2", json!([]));
+        mac.set_replace(json!("This Mac's Yoke node is still starting."));
+        let wait = Duration::from_secs(5);
+        install(mac.home.path(), &mac.bundled, &mac.launchctl, wait, false).unwrap();
+        assert_eq!(mac.asked(), "");
+        assert_eq!(mac.did(), (REPLACED.into(), true));
     }
 
     #[test]
