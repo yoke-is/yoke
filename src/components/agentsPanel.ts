@@ -100,7 +100,7 @@ export function agentsPanel(p: Project): HTMLElement {
       const ownRow = macs.length > 0 || (isGuestIn(p.id) && canAddAgents(p));
       if (ownRow && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
       for (const g of groups) {
-        const person = groups.length > 1 || macs.length ? personHead(p, g) : null;
+        const person = groups.length > 1 || ownRow ? personHead(p, g) : null;
         if (person) ul.append(person);
         const onMacs = g.you && macs.length > 0;
         const mac = onMacs && g.agents.length ? thisMacHead(p) : null;

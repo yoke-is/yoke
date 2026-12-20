@@ -169,6 +169,9 @@ describe("agents panel", () => {
     for (const a of app.state.status.get("p").agents) a.owner = owners[a.name];
     const heads = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("ul.agents > .owner-head")]
       .map((li) => `${li.querySelector(".owner-name")!.textContent} ${li.querySelector("button.owner-add-agent")?.getAttribute("aria-label") ?? "-"}`);
+    const { role, joined } = app.state as { role: string; joined?: unknown };
+    const st = app.state.status.get("p");
+    const roster = st.agents;
     try {
       const host = await panel();
       expect(heads(host)).toEqual(["DROdio Add agents to Yoke", "Mark -"]);
@@ -179,11 +182,18 @@ describe("agents panel", () => {
       for (const a of app.state.status.get("p").agents) a.owner = dro;
       Object.assign(app.state, { role: "guest", joined: { room: "p", access: "owner", admitted: true } });
       expect(heads(await panel())).toEqual(["Mark Add agents to Yoke", "DROdio -"]);
-      // A Collaborator can't add agents, so gets no row of their own to add them from.
+      // In a project with no agents at all, the Owner's row is still there to add from.
+      st.agents = [];
+      expect(heads(await panel())).toEqual(["Mark Add agents to Yoke"]);
+      st.agents = roster;
+      // A Collaborator can't add agents: no row of their own, and no button where their row is drawn.
       Object.assign(app.state, { joined: { room: "p", access: "collaborator", admitted: true } });
       expect((await panel()).querySelector(".owner-head")).toBeNull();
+      roster[2].owner = { name: "Mark", user_id: "user_mark", this_mac: false };
+      expect(heads(await panel())).toEqual(["Mark -", "DROdio -"]);
     } finally {
-      Object.assign(app.state, { role: "host", joined: null });
+      st.agents = roster;
+      Object.assign(app.state, { role, joined });
       open.mockRestore();
       who.mockRestore();
     }
