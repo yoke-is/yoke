@@ -36,7 +36,7 @@ button { font: inherit; color: inherit; border: 0; background: none; padding: 0;
 input, select { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 6px; }
 
-.window { --bar-h: 52px; --sub-bar-h: 37px; --rail-gap: 4px; position: relative; width: 100vw; height: 100vh; display: grid; grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) var(--panel-w, 264px); grid-template-rows: var(--bar-h) 1fr; overflow: hidden; }
+.window { --bar-h: 52px; --sub-bar-h: 37px; --rail-gap: 4px; --channel-inset: 8px; position: relative; width: 100vw; height: 100vh; display: grid; grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) var(--panel-w, 264px); grid-template-rows: var(--bar-h) 1fr; overflow: hidden; }
 .window.no-panel { grid-template-columns: var(--side-w, 232px) minmax(0, 1fr); }
 /* Drag handles on the panes' inner edges; a thin line shows on hover and while dragging. */
 .pane-handle { position: absolute; top: 0; bottom: 0; z-index: 6; width: 8px; cursor: col-resize; }
@@ -253,6 +253,8 @@ input, select { font: inherit; color: inherit; }
 
 /* Toolbar: a project's bar on Chat, Board, Deploy and Shipped (with "Project › Deploy" or "› Shipped"); a "Project › Page" (or "Yoke › Page") breadcrumb on every other page */
 .app-bar { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; padding: 0 16px 0 20px; border-bottom: 1px solid var(--rule); background: var(--white); min-width: 0; }
+/* A project's bar starts where the General channel's highlight does, as Build's Chat | Board does. */
+.app-bar:has(> .view-toggle) { padding-left: var(--channel-inset, 20px); }
 .app-bar .page-breadcrumb { display: flex; align-items: center; gap: 8px; font-weight: 600; min-width: 0; }
 /* In a narrow bar only the first crumb (the project's name) shortens; the section and the page you
    are on keep their words (a person's name past 24ch ends in …, whole in its tooltip), and
@@ -293,7 +295,7 @@ input, select { font: inherit; color: inherit; }
    whose controls are all the select's height. */
 .sub-bar { --sub-h: 24px; display: flex; align-items: center; gap: 12px; flex: none; padding: 6px 22px; border-bottom: 1px solid var(--rule); background: var(--white); }
 /* The Chat/Board bar is as tall as the Agents panel's title band beside it, so their lines meet. */
-.window .build-bar { box-sizing: border-box; height: var(--sub-bar-h); }
+.window .build-bar { box-sizing: border-box; height: var(--sub-bar-h); padding-left: var(--channel-inset); }
 .sub-bar select { box-sizing: border-box; height: var(--sub-h); padding: 0 8px; border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--white); color: var(--ink); font: inherit; }
 /* Not clipped, so a shortcut pill can hang below it: each button rounds its own corners. */
 .sub-seg { box-sizing: border-box; display: flex; height: var(--sub-h); padding: 1px; border: 1px solid var(--rule); border-radius: var(--radius-control); }
@@ -427,7 +429,7 @@ input, select { font: inherit; color: inherit; }
 .window:not(.compact-guest) .thread-box:has(> .channels) .chat-new-messages { left: calc(50% + var(--channels-w) / 2); }
 .chat-new-messages[hidden] { display: none; }
 /* Channels: General and the ones the host added, left of the thread. */
-.channels { flex: 0 0 var(--channels-w, 168px); min-height: 0; overflow: auto; padding: 20px 8px 12px; border-right: 1px solid var(--rule); }
+.channels { flex: 0 0 var(--channels-w, 168px); min-height: 0; overflow: auto; padding: 20px var(--channel-inset, 8px) 12px; border-right: 1px solid var(--rule); }
 /* An invited person's narrow window has no room beside the thread: the channels run above it. */
 .compact-guest .thread-box:has(> .channels) { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }
 .compact-guest .thread-box > .channels { grid-column: 1 / -1; padding: 6px 12px; border-right: 0; border-bottom: 1px solid var(--rule); }
