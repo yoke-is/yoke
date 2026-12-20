@@ -9550,32 +9550,58 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
-    fn a_team_leads_revoke_answers_without_the_owner_link() {
-        use crate::room::RoomRole::{Lead, Owner, Viewer};
-        let d = tempfile::tempdir().unwrap();
-        let (mut h, mut g, people) = host_and(d.path(), Lead, Viewer);
-        let relay = LinkingRelay {
-            people,
-            links: Default::default(),
-        };
-        // The host's Owner link, then the lead's own Viewer link, which the lead revokes.
-        let (owner, _) = h.link(Owner, &relay.links).unwrap();
-        assert!(
-            owner.url.contains("secret0"),
-            "the fake relay's first secret"
-        );
-        let made = OwnerAsk::Link { role: Viewer };
-        let (id, _) = ask_through(&mut h, &mut g, &relay, made, &mut 0);
-        assert!(matches!(g.answer(&id), Some(Ok(_))));
-        let viewer = h.room.links[1].id.clone();
-        let ask = OwnerAsk::RevokeLink { link: viewer };
-        let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut 1);
-        let Some(Ok(Answer::Links(shown))) = g.answer(&id) else {
-            panic!("the revoke went through");
-        };
-        assert_eq!(h.room.links.len(), 1, "the host still holds its Owner link");
-        assert!(shown.iter().all(|l| l.role != Owner), "{shown:?}");
-        assert!(shown.iter().all(|l| !l.url.contains("secret0")));
+    fn a_team_leads_link_answers_leave_out_the_owner_link_an_owners_keep_it() {
+        use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
+        for asker in [Lead, Owner] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, people) = host_and(d.path(), asker, Viewer);
+            let relay = LinkingRelay {
+                people,
+                links: Default::default(),
+            };
+            let (owner, _) = h.link(Owner, &relay.links).unwrap();
+            assert!(
+                owner.url.contains("secret0"),
+                "the fake relay's first secret"
+            );
+            // Each answer as (id, role), and the host's links as an asker may see them: an Owner
+            // sees the host's Owner link, a lead never, nor its secret.
+            let shown = |g: &mut GuestRoom, id: &str| match g.answer(id) {
+                Some(Ok(Answer::Links(l))) => {
+                    let secret = l.iter().any(|l| l.url.contains("secret0"));
+                    assert_eq!(secret, asker == Owner, "{asker:?}");
+                    l.into_iter().map(|l| (l.id, l.role)).collect::<Vec<_>>()
+                }
+                other => panic!("{asker:?}: {other:?}"),
+            };
+            let held = |h: &HostRoom| {
+                let all = h
+                    .room
+                    .links
+                    .iter()
+                    .filter(|l| asker == Owner || l.role != Owner);
+                all.map(|l| (l.id.clone(), l.role)).collect::<Vec<_>>()
+            };
+            let mut seq = 0;
+            // One link a role, so a second non-Owner link that the revoke leaves is a Collaborator's.
+            for (made, role) in [(1, Viewer), (2, Collaborator)] {
+                let ask = OwnerAsk::Link { role };
+                let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
+                assert_eq!(h.room.links.len(), 1 + made);
+                assert_eq!(shown(&mut g, &id), held(&h), "{asker:?} made one");
+            }
+            let gone = h.room.links[1].id.clone();
+            let ask = OwnerAsk::RevokeLink { link: gone };
+            let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
+            assert_eq!(
+                h.room.links.len(),
+                2,
+                "the Owner and Collaborator links are left"
+            );
+            let got = shown(&mut g, &id);
+            assert_eq!(got.len(), if asker == Owner { 2 } else { 1 });
+            assert_eq!(got, held(&h), "{asker:?} revoked one");
+        }
     }
 
     #[test]
