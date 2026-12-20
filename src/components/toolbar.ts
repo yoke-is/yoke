@@ -10,7 +10,6 @@ import { icon, type Icon } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { needsYouTasks } from "./needsYouTasks";
-import { needsYouCount } from "./needsYouCount";
 import { stopButton } from "../stop";
 import { withShortcut } from "../shortcuts";
 import { BotPlus, Hammer, PackageCheck, UserPlus, Rocket } from "lucide";
@@ -182,11 +181,11 @@ export function buildBar(p: Project): HTMLElement {
     return withContext(withShortcut(b, key), controlContext(says, p));
   };
   const board = tab("Board", summary ? `Board, ${summary}` : "Board", `Show this project's task board${summary ? ` (${summary})` : ""}`, "board");
-  // Red counts only the tasks a person must act on, as its own button after Board that opens
-  // the Inbox, which lists them; otherwise amber counts tasks waiting on work.
+  // Amber counts tasks waiting on work. Tasks a person must act on get no count here: the Inbox
+  // lists them, and the tab's label still says how many.
   if (blocked && !needs) board.append(h("span", { class: "badge waiting", "aria-hidden": "true" }, blocked > 99 ? "99+" : String(blocked)));
   const seg = h("div", { class: "sub-seg build-views", role: "group", "aria-label": "Build views" }, tab("Chat", "Chat", `Show the chat with ${conciergeName(p)}`, "chat"), board);
-  return h("div", { class: "sub-bar build-bar" }, seg, needs ? needsYouCount(needs, p.id) : null);
+  return h("div", { class: "sub-bar build-bar" }, seg);
 }
 
 /** Puts Build's bar at the top of a project's Chat or Board; every other main is left as it is. */

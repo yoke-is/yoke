@@ -46,7 +46,7 @@ function savedFilter(): InboxFilter {
   return picked;
 }
 
-/** The filter for this visit when a project's red count opened the Inbox: that project's items,
+/** The filter for this visit when the Inbox was opened on one project: that project's items,
  *  whatever was picked before. Leaving the Inbox ends it, and the pick stays as it was. */
 let visit: InboxFilter | null = null;
 
@@ -254,7 +254,7 @@ function reviewMerge(a: MergeAsk) {
   });
 }
 
-/** Each of the host's projects' open tasks labelled needs-you: what the Board's red count counts.
+/** Each of the host's projects' open tasks labelled needs-you, as `needsYouTasks` counts them.
  *  A task an unhandled Hands item stands for is listed there, with its steps, and not again here;
  *  one listed as blocked news is listed once, as that. */
 function tasksNeedingYou(): { project: string; id: string }[] {
