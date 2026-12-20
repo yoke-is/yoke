@@ -110,7 +110,7 @@ import type { CanvasAdapter } from "./canvas/adapter";
 import { inlineText, type BeadMention } from "./thread";
 import { ONE_READING, readingsIn } from "./readingLogic";
 import { chat } from "./chat";
-import { parseMarkdown, type Inline } from "./markdown";
+import { parseMarkdown, type Block, type Inline } from "./markdown";
 import { memoryReferences } from "./components/memoryReference";
 import { decorateMessageReferences, messagePill } from "./components/messageReference";
 import { taskMedia, type TaskMedia } from "./taskMediaLogic";
@@ -437,7 +437,8 @@ class Board {
       const same = sameBeads(this.beads, beads);
       // The array already shown, kept: whoever reads it next (the chat) sees nothing changed.
       if (same && this.beads) beads = this.beads;
-      // An agent moving between cards redraws them too, not only a change in bd.
+      // An agent moving between cards redraws them too, not only a change in bd. Anything else a
+      // card shows that can change while the list doesn't needs its key here or a `tickAges` read.
       const changed = !same || this.stale || this.error !== null || workersKey(this.workers()) !== this.onCardsKey || deferredKey(beads) !== this.drawnDeferred || (!!this.detail && this.startReason() !== this.drawnStartReason);
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
@@ -2017,6 +2018,10 @@ class Board {
     }), this.project.id), this.call));
   }
 
+  /** One task's card. `refresh()` draws the lanes again only when its `changed` check sees a
+   *  difference, so a line here that reads anything but the task list (GitHub, the clock) goes
+   *  stale on a quiet project: re-read it in `tickAges`, as `.card-age` and `.card-ship` do, or
+   *  add its key to `changed`, as `deferredKey` does. */
   private card(b: Bead, byId: Map<string, Bead>): HTMLElement {
     if (isEpic(b)) return this.laneEpicCard(b, byId);
     const column = columnOf(b, byId);
@@ -2772,15 +2777,17 @@ class Board {
       }
       return [h(x.kind, {}, ...inline(x.children))];
     });
-    return blocks.flatMap((b): HTMLElement[] => {
+    const draw = (b: Block): HTMLElement[] => {
       if (b.kind === "image") return [];
+      if (b.kind === "quote") return [h("blockquote", { class: "md-quote" }, ...b.blocks.flatMap(draw))];
       if (b.kind === "p") return [h("p", {}, ...inline(b.inline))];
       if (b.kind === "code" && b.lang === "preview") return [];
       if (b.kind === "code") return [codeBlock(b.text)];
       if (b.kind === "table") return [markdownTable(b, inline)];
       const items = b.items.map((item) => h("li", {}, ...inline(item)));
       return [b.kind === "ul" ? h("ul", {}, ...items) : h("ol", { start: String(b.start) }, ...items)];
-    });
+    };
+    return blocks.flatMap(draw);
   }
 
   private mediaFor(data: BeadDetail): TaskMedia[] {

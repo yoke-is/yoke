@@ -14,6 +14,14 @@ const env = gitFixtureEnv({
 });
 const lines = (...l: string[]) => l.map((x) => `${x}\n`).join("");
 
+// Runs the compare command a run printed, in `dir`, and returns the changed lines it shows.
+function flaggedLines(stdout: string, dir: string) {
+  const compare = stdout.split("\n").find((l) => l.startsWith("  diff <("));
+  expect(compare, "the run printed no compare command").toBeDefined();
+  const shown = spawnSync("bash", ["-c", compare!.trim()], { cwd: dir, encoding: "utf8", env }).stdout;
+  return shown.split("\n").filter((l) => /^[<>]/.test(l));
+}
+
 // main, then a base PR that adds a function (with a review fix pushed after the stack branched),
 // a stack that edits that function, the base squash-merged, and another PR landing on main.
 function fixture(otherPr: Record<string, string>, reviewFix = "  a") {
@@ -61,6 +69,7 @@ it("merges main after the base PR squash-merged, keeping only the stack's own ed
     const run = spawnSync("bash", [script, baseHead, "main"], { cwd: join(dir, "src"), encoding: "utf8", env });
     expect(run.stdout).toContain("resolved against the base PR's head: board.ts");
     expect(run.stdout).toContain("the diff against main equals the diff against the base PR's head");
+    expect(run.stdout).toContain("before you push, build and test the merged tree");
     expect(run.status).toBe(0);
     expect(readFileSync(join(dir, "board.ts"), "utf8")).toBe(
       lines("top", "fn() {", "  a, reviewed", "  x", "  b, mine", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom, other PR"),
@@ -85,15 +94,22 @@ it("leaves a line both the stack and another PR changed for a person, and says s
     expect(run.status).toBe(1);
     expect(run.stdout).toContain("still conflicted");
     expect(run.stdout).toContain("  board.ts");
+    expect(run.stdout).toContain("before you push, build and test the merged tree");
     expect(readFileSync(join(dir, "board.ts"), "utf8")).toContain("<<<<<<< mine");
     expect(git("diff", "--name-only", "--diff-filter=U")).toBe("board.ts");
     // Finish by hand, keeping the stack's line, then run the compare it printed.
     writeFileSync(join(dir, "board.ts"), lines("top", "fn() {", "  a, reviewed", "  x", "  b, mine", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom"));
     git("add", "board.ts");
     git("commit", "-q", "--no-edit");
-    const compare = run.stdout.split("\n").find((l) => l.startsWith("  diff <("))!.trim();
-    const shown = spawnSync("bash", ["-c", compare], { cwd: dir, encoding: "utf8", env }).stdout;
-    expect(shown.split("\n").filter((l) => /^[<>]/.test(l))).toEqual(["< -  b, theirs", "> -  b"]);
+    expect(flaggedLines(run.stdout, dir)).toEqual(["< -  b, theirs", "> -  b"]);
+    // Run again on the resolved merge. It compares main..HEAD with base..HEAD. Main's other PR
+    // changed only the line resolved by hand, and the base PR's own lines are in main, so that
+    // line is the only one the two diffs disagree on: the check flags it and exits 1.
+    const again = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(again.status).toBe(1);
+    expect(flaggedLines(again.stdout, dir)).toEqual(["< -  b, theirs", "> -  b"]);
+    expect(again.stdout).toContain("a line that differs can be one the merge needed, such as a field main's code now requires: read each one");
+    expect(again.stdout).toContain("before you push, build and test the merged tree");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -105,6 +121,8 @@ it("stops when the base PR's later review fix clashes with the stack, before tou
     const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
     expect(run.status).toBe(1);
     expect(run.stdout).toContain("merging the base PR's last head");
+    // main isn't merged yet, so it's too early to say what to build before pushing.
+    expect(run.stdout).not.toContain("build and test the merged tree");
     expect(git("rev-parse", "MERGE_HEAD")).toBe(baseHead);
   } finally {
     rmSync(dir, { recursive: true, force: true });
