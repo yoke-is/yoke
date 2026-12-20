@@ -360,7 +360,7 @@ fn authorize_script(line: &str) -> String {
 /// it in full.
 fn unauthorize_script(line: &str) -> String {
     format!(
-        "set -e\nf=\"$HOME/.ssh/authorized_keys\"\n[ -f \"$f\" ] || exit 0\nwhile [ -L \"$f\" ]; do l=$(readlink \"$f\"); case $l in /*) f=$l ;; *) f=$(dirname \"$f\")/$l ;; esac; done\nt=$(mktemp \"$f.yoke.XXXXXX\")\ntrap 'rm -f \"$t\"' EXIT\ns=0; grep -vxF '{line}' \"$f\" > \"$t\" || s=$?\n[ \"$s\" -le 1 ]\nchmod \"$(stat -f %Lp \"$f\" 2>/dev/null || stat -c %a \"$f\")\" \"$t\"\nmv \"$t\" \"$f\"\n"
+        "set -e\nf=\"$HOME/.ssh/authorized_keys\"\n[ -f \"$f\" ] || exit 0\nn=0; while [ -L \"$f\" ]; do n=$((n+1)); [ $n -le 20 ]; l=$(readlink \"$f\"); case $l in /*) f=$l ;; *) f=$(dirname \"$f\")/$l ;; esac; done\nt=$(mktemp \"$f.yoke.XXXXXX\")\ntrap 'rm -f \"$t\"' EXIT\ns=0; grep -vxF '{line}' \"$f\" > \"$t\" || s=$?\n[ \"$s\" -le 1 ]\nchmod \"$(stat -c %a \"$f\" 2>/dev/null || stat -f %Lp \"$f\")\" \"$t\"\nmv \"$t\" \"$f\"\n"
     )
 }
 

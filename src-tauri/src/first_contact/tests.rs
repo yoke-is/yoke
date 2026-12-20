@@ -20,6 +20,8 @@ struct Fake {
     breaks_off: Cell<bool>,
     /// How many scripts ran there over the key login.
     batches: Cell<u32>,
+    /// Stop is pressed while the password login runs.
+    stops_midway: Cell<bool>,
     proxied: Cell<bool>,
     /// keyscan reaches nothing.
     silent: Cell<bool>,
@@ -38,6 +40,7 @@ impl Fake {
             uses_other_key: Cell::new(false),
             breaks_off: Cell::new(false),
             batches: Cell::new(0),
+            stops_midway: Cell::new(false),
             proxied: Cell::new(false),
             silent: Cell::new(false),
         }
@@ -104,6 +107,9 @@ impl Link for Fake {
         self.authorized.borrow_mut().push(line);
         if !self.uses_other_key.get() {
             self.step.set(ReachStep::Ready);
+        }
+        if self.stops_midway.get() {
+            self.stopped.set(true);
         }
         if self.breaks_off.get() {
             return Err(refused("The connection to that Mac dropped."));
@@ -532,4 +538,56 @@ fn a_wrong_password_is_not_followed_by_another_connection() {
         "{e:?}"
     );
     assert_eq!(f.batches.get(), 0);
+}
+
+#[test]
+fn after_stop_a_dropped_login_isnt_followed_by_another_connection() {
+    let f = Fake::new(ReachStep::Login);
+    f.breaks_off.set(true);
+    f.stops_midway.set(true);
+    assert!(authorize(&f, "Mini.local", "hunter2").is_err());
+    assert_eq!(f.batches.get(), 0);
+}
+
+#[test]
+fn removing_the_key_there_follows_relative_and_chained_links() {
+    let home = tempfile::tempdir().unwrap();
+    let ssh = home.path().join(".ssh");
+    let dots = home.path().join("dots");
+    std::fs::create_dir_all(&ssh).unwrap();
+    std::fs::create_dir_all(&dots).unwrap();
+    let line = "ssh-ed25519 AAAAmine yoke-worker-setup";
+    std::fs::write(
+        dots.join("keys"),
+        format!("{line}\nssh-rsa AAAAtheirs ana@old\n"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("keys", dots.join("link")).unwrap();
+    std::os::unix::fs::symlink("../dots/link", ssh.join("authorized_keys")).unwrap();
+    run_there(home.path(), &unauthorize_script(line));
+    assert_eq!(
+        std::fs::read_to_string(dots.join("keys")).unwrap(),
+        "ssh-rsa AAAAtheirs ana@old\n"
+    );
+    assert!(std::fs::symlink_metadata(dots.join("link"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    // A cycle ends the script instead of looping.
+    let cyc = tempfile::tempdir().unwrap();
+    let s2 = cyc.path().join(".ssh");
+    std::fs::create_dir_all(&s2).unwrap();
+    std::os::unix::fs::symlink("b", s2.join("a")).unwrap();
+    std::os::unix::fs::symlink("a", s2.join("b")).unwrap();
+    std::os::unix::fs::symlink("a", s2.join("authorized_keys")).unwrap();
+    let out = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(unauthorize_script(line))
+        .env("HOME", cyc.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "a dangling cycle is no file, so there is nothing to remove"
+    );
 }
