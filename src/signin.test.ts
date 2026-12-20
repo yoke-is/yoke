@@ -760,6 +760,22 @@ describe("a saved sign-in that couldn't be checked", () => {
     }
   });
 
+  it("checks within seconds of Resume, however long everything was stopped", async () => {
+    vi.useFakeTimers();
+    try {
+      await loadPerson();
+      observeStop(true);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(asked()).toBe(1);
+      observeStop(false);
+      reachable = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(asked()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("checks again before an action that needs sign-in, instead of starting a second sign-in", async () => {
     await loadPerson();
     reachable = true;

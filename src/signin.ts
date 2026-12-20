@@ -100,7 +100,9 @@ export async function recheckSignIn() {
   render();
 }
 
-if (typeof window !== "undefined") window.addEventListener("online", () => void (connectionsRunning() && recheckSignIn()));
+if (typeof window !== "undefined") window.addEventListener("online", () => {
+  if (connectionsRunning()) void recheckSignIn();
+});
 
 /** Ask once whether this build can sign in; a failed ask counts as yes, and Sign in finds out. */
 function checkAvailable() {

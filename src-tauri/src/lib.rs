@@ -1050,6 +1050,7 @@ async fn auth_person() -> R<Option<auth::Person>> {
     // one-shot: one sign-in read
     match tauri::async_runtime::spawn_blocking(auth::person).await {
         Ok(r) => person_answer(r),
+        // A read that never finished couldn't check anything either: it isn't a sign-out.
         Err(e) => person_answer(Err(auth::AuthError::Failed(e.to_string()))),
     }
 }
