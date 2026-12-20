@@ -3,7 +3,7 @@
 // Collaborator changes it through the host's app, a Viewer only sees it.
 import { afterEach, expect, it, vi } from "vitest";
 import { boardView, openBead, POLL_MS, stopBoard } from "./board";
-import { optionTexts, selectPerson, selectedPeople, selectedPerson } from "./boardPeopleTestHelpers";
+import { optionTexts, peopleBox, removePerson, selectPerson, selectedPeople, selectedPerson } from "./boardPeopleTestHelpers";
 
 const app = vi.hoisted(() => ({ state: { relayUp: true, joined: { access: "collaborator" } as { access: string } } }));
 vi.mock("./components/dialogs", () => ({ openDialog: vi.fn() }));
@@ -28,7 +28,7 @@ async function setup(access: string, sent: () => unknown) {
   document.body.append(el);
   await vi.waitFor(() => expect(el.querySelector(".card")).not.toBeNull());
   await openBead("demo-1");
-  const acc = () => el.querySelector<HTMLInputElement>(".drawer input.accountable-pick");
+  const acc = () => el.querySelector<HTMLElement>(".drawer .arci-row-a");
   return { el, call, acc };
 }
 const fromHost = (chosen: Record<string, string>) => ({ host: "DROdio", people: ["DROdio", "Ana", "Sam"], chosen });
@@ -36,9 +36,9 @@ const fromHost = (chosen: Record<string, string>) => ({ host: "DROdio", people: 
 it("a Collaborator sees the host's choice and changes it through the host's app", async () => {
   const { acc, call, el } = await setup("collaborator", () => fromHost({ "demo-1": "Ana" }));
   await vi.waitFor(() => expect(selectedPerson(acc())).toBe("Ana"));
-  // The host's people, not this guest's own name as host.
-  expect(optionTexts(acc())).toEqual(["DROdio", "Ana", "Sam"]);
-  expect(acc()!.readOnly).toBe(false);
+  removePerson(acc());
+  // The host's people, not this guest's own name as host, and the default to go back to.
+  expect(optionTexts(acc())).toEqual(["DROdio (project owner)", "DROdio", "Ana", "Sam"]);
   selectPerson(acc(), "Sam");
   await vi.waitFor(() => expect(call).toHaveBeenCalledWith("accountable_set", { id: "room", bead: "demo-1", name: "Sam", expect: "Ana" }));
   await vi.waitFor(() => expect(el.textContent).toContain("Sam is Accountable now."));
@@ -50,7 +50,7 @@ it("a Viewer sees who is Accountable but can't change it", async () => {
   const { acc, el } = await setup("viewer", () => fromHost({ "demo-1": "Ana" }));
   const row = () => el.querySelector(".drawer .accountable-label");
   await vi.waitFor(() => expect(selectedPeople(row())).toEqual(["Ana"]));
-  expect(acc()).toBeNull();
+  expect(peopleBox(acc())).toBeNull();
   expect(row()!.querySelector(".arci-remove")).toBeNull();
   expect(row()!.querySelector(".task-people-picker")?.getAttribute("title")).toContain("Only Owners and Collaborators");
 });

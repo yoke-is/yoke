@@ -28,6 +28,9 @@ vi.mock("./versionLabel", () => ({
   updateReady: () => updates.ready,
 }));
 
+const platform = vi.hoisted(() => ({ browserGuest: false }));
+vi.mock("../platform", () => ({ get browserGuest() { return platform.browserGuest; } }));
+
 const { accountMenu, escapeAccountMenu, resetAccountMenu } = await import("./accountMenu");
 const { keepingFocus } = await import("../dom");
 
@@ -48,6 +51,8 @@ describe("account menu", () => {
     signin.person = null;
     profile.photo = null;
     updates.ready = false;
+    platform.browserGuest = false;
+    vi.unstubAllGlobals();
   });
 
   it("signed out, the row is Sign up / Sign in, and its caret still opens Settings, Help and the version", () => {
@@ -103,6 +108,23 @@ describe("account menu", () => {
     const open = draw();
     expect([...open.querySelectorAll(".avatar")].map((a) => [a.textContent, a.querySelector("img")!.getAttribute("src")])).toEqual([["", "data:me"], ["", "data:me"]]);
     expect(open.querySelector(".account-row")!.textContent).toBe("DROdio");
+  });
+
+  it("the web app offers Turn on notifications until the browser has asked; the Mac app never does", async () => {
+    app.state.role = "guest";
+    const browser = { permission: "default", requestPermission: vi.fn(async () => (browser.permission = "granted")) };
+    vi.stubGlobal("Notification", browser);
+    draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+    expect(labels(draw())).toEqual(["Help"]);
+    platform.browserGuest = true;
+    expect(labels(draw())).toEqual(["Turn on notifications", "Help"]);
+    press(draw(), "Turn on notifications");
+    expect(browser.requestPermission).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(app.render).toHaveBeenCalled());
+    draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+    expect(labels(draw())).toEqual(["Help"]);
+    browser.permission = "denied";
+    expect(labels(draw())).toEqual(["Help"]);
   });
 
   it("a guest gets no Settings", () => {

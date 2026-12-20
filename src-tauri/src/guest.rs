@@ -164,7 +164,10 @@ pub fn parse_link(link: &str, default_relay: &str) -> Result<Invite, String> {
             let (role, room) = rest.split_once('/').ok_or_else(bad)?;
             if slug.len() > 480
                 || !slug.is_ascii()
-                || !matches!(role, "owner" | "editor" | "collaborator" | "viewer")
+                || !matches!(
+                    role,
+                    "owner" | "lead" | "editor" | "collaborator" | "viewer"
+                )
             {
                 return Err(bad());
             }
@@ -954,10 +957,10 @@ impl GuestRoom {
         if self.j.removed {
             return Err(self.ended().into());
         }
-        use crate::room::RoomRole::{Collaborator, Owner};
+        use crate::room::RoomRole::{Collaborator, Lead, Owner};
         let may = match ask {
             OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } => {
-                matches!(self.j.access, Owner | Collaborator)
+                matches!(self.j.access, Owner | Lead | Collaborator)
             }
             _ => self.j.access == Owner,
         };
@@ -8277,7 +8280,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let cancel = || OwnerAsk::Cancel {
             message: "01MSG".into(),
         };
-        for role in [Owner, Collaborator] {
+        for role in [Owner, crate::room::RoomRole::Lead, Collaborator] {
             let relay = people(role, Collaborator);
             h.refresh(&relay).unwrap();
             h.admit("m1", &sous, &relay).1.unwrap();
@@ -8288,7 +8291,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         // The host's app is told who asked, from its own member list, and checks the message is theirs.
         assert_eq!(
             sous.cancelled.borrow().clone(),
-            vec![("01MSG".to_string(), "m1".to_string()); 2]
+            vec![("01MSG".to_string(), "m1".to_string()); 3]
         );
         let log = std::fs::read_to_string(d.path().join("host/room-owner-actions.jsonl")).unwrap();
         assert!(log.contains(r#""do":"cancel""#), "{log}");
@@ -8307,7 +8310,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             g.answer(&id),
             Some(Err(format!("{}.", crate::room::CANCEL_ROLE)))
         );
-        assert_eq!(sous.cancelled.borrow().len(), 2);
+        assert_eq!(sous.cancelled.borrow().len(), 3);
         // One still waiting for the host's Approve is dropped on the host by its id here, then
         // goes from this window; one that isn't here is the thread's to show.
         let relay = people(Collaborator, Collaborator);
@@ -8330,7 +8333,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         let (id, _) = ask_with(&mut h, &mut g, &relay, ask, &mut seq, &sous);
         assert_eq!(g.answer(&id), Some(Ok(Answer::Cancelled)));
         assert!(h.room.held.is_empty());
-        assert_eq!(sous.cancelled.borrow().len(), 2, "no agent had it");
+        assert_eq!(sous.cancelled.borrow().len(), 3, "no agent had it");
         assert!(!g.withdraw("01MSG"));
         assert!(g.withdraw(&waiting) && g.j.outbox.is_empty());
         // A cancel the host's app confirmed shows at once, and once its own line comes, only that.
@@ -8587,8 +8590,19 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         assert_eq!(saved.jobs["marketing"].lead.as_deref(), Some("vale"));
         assert_eq!(saved.changes["marketing"], 1);
 
-        // A Collaborator's own window doesn't send it.
+        // A Team lead has a Collaborator's powers, not an Owner's: the host refuses it too.
+        let relay = people(crate::room::RoomRole::Lead, Collaborator);
+        h.refresh(&relay).unwrap();
+        let (id, _) = ask_with(&mut h, &mut g, &relay, ask("pine", 1), &mut seq, &sous);
+        assert_eq!(
+            g.answer(&id),
+            Some(Err(format!("{}.", crate::room::OWNERS_JOBS)))
+        );
+
+        // A Collaborator's or Team lead's own window doesn't send it.
         g.hello(true, None, Some(Collaborator));
+        assert!(g.ask(ask("pine", 1)).unwrap_err().contains("Only an Owner"));
+        g.hello(true, None, Some(crate::room::RoomRole::Lead));
         assert!(g.ask(ask("pine", 1)).unwrap_err().contains("Only an Owner"));
     }
 
@@ -8976,6 +8990,31 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             send(&mut h, &mut g),
             serde_json::json!({"name": "Sam", "id": "m1", "chosen": true})
         );
+    }
+
+    #[test]
+    fn an_admitted_owner_cant_make_a_team_lead_invite_or_link_yet() {
+        use crate::room::RoomRole::{Collaborator, Lead, Owner};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g) = pair(d.path());
+        let sous = FakeSous::default();
+        let relay = people(Owner, Collaborator);
+        h.refresh(&relay).unwrap();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(Owner));
+        let mut seq = 1;
+        for ask in [
+            OwnerAsk::Invite { role: Lead },
+            OwnerAsk::Link { role: Lead },
+        ] {
+            let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut seq);
+            assert_eq!(
+                g.answer(&id),
+                Some(Err("Pick Owner, Collaborator or Viewer.".into()))
+            );
+        }
+        assert!(h.room.invites.is_empty());
+        assert!(!d.path().join("host/room-links.jsonl").exists());
     }
 
     #[test]

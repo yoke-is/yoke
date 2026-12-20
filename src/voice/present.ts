@@ -13,6 +13,8 @@ export type Tone = "idle" | "busy" | "live" | "hearing" | "counting" | "muted" |
 export interface BarState {
   visible: boolean;
   caption: string;
+  /** The key the caption starts with, drawn as a key pill ("[Fn] to talk"). */
+  captionKey?: string;
   tone: Tone;
   /** Draw the level bars (only while the mic is open). */
   levels: boolean;
@@ -23,7 +25,8 @@ export interface BarState {
   progress?: number;
 }
 
-export const MODE_LABEL: Record<Mode, string> = { send: "Send", ptt: "Push to talk", speak: "Speak" };
+/** Push to talk has no fixed label: its button names the talk key ("[Fn] to talk"). */
+export const MODE_LABEL: Record<Exclude<Mode, "ptt">, string> = { send: "Send", speak: "Speak" };
 
 const STAGE_LABEL = {
   download: "Downloading speech model",
@@ -61,7 +64,11 @@ export function barState(v: VoiceView, replyMuted = false): BarState {
     if (!v.speaking && v.interim) return { visible: true, caption: "Transcribing", tone: "busy", levels: true, hint: speakHint(v) };
     return { visible: true, caption: v.speaking ? "Hearing you" : "Listening", tone: v.speaking ? "hearing" : "live", levels: true, hint: speakHint(v) };
   }
-  if (v.mode === "ptt") return { visible: true, caption: v.notice ?? `Hold ${talkKeyShort()} to talk`, tone: "idle", levels: false };
+  if (v.mode === "ptt") {
+    if (v.notice) return { visible: true, caption: v.notice, tone: "idle", levels: false };
+    const key = talkKeyShort();
+    return { visible: true, caption: `${key} to talk`, captionKey: key, tone: "idle", levels: false };
+  }
   return { visible: true, caption: "Mic off", tone: "muted", levels: false };
 }
 

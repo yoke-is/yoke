@@ -1230,7 +1230,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "tts_voices",
     // Cancel remains available; worker::act refuses every other action while stopped.
     "worker_setup",
-    // A few seconds of Bonjour browsing on the local network; it connects to no Mac and starts nothing.
+    // A few seconds of Bonjour browsing on the local network, and asking this Mac's Tailscale for its
+    // peers; it connects to no Mac and starts nothing.
     "deploy_inspect",
     "deploy_merged_count",
     "deploy_note_read",
@@ -1295,7 +1296,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "rename_project",
     "set_badge",
     "set_chief",
-    "set_remote_agent",
     "team_offer",
     // Writes one line into the project's folder and starts nothing; its Undo works while stopped too.
     "chat_cancel",
@@ -1475,6 +1475,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_shares_made_before",
     "room_delete",
     "room_link_revoke",
+    "room_links_revoke_all",
     "room_old_link_revoke",
     "room_old_links",
     "room_owned",

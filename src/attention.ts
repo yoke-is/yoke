@@ -23,6 +23,8 @@ export interface Banner {
   thread: string;
   title: string;
   body: string;
+  /** Said in the window, not as a Mac banner: Yoke is in front, showing something else. */
+  inApp?: boolean;
   /** The message a click opens, when the banner is about one. */
   message?: string;
 }
@@ -86,7 +88,8 @@ export class Attention {
    * Take in a thread's events. The first look at a thread is its history: nothing in it counts.
    * After that, what is new is unread unless the viewer is `looking` at the thread, and gets a
    * banner unless Yoke is `inFront` or the thread had one in the last `QUIET_MS`. A message that
-   * @-mentions the viewer (`me`, their handles) gets its own banner, however recent the last.
+   * @-mentions the viewer (`me`, their handles) gets its own banner, however recent the last, and
+   * while Yoke is in front, showing something else, a notice in the window (`inApp`) instead.
    */
   observe(thread: string, events: ChatEvent[], viewer: Author, o: { looking: boolean; inFront: boolean; now: number; concierge?: string; me?: readonly string[] }): Banner | null {
     const items = itemsIn(events, viewer, o.concierge, o.me);
@@ -101,13 +104,15 @@ export class Attention {
     const unread = this.unread.get(thread) ?? new Set<string>();
     for (const i of fresh) unread.add(i.key);
     this.unread.set(thread, unread);
-    if (o.inFront) return null;
     const mentions = fresh.filter((i) => i.mentionsYou);
     const mention = mentions.at(-1);
+    const others = mentions.length > 1 ? ` (+${mentions.length - 1} more)` : "";
+    const opens = mention?.message ? { message: mention.message } : {};
+    // In front, elsewhere in the window: only a mention is told, in the window itself.
+    if (o.inFront) return mention ? { thread, title: `${mention.who} mentioned you${others}`, body: firstLine(mention.text), inApp: true, ...opens } : null;
     if (mention) {
       this.bannerAt.set(thread, o.now);
-      const more = mentions.length > 1 ? ` (+${mentions.length - 1} more)` : "";
-      return { thread, title: `${mention.who} mentioned you${more}`, body: firstLine(mention.text), ...(mention.message ? { message: mention.message } : {}) };
+      return { thread, title: `${mention.who} mentioned you${others}`, body: firstLine(mention.text), ...opens };
     }
     if (o.now - (this.bannerAt.get(thread) ?? -Infinity) < QUIET_MS) return null;
     this.bannerAt.set(thread, o.now);
@@ -160,7 +165,8 @@ export function noteThread(thread: string, events: ChatEvent[], viewer: Author) 
   const concierge = project ? conciergeName(project) : undefined;
   const me = project ? ownHandles(project) : [];
   const banner = attention.observe(thread, events, viewer, { looking: looking(thread), inFront: inFront(), now: Date.now(), concierge, me });
-  if (banner) void call("notify", { ...banner, title: project ? `${banner.title} · ${project.name}` : banner.title }).catch(() => {});
+  if (banner?.inApp) toast(`${banner.title}${project ? ` in ${project.name}` : ""}: ${banner.body}`);
+  else if (banner) void call("notify", { ...banner, title: project ? `${banner.title} · ${project.name}` : banner.title }).catch(() => {});
   showBadge();
 }
 

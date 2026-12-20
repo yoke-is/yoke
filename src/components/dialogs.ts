@@ -2,7 +2,9 @@
 // Codex cook in the project's kitchen, or a bot in one of this Mac's Plow chats). Escape, a click
 // outside or the close button closes them.
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
-import { call, refreshProject, render, selectedProject, showNotice, state, type GuestView } from "../app";
+import { call, refreshProject, render, selectedProject, setMode, showNotice, state, type GuestView } from "../app";
+import { focusSettingsSection } from "../settings";
+import { openMacSetup } from "./macsSection";
 import { agents, keepAgent } from "../agents";
 import { linearForm } from "./linearDialog";
 import { stopBoard } from "../board";
@@ -15,6 +17,7 @@ import { browserGuest } from "../platform";
 import { prepareInvite, roomFacts } from "../room";
 import { AGENT_TYPES, guestHireText, heldHireText, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
+import { stopOutcome } from "../nodeAgentsLogic";
 import { closeX } from "./closeX";
 import { noteLatest } from "./team";
 import { CLAUDE_POINTER, type ProjectAction } from "../teamLogic";
@@ -24,7 +27,7 @@ import { codeBlock } from "./codeSnippet";
 import { startChatForm } from "./startChat";
 import { agentTypeIcon } from "./agentTypeIcon";
 import { signinPanel } from "./signinPanel";
-import { Plus, SquareTerminal } from "lucide";
+import { Laptop, Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
 import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
 import { jobsForm } from "./jobsDialog";
@@ -411,7 +414,7 @@ function addAgentForm(p: Project): HTMLElement {
   session.setAttribute("aria-description", "Connect a session you run yourself");
   tiles.push(session);
   kinds.push(h("li", {}, session));
-  return h(
+  const list = h(
     "div",
     { class: "add-agent" },
     h("p", { class: "help" }, `For ${p.name}.`),
@@ -420,6 +423,34 @@ function addAgentForm(p: Project): HTMLElement {
     hireBox,
     advanced,
   );
+  // A project on another Mac adds its agents there, so there's no Mac to choose.
+  return p.kitchen.host === "local" ? whereAgentsRun(list) : list;
+}
+
+/** Add agents' first screen: agents on this Mac (the list), or set up another Mac for them. */
+function whereAgentsRun(list: HTMLElement): HTMLElement {
+  list.hidden = true;
+  const here = button(
+    [h("span", { class: "product-icon" }, icon(Laptop, 22)), h("span", { class: "label" }, "On this Mac"), h("span", { class: "blurb" }, "Agents that run here")],
+    () => {
+      where.hidden = true;
+      list.hidden = false;
+      list.querySelector<HTMLElement>(".type-tile")?.focus();
+    },
+    "where-tile where-here",
+  );
+  const worker = button(
+    [h("span", { class: "label" }, "+ Add a worker Mac"), h("span", { class: "blurb" }, "Set up another Mac to run agents")],
+    () => {
+      closeDialog();
+      setMode({ kind: "settings" });
+      focusSettingsSection("Macs");
+      openMacSetup();
+    },
+    "where-tile where-worker",
+  );
+  const where = h("div", { class: "add-where", role: "group", "aria-label": "Where agents run" }, here, worker);
+  return h("div", { class: "add-agents" }, where, list);
 }
 
 /** Name and folder for a new cook, then `agent_hire`: what it came to shows below. */
@@ -508,7 +539,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
           end.disabled = true;
           try {
             const outcome = await call<string>("node_agent_stop", { id: p.id, agent });
-            say(outcome === "cancelled" ? `Stopped ${n} and everything it started.` : `${n} had already finished.`);
+            say(stopOutcome(n, outcome));
           } catch (e) {
             say(`${n} didn't stop: ${(e as UiError).message}`);
           }

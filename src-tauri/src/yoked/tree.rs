@@ -11,6 +11,7 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 /// One process: its id, its parent's, its session's, when it started, and its `YOKE_AGENT` tag,
@@ -32,6 +33,15 @@ impl Proc {
             sid,
             start,
             tag: OnceCell::new(),
+        }
+    }
+
+    /// A process with a known tag, as a test describes one.
+    #[cfg(test)]
+    pub fn tagged(pid: i32, ppid: i32, sid: i32, start: u64, tag: Option<&str>) -> Proc {
+        Proc {
+            tag: OnceCell::from(tag.map(str::to_string)),
+            ..Proc::new(pid, ppid, sid, start)
         }
     }
 
@@ -129,9 +139,14 @@ pub fn tag_of(pid: i32) -> Option<String> {
     ARGS.with(|buf| tag_of_with(pid, &mut buf.borrow_mut()))
 }
 
-/// Every process this account can see.
+/// Every process this account can see; nothing when the kernel won't list them.
 pub fn snapshot() -> Vec<Proc> {
-    pids().into_iter().filter_map(info).collect()
+    listed().unwrap_or_default()
+}
+
+/// Every process this account can see, or None when the kernel won't list them.
+pub fn listed() -> Option<Vec<Proc>> {
+    Some(pids()?.into_iter().filter_map(info).collect())
 }
 
 /// When `pid` started, as the kernel keeps it: two processes that had the same pid started at
@@ -141,14 +156,14 @@ pub fn started(pid: i32) -> Option<u64> {
 }
 
 #[cfg(target_os = "macos")]
-fn pids() -> Vec<i32> {
+fn pids() -> Option<Vec<i32>> {
     let mut pids = vec![0i32; 4096];
     let n = loop {
         let bytes = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
         // SAFETY: the buffer holds `bytes` bytes; the call writes at most that many.
         let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
         if n < 0 {
-            return Vec::new();
+            return None;
         }
         if (n as usize) < pids.len() {
             break n as usize;
@@ -157,7 +172,7 @@ fn pids() -> Vec<i32> {
     };
     pids.truncate(n);
     pids.retain(|&pid| pid > 0);
-    pids
+    Some(pids)
 }
 
 #[cfg(target_os = "macos")]
@@ -187,13 +202,13 @@ fn info(pid: i32) -> Option<Proc> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn pids() -> Vec<i32> {
-    let Ok(dir) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    dir.flatten()
-        .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
-        .collect()
+fn pids() -> Option<Vec<i32>> {
+    let dir = std::fs::read_dir("/proc").ok()?;
+    Some(
+        dir.flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+            .collect(),
+    )
 }
 
 /// From `/proc/<pid>/stat`: after the name come state, ppid, pgrp and session, and the start
@@ -209,6 +224,48 @@ fn info(pid: i32) -> Option<Proc> {
         f.get(3)?.parse().ok()?,
         f.get(19)?.parse().ok()?,
     ))
+}
+
+/// This boot of the machine's own id, or None when it can't be read. Nothing started under
+/// another one still runs, whatever pid it had.
+pub fn boot_id() -> Option<&'static str> {
+    static BOOT: OnceLock<Option<String>> = OnceLock::new();
+    BOOT.get_or_init(read_boot_id).as_deref()
+}
+
+#[cfg(target_os = "macos")]
+fn read_boot_id() -> Option<String> {
+    let mut buf = [0u8; 64];
+    let mut len = buf.len();
+    // SAFETY: the name is NUL-terminated, and the call writes at most `len` bytes into `buf`.
+    let r = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if r != 0 {
+        return None;
+    }
+    let id = String::from_utf8_lossy(&buf[..len.min(buf.len())]);
+    let id = id.trim_end_matches('\0').trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_boot_id() -> Option<String> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    let id = id.trim();
+    (!id.is_empty()).then(|| id.to_owned())
+}
+
+/// Whether a process saved under boot `saved` belongs to an earlier boot than this one. One saved
+/// with no boot, or while this boot's id can't be read, is taken as this boot's.
+pub fn earlier_boot(saved: Option<&str>, now: Option<&str>) -> bool {
+    matches!((saved, now), (Some(s), Some(n)) if s != n)
 }
 
 /// `known` and everything descended from it, in session `sid` or started with `tag`, from one
@@ -365,12 +422,10 @@ pub fn session_runs(procs: &[Proc], sid: i32, leader_start: Option<u64>) -> bool
     procs.iter().any(|p| p.sid == sid && !zombie(p.pid))
 }
 
-/// Whether anything of an agent spawn runs in `procs`: a process of session `sid`, as
-/// [`session_runs`] counts them, or one started with `tag` wherever it went. Environments are
-/// read only once nothing in the session runs.
-pub fn runs(procs: &[Proc], sid: i32, leader_start: Option<u64>, tag: Option<&str>) -> bool {
-    session_runs(procs, sid, leader_start)
-        || tag.is_some_and(|t| procs.iter().any(|p| p.tag() == Some(t) && !zombie(p.pid)))
+/// Whether a process started with `tag` runs in `procs`, wherever it went. It reads
+/// environments, so ask it only once nothing in the session runs.
+pub fn tagged_runs(procs: &[Proc], tag: &str) -> bool {
+    procs.iter().any(|p| p.tag() == Some(tag) && !zombie(p.pid))
 }
 
 /// Whether `pid`, in `procs`, runs, isn't a zombie and leads its own session, as the process that
@@ -422,7 +477,7 @@ mod tests {
         assert_eq!(tree, BTreeSet::from([10, 11, 12, 13, 14, 15, 16]));
         let untagged = walk(&procs, 10, None, &BTreeSet::from([10]));
         assert_eq!(untagged, BTreeSet::from([10, 11, 12, 13, 14]));
-        assert!(runs(&procs, 99, None, Some("a1.t3")) && !runs(&procs, 99, None, Some("a1")));
+        assert!(tagged_runs(&procs, "a1.t3") && !tagged_runs(&procs, "a1"));
     }
 
     #[test]
@@ -599,6 +654,17 @@ int main(int argc, char **argv) {
         unsafe { libc::kill(pid, libc::SIGKILL) };
         assert!(survived, "Stop ended an app the agent opened");
         assert!(!refused, "the socket refuses an app the agent opened");
+    }
+
+    #[test]
+    fn only_a_different_boot_id_is_an_earlier_boot() {
+        let now = boot_id().expect("this boot's id is readable");
+        assert_eq!(boot_id(), Some(now));
+        assert!(!earlier_boot(Some(now), Some(now)));
+        assert!(earlier_boot(Some("an-earlier-boot"), Some(now)));
+        // Saved before the boot was kept, or while it can't be read: no reason to doubt the pid.
+        assert!(!earlier_boot(None, Some(now)));
+        assert!(!earlier_boot(Some("an-earlier-boot"), None));
     }
 
     #[test]

@@ -64,6 +64,9 @@ impl Target {
 pub struct Tool {
     id: &'static str,
     ready: bool,
+    /// Runs from the copy setup installed for Yoke under `~/.local/share/yoke-worker`, which
+    /// isn't on the person's own PATH.
+    for_yoke: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Check {
@@ -160,7 +163,7 @@ fn inspect_with(
         .lines()
         .filter_map(|l| l.split_once('='))
         .collect();
-    let yes = |key| fields.get(key) == Some(&"1");
+    let yes = |key: &str| fields.get(key) == Some(&"1");
     let free_gb = fields
         .get("free_kb")
         .and_then(|s| s.parse::<u64>().ok())
@@ -178,6 +181,7 @@ fn inspect_with(
     .map(|(id, key)| Tool {
         id,
         ready: yes(key),
+        for_yoke: yes(key) && yes(&format!("{key}_for_yoke")),
     })
     .collect();
     let folder = fields
@@ -245,6 +249,7 @@ fn inspect_with(
             .filter(|url| {
                 url.len() < 8192
                     && (url.starts_with("https://claude.ai/oauth/authorize?")
+                        || url.starts_with("https://claude.com/cai/oauth/authorize?")
                         || url.starts_with("https://console.anthropic.com/oauth/authorize?"))
                     && !url.chars().any(char::is_control)
             })
@@ -759,6 +764,9 @@ fn new_attempt_id() -> String {
 const RECEIPTS: &str = "receipts=\"$root/receipts\"";
 /// The open, wrapped so the worker records which engine it made even if SSH drops: an
 /// `.opening` marker first, then `kitchen status` from the folder once the open returns.
+/// `kitchen open` starts the swarm with its supervisor (an agent with role `sous`), so a worker's
+/// swarm always has one beside the cook Start hires; Disconnect suspends the swarm once only the
+/// sous is left. A test's stubbed `status` should list it too.
 fn open_with_receipt(target: &Target, attempt: &str, resume: bool) -> String {
     format!(
         "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nkitchen open --detach {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nexit $opened",
@@ -1400,7 +1408,9 @@ pub fn act(
                 let p = if let Some(p) = old {
                     p.clone()
                 } else {
-                    b.store().add_project(
+                    // A Mac, not a project: it shows with the person's Macs in every project,
+                    // whatever its folder, and only New project makes a project.
+                    b.store().add_mac(
                         &target.name,
                         &target.folder,
                         KitchenRef {
@@ -2371,6 +2381,160 @@ IFS= read -r code
         std::os::unix::fs::symlink(node, bin.join("node")).unwrap();
         root
     }
+    /// Runs a script as the worker would, in `home`, seeing only the worker's own tools and the
+    /// system's: none of this Mac's Homebrew or ~/.local tools.
+    struct LocalWorker {
+        home: std::path::PathBuf,
+    }
+    impl Remote for LocalWorker {
+        fn run(&self, body: &str, _: Duration) -> Result<Output> {
+            let body = body
+                .lines()
+                .map(|line| {
+                    if line.starts_with("export PATH=") {
+                        // ~/own-bin stands in for the person's own tools, such as Homebrew's.
+                        "export PATH=\"$root/bin:$HOME/.local/bin:$HOME/own-bin:/usr/bin:/bin\""
+                    } else {
+                        line
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &body])
+                .env_clear()
+                .env("HOME", &self.home)
+                .output()
+                .unwrap();
+            Ok(Output {
+                code: out.status.code(),
+                stdout: String::from_utf8_lossy(&out.stdout).into(),
+                stderr: String::from_utf8_lossy(&out.stderr).into(),
+            })
+        }
+    }
+    #[test]
+    fn a_tool_that_is_on_path_but_does_not_run_is_needed_not_ready() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = fake_claude_worker(dir.path()).join("bin");
+        // A leftover shim whose program is gone: found on PATH, but it can't run.
+        for name in ["codex", "tmux"] {
+            std::fs::write(bin.join(name), "#!/bin/sh\nexit 127\n").unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        let mut t = target();
+        t.folder = dir.path().display().to_string();
+        let check = inspect(
+            &LocalWorker {
+                home: dir.path().into(),
+            },
+            &t,
+        )
+        .unwrap();
+        let ready: Vec<_> = check.tools.iter().map(|t| (t.id, t.ready)).collect();
+        assert_eq!(
+            ready,
+            [
+                ("Codex", false),
+                ("Rust", true),
+                ("Node.js", true),
+                ("Swarm engine", false),
+                ("Session host", false),
+                ("Supervisor", true),
+            ]
+        );
+        assert_eq!(check.phase, "missing");
+
+        // Each runs once it answers its own version flag, and only that one. The swarm engine is
+        // the kitchen the app runs there, checked with `kitchen ls`, and this worker has none yet.
+        for (name, flag) in [("codex", "--version"), ("tmux", "-V")] {
+            std::fs::write(bin.join(name), format!("#!/bin/sh\n[ \"$1\" = {flag} ]\n")).unwrap();
+        }
+        let check = inspect(
+            &LocalWorker {
+                home: dir.path().into(),
+            },
+            &t,
+        )
+        .unwrap();
+        assert!(
+            check
+                .tools
+                .iter()
+                .all(|t| t.ready == (t.id != "Swarm engine")),
+            "{:?}",
+            check.tools
+        );
+    }
+    #[test]
+    fn a_tool_installed_for_yoke_is_marked_so_and_the_persons_own_is_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = fake_claude_worker(dir.path()).join("bin");
+        let write = |path: &std::path::Path, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // The person's own swarm engine, and a tmux that only setup's shim in ~/.local/bin reaches.
+        std::fs::remove_file(bin.join("kitchen")).unwrap();
+        write(&dir.path().join("own-bin/kitchen"), "#!/bin/sh\nexit 0\n");
+        std::fs::rename(bin.join("tmux"), dir.path().join("private-tmux")).unwrap();
+        write(
+            &dir.path().join(".local/bin/tmux"),
+            "#!/bin/sh\n# Yoke worker tool shim\nexec \"$HOME/private-tmux\" \"$@\"\n",
+        );
+        // A tool of the person's that happens to sit in ~/.local/bin is theirs.
+        std::fs::remove_file(bin.join("rustc")).unwrap();
+        write(&dir.path().join(".local/bin/rustc"), "#!/bin/sh\nexit 0\n");
+        let mut t = target();
+        t.folder = dir.path().display().to_string();
+        // The app runs the person's own swarm engine there.
+        struct AppKitchen(LocalWorker, String);
+        impl Remote for AppKitchen {
+            fn run(&self, body: &str, timeout: Duration) -> Result<Output> {
+                self.0.run(&with_kitchen(&self.1, body), timeout)
+            }
+        }
+        let worker = AppKitchen(
+            LocalWorker {
+                home: dir.path().into(),
+            },
+            dir.path().join("own-bin/kitchen").display().to_string(),
+        );
+        let check = inspect(&worker, &t).unwrap();
+        let for_yoke: Vec<_> = check
+            .tools
+            .iter()
+            .map(|t| (t.id, t.ready, t.for_yoke))
+            .collect();
+        assert_eq!(
+            for_yoke,
+            [
+                ("Codex", true, true),
+                ("Rust", true, false),
+                ("Node.js", true, true),
+                ("Swarm engine", true, false),
+                ("Session host", true, true),
+                ("Supervisor", true, true),
+            ]
+        );
+        // A swarm engine setup installed for Yoke, off PATH, is Yoke's when the app runs it, while
+        // PATH still finds the person's own.
+        let ours = dir.path().join(".local/share/yoke-worker/tools/kitchen");
+        write(&ours, "#!/bin/sh\nexit 0\n");
+        let worker = AppKitchen(
+            LocalWorker {
+                home: dir.path().into(),
+            },
+            ours.display().to_string(),
+        );
+        let check = inspect(&worker, &t).unwrap();
+        let engine = check.tools.iter().find(|t| t.id == "Swarm engine").unwrap();
+        assert_eq!((engine.ready, engine.for_yoke), (true, true));
+    }
     #[test]
     fn the_fake_worker_probe_reads_the_faked_free_space_not_the_macs() {
         let dir = tempfile::tempdir().unwrap();
@@ -2846,6 +3010,16 @@ printf '%s\n' "$!" > "$1/helper""#,
             "https://hostile.test/oauth/authorize?code=1",
             "https://claude.ai.attacker.test/oauth/authorize?x=1",
             "file:///private/key",
+            "http://claude.com/cai/oauth/authorize?code=true",
+            "https://claude.com.evil.test/cai/oauth/authorize?code=true",
+            "https://evil.test/claude.com/cai/oauth/authorize?code=true",
+            "https://claude.com/cai/oauth/authorizex?code=true",
+            "https://claude.com/cai/oauth/authorize/../x?code=true",
+            "https://claude.com/oauth/authorize?code=true",
+            "https://claude.com/cai/other?code=true",
+            "https://claude.com@evil.test/cai/oauth/authorize?code=true",
+            "https://claude.com:8443/cai/oauth/authorize?code=true",
+            "https://CLAUDE.COM/cai/oauth/authorize?code=true",
         ] {
             let text =
                 facts(true, false).replace("supervisor_signed_in=1", "supervisor_signed_in=0");
@@ -2854,8 +3028,23 @@ printf '%s\n' "$!" > "$1/helper""#,
                 &target(),
             )
             .unwrap();
-            assert_eq!(check.phase, "blocked");
+            assert_eq!(check.phase, "blocked", "{url}");
             assert!(check.url.is_none());
+        }
+        for url in [
+            "https://claude.ai/oauth/authorize?code=true",
+            "https://console.anthropic.com/oauth/authorize?code=true",
+            "https://claude.com/cai/oauth/authorize?code=true&client_id=fake&state=fake",
+        ] {
+            let text =
+                facts(true, false).replace("supervisor_signed_in=1", "supervisor_signed_in=0");
+            let check = inspect(
+                &fake(vec![out(format!("{text}signin_url={url}\n"))]),
+                &target(),
+            )
+            .unwrap();
+            assert_eq!(check.phase, "signin", "{url}");
+            assert_eq!(check.url.as_deref(), Some(url));
         }
     }
     #[test]
@@ -3019,6 +3208,10 @@ printf '%s\n' "$!" > "$1/helper""#,
         )
         .unwrap();
         assert_eq!(again.phase, "running");
+        // The Mac it set up shows with the person's Macs in every project, never as a project.
+        let made = bridge.store().load_projects().unwrap().unwrap_or_default();
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].remote_agent, Some(true));
         assert_eq!(
             std::fs::read_to_string(&log)
                 .unwrap()
