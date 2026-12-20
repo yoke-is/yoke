@@ -2,6 +2,7 @@
 // Owner adds in Launch, which starts on the host's Mac, isn't listed in this Mac's own projects.
 //   python3 scripts/check-ui.py -- node dev/joinedOwnerHire.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
+import { agentRow } from './agentRow.mjs';
 import assert from 'node:assert/strict';
 import { openProjectMenu } from './projectMenu.mjs';
 
@@ -38,7 +39,7 @@ try {
   assert.match(await said.innerText(), /^Added helper on the host's Mac/);
   await page.screenshot({ path: `${out}/joined-hire-launch-${tag}.png` });
   await page.keyboard.press('Escape');
-  const helperRow = page.locator('aside.panel .agent', { has: page.locator('.name', { hasText: /^helper$/ }) });
+  const helperRow = agentRow(page, 'helper');
 
   for (const name of own) {
     await open(name);

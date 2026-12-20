@@ -13,7 +13,10 @@ export interface Attachment {
 }
 
 /** Inline images from an invited member have no file path on the host's Mac. */
-export type DraftAttachment = Attachment | { path?: undefined; name: string; thumb: string; image: string };
+export type DraftAttachment = Attachment | RoomPicture;
+/** An invited member's picture: `image` is what the message carries, fitted from `source`, the
+ *  picture as pasted, which is kept so it can be fitted again when another one is added. */
+export interface RoomPicture { path?: undefined; name: string; thumb: string; image: string; source?: string }
 
 /** The person's words, paths the agents can read, and images the conversation keeps. */
 export function withAttachments(text: string, files: DraftAttachment[]): string {
