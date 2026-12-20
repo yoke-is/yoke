@@ -131,8 +131,8 @@ describe("member avatars in the project header", () => {
     const pick = { open: (m: { id: string }) => picked.push(m.id), pressed: (m: { id: string }) => m.id === "c" };
     const row = await vi.waitFor(() => { const el = memberAvatars(q, pick); if (!el) throw new Error("no avatars yet"); return el; });
     const circles = [...row.querySelectorAll<HTMLButtonElement>("button.member-avatar")];
-    expect(circles.map((c) => [c.textContent, c.getAttribute("aria-label"), c.getAttribute("aria-pressed")])).toEqual([
-      ["SO", "About Sam Ortiz", "false"], ["PN", "About Priya Nair", "true"],
+    expect(circles.map((c) => [c.textContent, c.getAttribute("aria-label"), c.getAttribute("title"), c.getAttribute("aria-pressed")])).toEqual([
+      ["SO", "Sam Ortiz", "About Sam Ortiz", "false"], ["PN", "Priya Nair", "About Priya Nair", "true"],
     ]);
     circles[1].click();
     expect(picked).toEqual(["c"]);

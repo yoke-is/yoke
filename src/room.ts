@@ -980,8 +980,8 @@ export function isShared(id: string): boolean {
 function avatarButton(m: Member, pick: AvatarPick): HTMLElement {
   const face = memberAvatar(initials(m.name), m.name, photoAt(m.photo), null);
   const b = button([...face.childNodes], () => pick.open(m), "member-avatar member-avatar-open");
-  b.setAttribute("title", m.name);
-  b.setAttribute("aria-label", `About ${m.name}`);
+  b.setAttribute("title", `About ${m.name}`);
+  b.setAttribute("aria-label", m.name);
   b.setAttribute("aria-pressed", String(pick.pressed(m)));
   return b;
 }

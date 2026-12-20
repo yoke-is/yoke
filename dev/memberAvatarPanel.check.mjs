@@ -15,7 +15,7 @@ try {
   await page.locator('html[data-mock-ready]').waitFor();
   const circle = page.locator('.app-bar .member-avatars .member-avatar').nth(1);
   await circle.waitFor();
-  const name = await circle.getAttribute('title');
+  const name = await circle.getAttribute('aria-label');
   await circle.click();
   const panel = page.locator('.person-panel');
   await panel.waitFor({ timeout: 5000 });
@@ -26,6 +26,7 @@ try {
   await page.screenshot({ path: `${out}/member-avatar-panel-${tag}.png` });
   await circle.click();
   await panel.waitFor({ state: 'detached', timeout: 5000 });
+  assert.equal(await circle.getAttribute('aria-pressed'), 'false');
   assert.deepEqual(errors, []);
   console.log('ok', { out });
 } finally {
