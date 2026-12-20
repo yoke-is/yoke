@@ -34,6 +34,10 @@ html, body { margin: 0; height: 100%; }
 body { font: 400 13px/1.45 var(--text); color: var(--ink); background: var(--white); -webkit-font-smoothing: antialiased; overflow: hidden; }
 button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: default; }
 input, select { font: inherit; color: inherit; }
+/* An icon (components/icons.ts) keeps its drawn size in a flex row: in a button whose padding
+   leaves less room than the icon needs, a shrinking svg goes to 0 px wide. :where() keeps this at
+   zero specificity, so any rule that sizes an icon still wins. */
+:where(svg.icon) { flex: none; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 6px; }
 
 .window { --bar-h: 52px; --sub-bar-h: 37px; --rail-gap: 4px; position: relative; width: 100vw; height: 100vh; display: grid; grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) var(--panel-w, 264px); grid-template-rows: var(--bar-h) 1fr; overflow: hidden; }
@@ -380,9 +384,10 @@ input, select { font: inherit; color: inherit; }
 .dialog .session-setup select { width: auto; }
 .dialog .session-setup .code-block pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dialog .open-app { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 10px 0 0; }
-.dialog .advanced { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
-.dialog .advanced summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; }
-.dialog .advanced h3 { margin: 10px 0 0; font-size: 13px; font-weight: 600; }
+.dialog .add-agent > section > h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.dialog .add-existing { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.dialog .plow-chats { margin-top: 10px; }
+.dialog .plow-chats summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; font-weight: 600; }
 .dialog .instructions-form textarea { box-sizing: border-box; width: 100%; margin: 0 0 6px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .dialog .instructions-form textarea:read-only { color: var(--muted); }
 .dialog .instructions-form .row { display: flex; justify-content: flex-end; }
@@ -568,6 +573,9 @@ input, select { font: inherit; color: inherit; }
 .msg p { margin: 0 0 6px; font-size: 14px; line-height: 1.55; max-width: 62ch; white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg ul, .msg ol { margin: 0 0 6px; padding-left: 22px; font-size: 14px; line-height: 1.55; max-width: 62ch; }
 .msg li { margin: 0 0 2px; overflow-wrap: anywhere; }
+/* Quoted words: an amber bar down their side sets them apart from the person's own (DESIGN.md, No left-edge accent bars). */
+.md-quote { margin: 0 0 6px; padding: 1px 0 1px 10px; border-left: 3px solid var(--amber); color: var(--ink-2); }
+.md-quote > :last-child { margin-bottom: 0; }
 .msg a { cursor: pointer; color: inherit; text-decoration: underline; text-decoration-color: var(--amber); text-underline-offset: 2px; }
 .msg.me { display: flex; justify-content: flex-end; }
 .msg.me .bubble, .msg.them .bubble { background: #f4f3ef; border-radius: 14px 14px 4px 14px; padding: 9px 13px; max-width: 70%; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1244,10 +1252,8 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .app-bar .member-avatar-open:hover, .app-bar .member-avatar-open[aria-pressed="true"] { border-color: var(--ink-2); }
 
 .project-facts { margin-bottom: 16px; }
-.project-facts > summary, .agent-type-help > summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; }
+.project-facts > summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; }
 .project-facts[open] > summary { margin-bottom: 12px; }
-.agent-type-help { margin: 8px 0; }
-.agent-type-help dl { font-size: 12.5px; }
 /* Share this Project: a card per way to share, and a card per role's secret link. */
 .whats-new.dialog:has(.room.share) { width: min(680px, calc(100vw - 40px)); }
 .dialog .room.share { display: grid; gap: 12px; }

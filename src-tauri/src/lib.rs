@@ -225,6 +225,7 @@ const HOST_ONLY: &[&str] = &[
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
+    "worker_default_folder",
     "worker_folders",
     "worker_setup",
     // The host's own project kitchens.
@@ -2491,6 +2492,26 @@ async fn worker_folders(
     .map_err(|_| UiError {
         kind: "failed".into(),
         message: "Yoke couldn't list that Mac's folders.".into(),
+    })?
+}
+
+/// `~/Projects` on a worker Mac, made first when it is missing, for setup with no folder chosen.
+#[tauri::command]
+async fn worker_default_folder(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+) -> R<worker::DefaultFolder> {
+    let bridge = Arc::clone(b.inner());
+    let stop = Arc::clone(s.inner());
+    // one-shot: one bounded SSH command; the bridge's child observes Stop.
+    tauri::async_runtime::spawn_blocking(move || {
+        worker::default_folder(&bridge, stop, &host).map_err(UiError::from)
+    })
+    .await
+    .map_err(|_| UiError {
+        kind: "failed".into(),
+        message: "Yoke couldn't make a Projects folder on that Mac.".into(),
     })?
 }
 
@@ -8400,6 +8421,7 @@ pub fn run() {
             worker_setup,
             nearby_macs,
             worker_folders,
+            worker_default_folder,
             team_offer,
             give_own_team,
             claude_pointer_offer,
