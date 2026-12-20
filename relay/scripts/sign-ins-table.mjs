@@ -18,8 +18,11 @@ export function signInsTable(rows, days, today, dataset = "the dataset") {
       unknown.add(String(row.instance));
       continue;
     }
+    // A count that isn't a number is refused, never printed as one.
+    const count = typeof row.sign_ins === "number" || typeof row.sign_ins === "string" ? Number(row.sign_ins) : NaN;
+    if (!Number.isFinite(count)) return { error: `a row for ${row.day} has a count that isn't a number: ${JSON.stringify(row.sign_ins)}` };
     const counts = perDay.get(row.day) ?? { primary: 0, alt: 0 };
-    counts[row.instance] = Math.round(Number(row.sign_ins));
+    counts[row.instance] = Math.round(count);
     perDay.set(row.day, counts);
   }
   if (unknown.size) return { error: `rows for instances this table doesn't show: ${[...unknown].join(", ")}` };
