@@ -236,14 +236,13 @@ kitchen ticket improver \"$(printf '%s\\n%s' 'Scheduled check: ready retro beads
 /// resets the timer; an older one (the hourly check, or an earlier check) is removed and the new
 /// one added.
 fn improve_schedule(folder: &str) -> String {
-    use crate::quote::sh_quote;
-    format!(
-        "s=$(kitchen schedule ls) && \
-{{ printf %s \"$s\" | jq -e --arg run {check} 'any(.[]; .name == \"improve\" and .when == \"every 10m\" and .command.run == $run)' >/dev/null || \
-{{ {{ ! printf %s \"$s\" | jq -e 'any(.[]; .name == \"improve\")' >/dev/null || kitchen schedule rm improve; }} && \
-kitchen schedule add improve --every 10m --to improver --cwd {folder} --run {check}; }}; }}",
-        folder = sh_quote(folder),
-        check = sh_quote(IMPROVE_CHECK)
+    crate::keep_busy::keep(
+        "kitchen",
+        "improve",
+        "10m",
+        "improver",
+        folder,
+        IMPROVE_CHECK,
     )
 }
 
@@ -425,6 +424,15 @@ pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigne
 pub(crate) const PULL_SKIPS: &str =
     "retro,needs-you,needs-access,risk:very-high,one-reading,discussion,blocked,stalled";
 
+/// The work order a cook's own pull takes from: `WORK_ORDER` without the labels in `PULL_SKIPS`.
+pub(crate) fn pull_order() -> String {
+    WORK_ORDER.replacen(
+        "--exclude-label retro,one-reading",
+        &format!("--exclude-label {PULL_SKIPS}"),
+        1,
+    )
+}
+
 /// What a cook runs when its ticket is done: claim the first task in the work order it can take
 /// and queue that task to itself, so no lead hands it out. It claims only while this Mac has room
 /// (ROOM_OK). A busy reading is often a passing spike (a screen recording, a call), so on "No
@@ -453,11 +461,7 @@ pub(crate) const PULL_SKIPS: &str =
 /// leaves the rest to the tracker's own sync, saying why: the last line that isn't one of bd's
 /// `hint:` lines, which follow the error and name a cause it only guesses at.
 pub fn pull_next() -> String {
-    let order = WORK_ORDER.replacen(
-        "--exclude-label retro,one-reading",
-        &format!("--exclude-label {PULL_SKIPS}"),
-        1,
-    );
+    let order = pull_order();
     format!(
         "( me=\"${{KITCHEN_AGENT:?run this as a kitchen cook}}\"; \
 w=${{YOKE_ROOM_WAIT_S:-60}}; case $w in ''|*[!0-9]*) w=60;; esac; n=1; \
@@ -873,6 +877,15 @@ pub fn render_with_risks(
             ("work_order", WORK_ORDER),
             ("pull_next", &pull_next()),
             ("room_ok", ROOM_OK),
+            (
+                "keep_busy",
+                &crate::keep_busy::keep_both(
+                    "kitchen",
+                    crate::bridge::CHIEF_OF_STAFF,
+                    &project.folder,
+                    "",
+                ),
+            ),
             ("share", &share),
             ("library", &library),
             ("jobs", project.jobs.as_deref().unwrap_or_default()),
@@ -1452,6 +1465,14 @@ mod tests {
         assert!(t.contains(ROOM_OK), "the preamble carries the room check");
         assert!(!t.contains("loadavg"), "the load average is not the gate");
         assert!(t.contains("Start no new agents for this"));
+        // The schedules that keep that true between tickets, for the project's own folder.
+        let keep = crate::keep_busy::keep_both("kitchen", "sous", "/work/proj", "");
+        assert!(
+            t.contains(&format!(
+                "it does nothing when both already run:\n  `{keep}`\n"
+            )),
+            "{t}"
+        );
     }
 
     /// The room check's comparison, fed what `sysctl` and `top` print.
@@ -1970,7 +1991,7 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
             "schedule\0rm\0improve\0\n"
         );
         let off = render("01J", "P", &host("Pat"), "x");
-        assert!(!off.contains("schedule add"));
+        assert!(!off.contains("schedule add improve"));
     }
 
     /// Runs IMPROVE_CHECK with a stub bd printing `ready` for --json and "listed" otherwise, and a
