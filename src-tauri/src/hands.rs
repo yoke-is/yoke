@@ -372,6 +372,29 @@ mod tests {
     }
 
     #[test]
+    fn a_person_s_own_undo_and_a_guest_s_quote_leave_an_item_open() {
+        let rig = crate::bridge::tests::Rig::new();
+        ask(&rig, "undone", "a.md");
+        ask(&rig, "guest", "b.md");
+        let mut by_guest = sent("01G", "{\"id\":\"01B\"}");
+        by_guest["author"] = serde_json::json!({"id": "m1", "name": "Alex", "role": "guest"});
+        thread(
+            &rig,
+            &[
+                posted("01A", "a.md", "Allow pushes?"),
+                posted("01B", "b.md", "Allow merges?"),
+                posted("01C", "c.md", "<!-- yoke:resolved msg-01A -->"),
+                by_guest,
+            ],
+        );
+        set_done(&rig.bridge, "undone", true).unwrap();
+        set_done(&rig.bridge, "undone", false).unwrap();
+        settle_answered_replies(&rig.bridge).unwrap();
+        assert_eq!(state(&rig, "undone"), (false, None));
+        assert_eq!(state(&rig, "guest"), (false, None));
+    }
+
+    #[test]
     fn a_reply_item_settles_when_the_person_answers_it_and_stays_otherwise() {
         let rig = crate::bridge::tests::Rig::new();
         ask(&rig, "answered", "a.md");
@@ -808,16 +831,11 @@ fn settled_in(events: &[crate::chat::Event], file: &str) -> Option<String> {
 }
 
 /// Marks handled each open reply or post item that its chat has settled since (`settled_in`),
-/// logged as Yoke's change with the reason. Undo puts it back for good: an item Yoke changed once
-/// is never settled again on its own.
+/// logged as Yoke's change with the reason. Only an item no one has marked yet is settled, so an
+/// Undo, Yoke's or the person's, puts it back for good.
 fn settle_answered_replies(bridge: &KitchenBridge) -> Result<()> {
     let saved = load(bridge)?;
-    let changed_by_yoke: BTreeSet<&str> = saved
-        .changes
-        .iter()
-        .filter(|c| c.who == YOKE)
-        .map(|c| c.id.as_str())
-        .collect();
+    let marked: BTreeSet<&str> = saved.changes.iter().map(|c| c.id.as_str()).collect();
     let threads = crate::chat::Threads::new(bridge.store().dir());
     let mut loaded = BTreeMap::new();
     let mut settled = Vec::new();
@@ -826,13 +844,15 @@ fn settle_answered_replies(bridge: &KitchenBridge) -> Result<()> {
             && !i.done
             && !i.source.starts_with("task/")
             && crate::reply_review::held_reply_file(&i.source).is_none()
-            && !changed_by_yoke.contains(i.id.as_str())
+            && !marked.contains(i.id.as_str())
     }) {
         let Some(file) = item.source.rsplit('/').next() else {
             continue;
         };
         if !loaded.contains_key(&item.project) {
-            loaded.insert(item.project.clone(), threads.load(&item.project)?);
+            // A thread that can't be read settles nothing in its project, and no other.
+            let events = threads.load(&item.project).unwrap_or_default();
+            loaded.insert(item.project.clone(), events);
         }
         if let Some(reason) = settled_in(&loaded[&item.project], file) {
             settled.push((item.id.clone(), reason));
