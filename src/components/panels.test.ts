@@ -795,6 +795,11 @@ describe("remote agents", () => {
     const noChief = agentsPanel(p as never).querySelector(".remote-mac")!;
     expect(noChief.classList.contains("checking")).toBe(false);
     expect(noChief.textContent).toContain("No Concierge in swarm");
+    // No lead, so no live screen: its name is plain, and its chat is still in the menu.
+    expect([noChief.querySelector("button.name"), noChief.querySelector(".who .name")?.textContent]).toEqual([null, "Pool House iMac"]);
+    click(noChief.querySelector(".more-btn"));
+    const chatItem = agentsPanel(p as never).querySelector(".remote-mac [role=menuitem]")!;
+    expect([chatItem.getAttribute("aria-label"), chatItem.getAttribute("aria-description")]).toEqual(["Open its chat", "Open the chat with Pool House iMac"]);
     expect(noChief.querySelector(".kind")?.getAttribute("title")).not.toContain("checking connection");
   });
 
@@ -822,7 +827,15 @@ describe("remote agents", () => {
     click(r.querySelector("button.name"));
     const lv = await import("./liveView");
     expect([lv.liveCook(), app.select.mock.calls.length, lv.liveOverlay()?.getAttribute("aria-label")]).toEqual([{ project: "ph", cook: "sous" }, 0, "Live view of AP"]);
-    lv.closeLive();
+    // Not over a project this Mac only joined, whose panel doesn't list the Mac.
+    Object.assign(app.state, { joined: { room: "p" } });
+    expect([lv.liveOverlay(), lv.liveCook()]).toEqual([null, null]);
+    Object.assign(app.state, { joined: null });
+    // Nor once the Mac is forgotten.
+    lv.openLive(ph as never, "sous");
+    app.state.projects = [p, repo];
+    expect([lv.liveOverlay(), lv.liveCook()]).toEqual([null, null]);
+    app.state.projects = [p, ph, repo];
     // Its chat is one menu item away: that does open it.
     click(r.querySelector(".more-btn"));
     const chat = [...agentsPanel(p as never).querySelectorAll<HTMLElement>(".remote-mac .agent-menu [role=menuitem]")].find((i) => i.getAttribute("aria-label") === "Open its chat");

@@ -137,10 +137,13 @@ export function closeLive() {
 }
 
 /** The overlay for the current render, or null; closes when its project isn't on screen. Another
- *  Mac's agent is listed in every project's panel, so its view stays over whichever chat is open. */
+ *  Mac's agent is listed in the panel of every project this Mac hosts, so its view stays over the
+ *  chat of any of them while that Mac is still one of the person's. */
 export function liveOverlay(): HTMLElement | null {
   if (!live) return null;
-  const shown = state.selected === live.project.id || isRemoteAgent(live.project);
+  const mac = live.project.id;
+  const anyChat = isRemoteAgent(live.project) && state.projects.some((p) => p.id === mac) && !!state.selected && !isGuestIn(state.selected);
+  const shown = state.selected === mac || anyChat;
   if (!shown || state.view !== "chat" || state.mode.kind !== "view") {
     closeLive();
     return null;

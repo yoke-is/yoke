@@ -95,14 +95,15 @@ function remoteRow(r: Project, here: Project): HTMLElement {
   // The sidebar doesn't list it, so forgetting it is here; its question takes a line of its own.
   const forget = host ? trashButton(`remove:${r.id}`, `Remove ${r.name}`, `Forget ${r.name}?`, "Forget", async () => { await forgetMac(r); }) : null;
   const asking = !!forget?.classList.contains("ask-del");
-  // Its name opens the chat, so Rename is in the ⋯ menu, which leaves the name as it is on hover.
+  // Its name shows the lead's live screen, so Open its chat and Rename are in the ⋯ menu, which
+  // leaves the name as it is on hover.
   const more =
     host && !renaming
       ? rowMenu(
           `remote:${r.id}`,
           r.name,
           [
-            withContext(menuItem("Open its chat", openChat, `Message ${lead} on ${r.kitchen.host}`), controlContext(`Open the chat with ${r.name}, an agent on ${r.kitchen.host}`)),
+            withContext(menuItem("Open its chat", openChat, sous ? `Message ${lead} on ${r.kitchen.host}` : `Open the chat with ${r.name}`), controlContext(`Open the chat with ${r.name}, an agent on ${r.kitchen.host}`)),
             withContext(menuItem("Rename", () => setMode({ kind: "rename", id: r.id }), "Change its name in Yoke"), controlContext(`Rename ${r.name}`)),
             forget && !asking
               ? withContext(menuItem("Forget this Mac", () => forget.click(), `Remove it from Yoke; ${r.kitchen.host} keeps its agents`), controlContext(`Remove ${r.name}`))
