@@ -163,6 +163,11 @@ fn fullness(a: &Listed, now: i64) -> Option<f64> {
     }
 }
 
+/// A fullness as the move log and [`switches_in_place`] read it: a whole percent, 0 to 100.
+fn whole_percent(f: f64) -> u8 {
+    f.round().clamp(0.0, 100.0) as u8
+}
+
 /// [`pick_at`] without the switch threshold: only agents paused on a limit.
 pub fn pick(cooks: &[Cook], accts: &[Listed], me: Option<&Who>, now: i64) -> Option<Move> {
     pick_at(cooks, accts, me, now, None)
@@ -317,7 +322,7 @@ pub fn pick_at(
         None => over
             .into_iter()
             .find(|(c, _)| movable(c))
-            .map(|(c, f)| (c, Some(f.round().clamp(0.0, 100.0) as u8)))?,
+            .map(|(c, f)| (c, Some(whole_percent(f))))?,
     };
     let from = account_of(cook);
     // Never its own login under the other name: the two can read different spend caps.
@@ -1871,6 +1876,18 @@ pub struct Planned {
     pub how: PlanHow,
 }
 
+/// A busy agent moved at the switch threshold keeps its conversation, switching accounts in place
+/// once its current turn ends, while its account is under this many percent used. From here up
+/// that turn could run the account out, so a replacement takes over at once instead.
+pub const REPLACE_BUSY_AT: u8 = 98;
+
+/// Whether a move switches the agent's account in place (where its kitchen can) instead of
+/// replacing it. `at_percent` is how full its account was for a move at the switch threshold,
+/// `None` for one paused on its limit or a move back.
+fn switches_in_place(at_percent: Option<u8>, idle: bool, paused: bool) -> bool {
+    paused || idle || at_percent.is_none_or(|p| p < REPLACE_BUSY_AT)
+}
+
 /// An agent as [`classify`] needs it: the planner's view plus what only the plan asks.
 pub struct PlanInput {
     pub cook: Cook,
@@ -1881,13 +1898,16 @@ pub struct PlanInput {
     pub idle: bool,
     /// Its kitchen has `kitchen move`.
     pub in_place: bool,
+    /// How full its account is, in percent; `None` when it hasn't been read.
+    pub used: Option<u8>,
 }
 
 /// What [`move_next`] would do with each agent, by the same rules: the Concierge, Codex agents,
 /// someone else's agents and agents on an account Yoke hasn't saved never move; a held agent
 /// waits for the person. A movable agent switches in place when its kitchen can and it is
-/// paused or idle, and is otherwise replaced, as [`Live::apply`] does. With `proactive` off a
-/// running agent moves only once it pauses on its limit, so it too switches in place.
+/// paused, idle or on an account under [`REPLACE_BUSY_AT`], and is otherwise replaced, as
+/// [`Live::apply`] does. With `proactive` off a running agent moves only once it pauses on its
+/// limit, so it too switches in place.
 pub fn classify(
     agents: &[PlanInput],
     saved: &BTreeSet<String>,
@@ -1923,7 +1943,15 @@ pub fn classify(
             } else if p.lead_waits {
                 // Only a lead that could otherwise move is told it switches later.
                 PlanHow::LeadNotReady
-            } else if p.in_place && (limit_paused || p.idle || !proactive) {
+            } else if p.in_place
+                // An account whose fullness wasn't read counts as full: nothing says the busy
+                // turn leaves room.
+                && switches_in_place(
+                    proactive.then(|| p.used.unwrap_or(u8::MAX)),
+                    p.idle,
+                    limit_paused,
+                )
+            {
                 PlanHow::InPlace
             } else {
                 PlanHow::Replaced
@@ -1963,10 +1991,18 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
                 .map(|a| plan_input(&p.id, a, in_place, !pending.contains_key(&p.id))),
         );
     }
-    let saved = accounts::list(store, &b.cook_usage())?
-        .into_iter()
-        .map(|a| a.account.id)
-        .collect();
+    // The spend caps already read: the plan asks nothing of its own.
+    let accts = crate::spend::annotate(accounts::list(store, &b.cook_usage())?, true);
+    let now = now_secs();
+    for a in &mut agents {
+        let id = account_of(&a.cook);
+        a.used = accts
+            .iter()
+            .find(|l| l.view.account.id == id)
+            .and_then(|l| fullness(l, now))
+            .map(whole_percent);
+    }
+    let saved = accts.into_iter().map(|a| a.view.account.id).collect();
     Ok(classify(
         &agents,
         &saved,
@@ -2008,6 +2044,7 @@ fn plan_input(
         lead_waits: capable && !cutover,
         idle: cutover || (a.state == "idle" && a.active.is_none() && a.queued == Some(0)),
         in_place: in_place || cutover,
+        used: None,
         cook: cook_of(project, a),
     }
 }
@@ -2195,7 +2232,7 @@ impl Mover for Live<'_> {
             return Ok(Applied::LeadPending);
         }
         let idle = source.state == "idle" && source.active.is_none() && source.queued == Some(0);
-        if (m.at_percent.is_none() || idle || source.paused.is_some())
+        if switches_in_place(m.at_percent, idle, source.paused.is_some())
             && has_kitchen_move(b, &k.host, &k.name)
         {
             // Kitchen resumes the same conversation on the new account once the agent is idle.
@@ -2657,6 +2694,11 @@ mod tests {
             lead_waits: false,
             idle,
             in_place,
+            used: Some(99),
+        };
+        let at = |used: u8, cook: Cook| PlanInput {
+            used: Some(used),
+            ..input(cook, false, false, true)
         };
         let other = Who {
             name: "Sam".into(),
@@ -2691,6 +2733,12 @@ mod tests {
             ),
             input(cook("calm", None, None, Some(me())), false, true, true),
             input(cook("busy", None, None, Some(me())), false, false, true),
+            at(97, cook("roomy", None, None, Some(me()))),
+            at(98, cook("tight", None, None, Some(me()))),
+            PlanInput {
+                used: None,
+                ..input(cook("unread", None, None, Some(me())), false, false, true)
+            },
             input(
                 cook("old", None, Some(SPEND), Some(me())),
                 false,
@@ -2715,8 +2763,12 @@ mod tests {
                 ("gone", NotRunning),
                 ("paused", InPlace),
                 ("calm", InPlace),
-                // A busy agent is replaced even where the runtime can switch in place.
+                // A busy agent switches in place after its turn while its account is under 98%
+                // used, and is replaced at 98% or more, or when how full it is wasn't read.
                 ("busy", Replaced),
+                ("roomy", InPlace),
+                ("tight", Replaced),
+                ("unread", Replaced),
                 ("old", Replaced),
             ]
         );
@@ -2763,6 +2815,19 @@ mod tests {
                 .iter()
                 .all(|p| p.how == NotYours)
         );
+    }
+
+    #[test]
+    fn a_busy_agent_at_the_threshold_switches_in_place_under_98_percent_and_is_replaced_from_98() {
+        assert!(switches_in_place(Some(90), false, false));
+        assert!(switches_in_place(Some(97), false, false));
+        assert!(!switches_in_place(Some(98), false, false));
+        assert!(!switches_in_place(Some(100), false, false));
+        // Idle or paused on its limit, it keeps its conversation however full the account is.
+        assert!(switches_in_place(Some(100), true, false));
+        assert!(switches_in_place(Some(100), false, true));
+        // A move of an agent paused on its limit, or a move back, names no fullness.
+        assert!(switches_in_place(None, false, false));
     }
 
     #[test]
