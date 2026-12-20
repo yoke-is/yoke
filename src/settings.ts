@@ -60,6 +60,8 @@ interface SettingsData {
   backlog_sweep: boolean;
   /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions, the host's own and their agents'. */
   agent_sessions?: boolean;
+  /** Whether this Mac's Claude Code and Codex token use goes to the Builder Index; off unless turned on. */
+  builder_index?: boolean;
   guidelines: string;
   risk_levels_error?: string | null;
   risk_levels?: RiskSettings;
@@ -576,6 +578,15 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         () => { pendingSessions = null; });
     });
 
+    const builderBox = h("input", { type: "checkbox", name: "builder_index" });
+    builderBox.checked = d?.builder_index ?? false;
+    builderBox.disabled = typeof d?.builder_index !== "boolean";
+    builderBox.addEventListener("change", () => {
+      const on = builderBox.checked;
+      builderBox.disabled = true;
+      void save(() => call("set_builder_index", { on }), on ? "Saved. Yoke will report this Mac's token use once reporting arrives in an update." : "Saved. Yoke won't report this Mac's token use.");
+    });
+
     const sendBoxes = ownProjects().map((p) => {
       const box = h("input", { type: "checkbox", name: `sparkle_${p.id}` });
       box.checked = d?.sparkle?.projects.includes(p.id) ?? false;
@@ -663,6 +674,18 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         keyControl,
         momentNoise(call, ownProjects()),
         otherMemory(call),
+      ),
+      h(
+        "section",
+        { class: "integrations" },
+        h("h2", {}, "Integrations"),
+        h("h3", {}, "Builder Index"),
+        h("p", { class: "help" }, "Share how much you use Claude Code and Codex with the Builder Index on aiworthusing.com."),
+        h("label", { class: "check" }, builderBox, "Report this Mac's token use to the Builder Index"),
+        settingsHelp(
+          "This version only saves your choice: it sends nothing to the Builder Index yet. Reporting comes in a later update, and only with this on.",
+          "The report will send the token counts of every Claude Code and Codex account Yoke finds on this Mac: input, output and cached tokens, totalled per day and model, starting with the last 180 days. It will never send a prompt, a reply, a folder, a file name or a sign-in, and nothing while this is off, while everything is stopped, or while AI Enabled is off. It's off until you turn it on.",
+        ),
       ),
       knightwatch,
       onePassword,
