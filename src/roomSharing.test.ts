@@ -270,14 +270,17 @@ it("names the stored recipient on a held message, and Approve sends it or Deny d
 
 it("says how long a held message has waited", async () => {
   const p = project("sharing-held-since");
+  const at = Date.now() - 3 * 3_600_000;
   answers.mockImplementation(async (cmd: string) => cmd === "room_view" ? {
     ...openRoom,
     members: [{ id: "user_sam", name: "Sam", role: "collaborator", admitted: true }],
-    held: [{ member: "user_sam", id: "m1", text: "hi", held_at: Date.now() - 3 * 3_600_000 }],
+    held: [{ member: "user_sam", id: "m1", text: "hi", held_at: at }],
   } : cmd === "room_links" ? [] : null);
   mount(p);
   await vi.waitFor(() => expect(document.querySelector(".room-held-since")?.textContent).toBe("held 3 h ago"));
   expect(document.querySelector(".room-held")?.textContent).toContain("held 3 h ago · Approve");
+  // The clock tick redraws it from this.
+  expect(document.querySelector<HTMLElement>(".room-held-since")!.dataset.heldAt).toBe(String(at));
 });
 
 it("a person held in two projects, or held again after being listed, reads who has joined each time", async () => {

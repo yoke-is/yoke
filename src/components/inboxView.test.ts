@@ -638,7 +638,8 @@ it("a message from someone you invited waits under Requests to your agents, coun
   const { inboxView, inboxBadge, inboxUnreadCount } = await import("./inboxView");
   const before = [inboxBadge(), inboxUnreadCount()];
   const sam = { project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "c1", text: "@app please delete the old logs", cook: "app" }, who: "Sam", admitted: true };
-  const wren = { project: { id: "p", name: "Yoke" }, held: { member: "m2", id: "c2", text: "hi", held_at: Date.now() - 5 * 60_000 }, who: "Wren", admitted: false };
+  const heldAt = Date.now() - 5 * 60_000;
+  const wren = { project: { id: "p", name: "Yoke" }, held: { member: "m2", id: "c2", text: "hi", held_at: heldAt }, who: "Wren", admitted: false };
   room.held = [sam, wren];
   expect([inboxBadge(), inboxUnreadCount()]).toEqual([before[0] + 2, before[1] + 2]);
   const el = inboxView();
@@ -647,6 +648,8 @@ it("a message from someone you invited waits under Requests to your agents, coun
   expect(rows[0].textContent).toContain("@app please delete the old logs");
   // How long it has waited, beside its buttons; none for one an older Yoke held.
   expect(rows.map((r) => r.querySelector(".inbox-held-since")?.textContent ?? null)).toEqual([null, "held 5 min ago"]);
+  // The clock tick redraws it from this.
+  expect(rows[1].querySelector<HTMLElement>(".inbox-held-since")!.dataset.heldAt).toBe(String(heldAt));
   const press = (row: HTMLElement, label: string) => [...row.querySelectorAll("button")].find((b) => b.textContent === label)!;
   // Someone not let in yet can be denied, not approved.
   expect([press(rows[1], "Approve").disabled, press(rows[1], "Deny").disabled]).toEqual([true, false]);
