@@ -20,6 +20,7 @@ pub mod log;
 pub mod pairing;
 pub mod server;
 pub mod tree;
+pub mod uplink;
 pub mod watch;
 pub mod wip;
 

@@ -361,6 +361,7 @@ const HOST_ONLY: &[&str] = &[
     "room_join_request",
     "room_link",
     "room_link_revoke",
+    "room_links_revoke_all",
     "room_move",
     "room_old_link_revoke",
     "room_old_links",
@@ -1667,12 +1668,15 @@ async fn remove_project(
         // one-shot: finishes closing a removed project's room
         std::thread::spawn(move || {
             end_streams(&live_streams, &stop_streams, live_streams.end_project(&id));
-            if let Err(e) = r.close(&id, true) {
+            if let Err(e) = r.close(&id, true, &shares) {
                 eprintln!("yoke: closing the removed project's room: {e}");
             }
             // Its shared links stop working too; one the relay didn't confirm is retried at launch.
             // Like the room's close, this runs while everything is stopped: the person asked for it.
-            if let Err(e) = shares.forget_project(&id, &relay::base(), &relay::clerk_token()) {
+            let removed = item_shares::PROJECT_REMOVED;
+            if let Err(e) =
+                shares.forget_project(&id, &relay::base(), &relay::clerk_token(), removed)
+            {
                 eprintln!("yoke: revoking the removed project's shared links: {e}");
             }
         });
@@ -6221,6 +6225,13 @@ async fn room_link_revoke(r: RoomsState<'_>, id: String, link: String) -> R<bool
     on_rooms(r, move |r| r.revoke_link(&id, &link)).await
 }
 
+/// Revoke every secret link of the project room and withdraw every invite to it still open:
+/// nobody else joins through any of them. How many of each closed. People already in stay.
+#[tauri::command]
+async fn room_links_revoke_all(r: RoomsState<'_>, id: String) -> R<rooms::RevokedAll> {
+    on_rooms(r, move |r| r.revoke_all_links(&id)).await
+}
+
 /// The secret links of the room project `id` moved from that still let people in there.
 #[tauri::command]
 async fn room_old_links(r: RoomsState<'_>, id: String) -> R<Vec<rooms::OldLink>> {
@@ -6898,8 +6909,10 @@ fn export_to(path: &std::path::Path, ext: &str, bytes: &[u8]) -> Result<String, 
 /// What the host can do to a room: `refresh` members, `admit`/`revoke` one,
 /// `approve`/`discard` (deny) a held message, or `close` the room.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn room_act(
     r: RoomsState<'_>,
+    shares: ItemSharesState<'_>,
     streams: StreamsState<'_>,
     s: State<'_, Arc<stop::Stop>>,
     id: String,
@@ -6908,11 +6921,12 @@ async fn room_act(
     msg: Option<String>,
 ) -> R<Option<rooms::RoomView>> {
     let (streams, stop) = (Arc::clone(streams.inner()), Arc::clone(s.inner()));
+    let shares = Arc::clone(shares.inner());
     on_rooms(r, move |r| {
         let (m, msg) = (member.unwrap_or_default(), msg.unwrap_or_default());
         if act == "close" {
             end_streams(&streams, &stop, streams.end_project(&id));
-            r.close(&id, false)?;
+            r.close(&id, false, &shares)?;
             return Ok(None);
         }
         r.with(&id, |h, sous, api| match act.as_str() {
@@ -8581,6 +8595,7 @@ pub fn run() {
             room_link,
             room_invites,
             room_link_revoke,
+            room_links_revoke_all,
             room_old_link_revoke,
             room_old_links,
             room_act,
@@ -9435,7 +9450,12 @@ mod tests {
 
     #[test]
     fn while_stopped_the_host_can_still_cut_people_off_but_not_invite_them() {
-        for cmd in ["room_link_revoke", "room_delete", "room_invites"] {
+        for cmd in [
+            "room_link_revoke",
+            "room_links_revoke_all",
+            "room_delete",
+            "room_invites",
+        ] {
             assert!(super::stopped_refusal(true, cmd).is_none(), "{cmd}");
         }
         for cmd in ["room_link", "room_invite", "room_invite_email"] {
