@@ -6,7 +6,7 @@ import type { Target } from "./thread";
  *  message is theirs again. */
 export function mayCancel(role: "host" | "guest" | "fresh", room?: { access?: string; admitted: boolean; removed: boolean; deleted?: boolean; left_org?: boolean } | null, browser = false): boolean {
   if (role === "host") return true;
-  return role === "guest" && !browser && !!room && room.admitted && !room.removed && !room.deleted && !room.left_org && (room.access === "owner" || room.access === "collaborator");
+  return role === "guest" && !browser && !!room && room.admitted && !room.removed && !room.deleted && !room.left_org && (room.access === "owner" || room.access === "lead" || room.access === "collaborator");
 }
 
 /** The longest line the swarm runtime types into an agent's session. */

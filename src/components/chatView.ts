@@ -22,8 +22,6 @@ import { inCardOnly } from "../cardChatLogic";
 import { channelTurns, channelsOf, channelsPanel, choose as openChannel, currentChannel, hasChannels, revealChannel } from "./channelsPanel";
 import { splitChannelTags } from "../channelsLogic";
 import { button, focusKeyed, h, mount, type Child } from "../dom";
-import { personKey } from "../directoryLogic";
-import { openPerson } from "./directoryOpen";
 import { beadsLabel, kitchenLabel, type KitchenStatus, type Project } from "../logic";
 import { conciergeName, kindOf } from "../agentLogic";
 import { retireText } from "../autoRetire";
@@ -32,7 +30,7 @@ import { cookMentionables, elapsed, notFiled, mentionables, mentionKey as handle
 import { guestBanner, guestFacts, notSent, pendingTurns } from "../guest";
 import { projectAccountableHost } from "./projectAccountable";
 import { peopleMentions } from "../people";
-import { isPersonMention, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
+import { isPersonMention, mentionAuthor, spacedNameRuns, type PersonMention } from "../peopleMentionLogic";
 import { groupMentions, isGroupMention, reachesAgents, reachesPeople } from "../groupMentionLogic";
 import { browserStore, markOpened, mentionKey, mentionMarks, openedIn } from "../mentionMarksLogic";
 import { initials } from "../memberAvatarsLogic";
@@ -48,6 +46,7 @@ import { saysPr } from "../prReferenceLogic";
 import { withArci } from "./arciPill";
 import { agentReviewBadge, reviewBadge } from "./reviewBadge";
 import { personPill } from "./personPill";
+import { togglePersonPanel } from "./personPanel";
 import { replyActions, quotedContext, type ReplyThread } from "./chatReply";
 import { imageTools } from "./imageFeedback";
 import { reactionAdd, reactionRow } from "./reactions";
@@ -59,6 +58,7 @@ import { openChatScreenshot } from "./chatScreenshot";
 import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
 import { teamLine } from "./team";
 import { promptRail, type Rail, type RailAnswer, type RailPrompt } from "./promptRail";
+import { watchMentionsRead } from "./mentionReading";
 import { currentInbox } from "./inboxView";
 import type { InboxItem } from "../inboxLogic";
 import { firstLine, mentionHandlesFrom, showMessagesWith } from "../attention";
@@ -192,12 +192,13 @@ mentionHandlesFrom(ownHandles);
 showMessagesWith((project, key) => showInChat(project, key));
 
 /** A mention of one of the project's people: their face and the @name they were mentioned by.
- *  In a project this Mac runs, it opens their page in People. */
+ *  In a project this Mac runs, it opens their side panel, as their name on a message does, and
+ *  pressed again closes it; one with no panel to open (`mentionAuthor`) doesn't press. */
 function personMentionPill(p: Project, m: PersonMention, written: string): HTMLElement {
   const face = memberAvatar(initials(m.label), m.label, photoAt(m.person.photo), null);
-  if (isGuestIn(p.id)) return h("span", { class: "mention person-mention", title: m.label }, face, written);
-  const key = personKey({ you: m.person.self, id: m.person.id, name: m.person.name });
-  const pill = button([face, written], () => openPerson(p.id, key), "mention person-mention");
+  const who = mentionAuthor(m.person, isGuestIn(p.id));
+  if (!who) return h("span", { class: "mention person-mention", title: m.label }, face, written);
+  const pill = button([face, written], () => togglePersonPanel(p, who), "mention person-mention");
   pill.setAttribute("title", m.label);
   return pill;
 }
@@ -335,6 +336,14 @@ export function chatView(p: Project): HTMLElement {
   }
   ticks.sort((a, b) => a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
   rail.update(prompts, ticks);
+  // Reading a mention clears it, as opening its mark does.
+  watchMentionsRead(s.el, mentioned.flatMap((t) => {
+    const el = msg(t.id);
+    return el ? [{ key: `${p.id}|${mentionKey(t)}`, el, open: () => {
+      markOpened(browserStore(), p.id, mentionKey(t));
+      render();
+    } }] : [];
+  }), () => s.el.isConnected && !s.el.closest<HTMLElement>("main")?.inert && (guest || state.selected === p.id) && state.mode.kind === "view" && state.view === "chat" && document.visibilityState === "visible" && document.hasFocus());
   const left = s.back && anchorIn(s.el, s.back.anchor);
   rail.back(s.back && left ? { el: left, at: s.back.at, stay: BACK_MS, fade: BACK_FADE_MS, open: () => goBack(s) } : null);
   // A recipient's bare id opens the shared bubble. A posted message is drawn as its first reply.
@@ -401,9 +410,11 @@ export function chatView(p: Project): HTMLElement {
   });
   // What waits on the person, by message id, so a channel not on screen still says it has some.
   const unsent = guest ? state.joined?.outbox ?? [] : [];
-  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...mentionMarks(chatTurns(p.id), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id), ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
+  // A message that @-mentions them is counted apart, in blue: it asks for their attention, not their answer.
+  const waitingIds = new Set([...unsent.filter(notSent).map((m) => m.id), ...answerIds, ...waitingAsks(chat.threads.get(p.id) ?? [], viewer, writableAgents(p)).map((e) => e.id)]);
+  const mentionIds = new Set(mentionMarks(chatTurns(p.id), viewer, ownHandles(p), openedIn(browserStore(), p.id), answerIds, Date.now(), selfHandles(p)).map((t) => t.id));
   const body = (s.box ??= h("div", { class: "thread-box" }));
-  mount(body, [hasChannels(p.id) ? channelsPanel(p, [...chatTurns(p.id), ...unsent], waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) }))) : null, s.el, rail.el, s.pill]);
+  mount(body, [hasChannels(p.id) ? channelsPanel(p, [...chatTurns(p.id), ...unsent], waitingIds, projectCooks(p), admittedMembers(p).map((m) => ({ id: m.id, label: m.name, old: needsYokeUpdate(p, m.id) })), mentionIds) : null, s.el, rail.el, s.pill]);
   const main = (s.main ??= h("main", {}));
   for (const name of main.getAttributeNames()) main.removeAttribute(name);
   main.className = "chat";
@@ -623,10 +634,16 @@ export function agentMessage(p: Project, e: AgentChat, needsYou: boolean, cache 
       const mark = settledNote(p, settledBy, "span", "agent-chat-settled", (id) => {
         const line = row!.parentElement?.querySelector<HTMLElement>(`:scope > [data-msg="${CSS.escape(id)}"]`);
         if (!line) return;
-        // A settling line that asks something new is drawn open, as a "Needs you" row.
-        if (line instanceof HTMLDetailsElement) line.open = true;
         line.scrollIntoView({ block: "nearest" });
-        (line.querySelector<HTMLElement>("summary") ?? line).focus();
+        if (line instanceof HTMLDetailsElement) {
+          line.open = true;
+          line.querySelector<HTMLElement>(":scope > summary")!.focus();
+        } else {
+          // A settling line that asks something new is a "Needs you" row, which holds controls
+          // of its own: the keyboard goes to the row itself.
+          line.tabIndex = -1;
+          line.focus();
+        }
       });
       mark.dataset.by = settledBy;
       summary.append(mark);
@@ -954,8 +971,7 @@ function turn(p: Project, t: Turn, known: Mentionable[], after: Replay[], group:
     );
     if (reading && roleIn(p.id) === "host") msg.querySelector(":scope > .reply-body")!.after(...[readingAnswers(target ?? p, reading, display, msg)].filter((n) => n !== null));
     f.append(withContext(msg, { kind: "chat-message", project: p.name, id: t.id, from: who, to: author, text: display }));
-    // A second bot line with the same event key is numbered `key#n` in its turn.
-    const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key.replace(/#\d+$/, "")) : undefined;
+    const settledBy = r.isFinal && needsAnswer(r.text) ? settledAsks(chat.threads.get(p.id) ?? []).get(r.key) : undefined;
     if (settledBy !== undefined) f.append(settledNote(p, settledBy));
     if (r.isFinal) after.push(() => readNewReply(`${p.id}:${t.id}@${r.at}`, r.at, `${p.id}:${t.id}#${n}`, () => msg.querySelector(":scope > .reply-body"), readAloudVoice));
   }

@@ -36,6 +36,15 @@ impl Proc {
         }
     }
 
+    /// A process with a known tag, as a test describes one.
+    #[cfg(test)]
+    pub fn tagged(pid: i32, ppid: i32, sid: i32, start: u64, tag: Option<&str>) -> Proc {
+        Proc {
+            tag: OnceCell::from(tag.map(str::to_string)),
+            ..Proc::new(pid, ppid, sid, start)
+        }
+    }
+
     /// The tag of the agent spawn this process was started for, if any.
     pub fn tag(&self) -> Option<&str> {
         self.tag.get_or_init(|| tag_of(self.pid)).as_deref()
@@ -130,9 +139,14 @@ pub fn tag_of(pid: i32) -> Option<String> {
     ARGS.with(|buf| tag_of_with(pid, &mut buf.borrow_mut()))
 }
 
-/// Every process this account can see.
+/// Every process this account can see; nothing when the kernel won't list them.
 pub fn snapshot() -> Vec<Proc> {
-    pids().into_iter().filter_map(info).collect()
+    listed().unwrap_or_default()
+}
+
+/// Every process this account can see, or None when the kernel won't list them.
+pub fn listed() -> Option<Vec<Proc>> {
+    Some(pids()?.into_iter().filter_map(info).collect())
 }
 
 /// When `pid` started, as the kernel keeps it: two processes that had the same pid started at
@@ -142,14 +156,14 @@ pub fn started(pid: i32) -> Option<u64> {
 }
 
 #[cfg(target_os = "macos")]
-fn pids() -> Vec<i32> {
+fn pids() -> Option<Vec<i32>> {
     let mut pids = vec![0i32; 4096];
     let n = loop {
         let bytes = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
         // SAFETY: the buffer holds `bytes` bytes; the call writes at most that many.
         let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
         if n < 0 {
-            return Vec::new();
+            return None;
         }
         if (n as usize) < pids.len() {
             break n as usize;
@@ -158,7 +172,7 @@ fn pids() -> Vec<i32> {
     };
     pids.truncate(n);
     pids.retain(|&pid| pid > 0);
-    pids
+    Some(pids)
 }
 
 #[cfg(target_os = "macos")]
@@ -188,13 +202,13 @@ fn info(pid: i32) -> Option<Proc> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn pids() -> Vec<i32> {
-    let Ok(dir) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    dir.flatten()
-        .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
-        .collect()
+fn pids() -> Option<Vec<i32>> {
+    let dir = std::fs::read_dir("/proc").ok()?;
+    Some(
+        dir.flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+            .collect(),
+    )
 }
 
 /// From `/proc/<pid>/stat`: after the name come state, ppid, pgrp and session, and the start

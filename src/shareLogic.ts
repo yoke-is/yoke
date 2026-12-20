@@ -68,7 +68,7 @@ export type Maker = "host" | { owner: string };
 export type NameOf = (member: string) => string | undefined;
 const whoText = (w: Maker, nameOf: NameOf) => (w === "host" ? "you" : nameOf(w.owner) ?? "a former Owner");
 
-const ROLE_NAMES: Record<RoomRole, string> = { owner: "Owner", collaborator: "Collaborator", viewer: "Viewer" };
+const ROLE_NAMES: Record<RoomRole, string> = { owner: "Owner", lead: "Team lead", collaborator: "Collaborator", viewer: "Viewer" };
 const day = (ms: number) => new Date(ms).toLocaleDateString([], { month: "short", day: "numeric" });
 
 /** "Owner secret link" or "Viewer single-use invite". */

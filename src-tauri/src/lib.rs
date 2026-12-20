@@ -37,6 +37,7 @@ pub mod envbackup;
 pub mod envfiles;
 pub mod envrestore;
 pub mod exec;
+pub mod fleet;
 pub mod guest;
 pub mod hands;
 pub mod hired_on;
@@ -381,7 +382,6 @@ const HOST_ONLY: &[&str] = &[
     "set_improving",
     "set_lead_concierge",
     "set_plow_home",
-    "set_remote_agent",
     "set_tool_path",
     "setup_install",
     "setup_open",
@@ -1041,10 +1041,36 @@ async fn on_auth<T: Send + 'static>(
         .map_err(UiError::from)
 }
 
-/// Who is signed in to Clerk; a missing or unreadable session is signed out.
+/// What the window says when this Mac couldn't check its saved sign-in (offline, Clerk down,
+/// the Keychain refusing the read); the reason goes only to the log.
+const SIGN_IN_UNCHECKED: &str = "Couldn't reach sign-in.";
+
+/// Who is signed in to Clerk: `None` only when there is no session (or no sign-in in this build).
+/// A session that couldn't be checked is an `unchecked` error, so the window doesn't call a
+/// person signed out who still is.
 #[tauri::command]
-async fn auth_person() -> Option<auth::Person> {
-    on_auth(auth::person).await.ok().flatten()
+async fn auth_person() -> R<Option<auth::Person>> {
+    // one-shot: one sign-in read
+    match tauri::async_runtime::spawn_blocking(auth::person).await {
+        Ok(r) => person_answer(r),
+        // A read that never finished couldn't check anything either: it isn't a sign-out.
+        Err(e) => person_answer(Err(auth::AuthError::Failed(e.to_string()))),
+    }
+}
+
+fn person_answer(r: Result<Option<auth::Person>, auth::AuthError>) -> R<Option<auth::Person>> {
+    match r {
+        Ok(p) => Ok(p),
+        Err(auth::AuthError::SignedOut | auth::AuthError::NotConfigured(_)) => Ok(None),
+        // AuthError's words carry no token: Clerk's error code, an HTTP status or a Keychain code.
+        Err(e) => {
+            eprintln!("yoke: couldn't check the saved sign-in: {e}");
+            Err(UiError {
+                kind: "unchecked".into(),
+                message: SIGN_IN_UNCHECKED.into(),
+            })
+        }
+    }
 }
 
 /// Whether signing in can work in this build (false when Clerk isn't set up).
@@ -1604,11 +1630,6 @@ async fn set_front_desk(b: State<'_, Bridge>, id: String, cook: Option<String>) 
         Ok(b.set_front_desk(&project, cook.as_deref())?)
     })
     .await
-}
-
-#[tauri::command]
-async fn set_remote_agent(b: State<'_, Bridge>, id: String, agent: bool) -> R<Project> {
-    blocking(&b, move |b| Ok(b.store().set_remote_agent(&id, agent)?)).await
 }
 
 #[tauri::command]
@@ -2489,7 +2510,7 @@ async fn worker_folders(
     })?
 }
 
-/// The person's other Macs on this network that accept SSH, for the worker picker.
+/// The person's other Macs on this network that accept SSH, and on their tailnet, for the worker picker.
 #[tauri::command]
 async fn nearby_macs(b: State<'_, Bridge>) -> R<Vec<nearby::NearbyMac>> {
     blocking(&b, |_| Ok(nearby::find())).await
@@ -6691,12 +6712,15 @@ async fn item_share_revoke(
 }
 
 /// The role the window asked an invite for, Collaborator when it named none.
-fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
+pub(crate) fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
     match role {
         None => Ok(room::RoomRole::default()),
-        Some(r) => room::RoomRole::parse(r).ok_or_else(|| {
-            BridgeError::Invalid("pick Owner, Collaborator or Viewer".into()).into()
-        }),
+        // A Team lead isn't offered yet: the relay that grants it comes first.
+        Some(r) => room::RoomRole::parse(r)
+            .filter(|r| r.offered())
+            .ok_or_else(|| {
+                BridgeError::Invalid("pick Owner, Collaborator or Viewer".into()).into()
+            }),
     }
 }
 
@@ -7015,10 +7039,15 @@ async fn agent_retire(b: State<'_, Bridge>, id: String, cook: String, warned: bo
 async fn agent_move_paused(
     b: State<'_, Bridge>,
     s: State<'_, Arc<stop::Stop>>,
+    t: State<'_, Arc<Threads>>,
 ) -> R<Vec<limit_move::Move>> {
-    let s = Arc::clone(&s);
+    let (s, t) = (Arc::clone(&s), Arc::clone(&t));
     blocking(&b, move |b| {
-        let live = limit_move::Live { b, stop: &s };
+        let live = limit_move::Live {
+            b,
+            stop: &s,
+            threads: Some(&t),
+        };
         let mut moved = limit_move::move_all(&live, limit_move::now_secs(), 50)?;
         // Then each other Mac's kitchens, among their own accounts.
         let me = owners::current(b);
@@ -7029,7 +7058,7 @@ async fn agent_move_paused(
             Default::default()
         });
         for host in hosts {
-            let remote = limit_move::Remote::new(b, &s, &host, me.clone());
+            let remote = limit_move::Remote::new(b, &s, &host, me.clone()).with_threads(&t);
             match limit_move::move_all(&remote, limit_move::now_secs(), 50) {
                 Ok(more) => moved.extend(more),
                 Err(e) => {
@@ -7090,7 +7119,11 @@ async fn agent_move_back(
         let last = limit_move::last_move(b.store())?
             .filter(|l| l.moved.project == project && l.moved.cook == cook)
             .ok_or_else(|| limit_move::failed("that move isn't the latest one any more"))?;
-        let live = limit_move::Live { b, stop: &s };
+        let live = limit_move::Live {
+            b,
+            stop: &s,
+            threads: None,
+        };
         Ok(limit_move::move_back(&live, &last.moved)?)
     })
     .await
@@ -7930,13 +7963,18 @@ pub fn run() {
     };
     stop.set_kitchens(Arc::clone(&bridge) as Arc<dyn stop::Kitchens>);
     // This Mac's node runs agents of its own: one key stops them too, from launch on.
-    // A Stop the node didn't take shows on Stop's own bar until it does.
+    // A dev build leaves the installed app's node as it is until it starts an agent itself, and a
+    // Stop the node didn't take shows on Stop's own bar until it does.
     let told = Arc::downgrade(&stop);
-    let follower = node_local::Follower::new(yoked::contract::dir(&store::home()), move |missed| {
-        if let Some(stop) = told.upgrade() {
-            stop.set_node_unconfirmed(missed);
-        }
-    });
+    let follower = node_local::Follower::new(
+        yoked::contract::dir(&store::home()),
+        || tauri::is_dev() || node_local::update(&store::home()),
+        move |missed| {
+            if let Some(stop) = told.upgrade() {
+                stop.set_node_unconfirmed(missed);
+            }
+        },
+    );
     if stop.is_stopped() {
         follower.set(true);
     }
@@ -7977,18 +8015,23 @@ pub fn run() {
     };
     let limit_watch = {
         let (b, s, g) = (Arc::clone(&bridge), Arc::clone(&stop), Arc::clone(&guest));
+        let t = Arc::clone(&threads);
         presence::PresenceLoop::new(limit_move::WATCH_EVERY, move || {
             if g.mode() != guest::Mode::Host {
                 return;
             }
-            let live = limit_move::Live { b: &b, stop: &s };
+            let live = limit_move::Live {
+                b: &b,
+                stop: &s,
+                threads: Some(&t),
+            };
             if let Err(e) = limit_move::move_next(&live, limit_move::now_secs(), "auto") {
                 applog::write(&format!("Moving a limit-paused agent failed: {e}"));
             }
             // Each other Mac's kitchens move among that Mac's own accounts.
             let me = owners::current(&b);
             for host in limit_move::remote_hosts(&b).unwrap_or_default() {
-                let remote = limit_move::Remote::new(&b, &s, &host, me.clone());
+                let remote = limit_move::Remote::new(&b, &s, &host, me.clone()).with_threads(&t);
                 if let Err(e) = limit_move::move_next(&remote, limit_move::now_secs(), "auto") {
                     applog::write(&format!(
                         "Moving a limit-paused agent on {host} failed: {e}"
@@ -8361,7 +8404,6 @@ pub fn run() {
             set_chief,
             front_desks,
             set_front_desk,
-            set_remote_agent,
             set_improving,
             remove_project,
             list_kitchens,
@@ -9056,6 +9098,30 @@ mod tests {
         }
         let other = super::from_room::<()>(Err("the relay answered 500 ".into())).unwrap_err();
         assert_eq!(other.kind, "failed");
+    }
+
+    #[test]
+    fn a_sign_in_that_couldnt_be_checked_is_not_signed_out() {
+        let answer = |e: crate::auth::AuthError| super::person_answer(Err(e));
+        assert!(matches!(
+            answer(crate::auth::AuthError::SignedOut),
+            Ok(None)
+        ));
+        assert!(matches!(
+            answer(crate::auth::AuthError::NotConfigured("x".into())),
+            Ok(None)
+        ));
+        for e in [
+            crate::auth::AuthError::Failed("couldn't reach Clerk (Network Error)".into()),
+            crate::auth::AuthError::Failed("Keychain read failed (-25308)".into()),
+            crate::auth::AuthError::Refused("temporarily_unavailable".into()),
+        ] {
+            let got = answer(e).unwrap_err();
+            assert_eq!(
+                (got.kind.as_str(), got.message.as_str()),
+                ("unchecked", "Couldn't reach sign-in.")
+            );
+        }
     }
 
     #[test]

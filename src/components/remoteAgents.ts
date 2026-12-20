@@ -1,11 +1,11 @@
 // The agents panel's other Macs: each of the host's other Macs, with its lead and its agents,
 // shown in every project this Mac hosts. Opening one shows its chat, as selecting a project does.
 
-import { call, loadProjects, removeProject, select, setMode, showNotice, state } from "../app";
+import { forgetMac, select, setMode, state } from "../app";
 import { conciergeName } from "../agentLogic";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { isRemote, isRemoteAgent, isUnreachable, orderAgents, type AgentState, type Project, type UiError } from "../logic";
+import { isRemote, isRemoteAgent, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import { ensureBrief } from "../agents";
 import { ensureBeadIds } from "../chat";
 import { cachedForm } from "./forms";
@@ -86,7 +86,7 @@ function remoteRow(r: Project, here: Project): HTMLElement {
   // Renamed here because the sidebar, where projects are renamed, doesn't list it.
   const renaming = host && state.mode.kind === "rename" && state.mode.id === r.id;
   // The sidebar doesn't list it, so forgetting it is here; its question takes a line of its own.
-  const forget = host ? trashButton(`remove:${r.id}`, `Remove ${r.name}`, `Forget ${r.name}?`, "Forget", () => removeProject(r)) : null;
+  const forget = host ? trashButton(`remove:${r.id}`, `Remove ${r.name}`, `Forget ${r.name}?`, "Forget", async () => { await forgetMac(r); }) : null;
   const asking = !!forget?.classList.contains("ask-del");
   // Its name opens the chat, so Rename is in the ⋯ menu, which leaves the name as it is on hover.
   const more =
@@ -97,7 +97,7 @@ function remoteRow(r: Project, here: Project): HTMLElement {
           [
             withContext(menuItem("Rename", () => setMode({ kind: "rename", id: r.id }), "Change its name in Yoke"), controlContext(`Rename ${r.name}`)),
             forget && !asking
-              ? withContext(menuItem("Forget", () => forget.click(), `Remove it from Yoke; ${r.kitchen.host} keeps it`), controlContext(`Remove ${r.name}`))
+              ? withContext(menuItem("Forget this Mac", () => forget.click(), `Remove it from Yoke; ${r.kitchen.host} keeps its agents`), controlContext(`Remove ${r.name}`))
               : null,
           ],
         )
@@ -115,33 +115,13 @@ function remoteRow(r: Project, here: Project): HTMLElement {
   );
 }
 
-const toProject = (r: Project) => withContext(button("Add to Projects list", () => void setRemoteAgent(r, false), "link"), controlContext(`List ${r.name} under Projects again`));
-
-/** For a remote project: offer to show it as one of the person's Macs instead. For one of those
- *  Macs, which the sidebar doesn't list: the way back to the project it was opened from, and the
- *  way to list it under Projects. Null otherwise. */
+/** For one of the person's Macs, opened from a project's panel: the way back to that project. Null
+ *  otherwise: a Mac is never offered as a project, nor a project as a Mac. */
 export function makeRemoteAgent(p: Project): HTMLElement | null {
   // The way back lasts while that Mac stays selected; reached another way later, it has none.
   if (openedFrom && state.selected !== openedFrom.to) openedFrom = null;
-  if (isGuestIn(p.id) || !isRemote(p.kitchen.host)) return null;
-  if (isRemoteAgent(p)) {
-    const from = openedFrom?.to === p.id ? state.projects.find((x) => x.id === openedFrom!.from) : undefined;
-    const back = from ? withContext(button(`Back to ${from.name}`, () => select(from.id), "link back"), controlContext(`Go back to ${from.name}`, from)) : null;
-    return h("p", { class: "note remote-switch" }, back, back ? h("br") : null, "Shown with your Macs, not in Projects. ", toProject(p));
-  }
-  return h(
-    "p",
-    { class: "note remote-switch" },
-    "Another Mac's agent rather than a repo? ",
-    withContext(button("Show it with your Macs", () => void setRemoteAgent(p, true), "link"), controlContext(`Show ${p.name} as one of your Macs, not a project`, p)),
-  );
-}
-
-async function setRemoteAgent(p: Project, agent: boolean) {
-  try {
-    await call("set_remote_agent", { id: p.id, agent });
-  } catch (e) {
-    showNotice(`Couldn't change ${p.name}: ${(e as UiError).message}`);
-  }
-  await loadProjects();
+  if (isGuestIn(p.id) || !isRemoteAgent(p)) return null;
+  const from = openedFrom?.to === p.id ? state.projects.find((x) => x.id === openedFrom!.from) : undefined;
+  if (!from) return null;
+  return h("p", { class: "note remote-switch" }, withContext(button(`Back to ${from.name}`, () => select(from.id), "link back"), controlContext(`Go back to ${from.name}`, from)));
 }
