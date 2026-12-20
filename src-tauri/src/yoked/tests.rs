@@ -1091,7 +1091,7 @@ fn a_node_with_an_agent_running_or_being_started_isnt_replaced() {
     assert_ne!(slow, FAKE_CLAUDE);
     fs::write(home.path().join("bin/claude"), slow).unwrap();
     let mut c = Client::connected(&n);
-    let params = json!({"name": "a1", "project": "p1", "folder": &work, "prompt": "work"});
+    let params = json!({"name": "a1", "project": "p1", "folder": &work, "prompt": "work", "autonomy": "teammate"});
     c.send(&Message::request("a1", "agent.start", params));
     let r = c.ask("u1", "node.replace", json!({}));
     assert!(n.shared.lock().agents.list().is_empty());
