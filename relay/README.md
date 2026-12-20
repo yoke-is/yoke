@@ -29,6 +29,7 @@ npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
+npm run test:node      # the Mac's real node against that server (a Mac with Rust; not run in CI)
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
@@ -47,6 +48,7 @@ A merge to main that changes `relay/` deploys staging by itself (`.github/workfl
 once the `relay-staging` environment holds a `CLOUDFLARE_API_TOKEN` that can deploy only the
 staging Worker. Until then that run skips with a notice and staging is deployed by hand as above.
 Production is never deployed from CI.
+A route added to or removed from `wrangler.toml` reaches yoke.is only with the next production deploy. `.github/workflows/relay-routes-health.yml` compares the routes listed at the commit `/api/health` names with main's, when a merge changes the file and daily, and opens an issue while they differ (`node scripts/ci/relay-routes-live.mjs` runs the same check here).
 
 Before asking anyone to approve a production deploy, run `npm run check:production-access` on the Mac
 and in the folder the deploy will run from. It reads production's deployment list and fails when a
@@ -255,14 +257,18 @@ no item. The host answers by inviting them, so a share link never works as an in
 | `GET /api/rooms/<room>/join-requests` | host | `{requests: [{member, name, email, photo, share, status, created, returning}]}`, oldest first. `status` is `open`, `dismissed` or `invited`. A request goes when its person redeems an invite, or 30 days after it was first made, a dismissed one too: asking again after that starts a new, open request |
 | `PATCH /api/rooms/<room>/join-requests/<user>` `{status}` | host | 204; 400 `bad_status`, 404 `no_request`, 429 `requests_full` when reopening one while 50 are open. Any status to any other, so a dismissal or an invite can be undone |
 
-For the browser check, run `relay/scripts/fake-clerk.mjs <fixture-dir> <port> <relay-origin>`
-and run this relay on loopback with its `relay.env`. Omit the staging custom-domain
-route from the local Wrangler config so the loopback request keeps its own origin.
-From the repo root run
-`node dev/sharedItem.check.mjs <relay-origin> <fixture-dir>`. It creates a synthetic
-room, checks both visibilities, what the sign-in tab offers once signed in, the join prompt that Post opens for a reader who
+For the browser check, run `npm run test:shared-item` here, after `npm ci` in the repo root and in
+this folder. It runs `dev/sharedItem.check.mjs` against this relay on loopback with
+`relay/scripts/fake-clerk.mjs`, on free ports and with a copy of `wrangler.toml` that leaves out the
+staging custom domain, so the loopback request keeps its own origin. It stops what it started and
+deletes its files when it ends, and keeps the screenshots (`YOKE_SCREENSHOTS` names their folder).
+The check creates a synthetic room, checks both visibilities, what the sign-in tab offers once signed in, the join prompt that Post opens for a reader who
 isn't a member, Request to join from that prompt and from a members-only item (recorded once for
 the host, then shown as already asked), and revocation in Chromium, and deletes the room.
+
+To see the page after changing it, run `scripts/slot.sh -- node dev/sharedItemShots.mjs <out-dir>` from the
+repo root. It needs no relay and no Clerk: it writes screenshots of a made-up task, epic and message, and of the
+sign-in tab, at desktop and phone widths, light and dark. Add a snapshot's JSON file to shoot that item alone.
 
 A project room advertises `registry: true` in the host hello. Only the host can send a sealed `registry` frame. The Durable Object replaces its single registry value and forwards it to admitted guests. On connection or admission it replays that value independently of `since` and backlog limits. This frame has no sequence number and says nothing about current host presence. Room deletion removes the value with the room. The [project registry](../docs/project-sharing.md#project-registry) describes the contents.
 
@@ -517,7 +523,8 @@ or null when they are no longer let in. What the server does by itself has `by` 
 `GET /api/projects` (no room id) is the caller's own list, `{projects, invites}`. `projects`: each project they made or
 are in, `{project, name, role, admitted, host}`, `name` null until an Owner names it and `host` the creator's name.
 A project that hasn't moved here is in it too, with `onServer: false`, once its creator's app has connected to its room
-or someone is in it (a room kept only for a project's shared links is not); its name stays on the Mac, so `name` is null.
+or someone is in it (a room kept only for a project's shared links is not). Its `name` is the one the creator's app sets with
+`PATCH /api/projects/<room>/name` once its room is connected, and again after a rename; null until then.
 `invites`: each server project an address of theirs is invited to and they haven't joined, the same without `admitted`.
 `incomplete: true` means a room couldn't answer just now, so one may be missing.
 

@@ -6,6 +6,7 @@
 //! parsed exactly once, by `/bin/sh`, through `quote::sh_quote`. One shared ssh
 //! connection per host (ControlMaster) keeps polling cheap.
 
+use crate::builder_index;
 use crate::chat::{display_name, Author, Role};
 use crate::exec::{self, ExecError, Output, Spec};
 use crate::preamble;
@@ -672,19 +673,78 @@ impl KitchenBridge {
     }
 
     /// Turn the Builder Index report on or off (from Settings → Integrations); the choice changes
-    /// only once its config write succeeds.
-    pub fn set_builder_index(&self, on: bool) -> Result<bool> {
+    /// only once its config write succeeds. Turning it on with the username and key already set
+    /// is the person's consent; turning it off withdraws it.
+    pub fn set_builder_index(&self, on: bool, keys: &dyn builder_index::Keys) -> Result<bool> {
         if !self.persist {
             return Err(BridgeError::Invalid(
                 "Settings couldn't be read. The Builder Index switch wasn't changed.".into(),
             ));
         }
+        // Asked before the lock: a Keychain read can be slow.
+        let has_key = on && keys.exists().unwrap_or(false);
         let mut config = self.config.lock().unwrap();
         let mut next = config.clone();
         next.builder_index = on;
+        if on {
+            builder_index::record_consent(&mut next, has_key, crate::limit_move::now_secs());
+        } else {
+            next.builder_index_consented_at = None;
+        }
         self.save_config(&next)?;
         *config = next;
         Ok(on)
+    }
+
+    /// Save the Builder Index username, and the API key when one is given (an empty `key`
+    /// keeps the saved one). The key goes to the Keychain only; saving both while the switch is
+    /// on is the person's consent.
+    pub fn set_builder_index_account(
+        &self,
+        username: &str,
+        key: &str,
+        keys: &dyn builder_index::Keys,
+    ) -> Result<()> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. The Builder Index account wasn't saved.".into(),
+            ));
+        }
+        let username = builder_index::check_username(username).map_err(BridgeError::Invalid)?;
+        let key = if key.trim().is_empty() {
+            None
+        } else {
+            Some(builder_index::check_key(key).map_err(BridgeError::Invalid)?)
+        };
+        if let Some(k) = &key {
+            keys.set(k).map_err(BridgeError::Failed)?;
+        }
+        let has_key = key.is_some() || keys.exists().unwrap_or(false);
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        builder_index::save_username(&mut next, username, has_key, crate::limit_move::now_secs());
+        self.save_config(&next)?;
+        *config = next;
+        Ok(())
+    }
+
+    /// Turn the Builder Index report off and forget its account: the key leaves the Keychain
+    /// first, and nothing else changes if it can't.
+    pub fn forget_builder_index(&self, keys: &dyn builder_index::Keys) -> Result<()> {
+        if !self.persist {
+            return Err(BridgeError::Invalid(
+                "Settings couldn't be read. The Builder Index account wasn't forgotten.".into(),
+            ));
+        }
+        keys.delete().map_err(BridgeError::Failed)?;
+        let mut config = self.config.lock().unwrap();
+        let mut next = config.clone();
+        next.builder_index = false;
+        next.builder_index_username = None;
+        next.builder_index_consented_at = None;
+        self.save_config(&next)?;
+        *config = next;
+        Ok(())
     }
 
     /// Let the watcher move agents paused on a limit, or not (from Settings).
@@ -2213,6 +2273,64 @@ impl KitchenBridge {
         })
     }
 
+    /// Whether the normal background connection reaches a worker Mac yet, and if not which
+    /// first-contact step is missing, with the address and host key name ssh checked it by.
+    pub(crate) fn worker_reach(
+        &self,
+        host: &str,
+        timeout: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<WorkerReach> {
+        self.no_guest()?;
+        if host == LOCAL {
+            return Err(BridgeError::Invalid("Choose another Mac.".into()));
+        }
+        let ssh = self.ssh_program();
+        fs::create_dir_all(&self.control_dir)?;
+        set_private(&self.control_dir);
+        let mut last = (host.to_string(), None::<String>);
+        let reached = self.ssh_resolving(host, timeout, &mut |address, alias, timeout| {
+            last = (address.to_string(), alias.map(str::to_string));
+            exec::run_until(
+                Spec {
+                    program: &ssh,
+                    args: &ssh_key_args(ssh_args(&self.control_dir, address), alias),
+                    cwd: Path::new("/"),
+                    path: &exec::path_for(&[&ssh]),
+                    stdin: Some("true\n"),
+                    timeout,
+                },
+                cancelled,
+            )
+            .map_err(|_| BridgeError::Failed("Yoke couldn't reach that Mac over SSH.".into()))?
+            .ok_or_else(|| BridgeError::Failed("Stopped.".into()))
+        });
+        let (address, alias) = last;
+        let step = match reached {
+            Ok(_) => ReachStep::Ready,
+            Err(e) if host_key_unconfirmed_error(&e) => ReachStep::HostKey,
+            Err(BridgeError::Unreachable(d)) if d.contains("Permission denied") => ReachStep::Login,
+            Err(BridgeError::Unreachable(_)) => ReachStep::Unreachable,
+            Err(e) => return Err(e),
+        };
+        Ok(WorkerReach {
+            step,
+            address,
+            alias,
+        })
+    }
+
+    /// The ssh program the bridge runs.
+    pub(crate) fn ssh_program(&self) -> String {
+        self.config
+            .lock()
+            .unwrap()
+            .tools
+            .ssh
+            .clone()
+            .unwrap_or_else(|| "/usr/bin/ssh".into())
+    }
+
     /// The project's kitchen, discovering (and saving) it when not yet known.
     pub fn kitchen_of(&self, project: &Project) -> Result<KitchenRef> {
         if self
@@ -2943,6 +3061,26 @@ exit "$rc"
 "#,
         plain = remote_script(cwd, argv),
     )
+}
+
+/// Which first-contact step a worker Mac still needs before Yoke's background calls reach it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReachStep {
+    Ready,
+    /// ssh refused the Mac's host key: none saved for it, or a different one.
+    HostKey,
+    /// The Mac answered but doesn't let this Mac's SSH key log in.
+    Login,
+    Unreachable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerReach {
+    pub step: ReachStep,
+    /// The address ssh dialled (a short name may have become `<name>.local`).
+    pub address: String,
+    /// The `HostKeyAlias` Yoke gave ssh for it, if any.
+    pub alias: Option<String>,
 }
 
 /// One ssh run at an address, with the host key alias to check it under, within a timeout.
@@ -6427,13 +6565,163 @@ esac
     fn the_builder_index_switch_defaults_off_and_is_saved() {
         let rig = Rig::new();
         let bridge = &rig.bridge;
+        let keys = builder_index::tests::Fake::default();
         assert!(!bridge.config().builder_index, "off by default");
         assert!(!bridge.store().load_config().unwrap().builder_index);
-        assert!(bridge.set_builder_index(true).unwrap());
+        assert!(bridge.set_builder_index(true, &keys).unwrap());
         assert!(bridge.config().builder_index);
         assert!(bridge.store().load_config().unwrap().builder_index);
-        assert!(!bridge.set_builder_index(false).unwrap());
+        assert!(!bridge.set_builder_index(false, &keys).unwrap());
         assert!(!bridge.store().load_config().unwrap().builder_index);
+    }
+
+    #[test]
+    fn builder_index_consent_needs_the_switch_the_username_and_the_key() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        let keys = builder_index::tests::Fake::default();
+        let ready = || builder_index::ready(&bridge.store().load_config().unwrap(), &keys);
+
+        // Switched on before any account: no consent.
+        bridge.set_builder_index(true, &keys).unwrap();
+        assert_eq!(ready(), Err(builder_index::Skip::NoConsent));
+        // A username alone isn't enough.
+        bridge.set_builder_index_account("ada", "", &keys).unwrap();
+        assert_eq!(ready(), Err(builder_index::Skip::NoConsent));
+        assert_eq!(
+            bridge
+                .store()
+                .load_config()
+                .unwrap()
+                .builder_index_consented_at,
+            None
+        );
+        // Saving the key while it's on completes the set.
+        bridge
+            .set_builder_index_account("ada", "bi_fake_key_1", &keys)
+            .unwrap();
+        assert_eq!(ready(), Ok(()));
+        assert_eq!(keys.key.lock().unwrap().as_deref(), Some("bi_fake_key_1"));
+
+        // Off withdraws consent; on again, with both saved, gives it again.
+        bridge.set_builder_index(false, &keys).unwrap();
+        assert_eq!(
+            bridge
+                .store()
+                .load_config()
+                .unwrap()
+                .builder_index_consented_at,
+            None
+        );
+        assert_eq!(ready(), Err(builder_index::Skip::Off));
+        bridge.set_builder_index(true, &keys).unwrap();
+        assert_eq!(ready(), Ok(()));
+
+        // With the switch on and a key saved, saving another username is the person's own act
+        // that completes the set: consent is recorded for it.
+        bridge.set_builder_index_account("lin", "", &keys).unwrap();
+        let saved = bridge.store().load_config().unwrap();
+        assert_eq!(saved.builder_index_username.as_deref(), Some("lin"));
+        assert!(saved.builder_index_consented_at.is_some());
+        assert_eq!(ready(), Ok(()));
+
+        // Saving while off gives no consent; the empty key field keeps the saved key.
+        bridge.set_builder_index(false, &keys).unwrap();
+        bridge
+            .set_builder_index_account("grace", "", &keys)
+            .unwrap();
+        assert_eq!(keys.key.lock().unwrap().as_deref(), Some("bi_fake_key_1"));
+        let saved = bridge.store().load_config().unwrap();
+        assert_eq!(saved.builder_index_username.as_deref(), Some("grace"));
+        assert_eq!(saved.builder_index_consented_at, None);
+    }
+
+    #[test]
+    fn the_builder_index_key_never_reaches_the_config_file() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        let keys = builder_index::tests::Fake::default();
+        bridge.set_builder_index(true, &keys).unwrap();
+        bridge
+            .set_builder_index_account(" ada ", " bi_fake_secret_9 ", &keys)
+            .unwrap();
+        let text = std::fs::read_to_string(bridge.store().dir().join("config.json")).unwrap();
+        assert!(!text.contains("bi_fake_secret_9"), "{text}");
+        assert!(
+            text.contains("\"builder_index_username\": \"ada\""),
+            "{text}"
+        );
+        assert_eq!(
+            keys.key.lock().unwrap().as_deref(),
+            Some("bi_fake_secret_9")
+        );
+    }
+
+    #[test]
+    fn a_bad_builder_index_account_saves_nothing() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        let keys = builder_index::tests::Fake::default();
+        assert!(bridge
+            .set_builder_index_account("", "bi_fake_key", &keys)
+            .is_err());
+        assert!(bridge
+            .set_builder_index_account("ada", "bi fake key", &keys)
+            .is_err());
+        assert_eq!(*keys.key.lock().unwrap(), None);
+        assert_eq!(
+            bridge.store().load_config().unwrap().builder_index_username,
+            None
+        );
+
+        // A Keychain that refuses the key leaves the username unsaved too.
+        let broken = builder_index::tests::Fake {
+            broken: true,
+            ..Default::default()
+        };
+        let e = bridge
+            .set_builder_index_account("ada", "bi_fake_key", &broken)
+            .unwrap_err()
+            .to_string();
+        assert!(!e.contains("bi_fake_key"), "{e}");
+        assert_eq!(
+            bridge.store().load_config().unwrap().builder_index_username,
+            None
+        );
+    }
+
+    #[test]
+    fn forgetting_builder_index_deletes_the_key_and_resets_the_account() {
+        let rig = Rig::new();
+        let bridge = &rig.bridge;
+        let keys = builder_index::tests::Fake::default();
+        bridge.set_builder_index(true, &keys).unwrap();
+        bridge
+            .set_builder_index_account("ada", "bi_fake_key", &keys)
+            .unwrap();
+        assert_eq!(builder_index::ready(&bridge.config(), &keys), Ok(()));
+
+        // A Keychain that can't delete the key forgets nothing.
+        let broken = builder_index::tests::Fake {
+            broken: true,
+            ..Default::default()
+        };
+        assert!(bridge.forget_builder_index(&broken).is_err());
+        assert_eq!(
+            bridge.config().builder_index_username.as_deref(),
+            Some("ada")
+        );
+
+        bridge.forget_builder_index(&keys).unwrap();
+        assert_eq!(*keys.key.lock().unwrap(), None);
+        let saved = bridge.store().load_config().unwrap();
+        assert!(!saved.builder_index);
+        assert_eq!(saved.builder_index_username, None);
+        assert_eq!(saved.builder_index_consented_at, None);
+        assert_eq!(
+            builder_index::ready(&saved, &keys),
+            Err(builder_index::Skip::Off)
+        );
     }
 
     #[test]
