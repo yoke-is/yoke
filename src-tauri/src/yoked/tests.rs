@@ -2931,6 +2931,40 @@ fn an_agents_reports_are_capped_each_and_in_all() {
 }
 
 #[test]
+fn a_report_with_no_words_is_refused_and_not_recorded() {
+    let want = crate::adapters::Want {
+        id: "a1",
+        name: "a1",
+        folder: Path::new("/"),
+        model: None,
+        effort: None,
+        resume: None,
+        access: crate::adapters::Access::Ask,
+        tools: agents::tools_for(Default::default()),
+    };
+    let mut codex = crate::adapters::adapter("codex").unwrap().protocol(&want);
+    let tools = CountReports::default();
+    // Codex hands on whatever its model sent, an object or not.
+    let mut report = |arguments: Value| {
+        let ask = json!({"id": 1, "method": "item/tool/call",
+                         "params": {"tool": "report", "arguments": arguments}});
+        let step = codex.read(&ask.to_string());
+        let [crate::adapters::Event::Call { id, tool, args }] = &step.events[..] else {
+            panic!("no call: {step:?}");
+        };
+        agents::as_tool_result(&agents::answer(&an_agent("a1"), id, tool, args, &tools))
+    };
+    let bad = json!([{}, {"text": 5}, {"text": " \n"}, [1], "hi"]);
+    for bad in bad.as_array().unwrap() {
+        let why = "Nothing was reported. Send what to tell them as words in \"text\".";
+        assert_eq!(report(bad.clone()).unwrap_err(), why, "{bad}");
+    }
+    assert_eq!(*tools.0.lock().unwrap(), 0, "nothing was recorded");
+    assert!(report(json!({"text": "build is broken"})).is_ok());
+    assert_eq!(*tools.0.lock().unwrap(), 1);
+}
+
+#[test]
 fn an_agents_output_log_keeps_only_its_first_part() {
     let mut from = std::io::Cursor::new(vec![b'x'; 100]);
     let mut to = Vec::new();
