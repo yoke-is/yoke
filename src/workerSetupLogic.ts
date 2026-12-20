@@ -36,18 +36,20 @@ export type SigninStage = "start" | "waiting" | "paste" | "exchanging" | "timedO
 export function signinStep(c: WorkerCheck, mac: string, at: { exchanging: boolean; timedOut: boolean }): { stage: SigninStage; title: string; say: string } {
   const claude = c.provider === "claude";
   const app = claude ? "Claude" : "Codex";
-  const title = `Sign in to ${app} on ${mac}`;
+  // "for", not "on": the person signs in from this Mac; nothing is done on the worker itself.
+  const title = `Sign in to ${app} for ${mac}`;
+  const here = `You do it all here, in your browser on this Mac; there's nothing to do on ${mac}.`;
   const who = claude
     ? `The agent that runs the swarm on ${mac} works under your Claude account. If the worker agents need a Codex sign-in too, Yoke asks for it after this one.`
     : `The worker agents on ${mac} work under your ChatGPT account, through Codex.`;
-  if (!c.url) return { stage: "start", title, say: `${who} Yoke opens the sign-in page in your browser.` };
+  if (!c.url) return { stage: "start", title, say: `${who} Yoke opens the sign-in page in your browser on this Mac; there's nothing to do on ${mac}.` };
   if (at.timedOut && (!claude || at.exchanging)) return { stage: "timedOut", title, say: "Yoke stopped checking for your sign-in. If you finished signing in, keep checking; if not, start it again." };
-  if (claude && at.exchanging) return { stage: "exchanging", title: `Finishing your Claude sign-in on ${mac}`, say: "Yoke checks on its own and goes on when it's done." };
-  if (claude) return { stage: "paste", title, say: "Sign in on the page that opened. Claude then shows a code: paste it here." };
+  if (claude && at.exchanging) return { stage: "exchanging", title: `Finishing your Claude sign-in for ${mac}`, say: "Yoke checks on its own and goes on when it's done." };
+  if (claude) return { stage: "paste", title, say: `Sign in on the page that opened. Claude then shows a code: paste it here. ${here}` };
   return {
     stage: "waiting",
     title,
-    say: (c.code ? "On the page that opened, sign in and type this code." : "Sign in on the page that opened.") + " Yoke checks on its own and goes on when you're done.",
+    say: (c.code ? "On the page that opened, sign in and type this code." : "Sign in on the page that opened.") + ` ${here} Yoke checks on its own and goes on when you're done.`,
   };
 }
 

@@ -222,6 +222,7 @@ fn inspect_with(
             .filter(|url| {
                 url.len() < 8192
                     && (url.starts_with("https://claude.ai/oauth/authorize?")
+                        || url.starts_with("https://claude.com/cai/oauth/authorize?")
                         || url.starts_with("https://console.anthropic.com/oauth/authorize?"))
                     && !url.chars().any(char::is_control)
             })
@@ -2661,6 +2662,16 @@ printf '%s\n' "$!" > "$1/helper""#,
             "https://hostile.test/oauth/authorize?code=1",
             "https://claude.ai.attacker.test/oauth/authorize?x=1",
             "file:///private/key",
+            "http://claude.com/cai/oauth/authorize?code=true",
+            "https://claude.com.evil.test/cai/oauth/authorize?code=true",
+            "https://evil.test/claude.com/cai/oauth/authorize?code=true",
+            "https://claude.com/cai/oauth/authorizex?code=true",
+            "https://claude.com/cai/oauth/authorize/../x?code=true",
+            "https://claude.com/oauth/authorize?code=true",
+            "https://claude.com/cai/other?code=true",
+            "https://claude.com@evil.test/cai/oauth/authorize?code=true",
+            "https://claude.com:8443/cai/oauth/authorize?code=true",
+            "https://CLAUDE.COM/cai/oauth/authorize?code=true",
         ] {
             let text =
                 facts(true, false).replace("supervisor_signed_in=1", "supervisor_signed_in=0");
@@ -2669,8 +2680,23 @@ printf '%s\n' "$!" > "$1/helper""#,
                 &target(),
             )
             .unwrap();
-            assert_eq!(check.phase, "blocked");
+            assert_eq!(check.phase, "blocked", "{url}");
             assert!(check.url.is_none());
+        }
+        for url in [
+            "https://claude.ai/oauth/authorize?code=true",
+            "https://console.anthropic.com/oauth/authorize?code=true",
+            "https://claude.com/cai/oauth/authorize?code=true&client_id=fake&state=fake",
+        ] {
+            let text =
+                facts(true, false).replace("supervisor_signed_in=1", "supervisor_signed_in=0");
+            let check = inspect(
+                &fake(vec![out(format!("{text}signin_url={url}\n"))]),
+                &target(),
+            )
+            .unwrap();
+            assert_eq!(check.phase, "signin", "{url}");
+            assert_eq!(check.url.as_deref(), Some(url));
         }
     }
     #[test]

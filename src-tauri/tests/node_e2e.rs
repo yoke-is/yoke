@@ -238,7 +238,8 @@ fn a_claude_agent_starts_reports_and_its_whole_tree_stops() {
     let work = n.work("work");
     let r = n.answer(
         serde_json::json!({"request": "e2e-1", "method": "agent.start",
-        "name": "stub", "project": "e2e", "folder": work, "prompt": "work"}),
+        "name": "stub", "project": "e2e", "folder": work, "prompt": "work",
+        "autonomy": "teammate"}),
     );
     assert_eq!(r["state"], "done", "{r}");
     let files = ["root.pid", "child.pid", "own-session.pid"];
@@ -281,7 +282,7 @@ fn a_codex_agent_answers_its_turn_and_ends() {
     let r = n.answer(
         serde_json::json!({"request": "e2e-2", "method": "agent.start",
         "name": "stub-codex", "project": "e2e", "folder": work, "prompt": "work",
-        "runtime": "codex"}),
+        "runtime": "codex", "autonomy": "teammate"}),
     );
     assert_eq!(r["state"], "done", "{r}");
     let of = |kind: &str, e: &Value| e["kind"] == kind && e["agent"] == "e2e-2";

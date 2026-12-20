@@ -52,6 +52,15 @@ impl Paired {
         (paired.check().is_ok() && key.signed(&paired.message(), &sig)).then_some(paired)
     }
 
+    /// What `server.json` says, for the app, which doesn't hold the node's key: any process of
+    /// the person's can write it, so never sign in to its server or send a token there untested.
+    pub fn unverified(dir: &Path) -> Option<Paired> {
+        let text = std::fs::read_to_string(Paired::path(dir)).ok()?;
+        serde_json::from_str::<Paired>(&text)
+            .ok()
+            .filter(|p| p.check().is_ok())
+    }
+
     /// What the node signs to save this pairing. [`Paired::check`] lets no field hold a newline.
     fn message(&self) -> String {
         format!(

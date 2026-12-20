@@ -24,7 +24,9 @@ try {
     if (el.classList.contains('owner-head')) return `# ${el.querySelector('.owner-name').textContent.trim()}${el.querySelector('.avatar img') ? ' (photo)' : ''}`;
     if (el.classList.contains('mac-head')) return `@ ${el.querySelector('.name').textContent.trim()}`;
     const depth = el.classList.contains('agent-child') ? '    ' : '  ';
-    return `${depth}${el.querySelector('.name').textContent.trim()}`;
+    // A closed row on a task shows the task's pill in place of the name; its caret still names it.
+    const name = el.querySelector('.name')?.textContent ?? el.querySelector('.caret').getAttribute('aria-label').replace(/^Details for /, '');
+    return `${depth}${name.trim()}`;
   }));
   console.log(lines.join('\n'));
   assert.deepEqual(lines, [
