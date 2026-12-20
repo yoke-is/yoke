@@ -520,6 +520,10 @@ describe("unblockPlan", () => {
     const note = "Unblock:\nThe blocker: The project you share is still saved on the old staging server.\nProposed fix: Move the project to the live server.\nWhat you can do: in Yoke, open the project's menu and choose Move to the\nlive server, then share the project again.";
     expect(unblockPlan(t, byId, [c(note)])?.appAction).toBe("move-live");
     expect(unblockPlan(t, byId, [c("Unblock: move it to the live server.")])?.appAction).toBe("move-live");
+    // An ask held off or turned around gets no button: the move can't be undone.
+    for (const text of ["Unblock: don't move it to the live server until Alex confirms.", "Unblock: Move the project to the live server only after Alex confirms, not before.", "Unblock: Don’t move it to the live server yet."]) {
+      expect(unblockPlan(t, byId, [c(text)])?.appAction).toBeUndefined();
+    }
     // Only the action counts: a blocker or fix that mentions the move doesn't make it the ask.
     expect(unblockPlan(t, byId, [c(note.replace(/What you can do:[\s\S]*/, "What you can do: Send Alex a new invite."))])?.appAction).toBeUndefined();
     expect(unblockPlan(t, byId, [c("Unblock: approve the staging deploy.")])?.appAction).toBeUndefined();
