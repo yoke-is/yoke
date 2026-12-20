@@ -158,6 +158,7 @@
 //   stopped[=unreadable|node]  everything is stopped (by the key, or by an unreadable record;
 //                       node: this Mac's node hasn't confirmed Stop)
 //   streamstops=hang    the relay never confirms a live stream's stop: it stays Stopping…
+//   tasknews            the Inbox has news that task-7k2.7, a needs-you task you're Accountable for, is blocked
 //   tokens              (with accounts) a folder login on a one-year token that ends in 9 days
 //   testserver          a project shared from here is on Yoke's test server, with Move to the live server
 //   unreachable         remote hosts are unreachable
@@ -680,6 +681,15 @@ const seed: Project[] = [
   { id: "01SEEDREMOTE", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house-imac", kitchen: { host: "imac", name: "pool-house-imac" }, chief: "AP" },
   { id: "01SEEDREMOTEREPO", name: "Site", folder: "/Users/me/code/site", kitchen: { host: "imac", name: "site" } },
 ];
+// `?tasknews`: the host is Accountable for yoke-7k2.7, which waits on them (needs-you, with an
+// Unblock comment) and so is blocked, and the Inbox has that news. The task really is blocked, so
+// a read of the tasks keeps the news (`pruneTaskNews`). Seeded once, so marking it seen holds.
+if (params.has("tasknews")) {
+  accountable.set("yoke-7k2.7", "Me");
+  if (localStorage.getItem("yoke.inbox.tasks") === null) {
+    localStorage.setItem("yoke.inbox.tasks", JSON.stringify([{ project: seed[0].id, id: "yoke-7k2.7", title: "Mock data for the board", to: "blocked", why: "accountable", at: Date.now() - 5 * 60_000 }]));
+  }
+}
 // `?waiting=Site:2,Yoke:1`: that many people waiting to join each project (by name or id), in its
 // open room beside anyone `?members` admitted. With `?calm=1` Site's light is green, with no red
 // reason of its own, so waiting people there are the only thing that can turn it red.
