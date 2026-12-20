@@ -2,6 +2,7 @@
 // picture of that feature, taken in dev/mock.html with synthetic data (never the desktop app).
 // YOKE_MOCK_URL=… node scripts/screenshots/release-features.mjs --version X.Y.Z [--notes FILE] [--out DIR]
 // With --all --out DIR instead of --version: every scene, to check that they still work.
+// With --scenes ID[,ID] --out DIR: only those scenes, while iterating on them (run --all before review).
 import { chromium } from 'playwright-core';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
@@ -125,14 +126,23 @@ export async function captureScene(id, scene, open, shoot, retried = false) {
 }
 
 async function main() {
-  const { values } = parseArgs({ options: { version: { type: 'string' }, notes: { type: 'string' }, out: { type: 'string' }, all: { type: 'boolean' } } });
+  const { values } = parseArgs({ options: { version: { type: 'string' }, notes: { type: 'string' }, out: { type: 'string' }, all: { type: 'boolean' }, scenes: { type: 'string' } } });
   if (values.all && (!values.out || resolve(values.out) === bundled || values.version || values.notes)) {
     throw Error('Pass only --out DIR with --all, and not the bundled release folder: those captures are a check, not a release');
   }
-  const version = values.all ? 'all' : values.version?.replace(/^v/, '');
+  if (values.scenes !== undefined && (!values.out || resolve(values.out) === bundled || values.version || values.notes || values.all)) {
+    throw Error('Pass only --out DIR with --scenes, and not the bundled release folder: those captures are a check, not a release');
+  }
+  const chosen = values.scenes?.split(',').map((id) => id.trim()).filter(Boolean);
+  if (chosen) {
+    const unknown = chosen.filter((id) => !Object.hasOwn(SCENES, id));
+    if (!chosen.length || unknown.length) throw Error(`No scene in scripts/screenshots/release-scenes.mjs for: ${unknown.join(', ') || '(none named)'}`);
+  }
+  const check = values.all || chosen;
+  const version = check ? 'all' : values.version?.replace(/^v/, '');
   if (!version) throw Error('Pass --version X.Y.Z: the release these captures are for');
   const notesFile = resolve(values.notes ?? join(root, `docs/releases/v${version}.md`));
-  const { ids, missing } = values.all ? { ids: Object.keys(SCENES), missing: [] } : featureDemos(await readFile(notesFile, 'utf8'));
+  const { ids, missing } = chosen ? { ids: chosen, missing: [] } : values.all ? { ids: Object.keys(SCENES), missing: [] } : featureDemos(await readFile(notesFile, 'utf8'));
   if (missing.length) throw Error(`Give each feature bullet a <!-- demo:ID --> first:\n${missing.join('\n')}`);
   const unscripted = ids.filter((id) => !Object.hasOwn(SCENES, id));
   if (unscripted.length) throw Error(`Add a scene to scripts/screenshots/release-scenes.mjs for: ${unscripted.join(', ')}`);
@@ -197,7 +207,7 @@ async function main() {
     await browser.close();
   }
   await writeFile(join(out, 'captures.json'), JSON.stringify({ version, source: git('rev-parse', 'HEAD'), images }, null, 2) + '\n');
-  console.log(`Captured ${images.length} ${values.all ? 'scenes' : `features for v${version}`} in ${out}`);
+  console.log(`Captured ${images.length} ${check ? 'scenes' : `features for v${version}`} in ${out}`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

@@ -82,6 +82,24 @@ it("keeps --all, the check of every scene, away from the bundled release picture
   }
 }, 30_000);
 
+it("runs only the scenes --scenes names, as a check kept away from the bundled release pictures", () => {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const run = (...args: string[]) => {
+    try {
+      execFileSync("node", ["scripts/screenshots/release-features.mjs", ...args], { cwd: root, stdio: "pipe", env: { ...process.env, YOKE_MOCK_URL: "https://example.com/" } });
+      return "";
+    } catch (e) {
+      return String((e as { stderr: Buffer }).stderr);
+    }
+  };
+  for (const args of [["--scenes", "audit-log"], ["--scenes", "audit-log", "--out", "src/assets/whats-new/release"], ["--scenes", "audit-log", "--out", "x", "--version", "1.2.3"], ["--scenes", "audit-log", "--out", "x", "--all"]]) {
+    expect(run(...args)).toMatch(/Pass only --out DIR with --scenes/);
+  }
+  expect(run("--scenes", "audit-log,no-such-scene", "--out", "x")).toMatch(/No scene in scripts\/screenshots\/release-scenes.mjs for: no-such-scene/);
+  // Known ids get past the choice of scenes, as far as the check of the mock page's address.
+  expect(run("--scenes", "audit-log, audit-fields", "--out", "x")).toMatch(/Set YOKE_MOCK_URL to the local dev\/mock.html/);
+}, 30_000);
+
 /** Whether a template piece builds a class name: a `class="` attribute still open in the template's
  *  text so far, or the template's value used as a `class`/`className` property, a `.className =`
  *  assignment or a `classList` argument (through parentheses, a ?: branch, `+`, `||` or `??`). */
