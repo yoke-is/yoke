@@ -352,9 +352,9 @@ fn lead_running(agents: &[AgentState]) -> bool {
         .any(|a| a.name == crate::bridge::CHIEF_OF_STAFF && a.state != "exited")
 }
 
-/// A researcher at work on a question. One that is idle, starting, paused on a usage limit or held
-/// at a dialog is not, and while there is one no other is hired: a paused one would otherwise
-/// bring in another on the same limited account each cooldown.
+/// A researcher at work on a question. One that is idle, starting, paused (for a usage limit or any
+/// other reason) or held at a dialog is not, and while there is one no other is hired: a paused one
+/// would otherwise bring in another on the same limited account each cooldown.
 fn researcher_busy(a: &AgentState) -> bool {
     !matches!(a.state.as_str(), "starting" | "paused")
         && a.paused.is_none()
