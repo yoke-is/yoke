@@ -2392,7 +2392,10 @@ pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
 #[derive(Default)]
 struct OpenIndex {
     read: u64,
-    /// Messages that wait for an answer, oldest first.
+    /// Messages that wait for an answer, oldest first. Two readers share it: `open` picks the
+    /// messages polled for a reply, and pickup's `waiting` the ones looked up for a pickup note.
+    /// To quiet a message's pickup note, filter in `waiting`: leaving it out of `asked` would
+    /// also stop its reply from ever being read.
     asked: Vec<Asked>,
     answered: HashSet<String>,
     /// Messages Yoke has said their agent hasn't picked up, until it does.

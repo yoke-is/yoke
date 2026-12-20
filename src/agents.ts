@@ -18,7 +18,7 @@ export const agents = {
   /** Project id → cook → display name. */
   aliases: {} as Record<string, Record<string, string>>,
   frontDesks: {} as Record<string, string>,
-  updatingFrontDesk: new Set<string>(),
+  clearingFrontDesk: new Set<string>(),
   briefs: new Map<string, Brief>(),
 };
 
@@ -40,18 +40,18 @@ export async function loadFrontDesks() {
   }
 }
 
-export async function chooseFrontDesk(project: string, cook: string) {
-  if (agents.updatingFrontDesk.has(project)) return;
-  agents.updatingFrontDesk.add(project);
+/** Sends a project's chat to its Concierge again, in place of a Front desk an earlier version saved. */
+export async function clearFrontDesk(project: string) {
+  if (agents.clearingFrontDesk.has(project)) return;
+  agents.clearingFrontDesk.add(project);
   render();
   try {
-    await call("set_front_desk", { id: project, cook: cook || null });
-    if (cook) agents.frontDesks[project] = cook;
-    else delete agents.frontDesks[project];
+    await call("set_front_desk", { id: project, cook: null });
+    delete agents.frontDesks[project];
   } catch (e) {
     showNotice((e as UiError).message);
   } finally {
-    agents.updatingFrontDesk.delete(project);
+    agents.clearingFrontDesk.delete(project);
     render();
   }
 }
@@ -116,8 +116,9 @@ export async function sweepIdle(now = Date.now()) {
   const onScreen = () => JSON.stringify([ownProjects().map(shownStatus), [...autoRetire.idleSince].map(([k, c]) => [k, c.since]), [...(autoRetire.staffed ?? [])]]);
   const before = onScreen();
   try {
-    const staffing = await call<{ enabled: boolean; managed: { change: { project: string; name: string } }[] }>("autoscale_state");
-    autoRetire.staffed = new Set(staffing?.enabled ? staffing.managed.map(m => clockKey(m.change.project, m.change.name)) : []);
+    const staffing = await call<{ enabled: boolean; managed: { change: { project: string; name: string; researcher?: boolean } }[] }>("autoscale_state");
+    // Researchers Yoke keeps warm come and go by staffing's own rule even while staffing is off.
+    autoRetire.staffed = new Set((staffing?.managed ?? []).filter(m => staffing?.enabled || m.change.researcher).map(m => clockKey(m.change.project, m.change.name)));
   } catch { /* Keep the last known staffing clocks while the backend is unavailable. */ }
   await Promise.allSettled(
     ownProjects().map(async (p) => {
