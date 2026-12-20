@@ -747,8 +747,7 @@ impl KitchenBridge {
         let has_key = key.is_some() || keys.exists().unwrap_or(false);
         let mut config = self.config.lock().unwrap();
         let mut next = config.clone();
-        next.builder_index_username = Some(username);
-        builder_index::record_consent(&mut next, has_key, crate::limit_move::now_secs());
+        builder_index::save_username(&mut next, username, has_key, crate::limit_move::now_secs());
         self.save_config(&next)?;
         *config = next;
         Ok(())

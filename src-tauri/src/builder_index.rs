@@ -184,6 +184,16 @@ pub fn record_consent(config: &mut Config, has_key: bool, now: i64) -> bool {
     false
 }
 
+/// Save `username` (already checked) and record consent if this save completes the set. A
+/// different username dates its consent from this save, never from the one before.
+pub fn save_username(config: &mut Config, username: String, has_key: bool, now: i64) {
+    if config.builder_index_username.as_deref() != Some(username.as_str()) {
+        config.builder_index_consented_at = None;
+    }
+    config.builder_index_username = Some(username);
+    record_consent(config, has_key, now);
+}
+
 /// What Settings shows: the username, and whether a key is saved, never the key itself. The
 /// Keychain is asked only once the person has started (the switch on or a username saved).
 pub fn view(config: &Config, keys: &dyn Keys) -> (Option<String>, bool, Option<&'static str>) {
@@ -319,6 +329,25 @@ pub mod tests {
         assert_eq!(c.builder_index_consented_at, Some(5));
         assert!(!record_consent(&mut c, true, 9), "kept, not moved");
         assert_eq!(c.builder_index_consented_at, Some(5));
+    }
+
+    #[test]
+    fn a_new_username_dates_its_consent_from_its_own_save() {
+        let mut c = Config {
+            builder_index: true,
+            ..Config::default()
+        };
+        save_username(&mut c, "ada".into(), true, 5);
+        assert_eq!(c.builder_index_consented_at, Some(5));
+        save_username(&mut c, "ada".into(), true, 9);
+        assert_eq!(c.builder_index_consented_at, Some(5), "same username: kept");
+        save_username(&mut c, "lin".into(), true, 12);
+        assert_eq!(c.builder_index_username.as_deref(), Some("lin"));
+        assert_eq!(c.builder_index_consented_at, Some(12));
+        // Switch off: a new username carries no consent at all.
+        c.builder_index = false;
+        save_username(&mut c, "grace".into(), true, 20);
+        assert_eq!(c.builder_index_consented_at, None);
     }
 
     #[test]

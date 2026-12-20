@@ -2709,6 +2709,7 @@ mockIPC(async (cmd, args) => {
     case "set_builder_index_account": {
       const username = String(a.username ?? "").trim();
       if (!username) throw { kind: "invalid", message: "Enter your Builder Index username." };
+      if (localStorage.getItem(BUILDER_INDEX_USER_KEY) !== username) localStorage.removeItem(BUILDER_INDEX_CONSENT_KEY);
       localStorage.setItem(BUILDER_INDEX_USER_KEY, username);
       if (String(a.key ?? "").trim()) localStorage.setItem(BUILDER_INDEX_HAS_KEY, "true");
       builderIndexConsent();
