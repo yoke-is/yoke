@@ -12,10 +12,6 @@ use std::time::Duration;
 const BD_TIMEOUT: Duration = Duration::from_secs(180);
 const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// A 4xx that says "ask again later" (a timeout, too many requests) rather than no.
-fn retried(status: u16) -> bool {
-    matches!(status, 408 | 429)
-}
 /// What the server takes in one batch is 200 tasks and 2 MB.
 const BATCH_TASKS: usize = 200;
 const BATCH_BYTES: usize = 1_500_000;
@@ -100,6 +96,11 @@ impl Project {
     }
 }
 
+/// A 4xx that says "ask again later" (a timeout, too early, too many requests) rather than no.
+fn retried(status: u16) -> bool {
+    matches!(status, 408 | 425 | 429)
+}
+
 impl Server for Project {
     fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
         let unasked = |why: String| Refusal { code: None, why };
@@ -125,6 +126,12 @@ impl Server for Project {
             };
             let failed = match answer {
                 Ok(r) => return r.into_json().map_err(|e| unasked(e.to_string())),
+                // The sign-in wasn't taken: like being signed out, the server wasn't asked.
+                Err(ureq::Error::Status(401, _)) => {
+                    return Err(unasked(
+                        "The project server didn't take Yoke's sign-in (401).".into(),
+                    ));
+                }
                 // A timeout or a busy server is worth asking again, like a 5xx.
                 Err(ureq::Error::Status(code, r)) if code < 500 && !retried(code) => {
                     let said: Value = r.into_json().unwrap_or_default();

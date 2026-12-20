@@ -919,12 +919,20 @@ fn answering(
 }
 
 #[test]
-fn a_status_with_no_code_is_still_an_answer_and_a_busy_server_is_asked_again() {
+fn a_status_with_no_code_is_still_an_answer_but_a_busy_server_or_a_refused_sign_in_is_not() {
+    let (server, asked) = answering("403 Forbidden", "");
+    let r = server
+        .ask("POST", "/memories", Some(json!({})))
+        .unwrap_err();
+    assert_eq!(r.code.as_deref(), Some("http_403"));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // A sign-in it didn't take is like being signed out: not asked, so worth asking again.
     let (server, asked) = answering("401 Unauthorized", "");
     let r = server
         .ask("POST", "/memories", Some(json!({})))
         .unwrap_err();
-    assert_eq!(r.code.as_deref(), Some("http_401"));
+    assert_eq!(r.code, None, "{r:?}");
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     let (server, _) = answering("404 Not Found", r#"{"error":"no_memory"}"#);
