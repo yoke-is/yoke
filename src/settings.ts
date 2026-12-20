@@ -2,7 +2,7 @@
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
 import { scrollToShow } from "./settingsNavLogic";
-import { capacitySection } from "./capacity";
+import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
@@ -267,7 +267,6 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) });
   stopMacs = macs.stop;
   const knightwatch = knightwatchSection(call, ownProjects);
-  const capacity = capacitySection(call);
   const phone = phoneSection(call);
   const roomList = roomListSection(call);
   const onePassword = onePasswordSection(call);
@@ -685,7 +684,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         replacementTable,
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
-      capacity,
+      fleetSection(call),
       autoscaleSection(call),
       yourVoice,
       pushToTalk,

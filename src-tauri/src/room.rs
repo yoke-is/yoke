@@ -585,7 +585,8 @@ impl Room {
     }
 }
 
-/// Who made or revoked an invite: the host, or an Owner guest (their member id).
+/// Who made or revoked an invite: the host, or a guest let in as an Owner or Team lead (their
+/// member id; a secret link's `by_role` says which).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Maker {
@@ -612,6 +613,10 @@ pub struct SecretLink {
     /// Who made it; None for a link made before makers were kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<Maker>,
+    /// The guest maker's role when they made it; None for the host's own, and for a link made
+    /// before roles were kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_role: Option<RoomRole>,
 }
 
 /// How many revoked secret links a room remembers for its invite history.
@@ -1231,7 +1236,9 @@ pub const REQUESTER_JOINED: &str = "They've used the invite already. Remove take
 pub const OWNERS_ONLY: &str =
     "Only an Owner or Team lead who has been let in can invite, admit or remove people";
 /// Why the host turns down revoking a secret link from anyone but an admitted Owner.
-pub const OWNERS_REVOKE: &str = "Only an Owner who has been let in can revoke a link";
+pub const OWNERS_REVOKE: &str = "Only an Owner or Team lead who has been let in can revoke a link";
+/// Why the host turns down a Team lead's revoke of a link a Team lead didn't make.
+pub const LEAD_REVOKES: &str = "A Team lead can revoke only a link a Team lead made";
 /// Why the host turns down a Team lead's invite or link for an Owner.
 pub const LEAD_INVITES: &str = "A Team lead can invite people as Team lead, Collaborator or Viewer";
 /// Why the host turns down a Team lead's removal of an Owner.
@@ -2243,6 +2250,7 @@ impl HostRoom {
                 | OwnerAsk::Members
                 | OwnerAsk::Link { .. }
                 | OwnerAsk::Links
+                | OwnerAsk::RevokeLink { .. }
         );
         // Who is Accountable is a Collaborator's (or Team lead's) to change too, and so is
         // cancelling their own message; inviting, admitting and removing people is a Team
@@ -2287,10 +2295,10 @@ impl HostRoom {
                 OWNERS_HIRE
             } else if offer {
                 OWNERS_OFFER
-            } else if people {
-                OWNERS_ONLY
             } else if matches!(a.ask, OwnerAsk::RevokeLink { .. }) {
                 OWNERS_REVOKE
+            } else if people {
+                OWNERS_ONLY
             } else {
                 OWNERS_ASK
             };
@@ -2366,14 +2374,16 @@ impl HostRoom {
                 }
                 OwnerAsk::Link { role } => {
                     let links = members.links().expect("checked above");
-                    let done = self.link_by(*role, links, Maker::Owner(member.into())).map(
-                        |(view, made)| {
+                    let by_role = self.member(member).map(|m| m.role);
+                    let maker = Maker::Owner(member.into());
+                    let done = self
+                        .link_by(*role, links, maker, by_role)
+                        .map(|(view, made)| {
                             if made {
                                 self.log_link(member, "create", &view.id, *role, "revoke the link");
                             }
-                            Answer::Links(shown_to(lead, self.link_views()))
-                        },
-                    );
+                            Answer::Links(self.link_views(lead))
+                        });
                     (Vec::new(), done)
                 }
                 OwnerAsk::Links => {
@@ -2583,6 +2593,11 @@ impl HostRoom {
                 OwnerAsk::RevokeLink { link } if !self.room.links.iter().any(|l| &l.id == link) => {
                     (Vec::new(), Err(NOT_A_LINK.into()))
                 }
+                // A Team lead revokes only a link a Team lead made: not an Owner then, and not one
+                // now. A maker who has left counts as what they were then.
+                OwnerAsk::RevokeLink { link } if lead && !self.lead_made(link) => {
+                    (Vec::new(), Err(LEAD_REVOKES.into()))
+                }
                 OwnerAsk::RevokeLink { link } => {
                     let done = self
                         .revoke_link_by(link, members, Maker::Owner(member.into()))
@@ -2591,7 +2606,7 @@ impl HostRoom {
                                 let undo = "create a new link for this role";
                                 self.log_link(member, "revoke", &l.id, l.role, undo);
                             }
-                            Answer::Links(self.link_views())
+                            Answer::Links(self.link_views(lead))
                         });
                     (Vec::new(), done)
                 }
@@ -2884,14 +2899,11 @@ impl HostRoom {
         frames
     }
 
-    /// The host's secret links as it holds them, without asking the relay how many joined.
-    fn link_views(&self) -> Vec<LinkView> {
-        // Each view carries its link's secret: see `shown_to` before answering a Team lead.
-        self.room
-            .links
-            .iter()
-            .map(|l| self.link_view(l, None))
-            .collect()
+    /// The host's secret links as it holds them, without asking the relay how many joined, as
+    /// a guest who asks may see them: a Team lead's (`lead`) leave out Owner links.
+    fn link_views(&self, lead: bool) -> Vec<LinkView> {
+        let all = self.room.links.iter().map(|l| self.link_view(l, None));
+        shown_to(lead, all.collect())
     }
 
     /// A secret link an Owner made or revoked, in `room-links.jsonl` with the host's own, naming
@@ -3741,15 +3753,16 @@ impl HostRoom {
     /// The host's reusable link for `role`, made on the relay if there is none yet; and whether
     /// it was made now.
     pub fn link(&mut self, role: RoomRole, links: &dyn Links) -> Result<(LinkView, bool), String> {
-        self.link_by(role, links, Maker::Host)
+        self.link_by(role, links, Maker::Host, None)
     }
 
-    /// `link`, made by `by`.
+    /// `link`, made by `by`, a guest then in `by_role`.
     fn link_by(
         &mut self,
         role: RoomRole,
         links: &dyn Links,
         by: Maker,
+        by_role: Option<RoomRole>,
     ) -> Result<(LinkView, bool), String> {
         if let Some(l) = self.room.links.iter().find(|l| l.role == role) {
             return Ok((self.link_view(l, None), false));
@@ -3761,6 +3774,7 @@ impl HostRoom {
             secret,
             created,
             by: Some(by),
+            by_role,
         };
         self.room.invites.push(id);
         self.room.links.push(l.clone());
@@ -3888,6 +3902,16 @@ impl HostRoom {
         members: &dyn Members,
     ) -> Result<Option<SecretLink>, String> {
         self.revoke_link_by(id, members, Maker::Host)
+    }
+
+    /// Whether a Team lead made the secret link `id` and its maker isn't an Owner now.
+    fn lead_made(&self, id: &str) -> bool {
+        self.room.links.iter().any(|l| {
+            l.id == id
+                && l.by_role == Some(RoomRole::Lead)
+                && matches!(&l.by, Some(Maker::Owner(m))
+                    if !self.member(m).is_some_and(|x| x.role == RoomRole::Owner))
+        })
     }
 
     /// `revoke_link`, done by `by`.
@@ -9592,6 +9616,7 @@ pub(crate) mod tests {
             secret: "s".into(),
             created: 0,
             by: None,
+            by_role: None,
         });
         h.on_frame(joined(1, "m8", "l1", "reusable"), &sous, &sam());
         assert!(matches!(h.member("m8"), Some(m) if m.admitted));
@@ -9613,6 +9638,7 @@ pub(crate) mod tests {
             secret: "s".into(),
             created: 0,
             by: None,
+            by_role: None,
         });
         h.room.invites.push("inv-1".into());
         // In on the relay through a link revoked mid-join, then a single-use Viewer invite.
@@ -11366,8 +11392,13 @@ pub(crate) mod tests {
         let mut h = host_room(d.path());
         h.joined("user_ana", "Ana", None, RoomRole::Owner);
         // Ana, an Owner, makes the Viewer link and later revokes it; the host makes Collaborator's.
-        h.link_by(RoomRole::Viewer, &relay, Maker::Owner("user_ana".into()))
-            .unwrap();
+        h.link_by(
+            RoomRole::Viewer,
+            &relay,
+            Maker::Owner("user_ana".into()),
+            Some(RoomRole::Owner),
+        )
+        .unwrap();
         h.link(RoomRole::Collaborator, &relay).unwrap();
         h.keyless_invite("once", "s");
         relay.held.borrow_mut().extend([
@@ -11490,8 +11521,13 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let relay = FakeLinks::default();
         let mut h = host_room(d.path());
-        h.link_by(RoomRole::Viewer, &relay, Maker::Owner("user_left".into()))
-            .unwrap();
+        h.link_by(
+            RoomRole::Viewer,
+            &relay,
+            Maker::Owner("user_left".into()),
+            Some(RoomRole::Owner),
+        )
+        .unwrap();
         relay.held.borrow_mut().clear();
         // One read: the card loses the link in the same answer that lists it as revoked.
         let seen = h.sharing(&relay, 0).unwrap();
@@ -11520,7 +11556,12 @@ pub(crate) mod tests {
         let relay = FakeLinks::default();
         let mut h = host_room(d.path());
         let (l, _) = h
-            .link_by(RoomRole::Viewer, &relay, Maker::Owner("user_ana".into()))
+            .link_by(
+                RoomRole::Viewer,
+                &relay,
+                Maker::Owner("user_ana".into()),
+                Some(RoomRole::Owner),
+            )
             .unwrap();
         // Ana's revoke went through on the relay but its answer was lost; the host retries.
         relay.held.borrow_mut().clear();
