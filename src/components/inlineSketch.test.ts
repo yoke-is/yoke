@@ -12,7 +12,7 @@ function rig(saved:SketchDraft|null=null){
  const open=async()=>{openInlineSketch("p1",io);await flush();const root=inlineSketch("p1")!;document.body.replaceChildren(root);return root;};
  return{io,open,mount,destroy,edit:(id:string)=>{current=scene(id);change({text:current,empty:false});}};
 }
-afterEach(()=>{dropSketches(new Set());document.body.replaceChildren();vi.useRealTimers();});
+afterEach(()=>{dropSketches(new Set());document.body.replaceChildren();document.querySelectorAll("dialog").forEach(d=>d.remove());vi.useRealTimers();});
 it("reopens a disk draft and preserves its editor and note when hidden",async()=>{
  const r=rig({scene:scene("saved"),note:"Move the heading"});const root=await r.open();
  expect(r.mount.mock.calls[0][1]).toBe(scene("saved"));expect(root.querySelector("input")!.value).toBe("Move the heading");
@@ -76,16 +76,21 @@ it("keeps the sketch open and says so when its saved draft can't be deleted",asy
  expect(inlineSketch("p1")).toBe(root);expect(r.destroy).not.toHaveBeenCalled();
  expect(root.textContent).toContain("Couldn't delete this sketch's saved draft. It is still here; try again.");
 });
-it("lets no stroke made while it discards bring the draft back",async()=>{
+it("starts no draft write while it discards, so a stroke then can't bring the draft back",async()=>{
  const r=rig();let finish:()=>void=()=>{};r.io.save=vi.fn(draft=>draft===null?new Promise<void>(resolve=>{finish=resolve;}):Promise.resolve());
  const root=await r.open();discardX(root).click();await flush();
  r.edit("late stroke");root.querySelector<HTMLInputElement>("input")!.dispatchEvent(new Event("input"));
- [...root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="Keep draft")!.click();
- await new Promise(resolve=>setTimeout(resolve,250));finish();await flush();
- expect(vi.mocked(r.io.save).mock.calls.at(-1)).toEqual([null]);expect(inlineSketch("p1")).toBeNull();
+ await new Promise(resolve=>setTimeout(resolve,250));
+ expect(root.textContent).toContain("Discarding this sketch…");expect(vi.mocked(r.io.save).mock.calls).toEqual([[null]]);
+ finish();await flush();
+ expect(vi.mocked(r.io.save).mock.calls).toEqual([[null]]);expect(r.destroy).toHaveBeenCalled();expect(root.isConnected).toBe(false);
 });
-it("asks before discarding a sketch whose saved draft is still being read",async()=>{
- const r=rig();let release:(d:SketchDraft|null)=>void=()=>{};r.io.load=vi.fn(()=>new Promise<SketchDraft|null>(resolve=>{release=resolve;}));
+it("offers Attach again after a failed delete when the draft finished opening meanwhile",async()=>{
+ let release:(d:SketchDraft|null)=>void=()=>{};const r=rig();r.io.load=vi.fn(()=>new Promise<SketchDraft|null>(resolve=>{release=resolve;}));
+ r.io.save=vi.fn(async draft=>{if(draft===null)throw Error("disk busy");});
  openInlineSketch("p1",r.io);await flush();const root=inlineSketch("p1")!;document.body.replaceChildren(root);
- discardX(root).click();expect(document.querySelector("dialog.confirm-dialog")).not.toBeNull();release(null);
+ discardX(root).click();expect(document.querySelector("dialog.confirm-dialog")).not.toBeNull();
+ release({scene:scene("saved"),note:""});dialogButton("Discard sketch").click();await flush();
+ expect(root.textContent).toContain("Couldn't delete this sketch's saved draft.");
+ expect(root.querySelector<HTMLButtonElement>(".primary")!.disabled).toBe(false);
 });

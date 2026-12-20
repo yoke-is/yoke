@@ -27,6 +27,8 @@ class Sketch {
   open = true;
   disposed = false;
   busy = false;
+  /** Deleting its saved draft: no draft write starts meanwhile. */
+  discarding = false;
   empty = true;
   /** Opening: its saved draft hasn't been read yet. */
   starting = false;
@@ -86,7 +88,7 @@ class Sketch {
 
   private persist(immediate = false) {
     clearTimeout(this.timer);
-    if (!this.editor || this.disposed) return;
+    if (!this.editor || this.disposed || this.discarding) return;
     this.status.textContent = "Keeping draft on this Mac…";
     const draft = this.draft();
     const at = this.revision;
@@ -144,14 +146,12 @@ class Sketch {
     }
   }
 
-  /** Delete the saved draft, after any write already queued, then close the sketch. A write
-   *  queued behind the delete finds the sketch disposed and skips itself. When the delete fails
-   *  the sketch stays open, so it never looks gone while its draft is still kept. */
+  /** Delete the saved draft, after any write already queued, then close the sketch. When the
+   *  delete fails the sketch stays open, so it never looks gone while its draft is still kept. */
   private async discard() {
     if (this.busy || this.disposed) return;
     clearTimeout(this.timer);
-    this.busy = true;
-    const attachWas = this.attach.disabled;
+    this.busy = this.discarding = true;
     this.attach.disabled = true;
     this.status.textContent = "Discarding this sketch…";
     try {
@@ -164,8 +164,9 @@ class Sketch {
       this.queue = this.queue.catch(() => {});
       this.status.textContent = "Couldn't delete this sketch's saved draft. It is still here; try again.";
     } finally {
-      this.busy = false;
-      if (!this.disposed) this.attach.disabled = attachWas;
+      this.busy = this.discarding = false;
+      // From the sketch as it is now: its draft may have finished opening meanwhile.
+      if (!this.disposed) this.attach.disabled = !this.editor || this.empty;
     }
   }
 
