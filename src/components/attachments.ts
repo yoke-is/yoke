@@ -15,6 +15,7 @@ import type { Project } from "../logic";
 import type { UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
 import { attachmentTile } from "./attachmentTile";
+import { keepSketchSnapshot } from "./keepInLibrary";
 import { isGuestIn, roleIn } from "../role";
 import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
 
@@ -192,14 +193,16 @@ async function capture(p: Project) {
   }
 }
 
+/** What a sketch without a note is called. */
+const UNNAMED = "Sketch feedback";
+/** What a sketch is called, attached or kept in the Library. */
+const sketchName = (draft: SketchDraft) => draft.note.trim() || UNNAMED;
+
 let canvasAdapter: () => Promise<CanvasAdapter> = loadAdapter;
 /** Test hook: the canvas editor the Canvas dialog draws with. */
 export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
   canvasAdapter = a;
 }
-
-/** What a sketch attached without a note is called. */
-const UNNAMED = "Sketch feedback";
 
 /** Open the attached sketch `sketch` in the editor again, with its drawing and its note (`name`).
  *  Attaching the new version takes the place of the old one when that is still in the composer. */
@@ -239,6 +242,7 @@ export async function draw(p: Project, start?: string, from?: { sketch: string; 
       load: () => (seed ? Promise.resolve(seed) : load()),
       seeded: !!seed,
       save: draft => call("sketch_draft", { id: p.id, draft, clear: draft === null }),
+      snapshot: (draft, png) => keepSketchSnapshot(p.id, sketchName(draft), png),
       adapter: () => canvasAdapter(),
       changed: render,
       running: () => connectionsRunning(),
@@ -250,7 +254,7 @@ export async function draw(p: Project, start?: string, from?: { sketch: string; 
         const image = frozen.image ??= await call<Attachment>("chat_attach", { id: p.id, path: frozen.path });
         if (!connectionsRunning()) throw new Error("stopped");
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
-        image.name = draft.note.trim() || UNNAMED;
+        image.name = sketchName(draft);
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
         const kept = attached(p.id).filter((f) => !from || !f.path?.includes(`Sketch-${from.sketch}.`));
         files.set(p.id, adding(adding(kept, image), editable));

@@ -182,6 +182,33 @@ it("stages a fresh sketch revision when only its note changes during an attachme
  }finally{at.resetAttachments();}
 });
 
+it("adds a snapshot of the sketch to the Library under its name, attaching nothing",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
+ at.useCanvasAdapter(async()=>({mount:(_host,_initial,onChange)=>{change=onChange;return{destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ let fail=true;
+ call.mockImplementation(async(cmd:string)=>{
+  if(cmd!=="library_add")return null;
+  if(fail)throw{kind:"invalid",message:"The disk is full."};
+  return{id:"01K",kind:"file",title:"Move example.com.png"};
+ });
+ call.mockClear();
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const said=()=>document.querySelector(".toast")?.textContent;
+ try{
+  document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
+  const note=document.querySelector<HTMLInputElement>('.inline-sketch input')!;note.value="Move example.com";note.dispatchEvent(new Event("input"));
+  const press=async()=>{document.querySelector<HTMLButtonElement>('[aria-label="Add snapshot to library"]')!.click();await flush();};
+  await press();expect(said()).toContain("The disk is full.");
+  fail=false;draw();await press();
+  const added=call.mock.calls.filter(([cmd])=>cmd==="library_add");
+  expect(added).toHaveLength(2);
+  expect(added[1][1]).toEqual({id:"p",item:{kind:"file",title:"Move example.com.png",mime:"image/png",data:"cGljdHVyZQ=="}});
+  expect(document.querySelector(".inline-sketch")).not.toBeNull();
+  expect(call.mock.calls.some(([cmd])=>cmd==="chat_attach"||cmd==="drawing_save")).toBe(false);
+ }finally{at.resetAttachments();}
+});
+
 it("retries only the editable half when the picture attached and the sketch file didn't",async()=>{
  const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
  const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
