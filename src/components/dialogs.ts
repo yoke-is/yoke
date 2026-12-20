@@ -2,7 +2,9 @@
 // Codex cook in the project's kitchen, or a bot in one of this Mac's Plow chats). Escape, a click
 // outside or the close button closes them.
 import { open as openFolder } from "@tauri-apps/plugin-dialog";
-import { call, refreshProject, render, selectedProject, showNotice, state, type GuestView } from "../app";
+import { call, refreshProject, render, selectedProject, setMode, showNotice, state, type GuestView } from "../app";
+import { focusSettingsSection } from "../settings";
+import { openMacSetup } from "./macsSection";
 import { agents, keepAgent } from "../agents";
 import { linearForm } from "./linearDialog";
 import { stopBoard } from "../board";
@@ -15,6 +17,7 @@ import { browserGuest } from "../platform";
 import { prepareInvite, roomFacts } from "../room";
 import { AGENT_TYPES, guestHireText, heldHireText, type GuestHire, accountChoices, aliasFor, busyByAccount, andList, listCommand, listProblem, modelLabel, effortLabel, modelText, nextCookName, slugAlias, preselect, reachesPeople, setupFixText, type AgentType, type ChatList, type Hire, type HireBackend, type ModelOffer, type PickableAccount, type PlowChat, type SetupFix } from "../addAgent";
 import { instructionsCopy, type AgentInstructions } from "../instructionsLogic";
+import { stopOutcome } from "../nodeAgentsLogic";
 import { closeX } from "./closeX";
 import { noteLatest } from "./team";
 import { CLAUDE_POINTER, type ProjectAction } from "../teamLogic";
@@ -24,7 +27,7 @@ import { codeBlock } from "./codeSnippet";
 import { startChatForm } from "./startChat";
 import { agentTypeIcon } from "./agentTypeIcon";
 import { signinPanel } from "./signinPanel";
-import { Plus, SquareTerminal } from "lucide";
+import { Laptop, Plus, SquareTerminal } from "lucide";
 import { icon } from "./icons";
 import { connectSessionForm, sessionNames, sessionSetup } from "./sessionMembers";
 import { jobsForm } from "./jobsDialog";
@@ -208,7 +211,7 @@ export function dialogOverlay(): HTMLElement | null {
   if (open.kind === "audit") return (auditEl ??= modal(`Audit log for ${p.name}`, auditForm(p)));
   if (open.kind === "autonomy") return (autonomyEl ??= modal(`${open.shown}'s autonomy`, autonomyForm(p, open.cook, open.shown)));
   if (open.kind === "session") return (sessionEl ??= modal(`Set up ${open.name}`, sessionSetup(p, open.name)));
-  return (botsEl ??= modal("Add agents", guest ? ownerAddAgentForm(p) : addAgentForm(p)));
+  return (botsEl ??= modal("Add agents to Yoke", guest ? ownerAddAgentForm(p) : addAgentForm(p)));
 }
 
 /** An admitted Owner's Add agents: a Claude or Codex agent the host's app starts on the host's Mac,
@@ -339,13 +342,15 @@ function instructionsForm(p: Project, o: Instructions): HTMLElement {
   return form;
 }
 
-/** Add agent: a tile per kind of agent; Claude and Codex start a cook here, Plow agent starts a chat or opens the chat picker. */
+/** Add agent, in two parts: Connect AI providers, a tile per kind of agent (Claude and Codex start a cook
+ *  here, Plow agent starts a chat), and Connect existing agents, a session you run or a Plow chat. */
 function addAgentForm(p: Project): HTMLElement {
-  const advanced = h("details", { class: "advanced" }, h("summary", {}, "Advanced"), h("h3", {}, "Connect an existing chat"));
+  const chats = h("details", { class: "plow-chats" }, h("summary", {}, "Plow chats"));
   // Plow's chat list loads only for someone who opens it.
-  const showChats = () => advanced.open && !advanced.querySelector(".bots") && advanced.append(botsForm());
-  advanced.addEventListener("toggle", showChats);
+  const showChats = () => chats.open && !chats.querySelector(".bots") && chats.append(botsForm());
+  chats.addEventListener("toggle", showChats);
   const hireBox = h("div", { class: "hire-box" });
+  const sessionBox = h("div", { class: "hire-box session-box" });
   const tiles: HTMLButtonElement[] = [];
   const reserved = new Set<string>();
   let addClaudeAccount: (() => void) | null = null;
@@ -354,15 +359,16 @@ function addAgentForm(p: Project): HTMLElement {
     // Again on the chosen tile: keep what's typed in its form.
     if (t.action.kind === "hire" && tile.getAttribute("aria-pressed") === "true") return;
     for (const x of tiles) x.setAttribute("aria-pressed", String(x === tile));
+    sessionBox.replaceChildren();
     if (t.action.kind === "hire") {
       currentHire = hireForm(p, t.label, t.action.backend, reserved);
       hireBox.replaceChildren(currentHire.el);
       hireBox.querySelector("input")?.focus();
     } else if (t.action.kind === "plow") {
-      // A chat started here is added to the list under Advanced: draw that list again.
-      const fresh = () => advanced.querySelector(".bots")?.replaceWith(botsForm());
+      // A chat started here is added to the list under Plow chats: draw that list again.
+      const fresh = () => chats.querySelector(".bots")?.replaceWith(botsForm());
       hireBox.replaceChildren(startChatForm(fresh));
-      advanced.open = true;
+      chats.open = true;
       showChats();
       hireBox.querySelector("input")?.focus();
     } else if (t.action.kind === "app") {
@@ -403,23 +409,61 @@ function addAgentForm(p: Project): HTMLElement {
     () => {
       if (session.getAttribute("aria-pressed") === "true") return;
       for (const x of tiles) x.setAttribute("aria-pressed", String(x === session));
-      hireBox.replaceChildren(connectSessionForm(p));
-      hireBox.querySelector("input")?.focus();
+      hireBox.replaceChildren();
+      sessionBox.replaceChildren(connectSessionForm(p));
+      sessionBox.querySelector("input")?.focus();
     },
     "type-tile type-session",
   );
   session.setAttribute("aria-description", "Connect a session you run yourself");
   tiles.push(session);
-  kinds.push(h("li", {}, session));
-  return h(
+  const list = h(
     "div",
     { class: "add-agent" },
-    h("p", { class: "help" }, `For ${p.name}.`),
-    h("ul", { class: "agent-types", "aria-label": "Kinds of agent" }, ...kinds),
-    h("details", { class: "agent-type-help" }, h("summary", {}, "About"), h("dl", {}, ...AGENT_TYPES.flatMap(t => [h("dt", {}, t.label), h("dd", {}, t.blurb)]))),
-    hireBox,
-    advanced,
+    h(
+      "section",
+      { class: "add-providers", "aria-label": "Connect AI providers" },
+      h("h3", {}, "Connect AI providers"),
+      h("ul", { class: "agent-types", "aria-label": "AI providers" }, ...kinds),
+      hireBox,
+    ),
+    h(
+      "section",
+      { class: "add-existing", "aria-label": "Connect existing agents" },
+      h("h3", {}, "Connect existing agents"),
+      h("ul", { class: "agent-types", "aria-label": "Existing agents" }, h("li", {}, session)),
+      sessionBox,
+      chats,
+    ),
   );
+  // A project on another Mac adds its agents there, so there's no Mac to choose.
+  return p.kitchen.host === "local" ? whereAgentsRun(list) : list;
+}
+
+/** Add agents' first screen: agents on this Mac (the list), or set up another Mac for them. */
+function whereAgentsRun(list: HTMLElement): HTMLElement {
+  list.hidden = true;
+  const here = button(
+    [h("span", { class: "product-icon" }, icon(Laptop, 22)), h("span", { class: "label" }, "On this Mac"), h("span", { class: "blurb" }, "Agents that run here")],
+    () => {
+      where.hidden = true;
+      list.hidden = false;
+      list.querySelector<HTMLElement>(".type-tile")?.focus();
+    },
+    "where-tile where-here",
+  );
+  const worker = button(
+    [h("span", { class: "label" }, "+ Add another Mac"), h("span", { class: "blurb" }, "Set up another Mac to run agents")],
+    () => {
+      closeDialog();
+      setMode({ kind: "settings" });
+      focusSettingsSection("Macs");
+      openMacSetup();
+    },
+    "where-tile where-worker",
+  );
+  const where = h("div", { class: "add-where", role: "group", "aria-label": "Where agents run" }, here, worker);
+  return h("div", { class: "add-agents" }, where, list);
 }
 
 /** Name and folder for a new cook, then `agent_hire`: what it came to shows below. */
@@ -508,7 +552,7 @@ function hireForm(p: Project, label: string, backend: HireBackend, reserved: Set
           end.disabled = true;
           try {
             const outcome = await call<string>("node_agent_stop", { id: p.id, agent });
-            say(outcome === "cancelled" ? `Stopped ${n} and everything it started.` : `${n} had already finished.`);
+            say(stopOutcome(n, outcome));
           } catch (e) {
             say(`${n} didn't stop: ${(e as UiError).message}`);
           }
@@ -711,7 +755,7 @@ function botsForm(): HTMLElement {
     if (!bots || saving) return;
     confirming = "";
     const alias = aliasFor(c, Object.keys(bots.aliases));
-    void save(() => call("set_bot_alias", { alias, chat: c.uid }), `Added @${alias}. Click its name below to rename it.`);
+    void save(() => call("set_bot_alias", { alias, chat: c.uid }), `Added @${alias}, listed under Added. Type @${alias} in any chat to message it, or click its name to rename it.`);
   };
   const pick = (c: PlowChat, addedAs: string | undefined) => {
     const row = button(
@@ -770,6 +814,8 @@ function botsForm(): HTMLElement {
       listed ? others(ready.filter((c) => c.kind !== "agent"), byChat) : "",
       added.length ? h("h3", {}, "Added") : "",
       added.length ? h("ul", { class: "aliases" }, ...added.map(addedRow)) : "",
+      // Said beside Added, where a chat just added now is.
+      note ? h("p", { class: "notice", role: "status" }, note) : "",
       showManual
         ? h(
             "div",
@@ -783,7 +829,6 @@ function botsForm(): HTMLElement {
             manual,
           )
         : button("Enter a chat ID manually", () => ((showManual = true), draw()), "link"),
-      note ? h("p", { class: "notice", role: "status" }, note) : "",
     );
   };
   const load = async () => {

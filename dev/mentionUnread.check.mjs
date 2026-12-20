@@ -1,0 +1,73 @@
+// Headless check: unread @-mentions of the host show as a blue count on the project's sidebar row
+// and on the channel that holds them; reading the messages in the chat clears both, and a new
+// mention while the host is elsewhere in Yoke shows a notice in the window.
+//   python3 scripts/check-ui.py -- node dev/mentionUnread.check.mjs OUT_DIR
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+import { openProjectMenu } from './projectMenu.mjs';
+
+const out = process.argv[2] ?? '.';
+const tag = process.env.SHOT_TAG ? `-${process.env.SHOT_TAG}` : '';
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  // Yoke starts in the back, so nothing on screen is read until the check brings it to the front.
+  await page.addInitScript(() => {
+    window.__front = false;
+    Document.prototype.hasFocus = () => window.__front;
+  });
+  await page.goto(`${process.env.YOKE_MOCK_URL}?people&mentioned&demochannels&relay=up&signedin=1&silent=1&update=none`);
+  await page.locator('html[data-mock-ready]').waitFor();
+  await page.locator('.msg', { hasText: 'the launch date moved' }).first().waitFor();
+
+  // The sidebar lists projects in a dropdown under the open one.
+  const sideBadge = async () => {
+    await openProjectMenu(page);
+    return page.locator('ul.projects .proj.mentioned .mention-badge').first().textContent({ timeout: 2000 }).catch(() => null);
+  };
+  const channelBadge = (id) => page.locator(`[data-channel="${id}"] .channel-mentions`).textContent({ timeout: 500 }).catch(() => null);
+  const blueMarks = () => page.locator('.rail-answer.mention').count();
+
+  // In another channel, General says it holds two mentions; so does the project's row.
+  await page.locator('[data-channel="c-launch"]').click();
+  await page.waitForTimeout(300);
+  assert.equal(await channelBadge('general'), '@2', "General counts its two unopened mentions");
+  assert.equal(await page.locator('[data-channel="general"] .channel-waiting').count(), 0, 'a mention is not counted as waiting on an answer');
+  assert.equal(await sideBadge(), '@2', "the project's row counts them too");
+  await page.locator('.side').screenshot({ path: `${out}/mention-unread${tag}-sidebar.png` });
+  await page.locator('.thread-box').screenshot({ path: `${out}/mention-unread${tag}-channels.png` });
+
+  // Back in General with Yoke in the back: on screen but not read yet.
+  await page.locator('[data-channel="general"]').click();
+  await page.waitForTimeout(1500);
+  assert.equal(await blueMarks(), 2, 'not read while Yoke is in the back');
+
+  // In front, the mentions on screen are read within a moment, and every count clears.
+  await page.evaluate(() => { window.__front = true; window.dispatchEvent(new Event('focus')); });
+  await page.waitForFunction(() => !document.querySelector('.rail-answer.mention'), null, { timeout: 5000 });
+  await openProjectMenu(page);
+  await page.waitForFunction(() => !document.querySelector('ul.projects .proj.mentioned'), null, { timeout: 5000 });
+  await page.locator('[data-channel="c-launch"]').click();
+  await page.waitForTimeout(300);
+  assert.equal(await channelBadge('general'), null, "General's count is gone once read");
+  await page.locator('.side').screenshot({ path: `${out}/mention-unread${tag}-sidebar-read.png` });
+  await page.locator('.thread-box').screenshot({ path: `${out}/mention-unread${tag}-channels-read.png` });
+
+  // Elsewhere in Yoke, a new mention shows a notice in the window.
+  await page.evaluate(async () => (await import('/src/app.ts')).setView('board'));
+  await page.waitForTimeout(300);
+  await page.evaluate(() => window.__mentionNow('@Ana one more: the logo needs your sign-off.'));
+  const notice = page.locator('.toast', { hasText: 'Priya Nair mentioned you in' });
+  await notice.waitFor({ timeout: 15000 });
+  const said = await notice.textContent();
+  console.log('notice', said);
+  assert.match(said, /Priya Nair mentioned you in .+: @Ana one more: the logo needs your sign-off\./);
+  await page.screenshot({ path: `${out}/mention-unread${tag}-notice.png` });
+  assert.equal(await sideBadge(), '@', 'the new mention is counted on the row');
+  assert.deepEqual(errors, []);
+  console.log('ok', { out });
+} finally {
+  await browser.close();
+}

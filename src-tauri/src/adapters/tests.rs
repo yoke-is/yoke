@@ -9,6 +9,7 @@ fn want() -> Want<'static> {
         model: None,
         effort: None,
         resume: None,
+        access: Access::Edit,
     }
 }
 
@@ -173,6 +174,41 @@ fn every_codex_thread_is_limited_to_its_folder_by_a_permission_profile() {
             assert_eq!(c[format!("features.{feature}")], false);
         }
     }
+}
+
+#[test]
+fn codex_reads_only_at_ask_and_runs_without_a_sandbox_only_at_bypass() {
+    let config = json!({"mcp_servers": {"repl": {"command": "node"}}});
+    let ask = Want {
+        access: Access::Ask,
+        ..want()
+    };
+    let (_, open) = opened(&ask, config.clone());
+    let p = &open["params"];
+    assert_eq!(p["permissions"], "yoke-folder");
+    assert_eq!(
+        p["config"]["permissions.yoke-folder.filesystem"][":project_roots"],
+        json!({".": "read"})
+    );
+    assert!(p.get("sandbox").is_none());
+
+    let bypass = Want {
+        access: Access::Bypass,
+        ..want()
+    };
+    let (_, open) = opened(&bypass, config);
+    let p = &open["params"];
+    assert_eq!(p["sandbox"], "danger-full-access");
+    assert_eq!(p["approvalPolicy"], "never");
+    assert!(p.get("permissions").is_none(), "{p}");
+    let c = p["config"].as_object().unwrap();
+    assert!(
+        !c.keys()
+            .any(|k| k.starts_with("permissions") || k == "default_permissions"),
+        "{c:?}"
+    );
+    // The person's tool servers stay off at every level.
+    assert_eq!(c["mcp_servers"], json!({"repl": {"enabled": false}}));
 }
 
 #[test]
