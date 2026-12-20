@@ -107,6 +107,11 @@ trait Remote {
     fn run(&self, script: &str, timeout: Duration) -> Result<Output>;
     /// Look the Mac's tools up again before the next script: the kitchen path was gone.
     fn forget_kitchen(&self) {}
+    /// Run `path` as this Mac's kitchen from now on, in the app and so in Start: Yoke's own copy,
+    /// once setup installed it beside one too old to use.
+    fn use_kitchen(&self, _path: &str) -> Result<()> {
+        Ok(())
+    }
     fn artifact(&self, _name: &str, _arch: &str) -> Result<Vec<u8>> {
         Err(failed("No verified worker artifact is available."))
     }
@@ -203,7 +208,7 @@ fn inspect_with(
     } else if yes("kitchen_stale") {
         ("blocked", "This Mac's swarm engine (kitchen) moved or was removed while Yoke was checking. Check again.")
     } else if yes("kitchen_failed") {
-        ("blocked", "This Mac's swarm engine (kitchen) can't list its swarms, so Yoke can't use it; it may be too old. Update it on that Mac, or remove it so Yoke can install its own, then check again.")
+        ("missing", "This Mac's swarm engine (kitchen) is too old for Yoke. Yoke can install its own beside it and leave the old one as it is.")
     } else if tools.iter().any(|t| !t.ready) {
         ("missing", "Yoke can install the missing tools on this Mac.")
     } else if !supervisor {
@@ -281,10 +286,14 @@ fn prepare_with(
     if before.phase != "missing" {
         return Ok(before);
     }
+    let mut own_kitchen = None;
     for (id, name) in [("Swarm engine", "kitchen"), ("Session host", "tmux")] {
         if before.tools.iter().any(|t| t.id == id && !t.ready) {
             let bytes = remote.artifact(name, &before.arch)?;
-            install_artifact(remote, target, name, &bytes)?;
+            let path = install_artifact(remote, target, name, &bytes)?;
+            if name == "kitchen" {
+                own_kitchen = path;
+            }
         }
     }
     let out = remote.run(
@@ -296,14 +305,42 @@ fn prepare_with(
             "Tool installation didn't finish. Existing tools and project files were kept.",
         ));
     }
+    if let Some(path) = own_kitchen {
+        remote.use_kitchen(&path)?;
+    }
     inspect_with(remote, target, running_engine)
 }
-fn install_artifact(remote: &impl Remote, target: &Target, name: &str, bytes: &[u8]) -> Result<()> {
+/// Install a verified `kitchen` or `tmux` in Yoke's worker folder. For the kitchen, the path of
+/// Yoke's own shim for it, which the app then runs: the Swarm engine was needed, so whatever
+/// kitchen the Mac already has can't be the one it runs.
+fn install_artifact(
+    remote: &impl Remote,
+    target: &Target,
+    name: &str,
+    bytes: &[u8],
+) -> Result<Option<String>> {
     use base64::Engine;
     if !["kitchen", "tmux"].contains(&name) || bytes.is_empty() {
         return Err(failed("Invalid worker artifact."));
     }
     let hash = format!("{:x}", Sha256::digest(bytes));
+    let kitchen = name == "kitchen";
+    let present = if kitchen {
+        r#"[ -x "$root/bin/kitchen" ]"#.to_string()
+    } else {
+        format!("command -v {name} >/dev/null 2>&1")
+    };
+    // The shim gives Yoke's kitchen the worker folder's tools, as install.sh's shims do.
+    let after = if kitchen {
+        r#"mkdir -p "$root/shim"
+[ ! -L "$root/shim" ] && [ ! -L "$root/shim/kitchen" ] || exit 22
+printf '#!/bin/sh\n# Yoke worker kitchen\nexport PATH="$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/share/yoke-worker/cargo/bin:$HOME/.local/share/yoke-worker/npm/bin:$PATH"\nexec "$HOME/.local/share/yoke-worker/bin/kitchen" "$@"\n' > "$root/shim/kitchen"
+chmod 700 "$root/shim/kitchen"
+printf 'kitchen_path=%s\n' "$root/shim/kitchen"
+"#
+    } else {
+        ""
+    };
     let raw_encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     // Short heredoc lines keep /bin/sh's parser fast for real release-sized executables.
     let mut encoded = String::with_capacity(raw_encoded.len() + raw_encoded.len() / 76 + 1);
@@ -315,8 +352,9 @@ fn install_artifact(remote: &impl Remote, target: &Target, name: &str, bytes: &[
         r#"set -eu
 [ ! -L "$root" ] && [ ! -L "$root/bin" ] || exit 22
 mkdir -p "$root/bin"
-# Preserve any executable installed before this request.
-command -v {name} >/dev/null 2>&1 && exit 0
+# Preserve any executable installed before this request: for the kitchen, only Yoke's own, since
+# one found elsewhere is the one too old to use.
+if ! {present}; then
 scratch=$(mktemp -d "$root/download.XXXXXX")
 printf 'Yoke worker download scratch\n' > "$scratch/.yoke-owned"
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
@@ -329,20 +367,24 @@ chmod 700 "$scratch/{name}"
 if [ ! -e "$root/bin/{name}" ] && [ ! -L "$root/bin/{name}" ]; then
   ln "$scratch/{name}" "$root/bin/{name}"
 fi
-"#
+fi
+{after}"#
     );
-    if !remote
-        .run(
-            &script(target, &body),
-            Duration::from_secs(90 + (bytes.len() as u64 / 32768).min(810)),
-        )?
-        .success()
-    {
+    let out = remote.run(
+        &script(target, &body),
+        Duration::from_secs(90 + (bytes.len() as u64 / 32768).min(810)),
+    )?;
+    if !out.success() {
         return Err(failed(
             "Verified worker tools couldn't be installed. Existing files were kept.",
         ));
     }
-    Ok(())
+    Ok(out
+        .stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("kitchen_path="))
+        .filter(|p| kitchen && p.starts_with('/') && !p.chars().any(char::is_control))
+        .map(str::to_string))
 }
 
 /// Worker setup's own refusals are written for the person, so the UI shows them.
@@ -413,6 +455,9 @@ impl Remote for BridgeRemote<'_> {
     }
     fn forget_kitchen(&self) {
         let _ = self.bridge.forget_tools(self.host);
+    }
+    fn use_kitchen(&self, path: &str) -> Result<()> {
+        self.bridge.pin_kitchen(self.host, path)
     }
 }
 
@@ -1577,10 +1622,15 @@ mod tests {
         scripts: Mutex<Vec<String>>,
         artifacts: Mutex<Vec<(String, String)>>,
         forgot: Mutex<usize>,
+        pinned: Mutex<Vec<String>>,
     }
     impl Remote for Fake {
         fn forget_kitchen(&self) {
             *self.forgot.lock().unwrap() += 1;
+        }
+        fn use_kitchen(&self, path: &str) -> Result<()> {
+            self.pinned.lock().unwrap().push(path.into());
+            Ok(())
         }
         fn artifact(&self, name: &str, arch: &str) -> Result<Vec<u8>> {
             self.artifacts
@@ -1615,6 +1665,7 @@ mod tests {
             scripts: Mutex::new(vec![]),
             artifacts: Mutex::new(vec![]),
             forgot: Mutex::new(0),
+            pinned: Mutex::new(vec![]),
         }
     }
     #[test]
@@ -1811,19 +1862,115 @@ mod tests {
         assert_eq!(f.scripts.lock().unwrap().len(), 1);
     }
     #[test]
-    fn a_kitchen_that_cant_list_its_swarms_blocks_setup_and_installs_nothing() {
-        let f = fake(vec![out(
-            facts(true, true).replace("kitchen=1", "kitchen=0\nkitchen_failed=1")
-        )]);
-        let check = prepare(&f, &target()).unwrap();
-        assert_eq!(check.phase, "blocked");
+    fn a_kitchen_too_old_to_list_its_swarms_is_needed_and_replaced_by_yokes_own() {
+        let own = "/Users/w/.local/share/yoke-worker/shim/kitchen";
+        let f = fake(vec![
+            out(facts(true, true).replace("kitchen=1", "kitchen=0\nkitchen_failed=1")),
+            out(format!("kitchen_path={own}\n")),
+            out("Tools installed\n".into()),
+            out(facts(true, true)),
+        ]);
+        let before = inspect(
+            &fake(vec![out(
+                facts(true, true).replace("kitchen=1", "kitchen=0\nkitchen_failed=1")
+            )]),
+            &target(),
+        )
+        .unwrap();
+        assert_eq!(before.phase, "missing");
+        assert!(before.detail.contains("too old"), "{}", before.detail);
         assert!(
-            check.detail.contains("can't list its swarms"),
-            "{}",
-            check.detail
+            !before
+                .tools
+                .iter()
+                .find(|t| t.id == "Swarm engine")
+                .unwrap()
+                .ready
         );
-        assert_eq!(f.scripts.lock().unwrap().len(), 1);
-        assert!(f.artifacts.lock().unwrap().is_empty());
+        let check = prepare(&f, &target()).unwrap();
+        assert_eq!(check.phase, "ready");
+        assert_eq!(f.artifacts.lock().unwrap()[0].0, "kitchen");
+        // The app, and so Start, runs Yoke's copy from now on, not the old one first on PATH.
+        assert_eq!(*f.pinned.lock().unwrap(), [own]);
+        // Yoke's copy goes in its own folder even though another kitchen is found.
+        let install = &f.scripts.lock().unwrap()[1];
+        assert!(
+            install.contains(r#"[ -x "$root/bin/kitchen" ]"#),
+            "{install}"
+        );
+        assert!(!install.contains("command -v kitchen"), "{install}");
+    }
+    /// The Mac mini of yoke-e26bf.11: an old kitchen on the login path, which can't list swarms.
+    /// Yoke's copy goes in its own folder anyway, and the shim the app is told to run is Yoke's.
+    #[test]
+    fn yokes_kitchen_installs_beside_an_old_one_and_its_shim_runs_it() {
+        use std::os::unix::fs::PermissionsExt;
+        struct Sh(std::path::PathBuf);
+        impl Remote for Sh {
+            fn run(&self, script: &str, _: Duration) -> Result<Output> {
+                let out = std::process::Command::new("/bin/sh")
+                    .args(["-c", script])
+                    .env("HOME", &self.0)
+                    .output()
+                    .unwrap();
+                Ok(Output {
+                    code: out.status.code(),
+                    stdout: String::from_utf8(out.stdout).unwrap(),
+                    stderr: String::from_utf8(out.stderr).unwrap(),
+                })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join(".local/bin/kitchen");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(
+            &old,
+            "#!/bin/sh\n[ \"$1\" = ls ] && exit 2\necho old-kitchen\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let sh = Sh(dir.path().to_path_buf());
+        let new = b"#!/bin/sh\necho yoke-kitchen \"$1\"\n";
+        let path = with_kitchen_run(&sh, &old, new).expect("a shim path");
+        let shim = dir.path().join(".local/share/yoke-worker/shim/kitchen");
+        assert_eq!(std::path::Path::new(&path), shim);
+        let ran = std::process::Command::new(&shim)
+            .arg("ls")
+            .env("HOME", dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(ran.stdout).unwrap(), "yoke-kitchen ls\n");
+        // The old one is left as it was.
+        assert!(std::fs::read_to_string(&old)
+            .unwrap()
+            .contains("old-kitchen"));
+        // Run again with Yoke's copy there: kept, not downloaded over, and the same shim given.
+        assert_eq!(
+            with_kitchen_run(&sh, &old, b"#!/bin/sh\necho other\n").as_deref(),
+            Some(path.as_str())
+        );
+        let ran = std::process::Command::new(&shim)
+            .arg("ls")
+            .env("HOME", dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(ran.stdout).unwrap(), "yoke-kitchen ls\n");
+    }
+    /// `install_artifact` for the kitchen, with `old` as the kitchen the app runs there.
+    fn with_kitchen_run(sh: &impl Remote, old: &std::path::Path, bytes: &[u8]) -> Option<String> {
+        struct Old<'a, R: Remote>(&'a R, String);
+        impl<R: Remote> Remote for Old<'_, R> {
+            fn run(&self, script: &str, timeout: Duration) -> Result<Output> {
+                self.0.run(&with_kitchen(&self.1, script), timeout)
+            }
+        }
+        install_artifact(
+            &Old(sh, old.display().to_string()),
+            &target(),
+            "kitchen",
+            bytes,
+        )
+        .unwrap()
     }
     #[test]
     fn a_kitchen_path_that_went_missing_is_looked_up_again() {
@@ -3290,6 +3437,46 @@ echo wrong-kitchen >> {}
         let actions = std::fs::read_to_string(&log).unwrap();
         assert!(actions.lines().any(|l| l == "hire"), "{actions}");
         assert!(!actions.contains("wrong-kitchen"), "{actions}");
+    }
+    /// Once setup pins Yoke's own kitchen, Start hires through it, not the one first found before.
+    #[test]
+    fn start_hires_through_the_kitchen_setup_pinned() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, bridge, stop, target, log) = reuse_rig(&[true]);
+        let found = bridge.tools(&target.host).unwrap().kitchen.unwrap();
+        let pinned = dir.path().join("pinned-kitchen");
+        std::fs::write(
+            &pinned,
+            format!(
+                "#!/bin/sh\necho pinned >> {}\nexec {} \"$@\"\n",
+                sh_quote(&log.display().to_string()),
+                sh_quote(&found)
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&pinned, std::fs::Permissions::from_mode(0o755)).unwrap();
+        bridge
+            .pin_kitchen(&target.host, &pinned.display().to_string())
+            .unwrap();
+        assert_eq!(
+            bridge.tools(&target.host).unwrap().kitchen.as_deref(),
+            Some(pinned.display().to_string().as_str())
+        );
+        act(
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            target.clone(),
+            Action::Check,
+        )
+        .unwrap();
+        assert_eq!(
+            act(bridge, stop, target, Action::Start).unwrap().phase,
+            "running"
+        );
+        let actions = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<_> = actions.lines().collect();
+        let hire = lines.iter().position(|l| *l == "hire").expect("hired");
+        assert!(lines[..hire].contains(&"pinned"), "{actions}");
     }
     #[test]
     fn without_a_running_engine_the_supervisor_still_signs_in_to_claude() {

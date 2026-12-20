@@ -605,6 +605,17 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Run `path` as `host`'s kitchen from now on: worker setup's own copy, installed beside one
+    /// too old to use, which the login shell would find first.
+    pub(crate) fn pin_kitchen(&self, host: &str, path: &str) -> Result<()> {
+        let mut tools = self.tools(host)?;
+        tools.kitchen = Some(path.into());
+        let mut c = self.config.lock().unwrap();
+        c.remote_tools.insert(host.to_string(), tools);
+        self.save_config(&c)?;
+        Ok(())
+    }
+
     /// Absolute tool paths on `host`, resolving and caching remote ones on first use.
     pub fn tools(&self, host: &str) -> Result<ToolPaths> {
         self.tools_within(host, RESOLVE_TIMEOUT)
