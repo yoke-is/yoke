@@ -9447,7 +9447,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     #[test]
     fn who_may_change_which_library_item_through_the_host() {
         use crate::library::{Kind, Library, NewItem, RoomAdder};
-        use crate::library_room::{Ask, LEAD_EDIT};
+        use crate::library_room::{Ask, Reply, LEAD_EDIT};
         use crate::room::RoomRole::{Collaborator, Lead, Owner};
         let note = || NewItem {
             kind: Some(Kind::Text),
@@ -9475,12 +9475,19 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                     }
                 }
                 .unwrap();
+                // The list marks for a Team lead alone what they may change.
+                let lead_may = actor == Lead && matches!(adder, Some(Lead | Collaborator));
+                let listed = library_round(&mut h, &mut g, &relay, Ask::List {}, &[]);
+                let Ok((Reply::Items { items }, _)) = listed else {
+                    panic!("{actor:?} listing: {listed:?}");
+                };
+                let marks: Vec<bool> = items.iter().map(|i| i.lead_edit).collect();
+                assert_eq!(marks, [lead_may], "{actor:?} listing what {adder:?} added");
                 let remove = Ask::Remove {
                     item: item.id.clone(),
                 };
                 let done = library_round(&mut h, &mut g, &relay, remove, &[]);
-                let may =
-                    actor == Owner || (actor == Lead && matches!(adder, Some(Lead | Collaborator)));
+                let may = actor == Owner || lead_may;
                 let case = format!("{actor:?} removing what {adder:?} added: {done:?}");
                 assert_eq!(done.is_ok(), may, "{case}");
                 assert_eq!(lib.list().unwrap().is_empty(), may, "{case}");
@@ -9503,6 +9510,11 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                 owner: then_owner,
             };
             let item = lib.add_from_room_as(note(), "Kim", kim, 1).unwrap();
+            let listed = library_round(&mut h, &mut g, &relay, Ask::List {}, &[]);
+            let Ok((Reply::Items { items }, _)) = listed else {
+                panic!("listing: {listed:?}");
+            };
+            assert!(!items[0].lead_edit, "{then_owner} then, {now:?} now");
             let edit = Ask::Edit {
                 item: item.id.clone(),
                 title: Some("Renamed".into()),
@@ -9531,9 +9543,18 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                 url: None,
             };
             crate::store::keep_test_project(&d.path().join("host"), "P");
-            library_round(&mut h, &mut g, &relay, add, b"meeting notes").unwrap();
+            let added = library_round(&mut h, &mut g, &relay, add, b"meeting notes").unwrap();
+            let Reply::Added { item } = added.0 else {
+                panic!("{actor:?} adding: {added:?}");
+            };
+            // A Team lead may change what they added themselves.
+            assert_eq!(item.lead_edit, actor == Lead, "{actor:?}");
             let lib = Library::of(&d.path().join("host"), "P").unwrap();
             let id = lib.list().unwrap()[0].id.clone();
+            assert!(
+                !lib.list().unwrap()[0].lead_edit,
+                "the mark isn't kept in the files"
+            );
             let recorded = RoomAdder {
                 member: "m1".into(),
                 owner: actor == Owner,
