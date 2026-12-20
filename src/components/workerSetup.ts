@@ -1,7 +1,7 @@
 import { call } from "../app";
 import { button, h } from "../dom";
 import { copyButton } from "./copyButton";
-import { macLabel, parentFolder, signinStep, workerProblem, type NearbyMac, type WorkerDefaultFolder, type WorkerFolders, type WorkerTarget, type WorkerCheck, unreadableHistory, WORKER_FOLDER } from "../workerSetupLogic";
+import { CONTACT_UNDO, contactStep, firstSshCommand, hostKeyCommand, macLabel, parentFolder, signinStep, workerProblem, type NearbyMac, type WorkerContact, type WorkerDefaultFolder, type WorkerFolders, type WorkerTarget, type WorkerCheck, unreadableHistory, WORKER_FOLDER } from "../workerSetupLogic";
 import "../workerSetup.css";
 
 /** The worker's own refusals are worded for the person; anything else may be raw tool output. */
@@ -44,13 +44,13 @@ export function workerSetup(): HTMLElement {
   let picked: NearbyMac | null = null;
   const choose = (m: NearbyMac) => {
     picked = m;
-    if (host.input.value !== m.host) { closeBrowser(); forgetAutoFolder(); }
+    if (host.input.value !== m.host) { reach = null; closeBrowser(); forgetAutoFolder(); }
     host.input.value = m.host;
     if (!name.input.value.trim() || name.input.value === autoName) name.input.value = autoName = m.name;
   };
   const showAddress = () => { host.label.hidden = false; typeInstead.hidden = true; };
   folder.input.addEventListener("input", () => { autoFolder = ""; madeFolder.textContent = ""; });
-  host.input.addEventListener("input", () => { picked = null; closeBrowser(); forgetAutoFolder(); macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false); });
+  host.input.addEventListener("input", () => { picked = null; reach = null; closeBrowser(); forgetAutoFolder(); macs.querySelectorAll<HTMLInputElement>("input").forEach(r => r.checked = false); });
   let looking = 0;
   async function look() {
     const mine = ++looking;
@@ -144,6 +144,43 @@ export function workerSetup(): HTMLElement {
   const cancel = button("Cancel setup", () => void run("worker_cancel"), "link");
   cancel.hidden = true;
   const error = h("p", { class: "worker-error", role: "alert" });
+  /** The one-time step a Mac needs before setup can check it, while Yoke shows it. */
+  let reach: WorkerContact | null = null;
+  const contactBox = h("div", { class: "worker-contact", "aria-live": "polite" });
+  async function contactAction(command: "worker_trust" | "worker_contact_undo", args: Record<string, unknown>) {
+    if (busy) return;
+    const mine = ++generation;
+    busy = true;
+    error.textContent = "";
+    paint();
+    try {
+      const next = await call<WorkerContact>(command, { host: target.host, ...args });
+      if (mine !== generation) return;
+      reach = next;
+      // A check made before an undo no longer says how that Mac stands.
+      if (command === "worker_contact_undo") { current = null; result.replaceChildren(); }
+    } catch (e) { if (mine === generation) error.textContent = refusal(e) ?? "That step didn't finish. Check the connection and try again."; }
+    finally { if (mine === generation) { busy = false; paint(); } }
+    if (mine === generation && reach && !contactStep(reach, mac) && command !== "worker_contact_undo") void run("worker_check");
+  }
+  const paintContact = () => {
+    const step = reach ? contactStep(reach, mac) : null;
+    // Forgetting the key cuts this Mac off from that Mac, so it isn't offered while its workers run.
+    const undo = current?.phase === "running" ? [] : reach?.undo ?? [];
+    contactBox.replaceChildren(...[
+      step ? h("div", { class: "worker-contact-step" },
+        h("h4", {}, step.title),
+        h("p", {}, step.say),
+        reach!.step === "trust" ? h("p", { class: "worker-fingerprint" }, h("code", { "aria-label": "Key the Mac offers" }, reach!.fingerprint ?? "")) : null,
+        reach!.step === "trust" ? h("p", { class: "worker-key-command" }, h("code", {}, hostKeyCommand(reach!.key_type)), copyButton(() => hostKeyCommand(reach!.key_type), "Copy command")) : null,
+        reach!.step === "trust" ? button("Trust this Mac", () => void contactAction("worker_trust", { fingerprint: reach!.fingerprint }), "btn primary worker-trust") : null,
+        reach!.step === "proxied" ? h("p", { class: "worker-first-ssh" }, h("code", {}, firstSshCommand(reach!.address)), copyButton(() => firstSshCommand(reach!.address), "Copy command")) : null,
+        reach!.step === "proxied" ? button("Check again", () => { reach = null; void run("worker_check"); }, "btn worker-contact-again") : null,
+      ) : null,
+      ...undo.map(what => button(CONTACT_UNDO[what], () => void contactAction("worker_contact_undo", { what }), "link worker-contact-undo")),
+    ].filter((x) => x !== null));
+    contactBox.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy);
+  };
   // One element for the whole setup, so a redraw never drops a half-typed code. The code is never
   // stored or logged; it is cleared once accepted, on cancel, and whenever the Claude step isn't shown.
   const authCode = h("input", { "aria-label": "Claude sign-in code", autocomplete: "off", placeholder: "Code from the sign-in page" }) as HTMLInputElement;
@@ -153,6 +190,7 @@ export function workerSetup(): HTMLElement {
     void run("worker_login_code", code);
   };
   const paint = () => {
+    paintContact();
     check.disabled = busy;
     for (const input of [host.input, folder.input, name.input, ...macs.querySelectorAll<HTMLInputElement>("input")]) input.disabled = busy || !!current;
     lookAgain.disabled = typeInstead.disabled = browse.disabled = busy || !!current;
@@ -190,7 +228,7 @@ export function workerSetup(): HTMLElement {
       c.phase === "ready" ? button("Start worker agents", () => void run("worker_start"), "btn primary") : null,
       !busy && c.phase !== "running" && c.phase !== "signin" ? button("Check again", () => void run("worker_check"), "link") : null,
       c.phase === "running" || c.project || attemptedStart || c.cleanup_pending ? button("Disconnect worker", () => void run("worker_disconnect"), "btn") : null,
-      !busy && !signing ? button("Choose another Mac", () => { generation++; authCode.value = ""; signing = false; timedOut = false; awaitingExchange = false; attemptedStart = false; current = null; result.replaceChildren(); paint(); }, "link") : null,
+      !busy && !signing ? button("Choose another Mac", () => { generation++; authCode.value = ""; signing = false; timedOut = false; awaitingExchange = false; attemptedStart = false; current = null; reach = null; result.replaceChildren(); paint(); }, "link") : null,
     ));
     // Copying and reopening the sign-in page change nothing on the worker, so they never wait on it.
     result.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy || (checking && b !== reopen && b !== codeCopy && b !== macCopy));
@@ -212,6 +250,13 @@ export function workerSetup(): HTMLElement {
         paint();
         error.textContent = `Getting ~/Projects ready on ${mac}…`;
         try {
+          // Making ~/Projects goes over SSH, which a Mac whose key isn't trusted yet refuses.
+          if (!(reach && (reach.step === "ready" || reach.step === "login"))) {
+            const seen = await call<WorkerContact>("worker_contact", { host: target.host });
+            if (mine !== generation) return;
+            reach = seen;
+            if (contactStep(seen, mac)) { busy = makingFolder = false; error.textContent = ""; paint(); return; }
+          }
           const got = await call<WorkerDefaultFolder>("worker_default_folder", { host: target.host });
           if (mine !== generation) return;
           makingFolder = false;
@@ -244,7 +289,17 @@ export function workerSetup(): HTMLElement {
     if (busy) error.textContent = command === "worker_install" ? "Setting up tools on your worker Mac…" : "Checking your worker Mac…";
     const previousProvider = current?.provider;
     let succeeded = false;
-    try { const next = await call<WorkerCheck>("worker_setup", { target: signinCode ? {...target, signin_code: signinCode} : target, action: command.slice(7) }); if (mine !== generation) return; current = next; if (command === "worker_disconnect") attemptedStart = false; succeeded = true; error.textContent = ""; }
+    try {
+      // A Mac Yoke has never reached needs its key trusted first.
+      // Once it answered ready or login, it needs no step until something changes; an
+      // unreachable Mac is asked again, since it may have woken up with a key still to trust.
+      if (command === "worker_check" && !current && !(reach && (reach.step === "ready" || reach.step === "login"))) {
+        const got = await call<WorkerContact>("worker_contact", { host: target.host });
+        if (mine !== generation) return;
+        reach = got;
+        if (contactStep(got, mac)) { succeeded = true; error.textContent = ""; return; }
+      }
+      const next = await call<WorkerCheck>("worker_setup", { target: signinCode ? {...target, signin_code: signinCode} : target, action: command.slice(7) }); if (mine !== generation) return; current = next; if (command === "worker_disconnect") attemptedStart = false; succeeded = true; error.textContent = ""; }
     catch (e) { if (mine !== generation) return; // A failed check while waiting says so and keeps the step it was on (an accepted Claude code stays accepted).
       if (signing && command === "worker_status") timedOut = true; else awaitingExchange = false;
       signing = false;
@@ -275,7 +330,7 @@ export function workerSetup(): HTMLElement {
     h("h3", {}, "Set up a worker Mac"),
     h("p", {}, "Yoke checks your other Mac, installs the tools it needs, and starts its agents. You only sign in."),
     h("p", { class: "note" }, "Only Yoke's setup downloads are cleaned up; your files stay put."),
-    form, check, cancel, error, result);
+    form, check, cancel, error, contactBox, result);
   firstLook = () => void look();
   return built;
 }

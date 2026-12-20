@@ -431,6 +431,10 @@ pub struct Room {
     /// are sent here from there (`Rooms::move_room`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_from: Option<MovedFrom>,
+    /// The project's name as last kept on the relay (`HostRoom::name_due`), so the web app lists
+    /// a project still on this Mac by name. None until it is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name_sent: Option<String>,
     /// Each private channel's keys, by channel id (`HostRoom::channel_keys`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     channel_keys: BTreeMap<String, ChannelKeys>,
@@ -534,6 +538,7 @@ impl Room {
         r.channel_told.clear();
         // The new relay has recorded no removals: they're sent to it (`resend_removals`).
         r.recorded.clear();
+        r.name_sent = None;
         r
     }
 
@@ -735,6 +740,10 @@ pub trait Sous {
     fn front_desk(&self) -> Option<String> {
         None
     }
+    /// The project's name as the host sees it; None when it can't be read.
+    fn project_name(&self) -> Option<String> {
+        None
+    }
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
     fn beads(&self) -> Result<serde_json::Value, String>;
@@ -897,6 +906,12 @@ pub trait Members {
     /// The same relay's secret-link routes, where it has them.
     fn links(&self) -> Option<&dyn Links> {
         None
+    }
+    /// Have the relay keep `name` as the project's name, so the web app can list it by name: true
+    /// once it does, false when it refused for good (a relay without the route, or not the room's
+    /// creator). An error is worth trying again.
+    fn set_name(&self, _name: &str) -> Result<bool, String> {
+        Ok(false)
     }
 }
 
@@ -1294,6 +1309,9 @@ pub struct HostRoom {
     answers: u64,
     /// Owners' new agents still starting. Never kept: one unanswered when Yoke quits stays so.
     hiring: Vec<Hiring>,
+    /// A name the relay refused to keep for good, not asked again until the name changes. Never
+    /// kept: the next launch asks once more, in case the relay has been updated.
+    name_refused: Option<String>,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -1358,6 +1376,7 @@ impl HostRoom {
             requests: Vec::new(),
             answers: 0,
             hiring: Vec::new(),
+            name_refused: None,
         })
     }
 
@@ -2704,8 +2723,9 @@ impl HostRoom {
                 serde_json::from_slice(&header).map_err(|e| format!("{}: {e}", lr::NOT_AN_ASK))?;
             self.library_answer(member, ask, payload, members)
         });
-        let (reply, payload) =
+        let (mut reply, payload) =
             answer.unwrap_or_else(|error| (Reply::Refused { error }, Vec::new()));
+        self.mark_lead_edits(member, &mut reply);
         let reply = reply.for_guests();
         let room = &self.room.room;
         lr::seal_reply(&self.key, room, &req, member, addressed, &reply, &payload).unwrap_or_else(
@@ -2722,6 +2742,35 @@ impl HostRoom {
                 .unwrap_or_default()
             },
         )
+    }
+
+    /// Whether a Team lead may change an item `adder` added over the room: only one someone who
+    /// isn't an Owner added, not one then and not one now. An adder who has left counts as what
+    /// they were then; an item added on this Mac, or before adders were kept, has none.
+    fn lead_may_change(&self, adder: Option<&crate::library::RoomAdder>) -> bool {
+        adder.is_some_and(|a| {
+            !a.owner
+                && !self
+                    .member(&a.member)
+                    .is_some_and(|m| m.role == RoomRole::Owner)
+        })
+    }
+
+    /// Marks each item in `reply` that `member`, when a Team lead, may change, so their window
+    /// offers Edit and Remove on those alone; for anyone else none is marked.
+    fn mark_lead_edits(&self, member: &str, reply: &mut crate::library_room::Reply) {
+        use crate::library_room::Reply;
+        let lead = self
+            .member(member)
+            .is_some_and(|m| m.role == RoomRole::Lead);
+        let items = match reply {
+            Reply::Items { items } => items.iter_mut().collect(),
+            Reply::Added { item } | Reply::Changed { item } => vec![item],
+            _ => Vec::new(),
+        };
+        for item in items {
+            item.lead_edit = lead && self.lead_may_change(item.room_adder.as_ref());
+        }
     }
 
     fn library_answer(
@@ -2770,13 +2819,7 @@ impl HostRoom {
                 .is_some_and(|m| m.role == RoomRole::Lead)
             {
                 let adder = lib.room_adder(item).map_err(guest_library_error)?;
-                let owners = adder.is_none_or(|a| {
-                    a.owner
-                        || self
-                            .member(&a.member)
-                            .is_some_and(|m| m.role == RoomRole::Owner)
-                });
-                if owners {
+                if !self.lead_may_change(adder.as_ref()) {
                     return Err(crate::library_room::LEAD_EDIT.into());
                 }
             }
@@ -4581,6 +4624,27 @@ impl HostRoom {
         }
     }
 
+    /// The project's name, as the relay should keep it, while that isn't the one last sent.
+    pub fn name_due(&self, name: &str) -> Option<String> {
+        let name = crate::chat::display_name(name);
+        let unsent = |n: &Option<String>| n.as_deref() != Some(name.as_str());
+        (!name.is_empty() && unsent(&self.room.name_sent) && unsent(&self.name_refused))
+            .then_some(name)
+    }
+
+    /// Record that the relay refused to keep `name`, so it isn't asked again until the name changes.
+    pub fn name_refused(&mut self, name: String) {
+        self.name_refused = Some(name);
+    }
+
+    /// Record that the relay keeps `name` as the project's name.
+    pub fn name_kept(&mut self, name: String) {
+        self.room.name_sent = Some(name);
+        if let Err(e) = self.save() {
+            eprintln!("yoke: saving the room after sending its name: {e}");
+        }
+    }
+
     /// How many thread events were already broadcast.
     pub fn shown(&self) -> usize {
         self.room.shown
@@ -5254,6 +5318,9 @@ impl Sous for AppSous<'_> {
     ) -> Result<Event, String> {
         self.send_in_room(Some("sous"), text, None, author, message)
     }
+    fn project_name(&self) -> Option<String> {
+        self.project().ok().map(|p| p.name)
+    }
     fn front_desk(&self) -> Option<String> {
         self.bridge.front_desk(&self.project().ok()?)
     }
@@ -5699,6 +5766,7 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         announcement: None,
         epoch_told: BTreeMap::new(),
         moved_from: None,
+        name_sent: None,
         channel_keys: BTreeMap::new(),
         channel_told: BTreeMap::new(),
         channel_readers: BTreeSet::new(),
@@ -5915,9 +5983,14 @@ pub(crate) mod tests {
         pub asked: RefCell<Vec<Vec<String>>>,
         /// How long reading one task's comments takes.
         pub read_takes: std::cell::Cell<std::time::Duration>,
+        /// Set: the project's name.
+        pub name: RefCell<Option<String>>,
     }
 
     impl Sous for FakeSous {
+        fn project_name(&self) -> Option<String> {
+            self.name.borrow().clone()
+        }
         fn asks(&self, tasks: &[String]) -> BTreeMap<String, Option<Vec<String>>> {
             self.asked.borrow_mut().push(tasks.to_vec());
             std::thread::sleep(self.read_takes.get() * tasks.len() as u32);
@@ -8431,7 +8504,12 @@ pub(crate) mod tests {
         done.unwrap();
         assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]));
         assert!(h.room.held.is_empty());
-        let calls = rig.calls();
+        // Sending reads the roster first, to see whether the lead is busy.
+        let calls: Vec<_> = rig
+            .calls()
+            .into_iter()
+            .filter(|c| c[0] != "status")
+            .collect();
         assert_eq!(calls.len(), 1, "only the approved one went: {calls:?}");
         assert_eq!(
             &calls[0][..5],
@@ -8463,7 +8541,11 @@ pub(crate) mod tests {
                 None,
             )
             .unwrap();
-        let calls = rig.calls();
+        let calls: Vec<_> = rig
+            .calls()
+            .into_iter()
+            .filter(|c| c[0] != "status")
+            .collect();
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert!(
             calls[1].last().unwrap().contains("ship it"),
@@ -11567,6 +11649,10 @@ pub(crate) mod tests {
         pub marked: RefCell<Vec<(String, JoinStatus)>>,
         pub dropped: RefCell<Vec<String>>,
         pub refuse_marks: bool,
+        /// Each name the host's app had it keep for the project.
+        pub named: RefCell<Vec<String>>,
+        /// Set: it refuses for good to keep a name.
+        pub refuse_names: bool,
     }
 
     impl Members for Asking {
@@ -11595,6 +11681,13 @@ pub(crate) mod tests {
             }
             self.marked.borrow_mut().push((member.into(), status));
             Ok(())
+        }
+        fn set_name(&self, name: &str) -> Result<bool, String> {
+            if self.refuse_marks {
+                return Err("relay error".into());
+            }
+            self.named.borrow_mut().push(name.into());
+            Ok(!self.refuse_names)
         }
     }
 
