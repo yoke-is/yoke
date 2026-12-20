@@ -410,15 +410,18 @@ impl Streams {
         left
     }
 
-    /// Ask the server to pause every running stream while everything is stopped (`stopped`), or
-    /// to set each live again once it isn't, through the API `api_for(project, id)` gives for it.
-    /// Each is saved as paused only once the server confirms. True when any is still to be asked.
+    /// Ask the server to pause every running stream while everything is stopped, or to set each
+    /// live again once it isn't, through the API `api_for(project, id)` gives for it. Whether
+    /// everything is stopped is read here, under the lock, so a Stop and a Resume made close
+    /// together leave the streams as the later one asks, whichever runs last. Each is saved as
+    /// paused only once the server confirms. True when any is still to be asked.
     pub fn sync_paused<A: StreamApi>(
         &self,
-        stopped: bool,
+        is_stopped: &dyn Fn() -> bool,
         api_for: impl Fn(&str, &str) -> Result<A, String>,
     ) -> bool {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+        let stopped = is_stopped();
         let Ok(mut streams) = self.load() else {
             return true;
         };
@@ -446,6 +449,23 @@ impl Streams {
             }
         }
         left
+    }
+
+    /// One pass of the background retry: each stream's pause as everything being stopped asks,
+    /// then each stop the server hasn't confirmed. Stops go while everything is stopped too: a
+    /// stream being stopped isn't paused, and ending it only ends exposure. True when anything is
+    /// still owed.
+    pub fn retry_once<A: StreamApi>(
+        &self,
+        is_stopped: &dyn Fn() -> bool,
+        api_for: impl Fn(&str, &str) -> Result<A, String>,
+    ) -> bool {
+        let pausing = self.sync_paused(is_stopped, &api_for);
+        let Ok(left) = self.unfinished() else {
+            return true;
+        };
+        let ending = !left.is_empty() && self.try_ends(&left, &api_for);
+        pausing || ending
     }
 
     /// Change who can watch stream `id`. Narrowing ends exposure, so it is allowed while
@@ -526,11 +546,13 @@ impl Streams {
         (!fresh).then_some((running.project, running.id))
     }
 
-    /// Asks the server how many watch each of `project`'s streams. One it no longer serves (it
-    /// reached its end, or its room was deleted) has ended: its token goes, and the log says so.
+    /// Asks the server of stream `id` how many watch each of `project`'s streams in its room. One
+    /// that ran before the ask and isn't listed has reached its end: its token goes, and the log
+    /// says so. A stream started while the server was asked, or one in another room, is left alone.
     pub fn read_viewers(
         &self,
         project: &str,
+        id: &str,
         api: &dyn StreamApi,
         now: Instant,
     ) -> Result<(), String> {
@@ -539,12 +561,26 @@ impl Streams {
             .unwrap_or_else(|e| e.into_inner())
             .1
             .insert(project.into(), now);
+        let asked: Vec<String> = {
+            let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
+            let streams = self.load()?;
+            let Some(place) = streams.iter().find(|s| s.project == project && s.id == id) else {
+                return Ok(());
+            };
+            let (relay, room) = (place.relay.clone(), place.room.clone());
+            streams
+                .iter()
+                .filter(|s| s.project == project && s.relay == relay && s.room == room)
+                .filter(|s| s.confirmed && !s.stopping)
+                .map(|s| s.id.clone())
+                .collect()
+        };
         let listed = api.list_streams()?;
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         let mut streams = self.load()?;
         let ended: Vec<Saved> = streams
             .iter()
-            .filter(|s| s.project == project && s.confirmed && !s.stopping)
+            .filter(|s| asked.contains(&s.id) && s.confirmed && !s.stopping)
             .filter(|s| !listed.iter().any(|l| l.id == s.id))
             .cloned()
             .collect();
@@ -840,11 +876,11 @@ mod tests {
         *api.offline.borrow_mut() = true;
         s.stop("p", &stopping.id, &api).unwrap();
         // Offline at the Stop: nothing is saved as paused, and it is still owed.
-        assert!(s.sync_paused(true, |_, _| Ok(&api)));
+        assert!(s.sync_paused(&|| true, |_, _| Ok(&api)));
         assert!(s.pause_pending(true));
         *api.offline.borrow_mut() = false;
         api.sent.borrow_mut().clear();
-        assert!(!s.sync_paused(true, |_, _| Ok(&api)));
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
         let mut sent = api.sent.borrow().clone();
         sent.sort();
         let mut want = vec![
@@ -865,9 +901,9 @@ mod tests {
         assert!(!s.pause_pending(true));
         // Asked again, nothing goes: each is paused already.
         api.sent.borrow_mut().clear();
-        assert!(!s.sync_paused(true, |_, _| Ok(&api)));
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
         assert!(api.sent.borrow().is_empty());
-        assert!(!s.sync_paused(false, |_, _| Ok(&api)));
+        assert!(!s.sync_paused(&|| false, |_, _| Ok(&api)));
         assert_eq!(api.sent.borrow().len(), 2);
         assert!(api
             .sent
@@ -1045,7 +1081,7 @@ mod tests {
             id: watched.id.clone(),
             viewers: 4,
         }];
-        s.read_viewers("p", &api, now).unwrap();
+        s.read_viewers("p", &watched.id, &api, now).unwrap();
         assert_eq!(s.due("p", now + Duration::from_secs(29)), None);
         assert!(s.due("p", now + Duration::from_secs(30)).is_some());
         let listed = s.list("p").unwrap();
@@ -1061,6 +1097,118 @@ mod tests {
             (last["action"].as_str(), last["stream"].as_str()),
             (Some("stream_ended"), Some(gone.id.as_str()))
         );
+    }
+
+    /// Answers like `Fake`, but a stream is started while the server is being asked for its list,
+    /// as when the person starts a second stream while the first one's viewers are read.
+    struct Racing<'a> {
+        s: &'a Streams,
+        api: &'a Fake,
+        made: RefCell<Option<StreamView>>,
+    }
+
+    impl StreamApi for Racing<'_> {
+        fn create_stream(
+            &self,
+            id: &str,
+            v: Visibility,
+            hide: bool,
+            hash: &str,
+        ) -> Result<Created, CreateError> {
+            self.api.create_stream(id, v, hide, hash)
+        }
+        fn set_stream_visibility(&self, id: &str, v: Visibility) -> Result<(), String> {
+            self.api.set_stream_visibility(id, v)
+        }
+        fn set_stream_paused(&self, id: &str, paused: bool) -> Result<(), String> {
+            self.api.set_stream_paused(id, paused)
+        }
+        fn end_stream(&self, id: &str) -> Result<(), String> {
+            self.api.end_stream(id)
+        }
+        fn list_streams(&self) -> Result<Vec<Listed>, String> {
+            let listed = self.api.list_streams();
+            *self.made.borrow_mut() = Some(start(self.s, self.api, Visibility::Anyone));
+            listed
+        }
+    }
+
+    #[test]
+    fn a_stream_started_while_the_viewers_are_read_is_kept() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let first = start(&s, &api, Visibility::Anyone);
+        *api.listed.borrow_mut() = vec![Listed {
+            id: first.id.clone(),
+            viewers: 1,
+        }];
+        let racing = Racing {
+            s: &s,
+            api: &api,
+            made: RefCell::new(None),
+        };
+        s.read_viewers("p", &first.id, &racing, Instant::now())
+            .unwrap();
+        let second = racing.made.into_inner().unwrap();
+        let ids: Vec<String> = s.list("p").unwrap().into_iter().map(|v| v.id).collect();
+        assert_eq!(ids, [first.id, second.id.clone()]);
+        assert!(file(&dir).contains(&second.id));
+        assert!(log(&dir).iter().all(|l| l["action"] != "stream_ended"));
+    }
+
+    #[test]
+    fn a_stream_of_the_project_in_another_room_isnt_taken_for_ended() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        let here = start(&s, &api, Visibility::Anyone);
+        let elsewhere = s
+            .create(
+                "p",
+                Place {
+                    relay: PLACE.relay,
+                    room: "fedcba9876543210fedcba9876543210",
+                },
+                Visibility::Anyone,
+                true,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        *api.listed.borrow_mut() = vec![Listed {
+            id: here.id.clone(),
+            viewers: 0,
+        }];
+        s.read_viewers("p", &here.id, &api, Instant::now()).unwrap();
+        assert_eq!(s.list("p").unwrap().len(), 2, "{}", elsewhere.id);
+    }
+
+    #[test]
+    fn a_pause_follows_whether_everything_is_stopped_when_it_runs_not_when_it_was_asked() {
+        let (_dir, s) = streams();
+        let api = Fake::default();
+        start(&s, &api, Visibility::Anyone);
+        // Resume, then Stop at once: the Resume's turn comes last, while everything is stopped.
+        let stopped = std::cell::Cell::new(true);
+        assert!(!s.sync_paused(&|| stopped.get(), |_, _| Ok(&api)));
+        assert!(!s.sync_paused(&|| stopped.get(), |_, _| Ok(&api)));
+        assert_eq!(s.list("p").unwrap()[0].state, StreamState::Paused);
+        stopped.set(false);
+        assert!(!s.sync_paused(&|| stopped.get(), |_, _| Ok(&api)));
+        assert_eq!(s.list("p").unwrap()[0].state, StreamState::Live);
+    }
+
+    #[test]
+    fn an_owed_stop_is_tried_while_everything_is_stopped_so_no_stream_stays_live() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let view = start(&s, &api, Visibility::Anyone);
+        *api.offline.borrow_mut() = true;
+        s.stop("p", &view.id, &api).unwrap();
+        *api.offline.borrow_mut() = false;
+        api.sent.borrow_mut().clear();
+        assert!(!s.retry_once(&|| true, |_, _| Ok(&api)));
+        assert_eq!(*api.sent.borrow(), [format!("DELETE {}", view.id)]);
+        assert_eq!(file(&dir), "[]");
     }
 
     #[test]

@@ -6392,8 +6392,8 @@ fn next_stream_retry(wait: u64, new_work: bool) -> u64 {
 
 /// Ends every stream whose stop the server hasn't confirmed, and any a create left unsure, until
 /// each is confirmed, and pauses or resumes each stream as everything being stopped asks. New work
-/// is tried within a second, then after 30 s, then less often. Ends wait while everything is
-/// stopped; pauses don't.
+/// is tried within a second, then after 30 s, then less often. Both go while everything is
+/// stopped: a pause holds a stream then, and an end only ends exposure.
 fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
     use std::sync::atomic::Ordering;
     STREAM_RETRY_NOW.store(true, Ordering::SeqCst);
@@ -6411,31 +6411,18 @@ fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
                 }
             }
             wait = next_stream_retry(wait, STREAM_RETRY_NOW.swap(false, Ordering::SeqCst));
-            // A pause the server hadn't confirmed is asked again, even while everything is stopped.
-            let stopped = stop.is_stopped();
-            let pausing =
-                streams.sync_paused(stopped, |project, id| stream_api(&streams, project, id));
-            if stopped {
+            let stopped = || stop.is_stopped();
+            if streams.retry_once(&stopped, |project, id| stream_api(&streams, project, id)) {
                 continue;
             }
-            let Ok(left) = streams.unfinished() else {
+            STREAM_RETRIES.store(false, Ordering::SeqCst);
+            // Work that came while it was finishing starts it again.
+            if STREAM_RETRY_NOW.load(Ordering::SeqCst)
+                && !STREAM_RETRIES.swap(true, Ordering::SeqCst)
+            {
                 continue;
-            };
-            if left.is_empty() && !pausing {
-                STREAM_RETRIES.store(false, Ordering::SeqCst);
-                // Work that came while it was finishing starts it again.
-                if STREAM_RETRY_NOW.load(Ordering::SeqCst)
-                    && !STREAM_RETRIES.swap(true, Ordering::SeqCst)
-                {
-                    continue;
-                }
-                break;
             }
-            for (project, id) in left {
-                if let Ok(api) = stream_api(&streams, &project, &id) {
-                    let _ = streams.stop(&project, &id, &api);
-                }
-            }
+            break;
         }
     });
 }
@@ -6480,7 +6467,7 @@ async fn stream_state(
         let now = std::time::Instant::now();
         if let Some((project, stream)) = streams.due(&id, now).filter(|_| !stop.is_stopped()) {
             let read = stream_api(&streams, &project, &stream)
-                .and_then(|api| streams.read_viewers(&id, &api, now));
+                .and_then(|api| streams.read_viewers(&id, &stream, &api, now));
             if let Err(e) = read {
                 eprintln!("yoke: reading live stream viewers: {e}");
             }
@@ -7935,11 +7922,14 @@ pub fn run() {
         // The global Stop pauses every live stream on its server, and Resume sets them live: a
         // stream is served without this Mac, so nothing else would hold it.
         let (streams, resumed) = (Arc::clone(&live_streams), Arc::clone(&stop));
-        stop.subscribe(move |stopped| {
+        stop.subscribe(move |_| {
             let (streams, stop) = (Arc::clone(&streams), Arc::clone(&resumed));
-            // one-shot: one try at each stream's pause or resume
+            // one-shot: one try at each stream's pause or resume, and at each stop still owed. It
+            // reads whether everything is stopped when it runs, so a Stop and a Resume close
+            // together leave the streams as the later one asks.
             std::thread::spawn(move || {
-                if streams.sync_paused(stopped, |project, id| stream_api(&streams, project, id)) {
+                let stopped = || stop.is_stopped();
+                if streams.retry_once(&stopped, |project, id| stream_api(&streams, project, id)) {
                     retry_stream_stops(streams, stop);
                 }
             });
