@@ -25,6 +25,7 @@ command per block; flag such a step where an in-app button would do.
   the wrong place. The exceptions are the worker-setup
   flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
   Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
+  Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
   and opt-in automatic staffing (`docs/automatic-staffing.md`). Automatic staffing uses the existing
   swarm runtime to add signed-in Codex and Claude agents within each Mac's measured budget and
@@ -67,7 +68,9 @@ gets declined.
    and why), its one true line, and a test per row. Ask for the grid when it's missing.
 2. **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
-   it scrolls.
+   it scrolls. One exception, which the host asked for (msg-01MA7JK653A2HHBR1F91VBD7MV):
+   Needs you and Only you can do collapse from their heading, and Only you can do starts
+   closed; the heading keeps the section's count, and an error notice in it stays shown.
 3. **An acknowledgement that only queues says so.** "Sent" means the other side has it.
    If a call only queued the work, its result and its UI say "queued", and there is a
    way to see whether it landed.
@@ -102,7 +105,14 @@ gets declined.
    frame carries, ask what a guest shows when that field is missing: nothing it can't
    back up, never a fallback that looks real (an age worked out from a missing time).
    The new host sends an explicit `null` for "none", so missing and empty differ, and
-   each case has a test.
+   each case has a test. The usual way that `null` gets lost is
+   `#[serde(skip_serializing_if = "Option::is_none")]` on the new field. The guest can lose
+   it too: a plain `Option<T>` reads a missing key and `null` both as `None`, and so does
+   `Option<Option<T>>` with only `#[serde(default)]`. Read it as `Option<Option<T>>` and
+   keep `default` beside a `deserialize_with` that wraps what it reads in `Some`
+   (`#[serde(default, deserialize_with = "…")]`, with `Option::deserialize(d).map(Some)`),
+   so missing is `None` and `null` is `Some(None)`. Without `default`, an older host's frame
+   fails to parse.
 10. **A new node request says what an older node does with it.** The app and the Yoke node
    update at different times, so the app can send a method the running node has never heard
    of. The node answers with an error ("doesn't take"), which is not "busy": a caller that

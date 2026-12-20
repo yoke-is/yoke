@@ -2,6 +2,7 @@
 // the project's room.
 
 import { listen } from "@tauri-apps/api/event";
+import { approveTip, denyTip, heldTo } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
@@ -12,7 +13,7 @@ import type { ChatEvent } from "./thread";
 import { signedIn, signInAgain } from "./signin";
 import { avatarRow, initials } from "./memberAvatarsLogic";
 import { memberAvatar, photoAt } from "./photos";
-import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, waitingTitle, type InviteView, type LinkView } from "./shareLogic";
+import { ASKED_AGAIN, ASKED_AGAIN_CHECK, ROLE_CARDS, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, revokedAllNote, waitingTitle, type InviteView, type LinkView, type RevokedAll } from "./shareLogic";
 import { icon, iconButton } from "./components/icons";
 import { beadLabel } from "./boardLogic";
 import { oldLinks } from "./components/oldLinks";
@@ -43,7 +44,10 @@ export interface Held {
   text: string;
   context?: string;
   cook?: string;
+  /** An Owner's ask to add an agent, held for the host's Approve in place of a message. */
+  hire?: { name: string; backend: string };
 }
+
 /** Someone signed in who asked, from one of the project's shared items, to join it. */
 export interface JoinRequest {
   member: string;
@@ -289,10 +293,12 @@ function inviteHistory(p: Project, members: readonly Member[]): HTMLElement | nu
         : null,
     );
   };
+  const open = all.some((v) => v.status === "active");
   const fold = h(
     "details",
     { class: "share-card share-history" },
     h("summary", {}, icon(History), `Invite history (${all.length})`),
+    open ? withContext(button("Revoke all links", () => revokeAll(p), "link share-revoke-all"), controlContext("Revoke every open link to this project", p)) : null,
     h("ul", { class: "share-invites" }, ...all.map(row)),
   ) as HTMLDetailsElement;
   fold.open = historyOpen.has(p.id);
@@ -419,6 +425,21 @@ function revokeLink(p: Project, l: LinkView) {
       links.set(p.id, (links.get(p.id) ?? []).filter((x) => x.id !== l.id));
       void loadInvites(p);
       notes.set(p.id, `${roleLabel(l.role)} link revoked. No one else can join with it.`);
+    }),
+  );
+}
+
+/** Revoke every open secret link and invite at once. People already in stay. */
+function revokeAll(p: Project) {
+  signedIn(sharing(p), () =>
+    void runSignedIn(p, async () => {
+      // When one fails, `run` reads the room again, which reads the invites again: those that
+      // closed before it show as revoked.
+      const n = await call<RevokedAll>("room_links_revoke_all", { id: p.id });
+      edited(p.id);
+      links.set(p.id, []);
+      void loadInvites(p);
+      notes.set(p.id, revokedAllNote(n));
     }),
   );
 }
@@ -720,8 +741,13 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         ? h(
             "span",
             {},
-            "Forget it? People who joined can't be removed from the relay without it. ",
-            button("Forget", () => (closing.delete(p.id), unreadable.delete(p.id), act(p, "close")), "link"),
+            "Forget it? Links to items shared from this project stop working, and people who joined can't be removed from the relay without it. ",
+            button("Forget", () => {
+              closing.delete(p.id);
+              unreadable.delete(p.id);
+              // A failed Forget keeps the saved room, so it offers Forget again.
+              void act(p, "close").then(() => notes.has(p.id) && (unreadable.add(p.id), render()));
+            }, "link"),
             " · ",
             button("Keep it", () => (closing.delete(p.id), render()), "link"),
           )
@@ -795,18 +821,18 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
     inviteHistory(p, r.members),
     r.held.length ? h("div", { class: "room-note" }, "Messages from the people you invited wait for your Approve before any agent starts on them. They're in your Inbox too.") : null,
     ...r.held.map((x) => {
-      const recipient = x.cook ? `@${x.cook}` : null;
+      const recipient = x.cook || x.hire ? heldTo(x) : null;
       return h(
         "div",
         { class: "room-held" },
-        h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}: ` : `${nameOf(x.member)}: `),
-        x.text,
+        h("b", {}, recipient ? `${nameOf(x.member)} → ${recipient}${x.hire ? "" : ": "}` : `${nameOf(x.member)}: `),
+        x.hire ? null : x.text,
         // The host approves the destination and the accompanying context.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
-        admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), `Send it to ${recipient ?? "the Concierge"} now`) : "waiting for Admit",
+        admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), approveTip(x)) : "waiting for Admit",
         " · ",
-        tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), `Don't send it; ${nameOf(x.member)} is told you declined it`),
+        tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
       );
     }),
     note ? h("div", noteAttrs, note, " ", retryControl) : null,

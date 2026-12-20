@@ -1,7 +1,7 @@
 // The top-of-window warning when a Claude or Codex account nears a plan limit: which account,
 // which window, and what happens next in plain words. Readings come from Settings → Accounts'
 // meters, so this says nothing an account's meter doesn't show.
-import { span, spendWindow, usagePercent, type AccountView, type Window } from "./accounts";
+import { daysLeft, shownAsSaved, span, spendWindow, TOKEN_WARN_DAYS, tokenEndsSoon, usagePercent, type AccountView, type Window } from "./accounts";
 import { toUiError } from "./logic";
 
 export type LimitLevel = "info" | "warn" | "danger";
@@ -56,22 +56,37 @@ function accountName(a: AccountView): string {
   return a.id === `${a.provider}-default` ? a.label : `${PROVIDER[a.provider]} account “${a.label}”`;
 }
 
-/** The banner naming each account whose sign-in check says it is signed out; null when none is. One
- * being signed in again in Terminal isn't named: its card says what it waits for. An
- * account Yoke couldn't check isn't named: Settings says so on its card. */
-export function signedOutBanner(accounts: AccountView[]): LimitBanner | null {
+/** The banner naming each account whose sign-in check says it is signed out (a one-year token
+ * past its end date included), then each whose token ends within `TOKEN_WARN_DAYS`; null when
+ * none does. One being signed in again in Terminal isn't named: its card says what it waits for.
+ * An account Yoke couldn't check isn't named: Settings says so on its card. */
+export function signedOutBanner(accounts: AccountView[], nowSec: number): LimitBanner | null {
   const out = accounts.filter((a) => a.sign_in === "out" && !a.pending);
-  if (!out.length) return null;
-  const names = out.map(accountName);
-  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  const text = out.length === 1 ? `${list} is signed out and needs to sign in again.` : `${list} are signed out and need to sign in again.`;
-  return { level: "danger", text, key: JSON.stringify(out.map((a) => a.id).sort()) };
+  const soon = accounts.filter((a) => !out.includes(a) && a.logged_in && a.token_ends != null && a.token_ends > nowSec && tokenEndsSoon(a, nowSec));
+  if (!out.length && !soon.length) return null;
+  const and = (names: string[]) => (names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
+  const lines: string[] = [];
+  if (out.length) {
+    const list = and(out.map(accountName));
+    lines.push(out.length === 1 ? `${list} is signed out and needs to sign in again.` : `${list} are signed out and need to sign in again.`);
+  }
+  if (soon.length) {
+    const first = Math.min(...soon.map((a) => a.token_ends!));
+    const d = daysLeft(first, nowSec);
+    const when = d <= 1 ? "within a day" : `in ${d} days`;
+    const list = and(soon.map(accountName));
+    lines.push(soon.length === 1 ? `The one-year token of ${list} ends ${when}. Renew it in Settings.` : `The one-year tokens of ${list} end within ${TOKEN_WARN_DAYS} days, the first ${when}. Renew them in Settings.`);
+  }
+  // A closed warning shows again once its token is down to its last day.
+  const key = JSON.stringify([...out.map((a) => a.id).sort(), ...soon.map((a) => `token:${a.id}:${daysLeft(a.token_ends!, nowSec) <= 1 ? 1 : TOKEN_WARN_DAYS}`).sort()]);
+  return { level: out.length ? "danger" : "warn", text: lines.join(" "), key };
 }
 
 /** Start with the closest limit and include the Claude warning when it needs hand-off advice.
  * Already-paused agents have their own banner with a visible move action. */
 export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: number | null = 90, stopped = false): UsageLimitBanner | null {
-  const signedIn = accounts.filter((a) => a.logged_in);
+  // This Mac's own login on a saved account is counted once, as that account (Settings shows it so).
+  const signedIn = accounts.filter((a) => a.logged_in && !shownAsSaved(a, accounts));
   const near = signedIn.flatMap((a) => {
     const w = worstWindow(a, nowSec);
     const level = w && levelOf(w.used_percent);
@@ -127,7 +142,7 @@ export function limitBanner(accounts: AccountView[], nowSec: number, switchAt: n
 }
 
 /** How the core's `agent_move_plan` says a move would treat an agent, or why it stays. */
-export type PlanHow = "in_place" | "replaced" | "held" | "concierge" | "lead_not_ready" | "codex" | "not_yours" | "unsaved" | "not_running";
+export type PlanHow = "in_place" | "replaced" | "held" | "kept" | "concierge" | "lead_not_ready" | "codex" | "not_yours" | "unsaved" | "not_running";
 
 export interface PlannedAgent {
   project: string;
@@ -137,6 +152,7 @@ export interface PlannedAgent {
 }
 
 const STAYS: Partial<Record<PlanHow, string>> = {
+  kept: "you keep it paused",
   concierge: "the Concierge",
   lead_not_ready: "until it’s ready to switch",
   codex: "Codex",
@@ -217,10 +233,21 @@ function otherAccount(accounts: AccountView[], a: AccountView, nowSec: number, f
   return `There's no other ${kind} account with room, so Yoke will stop working soon. Add one in Settings → Accounts.`;
 }
 
+/** `ids` with the other name of any login in it: this Mac's own login and the saved account it is
+ * signed in to are one login, paused together (as the limit mover counts them). */
+export function withTwin(accounts: AccountView[], ids: Set<string>): Set<string> {
+  const mac = accounts.find((x) => x.same_login_as);
+  const saved = accounts.find((x) => x.mac_login);
+  if (mac && saved && (ids.has(mac.id) || ids.has(saved.id))) return new Set([...ids, mac.id, saved.id]);
+  return ids;
+}
+
 /** Other signed-in accounts of `a`'s kind, with one that has room and one whose usage isn't known yet. */
 function roomFor(accounts: AccountView[], a: AccountView, nowSec: number, full: Set<string>): { others: AccountView[]; roomy?: AccountView; unread?: AccountView } {
   // One with no reading yet is unknown, not empty.
-  const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id));
+  // This Mac's own login and the saved account it is signed in to are one login: neither is room for the other.
+  const twin = (o: AccountView) => (!!a.same_login_as && !!o.mac_login) || (!!a.mac_login && !!o.same_login_as);
+  const others = accounts.filter((o) => o.id !== a.id && o.provider === a.provider && o.logged_in && !full.has(o.id) && !shownAsSaved(o, accounts) && !twin(o));
   return {
     others,
     roomy: others.find((o) => o.meter && (worstWindow(o, nowSec)?.used_percent ?? 0) < 80),
@@ -251,6 +278,12 @@ export interface PausedCook {
   /** Its project and name, to match the agents Yoke's watcher leaves alone. */
   project?: string;
   name?: string;
+}
+
+/** An agent the person keeps paused on its limit, from its ⋯ menu: nothing moves it. */
+export interface KeptCook {
+  project: string;
+  cook: string;
 }
 
 /** An agent Yoke's watcher won't move on its own: its last move failed, or a person moved it back. */
@@ -301,21 +334,26 @@ export function pausedStillClosed(closed: string | undefined, key: string): bool
 
 /** The red banner when kitchen has paused cooks on a limit; it outranks the usage banner, since
  * a spend limit shows nowhere else. Null when no cook is paused on one. */
-export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec: number, held: HeldCook[] = [], switchAt: number | null = 90, stopped = false): LimitBanner | null {
+export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec: number, held: HeldCook[] = [], switchAt: number | null = 90, stopped = false, kept: KeptCook[] = [], movePaused = true): LimitBanner | null {
   const hit = cooks.filter(isLimit);
   if (!hit.length) return null;
   const c = hit[0];
-  const id = keyOf(c);
-  const key = JSON.stringify(["paused", [...new Set(hit.map(keyOf))].sort()]);
+  // This Mac's own login folded into a saved account is that account here, as in Settings.
+  const mac = accounts.find((x) => x.same_login_as);
+  const saved = accounts.find((x) => x.mac_login);
+  const folded = !!mac && !!saved && shownAsSaved(mac, accounts);
+  const loginOf = (x: PausedCook) => (folded && keyOf(x) === mac!.id ? saved!.id : keyOf(x));
+  const id = loginOf(c);
+  const key = JSON.stringify(["paused", [...new Set(hit.map(loginOf))].sort()]);
   // Accounts lists this Mac's logins; a remote kitchen's usual login is none of them.
   const a = c.account || !remoteOf(c) ? accounts.find((x) => x.id === id) : undefined;
   const label = a?.label ?? (c.account ? "an account" : loginName(c));
-  const same = hit.filter((x) => keyOf(x) === id).length;
+  const same = hit.filter((x) => loginOf(x) === id).length;
   const waiting = same === 1 ? "1 agent on it is paused until someone resumes it" : `${same} agents on it are paused until someone resumes them`;
   const head = `Agents paused: “${label}” hit its limit. ${waiting}.`;
   const others = hit.length > same ? ` ${hit.length - same} more paused on other accounts.` : "";
   if (!a) return { level: "danger", text: `${head}${others}`, key };
-  const full = new Set(hit.map(keyOf));
+  const full = withTwin(accounts, new Set(hit.map(keyOf)));
   // Yoke moves only Claude agents; a Codex agent's conversation stays with its own login.
   const manualTargets = a.provider === "claude" ? moveTargets(accounts, a, nowSec, full, 80) : undefined;
   const manual = manualTargets?.known[0] ?? manualTargets?.unread;
@@ -323,10 +361,17 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   if (stopped) return { level: "danger", text: `${head}${others} Resume Yoke to move paused agents.`, key };
 
   const heldAs = (x: PausedCook) => held.find((h) => h.project === x.project && h.cook === x.name);
-  const claude = hit.filter((x) => providerOf(x) === "claude");
+  const keptAs = (x: PausedCook) => kept.some((k) => k.project === x.project && k.cook === x.name);
+  const allClaude = hit.filter((x) => providerOf(x) === "claude");
+  // Neither the watcher nor the button moves an agent the person keeps paused.
+  const claude = allClaude.filter((x) => !keptAs(x));
+  const keptCount = allClaude.length - claude.length;
+  const keptLine = keptCount === 1 ? " You keep 1 of them paused." : keptCount ? ` You keep ${keptCount} of them paused.` : "";
+  if (allClaude.length && !claude.length) return { level: "danger", text: `${head}${others}${keptLine} Yoke won't move ${keptCount === 1 ? "it" : "them"}.`, key };
   const waits = claude.every(heldAs);
-  // The button ignores the proactive threshold. Off still lets the watcher move paused agents.
-  const automaticTargets = !waits && switchAt !== null
+  // The button ignores the proactive threshold, and moves paused agents whatever Settings says
+  // about the watcher moving them.
+  const automaticTargets = !waits && movePaused && switchAt !== null
     ? moveTargets(accounts, a, nowSec, full, Math.min(switchAt || 80, 80))
     : undefined;
   const automatic = automaticTargets?.known[0] ?? automaticTargets?.unread;
@@ -340,8 +385,9 @@ export function pauseBanner(accounts: AccountView[], cooks: PausedCook[], nowSec
   else if (automatic) {
     next = `Yoke is moving its agents to “${automatic.label}”, one at a time.`;
     if (automatic.id !== manual.id) next += ` ${press}`;
-  } else if (switchAt !== null) next = `Yoke needs more room to move them automatically. ${press}`;
-  return { level: "danger", text: `${head}${others} ${next}`, moveTo: manual.label, key };
+  } else if (!movePaused) next = `${press} Yoke moves paused agents on its own only if you turn that on in Settings → Usage limits.`;
+  else if (switchAt !== null) next = `Yoke needs more room to move them automatically. ${press}`;
+  return { level: "danger", text: `${head}${others}${keptLine} ${next}`, moveTo: manual.label, key };
 }
 
 /** The latest move of a limit-paused agent, as the core's `agent_last_move` gives it. */

@@ -49,6 +49,35 @@ pub fn log_link(
     }
 }
 
+/// One live stream's start, change of who can open it, or stop, in `room-links.jsonl` with its undo:
+/// who it was for and whether it hid sensitive data, never its link, key or publish secret.
+pub fn log_stream(
+    dir: &Path,
+    project: &str,
+    action: &str,
+    id: &str,
+    visibility: crate::item_shares::Visibility,
+    hide: bool,
+    undo: &str,
+) {
+    use std::io::Write;
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let line = serde_json::json!({
+        "at": at, "project": project, "action": action, "stream": id,
+        "visibility": visibility, "hide": hide, "undo": undo,
+    });
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join(LINK_LOG))
+        .and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(e) = written {
+        eprintln!("yoke: logging a live stream for {project}: {e}");
+    }
+}
+
 /// Every answer the host gave a request to join, and each Admit that went through by itself when
 /// the person who asked used the invite, one JSON line each, with its undo. Never an address
 /// or a link.
@@ -119,6 +148,8 @@ fn saved(
 
 /// The error `create` gives when a saved room exists but can't be read.
 pub const UNREADABLE: &str = "this project's saved sharing couldn't be read";
+/// The undo logged for an item link turned off because its project's saved room was forgotten.
+const FORGOT_ROOM: &str = "none: share the item again for a new link";
 /// The error `create` gives when a saved room is on a relay this app no longer uses.
 pub const UNTRUSTED: &str =
     "this project's sharing is on a server Yoke no longer uses, so it can't reopen";
@@ -870,7 +901,7 @@ impl Rooms {
             members: h.room.members.clone(),
             member_names: h.room.member_names.clone(),
             channel_readers: h.channel_readers(),
-            held: h.room.held.clone(),
+            held: h.room.held.iter().map(Held::for_window).collect(),
             requests: shown_requests(&h)
                 .map(|r| RequestView {
                     item: crate::item_shares::shared_item(&self.dir, &r.share),
@@ -1051,6 +1082,28 @@ impl Rooms {
             );
         }
         Ok(withdrew == Some(true))
+    }
+
+    /// Revoke every secret link of the project room and withdraw every single-use invite still
+    /// open, each logged as `revoke_link` logs it. How many of each closed; an error once any
+    /// failed, after trying the rest and logging those that closed.
+    pub fn revoke_all_links(&self, project: &str) -> Result<RevokedAll, String> {
+        let now = crate::chat::now_ms();
+        let (closed, failed) = self.with(project, |h, _, api| {
+            (h.revoke_all_links(api, api, now), Vec::new())
+        })?;
+        let mut n = RevokedAll::default();
+        for v in &closed {
+            if v.reusable {
+                n.links += 1;
+                let undo = "create a new link for this role";
+                self.log_link(project, "revoke", &v.id, Some(v.role), undo);
+            } else {
+                n.invites += 1;
+                self.log_link(project, "withdraw", &v.id, None, "invite them again");
+            }
+        }
+        failed.map_or(Ok(n), Err)
     }
 
     /// Admit on `member`'s request to join: a single-use Viewer invite, emailed to them by the
@@ -1236,7 +1289,12 @@ impl Rooms {
     /// token. If the relay can't be told, the room stays with its record. For a
     /// `removed` project the connection stops anyway, and the next launch
     /// finishes the close.
-    pub fn close(&self, project: &str, removed: bool) -> Result<(), String> {
+    pub fn close(
+        &self,
+        project: &str,
+        removed: bool,
+        shares: &crate::item_shares::Shares,
+    ) -> Result<(), String> {
         let items = close_item_room(&self.dir, &self.relay, &self.token, project);
         let moved_from = self.moved_from(project);
         // The room it moved from goes first, so its links let no one in anywhere: while it can't
@@ -1254,10 +1312,15 @@ impl Rooms {
         }
         // A removed project's record goes with it, so nothing can try its old room again: that
         // stays logged, not promised.
-        self.close_project_room(project, removed).and(items)
+        self.close_project_room(project, removed, shares).and(items)
     }
 
-    fn close_project_room(&self, project: &str, removed: bool) -> Result<(), String> {
+    fn close_project_room(
+        &self,
+        project: &str,
+        removed: bool,
+        shares: &crate::item_shares::Shares,
+    ) -> Result<(), String> {
         // A live room closes without waiting on another project's create.
         let room = match self.live(project) {
             Some((room, _, _)) => room,
@@ -1276,9 +1339,23 @@ impl Rooms {
                             Err(e) if removed => {
                                 Err(format!("its saved room couldn't be read: {e}"))
                             }
-                            Err(_) => std::fs::remove_file(room::path(&self.dir, project))
-                                .map_err(|e| e.to_string()),
-                        }
+                            Err(_) => {
+                                // Its item links name the room being forgotten, so no later
+                                // share finds them to revoke: turn them off first, keeping the
+                                // record to retry. An unreadable room refuses new shares, so
+                                // every link of the project here was made before it broke.
+                                // `forget_project` covers the links room too, which `close`
+                                // has already deleted: its relay's 404 no_room counts as gone.
+                                shares.forget_project(
+                                    project,
+                                    &self.relay,
+                                    &self.token,
+                                    FORGOT_ROOM,
+                                )?;
+                                std::fs::remove_file(room::path(&self.dir, project))
+                                    .map_err(|e| e.to_string())
+                            }
+                        };
                     }
                 }
             }
@@ -1637,6 +1714,13 @@ const OLD_LINK_GONE: &str = "That link no longer lets anyone in.";
 
 /// Asked for the old links of a project whose room never moved.
 const NOT_MOVED: &str = "This project's sharing didn't move from another server.";
+
+/// How many secret links and single-use invites Revoke all links closed.
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct RevokedAll {
+    pub links: usize,
+    pub invites: usize,
+}
 
 /// A secret link of the room a project moved from. Never the link itself.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -2031,6 +2115,8 @@ mod tests {
             text: "Only this message".into(),
             who: Vec::new(),
             preview: None,
+            host: None,
+            names: Vec::new(),
             more: Default::default(),
         };
         let link = Shares::new(d.path().into())
@@ -2039,6 +2125,7 @@ mod tests {
                 &target,
                 &snapshot,
                 Visibility::Anyone,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2288,7 +2375,7 @@ mod tests {
         item.item_shares_only = true;
         save_item_room(d.path(), &item).unwrap();
 
-        r.close("p", true).unwrap();
+        r.close("p", true, &shares(d.path())).unwrap();
         assert_eq!(
             requests
                 .recv_timeout(std::time::Duration::from_secs(4))
@@ -2368,6 +2455,8 @@ mod tests {
             text: "First task sample.".into(),
             who: Vec::new(),
             preview: None,
+            host: None,
+            names: Vec::new(),
             more: Default::default(),
         };
         let mut message = Snapshot {
@@ -2377,6 +2466,8 @@ mod tests {
             text: "Members-only reply sample.".into(),
             who: Vec::new(),
             preview: None,
+            host: None,
+            names: Vec::new(),
             more: Default::default(),
         };
         let public = shares
@@ -2385,6 +2476,7 @@ mod tests {
                 &task,
                 &snapshot,
                 Visibility::Anyone,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2396,6 +2488,7 @@ mod tests {
                 &reply,
                 &message,
                 Visibility::Members,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2422,11 +2515,11 @@ mod tests {
         browser(Some(&snapshot.text));
         snapshot.text = "Updated task sample.".into();
         assert!(shares
-            .refresh("p", &task, &snapshot, &room, &api, &|| true)
+            .refresh("p", &task, &snapshot, &[], &room, &api, &|| true)
             .unwrap());
         message.text = "A later edit".into();
         assert!(!shares
-            .refresh("p", &reply, &message, &room, &api, &|| true)
+            .refresh("p", &reply, &message, &[], &room, &api, &|| true)
             .unwrap());
         browser(Some(&snapshot.text));
         shares.revoke("p", &task, &room, &api).unwrap();
@@ -2496,6 +2589,7 @@ mod tests {
                 &target,
                 &snapshot,
                 Visibility::Anyone,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2595,6 +2689,8 @@ mod tests {
             text: "Anyone with this link can read this staging task.".into(),
             who: Vec::new(),
             preview: None,
+            host: None,
+            names: Vec::new(),
             more: Default::default(),
         };
         let reply_snapshot = Snapshot {
@@ -2604,6 +2700,8 @@ mod tests {
             text: "Only admitted project members can read this staging reply.".into(),
             who: Vec::new(),
             preview: None,
+            host: None,
+            names: Vec::new(),
             more: Default::default(),
         };
         let public = shares
@@ -2612,6 +2710,7 @@ mod tests {
                 &task,
                 &task_snapshot,
                 Visibility::Anyone,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2623,6 +2722,7 @@ mod tests {
                 &reply,
                 &reply_snapshot,
                 Visibility::Members,
+                false,
                 &room,
                 &api,
                 &|| true,
@@ -2874,6 +2974,101 @@ mod tests {
     }
 
     #[test]
+    fn revoking_all_links_logs_each_one_closed_and_says_when_one_could_not_be() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let kept = Arc::clone(&asked);
+        let refused = Arc::new(AtomicBool::new(false));
+        let refuse = Arc::clone(&refused);
+        std::thread::spawn(move || {
+            for tcp in l.incoming() {
+                let mut tcp = tcp.unwrap();
+                let request = read_whole(&mut tcp);
+                let invite = |id: &str, reusable: bool, used: bool| serde_json::json!({"id": id, "role": "viewer", "reusable": reusable, "used": used});
+                let reply = if request.starts_with("POST ") {
+                    let made = serde_json::json!({"id": "i1", "secret": "s3cret", "role": "viewer", "email": false});
+                    json_reply("201 Created", &made.to_string())
+                } else if request.starts_with("GET ") {
+                    let list = serde_json::json!({"invites": [
+                        invite("i1", false, false),
+                        invite("stray", true, false),
+                        invite("bad", false, false),
+                        invite("used", false, true),
+                    ]});
+                    json_reply("200 OK", &list.to_string())
+                } else if request.contains("/invites/bad ") && !refuse.swap(true, Ordering::SeqCst)
+                {
+                    json_reply("500 Internal Server Error", "{}")
+                } else {
+                    json_reply("200 OK", "{}")
+                };
+                kept.lock().unwrap().push(request);
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
+        let d = tempfile::tempdir().unwrap();
+        let r = hosting(d.path(), &base);
+        r.invite("p", None, None, RoomRole::Viewer, None).unwrap();
+        let failed = r.revoke_all_links("p").unwrap_err();
+        // The relay's failure, in plain words: no raw status on screen.
+        assert!(
+            failed.starts_with("Sharing didn't work just now."),
+            "{failed}"
+        );
+        assert!(refused.load(Ordering::SeqCst));
+        let deleted: Vec<String> = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|q| q.starts_with("DELETE "))
+            .map(|q| {
+                q.split_whitespace()
+                    .nth(1)
+                    .unwrap()
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .into()
+            })
+            .collect();
+        let mut deleted = deleted;
+        deleted.sort_unstable();
+        assert_eq!(
+            deleted,
+            ["bad", "i1", "stray"],
+            "it tried the rest after one failed"
+        );
+        let lines = link_log(d.path()).0;
+        let mut logged: Vec<_> = lines
+            .iter()
+            .map(|x| {
+                let s = |k: &str| x[k].as_str().unwrap().to_string();
+                (s("link"), s("action"), s("undo"))
+            })
+            .collect();
+        logged.sort_unstable();
+        let line = |l: &str, a: &str, u: &str| (l.to_string(), a.to_string(), u.to_string());
+        assert_eq!(
+            logged,
+            [
+                line("i1", "withdraw", "invite them again"),
+                line("stray", "revoke", "create a new link for this role"),
+            ]
+        );
+        // This relay keeps listing all three and now takes every close: each is dropped there
+        // again and counted by kind.
+        let again = r.revoke_all_links("p").unwrap();
+        assert_eq!(
+            again,
+            RevokedAll {
+                links: 1,
+                invites: 2
+            }
+        );
+    }
+
+    #[test]
     fn withdrawing_an_invite_drops_it_on_the_relay_and_logs_it_once() {
         let d = tempfile::tempdir().unwrap();
         let (base, asked) = mailing_relay(true.into(), SENT);
@@ -3053,20 +3248,99 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let r = rooms(d.path());
         HostRoom::new(d.path(), room::new_room("P", NOWHERE, "r", "t", 0)).unwrap();
-        assert!(r.close("P", true).is_err());
+        assert!(r.close("P", true, &shares(d.path())).is_err());
         assert!(room::path(d.path(), "P").exists(), "the relay wasn't told");
         std::fs::write(room::path(d.path(), "P"), "{ torn").unwrap();
-        assert!(r.close("P", true).is_err());
+        assert!(r.close("P", true, &shares(d.path())).is_err());
         assert!(
             room::path(d.path(), "P").exists(),
             "a removed project's unreadable record waits"
         );
-        r.close("P", false).unwrap();
+        r.close("P", false, &shares(d.path())).unwrap();
         assert!(
             !room::path(d.path(), "P").exists(),
             "the host's confirmed forget"
         );
-        r.close("P", false).unwrap();
+        r.close("P", false, &shares(d.path())).unwrap();
+    }
+
+    fn shares(dir: &Path) -> crate::item_shares::Shares {
+        crate::item_shares::Shares::new(dir.to_path_buf())
+    }
+
+    #[test]
+    fn forgetting_an_unreadable_room_turns_off_its_item_links_first() {
+        use crate::item_shares::{Kind, Snapshot, Target, Visibility};
+        let d = tempfile::tempdir().unwrap();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let kept = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for (at, tcp) in l.incoming().enumerate() {
+                let mut tcp = tcp.unwrap();
+                let request = read_whole(&mut tcp);
+                // The link is made, then the first revoke fails and the second lands.
+                let status = ["201 Created", "503 Service Unavailable"]
+                    .get(at)
+                    .unwrap_or(&"204 No Content");
+                kept.lock().unwrap().push(request);
+                let reply = json_reply(status, "{}");
+                let _ = std::io::Write::write_all(&mut tcp, reply.as_bytes());
+            }
+        });
+        let mut r = rooms(d.path());
+        r.relay = base.clone();
+        r.token = Arc::new(|| Ok("fake-clerk-token".into()));
+        let room = room::new_room("P", &base, ROOM, "org_1", 0);
+        let task = Target {
+            kind: Kind::Task,
+            id: "task-1".into(),
+        };
+        let snapshot = Snapshot {
+            kind: task.kind,
+            id: task.id.clone(),
+            title: "One task".into(),
+            text: "Shared before the room's file broke.".into(),
+            who: Vec::new(),
+            preview: None,
+            host: None,
+            names: Vec::new(),
+            more: Default::default(),
+        };
+        let api = relay::Api::with_token(&room, Arc::clone(&r.token));
+        shares(d.path())
+            .create(
+                "P",
+                &task,
+                &snapshot,
+                Visibility::Anyone,
+                false,
+                &room,
+                &api,
+                &|| true,
+            )
+            .unwrap();
+        std::fs::create_dir_all(d.path().join("rooms")).unwrap();
+        std::fs::write(room::path(d.path(), "P"), "{ torn").unwrap();
+
+        assert!(r.close("P", false, &shares(d.path())).is_err());
+        assert!(
+            room::path(d.path(), "P").exists(),
+            "kept, so Forget can try again"
+        );
+        assert!(shares(d.path()).get("P", &task, &room).unwrap().is_some());
+
+        r.close("P", false, &shares(d.path())).unwrap();
+        assert!(!room::path(d.path(), "P").exists());
+        assert!(shares(d.path()).get("P", &task, &room).unwrap().is_none());
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 3);
+        assert!(asked[2].starts_with(&format!("DELETE /api/rooms/{ROOM}/shares/")));
+        assert!(asked[2].contains("Bearer fake-clerk-token"));
+        let (lines, _) = link_log(d.path());
+        let revoked = lines.iter().find(|l| l["action"] == "item_revoke").unwrap();
+        assert_eq!(revoked["undo"], FORGOT_ROOM);
     }
 
     #[test]
@@ -3116,7 +3390,7 @@ mod tests {
         r.start_saved(Arc::new(|_: &str| {}), Arc::new(|_: &str| {}));
         let (now, _, _) = r.live(&p.id).unwrap();
         assert!(Arc::ptr_eq(&first, &now));
-        r.close(&p.id, true).unwrap_err();
+        r.close(&p.id, true, &shares(d.path())).unwrap_err();
     }
 
     /// A relay that records whether anything connected to it.
@@ -3149,7 +3423,7 @@ mod tests {
             room::path(d.path(), "P").exists(),
             "kept until the host forgets it"
         );
-        r.close("P", false).unwrap();
+        r.close("P", false, &shares(d.path())).unwrap();
         assert!(!room::path(d.path(), "P").exists(), "the host's forget");
         assert!(untouched(&l), "the old relay was never called");
     }
@@ -3160,7 +3434,7 @@ mod tests {
         let (old, l) = old_relay();
         HostRoom::new(d.path(), room::new_room("GONE", &old, "r", "org_1", 0)).unwrap();
         let r = rooms(d.path());
-        r.close("GONE", true).unwrap();
+        r.close("GONE", true, &shares(d.path())).unwrap();
         assert!(!room::path(d.path(), "GONE").exists());
         HostRoom::new(d.path(), room::new_room("GONE", &old, "r", "org_1", 0)).unwrap();
         // At launch: the project list no longer has it.

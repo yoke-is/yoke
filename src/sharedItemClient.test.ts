@@ -2,6 +2,7 @@
 // The shared item page's own script, run on the page the relay serves: where its Open in app button
 // sits, and where it goes for each kind of reader.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { chatMarkdownCases, chatMarkdownShape } from "./chatMarkdownShape";
 
 // The relay inlines the script as text; here the page is built without it and the script run apart.
 vi.mock("../relay/src/shared-item-client.js", () => ({ default: "" }));
@@ -29,6 +30,8 @@ const calls: { url: string; method: string; token: string | null }[] = [];
 /** Every request the page made: where, how, and its body. */
 const requests: { url: string; method: string; body: string | undefined }[] = [];
 let linkKey: CryptoKey;
+/** The page the relay served, its scripts included. */
+let served = "";
 
 /** The snapshot the link holds, when a test shares something other than `item`. */
 let snapshot: Record<string, unknown> | null = null;
@@ -59,6 +62,9 @@ async function open(webApp = WEB) {
     return answer ? answer(token) : new Response(JSON.stringify({ sealed: seal }), { status: 200 });
   }));
   (globalThis as { __seal?: string }).__seal = seal;
+  // The relay puts the renderer ahead of the script; run apart, the script finds it as a global.
+  served = page;
+  (globalThis as { redactedParts?: unknown }).redactedParts = (await import("./redactedText")).redactedParts;
   await vi.importActual("../relay/src/shared-item-client.js");
 }
 
@@ -993,4 +999,79 @@ it("reads a heading with a long run of spaces at once, and takes off only its cl
   expect(performance.now() - started).toBeLessThan(2000);
   const headings = [...document.querySelectorAll("article .md-heading")].map((h) => h.textContent!.replace(/ +/g, " "));
   expect(headings).toEqual(["Plan", "C# notes", "x y"]);
+});
+
+const E0 = "\uE000", E1 = "\uE001";
+
+it.each(["floor", "full"])("draws what the host's Mac hid as blurs when the item says %s, with nothing under them", async (level) => {
+  snapshot = {
+    ...task, level, title: `Rotate ${E0}s24${E1} today`, project: `Acme ${E0}n8${E1}`, labels: [`ui`, `${E0}e12${E1}`],
+    text: `Mail ${E0}e12${E1} or call \`${E0}p16${E1}\`, see [${E0}n8${E1}'s notes](https://example.test/notes), and an unended ${E0}a4`,
+  };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article .redacted")).not.toBeNull());
+  const blurs = [...document.querySelectorAll<HTMLElement>(".redacted")].map((b) => [b.dataset.kind, b.getAttribute("aria-label"), b.textContent!.length]);
+  expect(blurs).toEqual([
+    ["n", "Hidden name", 8],
+    ["s", "Hidden key", 24],
+    ["e", "Hidden email", 12],
+    ["e", "Hidden email", 12],
+    ["p", "Hidden phone number", 16],
+    ["n", "Hidden name", 8],
+    ["a", "Hidden street address", 4],
+  ]);
+  expect(document.querySelector("article code .redacted")).not.toBeNull();
+  expect(document.querySelector("article a.md-link .redacted")).not.toBeNull();
+  expect(document.body.textContent).not.toMatch(/[\uE000\uE001]/);
+  expect(document.querySelector("h1")!.textContent).toBe(`Rotate ${"\u2007".repeat(24)} today`);
+});
+
+it("shows placeholder characters as they are in an item that hides nothing, so no one can forge a blur", async () => {
+  snapshot = { ...item, text: `Not hidden: ${E0}e12${E1}` };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article")!.textContent).toContain(`${E0}e12${E1}`));
+  expect(document.querySelector(".redacted")).toBeNull();
+});
+
+it("serves the app's own renderer ahead of the page's script", async () => {
+  await open();
+  const { redactedParts } = await import("./redactedText");
+  expect(served).toContain(`const redactedParts = ${redactedParts.toString()};`);
+});
+
+it.each(chatMarkdownCases)("draws the chat Markdown case '$name' as the app does, or as the case says the page differs", async (c) => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: c.text };
+  await open();
+  const article = document.querySelector("article")!;
+  await vi.waitFor(() => expect(chatMarkdownShape(article.children)).toEqual(c.sharedPage?.shape ?? c.shape));
+});
+
+it("links a bare https address without the punctuation after it, and leaves http and code alone", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: "Read https://yoke.is/docs/(intro). Not http://yoke.is or `https://yoke.is/x`, nor a.https://yoke.is." };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article a.md-link")).not.toBeNull());
+  const links = [...document.querySelectorAll<HTMLAnchorElement>("article a")];
+  expect(links.map(a => [a.textContent, a.getAttribute("href"), a.target, a.rel])).toEqual([
+    ["https://yoke.is/docs/(intro)", "https://yoke.is/docs/(intro)", "_blank", "noopener noreferrer"],
+  ]);
+  expect(document.querySelector("article p")!.textContent).toContain("(intro). Not http://yoke.is");
+});
+
+it("draws a table's header, rows and alignment, its cells' Markdown inline", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: "| Name | Count |\n|:---|---:|\n| **a** \\| b | 2 |\n| c |\nafter" };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article .markdown-table")).not.toBeNull());
+  const table = document.querySelector("article .markdown-table table")!;
+  const cells = (tag: string) => [...table.querySelectorAll(tag)].map(c => [c.textContent, c.className]);
+  expect(cells("th")).toEqual([["Name", "md-align-left"], ["Count", "md-align-right"]]);
+  expect(cells("td")).toEqual([["a | b", "md-align-left"], ["2", "md-align-right"], ["c", "md-align-left"], ["", "md-align-right"], ["after", "md-align-left"], ["", "md-align-right"]]);
+  expect(table.querySelector("td strong")!.textContent).toBe("a");
+});
+
+// A trim that rescans the address per bracket runs past the test's timeout here.
+it("trims a long run of brackets after a bare address, and never links one carrying a redaction", async () => {
+  snapshot = { ...item, kind: "message", id: "turn-1", text: `https://yoke.is/a${")".repeat(50_000)} and https://yoke.is/?k=\uE000s30\uE001` };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article a.md-link")).not.toBeNull());
+  expect([...document.querySelectorAll("article a")].map(a => a.getAttribute("href"))).toEqual(["https://yoke.is/a", "https://yoke.is/?k="]);
 });

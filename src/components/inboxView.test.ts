@@ -89,6 +89,9 @@ it("starts each project read up to now, so only what comes after shows; a questi
   const found = sections(el);
   expect(found["Needs you"]).toHaveLength(1);
   expect(found["Needs you"][0]).toContain("Deploy now?");
+  // Needs you starts open, and its heading can close it.
+  const needs = el.querySelector<HTMLElement>("section[aria-label='Needs you']")!;
+  expect([needs.classList.contains("collapsed"), needs.querySelector("h2 > .needs-toggle")?.getAttribute("aria-expanded")]).toEqual([false, "true"]);
   // Nothing new under Mentions or your threads, so neither section shows.
   expect(Object.keys(found)).toEqual(["Needs you", "Only you can do"]);
   // Until the host's name is read, mentions of them can't be found, and the Inbox says so.
@@ -655,6 +658,20 @@ it("a message from someone you invited waits under Requests to your agents, coun
   press(inboxView().querySelectorAll<HTMLElement>(".inbox-request")[1], "Deny").click();
   expect(room.answerHeld.mock.calls[1]).toEqual([wren, false]);
   await vi.waitFor(() => expect(inboxView().querySelector(".inbox-request [role=alert]")?.textContent).toBe("admit them first"));
+});
+
+it("an Owner's new agent waits under Requests to your agents as the agent to add, for Approve or Deny", async () => {
+  const { inboxView } = await import("./inboxView");
+  const mark = { project: { id: "p", name: "Yoke" }, held: { member: "m1", id: "a1", text: "Add a Codex agent called eng2", hire: { name: "eng2", backend: "codex" } }, who: "Mark", admitted: true };
+  room.held = [mark];
+  const row = inboxView().querySelector<HTMLElement>("section[aria-label='Requests to your agents'] .inbox-request")!;
+  expect(row.querySelector(".inbox-who")!.textContent).toBe("Mark → a new agent");
+  expect(row.querySelector(".inbox-request-text")!.textContent).toBe("Add a Codex agent called eng2. It would run on your Mac and your agent login.");
+  const press = (label: string) => [...row.querySelectorAll("button")].find((b) => b.textContent === label)!;
+  expect(press("Approve").title).toBe("Start eng2 on your Mac and your agent login now, in Yoke");
+  expect(press("Deny").title).toBe("Don't add it; Mark is told you declined it");
+  press("Approve").click();
+  expect(room.answerHeld.mock.calls).toEqual([[mark, true]]);
 });
 
 it("counts and lists a held request beside what only you can do and the tasks that need you", async () => {

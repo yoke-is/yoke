@@ -337,7 +337,7 @@ describe("health", () => {
   it("names the service and its room protocol, without sign-in", async () => {
     const res = await SELF.fetch(`${BASE}/api/health`);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ service: "yoke-relay", protocol: 2 });
+    expect(await res.json()).toEqual({ service: "yoke-relay", protocol: 2, commit: null });
     expect((await SELF.fetch(`${BASE}/api/health`, { method: "POST" })).status).toBe(405);
   });
 });
@@ -670,14 +670,16 @@ describe("invites", () => {
     const plain = await made();
     const viewer = await made({ role: "viewer" });
     const owner = await made({ role: "owner" });
-    expect([plain.role, viewer.role, owner.role]).toEqual(["collaborator", "viewer", "owner"]);
-    const [ada, bob, cy] = [seat(r.org, "Ada"), seat(r.org, "Bob"), seat(r.org, "Cy")];
+    const lead = await made({ role: "lead" });
+    expect([plain.role, viewer.role, owner.role, lead.role]).toEqual(["collaborator", "viewer", "owner", "lead"]);
+    const [ada, bob, cy, dee] = [seat(r.org, "Ada"), seat(r.org, "Bob"), seat(r.org, "Cy"), seat(r.org, "Dee")];
     expect((await redeem(r.room, plain.secret, await token(ada))).status).toBe(201);
     expect((await redeem(r.room, viewer.secret, await token(bob))).status).toBe(201);
     // A redeemer can't pick their own role.
     expect((await redeem(r.room, owner.secret, await token(cy), { role: "viewer" })).status).toBe(201);
+    expect((await redeem(r.room, lead.secret, await token(dee), { role: "owner" })).status).toBe(201);
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
-    expect(Object.fromEntries(members.map((m: Msg) => [m.id, m.role]))).toEqual({ [ada]: "collaborator", [bob]: "viewer", [cy]: "owner" });
+    expect(Object.fromEntries(members.map((m: Msg) => [m.id, m.role]))).toEqual({ [ada]: "collaborator", [bob]: "viewer", [cy]: "owner", [dee]: "lead" });
   });
 
   it("a member who redeems a second invite takes its role, and the host is told which invite they came through", async () => {
@@ -747,6 +749,13 @@ describe("invites", () => {
     expect(await (await redeem(r.room, await make("collaborator", false), tok)).json()).toMatchObject({ role: "collaborator", admitted: false });
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(members.map((m: Msg) => [m.role, m.admitted])).toEqual([["collaborator", false]]);
+    // Team lead sits between Collaborator and Owner: up from Collaborator waits, down to it doesn't.
+    const bo = await token(seat(r.org, "Bo"));
+    expect(await (await redeem(r.room, await make("collaborator", true), bo)).json()).toMatchObject({ role: "collaborator", admitted: true });
+    expect(await (await redeem(r.room, await make("lead", false), bo)).json()).toMatchObject({ role: "lead", admitted: false });
+    const cy = await token(seat(r.org, "Cy"));
+    expect(await (await redeem(r.room, await make("owner", true), cy)).json()).toMatchObject({ role: "owner", admitted: true });
+    expect(await (await redeem(r.room, await make("lead", false), cy)).json()).toMatchObject({ role: "lead", admitted: true });
   });
 
   it("someone the host removed comes back through a reusable link they hold, marked returning until the host's app admits them", async () => {
@@ -952,13 +961,13 @@ describe("room item shares", () => {
   const refreshed = "B".repeat(40);
   const path = (r: Room_, share = id) => `/api/rooms/${r.room}/shares/${share}`;
   const publish = (r: Room_, visibility: "anyone" | "members") =>
-    call(path(r), { token: r.hostToken, body: { visibility, sealed } });
+    call(path(r), { token: r.hostToken, body: { visibility, level: "floor", sealed } });
 
   it("publishes only the selected sealed item and removes it immediately without reusing its id", async () => {
     const r = await createRoom();
     expect((await publish(r, "anyone")).status).toBe(201);
     const other = "b".repeat(32);
-    expect((await call(path(r, other), { token: r.hostToken, body: { visibility: "anyone", sealed: refreshed } })).status).toBe(201);
+    expect((await call(path(r, other), { token: r.hostToken, body: { visibility: "anyone", level: "floor", sealed: refreshed } })).status).toBe(201);
     const shared = await call(path(r), { method: "GET" });
     expect(shared.status).toBe(200);
     expect(shared.headers.get("cache-control")).toBe("no-store");
@@ -976,7 +985,7 @@ describe("room item shares", () => {
     // A revoke may arrive before the first create.
     const unseen = path(r, "c".repeat(32));
     expect((await call(unseen, { method: "DELETE", token: r.hostToken })).status).toBe(204);
-    expect((await call(unseen, { token: r.hostToken, body: { visibility: "anyone", sealed } })).status).toBe(409);
+    expect((await call(unseen, { token: r.hostToken, body: { visibility: "anyone", level: "floor", sealed } })).status).toBe(409);
   });
 
   it("requires current project membership, with a same-origin browser session only on reads", async () => {
@@ -1030,13 +1039,34 @@ describe("room item shares", () => {
     expect((await publish(r, "members")).status).toBe(201);
     const mutation = (method: string, body: unknown) => call(path(r), { method, token: r.hostToken, body });
     expect((await mutation("PUT", { sealed: refreshed, visibility: "anyone" })).status).toBe(400);
-    expect((await mutation("PUT", { sealed: refreshed })).status).toBe(204);
+    expect((await mutation("PUT", { sealed: refreshed, level: "none" })).status).toBe(204);
     expect((await call(path(r), { method: "GET" })).status).toBe(401);
     expect(await (await call(path(r), { method: "GET", token: r.hostToken })).json()).toEqual({ sealed: refreshed, member: true });
+    // Nothing hidden yet: the members' text can't go to anyone.
+    expect((await mutation("PATCH", { visibility: "anyone" })).status).toBe(409);
+    expect((await call(path(r), { method: "GET" })).status).toBe(401);
+    expect((await mutation("PUT", { sealed, level: "full" })).status).toBe(204);
     expect((await mutation("PATCH", { visibility: "anyone" })).status).toBe(204);
-    expect(await (await call(path(r), { method: "GET" })).json()).toEqual({ sealed: refreshed });
+    expect(await (await call(path(r), { method: "GET" })).json()).toEqual({ sealed });
+    // Shown to anyone, a refresh must hide at least the floor; an older Mac names no level.
+    for (const level of [undefined, "none"]) {
+      expect((await mutation("PUT", { sealed: refreshed, level })).status, String(level)).toBe(409);
+    }
+    expect((await mutation("PUT", { sealed: refreshed, level: "secret" })).status).toBe(400);
+    expect((await mutation("PATCH", { visibility: "members", level: "full" })).status).toBe(400);
+    expect(await (await call(path(r), { method: "GET" })).json()).toEqual({ sealed });
     expect((await mutation("PATCH", { visibility: "members" })).status).toBe(204);
     expect((await call(path(r), { method: "GET" })).status).toBe(401);
+    expect((await mutation("PUT", { sealed: refreshed, level: "none" })).status).toBe(204);
+  });
+
+  it("refuses a link for anyone that hides nothing, or that an older Mac made without saying", async () => {
+    const r = await createRoom();
+    for (const body of [{ visibility: "anyone", sealed }, { visibility: "anyone", level: "none", sealed }]) {
+      expect((await call(path(r), { token: r.hostToken, body })).status, JSON.stringify(body)).toBe(409);
+    }
+    expect((await call(path(r), { method: "GET" })).status).toBe(404);
+    expect((await call(path(r), { token: r.hostToken, body: { visibility: "members", sealed } })).status).toBe(201);
   });
 
   it.each([
@@ -1068,14 +1098,14 @@ describe("room item shares", () => {
     const r = await createRoom();
     for (const body of [
       { visibility: "public", sealed },
-      { visibility: "anyone", sealed: "A".repeat(37) },
-      { visibility: "anyone", sealed: sealed.slice(1) + "\n" },
-      { visibility: "anyone", sealed, plaintext: "example" },
+      { visibility: "anyone", level: "floor", sealed: "A".repeat(37) },
+      { visibility: "anyone", level: "floor", sealed: sealed.slice(1) + "\n" },
+      { visibility: "anyone", level: "floor", sealed, plaintext: "example" },
     ]) {
       expect((await call(path(r), { token: r.hostToken, body })).status).toBe(400);
     }
-    expect((await call(path(r), { token: r.hostToken, body: { visibility: "anyone", sealed: "A".repeat(256 * 1024) } })).status).toBe(413);
-    expect((await call(path(r, id.toUpperCase()), { token: r.hostToken, body: { visibility: "anyone", sealed } })).status).toBe(404);
+    expect((await call(path(r), { token: r.hostToken, body: { visibility: "anyone", level: "floor", sealed: "A".repeat(256 * 1024) } })).status).toBe(413);
+    expect((await call(path(r, id.toUpperCase()), { token: r.hostToken, body: { visibility: "anyone", level: "floor", sealed } })).status).toBe(404);
     const control = await createControlRoom();
     expect((await publish(control, "anyone")).status).toBe(404);
   });
@@ -1086,7 +1116,7 @@ describe("item share card previews", () => {
   const sealed = "A".repeat(40);
   const path = (r: Room_) => `/api/rooms/${r.room}/shares/${id}`;
   const preview = { name: "Dragon", text: "Ship the release notes before the demo, and keep [hidden] out of them." };
-  const publish = (r: Room_, body: unknown = { visibility: "anyone", sealed, preview }) => call(path(r), { token: r.hostToken, body });
+  const publish = (r: Room_, body: unknown = { visibility: "anyone", level: "floor", sealed, preview }) => call(path(r), { token: r.hostToken, body });
   const head = async (r: Room_) => {
     const page = await SELF.fetch(`${BASE}/s/${r.room}/${id}`);
     expect(page.status).toBe(200);
@@ -1109,7 +1139,7 @@ describe("item share card previews", () => {
 
   it("keeps the generic card for a link made without one, such as a task's", async () => {
     const r = await createRoom();
-    expect((await publish(r, { visibility: "anyone", sealed })).status).toBe(201);
+    expect((await publish(r, { visibility: "anyone", level: "floor", sealed })).status).toBe(201);
     expect(await stored(r)).toBeNull();
     expect(await head(r)).toContain('<meta property="og:title" content="Shared with you on Yoke">');
   });
@@ -1127,7 +1157,7 @@ describe("item share card previews", () => {
   it("keeps the preview when the host refreshes the sealed item or changes who can read it", async () => {
     const r = await createRoom();
     expect((await publish(r)).status).toBe(201);
-    expect((await call(path(r), { method: "PUT", token: r.hostToken, body: { sealed: "B".repeat(40) } })).status).toBe(204);
+    expect((await call(path(r), { method: "PUT", token: r.hostToken, body: { sealed: "B".repeat(40), level: "full" } })).status).toBe(204);
     expect((await call(path(r), { method: "PATCH", token: r.hostToken, body: { visibility: "members" } })).status).toBe(204);
     expect(JSON.parse((await stored(r))!)).toEqual(preview);
     expect((await call(path(r), { method: "PUT", token: r.hostToken, body: { sealed, preview } })).status, "set only with the link").toBe(400);
@@ -1137,7 +1167,7 @@ describe("item share card previews", () => {
   it("escapes what it shows", async () => {
     const r = await createRoom();
     const odd = { name: 'Al "x" <b>', text: `"><script>alert(1)</script> & '` };
-    expect((await publish(r, { visibility: "anyone", sealed, preview: odd })).status).toBe(201);
+    expect((await publish(r, { visibility: "anyone", level: "floor", sealed, preview: odd })).status).toBe(201);
     const shown = await head(r);
     expect(shown).not.toContain("<script>alert");
     expect(shown).toContain('content="Message from Al &quot;x&quot; &lt;b&gt;"');
@@ -1147,7 +1177,7 @@ describe("item share card previews", () => {
   it("gives a room made before previews its column, keeping its links", async () => {
     const r = await createRoom();
     const older = "e".repeat(32);
-    expect((await call(`/api/rooms/${r.room}/shares/${older}`, { token: r.hostToken, body: { visibility: "anyone", sealed } })).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/shares/${older}`, { token: r.hostToken, body: { visibility: "anyone", level: "floor", sealed } })).status).toBe(201);
     await runInDurableObject(stub(r.room), (relay: Room, state) => {
       state.storage.sql.exec("ALTER TABLE item_shares DROP COLUMN preview");
       (relay as unknown as { upgrade(): void }).upgrade();
@@ -1174,12 +1204,12 @@ describe("item share card previews", () => {
       [preview.name, preview.text],
       null,
     ]) {
-      expect((await publish(r, { visibility: "anyone", sealed, preview: bad })).status, JSON.stringify(bad)).toBe(400);
+      expect((await publish(r, { visibility: "anyone", level: "floor", sealed, preview: bad })).status, JSON.stringify(bad)).toBe(400);
     }
-    expect((await publish(r, { visibility: "anyone", sealed, preview, extra: 1 })).status).toBe(400);
-    expect((await call(path(r), { token: g.token, body: { visibility: "anyone", sealed, preview } })).status).toBe(403);
+    expect((await publish(r, { visibility: "anyone", level: "floor", sealed, preview, extra: 1 })).status).toBe(400);
+    expect((await call(path(r), { token: g.token, body: { visibility: "anyone", level: "floor", sealed, preview } })).status).toBe(403);
     const long = { ...preview, text: "é".repeat(140) };
-    expect((await publish(r, { visibility: "anyone", sealed, preview: long })).status, "140 characters, not bytes").toBe(201);
+    expect((await publish(r, { visibility: "anyone", level: "floor", sealed, preview: long })).status, "140 characters, not bytes").toBe(201);
     expect(JSON.parse((await stored(r))!)).toEqual(long);
   });
 });
@@ -2170,7 +2200,7 @@ describe("sockets", () => {
     const host = await authed(room, hostToken, 1);
     const ac = await authed(room, a.token, 1);
     const b = await guest(r, { admit: false, name: "Bo" });
-    expect(await host.next()).toEqual({ v: 1, seq: 2, from: "relay", type: "member", body: "", member: b.member, name: "Bo Lovelace", email: "bo@example.com", role: "collaborator", invite: expect.any(String) });
+    expect(await host.next()).toEqual({ v: 1, seq: 2, from: "relay", type: "member", body: "", member: b.member, name: "Bo Lovelace", email: "bo@example.com", role: "collaborator", invite: expect.any(String), by: "link" });
     await ac.quiet();
   });
 
@@ -2221,6 +2251,32 @@ describe("sockets", () => {
     await recheck();
     await host.quiet();
     await ac.quiet();
+  });
+
+  it("asks Clerk again at once when a member says their profile changed, and tells the host before anything they send after", async () => {
+    const r = await createRoom();
+    const ada = await guest(r, { access: "viewer" });
+    const host = await authed(r.room, r.hostToken, 1);
+    const ac = await authed(r.room, ada.token, 1);
+    await host.quiet();
+    // Their name changes in Clerk while the room's copy is still fresh.
+    clerk.orgs.get(r.org)!.get(ada.member)!.first = "ADA";
+    const told = await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token });
+    expect(told.status).toBe(204);
+    const about = { v: 1, from: "relay", type: "member", body: "", member: ada.member, email: "ada@example.com", role: "viewer" };
+    expect(await host.next()).toMatchObject({ ...about, name: "ADA Lovelace" });
+    // Nothing changed since: nothing more to tell.
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token })).status).toBe(204);
+    await host.quiet();
+    // A second change straight after, as a photo saved after a name: told too.
+    clerk.orgs.get(r.org)!.get(ada.member)!.photo = "https://img.clerk.com/ada";
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: ada.token })).status).toBe(204);
+    expect(await host.next()).toMatchObject({ ...about, name: "ADA Lovelace", photo: "https://img.clerk.com/ada" });
+    await ac.quiet();
+    // Only someone in the room can ask.
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST" })).status).toBe(401);
+    const stranger = await token("user_stranger");
+    expect((await call(`/api/rooms/${r.room}/profile-changed`, { method: "POST", token: stranger })).status).toBe(403);
   });
 
   it("says nothing of a changed name when the person isn't in the room: its host, or someone removed while Clerk was asked", async () => {
@@ -3474,7 +3530,7 @@ describe("asking to join a project from a shared item", () => {
     const made = await call("/api/rooms", { token: hostToken, body: { org, guest_scope: "project" }, from: `198.18.9.${++ip % 250}` });
     expect(made.status).toBe(201);
     const r = { room: (await made.json() as Msg).room as string, org, host, hostToken };
-    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: hostToken, body: { visibility: "anyone", sealed: "A".repeat(40) } })).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: hostToken, body: { visibility: "anyone", level: "floor", sealed: "A".repeat(40) } })).status).toBe(201);
     return r;
   }
   // A fresh client address per ask keeps the real per-address limit out of the way.
@@ -3612,7 +3668,7 @@ describe("asking to join a project from a shared item", () => {
 
   it("in a team room, only the team's people may ask", async () => {
     const r = await createRoom();
-    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: r.hostToken, body: { visibility: "anyone", sealed: "A".repeat(40) } })).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: r.hostToken, body: { visibility: "anyone", level: "floor", sealed: "A".repeat(40) } })).status).toBe(201);
     const outsider = await stranger();
     expect((await ask(r, outsider.token)).status).toBe(403);
     const teammate = await token(seat(r.org, "Tess"));
@@ -3699,7 +3755,7 @@ describe("replying from a shared item page", () => {
     call(`/api/rooms/${r.room}/shares/${item}/reply`, { token: tok, body });
   async function shared(visibility: "anyone" | "members" = "anyone") {
     const r = await createRoom();
-    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: r.hostToken, body: { visibility, sealed: "A".repeat(40) } })).status).toBe(201);
+    expect((await call(`/api/rooms/${r.room}/shares/${share}`, { token: r.hostToken, body: { visibility, level: "floor", sealed: "A".repeat(40) } })).status).toBe(201);
     return r;
   }
   /** A socket signed in, past what the room replays to it. The host's is an app that reads page replies,

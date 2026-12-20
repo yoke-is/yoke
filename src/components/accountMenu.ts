@@ -11,6 +11,7 @@ import { icon, iconButton } from "./icons";
 import { updateMenuItems, updateReady } from "./versionLabel";
 import { menuFocusKey } from "./menuFocus";
 import { browserGuest } from "../platform";
+import { askForNotifications, mayAskForNotifications } from "../web/attention";
 
 let open = false;
 /** The signed-in header's own actions (Remove this Mac, Delete account), folded until it is clicked. */
@@ -99,6 +100,8 @@ function menu(p: Person | null): HTMLElement {
     p ? item("Edit profile", then(openProfile)) : null,
     // Settings (bots, tool paths) are the host's (D9).
     state.role === "guest" ? null : item("Settings", then(() => setMode({ kind: "settings" }))),
+    // The browser's banners need the person's yes, which the browser asks only from a click.
+    browserGuest && mayAskForNotifications() ? item("Turn on notifications", then(() => void askForNotifications().then(render))) : null,
     item("Help", then(openHelp)),
     p ? item("Sign out", then(() => void (browserGuest ? call("auth_sign_out") : signOut()))) : null,
     updates.length ? h("hr", { role: "separator" }) : null,

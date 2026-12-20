@@ -4,7 +4,8 @@
 
 /** A refusal a client is told: its code and HTTP status. */
 export class Refused extends Error {
-  constructor(readonly code: string, readonly status: number) {
+  /** `task`: which of the tasks sent was refused, or the key of which memory. */
+  constructor(readonly code: string, readonly status: number, readonly task?: string) {
     super(code);
   }
 }
@@ -18,7 +19,7 @@ export interface Event {
   by: string;
   agent?: string;
   kind: string;
-  /** What the event is about: a task's id, or the channel's for what happens in one. */
+  /** What the event is about: a task's id, a memory's key, or the channel's for what happens in one. */
   ref: string;
   data: Record<string, unknown>;
 }
@@ -35,7 +36,8 @@ export interface Answer { status: number; body: unknown }
 export interface LogEnv {
   /** Days a request's id is remembered, so sending it again doesn't run it twice. */
   PROJECT_ID_DAYS?: string;
-  /** Days a request to an agent waits to be taken before it expires. */
+  /** Days a request to an agent waits to be taken before it expires, and has once taken to be done
+   *  before it ends unconfirmed. */
   PROJECT_REQUEST_DAYS?: string;
 }
 
@@ -62,18 +64,20 @@ export function days(setting: string | undefined, fallback: number): number {
   return (setting && Number.isFinite(n) && n > 0 ? n : fallback) * DAY_MS;
 }
 
-/** How long a request waits and how long ids are kept, in ms. Ids are always kept longer: were one
- *  forgotten first, a late resend would run a request that had already expired. */
+/** How long a request waits and how long ids are kept, in ms. A request lives at most twice the wait
+ *  (waiting, then taken), and its id is kept at least that long: were one forgotten first, a late
+ *  resend would run a request that had already expired or may have run. */
 export function limits(env: LogEnv): { wait: number; ids: number } {
   const wait = days(env.PROJECT_REQUEST_DAYS, REQUEST_DAYS);
   const ids = days(env.PROJECT_ID_DAYS, ID_DAYS);
-  return { wait, ids: ids > wait ? ids : 2 * wait };
+  return { wait, ids: ids > 2 * wait ? ids : 2 * wait };
 }
 
 /** Where a request to an agent is. It waits until the agent's owner's Mac takes it, or it expires or is
- *  cancelled. `unconfirmed`: taken by someone since removed, so nobody can say whether it ran. */
+ *  cancelled. `unconfirmed`: taken by someone since removed, or taken and not done within the wait,
+ *  so nobody can say whether it ran. */
 export type RequestState = "waiting" | "taken" | "done" | "cancelled" | "expired" | "unconfirmed";
-type RequestRow = { id: string; seq: number; channel: string; by: string; member: string; agent: string; at: number; state: RequestState; reason: string | null };
+type RequestRow = { id: string; seq: number; channel: string; by: string; member: string; agent: string; at: number; taken: number | null; state: RequestState; reason: string | null };
 
 type Fields = Record<string, unknown>;
 const text = (max: number, min = 0) => (v: unknown) => typeof v === "string" && v.length <= max && v.trim().length >= min;
@@ -84,7 +88,8 @@ const list = (max: number, ok: (v: unknown) => boolean) => (v: unknown) => Array
 const REQUEST_ID = matches(/^[A-Za-z0-9_-]{16,64}$/);
 const TASK_ID = matches(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/);
 const WORD = matches(/^[a-z][a-z_-]{0,31}$/);
-const TIME = (v: unknown) => typeof v === "string" && v.length <= 40 && Number.isFinite(Date.parse(v));
+/** UTC to the second, as bd writes it: bd rounds anything finer, and its copy would then read as changed. */
+const TIME = (v: unknown) => typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(v) && Number.isFinite(Date.parse(v));
 const NAME = text(100, 1);
 const MEMBER = matches(/^user_\w+$/);
 /** The author of what the server does by itself. No one signs in as it. */
@@ -100,22 +105,36 @@ const TASK_FIELDS: Record<string, (v: unknown) => boolean> = {
   assignee: orNull(NAME),
   labels: list(50, NAME),
   parent: orNull(TASK_ID),
-  dependencies: list(200, (d) => !!d && typeof d === "object" && Object.keys(d).length === 2 && TASK_ID((d as Fields).depends_on_id) && WORD((d as Fields).type)),
+  // `parent` alone says which epic a task is in.
+  dependencies: list(200, (d) => !!d && typeof d === "object" && Object.keys(d).length === 2 && TASK_ID((d as Fields).depends_on_id) && WORD((d as Fields).type) && (d as Fields).type !== "parent-child"),
+  design: text(TEXT_MAX),
+  notes: text(TEXT_MAX),
+  acceptance_criteria: text(TEXT_MAX),
+  external_ref: orNull(text(500)),
+  due_at: orNull(TIME),
   close_reason: orNull(text(TEXT_MAX)),
   defer_until: orNull(TIME),
-  rank: orNull((v) => Number.isInteger(v) && (v as number) >= 1),
+  metadata: (v) => !!v && typeof v === "object" && !Array.isArray(v) && JSON.stringify(v).length <= 16 * 1024,
 };
 /** What only an import may set: the server writes these itself otherwise. */
 const HISTORY_FIELDS: typeof TASK_FIELDS = {
   created_at: TIME,
   created_by: orNull(NAME),
   updated_at: TIME,
+  started_at: orNull(TIME),
   closed_at: orNull(TIME),
 };
+/** Trackers hold comments with pictures written into them, so an old one may be longer than a new one. */
+const OLD_COMMENT: typeof TASK_FIELDS = { author: text(100), text: text(1024 * 1024), created_at: TIME };
 const CHANNEL_FIELDS: typeof TASK_FIELDS = {
   name: text(40, 1),
   agents: orNull(list(50, NAME)),
   people: orNull(list(200, MEMBER)),
+};
+/** What agents are to remember about the project. The limits are within bd's own, whose copy must take every one. */
+const MEMORY_FIELDS: typeof TASK_FIELDS = {
+  key: (v) => text(200, 1)(v) && !/\p{Cc}/u.test(v as string),
+  text: (v) => text(TEXT_MAX, 1)(v) && new TextEncoder().encode(v as string).length < TEXT_MAX,
 };
 /** Events that belong to a channel, named in `ref`: only its readers see them. */
 const IN_CHANNEL = new Set(["channel", "message", "request"]);
@@ -129,6 +148,30 @@ function checked(body: Fields, allowed: typeof TASK_FIELDS): Fields {
   return body;
 }
 
+/** Everything the log keeps. Each table it makes is made here, so erasing the log drops every one. */
+export const LOG_SCHEMA = `
+    CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, agent TEXT, kind TEXT NOT NULL, ref TEXT NOT NULL, data TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS events_by_ref ON events (kind, ref, seq);
+    CREATE TABLE IF NOT EXISTS request_ids (id TEXT PRIMARY KEY, by TEXT NOT NULL, at INTEGER NOT NULL, answer TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS request_ids_by_time ON request_ids (at);
+    CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, task TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS import_tasks (id TEXT PRIMARY KEY, task TEXT NOT NULL, comments INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS memories (key TEXT PRIMARY KEY, seq INTEGER NOT NULL, text TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS import_memories (key TEXT PRIMARY KEY, text TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS import_run (id TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT NOT NULL, agents TEXT, people TEXT);
+    CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT, taken INTEGER);
+    CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
+`;
+
+/** The tables `LOG_SCHEMA` makes. */
+export const logTables = () => [...LOG_SCHEMA.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?(\w+)/gi)].map((m) => m[1]);
+
+/** Erases a project's log: every table its schema makes goes, and the room's own tables stay. */
+export function eraseLog(sql: SqlStorage) {
+  for (const table of logTables()) sql.exec(`DROP TABLE IF EXISTS "${table}"`);
+}
+
 export class ProjectLog {
   private sql: SqlStorage;
   /** Events of the write under way, told to clients once it is stored. */
@@ -137,16 +180,22 @@ export class ProjectLog {
   /** `host` is the project's creator, who reads every channel. */
   constructor(private storage: DurableObjectStorage, private env: LogEnv, private host: string, private publish: (event: Event) => void) {
     this.sql = storage.sql;
-    this.sql.exec(`
-      CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, agent TEXT, kind TEXT NOT NULL, ref TEXT NOT NULL, data TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS events_by_ref ON events (kind, ref, seq);
-      CREATE TABLE IF NOT EXISTS request_ids (id TEXT PRIMARY KEY, by TEXT NOT NULL, at INTEGER NOT NULL, answer TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS request_ids_by_time ON request_ids (at);
-      CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, task TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT NOT NULL, agents TEXT, people TEXT);
-      CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT);
-      CREATE INDEX IF NOT EXISTS requests_by_state ON requests (state, at);
-    `);
+    this.sql.exec(LOG_SCHEMA);
+    // When it was taken. A project log made before the column gets it, and what it holds taken has
+    // the whole wait from now, since when it was taken wasn't kept.
+    // Asked of the column itself, as room.ts does, since this runs on every wake.
+    let has = true;
+    try {
+      this.sql.exec("SELECT taken FROM requests LIMIT 0");
+    } catch {
+      has = false;
+    }
+    if (!has) {
+      storage.transactionSync(() => {
+        this.sql.exec("ALTER TABLE requests ADD COLUMN taken INTEGER");
+        this.sql.exec("UPDATE requests SET taken = ? WHERE state = 'taken'", Date.now());
+      });
+    }
   }
 
   /** The number of the newest event. */
@@ -161,7 +210,8 @@ export class ProjectLog {
     const now = Date.now();
     const forgotten = now - limits(this.env).ids;
     this.sql.exec("DELETE FROM request_ids WHERE at <= ?", forgotten);
-    this.sql.exec("DELETE FROM requests WHERE at <= ? AND state NOT IN ('waiting', 'taken')", forgotten);
+    // A settled request stays listed as long after its take as one never taken does after its send.
+    this.sql.exec("DELETE FROM requests WHERE coalesce(taken, at) <= ? AND state NOT IN ('waiting', 'taken')", forgotten);
     const prior = this.sql.exec<{ by: string; answer: string }>("SELECT by, answer FROM request_ids WHERE id = ?", id as string).toArray()[0];
     if (prior) {
       if (prior.by !== author.user) throw new Refused("id_used", 409);
@@ -268,10 +318,11 @@ export class ProjectLog {
       .exec<RequestRow & { message: string }>("SELECT r.*, e.data AS message FROM requests r JOIN events e USING (seq) WHERE r.by = ?1 OR r.member = ?1 ORDER BY r.seq", user)
       .toArray()
       .filter((r) => sees({ kind: "request", ref: r.channel } as Event))
-      .map(({ message, reason, member, agent, ...r }) => ({ ...r, to: { member, agent }, text: JSON.parse(message).text, ...(reason && { reason }), ...(r.state === "waiting" && { expires: r.at + wait }) }));
+      .map(({ message, reason, member, agent, taken: _taken, ...r }) => ({ ...r, to: { member, agent }, text: JSON.parse(message).text, ...(reason && { reason }), ...(r.state === "waiting" && { expires: r.at + wait }) }));
   }
 
   private settle(author: Author, r: RequestRow, state: RequestState, reason?: string): number {
+    if (state === "taken") this.sql.exec("UPDATE requests SET taken = ? WHERE id = ?", Date.now(), r.id);
     this.sql.exec("UPDATE requests SET state = ?, reason = ? WHERE id = ?", state, reason ?? null, r.id);
     return this.append(author, "request", r.channel, { id: r.id, state, ...(reason && { reason }) });
   }
@@ -300,15 +351,19 @@ export class ProjectLog {
     return { status: 200, body: { expired: waiting.map((r) => r.id) } };
   }
 
-  /** Expires what has waited too long. */
+  /** Expires what has waited too long, and ends as unconfirmed what was taken as long ago and
+   *  never done: its Mac may have stopped before saying so. Neither is ever sent again. */
   expire(now: number) {
-    const late = this.each("state = 'waiting' AND at <= ?", now - limits(this.env).wait);
-    if (late.length) this.commit(() => late.forEach((r) => this.settle(SERVER, r, "expired", "time")));
+    const since = now - limits(this.env).wait;
+    const late = this.each("(state = 'waiting' AND at <= ?1) OR (state = 'taken' AND coalesce(taken, at) <= ?1)", since);
+    if (late.length) this.commit(() => late.forEach((r) => this.settle(SERVER, r, r.state === "taken" ? "unconfirmed" : "expired", "time")));
   }
 
-  /** When the oldest waiting request expires, or Infinity. */
+  /** When the oldest waiting or taken request runs out of time, or Infinity. */
   due(): number {
-    const { at } = this.sql.exec<{ at: number | null }>("SELECT min(at) AS at FROM requests WHERE state = 'waiting'").one();
+    const { at } = this.sql
+      .exec<{ at: number | null }>("SELECT min(CASE state WHEN 'taken' THEN coalesce(taken, at) ELSE at END) AS at FROM requests WHERE state IN ('waiting', 'taken')")
+      .one();
     return at === null ? Infinity : at + limits(this.env).wait;
   }
 
@@ -369,10 +424,15 @@ export class ProjectLog {
     return this.sql.exec<{ seq: number; task: string }>("SELECT seq, task FROM tasks ORDER BY rowid").toArray().map(taskOf);
   }
 
-  /** A task with its comments, which live only in the log. */
-  task(id: string): { task: Fields; comments: Event[] } {
-    const comments = this.sql.exec<Row>("SELECT * FROM events WHERE kind = 'comment' AND ref = ? ORDER BY seq", id).toArray().map(eventOf);
-    return { task: this.read(id), comments };
+  /** How many comments each task that has any has. */
+  commentCounts(): Record<string, number> {
+    return Object.fromEntries(this.sql.exec<{ ref: string; n: number }>("SELECT ref, count(*) AS n FROM events WHERE kind = 'comment' GROUP BY ref").toArray().map((r) => [r.ref, r.n]));
+  }
+
+  /** A task with its changes and comments, which live only in the log. */
+  task(id: string): { task: Fields; changes: Event[]; comments: Event[] } {
+    const about = (kind: string) => this.sql.exec<Row>("SELECT * FROM events WHERE kind = ? AND ref = ? ORDER BY seq", kind, id).toArray().map(eventOf);
+    return { task: this.read(id), changes: about("task"), comments: about("comment") };
   }
 
   private read(id: string): Fields & { seq: number } {
@@ -390,10 +450,11 @@ export class ProjectLog {
   createTask(author: Author, body: Fields): Answer {
     const fields = checked(body, TASK_FIELDS);
     if (fields.title === undefined) throw new Refused("bad_title", 400);
-    const now = new Date().toISOString();
+    const now = time();
     const id = `t-${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`;
     const task: Fields = { id, ...NEW_TASK, ...fields, created_at: now, created_by: author.agent ?? author.user, updated_at: now };
     if (task.status === "closed") task.closed_at = now;
+    if (task.status === "in_progress") task.started_at = now;
     return { status: 201, body: this.write(author, id, task, task) };
   }
 
@@ -404,11 +465,12 @@ export class ProjectLog {
     if (if_seq !== undefined && if_seq !== seq) throw new Refused("changed", 409);
     const changes = { ...checked(body, TASK_FIELDS) };
     if (!Object.keys(changes).length) throw new Refused("no_change", 400);
-    const now = new Date().toISOString();
+    const now = time();
     changes.updated_at = now;
     if (changes.status !== undefined && (changes.status === "closed") !== (task.status === "closed")) {
       changes.closed_at = changes.status === "closed" ? now : null;
     }
+    if (changes.status === "in_progress" && !task.started_at) changes.started_at = now;
     return { status: 200, body: this.write(author, id, { ...task, ...changes }, changes) };
   }
 
@@ -419,32 +481,104 @@ export class ProjectLog {
     return { status: 201, body: { id: task, seq: this.append(author, "comment", task, data) } };
   }
 
-  /** Takes tasks, with their comments, from where the project kept them before. One already here is
-   *  left as it is and named in `skipped`. */
-  importTasks(author: Author, tasks: unknown): Answer {
-    if (!Array.isArray(tasks) || tasks.length > IMPORT_MAX) throw new Refused("bad_tasks", 400);
-    const skipped: string[] = [];
+  memories(): { key: string; seq: number; text: string }[] {
+    return this.sql.exec<{ key: string; seq: number; text: string }>("SELECT key, seq, text FROM memories ORDER BY key").toArray();
+  }
+
+  /** Saves a memory, in place of the one its key had. A null text forgets it. */
+  remember(author: Author, body: Fields): Answer {
+    const { key, text } = checked(body, { ...MEMORY_FIELDS, text: orNull(MEMORY_FIELDS.text) }) as { key?: string; text?: string | null };
+    if (key === undefined) throw new Refused("bad_key", 400);
+    if (text === undefined) throw new Refused("bad_text", 400);
+    if (text === null && !this.sql.exec("DELETE FROM memories WHERE key = ? RETURNING key", key).toArray().length) throw new Refused("no_memory", 404);
+    const seq = this.append(author, "memory", key, { text });
+    if (text !== null) this.sql.exec("INSERT INTO memories (key, seq, text) VALUES (?1, ?2, ?3) ON CONFLICT (key) DO UPDATE SET seq = ?2, text = ?3", key, seq, text);
+    return { status: 200, body: { key, seq } };
+  }
+
+  /** Holds a batch of the tasks and memories a project kept in bd, out of sight until `finishImport`.
+   *  `first` starts over, so an import that failed part way can be run again. Each import gets a random id
+   *  at its first batch, which its finish must name: a finish from no import, or an older one, moves nothing. */
+  stageImport({ tasks = [], memories = [], first }: Fields): Answer {
+    if (!Array.isArray(tasks) || tasks.length > IMPORT_MAX || (first !== undefined && first !== true)) throw new Refused("bad_tasks", 400);
+    if (!Array.isArray(memories) || memories.length > IMPORT_MAX) throw new Refused("bad_memories", 400);
+    if (first) this.dropStaged();
+    if (!this.importRun()) this.sql.exec("INSERT INTO import_run (id) VALUES (?)", crypto.randomUUID());
+    for (const m of memories) {
+      if (!m || typeof m !== "object" || !MEMORY_FIELDS.key(m.key)) throw new Refused("bad_memories", 400);
+      if (Object.keys(m).length !== 2 || !MEMORY_FIELDS.text(m.text)) throw new Refused("bad_text", 400, m.key);
+      if (this.sql.exec("SELECT 1 FROM import_memories WHERE key = ?", m.key).toArray().length) throw new Refused("memory_twice", 409, m.key);
+      this.sql.exec("INSERT INTO import_memories (key, text) VALUES (?, ?)", m.key, m.text);
+    }
     for (const t of tasks) {
       if (!t || typeof t !== "object" || !TASK_ID(t.id)) throw new Refused("bad_tasks", 400);
-      const { id, comments = [], ...rest } = t as Fields & { id: string };
-      const fields = checked(rest, { ...TASK_FIELDS, ...HISTORY_FIELDS });
-      if (fields.title === undefined || !Array.isArray(comments)) throw new Refused("bad_tasks", 400);
-      if (this.sql.exec("SELECT 1 FROM tasks WHERE id = ?", id).toArray().length) {
-        skipped.push(id);
-        continue;
+      const { id, comments = [], ...fields } = t as Fields & { id: string };
+      try {
+        if (checked(fields, { ...TASK_FIELDS, ...HISTORY_FIELDS }).title === undefined) throw new Refused("bad_title", 400);
+        if (!list(Infinity, (c) => !!c && typeof c === "object" && Object.keys(c).length === 3 && !!checked(c as Fields, OLD_COMMENT))(comments)) throw new Refused("bad_comments", 400);
+      } catch (e) {
+        throw e instanceof Refused ? new Refused(e.code, e.status, id) : e;
       }
-      const now = new Date().toISOString();
-      const task = { id, ...NEW_TASK, created_at: now, created_by: null, updated_at: now, ...fields };
-      this.write(author, id, task, task);
-      for (const c of comments) {
-        if (!c || typeof c !== "object") throw new Refused("bad_comments", 400);
-        const comment = checked(c, { author: text(100), text: text(TEXT_MAX), created_at: TIME });
-        this.append(author, "comment", id, { ...comment, imported: true });
-      }
+      if (this.sql.exec("SELECT 1 FROM import_tasks WHERE id = ?", id).toArray().length) throw new Refused("task_twice", 409, id);
+      this.sql.exec("INSERT INTO import_tasks (id, task, comments) VALUES (?, ?, ?)", id, JSON.stringify({ id, ...fields, comments }), (comments as unknown[]).length);
     }
-    return { status: 200, body: { imported: tasks.length - skipped.length, skipped } };
+    return { status: 200, body: { ...this.staged(), import: this.importRun() } };
+  }
+
+  private importRun(): string | null {
+    return this.sql.exec<{ id: string }>("SELECT id FROM import_run").toArray()[0]?.id ?? null;
+  }
+
+  private staged(): { tasks: number; comments: number; memories: number } {
+    return this.sql.exec<{ tasks: number; comments: number; memories: number }>("SELECT count(*) AS tasks, coalesce(sum(comments), 0) AS comments, (SELECT count(*) FROM import_memories) AS memories FROM import_tasks").one();
+  }
+
+  private dropStaged() {
+    this.sql.exec("DELETE FROM import_tasks; DELETE FROM import_memories; DELETE FROM import_run");
+  }
+
+  /** What an import holds, exactly as it would be kept, for whoever sent it to compare with bd. The
+   *  memories come with the last page. */
+  readImport(after: number): { tasks: Fields[]; memories?: Fields[]; next: number | null } {
+    const tasks: Fields[] = [];
+    let chars = 0, next = after;
+    for (const row of this.sql.exec<{ n: number; task: string }>("SELECT rowid AS n, task FROM import_tasks WHERE rowid > ? ORDER BY rowid", after)) {
+      if (chars >= PAGE_CHARS) return { tasks, next };
+      chars += row.task.length;
+      next = row.n;
+      tasks.push(JSON.parse(row.task));
+    }
+    return { tasks, memories: this.sql.exec<{ key: string; text: string }>("SELECT key, text FROM import_memories ORDER BY key").toArray(), next: null };
+  }
+
+  /** Makes a compared import the project's tasks and memories. It names the import its batches started,
+   *  and the counts are what the sender compared: were a batch lost or added since, nothing moves. Its
+   *  events aren't told one by one: clients page through them. */
+  finishImport(author: Author, body: Fields): Answer {
+    const run = this.importRun();
+    if (!run || body.import !== run) throw new Refused("import_unknown", 409);
+    const held = this.staged();
+    if (body.tasks !== held.tasks || body.comments !== held.comments || body.memories !== held.memories) throw new Refused("import_differs", 409);
+    for (let at = 0; ;) {
+      const row = this.sql.exec<{ n: number; task: string }>("SELECT rowid AS n, task FROM import_tasks WHERE rowid > ? ORDER BY rowid LIMIT 1", at).toArray()[0];
+      if (!row) break;
+      at = row.n;
+      const { comments, ...fields } = JSON.parse(row.task) as Fields & { id: string; comments: Fields[] };
+      const now = time();
+      const task = { ...NEW_TASK, created_at: now, created_by: null, updated_at: now, ...fields };
+      this.write(author, fields.id, task, task);
+      for (const c of comments) this.append(author, "comment", fields.id, { ...c, imported: true });
+      this.fresh = [];
+    }
+    for (const { key, text } of this.sql.exec<{ key: string; text: string }>("SELECT key, text FROM import_memories ORDER BY key").toArray()) this.remember(author, { key, text });
+    this.fresh = [];
+    this.dropStaged();
+    return { status: 200, body: { ...held, seq: this.head() } };
   }
 }
+
+/** Now, to the second as bd keeps time, so a task reads the same in both. */
+const time = () => `${new Date().toISOString().slice(0, 19)}Z`;
 
 type Row = { seq: number; at: number; by: string; agent: string | null; kind: string; ref: string; data: string };
 
