@@ -15,7 +15,7 @@ import { ownerGroups, rowOwnerLine, ownerTitle, type OwnerGroup } from "../owner
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
 import { isGuestIn, onServer } from "../role";
-import { ChevronRight, Pencil } from "lucide";
+import { ChevronRight, Monitor, Pencil } from "lucide";
 import { isOpen, setOpen } from "../agentOpen";
 import { icon } from "./icons";
 import { kindIcon } from "./kindIcon";
@@ -293,6 +293,9 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const keepOnLimit = (keep: boolean) => void setKeptPaused(p.id, a.name, keep).catch(() => showNotice(`Yoke couldn't save whether ${shown} stays paused on a limit. Try again.`));
   // Hovered or focused, the countdown in words, with Retire now beside it.
   const retireLine = left !== null ? h("span", { class: "retire-line" }, h("span", { "data-retires-at": at }, retireText(left, false)), " · ", retireNow(p, a.name, shown, true)) : null;
+  // `openLive` closes a view already open for this agent; this item only opens.
+  const watch = withContext(menuItem("Open live view", () => { if (!watching) openLive(p, a.name); }), controlContext(`Show ${shown}'s live screen`, p));
+  watch.prepend(icon(Monitor, 14));
   // The ⋯ menu holds the row's actions, so hovering leaves the name as it is: clicking the name
   // renames. The host's only, and the Concierge has none.
   const more = host
@@ -300,6 +303,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
         `${p.id}:${a.name}`,
         shown,
         [
+          watch,
           details ? detailsNote(details) : null,
           left !== null ? menuNote(h("span", { "data-retires-at": at }, retireText(left, false))) : null,
           keepable ? withContext(menuItem("Keep", () => keepAgent(p.id, a.name, true)), controlContext(`Keep ${shown}: don't auto-retire it`, p)) : null,
