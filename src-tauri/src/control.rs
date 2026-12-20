@@ -406,15 +406,19 @@ fn computer_name() -> String {
 
 /// `text` as it goes to the phone: secret-looking words hidden, wrapped ones included
 /// (`secrets::redact_lines`), except on a line the chat draws as an image, whose base64 would
-/// otherwise read as a key. An image line also breaks the wrap: the lines around it aren't glued.
+/// otherwise read as a key; its alt text is still screened, with the marker's brackets dropped so
+/// the line stays a picture. An image line also breaks the wrap: the lines around it aren't glued.
 fn phone_text(text: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut run: Vec<&str> = Vec::new();
     for line in text.split('\n') {
-        if crate::chat::image_line(line).is_some() {
+        let bare = line.strip_suffix('\r').unwrap_or(line);
+        if let Some((alt, _)) = crate::chat::image_line(bare) {
             out.extend(crate::secrets::redact_lines(&run));
             run.clear();
-            out.push(line.into());
+            let words = crate::secrets::redact(&line[alt.clone()])
+                .replace(crate::secrets::MARKER, "REDACTED SECRET");
+            out.push(format!("{}{words}{}", &line[..alt.start], &line[alt.end..]));
         } else {
             run.push(line);
         }
@@ -3777,6 +3781,24 @@ mod tests {
         assert_eq!(
             phone_text(&format!("{head}\n{tail}")),
             "[REDACTED SECRET]\n[REDACTED SECRET]"
+        );
+    }
+
+    #[test]
+    fn a_key_in_an_images_alt_text_is_hidden_and_the_picture_still_shows() {
+        let data = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        // Built here so no raw text in the file matches a provider's key pattern.
+        let key = format!("gh{}_Q7xZ9kLmP2wR8tY4uN6v", 'p');
+        let shown = phone_text(&format!("![token {key}]({data})"));
+        assert_eq!(shown, format!("![token REDACTED SECRET]({data})"));
+        assert!(
+            crate::chat::image_line(&shown).is_some(),
+            "still a picture: {shown}"
+        );
+        // A CRLF line ending keeps the line a picture, its base64 untouched.
+        assert_eq!(
+            phone_text(&format!("![chart]({data})\r")),
+            format!("![chart]({data})\r")
         );
     }
 
