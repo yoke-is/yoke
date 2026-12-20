@@ -2532,7 +2532,15 @@ fn tagged_sleep(home: &Path, tag: &str) -> std::process::Child {
             _ => Ok(()),
         })
     };
-    cmd.spawn().unwrap()
+    let child = cmd.spawn().unwrap();
+    // spawn returns once the child is forked; its tag can be read only once it has exec'd.
+    let pid = child.id() as i32;
+    let until = Instant::now() + Duration::from_secs(10);
+    while super::tree::tag_of(pid).as_deref() != Some(tag) {
+        assert!(Instant::now() < until, "{tag} never showed on its process");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child
 }
 
 #[test]
@@ -2593,6 +2601,18 @@ fn stop_of_an_agent_that_may_not_have_started_ends_its_whole_session() {
     let guard = Kill(-(leader.id() as i32));
     let untagged = pid_in(&home.path().join("untagged.pid"));
     pid_in(&home.path().join("tagged.pid"));
+    // Only once the subshell has exited is the untagged one outside the agent's descendants, and
+    // only once it has exec'd is its environment its own.
+    let until = Instant::now() + Duration::from_secs(10);
+    while super::tree::listed()
+        .unwrap_or_default()
+        .iter()
+        .find(|p| p.pid == untagged)
+        .is_none_or(|p| p.ppid != 1)
+    {
+        assert!(Instant::now() < until, "the subshell never left its child");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     let (outcome, ended) = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
     let survived = super::tree::running(untagged);

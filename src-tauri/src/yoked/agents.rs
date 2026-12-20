@@ -775,6 +775,9 @@ fn stop_unconfirmed(
     // One end takes every process carrying the tag; another pass catches one that started
     // between the snapshot and the freeze. One that outlives its end isn't tried again.
     let mut tried = std::collections::BTreeSet::new();
+    // What an end left running, untagged ones in the session included, which no later listing
+    // by tag would see.
+    let mut all_ended = true;
     loop {
         let Some(p) = procs
             .iter()
@@ -785,7 +788,7 @@ fn stop_unconfirmed(
             } else {
                 Outcome::Cancelled
             };
-            return Ok((outcome, true));
+            return Ok((outcome, all_ended));
         };
         // Ended from the leader of its session when that carries the tag too, as the agent's own
         // process does, so what is still in that session goes with it, as for a running agent.
@@ -796,7 +799,7 @@ fn stop_unconfirmed(
         if !tried.insert(root) || tried.len() > 50 {
             return Ok((Outcome::Cancelled, false));
         }
-        tree::end(root, Some(tag), grace);
+        all_ended &= tree::end(root, Some(tag), grace);
         // Something was ended, so a listing that fails now can't say nothing of it is left.
         match tree::listed().filter(|p| !p.is_empty()) {
             Some(next) => procs = next,
