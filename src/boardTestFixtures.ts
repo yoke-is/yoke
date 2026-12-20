@@ -9,7 +9,8 @@ export const beads = [{ id: "demo-1", title: "Make the button blue", description
 
 // A project on this Mac, with a folder, so boardView draws its lanes from the beads `call` returns.
 // `room` has no folder, so a host board drawn from it shows "This project has no folder yet." instead.
-export const hostProject: Project = { id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
+const proj: Project = { id: "p1", name: "Yoke", folder: "/work/yoke", kitchen: { host: "local", name: "kitchen" } };
+export { proj as hostProject };
 export const hostTask = { ...beads[0], id: "yoke-5si.6", title: "Card panel", status: "open" };
 export const hostBoard = (status = "open", over: Partial<Bead> = {}, others: Bead[] = []) => {
   const bead = { ...hostTask, status, ...over };
@@ -29,7 +30,7 @@ export const hostBoard = (status = "open", over: Partial<Bead> = {}, others: Bea
     throw new Error(cmd);
   });
   const tell = vi.fn(async (_text: string) => true);
-  const el = boardView(hostProject, call as never, false, tell);
+  const el = boardView(proj, call as never, false, tell);
   document.body.append(el);
   return { el, call, tell, writes, bead, comments };
 };
