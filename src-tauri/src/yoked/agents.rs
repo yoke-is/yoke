@@ -764,9 +764,15 @@ fn stop_unconfirmed(a: &Agent, grace: Duration) -> (Outcome, bool) {
             };
             return (outcome, true);
         };
-        if !tried.insert(p.pid) || tried.len() > 50 {
+        // Ended from the leader of its session when that carries the tag too, as the agent's own
+        // process does, so what is still in that session goes with it, as for a running agent.
+        let root = procs
+            .iter()
+            .find(|l| l.pid == p.sid && l.tag() == Some(tag) && !tree::zombie(l.pid))
+            .map_or(p.pid, |l| l.pid);
+        if !tried.insert(root) || tried.len() > 50 {
             return (Outcome::Cancelled, false);
         }
-        tree::end(p.pid, Some(tag), grace);
+        tree::end(root, Some(tag), grace);
     }
 }

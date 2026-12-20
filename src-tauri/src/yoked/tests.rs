@@ -1482,6 +1482,26 @@ fn own_sleep(dir: &Path) -> PathBuf {
     copy
 }
 
+/// A copy of `program` in `dir` as `name`, signed as this Mac's own so its environment can be read.
+/// Its bytes go into a new file: a clone keeps the original's attributes, which `codesign` at times
+/// refuses ("Attribute not found").
+fn own_copy(dir: &Path, program: &str, name: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let copy = dir.join(name);
+    fs::write(&copy, fs::read(program).unwrap()).unwrap();
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o755)).unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        let signed = std::process::Command::new("codesign")
+            .args(["-f", "-s", "-"])
+            .arg(&copy)
+            .output()
+            .unwrap();
+        assert!(signed.status.success(), "{signed:?}");
+    }
+    copy
+}
+
 /// A program that asks the node socket its first argument names for the method its second names,
 /// in the folder it runs in: it writes its pid to `asker.pid`, waits for a file `go`, writes
 /// whether it connected to `sock-connect.txt` and the answer to `sock-answer.txt`, then
@@ -2492,7 +2512,9 @@ fn tagged_sleep(home: &Path, tag: &str) -> std::process::Child {
 fn stop_ends_what_an_agent_that_may_not_have_started_left_running() {
     use super::agents::{self, Agents, Life, Outcome};
     let home = tempfile::tempdir().unwrap();
-    let (id, tag) = ("t-unconfirmed-ran", "t-unconfirmed-ran.t1");
+    let id = "t-unconfirmed-ran";
+    // Of this test run alone, so another checkout's run of it can't end this one's processes.
+    let tag = &format!("{id}.{}", std::process::id());
     unconfirmed(home.path(), id, Some(tag));
     let mut spawned = tagged_sleep(home.path(), tag);
     let guard = Kill(spawned.id() as i32);
@@ -2508,6 +2530,54 @@ fn stop_ends_what_an_agent_that_may_not_have_started_left_running() {
     assert!(
         !survived,
         "what an unconfirmed agent's spawn started outlived Stop"
+    );
+}
+
+#[test]
+fn stop_of_an_agent_that_may_not_have_started_ends_its_whole_session() {
+    use super::agents::{self, Agents, Outcome};
+    use std::os::unix::process::CommandExt;
+    let home = tempfile::tempdir().unwrap();
+    let id = "t-unconfirmed-session";
+    let tag = &format!("{id}.{}", std::process::id());
+    unconfirmed(home.path(), id, Some(tag));
+    let shell = own_copy(home.path(), "/bin/bash", "own-bash");
+    let sleep = own_sleep(home.path());
+    // The agent leads its session; one process it started is tagged, and one, like an Apple
+    // program whose environment can't be read, carries no tag and was left by the subshell that
+    // started it: no longer the agent's descendant, but still in its session.
+    let script = format!(
+        "(env -u {var} {sleep} 60 & echo $! > untagged.pid); {sleep} 60 & echo $! > tagged.pid; wait",
+        var = super::tree::AGENT_VAR,
+        sleep = sleep.display()
+    );
+    let mut cmd = std::process::Command::new(&shell);
+    cmd.args(["-c", &script])
+        .current_dir(home.path())
+        .env(super::tree::AGENT_VAR, tag);
+    // SAFETY: setsid is async-signal-safe, the only call between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        })
+    };
+    let mut leader = cmd.spawn().unwrap();
+    let guard = Kill(-(leader.id() as i32));
+    let untagged = pid_in(&home.path().join("untagged.pid"));
+    pid_in(&home.path().join("tagged.pid"));
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    let (outcome, ended) = agents::stop(after.get(id), Duration::from_millis(500));
+    let survived = super::tree::running(untagged);
+    let _ = leader.wait();
+    drop(guard);
+    if survived {
+        unsafe { libc::kill(untagged, libc::SIGKILL) };
+    }
+    assert_eq!((outcome, ended), (Outcome::Cancelled, true));
+    assert!(
+        !survived,
+        "Stop left an untagged process in the agent's session"
     );
 }
 
