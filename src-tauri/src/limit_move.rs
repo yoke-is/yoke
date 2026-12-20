@@ -163,6 +163,11 @@ fn fullness(a: &Listed, now: i64) -> Option<f64> {
     }
 }
 
+/// A fullness as the move log and [`switches_in_place`] read it: a whole percent, 0 to 100.
+fn whole_percent(f: f64) -> u8 {
+    f.round().clamp(0.0, 100.0) as u8
+}
+
 /// [`pick_at`] without the switch threshold: only agents paused on a limit.
 pub fn pick(cooks: &[Cook], accts: &[Listed], me: Option<&Who>, now: i64) -> Option<Move> {
     pick_at(cooks, accts, me, now, None)
@@ -317,7 +322,7 @@ pub fn pick_at(
         None => over
             .into_iter()
             .find(|(c, _)| movable(c))
-            .map(|(c, f)| (c, Some(f.round().clamp(0.0, 100.0) as u8)))?,
+            .map(|(c, f)| (c, Some(whole_percent(f))))?,
     };
     let from = account_of(cook);
     // Never its own login under the other name: the two can read different spend caps.
@@ -1995,7 +2000,7 @@ pub fn move_plan(b: &KitchenBridge) -> Result<Vec<Planned>> {
             .iter()
             .find(|l| l.view.account.id == id)
             .and_then(|l| fullness(l, now))
-            .map(|f| f.round().clamp(0.0, 100.0) as u8);
+            .map(whole_percent);
     }
     let saved = accts.into_iter().map(|a| a.view.account.id).collect();
     Ok(classify(
