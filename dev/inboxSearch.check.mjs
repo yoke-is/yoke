@@ -19,7 +19,8 @@ try {
   const field = page.getByRole('searchbox', { name: 'Search the Inbox' });
   await field.waitFor();
   const hands = page.locator(".inbox section[aria-label='Only you can do']");
-  await hands.locator('[data-hands-id]').first().waitFor();
+  // Closed at first: a search that finds something in it opens it.
+  await hands.locator('[data-hands-id]').first().waitFor({ state: 'attached' });
   await page.screenshot({ path: `${out}/1-inbox.png`, fullPage: true });
   const visible = () => page.locator('.inbox section:not([hidden])').evaluateAll((s) => s.map((x) => x.getAttribute('aria-label')));
   const before = await visible();
@@ -29,6 +30,7 @@ try {
   await note.waitFor();
   assert.match(await note.textContent(), /^\d+ of \d+ items? match(es)? “signing”\. Show all$/);
   assert.deepEqual(await visible(), ['Only you can do'], 'only the section holding the word stays');
+  await hands.locator('[data-hands-id]').first().waitFor();
   // Polling redraws keep the field, its words and the caret.
   await page.waitForTimeout(1500);
   assert.equal(await field.inputValue(), 'signing');

@@ -1,6 +1,7 @@
 //! Moves a project's tasks and memories from bd on its creator's Mac to the project server, once, and from then on
 //! keeps bd there as a read-only copy of the server's log. bd refuses direct writes; what gets into it
-//! some other way is put back to what the server says, and named. Nothing in the app calls this yet.
+//! some other way is put back to what the server says, and named. The app doesn't move a project
+//! yet; it uses only [`moved`] and [`remember`], so agents save memories once one has moved.
 
 use crate::exec::{self, Spec};
 use serde_json::{json, Map, Value};
@@ -18,7 +19,7 @@ const COMMENT_MAX: usize = 1024 * 1024;
 /// What stands in for a picture in a comment too long to send.
 const PICTURE_NOTE: &str = "[picture: kept in bd on the Mac this project came from]";
 /// The line that makes bd refuse writes, marked so only Yoke's own is ever taken out again.
-const LOCK: &str =
+pub(crate) const LOCK: &str =
     "readonly: true # Yoke: the project server holds these tasks, and bd is a copy of it";
 
 type Row = Map<String, Value>;
@@ -98,8 +99,11 @@ impl Server for Project {
         let unasked = |why: String| Refusal { code: None, why };
         let agent = ureq::AgentBuilder::new().timeout(SERVER_TIMEOUT).build();
         // A write carries an id the server runs once, so one whose answer was lost can go again.
+        // A caller that may send the same write again later names its own.
         let body = body.map(|mut b| {
-            b["id"] = json!(crate::store::new_id());
+            if b.get("id").is_none() {
+                b["id"] = json!(crate::store::new_id());
+            }
             b
         });
         let mut tries = 0;
@@ -201,6 +205,17 @@ impl Bd {
             tasks.insert(task.id.clone(), task);
         }
         Ok((tasks, memories))
+    }
+
+    /// Every status bd takes: its own and any the project configured.
+    fn statuses(&self) -> Result<BTreeSet<String>, String> {
+        let said = self.run(&["statuses", "--json"], None)?;
+        let all: Value = serde_json::from_str(&said).map_err(|e| format!("bd statuses: {e}"))?;
+        Ok(["built_in_statuses", "custom_statuses"]
+            .into_iter()
+            .flat_map(|k| all[k].as_array().cloned().unwrap_or_default())
+            .filter_map(|s| s["name"].as_str().map(str::to_string))
+            .collect())
     }
 
     fn config(&self) -> Result<PathBuf, String> {
@@ -350,6 +365,16 @@ impl Task {
             .remove("id")
             .and_then(|v| v.as_str().map(str::to_string));
         fields.retain(|k, _| FIELDS.contains(&k.as_str()) || k == "parent" || k == "dependencies");
+        // The server's `done` is bd's `closed`.
+        if fields.get("status").and_then(Value::as_str) == Some("done") {
+            fields.insert("status".into(), json!("closed"));
+            // bd gives a closed task with no time it closed the time it took it, so it would never
+            // match: it closed when it last changed.
+            if fields.get("closed_at").is_none_or(Value::is_null) {
+                let at = fields.get("updated_at").cloned().unwrap_or_default();
+                fields.insert("closed_at".into(), at);
+            }
+        }
         if let Some(name) = fields
             .get("created_by")
             .and_then(Value::as_str)
@@ -615,6 +640,11 @@ pub struct Mirrored {
     pub comments_only_in_bd: Vec<String>,
     /// Tasks and memories in bd that the server doesn't have. They are left there for a person to look at.
     pub only_in_bd: Vec<String>,
+    /// Tasks whose status on the server bd has no word for, with that status. bd keeps what it had.
+    pub status_bd_lacks: Vec<(String, String)>,
+    /// Tasks bd was sent the server's version of but didn't take as it was, such as one linked to a
+    /// task bd doesn't have.
+    pub not_taken: Vec<String>,
 }
 
 /// Makes bd say what the server says. `since` is the newest event bd has from last time.
@@ -669,12 +699,20 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
         .as_array()
         .ok_or("The project server sent tasks Yoke can't read.")?;
     let (here, remembered) = bd.export()?;
+    let statuses = bd.statuses()?;
     let mut rows = String::new();
     let mut wanted = Vec::new();
     let mut known = BTreeSet::new();
     for row in sent {
         let task = Task::from_server(row, &names)?;
         known.insert(task.id.clone());
+        if let Some(status) = task.fields.get("status").and_then(Value::as_str) {
+            if !statuses.contains(status) {
+                done.status_bd_lacks
+                    .push((task.id.clone(), status.to_string()));
+                continue;
+            }
+        }
         let held = here.get(&task.id);
         let differs = !held.is_some_and(|h| h.same(&task));
         let mut said = comments.remove(&task.id).unwrap_or_default();
@@ -752,17 +790,18 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
     }
     bd.write(&["import", "--allow-stale", "-"], Some(&rows))?;
     let (now, remembered) = bd.export()?;
-    let mut wrong: Vec<&str> = wanted
+    done.not_taken = wanted
         .iter()
         .filter(|t| !now.get(&t.id).is_some_and(|n| n.same(t)))
-        .map(|t| t.id.as_str())
+        .map(|t| t.id.clone())
         .collect();
-    wrong.extend(
-        memories
-            .iter()
-            .filter(|(key, text)| remembered.get(*key) != Some(*text))
-            .map(|(key, _)| key.as_str()),
-    );
+    // A task bd refused differs on every later run with no change since: that isn't a bd edit.
+    done.put_back.retain(|id| !done.not_taken.contains(id));
+    let wrong: Vec<&str> = memories
+        .iter()
+        .filter(|(key, text)| remembered.get(*key) != Some(*text))
+        .map(|(key, _)| key.as_str())
+        .collect();
     if !wrong.is_empty() {
         return Err(format!(
             "bd didn't take the project server's version of {}.",
@@ -861,6 +900,44 @@ fn prepare(bd: &Bd, held: &Task, next: &Task) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Whether the project in `folder` has moved to the server: its bd carries Yoke's read-only line,
+/// so `bd remember` is refused there. It follows a `.beads/redirect` as bd does.
+pub fn moved(folder: &Path) -> bool {
+    let mut beads = folder.join(".beads");
+    if let Ok(to) = std::fs::read_to_string(beads.join("redirect")) {
+        let to = Path::new(to.trim());
+        beads = if to.is_absolute() {
+            to.to_path_buf()
+        } else {
+            folder.join(to)
+        };
+    }
+    std::fs::read_to_string(beads.join("config.yaml"))
+        .is_ok_and(|c| c.lines().any(|l| l.trim_end() == LOCK))
+}
+
+/// Saves `text` under `key` on the project server for `agent`, or forgets the memory under `key`
+/// when `text` is none. `id` names the write, so the same request sent again is run once.
+pub fn remember(
+    server: &dyn Server,
+    id: &str,
+    agent: &str,
+    key: &str,
+    text: Option<&str>,
+) -> Result<(), String> {
+    let body = json!({ "id": id, "agent": agent, "key": key, "text": text });
+    match server.ask("POST", "/memories", Some(body)) {
+        Ok(_) => Ok(()),
+        Err(r) => Err(match r.code.as_deref() {
+            Some("no_memory") => format!("No memory is saved under mem-{key}."),
+            Some("bad_text") => "The project server can't keep a memory that long.".into(),
+            Some("viewer") => "Viewers can't save memories.".into(),
+            Some("tasks_not_here") => "This project's memories aren't on its server yet.".into(),
+            _ => r.why,
+        }),
+    }
 }
 
 #[cfg(test)]

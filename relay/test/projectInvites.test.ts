@@ -188,8 +188,11 @@ it("lets a member leave, and the creator not", async () => {
 
 it("names the project, by an Owner, and refuses what it can't use", async () => {
   const p = await project();
-  const [olive, ada] = [await p.member("olive", "owner"), await p.member("ada")];
+  const [olive, ada, lee] = [await p.member("olive", "owner"), await p.member("ada"), await p.member("lee", "lead")];
   expect((await p.api(ada, "PATCH", "/name", { name: "Mine" })).body).toEqual({ error: "owner_only" });
+  // A Team lead writes here as a Collaborator does: the Owner's routes stay the Owner's.
+  expect((await p.api(lee, "PATCH", "/name", { name: "Mine" })).body).toEqual({ error: "owner_only" });
+  expect((await p.api(lee, "POST", "/tasks", { title: "From a lead" })).status).toBe(201);
   expect((await p.api(olive, "PATCH", "/name", { name: " \n" })).body).toEqual({ error: "bad_name" });
   expect((await p.api(olive, "PATCH", "/name", { name: "Ours" })).status).toBe(200);
   expect((await p.api(ada, "GET", "/events")).body.events.filter((e: Msg) => e.kind === "project")).toMatchObject([{ by: olive.user, data: { name: "Ours" } }]);
