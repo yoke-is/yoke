@@ -54,6 +54,12 @@ describe("invite email", () => {
       expect(linkSecret(link.replace("{room}", ROOM).replace("{token}", TOKEN), ROOM, ["https://yoke.is", relay]), link).toBe("abc_-1");
   });
 
+  it("takes a Team lead's readable link, with its role in the path or the fragment", () => {
+    const origin = "https://yoke.is";
+    expect(linkSecret(`${origin}/join/tools/lead/${ROOM}#i=abc_-1&w=${TOKEN}`, ROOM, [origin])).toBe("abc_-1");
+    expect(linkSecret(`${origin}/join/${ROOM}#i=abc_-1&w=${TOKEN}&r=lead`, ROOM, [origin])).toBe("abc_-1");
+  });
+
   it("takes a readable link only for this room on an allowed origin", () => {
     const origin = "https://yoke.is";
     const at = `${origin}/join/caf%C3%A9-tools/viewer/${ROOM}`;
@@ -162,5 +168,6 @@ describe("invite email", () => {
     const unnamed = inviteMail({ inviter: "", project: "", role: "?", link: "L" });
     expect(unnamed.subject).toBe("Someone invited you to a Yoke project on Yoke");
     expect(unnamed.text).toContain("as Collaborator.");
+    expect(inviteMail({ inviter: "Hal", project: "Site", role: "lead", link: "L" }).text).toContain("as Team lead.");
   });
 });

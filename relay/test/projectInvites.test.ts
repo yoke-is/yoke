@@ -116,20 +116,56 @@ it("changes a member's role by a new invite, in their open connection too", asyn
   expect((await p.api(ada, "POST", "/messages", { text: "hi" })).status).toBe(201);
 });
 
+it("lists a project still on a Mac by the name its creator's app gave it, which only the creator sets", async () => {
+  const unmoved = await project({ moved: false });
+  const ada = await unmoved.member("ada", "collaborator");
+  expect((await unmoved.api(ada, "PATCH", "/name", { name: "Not hers" })).body).toEqual({ error: "owner_only" });
+  expect((await unmoved.api(unmoved.host, "PATCH", "/name", { name: "Launch plan" })).status).toBe(200);
+  expect((await list(unmoved.host)).projects).toEqual([{ project: unmoved.room, name: "Launch plan", role: "owner", admitted: true, host: unmoved.host.user.slice(5), onServer: false }]);
+  expect((await list(ada)).projects).toEqual([{ project: unmoved.room, name: "Launch plan", role: "collaborator", admitted: true, host: unmoved.host.user.slice(5), onServer: false }]);
+});
+
 it("lists what the creator made and each project someone is in, however they joined, and no others", async () => {
   const [p, other, unmoved] = [await project(), await project(), await project({ moved: false })];
   const ada = await p.member("ada", "viewer");
   await unmoved.join(ada, "viewer");
   const eve = await person("eve");
-  expect((await list(p.host)).projects).toMatchObject([{ project: p.room, role: "owner", admitted: true }]);
-  expect((await list(unmoved.host)).projects).toEqual([]);
-  expect((await list(ada)).projects).toMatchObject([{ project: p.room, name: null, role: "viewer" }]);
+  expect((await list(p.host)).projects).toEqual([{ project: p.room, name: null, role: "owner", admitted: true, host: p.host.user.slice(5) }]);
+  // A project still kept on its creator's Mac is listed too, saying it can't open here yet.
+  expect((await list(unmoved.host)).projects).toEqual([{ project: unmoved.room, name: null, role: "owner", admitted: true, host: unmoved.host.user.slice(5), onServer: false }]);
+  expect((await list(ada)).projects).toEqual([
+    { project: p.room, name: null, role: "viewer", admitted: true, host: p.host.user.slice(5) },
+    { project: unmoved.room, name: null, role: "viewer", admitted: true, host: unmoved.host.user.slice(5), onServer: false },
+  ]);
   expect(await list(eve)).toEqual({ projects: [], invites: [] });
   // A line left in someone's directory lets them see nothing: the room answers.
   await env.DIRECTORY.get(env.DIRECTORY.idFromName(eve.user)).noteProject(other.room);
   expect(await list(eve)).toEqual({ projects: [], invites: [] });
   expect(await env.DIRECTORY.get(env.DIRECTORY.idFromName(eve.user)).notedProjects()).toEqual([]);
   expect((await call(null, "GET", "/api/projects")).status).toBe(401);
+});
+
+for (const shareReplies of [true, undefined]) {
+  it(`lists a room still on a Mac once its creator's app connected (shareReplies: ${shareReplies}), never one kept for shared links alone`, async () => {
+    const [links, used] = [await project({ moved: false }), await project({ moved: false })];
+    expect((await list(links.host)).projects).toEqual([]);
+    const res = await SELF.fetch(`${BASE}/api/rooms/${used.room}/ws`, { headers: { upgrade: "websocket" } });
+    const ws = res.webSocket!;
+    ws.accept();
+    const got: Msg[] = [];
+    ws.addEventListener("message", (e) => void got.push(JSON.parse(e.data as string)));
+    ws.send(JSON.stringify({ type: "auth", token: used.host.token, ...(shareReplies && { shareReplies }) }));
+    await vi.waitFor(() => { if (!got.some((m) => m.type === "hello")) throw new Error("no hello yet"); }, { timeout: 3000, interval: 10 });
+    expect((await list(used.host)).projects).toEqual([{ project: used.room, name: null, role: "owner", admitted: true, host: used.host.user.slice(5), onServer: false }]);
+    ws.close();
+  });
+}
+
+it("lists a project still on a Mac to someone waiting for Admit, as waiting", async () => {
+  const unmoved = await project({ moved: false });
+  const ada = await person("ada");
+  await unmoved.join(ada, "collaborator", false);
+  expect((await list(ada)).projects).toEqual([{ project: unmoved.room, name: null, role: "collaborator", admitted: false, host: unmoved.host.user.slice(5), onServer: false }]);
 });
 
 it("never names the host by an email address in anyone's list", async () => {
@@ -161,8 +197,11 @@ it("lets a member leave, and the creator not", async () => {
 
 it("names the project, by an Owner, and refuses what it can't use", async () => {
   const p = await project();
-  const [olive, ada] = [await p.member("olive", "owner"), await p.member("ada")];
+  const [olive, ada, lee] = [await p.member("olive", "owner"), await p.member("ada"), await p.member("lee", "lead")];
   expect((await p.api(ada, "PATCH", "/name", { name: "Mine" })).body).toEqual({ error: "owner_only" });
+  // A Team lead writes here as a Collaborator does: the Owner's routes stay the Owner's.
+  expect((await p.api(lee, "PATCH", "/name", { name: "Mine" })).body).toEqual({ error: "owner_only" });
+  expect((await p.api(lee, "POST", "/tasks", { title: "From a lead" })).status).toBe(201);
   expect((await p.api(olive, "PATCH", "/name", { name: " \n" })).body).toEqual({ error: "bad_name" });
   expect((await p.api(olive, "PATCH", "/name", { name: "Ours" })).status).toBe(200);
   expect((await p.api(ada, "GET", "/events")).body.events.filter((e: Msg) => e.kind === "project")).toMatchObject([{ by: olive.user, data: { name: "Ours" } }]);

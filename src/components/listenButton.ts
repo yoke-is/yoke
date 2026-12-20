@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { Square, Volume2 } from "lucide";
 import { maskUrl } from "./icons";
 import { call, render } from "../app";
+import { plainWords } from "../logic";
 import { AI_STATUS_EVENT, type AiStatus } from "../aiSettings";
 import { chargeMeter, macSpeaker } from "../speech/macSpeaker";
 import { NATURAL_PREFERENCE_EVENT, readAloudSpeakers } from "../speech/naturalSpeaker";
@@ -118,9 +119,10 @@ export function say(text: string) {
 // toast stays silent rather than say it twice.
 setVoicePreview((voice, rate) => {
   shared().stop();
-  speaker.preview(voice, rate).catch((err: Error) => {
-    say(err.message);
-    toast(err.message, { silent: true });
+  speaker.preview(voice, rate).catch((err: unknown) => {
+    const words = plainWords(call, err, { from: "Yoke", failed: "Couldn't play the voice." });
+    say(words);
+    toast(words, { silent: true });
   });
 });
 

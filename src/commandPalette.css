@@ -3,14 +3,17 @@
 .command-search { display: flex; align-items: center; gap: 12px; padding: 16px; border-bottom: 1px solid var(--rule); }
 .command-search input { flex: 1; min-width: 0; border: 0; border-radius: 4px; padding: 2px; box-shadow: none; font: 16px var(--text); outline-offset: 3px; }
 .command-palette kbd, .command-launch kbd { flex: none; border: 1px solid var(--rule); border-radius: 4px; padding: 2px 5px; font-size: 11px; color: var(--muted); }
-.command-results { overflow-y: auto; padding: 8px; min-height: 70px; }
-.command-option { width: 100%; display: flex; align-items: center; text-align: left; gap: 12px; padding: 10px; border: 0; border-radius: 4px; background: transparent; color: var(--ink); cursor: pointer; }
+.command-results { overflow-y: auto; padding: 4px; min-height: 70px; }
+.command-group + .command-group { border-top: 1px solid var(--rule); margin-top: 4px; padding-top: 4px; }
+.command-option { width: 100%; display: flex; align-items: flex-start; text-align: left; gap: 8px; padding: 4px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--ink); line-height: 1.3; cursor: pointer; }
+.command-option .icon { flex: none; margin-top: 1px; color: var(--faint); }
+.command-option-text { flex: 1; min-width: 0; }
 .command-option[aria-selected="true"], .command-option:hover { background: var(--side); }
-.command-option-label { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
-.command-snippet { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.command-option-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.command-snippet { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .command-snippet mark { background: none; color: var(--ink); font-weight: 600; }
-.command-option-detail { max-width: 45%; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
-.command-results h2 { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 12px 10px 5px; }
+.command-option-detail { display: block; color: var(--faint); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.command-results h2 { padding: 4px 8px 2px; margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .02em; color: var(--faint); }
 .command-status { font-size: 12px; color: var(--muted); margin: 8px 18px; }
 .command-footer { display: flex; gap: 14px; flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid var(--rule); font-size: 11px; color: var(--muted); }
 .side .command-launch { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 6px; border-radius: var(--radius-control); color: var(--muted); }
