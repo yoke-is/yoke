@@ -174,6 +174,15 @@ fn find(dir: &Path, bundled: &Path) -> Result<Found, String> {
     if !crate::machines::older(version, VERSION) || !bundled.is_file() {
         return Ok(Found::Current);
     }
+    Ok(if idle(dir) {
+        Found::Older
+    } else {
+        Found::OlderBusy
+    })
+}
+
+/// Whether no agent runs on the node answering in `dir`; from a yes on, it takes no starts.
+fn idle(dir: &Path) -> bool {
     // A list that can't be read may hold a running agent.
     let idle = ask(dir, "agent.list", json!({}))
         .ok()
@@ -184,12 +193,76 @@ fn find(dir: &Path, bundled: &Path) -> Result<Found, String> {
         });
     // The node has the last word, as a start from another Mac may have just come; it refuses
     // them from here on. One too old to know `node.replace` goes by its list.
-    let idle = idle
-        && match ask(dir, "node.replace", json!({})) {
-            Ok(b) => b.get("replacing") == Some(&Value::Bool(true)),
-            Err(e) => e.starts_with(REFUSED),
-        };
-    Ok(if idle { Found::Older } else { Found::OlderBusy })
+    idle && match ask(dir, "node.replace", json!({})) {
+        Ok(b) => b.get("replacing") == Some(&Value::Bool(true)),
+        Err(e) => e.starts_with(REFUSED),
+    }
+}
+
+/// `yoked install --from BIN`: install `bin` as the app would at launch (only when no node
+/// answers, or an older one no agent runs on), and say what happened.
+pub fn install_from(home: &Path, bin: &Path) -> Result<String, String> {
+    let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
+    install_with(home, bin, Path::new("/bin/launchctl"), START_TIMEOUT)
+}
+
+fn install_with(
+    home: &Path,
+    bin: &Path,
+    launchctl: &Path,
+    wait: Duration,
+) -> Result<String, String> {
+    if !bin.is_file() {
+        return Err(format!("{} isn't a file.", bin.display()));
+    }
+    match find(&contract::dir(home), bin)? {
+        Found::Current => Ok("This Mac's node is already as new as the app's; it was left as it is.".into()),
+        Found::OlderBusy => Err("An agent runs on this Mac's older node, so it wasn't replaced. Stop its agents, then try again.".into()),
+        Found::Missing | Found::Older => install(home, bin, launchctl, wait).map(|()| format!("Installed {} as this Mac's node.", bin.display())),
+    }
+}
+
+/// `yoked uninstall`: unload the node's launchd agent and remove it and the node's binary,
+/// unless an agent runs on it. The node's files (its pairing and project logs) stay.
+pub fn uninstall(home: &Path) -> Result<String, String> {
+    let _held = NODE.lock().unwrap_or_else(|e| e.into_inner());
+    uninstall_with(home, Path::new("/bin/launchctl"))
+}
+
+fn uninstall_with(home: &Path, launchctl: &Path) -> Result<String, String> {
+    let dir = contract::dir(home);
+    match ask(&dir, "node.status", json!({})) {
+        Err(e) if e != NOT_RUNNING => return Err(e),
+        Ok(_) if !idle(&dir) => {
+            return Err("An agent runs on this Mac's node, so it wasn't removed. Stop its agents, then try again.".into())
+        }
+        _ => {}
+    }
+    // SAFETY: getuid has no preconditions.
+    let label = format!(
+        "gui/{}/{}",
+        unsafe { libc::getuid() },
+        contract::LAUNCHD_LABEL
+    );
+    let _ = std::process::Command::new(launchctl)
+        .args(["bootout", &label])
+        .output();
+    let plist = home.join(format!(
+        "Library/LaunchAgents/{}.plist",
+        contract::LAUNCHD_LABEL
+    ));
+    for f in [plist, contract::binary(home)] {
+        match std::fs::remove_file(&f) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("couldn't remove {}: {e}", f.display()))
+            }
+            _ => {}
+        }
+    }
+    Ok(format!(
+        "Removed this Mac's node; its files in {} stay.",
+        dir.display()
+    ))
 }
 
 /// The `yoked` built beside the app.
@@ -982,6 +1055,63 @@ mod tests {
         mac.set_agents(running);
         assert!(mac.update());
         assert_eq!(mac.did(), (REPLACED.into(), true));
+    }
+
+    #[test]
+    fn yoked_install_from_installs_only_as_the_app_would_and_says_what_it_did() {
+        let wait = Duration::from_secs(5);
+        let mac = Mac::running("0.1.2", json!([]));
+        let said = install_with(mac.home.path(), &mac.bundled, &mac.launchctl, wait).unwrap();
+        assert!(said.starts_with("Installed "), "{said}");
+        assert_eq!(mac.did(), (REPLACED.into(), true));
+        // Now the app's own version runs: left as it is.
+        let said = install_with(mac.home.path(), &mac.bundled, &mac.launchctl, wait).unwrap();
+        assert_eq!(
+            said,
+            "This Mac's node is already as new as the app's; it was left as it is."
+        );
+        assert_eq!(mac.did(), (REPLACED.into(), true));
+
+        let mac = Mac::running("0.1.2", json!([agent("starting", None)]));
+        let e = install_with(mac.home.path(), &mac.bundled, &mac.launchctl, wait).unwrap_err();
+        assert_eq!(e, "An agent runs on this Mac's older node, so it wasn't replaced. Stop its agents, then try again.");
+        assert_eq!(mac.did(), (String::new(), false));
+        let e = install_with(
+            mac.home.path(),
+            &mac.home.path().join("nope"),
+            &mac.launchctl,
+            wait,
+        )
+        .unwrap_err();
+        assert!(e.ends_with("nope isn't a file."), "{e}");
+    }
+
+    #[test]
+    fn yoked_uninstall_removes_the_node_and_its_agent_but_keeps_its_files_and_running_agents() {
+        let wait = Duration::from_secs(5);
+        let mac = Mac::running("0.1.2", json!([agent("starting", None)]));
+        let h = mac.home.path();
+        mac.set_agents(json!([]));
+        install_with(h, &mac.bundled, &mac.launchctl, wait).unwrap();
+        let plist = h.join("Library/LaunchAgents/is.yoke.yoked.plist");
+        let kept = contract::dir(h).join("server.json");
+        std::fs::write(&kept, "{}").unwrap();
+
+        mac.set_agents(json!([agent("starting", None)]));
+        let e = uninstall_with(h, &mac.launchctl).unwrap_err();
+        assert_eq!(e, "An agent runs on this Mac's node, so it wasn't removed. Stop its agents, then try again.");
+        assert!(plist.is_file() && contract::binary(h).is_file());
+        assert_eq!(mac.did().0, REPLACED);
+
+        mac.set_agents(json!([]));
+        let said = uninstall_with(h, &mac.launchctl).unwrap();
+        assert!(
+            said.starts_with("Removed this Mac's node; its files in "),
+            "{said}"
+        );
+        assert_eq!(mac.did().0, format!("{REPLACED}bootout\n"));
+        assert!(!plist.exists() && !contract::binary(h).exists());
+        assert!(kept.is_file(), "the node's files stay");
     }
 
     #[test]
