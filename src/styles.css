@@ -395,6 +395,12 @@ input, select { font: inherit; color: inherit; }
 .dialog .instructions-form textarea { box-sizing: border-box; width: 100%; margin: 0 0 6px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .dialog .instructions-form textarea:read-only { color: var(--muted); }
 .dialog .instructions-form .row { display: flex; justify-content: flex-end; }
+/* An autonomy level's slider: ink up to an amber handle. `--at` is the value, from 0 to 1. A browser
+   only takes a handle's colour once it stops drawing the whole control itself. */
+.autonomy-slider { -webkit-appearance: none; appearance: none; height: 18px; background: none; }
+.autonomy-slider:disabled { opacity: .5; }
+.autonomy-slider::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--ink) calc(9px + var(--at, 0) * (100% - 18px)), var(--side-sel) 0); }
+.autonomy-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: -6px; border: 1px solid var(--ink); border-radius: 50%; background: var(--amber); }
 .dialog .autonomy-form { display: grid; gap: 10px; }
 .dialog .autonomy-form .yolo-note { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
 .dialog .autonomy-form .yolo-note[hidden] { display: none; }
