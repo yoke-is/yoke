@@ -178,6 +178,7 @@ const HOST_ONLY: &[&str] = &[
     "deploy_merged_count",
     "deploy_note_read",
     "deploy_note_save",
+    "fleet_read",
     "hands_list",
     "hands_refresh",
     "hands_set_done",
@@ -2365,6 +2366,23 @@ async fn orphan_previews(
             site_deploy::hosted_at(&relay::base(), &relay::clerk_token())
                 .map(|hosted| site_deploy::orphaned(b.store(), &ids, hosted)),
         )
+    })
+    .await
+}
+
+/// Every Mac's agents, room, queue and claimed tasks, read once when the person asks
+/// (`fleet::read`). Read-only, over the connections the app already has to each Mac.
+#[tauri::command]
+async fn fleet_read(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>) -> R<Vec<fleet::Mac>> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        if let Some(err) = stopped_refusal(stop.is_stopped(), "fleet_read") {
+            return Err(err);
+        }
+        fleet::read(&fleet::Live(b)).map_err(|message| UiError {
+            kind: "failed".into(),
+            message,
+        })
     })
     .await
 }
@@ -8547,6 +8565,7 @@ pub fn run() {
             site_take_down,
             orphan_previews,
             orphan_take_down,
+            fleet_read,
             site_roll_back,
             products,
             product_thumbnail,
@@ -9692,6 +9711,15 @@ mod tests {
         assert!(super::stopped_refusal(false, "chat_send").is_none());
         assert!(super::stopped_refusal(true, "chat_history").is_none());
         assert!(super::stopped_refusal(true, "resume_all").is_none());
+    }
+
+    #[test]
+    fn while_stopped_the_fleet_is_not_read() {
+        assert_eq!(
+            super::stopped_refusal(true, "fleet_read").unwrap().message,
+            "Everything is stopped. Resume to read your Macs' agents."
+        );
+        assert!(super::stopped_refusal(false, "fleet_read").is_none());
     }
 
     #[test]
