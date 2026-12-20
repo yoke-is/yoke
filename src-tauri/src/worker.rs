@@ -136,9 +136,9 @@ fn with_kitchen(kitchen: &str, script: &str) -> String {
 fn keep_busy(remote: &impl Remote, target: &Target, engine: &str) -> bool {
     let line =
         crate::keep_busy::keep_line(&target.folder, crate::bridge::CHIEF_OF_STAFF, Some(engine));
-    // The checks run later in shells of their own, so they're handed the kitchen by path.
+    // The checks run later in shells of their own, so install keeps the kitchen's path for them.
     let body = format!(
-        "{}YOKE_KITCHEN=\"${{yoke_kitchen-}}\" {line} </dev/null",
+        "YOKE_KITCHEN=\"${{yoke_kitchen-}}\"\n{}{line} </dev/null",
         crate::keep_busy::install()
     );
     remote
@@ -3604,14 +3604,13 @@ printf '%s\n' "$!" > "$1/helper""#,
             .filter(|l| l.starts_with("schedule add"))
             .collect();
         assert_eq!(adds.len(), 2, "{schedules}");
-        // Each runs its script, written to the worker, in the swarm it was added to, with the kitchen
-        // the app runs there.
+        // Each runs its script, written to the worker, in the swarm it was added to.
         let home = dir.path().display();
         assert_eq!(
             adds,
             [
-                format!("schedule add idle-check --every 5m --to sous --cwd {} --run YOKE_KITCHEN=\"{home}/kitchen\" sh \"{home}/.yoke/keep-busy/idle-check.sh\" i1", target.folder),
-                format!("schedule add backlog-drain --every 30m --to sous --cwd {} --run YOKE_KITCHEN=\"{home}/kitchen\" sh \"{home}/.yoke/keep-busy/backlog-drain.sh\" i1", target.folder),
+                format!("schedule add idle-check --every 5m --to sous --cwd {} --run sh \"{home}/.yoke/keep-busy/idle-check.sh\" i1", target.folder),
+                format!("schedule add backlog-drain --every 30m --to sous --cwd {} --run sh \"{home}/.yoke/keep-busy/backlog-drain.sh\" i1", target.folder),
             ]
         );
         assert!(dir.path().join(".yoke/keep-busy/idle-check.sh").exists());

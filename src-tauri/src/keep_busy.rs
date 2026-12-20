@@ -90,12 +90,12 @@ const DIR: &str = "$HOME/.yoke/keep-busy";
 
 /// What each script starts with: the worker's tools first on PATH (folders a Mac without them
 /// simply lacks) and Homebrew's last, for a swarm started with a short PATH; `kitchen` as
-/// `$YOKE_KITCHEN` when given, the one the app runs on that Mac; and `kc`, the swarm CLI for the
-/// swarm id given as argument `$at`, or the folder's own.
+/// the one named in `DIR/kitchen` when `install` wrote one (the kitchen the app runs on that Mac);
+/// and `kc`, the swarm CLI for the swarm id given as argument `$at`, or the folder's own.
 fn prelude(at: u8) -> String {
     format!(
         "export PATH=\"$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin\"\n\
-[ -z \"${{YOKE_KITCHEN-}}\" ] || kitchen() {{ \"$YOKE_KITCHEN\" \"$@\"; }}\n\
+[ ! -s \"{DIR}/kitchen\" ] || {{ yk=$(cat \"{DIR}/kitchen\"); kitchen() {{ \"$yk\" \"$@\"; }}; }}\n\
 id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$@\"; else kitchen \"$@\"; fi; }}\n"
     )
 }
@@ -103,17 +103,17 @@ id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$
 /// The script that writes the two checks and `keep.sh` to `DIR`, each through a temporary file,
 /// so a schedule running meanwhile reads the old file or the new one whole. `keep.sh FOLDER LEAD
 /// [SWARM ID]` then keeps both schedules, each running `sh` on its file: the run stays a short
-/// line a re-run compares exactly, and a newer check reaches a schedule with the file.
+/// line a re-run compares exactly, and a newer check reaches a schedule with the file. With
+/// `YOKE_KITCHEN` set, its path goes to `DIR/kitchen`, which every script calls `kitchen` through.
 pub fn install() -> String {
     let keep_sh = format!(
         "{}folder=${{1:?folder}}; lead=${{2:?lead}}\n\
-k=${{YOKE_KITCHEN:+YOKE_KITCHEN=\\\"$YOKE_KITCHEN\\\" }}\n\
-idle=\"${{k}}sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"${{k}}sh \\\"{DIR}/backlog-drain.sh\\\"${{id:+ $id}}\"\n{} && \\\n{}\n",
+idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backlog-drain.sh\\\"${{id:+ $id}}\"\n{} && \\\n{}\n",
         prelude(3),
         keep("kc", IDLE_CHECK, IDLE_EVERY, "\"$lead\"", "\"$folder\"", "\"$idle\""),
         keep("kc", DRAIN, DRAIN_EVERY, "\"$lead\"", "\"$folder\"", "\"$drain\""),
     );
-    let mut out = format!("d=\"{DIR}\"; mkdir -p \"$d\" || exit 1\n");
+    let mut out = format!("d=\"{DIR}\"; mkdir -p \"$d\" || exit 1\n[ -z \"${{YOKE_KITCHEN-}}\" ] || printf '%s' \"$YOKE_KITCHEN\" > \"$d/kitchen\" || exit 1\n");
     for (file, body) in [
         (
             "idle-check.sh",
@@ -332,6 +332,54 @@ case \"$1 $2\" in 'schedule ls') printf '%s' \"$EXISTING\";; status*) printf '%s
             })
             .collect();
         (out.status.success(), lines)
+    }
+
+    #[test]
+    fn a_kitchen_install_was_given_is_the_one_every_script_calls() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = home();
+        let dir = home.path().join("app's kitchen");
+        std::fs::create_dir(&dir).unwrap();
+        let app = dir.join("kitchen");
+        let log = home.path().join("app.log");
+        std::fs::write(
+            &app,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> {}\ncase \"$3 $4\" in 'schedule ls') echo '[]';; status*) printf '%s' '{}';; esac\n",
+                sh_quote(&log.display().to_string()),
+                STATUS.replace('\n', " ")
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let given = format!(
+            "YOKE_KITCHEN={}\n{}",
+            sh_quote(&app.display().to_string()),
+            install()
+        );
+        assert!(sh(&home, &given, "", false).0);
+        // Kept without the variable, as the Concierge's preamble keeps them: still that kitchen,
+        // and the schedules run their files as before.
+        let (ok, out) = sh(&home, &keep_line("/work/p", "sous", Some("k1")), "", false);
+        assert!(
+            ok && out.is_empty(),
+            "the kitchen on PATH answered: {out:?}"
+        );
+        let idle = format!(
+            "sh \"{}/.yoke/keep-busy/idle-check.sh\" k1",
+            home.path().display()
+        );
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            calls.lines().any(|l| l == format!("--kitchen-id k1 schedule add idle-check --every 5m --to sous --cwd /work/p --run {idle}")),
+            "{calls}"
+        );
+        let (_, out) = sh(&home, &idle, "", false);
+        assert!(out.is_empty(), "the kitchen on PATH answered: {out:?}");
+        assert!(std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .any(|l| l == "--kitchen-id k1 status"));
     }
 
     #[test]
