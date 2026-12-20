@@ -1086,6 +1086,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("chat_interrupt", "interrupt an agent"),
     ("chat_send", "send to an agent"),
     ("deploy_note_save", "write the deployment note"),
+    ("fleet_read", "read your Macs' agents"),
     ("guest_canvas_ask", "send a canvas to agents"),
     ("install_knightwatch", "install Knightwatch"),
     ("knightwatch_pulls", "read open pull requests"),

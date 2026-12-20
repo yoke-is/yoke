@@ -2938,6 +2938,13 @@ mockIPC(async (cmd, args) => {
       // `?one-mac`: only this Mac, an 18-core, 128 GiB one: one agent per core.
       if (params.has("one-mac")) return { agents: 8, capacity: 18, complete: true, hosts: [{ host: "local", agents: 8, capacity: 18 }] };
       return { agents: 12, capacity: 48, complete: false, hosts: [{ host: "local", agents: 8, capacity: 36 }, { host: "studio.local", agents: 4, capacity: 12 }, { host: "offline.local", agents: null, capacity: null }] };
+    // Settings → Your Macs: this Mac, a worker with a claimed task, and one that didn't answer.
+    case "fleet_read":
+      return [
+        { host: "local", problem: null, agents: { working: 3, idle: 1, blocked: 1, other: 0 }, queued: 2, room: 4, capacity: 12, free_memory_percent: 41.2, idle_cpu_percent: 63.8, claimed: [{ agent: "oak", id: "yoke-7k2.4", title: "Fleet view in Settings" }], claims_problem: null },
+        { host: "studio.local", problem: null, agents: { working: 0, idle: 2, blocked: 0, other: 0 }, queued: 0, room: 6, capacity: 8, free_memory_percent: 70, idle_cpu_percent: 91, claimed: [], claims_problem: null },
+        { host: "offline.local", problem: "offline.local didn't answer within 60 s", agents: null, queued: null, room: null, capacity: null, free_memory_percent: null, idle_cpu_percent: null, claimed: null, claims_problem: null },
+      ];
     case "autoscale_kept":
       return null;
     case "autoscale_state":

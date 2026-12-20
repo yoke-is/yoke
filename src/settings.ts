@@ -2,6 +2,7 @@
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
 import { capacitySection } from "./capacity";
+import { fleetSection } from "./fleet";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
@@ -630,6 +631,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
       capacity,
+      fleetSection(call),
       autoscaleSection(call),
       yourVoice,
       pushToTalk,
