@@ -816,10 +816,10 @@ function scroller(id: string): Scroller {
       rememberScroll(made);
       // Once they stop, their new place is kept too, so what grows above it without a redraw (a
       // pull request's state, a picture) leaves it where it is. Not during the scroll: putting the
-      // view right then would stop a glide.
+      // view right then would stop a glide. A reader at the very top stays there, as a redraw keeps them.
       clearTimeout(still);
       still = setTimeout(() => {
-        if (made.restore || made.pinned !== null || !el.isConnected || Math.abs(el.scrollTop - made.top) >= 1) return;
+        if (made.restore || made.pinned !== null || made.top <= AT_END_PX || !el.isConnected || Math.abs(el.scrollTop - made.top) >= 1) return;
         made.anchor = steadyAnchor(made);
       }, SETTLED_MS);
     });
