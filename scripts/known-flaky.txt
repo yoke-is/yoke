@@ -1,0 +1,6 @@
+# Rust tests known to fail without a change to blame, each with the open bead that tracks it.
+# test:affected names the bead beside a failure here. One per line: the module path from
+# `cargo test`'s output, a space, the bead id. Take the line out when its bead closes.
+yoked::tests::a_double_forked_setsid_process_ends_with_stop_and_cant_use_the_apps_socket yoke-hzbph
+preamble::tests::a_hung_tracker_sync_is_cut_off_and_the_pull_goes_on yoke-p6kif
+accounts::tests::the_card_for_this_macs_login_shows_its_agents_usage yoke-spnlb.3
