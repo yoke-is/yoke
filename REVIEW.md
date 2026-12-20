@@ -131,6 +131,11 @@ gets declined.
    Letting a Team lead ask for the project's links without filtering them, for example, would
    hand it the Owner link's secret (`link_views` in `src-tauri/src/room.rs`), and with it
    the Owner role.
+12. **What a warning says a delete takes, it reads from what the delete removes.** A
+   notice listing what a delete or erase will take checks the same storage the delete
+   clears, not a neighbour that is usually there with it, with a test holding data in its
+   oldest shape. A check for one table, before an erase that drops every log table, misses
+   a log that holds the others, and that log goes without being listed.
 
 ## Checks
 
