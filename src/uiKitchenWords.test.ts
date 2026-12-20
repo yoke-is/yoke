@@ -8,7 +8,8 @@ import { describe, expect, it } from "vitest";
 // (field names such as p.kitchen.host) and one-word strings (kinds, ids) are code, and a
 // `class:` value is a style hook, so they are skipped. So is a string that reads as a class
 // list wherever it is passed (`button(…, "type-tile type-hire")`): every word is lowercase
-// and hyphenated, which UI text never is.
+// and hyphenated. UI text written that way ("sous-chef clock-out") would be skipped too; a
+// sentence always has a plain or capitalized word, so the scan still sees it.
 
 const SRC = fileURLToPath(new URL(".", import.meta.url));
 const WORDS = /\b(kitchens?|cooks?|sous|chefs?|hir(?:e|es|ed|ing)|clock(?:s|ed|ing)?[ -]?outs?|retros?)\b/i;
@@ -71,9 +72,10 @@ describe("no kitchen words in the UI", () => {
     expect(kitchenText('h("div", { class: "kitchens swarms" }, `Can\'t reach ${p.kitchen.host}.`, "kitchen")')).toEqual([]);
   });
 
-  it("skips a class list passed as a plain argument, but not hyphenated text", () => {
+  it("skips a class list passed as a plain argument, but not text with a plain or capitalized word", () => {
     expect(kitchenText('button([icon], add, "type-tile type-hire");')).toEqual([]);
     expect(kitchenText('x = "Re-hire the cook";\ny = "sous-chef notes";\nz = "re-hire cooks";')).toEqual(["1: Re-hire the cook", "2: sous-chef notes", "3: re-hire cooks"]);
+    expect(kitchenText('x = "sous-chef clock-out";')).toEqual([]);
   });
 
   it("skips the palette's hidden search keywords but not its labels", () => {
