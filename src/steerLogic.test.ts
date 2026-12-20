@@ -53,7 +53,7 @@ describe("mayCancel", () => {
   it("offers Cancel in a project this Mac runs", () => {
     expect(mayCancel("host", null)).toBe(true);
   });
-  it.each(["owner", "collaborator"])("offers it to an admitted %s in a joined project", (access) => {
+  it.each(["owner", "lead", "collaborator"])("offers it to an admitted %s in a joined project", (access) => {
     expect(mayCancel("guest", { ...room, access })).toBe(true);
   });
   it.each([

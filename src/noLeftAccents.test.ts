@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { QUOTE_BARS, withoutQuoteBars } from "./quoteBars";
 
 const SRC = fileURLToPath(new URL(".", import.meta.url));
 // Neutral one-pixel boundaries separate panes, tree branches, and segmented controls.
@@ -51,9 +52,11 @@ describe("no decorative left-edge accents", () => {
   it("has no left accent borders or inset stripes in application styles", () => {
     const bad: string[] = [];
     const usedDividers = new Set<string>();
+    const usedQuotes: string[] = [];
     for (const file of files(SRC).filter((f) => f.endsWith(".css"))) {
       const name = relative(SRC, file);
-      const css = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "));
+      const { css, found } = withoutQuoteBars(name, readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " ")));
+      usedQuotes.push(...found);
       for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
         const selector = match[1].trim();
         const key = `${name}:${selector}`;
@@ -64,10 +67,13 @@ describe("no decorative left-edge accents", () => {
     }
     expect(bad).toEqual([]);
     expect([...DIVIDERS].filter((key) => !usedDividers.has(key))).toEqual([]);
+    // Each quote bar is still where the list says, so a stale entry can't excuse another rule.
+    expect(usedQuotes.sort()).toEqual(QUOTE_BARS.map((q) => `${q.file}:${q.selector}`).sort());
   });
   it("keeps left borders and directional shadows out of inline application styles", () => {
     const bad: string[] = [];
-    for (const file of [...files(SRC), ...files(join(SRC, "../dev"))].filter((f) => /\.(ts|js|html)$/.test(f) && !/\.(test|spec)\.[tj]s$/.test(f))) {
+    // quoteBars.ts lists the quote bars the stylesheet guards allow; it styles nothing.
+    for (const file of [...files(SRC), ...files(join(SRC, "../dev"))].filter((f) => /\.(ts|js|html)$/.test(f) && !/\.(test|spec)\.[tj]s$/.test(f) && relative(SRC, f) !== "quoteBars.ts")) {
       const text = readFileSync(file, "utf8");
       if (/border(?:Left|InlineStart|-(?:left|inline-start))(?:Width|Color|Style|-width|-color|-style)?["']?\s*[:=]/.test(text)) bad.push(relative(SRC, file));
       for (const match of text.matchAll(/(?:box-shadow|boxShadow)["']?\s*:\s*["'`]([^"'`\n;]+)/g)) {

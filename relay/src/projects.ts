@@ -10,8 +10,8 @@ export const invitedAt = (env: { DIRECTORY: DurableObjectNamespace<Directory> },
 const answer = (body: object, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
-/** `GET /api/projects`: the server projects the caller made or is in, and those an address of theirs
- *  is invited to. The directories only say which rooms to ask; each room answers for itself. */
+/** `GET /api/projects`: the projects the caller made or is in, on the server or still on a Mac, and
+ *  the server projects an address of theirs is invited to. The directories only say which rooms to ask; each room answers for itself. */
 export async function myProjects(request: Request, env: Env): Promise<Response> {
   const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
   if (!token) return answer({ error: "unauthorized" }, 401);

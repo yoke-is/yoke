@@ -89,10 +89,13 @@ else {{ ! printf %s \"$s\" | jq -e {args} 'any(.[]; .name == $name)' >/dev/null 
 const DIR: &str = "$HOME/.yoke/keep-busy";
 
 /// What each script starts with: the worker's tools first on PATH (folders a Mac without them
-/// simply lacks) and Homebrew's last, for a swarm started with a short PATH; and `kc`, the swarm CLI for the swarm id given as argument `$at`, or the folder's own.
+/// simply lacks) and Homebrew's last, for a swarm started with a short PATH; `kitchen` as
+/// `$YOKE_KITCHEN` when given, the one the app runs on that Mac; and `kc`, the swarm CLI for the
+/// swarm id given as argument `$at`, or the folder's own.
 fn prelude(at: u8) -> String {
     format!(
         "export PATH=\"$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin\"\n\
+[ -z \"${{YOKE_KITCHEN-}}\" ] || kitchen() {{ \"$YOKE_KITCHEN\" \"$@\"; }}\n\
 id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$@\"; else kitchen \"$@\"; fi; }}\n"
     )
 }
@@ -104,7 +107,8 @@ id=${{{at}:-}}\nkc() {{ if [ -n \"$id\" ]; then kitchen --kitchen-id \"$id\" \"$
 pub fn install() -> String {
     let keep_sh = format!(
         "{}folder=${{1:?folder}}; lead=${{2:?lead}}\n\
-idle=\"sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"sh \\\"{DIR}/backlog-drain.sh\\\"${{id:+ $id}}\"\n{} && \\\n{}\n",
+k=${{YOKE_KITCHEN:+YOKE_KITCHEN=\\\"$YOKE_KITCHEN\\\" }}\n\
+idle=\"${{k}}sh \\\"{DIR}/idle-check.sh\\\"${{id:+ $id}}\"; drain=\"${{k}}sh \\\"{DIR}/backlog-drain.sh\\\"${{id:+ $id}}\"\n{} && \\\n{}\n",
         prelude(3),
         keep("kc", IDLE_CHECK, IDLE_EVERY, "\"$lead\"", "\"$folder\"", "\"$idle\""),
         keep("kc", DRAIN, DRAIN_EVERY, "\"$lead\"", "\"$folder\"", "\"$drain\""),

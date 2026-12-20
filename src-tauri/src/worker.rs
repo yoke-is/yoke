@@ -64,6 +64,9 @@ impl Target {
 pub struct Tool {
     id: &'static str,
     ready: bool,
+    /// Runs from the copy setup installed for Yoke under `~/.local/share/yoke-worker`, which
+    /// isn't on the person's own PATH.
+    for_yoke: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Check {
@@ -105,12 +108,27 @@ pub enum Action {
 
 trait Remote {
     fn run(&self, script: &str, timeout: Duration) -> Result<Output>;
+    /// Look the Mac's tools up again before the next script: the kitchen path was gone.
+    fn forget_kitchen(&self) {}
+    /// Yoke's own kitchen shim is now at `path`: look the Mac's tools up again, which finds it
+    /// first (`RESOLVE_SCRIPT` in bridge.rs), so the app and Start run it from now on.
+    fn use_kitchen(&self, _path: &str) -> Result<()> {
+        Ok(())
+    }
     fn artifact(&self, _name: &str, _arch: &str) -> Result<Vec<u8>> {
         Err(failed("No verified worker artifact is available."))
     }
 }
+/// Every worker script starts here. `kitchen` in it is `$yoke_kitchen`, when `with_kitchen` set
+/// one: the path the app itself lists and calls swarms with on that Mac, so setup checks and starts
+/// the same swarm engine as the app, not the worker's own copy first on PATH. A path that went
+/// missing fails the call rather than falling back to that copy.
 fn script(target: &Target, body: &str) -> String {
-    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n{}\n}}\n", sh_quote(&target.folder), body)
+    format!("{{\numask 077\nroot=\"$HOME/.local/share/yoke-worker\"\nexport CLAUDE_CONFIG_DIR=\"$root/claude\"\nfolder={}\nexport PATH=\"$root/bin:$root/node/bin:$root/cargo/bin:$root/npm/bin:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin${{PATH:+:$PATH}}\"\n[ ! -d \"$root/rustup\" ] || export CARGO_HOME=\"$root/cargo\" RUSTUP_HOME=\"$root/rustup\"\n[ -z \"${{yoke_kitchen-}}\" ] || kitchen() {{ \"$yoke_kitchen\" \"$@\"; }}\n{}\n}}\n", sh_quote(&target.folder), body)
+}
+/// `script` with the kitchen the app runs on that Mac (none yet: empty).
+fn with_kitchen(kitchen: &str, script: &str) -> String {
+    format!("yoke_kitchen={}\n{script}", sh_quote(kitchen))
 }
 /// Writes the idle check and backlog drain (`keep_busy`) to the worker and adds them to its swarm
 /// `engine`, so an idle agent there gets work while the board has some. False when that didn't
@@ -118,7 +136,11 @@ fn script(target: &Target, body: &str) -> String {
 fn keep_busy(remote: &impl Remote, target: &Target, engine: &str) -> bool {
     let line =
         crate::keep_busy::keep_line(&target.folder, crate::bridge::CHIEF_OF_STAFF, Some(engine));
-    let body = format!("{}{line} </dev/null", crate::keep_busy::install());
+    // The checks run later in shells of their own, so they're handed the kitchen by path.
+    let body = format!(
+        "{}YOKE_KITCHEN=\"${{yoke_kitchen-}}\" {line} </dev/null",
+        crate::keep_busy::install()
+    );
     remote
         .run(&script(target, &body), Duration::from_secs(60))
         .is_ok_and(|out| out.success())
@@ -137,19 +159,27 @@ fn inspect_with(
     running_engine: &dyn Fn(&str) -> bool,
 ) -> Result<Check> {
     target.validate()?;
-    let out = remote.run(
-        &script(target, include_str!("worker/probe.sh")),
-        Duration::from_secs(30),
-    )?;
-    if !out.success() || out.stdout.len() > 65536 {
-        return Err(failed("Couldn't read the worker Mac."));
+    let probe = || {
+        let out = remote.run(
+            &script(target, include_str!("worker/probe.sh")),
+            Duration::from_secs(30),
+        )?;
+        if !out.success() || out.stdout.len() > 65536 {
+            return Err(failed("Couldn't read the worker Mac."));
+        }
+        Ok(out)
+    };
+    let mut out = probe()?;
+    if out.stdout.lines().any(|l| l == "kitchen_stale=1") {
+        remote.forget_kitchen();
+        out = probe()?;
     }
     let fields: HashMap<_, _> = out
         .stdout
         .lines()
         .filter_map(|l| l.split_once('='))
         .collect();
-    let yes = |key| fields.get(key) == Some(&"1");
+    let yes = |key: &str| fields.get(key) == Some(&"1");
     let free_gb = fields
         .get("free_kb")
         .and_then(|s| s.parse::<u64>().ok())
@@ -167,6 +197,7 @@ fn inspect_with(
     .map(|(id, key)| Tool {
         id,
         ready: yes(key),
+        for_yoke: yes(key) && yes(&format!("{key}_for_yoke")),
     })
     .collect();
     let folder = fields
@@ -194,6 +225,10 @@ fn inspect_with(
         )
     } else if free_gb < 6.0 {
         ("blocked","At least 6 GB is needed. Setup removes only its own temporary downloads; your files were kept.")
+    } else if yes("kitchen_stale") {
+        ("blocked", "This Mac's swarm engine (kitchen) moved or was removed while Yoke was checking. Check again.")
+    } else if yes("kitchen_failed") {
+        ("missing", KITCHEN_CANT_LIST)
     } else if tools.iter().any(|t| !t.ready) {
         ("missing", "Yoke can install the missing tools on this Mac.")
     } else if !supervisor {
@@ -272,10 +307,14 @@ fn prepare_with(
     if before.phase != "missing" {
         return Ok(before);
     }
+    let mut own_kitchen = None;
     for (id, name) in [("Swarm engine", "kitchen"), ("Session host", "tmux")] {
         if before.tools.iter().any(|t| t.id == id && !t.ready) {
             let bytes = remote.artifact(name, &before.arch)?;
-            install_artifact(remote, target, name, &bytes)?;
+            let path = install_artifact(remote, target, name, &bytes)?;
+            if name == "kitchen" {
+                own_kitchen = path;
+            }
         }
     }
     let out = remote.run(
@@ -287,14 +326,62 @@ fn prepare_with(
             "Tool installation didn't finish. Existing tools and project files were kept.",
         ));
     }
-    inspect_with(remote, target, running_engine)
+    let Some(path) = own_kitchen else {
+        return inspect_with(remote, target, running_engine);
+    };
+    remote.use_kitchen(&path)?;
+    let mut after = inspect_with(remote, target, running_engine)?;
+    if after.phase == "missing" && after.detail == KITCHEN_CANT_LIST {
+        after.phase = "blocked";
+        after.detail = "Yoke installed its own swarm engine (kitchen) here, but it can't list its swarms either. Check again in a moment.".into();
+    }
+    Ok(after)
 }
-fn install_artifact(remote: &impl Remote, target: &Target, name: &str, bytes: &[u8]) -> Result<()> {
+/// The probe's word for a kitchen that ran but couldn't list its swarms.
+const KITCHEN_CANT_LIST: &str = "This Mac's swarm engine (kitchen) can't list its swarms, so Yoke can't use it; it may be too old. Yoke can install its own beside it and leave the old one as it is.";
+
+/// Install a verified `kitchen` or `tmux` in Yoke's worker folder. For the kitchen, the path of
+/// Yoke's own shim for it, which the app then runs: the Swarm engine was needed, so whatever
+/// kitchen the Mac already has can't be the one it runs.
+fn install_artifact(
+    remote: &impl Remote,
+    target: &Target,
+    name: &str,
+    bytes: &[u8],
+) -> Result<Option<String>> {
     use base64::Engine;
     if !["kitchen", "tmux"].contains(&name) || bytes.is_empty() {
         return Err(failed("Invalid worker artifact."));
     }
     let hash = format!("{:x}", Sha256::digest(bytes));
+    let kitchen = name == "kitchen";
+    // Yoke's own kitchen counts only while it lists its swarms; one that can't is replaced.
+    let present = if kitchen {
+        r#"{ [ -x "$root/bin/kitchen" ] && "$root/bin/kitchen" ls >/dev/null 2>&1 </dev/null; }"#
+            .to_string()
+    } else {
+        format!("command -v {name} >/dev/null 2>&1")
+    };
+    // Yoke's own kitchen that can't list is renamed over, so its path is never missing between.
+    let replace = if kitchen {
+        "if [ -e \"$root/bin/kitchen\" ] && [ ! -L \"$root/bin/kitchen\" ]; then\n  rm -f \"$root/bin/kitchen.new.$$\"\n  ln \"$scratch/kitchen\" \"$root/bin/kitchen.new.$$\"\n  mv -f \"$root/bin/kitchen.new.$$\" \"$root/bin/kitchen\"\nfi\n"
+    } else {
+        ""
+    };
+    // The shim gives Yoke's kitchen the worker folder's tools, as install.sh's shims do. It is
+    // written beside and renamed over, so a call running it never reads half a file.
+    let after = if kitchen {
+        r#"mkdir -p "$root/shim"
+[ ! -L "$root/shim" ] || exit 22
+shim=$(mktemp "$root/shim/kitchen.XXXXXX")
+printf '#!/bin/sh\n# Yoke worker kitchen\nexport PATH="$HOME/.local/share/yoke-worker/bin:$HOME/.local/share/yoke-worker/node/bin:$HOME/.local/share/yoke-worker/cargo/bin:$HOME/.local/share/yoke-worker/npm/bin:$PATH"\nexec "$HOME/.local/share/yoke-worker/bin/kitchen" "$@"\n' > "$shim"
+chmod 700 "$shim"
+mv -f "$shim" "$root/shim/kitchen"
+printf 'kitchen_path=%s\n' "$root/shim/kitchen"
+"#
+    } else {
+        ""
+    };
     let raw_encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     // Short heredoc lines keep /bin/sh's parser fast for real release-sized executables.
     let mut encoded = String::with_capacity(raw_encoded.len() + raw_encoded.len() / 76 + 1);
@@ -306,8 +393,9 @@ fn install_artifact(remote: &impl Remote, target: &Target, name: &str, bytes: &[
         r#"set -eu
 [ ! -L "$root" ] && [ ! -L "$root/bin" ] || exit 22
 mkdir -p "$root/bin"
-# Preserve any executable installed before this request.
-command -v {name} >/dev/null 2>&1 && exit 0
+# Preserve any executable installed before this request: for the kitchen, only Yoke's own, since
+# one found elsewhere is the one too old to use.
+if ! {present}; then
 scratch=$(mktemp -d "$root/download.XXXXXX")
 printf 'Yoke worker download scratch\n' > "$scratch/.yoke-owned"
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
@@ -317,23 +405,75 @@ YOKE_ARTIFACT
 printf '%s  %s\n' {hash} "$scratch/{name}" | shasum -a 256 -c - >/dev/null
 chmod 700 "$scratch/{name}"
 # A hard link publishes completely written bytes without replacing an existing file.
-if [ ! -e "$root/bin/{name}" ] && [ ! -L "$root/bin/{name}" ]; then
+{replace}if [ ! -e "$root/bin/{name}" ] && [ ! -L "$root/bin/{name}" ]; then
   ln "$scratch/{name}" "$root/bin/{name}"
 fi
-"#
+fi
+{after}"#
     );
-    if !remote
-        .run(
-            &script(target, &body),
-            Duration::from_secs(90 + (bytes.len() as u64 / 32768).min(810)),
-        )?
-        .success()
-    {
+    let out = remote.run(
+        &script(target, &body),
+        Duration::from_secs(90 + (bytes.len() as u64 / 32768).min(810)),
+    )?;
+    if !out.success() {
         return Err(failed(
             "Verified worker tools couldn't be installed. Existing files were kept.",
         ));
     }
-    Ok(())
+    Ok(out
+        .stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("kitchen_path="))
+        .filter(|p| kitchen && p.starts_with('/') && !p.chars().any(char::is_control))
+        .map(str::to_string))
+}
+
+/// A Start that fails other than by one of its own refusals says which step it was on and,
+/// when it can tell, why. Only fixed words reach the screen, never the tool's own output.
+fn at_step(step: &'static str, error: BridgeError) -> BridgeError {
+    let cause = match &error {
+        // Kinds a caller may act on keep their kind.
+        BridgeError::Refused(_) | BridgeError::Unconfirmed(_) | BridgeError::NotDelivered(_) => {
+            return error
+        }
+        BridgeError::Timeout(_) => " That Mac didn't answer in time.",
+        BridgeError::Unreachable(_) => " Yoke couldn't reach that Mac.",
+        BridgeError::MissingTool(_) => " A tool Yoke uses there is missing or has moved.",
+        BridgeError::Failed(detail) if outdated_kitchen(detail) => {
+            " That Mac's kitchen command is an old version Yoke can't use."
+        }
+        _ => "",
+    };
+    // From the hire on, the connection is saved, as the arm's own refusals there say.
+    let after = if matches!(
+        step,
+        "starting the Codex worker" | "confirming the worker is running" | "finishing setup"
+    ) {
+        " Its connection is recorded; retry or disconnect it."
+    } else {
+        ""
+    };
+    BridgeError::Refused(format!("Start stopped while {step}.{cause}{after}"))
+}
+
+/// A kitchen too old for the commands Yoke runs answers them with its usage error.
+/// The detail is the bridge's `kitchen SUB on HOST: MESSAGE` (`kitchen_call_within`).
+fn outdated_kitchen(detail: &str) -> bool {
+    let Some((head, message)) = detail.split_once(": ") else {
+        return false;
+    };
+    let mut words = head.split(' ');
+    let shaped = words.next() == Some("kitchen")
+        && words.next().is_some_and(|sub| !sub.is_empty())
+        && words.next() == Some("on");
+    shaped
+        && [
+            "invalid choice: '",
+            "unrecognized subcommand '",
+            "unexpected argument '",
+        ]
+        .iter()
+        .any(|s| message.contains(s))
 }
 
 /// Worker setup's own refusals are written for the person, so the UI shows them.
@@ -396,9 +536,17 @@ impl Remote for BridgeRemote<'_> {
         }
     }
     fn run(&self, script: &str, timeout: Duration) -> Result<Output> {
-        self.bridge.worker_script(self.host, script, timeout, &|| {
+        let kitchen = self.bridge.tools(self.host).ok().and_then(|t| t.kitchen);
+        let script = with_kitchen(kitchen.as_deref().unwrap_or(""), script);
+        self.bridge.worker_script(self.host, &script, timeout, &|| {
             self.stop.is_stopped() || self.cancel.load(Ordering::SeqCst)
         })
+    }
+    fn forget_kitchen(&self) {
+        let _ = self.bridge.forget_tools(self.host);
+    }
+    fn use_kitchen(&self, _path: &str) -> Result<()> {
+        self.bridge.forget_tools(self.host)
     }
 }
 
@@ -680,13 +828,58 @@ fn new_attempt_id() -> String {
 const RECEIPTS: &str = "receipts=\"$root/receipts\"";
 /// The open, wrapped so the worker records which engine it made even if SSH drops: an
 /// `.opening` marker first, then `kitchen status` from the folder once the open returns.
+/// `kitchen open` starts the swarm with its supervisor (an agent with role `sous`), so a worker's
+/// swarm always has one beside the cook Start hires; Disconnect suspends the swarm once only the
+/// sous is left. A test's stubbed `status` should list it too.
 fn open_with_receipt(target: &Target, attempt: &str, resume: bool) -> String {
     format!(
-        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nkitchen open --detach {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nexit $opened",
+        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nstarted=$(date +%s)\nkitchen open --detach {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nprintf '\\n%s %s\\n' {STATUS_MARK} \"$started\"\ncat \"$r\" 2>/dev/null\nexit $opened",
         a = sh_quote(attempt),
         f = sh_quote(&target.folder),
         resume = if resume { "--resume" } else { "" }
     )
+}
+/// Printed, with the time the open began, before the folder's `kitchen status` in the open's
+/// own output.
+const STATUS_MARK: &str = "YOKE-WORKER-STATUS";
+/// Why kitchen says the supervisor is stuck, from the status after a failed open: kitchen's
+/// own sentence for a person, kept to one line of at most 600 characters. Only a block kitchen
+/// marked since this open began counts, so an earlier attempt's reason isn't shown as this one's.
+fn supervisor_blocked(stdout: &str) -> Option<String> {
+    let (_, rest) = stdout.rsplit_once(&format!("\n{STATUS_MARK} "))?;
+    let (started, status) = rest.split_once('\n')?;
+    let started: u64 = started.trim().parse().ok()?;
+    let status: serde_json::Value = serde_json::from_str(status.trim()).ok()?;
+    let blocked = status
+        .get("agents")?
+        .as_array()?
+        .iter()
+        .find(|a| a.get("role").and_then(|r| r.as_str()) == Some("sous"))?
+        .get("blocked")?;
+    if blocked.get("since").and_then(|s| s.as_u64())? < started {
+        return None;
+    }
+    let reason = blocked.get("reason")?.as_str()?;
+    // Terminal colour codes would leave stray text on screen; the plain message is better.
+    if reason.contains('\u{1b}') {
+        return None;
+    }
+    let line: String = reason
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(600)
+        .collect();
+    if line.is_empty() {
+        return None;
+    }
+    Some(if line.ends_with(['.', '!', '?']) {
+        line
+    } else {
+        format!("{line}.")
+    })
 }
 enum Receipt {
     /// The open never started on the worker, so it made nothing.
@@ -738,15 +931,21 @@ fn suspend_engine(b: &KitchenBridge, target: &Target, id: &str) -> bool {
 }
 /// Resolve this worker's unconfirmed opens from their receipts: an engine one of them made is
 /// remembered as Yoke's and suspended, like a failed start's. Engines listed before the open,
-/// or that no receipt names, are left alone. An open still in progress stays pending.
-fn settle_attempts(b: &KitchenBridge, target: &Target) -> Result<()> {
+/// or that no receipt names, are left alone. An open still in progress stays pending. Returns
+/// the opens that finished without naming an engine: one of those may still have made one.
+fn settle_attempts(b: &KitchenBridge, target: &Target) -> Result<Vec<String>> {
+    let mut unnamed = Vec::new();
     for a in attempts(b)?
         .into_iter()
         .filter(|a| a.host == target.host && a.folder == target.folder)
     {
         let made = match read_receipt(b, target, &a.attempt)? {
             Receipt::Opening => continue,
-            Receipt::None | Receipt::Done(None) => None,
+            Receipt::None => None,
+            Receipt::Done(None) => {
+                unnamed.push(a.attempt.clone());
+                None
+            }
             Receipt::Done(Some(id)) => Some(id).filter(|id| !a.before.contains(id)),
         };
         if let Some(id) = made {
@@ -758,7 +957,7 @@ fn settle_attempts(b: &KitchenBridge, target: &Target) -> Result<()> {
         }
         forget_attempts(b, |other| other.attempt != a.attempt)?;
     }
-    Ok(())
+    Ok(unnamed)
 }
 
 /// Failed setup must not strand a supervisor it just created. Suspending preserves its work.
@@ -774,12 +973,12 @@ struct NewEngine<'a> {
 impl Drop for NewEngine<'_> {
     fn drop(&mut self) {
         if self.armed {
-            if self.id.is_none() && self.attempt.is_some() {
-                let settled = settle_attempts(self.bridge, self.target).is_ok()
-                    && attempts(self.bridge).is_ok_and(|all| {
-                        !all.iter()
-                            .any(|a| Some(&a.attempt) == self.attempt.as_ref())
-                    });
+            if let (None, Some(attempt)) = (&self.id, &self.attempt) {
+                // A receipt that names no engine settles nothing: the folder's engines decide.
+                let settled = settle_attempts(self.bridge, self.target)
+                    .is_ok_and(|unnamed| !unnamed.contains(attempt))
+                    && attempts(self.bridge)
+                        .is_ok_and(|all| !all.iter().any(|a| &a.attempt == attempt));
                 if settled {
                     return;
                 }
@@ -907,8 +1106,6 @@ fn signin_result(target: &Target, mut check: Check) -> Check {
 }
 
 fn log_action(b: &KitchenBridge, target: &Target, action: Action) -> Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let label = match action {
         Action::Install => "install tools",
         Action::Login => "device sign-in",
@@ -920,13 +1117,19 @@ fn log_action(b: &KitchenBridge, target: &Target, action: Action) -> Result<()> 
         Action::Cancel => "cancel setup",
         _ => return Ok(()),
     };
+    log_request(b, &target.host, &target.folder, label)
+}
+
+fn log_request(b: &KitchenBridge, host: &str, folder: &str, label: &str) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     std::fs::create_dir_all(b.store().dir())?;
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .create(true)
         .mode(0o600)
         .open(b.store().dir().join("worker-actions.jsonl"))?;
-    let event = serde_json::json!({"at":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),"requested":label,"host":target.host,"folder":target.folder});
+    let event = serde_json::json!({"at":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),"requested":label,"host":host,"folder":folder});
     let mut bytes =
         serde_json::to_vec(&event).map_err(|_| failed("Couldn't record worker setup."))?;
     bytes.push(b'\n');
@@ -962,6 +1165,63 @@ pub fn folders(
         cancel: Arc::new(AtomicBool::new(false)),
     };
     list_folders(&remote, path)
+}
+
+/// The project folder setup uses when the person chooses none: `~/Projects` on the worker.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct DefaultFolder {
+    path: String,
+    /// Yoke made it just now; it wasn't there before.
+    made: bool,
+}
+
+/// `~/Projects` on `host`, made there first when it is missing. Only that one folder is ever made;
+/// anything already at that name is left as it is.
+pub fn default_folder(
+    b: &KitchenBridge,
+    stop: Arc<crate::stop::Stop>,
+    host: &str,
+) -> Result<DefaultFolder> {
+    let target = Target {
+        host: host.into(),
+        folder: "/".into(),
+        name: "default folder".into(),
+        signin_code: None,
+    };
+    target.validate()?;
+    log_request(b, host, "~/Projects", "make ~/Projects if missing")?;
+    let remote = BridgeRemote {
+        bridge: b,
+        host,
+        stop,
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let got = make_default_folder(&remote)?;
+    if got.made {
+        log_request(b, host, &got.path, "made ~/Projects")?;
+    }
+    Ok(got)
+}
+
+fn make_default_folder(remote: &dyn Remote) -> Result<DefaultFolder> {
+    let out = remote.run(
+        include_str!("worker/default-folder.sh"),
+        Duration::from_secs(20),
+    )?;
+    let mut parts = out.stdout.split('\0');
+    let path = parts
+        .next()
+        .filter(|p| {
+            out.success() && p.starts_with('/') && *p != "/" && !p.chars().any(char::is_control)
+        })
+        .ok_or_else(|| {
+            failed("Yoke couldn't make a Projects folder on that Mac. Choose a folder instead.")
+        })?
+        .to_string();
+    Ok(DefaultFolder {
+        path,
+        made: parts.next() == Some("1"),
+    })
 }
 
 fn list_folders(remote: &dyn Remote, path: &str) -> Result<Folders> {
@@ -1184,216 +1444,233 @@ pub fn act(
             inspect_with(&remote, &target, &running_engine)
         }
         Action::Start => {
-            let _connection = CONNECTION_LOCK.lock().unwrap();
-            let mut check = inspect_with(&remote, &target, &running_engine)?;
-            if check.phase != "ready" {
-                return Ok(check);
-            }
-            settle_attempts(&b, &target)?;
-            // Distinguish an absent engine from a failed remote read; never open on an error.
-            let kitchens = b.list_kitchens(&target.host)?;
-            let matching = matching_engine(&b, &kitchens, &target, &check.folder)?;
-            let previous = load(&b)?;
-            let engines_owned = owned_engines(&b)?;
-            let owned = matching.is_some_and(|k| {
-                previous.iter().any(|c| {
-                    c.host == target.host
-                        && c.folder == target.folder
-                        && c.kitchen == k.id
-                        && c.created_engine
-                }) || engines_owned
-                    .iter()
-                    .any(|e| e.host == target.host && e.kitchen == k.id)
-            });
-            if matching.is_some_and(|k| !k.running) && !owned {
-                return Err(failed(
-                    "This folder has a stopped swarm. Resume it before connecting a worker.",
-                ));
-            }
-            let needs_open = matching.is_none_or(|k| !k.running);
-            let mut created_engine = matching.is_none() || owned;
-            let mut new_engine = NewEngine {
-                bridge: &b,
-                target: &target,
-                armed: false,
-                id: matching.filter(|_| owned).map(|k| k.id.clone()),
-                canonical: check.folder.clone(),
-                before: kitchens.iter().map(|k| k.id.clone()).collect(),
-                attempt: None,
-            };
-            let engine = if needs_open {
-                if !check.supervisor_signed_in {
-                    return Err(failed("The swarm supervisor for this folder stopped. Check again to sign in to Claude for a new one."));
+            let step = std::cell::Cell::new("checking your worker Mac");
+            let started = (|| -> Result<Check> {
+                let _connection = CONNECTION_LOCK.lock().unwrap();
+                let mut check = inspect_with(&remote, &target, &running_engine)?;
+                if check.phase != "ready" {
+                    return Ok(check);
                 }
-                if !remote
-                    .run(
-                        &script(&target, include_str!("worker/supervisor-ready.sh")),
-                        Duration::from_secs(30),
+                step.set("settling an earlier start");
+                settle_attempts(&b, &target)?;
+                step.set("listing the swarms on that Mac");
+                // Distinguish an absent engine from a failed remote read; never open on an error.
+                let kitchens = b.list_kitchens(&target.host)?;
+                step.set("reading Yoke's worker records");
+                let matching = matching_engine(&b, &kitchens, &target, &check.folder)?;
+                let previous = load(&b)?;
+                let engines_owned = owned_engines(&b)?;
+                let owned = matching.is_some_and(|k| {
+                    previous.iter().any(|c| {
+                        c.host == target.host
+                            && c.folder == target.folder
+                            && c.kitchen == k.id
+                            && c.created_engine
+                    }) || engines_owned
+                        .iter()
+                        .any(|e| e.host == target.host && e.kitchen == k.id)
+                });
+                if matching.is_some_and(|k| !k.running) && !owned {
+                    return Err(failed(
+                        "This folder has a stopped swarm. Resume it before connecting a worker.",
+                    ));
+                }
+                let needs_open = matching.is_none_or(|k| !k.running);
+                let mut created_engine = matching.is_none() || owned;
+                let mut new_engine = NewEngine {
+                    bridge: &b,
+                    target: &target,
+                    armed: false,
+                    id: matching.filter(|_| owned).map(|k| k.id.clone()),
+                    canonical: check.folder.clone(),
+                    before: kitchens.iter().map(|k| k.id.clone()).collect(),
+                    attempt: None,
+                };
+                let engine = if needs_open {
+                    if !check.supervisor_signed_in {
+                        return Err(failed("The swarm supervisor for this folder stopped. Check again to sign in to Claude for a new one."));
+                    }
+                    step.set("preparing the supervisor's profile");
+                    if !remote
+                        .run(
+                            &script(&target, include_str!("worker/supervisor-ready.sh")),
+                            Duration::from_secs(30),
+                        )?
+                        .success()
+                    {
+                        return Err(failed("The supervisor's private project profile couldn't be prepared. Existing profiles were kept."));
+                    }
+                    if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
+                        return Err(failed("Worker setup stopped."));
+                    }
+                    step.set("opening the swarm supervisor");
+                    let attempt = new_attempt_id();
+                    record_attempt(
+                        &b,
+                        Attempt {
+                            host: target.host.clone(),
+                            folder: target.folder.clone(),
+                            attempt: attempt.clone(),
+                            before: new_engine.before.clone(),
+                        },
+                    )?;
+                    new_engine.attempt = Some(attempt.clone());
+                    new_engine.armed = created_engine;
+                    let body = open_with_receipt(&target, &attempt, matching.is_some());
+                    let opened = remote.run(&script(&target, &body), Duration::from_secs(90))?;
+                    if !opened.success() {
+                        return Err(match supervisor_blocked(&opened.stdout) {
+                            Some(reason) => BridgeError::Refused(format!("The swarm supervisor couldn't start. Kitchen says: {reason} Existing swarms were kept.")),
+                            None => failed("The swarm supervisor couldn't start. Existing swarms were kept."),
+                        });
+                    }
+                    wait_for_engine(
+                        || b.list_kitchens(&target.host),
+                        &target,
+                        &check.folder,
+                        || stop.is_stopped() || cancel.load(Ordering::SeqCst),
+                        Duration::from_millis(500),
                     )?
-                    .success()
-                {
-                    return Err(failed("The supervisor's private project profile couldn't be prepared. Existing profiles were kept."));
+                } else {
+                    matching.unwrap().clone()
+                };
+                if created_engine && !owned && new_engine.before.contains(&engine.id) {
+                    created_engine = false;
+                    new_engine.armed = false;
                 }
-                if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
-                    return Err(failed("Worker setup stopped."));
+                step.set("recording the swarm supervisor");
+                new_engine.id = Some(engine.id.clone());
+                if created_engine {
+                    remember_engine(&b, &target, &engine.id)?;
                 }
-                let attempt = new_attempt_id();
-                record_attempt(
-                    &b,
-                    Attempt {
+                if let Some(attempt) = &new_engine.attempt {
+                    forget_attempts(&b, |a| &a.attempt != attempt)?;
+                }
+                let mut all = load(&b)?;
+                let owned_before = all
+                    .iter()
+                    .any(|c| c.host == target.host && c.folder == target.folder);
+                let projects = b.store().load_projects()?.unwrap_or_default();
+                all.retain(|c| {
+                    c.host != target.host
+                        || c.folder != target.folder
+                        || projects.iter().any(|p| p.id == c.project)
+                });
+                let existing = all
+                    .iter()
+                    .position(|c| c.host == target.host && c.folder == target.folder);
+                if !owned_before {
+                    step.set("reading the swarm's agents");
+                    let text = b.kitchen_call(&target.host, &engine.id, &["status"])?;
+                    let status: serde_json::Value = serde_json::from_str(&text)
+                        .map_err(|_| failed("Couldn't read existing workers."))?;
+                    if status
+                        .get("agents")
+                        .and_then(|a| a.as_array())
+                        .is_some_and(|a| {
+                            a.iter().any(|a| {
+                                a.get("name").and_then(|n| n.as_str())
+                                    == Some(target.cook().as_str())
+                            })
+                        })
+                    {
+                        return Err(failed(
+                            "That worker name is already in use. Existing agents were kept.",
+                        ));
+                    }
+                }
+                step.set("adding the project to Yoke");
+                let project = if let Some(i) = existing {
+                    b.store().get_project(&all[i].project)?
+                } else {
+                    let projects = b.store().load_projects()?.unwrap_or_default();
+                    let old = projects
+                        .iter()
+                        .find(|p| p.kitchen.host == target.host && p.folder == target.folder);
+                    let created = old.is_none();
+                    let p = if let Some(p) = old {
+                        p.clone()
+                    } else {
+                        // A Mac, not a project: it shows with the person's Macs in every project,
+                        // whatever its folder, and only New project makes a project.
+                        b.store().add_mac(
+                            &target.name,
+                            &target.folder,
+                            KitchenRef {
+                                host: target.host.clone(),
+                                name: engine.id.clone(),
+                            },
+                        )?
+                    };
+                    all.push(Connection {
                         host: target.host.clone(),
                         folder: target.folder.clone(),
-                        attempt: attempt.clone(),
-                        before: new_engine.before.clone(),
-                    },
-                )?;
-                new_engine.attempt = Some(attempt.clone());
-                new_engine.armed = created_engine;
-                let body = open_with_receipt(&target, &attempt, matching.is_some());
-                if !remote
-                    .run(&script(&target, &body), Duration::from_secs(90))?
-                    .success()
-                {
-                    return Err(failed(
-                        "The swarm supervisor couldn't start. Existing swarms were kept.",
-                    ));
-                }
-                wait_for_engine(
-                    || b.list_kitchens(&target.host),
-                    &target,
-                    &check.folder,
-                    || stop.is_stopped() || cancel.load(Ordering::SeqCst),
-                    Duration::from_millis(500),
-                )?
-            } else {
-                matching.unwrap().clone()
-            };
-            if created_engine && !owned && new_engine.before.contains(&engine.id) {
-                created_engine = false;
-                new_engine.armed = false;
-            }
-            new_engine.id = Some(engine.id.clone());
-            if created_engine {
-                remember_engine(&b, &target, &engine.id)?;
-            }
-            if let Some(attempt) = &new_engine.attempt {
-                forget_attempts(&b, |a| &a.attempt != attempt)?;
-            }
-            let mut all = load(&b)?;
-            let owned_before = all
-                .iter()
-                .any(|c| c.host == target.host && c.folder == target.folder);
-            let projects = b.store().load_projects()?.unwrap_or_default();
-            all.retain(|c| {
-                c.host != target.host
-                    || c.folder != target.folder
-                    || projects.iter().any(|p| p.id == c.project)
-            });
-            let existing = all
-                .iter()
-                .position(|c| c.host == target.host && c.folder == target.folder);
-            if !owned_before {
-                let text = b.kitchen_call(&target.host, &engine.id, &["status"])?;
-                let status: serde_json::Value = serde_json::from_str(&text)
-                    .map_err(|_| failed("Couldn't read existing workers."))?;
-                if status
-                    .get("agents")
-                    .and_then(|a| a.as_array())
-                    .is_some_and(|a| {
-                        a.iter().any(|a| {
-                            a.get("name").and_then(|n| n.as_str()) == Some(target.cook().as_str())
-                        })
-                    })
-                {
-                    return Err(failed(
-                        "That worker name is already in use. Existing agents were kept.",
-                    ));
-                }
-            }
-            let project = if let Some(i) = existing {
-                b.store().get_project(&all[i].project)?
-            } else {
-                let projects = b.store().load_projects()?.unwrap_or_default();
-                let old = projects
-                    .iter()
-                    .find(|p| p.kitchen.host == target.host && p.folder == target.folder);
-                let created = old.is_none();
-                let p = if let Some(p) = old {
-                    p.clone()
-                } else {
-                    b.store().add_project(
-                        &target.name,
-                        &target.folder,
-                        KitchenRef {
-                            host: target.host.clone(),
-                            name: engine.id.clone(),
-                        },
-                    )?
-                };
-                all.push(Connection {
-                    host: target.host.clone(),
-                    folder: target.folder.clone(),
-                    project: p.id.clone(),
-                    cook: target.cook(),
-                    kitchen: engine.id.clone(),
-                    created_project: created,
-                    created_engine,
-                });
-                if let Err(error) = save(&b, &all) {
-                    if created {
-                        let _ = b.store().remove_project(&p.id);
+                        project: p.id.clone(),
+                        cook: target.cook(),
+                        kitchen: engine.id.clone(),
+                        created_project: created,
+                        created_engine,
+                    });
+                    if let Err(error) = save(&b, &all) {
+                        if created {
+                            let _ = b.store().remove_project(&p.id);
+                        }
+                        return Err(error);
                     }
-                    return Err(error);
+                    p
+                };
+                step.set("starting the Codex worker");
+                let cook = target.cook();
+                let start=format!("cd {} || exit 1\nkitchen --kitchen-id {} hire --backend codex --cwd {} {} </dev/null",sh_quote(&target.folder),sh_quote(&engine.id),sh_quote(&target.folder),sh_quote(&cook));
+                if !b.status(&project)?.agents.iter().any(|a| a.name == cook) {
+                    let out = remote.run(&script(&target, &start), Duration::from_secs(90))?;
+                    if !out.success() {
+                        return Err(failed("Worker couldn't start. Its connection is recorded; retry or disconnect it."));
+                    }
                 }
-                p
-            };
-            let cook = target.cook();
-            let start=format!("cd {} || exit 1\nkitchen --kitchen-id {} hire --backend codex --cwd {} {} </dev/null",sh_quote(&target.folder),sh_quote(&engine.id),sh_quote(&target.folder),sh_quote(&cook));
-            if !b.status(&project)?.agents.iter().any(|a| a.name == cook) {
-                let out = remote.run(&script(&target, &start), Duration::from_secs(90))?;
-                if !out.success() {
-                    return Err(failed("Worker couldn't start. Its connection is recorded; retry or disconnect it."));
+                step.set("confirming the worker is running");
+                let mut confirmed = false;
+                for _ in 0..20 {
+                    if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
+                        return Err(failed("Worker setup stopped."));
+                    }
+                    let status = b.status(&project)?;
+                    if status.agents.iter().any(|a| {
+                        a.name == cook
+                            && a.backend.as_deref() == Some("codex")
+                            && a.blocked.is_none()
+                            && matches!(a.state.as_str(), "idle" | "busy")
+                    }) {
+                        confirmed = true;
+                        break;
+                    }
+                    if status
+                        .agents
+                        .iter()
+                        .any(|a| a.name == cook && (a.blocked.is_some() || a.state == "blocked"))
+                    {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
                 }
-            }
-            let mut confirmed = false;
-            for _ in 0..20 {
+                if !confirmed {
+                    return Err(failed("The worker hasn't confirmed it is running. Check its live screen before continuing."));
+                }
                 if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
                     return Err(failed("Worker setup stopped."));
                 }
-                let status = b.status(&project)?;
-                if status.agents.iter().any(|a| {
-                    a.name == cook
-                        && a.backend.as_deref() == Some("codex")
-                        && a.blocked.is_none()
-                        && matches!(a.state.as_str(), "idle" | "busy")
-                }) {
-                    confirmed = true;
-                    break;
+                step.set("finishing setup");
+                clear_cleanup(&b, &target)?;
+                new_engine.armed = false;
+                check.phase = "running";
+                check.detail="Worker agent is running on your other Mac. Disconnect stops only this worker; installed tools stay.".into();
+                if !keep_busy(&remote, &target, &engine.id) {
+                    check.detail.push_str(" Its idle check and backlog drain couldn't be added: press Start again to add them.");
                 }
-                if status
-                    .agents
-                    .iter()
-                    .any(|a| a.name == cook && (a.blocked.is_some() || a.state == "blocked"))
-                {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            if !confirmed {
-                return Err(failed("The worker hasn't confirmed it is running. Check its live screen before continuing."));
-            }
-            if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
-                return Err(failed("Worker setup stopped."));
-            }
-            clear_cleanup(&b, &target)?;
-            new_engine.armed = false;
-            check.phase = "running";
-            check.detail="Worker agent is running on your other Mac. Disconnect stops only this worker; installed tools stay.".into();
-            if !keep_busy(&remote, &target, &engine.id) {
-                check.detail.push_str(" Its idle check and backlog drain couldn't be added: press Start again to add them.");
-            }
-            check.project = Some(project.id);
-            Ok(check)
+                check.project = Some(project.id);
+                Ok(check)
+            })();
+            started.map_err(|e| at_step(step.get(), e))
         }
         Action::Disconnect => {
             let _connection = CONNECTION_LOCK.lock().unwrap();
@@ -1565,8 +1842,17 @@ mod tests {
         replies: Mutex<VecDeque<Output>>,
         scripts: Mutex<Vec<String>>,
         artifacts: Mutex<Vec<(String, String)>>,
+        forgot: Mutex<usize>,
+        pinned: Mutex<Vec<String>>,
     }
     impl Remote for Fake {
+        fn forget_kitchen(&self) {
+            *self.forgot.lock().unwrap() += 1;
+        }
+        fn use_kitchen(&self, path: &str) -> Result<()> {
+            self.pinned.lock().unwrap().push(path.into());
+            Ok(())
+        }
         fn artifact(&self, name: &str, arch: &str) -> Result<Vec<u8>> {
             self.artifacts
                 .lock()
@@ -1599,6 +1885,8 @@ mod tests {
             replies: Mutex::new(replies.into()),
             scripts: Mutex::new(vec![]),
             artifacts: Mutex::new(vec![]),
+            forgot: Mutex::new(0),
+            pinned: Mutex::new(vec![]),
         }
     }
     #[test]
@@ -1644,6 +1932,76 @@ mod tests {
             .folders
             .is_empty());
         assert!(listed(&format!("{real}/missing")).is_err());
+    }
+
+    #[test]
+    fn default_folder_makes_projects_in_home_once_and_leaves_anything_there() {
+        let home = tempfile::tempdir().unwrap();
+        let run = || {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", include_str!("worker/default-folder.sh")])
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            Output {
+                code: out.status.code(),
+                stdout: String::from_utf8(out.stdout).unwrap(),
+                stderr: String::new(),
+            }
+        };
+        let real = home
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("Projects")
+            .display()
+            .to_string();
+        assert_eq!(
+            make_default_folder(&shell(run())).unwrap(),
+            DefaultFolder {
+                path: real.clone(),
+                made: true
+            }
+        );
+        std::fs::write(home.path().join("Projects/keep.txt"), "x").unwrap();
+        assert_eq!(
+            make_default_folder(&shell(run())).unwrap(),
+            DefaultFolder {
+                path: real,
+                made: false
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("Projects/keep.txt")).unwrap(),
+            "x"
+        );
+
+        let file_home = tempfile::tempdir().unwrap();
+        std::fs::write(file_home.path().join("Projects"), "a file").unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", include_str!("worker/default-folder.sh")])
+            .env("HOME", file_home.path())
+            .output()
+            .unwrap();
+        let out = Output {
+            code: out.status.code(),
+            stdout: String::from_utf8(out.stdout).unwrap(),
+            stderr: String::new(),
+        };
+        assert!(make_default_folder(&shell(out)).is_err());
+        assert_eq!(
+            std::fs::read_to_string(file_home.path().join("Projects")).unwrap(),
+            "a file"
+        );
+        // A ~/Projects that leads to the top of the disk is never taken as the project folder.
+        assert!(make_default_folder(&shell(out_of("/\u{0}0"))).is_err());
+    }
+    fn out_of(text: &str) -> Output {
+        Output {
+            code: Some(0),
+            stdout: text.into(),
+            stderr: String::new(),
+        }
     }
 
     #[test]
@@ -1766,7 +2124,8 @@ mod tests {
             for body in &scripts[1..3] {
                 assert!(body.contains("shasum -a 256 -c"));
                 assert!(body.contains("ln \"$scratch/"));
-                assert!(!body.contains("mv "));
+                // The verified file is published by a hard link, never moved over another.
+                assert!(!body.contains("mv \"$scratch") && !body.contains("mv -f \"$scratch"));
             }
             assert!(scripts[3].contains("@anthropic-ai/claude-code"));
         }
@@ -1793,6 +2152,218 @@ mod tests {
         let f = fake(vec![out(facts(false, false).replace("41943040", "1024"))]);
         assert_eq!(prepare(&f, &target()).unwrap().phase, "blocked");
         assert_eq!(f.scripts.lock().unwrap().len(), 1);
+    }
+    #[test]
+    fn a_kitchen_too_old_to_list_its_swarms_is_needed_and_replaced_by_yokes_own() {
+        let own = "/Users/w/.local/share/yoke-worker/shim/kitchen";
+        let f = fake(vec![
+            out(facts(true, true).replace("kitchen=1", "kitchen=0\nkitchen_failed=1")),
+            out(format!("kitchen_path={own}\n")),
+            out("Tools installed\n".into()),
+            out(facts(true, true)),
+        ]);
+        let before = inspect(
+            &fake(vec![out(
+                facts(true, true).replace("kitchen=1", "kitchen=0\nkitchen_failed=1")
+            )]),
+            &target(),
+        )
+        .unwrap();
+        assert_eq!(before.phase, "missing");
+        assert!(before.detail.contains("too old"), "{}", before.detail);
+        assert!(
+            !before
+                .tools
+                .iter()
+                .find(|t| t.id == "Swarm engine")
+                .unwrap()
+                .ready
+        );
+        let check = prepare(&f, &target()).unwrap();
+        assert_eq!(check.phase, "ready");
+        assert_eq!(f.artifacts.lock().unwrap()[0].0, "kitchen");
+        // The app, and so Start, runs Yoke's copy from now on, not the old one first on PATH.
+        assert_eq!(*f.pinned.lock().unwrap(), [own]);
+        // Yoke's copy goes in its own folder even though another kitchen is found.
+        let install = &f.scripts.lock().unwrap()[1];
+        assert!(
+            install.contains(r#"[ -x "$root/bin/kitchen" ]"#),
+            "{install}"
+        );
+        assert!(!install.contains("command -v kitchen"), "{install}");
+    }
+    #[test]
+    fn yokes_own_kitchen_that_still_cant_list_says_so_instead_of_offering_install_again() {
+        let failed = || out(facts(true, true).replace("kitchen=1", "kitchen=0\nkitchen_failed=1"));
+        let f = fake(vec![
+            failed(),
+            out("kitchen_path=/Users/w/.local/share/yoke-worker/shim/kitchen\n".into()),
+            out("Tools installed\n".into()),
+            failed(),
+        ]);
+        let check = prepare(&f, &target()).unwrap();
+        assert_eq!(check.phase, "blocked");
+        assert!(
+            check.detail.contains("Yoke installed its own"),
+            "{}",
+            check.detail
+        );
+        // Not found at all afterwards (a lookup that failed) isn't blamed on Yoke's copy.
+        let f = fake(vec![
+            failed(),
+            out("kitchen_path=/Users/w/.local/share/yoke-worker/shim/kitchen\n".into()),
+            out("Tools installed\n".into()),
+            out(facts(true, true).replace("kitchen=1", "kitchen=0")),
+        ]);
+        let check = prepare(&f, &target()).unwrap();
+        assert_eq!(check.phase, "missing");
+        assert!(
+            !check.detail.contains("Yoke installed its own"),
+            "{}",
+            check.detail
+        );
+    }
+    /// The Mac mini of yoke-e26bf.11: an old kitchen on the login path, which can't list swarms.
+    /// Yoke's copy goes in its own folder anyway, and the shim the app is told to run is Yoke's.
+    #[test]
+    fn yokes_kitchen_installs_beside_an_old_one_and_its_shim_runs_it() {
+        use std::os::unix::fs::PermissionsExt;
+        struct Sh(std::path::PathBuf);
+        impl Remote for Sh {
+            fn run(&self, script: &str, _: Duration) -> Result<Output> {
+                let out = std::process::Command::new("/bin/sh")
+                    .args(["-c", script])
+                    .env("HOME", &self.0)
+                    .output()
+                    .unwrap();
+                Ok(Output {
+                    code: out.status.code(),
+                    stdout: String::from_utf8(out.stdout).unwrap(),
+                    stderr: String::from_utf8(out.stderr).unwrap(),
+                })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join(".local/bin/kitchen");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(
+            &old,
+            "#!/bin/sh\n[ \"$1\" = ls ] && exit 2\necho old-kitchen\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let sh = Sh(dir.path().to_path_buf());
+        let new = b"#!/bin/sh\necho yoke-kitchen \"$1\"\n";
+        let path = with_kitchen_run(&sh, &old, new).expect("a shim path");
+        let shim = dir.path().join(".local/share/yoke-worker/shim/kitchen");
+        assert_eq!(std::path::Path::new(&path), shim);
+        let ran = std::process::Command::new(&shim)
+            .arg("ls")
+            .env("HOME", dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(ran.stdout).unwrap(), "yoke-kitchen ls\n");
+        // The old one is left as it was.
+        assert!(std::fs::read_to_string(&old)
+            .unwrap()
+            .contains("old-kitchen"));
+        // Run again with Yoke's copy there: kept, not downloaded over, and the same shim given.
+        assert_eq!(
+            with_kitchen_run(&sh, &old, b"#!/bin/sh\necho other\n").as_deref(),
+            Some(path.as_str())
+        );
+        let ran = std::process::Command::new(&shim)
+            .arg("ls")
+            .env("HOME", dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(ran.stdout).unwrap(), "yoke-kitchen ls\n");
+    }
+    /// `install_artifact` for the kitchen, with `old` as the kitchen the app runs there.
+    fn with_kitchen_run(sh: &impl Remote, old: &std::path::Path, bytes: &[u8]) -> Option<String> {
+        struct Old<'a, R: Remote>(&'a R, String);
+        impl<R: Remote> Remote for Old<'_, R> {
+            fn run(&self, script: &str, timeout: Duration) -> Result<Output> {
+                self.0.run(&with_kitchen(&self.1, script), timeout)
+            }
+        }
+        install_artifact(
+            &Old(sh, old.display().to_string()),
+            &target(),
+            "kitchen",
+            bytes,
+        )
+        .unwrap()
+    }
+    #[test]
+    fn a_kitchen_path_that_went_missing_is_looked_up_again() {
+        let f = fake(vec![
+            out(facts(true, true).replace("kitchen=1", "kitchen=0\nkitchen_stale=1")),
+            out(facts(true, true)),
+        ]);
+        assert_eq!(prepare(&f, &target()).unwrap().phase, "ready");
+        assert_eq!(*f.forgot.lock().unwrap(), 1);
+        // Still gone after looking again: said so, and nothing is installed over it.
+        let stale = || out(facts(true, true).replace("kitchen=1", "kitchen=0\nkitchen_stale=1"));
+        let f = fake(vec![stale(), stale()]);
+        let check = prepare(&f, &target()).unwrap();
+        assert_eq!(check.phase, "blocked");
+        assert!(
+            check.detail.contains("moved or was removed"),
+            "{}",
+            check.detail
+        );
+        assert_eq!(*f.forgot.lock().unwrap(), 1);
+        assert!(f.artifacts.lock().unwrap().is_empty());
+    }
+    /// The worker Mac of yoke-e26bf.10: Yoke's own kitchen in its folder works, but the one the
+    /// app runs there (`with_kitchen`, from the bridge's lookup) is an old one without `ls`.
+    #[test]
+    fn setup_checks_and_runs_the_kitchen_the_app_runs_not_its_own() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = fake_claude_worker(dir.path());
+        let tool = |path: std::path::PathBuf, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        tool(root.join("bin/kitchen"), "#!/bin/sh\necho worker-kitchen\n");
+        let login = dir.path().join(".local/bin/kitchen");
+        tool(
+            login.clone(),
+            "#!/bin/sh\n[ \"$1\" = ls ] && exit 2\necho login-kitchen\n",
+        );
+        let run = |kitchen: &str, body: &str| {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &with_kitchen(kitchen, &script(&target(), body))])
+                .env("HOME", dir.path())
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let app = login.display().to_string();
+        let probe = run(&app, include_str!("worker/probe.sh"));
+        assert!(probe.lines().any(|l| l == "kitchen=0"), "{probe}");
+        assert!(probe.lines().any(|l| l == "kitchen_failed=1"), "{probe}");
+        assert_eq!(run(&app, "kitchen status").trim(), "login-kitchen");
+        // Gone since the app looked it up: the probe says so instead of blaming the kitchen.
+        let gone = dir.path().join("gone/kitchen").display().to_string();
+        let probe = run(&gone, include_str!("worker/probe.sh"));
+        assert!(probe.lines().any(|l| l == "kitchen_stale=1"), "{probe}");
+        assert!(!probe.contains("kitchen_failed"), "{probe}");
+        // Before the app has found one, nothing counts as ready, so Install runs.
+        assert!(run("", include_str!("worker/probe.sh"))
+            .lines()
+            .any(|l| l == "kitchen=0"));
+        // The shim install.sh leaves on the login path, once the app finds it.
+        tool(
+            login,
+            "#!/bin/sh\nexec \"$HOME/.local/share/yoke-worker/bin/kitchen\" \"$@\"\n",
+        );
+        let probe = run(&app, include_str!("worker/probe.sh"));
+        assert!(probe.lines().any(|l| l == "kitchen=1"), "{probe}");
+        assert_eq!(run(&app, "kitchen status").trim(), "worker-kitchen");
     }
     #[test]
     fn a_failed_installer_is_not_reported_ready() {
@@ -1915,7 +2486,10 @@ mod tests {
             assert_eq!(dest.exists(), !corrupt);
             if !corrupt {
                 install_artifact(&remote, &target(), "kitchen", b"replacement").unwrap();
-                assert_eq!(std::fs::read(&dest).unwrap(), payload);
+                // Yoke's own copy is kept while it lists its swarms (the small script does); one
+                // that can't (the large one isn't a program) is Yoke's to replace.
+                let kept: &[u8] = if large { b"replacement" } else { &payload };
+                assert_eq!(std::fs::read(&dest).unwrap(), kept);
             }
             let root = dest.parent().unwrap().parent().unwrap();
             assert!(!std::fs::read_dir(root).unwrap().any(|entry| entry
@@ -2067,6 +2641,160 @@ IFS= read -r code
         });
         std::os::unix::fs::symlink(node, bin.join("node")).unwrap();
         root
+    }
+    /// Runs a script as the worker would, in `home`, seeing only the worker's own tools and the
+    /// system's: none of this Mac's Homebrew or ~/.local tools.
+    struct LocalWorker {
+        home: std::path::PathBuf,
+    }
+    impl Remote for LocalWorker {
+        fn run(&self, body: &str, _: Duration) -> Result<Output> {
+            let body = body
+                .lines()
+                .map(|line| {
+                    if line.starts_with("export PATH=") {
+                        // ~/own-bin stands in for the person's own tools, such as Homebrew's.
+                        "export PATH=\"$root/bin:$HOME/.local/bin:$HOME/own-bin:/usr/bin:/bin\""
+                    } else {
+                        line
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", &body])
+                .env_clear()
+                .env("HOME", &self.home)
+                .output()
+                .unwrap();
+            Ok(Output {
+                code: out.status.code(),
+                stdout: String::from_utf8_lossy(&out.stdout).into(),
+                stderr: String::from_utf8_lossy(&out.stderr).into(),
+            })
+        }
+    }
+    #[test]
+    fn a_tool_that_is_on_path_but_does_not_run_is_needed_not_ready() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = fake_claude_worker(dir.path()).join("bin");
+        // A leftover shim whose program is gone: found on PATH, but it can't run.
+        for name in ["codex", "tmux"] {
+            std::fs::write(bin.join(name), "#!/bin/sh\nexit 127\n").unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        let mut t = target();
+        t.folder = dir.path().display().to_string();
+        let check = inspect(
+            &LocalWorker {
+                home: dir.path().into(),
+            },
+            &t,
+        )
+        .unwrap();
+        let ready: Vec<_> = check.tools.iter().map(|t| (t.id, t.ready)).collect();
+        assert_eq!(
+            ready,
+            [
+                ("Codex", false),
+                ("Rust", true),
+                ("Node.js", true),
+                ("Swarm engine", false),
+                ("Session host", false),
+                ("Supervisor", true),
+            ]
+        );
+        assert_eq!(check.phase, "missing");
+
+        // Each runs once it answers its own version flag, and only that one. The swarm engine is
+        // the kitchen the app runs there, checked with `kitchen ls`, and this worker has none yet.
+        for (name, flag) in [("codex", "--version"), ("tmux", "-V")] {
+            std::fs::write(bin.join(name), format!("#!/bin/sh\n[ \"$1\" = {flag} ]\n")).unwrap();
+        }
+        let check = inspect(
+            &LocalWorker {
+                home: dir.path().into(),
+            },
+            &t,
+        )
+        .unwrap();
+        assert!(
+            check
+                .tools
+                .iter()
+                .all(|t| t.ready == (t.id != "Swarm engine")),
+            "{:?}",
+            check.tools
+        );
+    }
+    #[test]
+    fn a_tool_installed_for_yoke_is_marked_so_and_the_persons_own_is_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = fake_claude_worker(dir.path()).join("bin");
+        let write = |path: &std::path::Path, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // The person's own swarm engine, and a tmux that only setup's shim in ~/.local/bin reaches.
+        std::fs::remove_file(bin.join("kitchen")).unwrap();
+        write(&dir.path().join("own-bin/kitchen"), "#!/bin/sh\nexit 0\n");
+        std::fs::rename(bin.join("tmux"), dir.path().join("private-tmux")).unwrap();
+        write(
+            &dir.path().join(".local/bin/tmux"),
+            "#!/bin/sh\n# Yoke worker tool shim\nexec \"$HOME/private-tmux\" \"$@\"\n",
+        );
+        // A tool of the person's that happens to sit in ~/.local/bin is theirs.
+        std::fs::remove_file(bin.join("rustc")).unwrap();
+        write(&dir.path().join(".local/bin/rustc"), "#!/bin/sh\nexit 0\n");
+        let mut t = target();
+        t.folder = dir.path().display().to_string();
+        // The app runs the person's own swarm engine there.
+        struct AppKitchen(LocalWorker, String);
+        impl Remote for AppKitchen {
+            fn run(&self, body: &str, timeout: Duration) -> Result<Output> {
+                self.0.run(&with_kitchen(&self.1, body), timeout)
+            }
+        }
+        let worker = AppKitchen(
+            LocalWorker {
+                home: dir.path().into(),
+            },
+            dir.path().join("own-bin/kitchen").display().to_string(),
+        );
+        let check = inspect(&worker, &t).unwrap();
+        let for_yoke: Vec<_> = check
+            .tools
+            .iter()
+            .map(|t| (t.id, t.ready, t.for_yoke))
+            .collect();
+        assert_eq!(
+            for_yoke,
+            [
+                ("Codex", true, true),
+                ("Rust", true, false),
+                ("Node.js", true, true),
+                ("Swarm engine", true, false),
+                ("Session host", true, true),
+                ("Supervisor", true, true),
+            ]
+        );
+        // A swarm engine setup installed for Yoke, off PATH, is Yoke's when the app runs it, while
+        // PATH still finds the person's own.
+        let ours = dir.path().join(".local/share/yoke-worker/tools/kitchen");
+        write(&ours, "#!/bin/sh\nexit 0\n");
+        let worker = AppKitchen(
+            LocalWorker {
+                home: dir.path().into(),
+            },
+            ours.display().to_string(),
+        );
+        let check = inspect(&worker, &t).unwrap();
+        let engine = check.tools.iter().find(|t| t.id == "Swarm engine").unwrap();
+        assert_eq!((engine.ready, engine.for_yoke), (true, true));
     }
     #[test]
     fn the_fake_worker_probe_reads_the_faked_free_space_not_the_macs() {
@@ -2527,6 +3255,156 @@ printf '%s\n' "$!" > "$1/helper""#,
         );
     }
     #[test]
+    fn leftover_mcp_servers_above_the_project_are_declined_in_the_supervisor_profile_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("projects");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(
+            dir.path().join(".mcp.json"),
+            r#"{"mcpServers":{"swarm":{"command":"old"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            project.join(".mcp.json"),
+            r#"{"mcpServers":{"tools":{"command":"x"}}}"#,
+        )
+        .unwrap();
+        let profile = dir.path().join(".local/share/yoke-worker/claude");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(
+            profile.join("settings.json"),
+            r#"{"theme":"kept","disabledMcpjsonServers":["earlier"]}"#,
+        )
+        .unwrap();
+        let personal = dir.path().join(".claude.json");
+        std::fs::write(&personal, "personal profile kept byte-for-byte").unwrap();
+        let mut t = target();
+        t.folder = project.display().to_string();
+        let result = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &script(&t, include_str!("worker/supervisor-ready.sh")),
+            ])
+            .env("HOME", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(profile.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(settings["theme"], "kept");
+        let names = |v: &serde_json::Value| -> Vec<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|n| n.as_str().unwrap().to_string())
+                .collect()
+        };
+        // Other folders above the temp dir may hold a .mcp.json too, so only these are pinned.
+        let declined = names(&settings["disabledMcpjsonServers"]);
+        assert!(declined.contains(&"earlier".to_string()), "{declined:?}");
+        assert!(declined.contains(&"swarm".to_string()), "{declined:?}");
+        assert!(!declined.contains(&"tools".to_string()), "{declined:?}");
+        let config: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(profile.join(".claude.json")).unwrap()).unwrap();
+        let canonical = std::fs::canonicalize(&project).unwrap();
+        let per_project = &config["projects"][canonical.display().to_string()];
+        assert_eq!(per_project["hasTrustDialogAccepted"], true);
+        let declined = names(&per_project["disabledMcpjsonServers"]);
+        assert!(declined.contains(&"swarm".to_string()), "{declined:?}");
+        assert!(!declined.contains(&"tools".to_string()), "{declined:?}");
+        // A settings file that can't be read changes neither file.
+        std::fs::write(profile.join("settings.json"), "{not json").unwrap();
+        let before = std::fs::read(profile.join(".claude.json")).unwrap();
+        let mut other = target();
+        let second = dir.path().join("projects/second");
+        std::fs::create_dir(&second).unwrap();
+        other.folder = second.display().to_string();
+        let refused = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &script(&other, include_str!("worker/supervisor-ready.sh")),
+            ])
+            .env("HOME", dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(refused.status.code(), Some(22));
+        assert_eq!(std::fs::read(profile.join(".claude.json")).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(personal).unwrap(),
+            "personal profile kept byte-for-byte"
+        );
+        assert!(std::fs::read_to_string(dir.path().join(".mcp.json"))
+            .unwrap()
+            .contains("swarm"));
+    }
+    #[test]
+    fn kitchens_blocked_reason_is_read_from_the_status_after_the_open() {
+        let out = |since: u64, reason: &str| {
+            let status = serde_json::json!({"agents":[
+                {"name":"worker","role":"eng","blocked":{"since":200,"reason":"not this one"}},
+                {"name":"sous","role":"sous","blocked":{"id":"startup","since":since,"reason":reason}}
+            ]});
+            format!("opening...\n{STATUS_MARK} 100\n{status}\n")
+        };
+        assert_eq!(
+            supervisor_blocked(&out(150, "Claude may be\nwaiting at a popup")).as_deref(),
+            Some("Claude may be waiting at a popup.")
+        );
+        assert_eq!(
+            supervisor_blocked(&out(100, "Stuck at a prompt.")).as_deref(),
+            Some("Stuck at a prompt.")
+        );
+        // A block from before this open began belongs to an earlier attempt.
+        assert_eq!(supervisor_blocked(&out(99, "old reason")), None);
+        assert_eq!(
+            supervisor_blocked(&out(150, "\u{1b}[31mred\u{1b}[0m")),
+            None
+        );
+        assert_eq!(supervisor_blocked("no marker at all"), None);
+        let ready = serde_json::json!({"agents":[{"role":"sous","blocked":null}]});
+        assert_eq!(
+            supervisor_blocked(&format!("\n{STATUS_MARK} 100\n{ready}")),
+            None
+        );
+        let long = supervisor_blocked(&out(150, &"x".repeat(5000))).unwrap();
+        assert_eq!(long.chars().count(), 601);
+        assert!(long.ends_with("x."));
+    }
+    #[test]
+    fn a_supervisor_blocked_at_startup_says_what_kitchen_says() {
+        let (dir, bridge, stop, target, log) = reuse_rig(&[]);
+        let blocked = serde_json::json!({"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"blocked","backend":"claude","blocked":{"id":"startup","since":4_000_000_000_u64,"reason":"Claude may be waiting at a popup: check with kitchen peek."}}]}).to_string();
+        let kitchen = dir.path().join("kitchen");
+        let before = std::fs::read_to_string(&kitchen).unwrap();
+        let body = before
+            .replacen("hire) ", "open) exit 3 ;;\nhire) ", 1)
+            .replacen(
+                "status) ",
+                &format!("status) printf '%s\\n' {} ;;\nnever) ", sh_quote(&blocked)),
+                1,
+            );
+        assert_ne!(body, before);
+        std::fs::write(&kitchen, body).unwrap();
+        let ssh = dir.path().join("ssh");
+        let rig = std::fs::read_to_string(&ssh).unwrap();
+        let signed_in = rig.replace("supervisor_signed_in=0", "supervisor_signed_in=1");
+        assert_ne!(signed_in, rig);
+        std::fs::write(&ssh, signed_in).unwrap();
+        let error = act(bridge, stop, target, Action::Start).unwrap_err();
+        assert!(matches!(error, BridgeError::Refused(_)), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            "The swarm supervisor couldn't start. Kitchen says: Claude may be waiting at a popup: check with kitchen peek. Existing swarms were kept."
+        );
+        let actions = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(actions.lines().any(|l| l == "open"), "{actions}");
+        assert!(!actions.lines().any(|l| l == "hire"), "{actions}");
+    }
+    #[test]
     fn invalid_auth_codes_and_unexpected_signin_urls_are_rejected() {
         for code in [
             String::new(),
@@ -2726,13 +3604,14 @@ printf '%s\n' "$!" > "$1/helper""#,
             .filter(|l| l.starts_with("schedule add"))
             .collect();
         assert_eq!(adds.len(), 2, "{schedules}");
-        // Each runs its script, written to the worker, in the swarm it was added to.
+        // Each runs its script, written to the worker, in the swarm it was added to, with the kitchen
+        // the app runs there.
         let home = dir.path().display();
         assert_eq!(
             adds,
             [
-                format!("schedule add idle-check --every 5m --to sous --cwd {} --run sh \"{home}/.yoke/keep-busy/idle-check.sh\" i1", target.folder),
-                format!("schedule add backlog-drain --every 30m --to sous --cwd {} --run sh \"{home}/.yoke/keep-busy/backlog-drain.sh\" i1", target.folder),
+                format!("schedule add idle-check --every 5m --to sous --cwd {} --run YOKE_KITCHEN=\"{home}/kitchen\" sh \"{home}/.yoke/keep-busy/idle-check.sh\" i1", target.folder),
+                format!("schedule add backlog-drain --every 30m --to sous --cwd {} --run YOKE_KITCHEN=\"{home}/kitchen\" sh \"{home}/.yoke/keep-busy/backlog-drain.sh\" i1", target.folder),
             ]
         );
         assert!(dir.path().join(".yoke/keep-busy/idle-check.sh").exists());
@@ -2763,6 +3642,10 @@ printf '%s\n' "$!" > "$1/helper""#,
         )
         .unwrap();
         assert_eq!(again.phase, "running");
+        // The Mac it set up shows with the person's Macs in every project, never as a project.
+        let made = bridge.store().load_projects().unwrap().unwrap_or_default();
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].remote_agent, Some(true));
         assert_eq!(
             std::fs::read_to_string(&log)
                 .unwrap()
@@ -3085,6 +3968,114 @@ esac
         }
     }
     #[test]
+    fn a_start_cancelled_while_waiting_settles_a_receiptless_open_from_the_folders_engines() {
+        use std::os::unix::fs::PermissionsExt;
+        // `makes`: whether the open made an engine; without one, nothing is suspended and the
+        // folder is left for cleanup to check.
+        for makes in [true, false] {
+            let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+            let folder = dir.path().join("project");
+            std::fs::create_dir(&folder).unwrap();
+            let target = Target {
+                host: "box".into(),
+                folder: folder.display().to_string(),
+                name: "Receiptless worker".into(),
+                signin_code: None,
+            };
+            let path = |name: &str| sh_quote(&dir.path().join(name).display().to_string());
+            let k = |id: &str, running: bool, cwd: &str| {
+                serde_json::json!({"id":id,"name":id,"cwd":cwd,"running":running}).to_string()
+            };
+            // The open makes engine `new`, which `ls` lists but never as running, so Start waits
+            // for it; `status` always fails, so the start receipt names no engine.
+            let body = format!(
+                r#"#!/bin/sh
+id=''
+if [ "$1" = --kitchen-id ]; then id="$2"; shift 2; fi
+printf '%s %s\n' "$1" "$id" >> {log}
+case "$1" in
+ls) printf '{{"kitchens":[%s' {other}
+   if [ -f {engine} ]; then printf ',%s' {new_off}; fi
+   printf ']}}\n' ;;
+open) {open} ;;
+status) exit 44 ;;
+suspend) [ "$id" = new ] && rm -f {engine} ;;
+esac
+"#,
+                open = if makes {
+                    format!("touch {}", path("engine.started"))
+                } else {
+                    ":".into()
+                },
+                log = path("actions"),
+                engine = path("engine.started"),
+                other = sh_quote(&k("other", true, "/untouched")),
+                new_off = sh_quote(&k("new", false, &target.folder)),
+            );
+            std::fs::write(dir.path().join("kitchen"), body).unwrap();
+            let bin = dir.path().join(".local/bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
+            std::fs::write(bin.join("node"), "#!/bin/sh\ncat >/dev/null\n").unwrap();
+            std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            let ssh = format!(
+                "#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",
+                facts = sh_quote(&facts(true, true)),
+                home = sh_quote(&dir.path().display().to_string())
+            );
+            std::fs::write(dir.path().join("ssh"), ssh).unwrap();
+            std::fs::set_permissions(
+                dir.path().join("ssh"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            let b = Arc::new(bridge);
+            let stop = Arc::new(crate::stop::Stop::load(dir.path()));
+            let start = {
+                let (b, stop, target) = (Arc::clone(&b), Arc::clone(&stop), target.clone());
+                std::thread::spawn(move || act(b, stop, target, Action::Start))
+            };
+            // Cancel once Start is listing engines after its open, inside the wait.
+            let actions = dir.path().join("actions");
+            let waiting = || {
+                std::fs::read_to_string(&actions).is_ok_and(|a| {
+                    a.split_once("open ").is_some_and(|(_, after)| {
+                        after.lines().filter(|l| l.starts_with("ls ")).count() >= 2
+                    })
+                })
+            };
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while !waiting() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "Start never reached its wait"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            act(
+                Arc::clone(&b),
+                Arc::clone(&stop),
+                target.clone(),
+                Action::Cancel,
+            )
+            .unwrap();
+            assert!(start.join().unwrap().is_err());
+            let actions = std::fs::read_to_string(&actions).unwrap();
+            if makes {
+                assert!(actions.lines().any(|l| l == "suspend new"), "{actions}");
+                assert!(!dir.path().join("engine.started").exists());
+            } else {
+                assert!(
+                    !actions.lines().any(|l| l.starts_with("suspend ")),
+                    "{actions}"
+                );
+                assert!(cleanup_detail(&b, &target).is_some());
+            }
+            assert!(!actions.lines().any(|l| l.ends_with(" other")), "{actions}");
+        }
+    }
+    #[test]
     fn private_node_probe_uses_the_worker_copy_ahead_of_an_existing_node() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -3205,6 +4196,99 @@ esac
         assert!(actions.lines().any(|l| l == "hire"), "{actions}");
         assert!(!actions.lines().any(|l| l == "open"), "{actions}");
     }
+    /// Start hires with the kitchen the app lists swarms with, even when the worker's own copy,
+    /// first on the scripts' PATH, is another one.
+    #[test]
+    fn start_hires_through_the_kitchen_the_app_lists_with() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, bridge, stop, target, log) = reuse_rig(&[true]);
+        let own = dir.path().join(".local/share/yoke-worker/bin");
+        std::fs::create_dir_all(&own).unwrap();
+        let wrong = format!(
+            "#!/bin/sh
+echo wrong-kitchen >> {}
+",
+            sh_quote(&log.display().to_string())
+        );
+        std::fs::write(own.join("kitchen"), wrong).unwrap();
+        std::fs::set_permissions(own.join("kitchen"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        act(
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            target.clone(),
+            Action::Check,
+        )
+        .unwrap();
+        assert_eq!(
+            act(bridge, stop, target, Action::Start).unwrap().phase,
+            "running"
+        );
+        let actions = std::fs::read_to_string(&log).unwrap();
+        assert!(actions.lines().any(|l| l == "hire"), "{actions}");
+        assert!(!actions.contains("wrong-kitchen"), "{actions}");
+    }
+    /// Once setup has put Yoke's own kitchen shim in place, the app finds it first and Start hires
+    /// through it, not the one on the login path; looking the tools up again keeps it.
+    #[test]
+    fn start_hires_through_yokes_own_kitchen_once_setup_installed_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, bridge, stop, target, log) = reuse_rig(&[true]);
+        let found = bridge.tools(&target.host).unwrap().kitchen.unwrap();
+        let shim = dir.path().join(".local/share/yoke-worker/shim/kitchen");
+        std::fs::create_dir_all(shim.parent().unwrap()).unwrap();
+        // The binary the shim runs; without it the lookup goes back to the login path.
+        let bin = dir.path().join(".local/share/yoke-worker/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(&found, bin.join("kitchen")).unwrap();
+        std::fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\necho own >> {}\nexec {} \"$@\"\n",
+                sh_quote(&log.display().to_string()),
+                sh_quote(&found)
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // What setup's `use_kitchen` does once the shim is in place.
+        bridge.forget_tools(&target.host).unwrap();
+        let own = shim.display().to_string();
+        assert_eq!(
+            bridge.tools(&target.host).unwrap().kitchen.as_deref(),
+            Some(own.as_str())
+        );
+        // Another tool going stale drops the whole cache; the next lookup still finds Yoke's.
+        bridge.forget_tools(&target.host).unwrap();
+        assert_eq!(
+            bridge.tools(&target.host).unwrap().kitchen.as_deref(),
+            Some(own.as_str())
+        );
+        // A shim whose binary is gone isn't used: the login path's kitchen is found instead.
+        std::fs::remove_file(bin.join("kitchen")).unwrap();
+        bridge.forget_tools(&target.host).unwrap();
+        assert_ne!(
+            bridge.tools(&target.host).unwrap().kitchen.as_deref(),
+            Some(own.as_str())
+        );
+        std::os::unix::fs::symlink(&found, bin.join("kitchen")).unwrap();
+        bridge.forget_tools(&target.host).unwrap();
+        act(
+            Arc::clone(&bridge),
+            Arc::clone(&stop),
+            target.clone(),
+            Action::Check,
+        )
+        .unwrap();
+        assert_eq!(
+            act(bridge, stop, target, Action::Start).unwrap().phase,
+            "running"
+        );
+        let actions = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<_> = actions.lines().collect();
+        let hire = lines.iter().position(|l| *l == "hire").expect("hired");
+        assert!(lines[..hire].contains(&"own"), "{actions}");
+    }
     #[test]
     fn without_a_running_engine_the_supervisor_still_signs_in_to_claude() {
         for states in [&[][..], &[false][..]] {
@@ -3238,6 +4322,99 @@ esac
         std::fs::write(&kitchen, body).unwrap();
         let check = act(bridge, stop, target, Action::Check).unwrap();
         assert_eq!((check.phase, check.provider), ("signin", "claude"));
+    }
+    #[test]
+    fn a_start_that_an_old_kitchen_refuses_names_the_step_and_why() {
+        let (dir, bridge, stop, target, log) = reuse_rig(&[true]);
+        let kitchen = dir.path().join("kitchen");
+        let body = std::fs::read_to_string(&kitchen).unwrap().replacen(
+            "ls) ",
+            "ls) echo \"kitchen: error: argument command: invalid choice: 'ls'\" >&2; exit 2 ;;\nnever) ",
+            1,
+        );
+        std::fs::write(&kitchen, body).unwrap();
+        let ssh = dir.path().join("ssh");
+        let signed_in = std::fs::read_to_string(&ssh)
+            .unwrap()
+            .replace("supervisor_signed_in=0", "supervisor_signed_in=1");
+        std::fs::write(&ssh, signed_in).unwrap();
+        let error = act(bridge, stop, target, Action::Start).unwrap_err();
+        assert!(matches!(error, BridgeError::Refused(_)), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            "Start stopped while listing the swarms on that Mac. That Mac's kitchen command is an old version Yoke can't use."
+        );
+        let actions = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            !actions.lines().any(|l| l == "open" || l == "hire"),
+            "{actions}"
+        );
+    }
+    #[test]
+    fn start_keeps_its_own_refusals_and_names_the_step_of_any_other_failure() {
+        let worded = at_step(
+            "opening the swarm supervisor",
+            failed("Worker setup stopped."),
+        );
+        assert_eq!(worded.to_string(), "Worker setup stopped.");
+        let timed_out = at_step(
+            "opening the swarm supervisor",
+            BridgeError::Timeout("raw output".into()),
+        );
+        assert_eq!(
+            timed_out.to_string(),
+            "Start stopped while opening the swarm supervisor. That Mac didn't answer in time."
+        );
+        let other = at_step(
+            "adding the project to Yoke",
+            BridgeError::Store("raw".into()),
+        );
+        assert_eq!(
+            other.to_string(),
+            "Start stopped while adding the project to Yoke."
+        );
+        assert!(!outdated_kitchen("kitchen status on box: agent not found"));
+        assert!(!outdated_kitchen("worker said: invalid choice: 'ls'"));
+        let recorded = at_step(
+            "starting the Codex worker",
+            BridgeError::Timeout("raw".into()),
+        );
+        assert_eq!(
+            recorded.to_string(),
+            "Start stopped while starting the Codex worker. That Mac didn't answer in time. Its connection is recorded; retry or disconnect it."
+        );
+        let unconfirmed = at_step(
+            "starting the Codex worker",
+            BridgeError::Unconfirmed("x".into()),
+        );
+        assert!(matches!(unconfirmed, BridgeError::Unconfirmed(_)));
+    }
+    #[test]
+    fn a_supervisor_profile_that_cant_be_prepared_is_named_as_that_step() {
+        let (dir, bridge, stop, target, log) = reuse_rig(&[]);
+        let ssh = dir.path().join("ssh");
+        let rig = std::fs::read_to_string(&ssh)
+            .unwrap()
+            .replace("supervisor_signed_in=0", "supervisor_signed_in=1")
+            .replacen(
+                "case \"$body\" in ",
+                "case \"$body\" in *'Trust only the selected project'*) exit 255 ;; ",
+                1,
+            );
+        std::fs::write(&ssh, rig).unwrap();
+        let error = act(bridge, stop, target, Action::Start).unwrap_err();
+        assert!(matches!(error, BridgeError::Refused(_)), "{error:?}");
+        assert!(
+            error
+                .to_string()
+                .starts_with("Start stopped while preparing the supervisor's profile."),
+            "{error}"
+        );
+        let actions = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            !actions.lines().any(|l| l == "open" || l == "hire"),
+            "{actions}"
+        );
     }
     #[test]
     fn a_saved_project_engine_from_another_folder_is_reused() {

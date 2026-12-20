@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { ASKED_AGAIN_CHECK, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, revokedAllNote, ROLE_CARDS, waitingTitle, type InviteView } from "./shareLogic";
 
 describe("share logic", () => {
-  it("offers the three roles, most access first", () => {
-    expect(ROLE_CARDS.map((c) => c.role)).toEqual(["owner", "collaborator", "viewer"]);
+  it("offers the four roles, most access first, and says what a Team lead can do", () => {
+    expect(ROLE_CARDS.map((c) => c.role)).toEqual(["owner", "lead", "collaborator", "viewer"]);
+    expect(ROLE_CARDS[1]).toEqual({ role: "lead", label: "Team lead", can: "Can add, like a Collaborator for now" });
   });
   it("finds a role's link, and none before the list is read", () => {
     const l = { id: "a", role: "viewer" as const, url: "u", created: 0, joined: 0 };
@@ -34,6 +35,7 @@ describe("share logic", () => {
     it("names the kind of invite and its role", () => {
       expect(inviteTitle(base)).toBe("Viewer secret link");
       expect(inviteTitle({ ...base, role: "owner", reusable: false })).toBe("Owner single-use invite");
+      expect(inviteTitle({ ...base, role: "lead", reusable: false })).toBe("Team lead single-use invite");
     });
     it("says who made it, and when, claiming no one when it isn't known", () => {
       expect(inviteMade({ ...base, by: "host" }, nameOf)).toBe("Made by you · Dec 14");
