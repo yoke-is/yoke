@@ -18,10 +18,8 @@ import { parseArgs } from "node:util";
 
 /** How many uses away from the change a test may be. */
 const STEPS = 2;
-/** A name that more browser checks than this share doesn't tell which of them a change is about. */
-const COMMON = 8;
-/** How many browser checks to name: a longer list would go unread. */
-const SHOWN = 6;
+/** A name more browser checks than COMMON share doesn't tell which one a change is about. SHOWN are listed. */
+const COMMON = 8, SHOWN = 6;
 const RUST = "src-tauri/src/";
 
 const isUiTest = (f) => /\.test\.(ts|tsx|mjs|js)$/.test(f) && !f.startsWith("relay/");
@@ -77,9 +75,12 @@ function usesIn(files, read) {
   return { users, modules };
 }
 
+const withoutComments = (text) => text.replace(/(^[-+]?\s*(\/\/|\*|\/\*)|\s\/\/).*$/gm, "");
+/** The paths a check's code names, each read from the root and from dev/. A bare file name can be a label. */
+const pathsIn = (text) => new Set([...withoutComments(text).matchAll(/["'`}]([\w@./-]*\/[\w.-]+)/g)].flatMap(([, p]) => [path.join("/", p).slice(1), path.join("dev", p)]));
 /** What a change and a browser check can both name: the classes and the labels in the strings of `text`. */
 function controlsIn(text) {
-  const code = text.replace(/(^[-+]?\s*(\/\/|\*|\/\*)|\s\/\/).*$/gm, "").replace(/\$\{[^}]*\}/g, " ");
+  const code = withoutComments(text).replace(/\$\{[^}]*\}/g, " ");
   const found = new Set([...code.matchAll(/class(?:Name)?\s*[:=]\s*["'`]([^"'`]*)/g)].flatMap((m) => m[1].split(/\s+/)).filter((w) => /^[a-z][\w-]*$/.test(w)).map((w) => `.${w}`));
   for (const [, a, b, c] of code.matchAll(/'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)) {
     const said = a ?? b ?? c;
@@ -91,16 +92,14 @@ function controlsIn(text) {
   return found;
 }
 
-/** The browser checks a change may break: `why` is the changed files each one uses and the controls it
- *  names that the changed lines in `diff` name too, rarest first. The checks sharing the rarest come
- *  first. A check the branch changed is left out: whoever changed it knows of it. */
-function checksFor(files, read, changed, diff, users) {
+/** The browser checks a change may break, less those it changed. `why` is the changed files each one
+ *  uses and the controls it names that the changed lines in `diff` name too. The rarest come first. */
+function checksFor(files, read, changed, diff) {
   const touched = new Set(diff.split(/^diff --git /m).flatMap((part) => {
     const lines = part.split("\n").filter((l) => /^[-+](?!(--|\+\+) )/.test(l)).join("\n");
     return /^\S+\.css /.test(part) ? lines.match(/\.[a-z][\w-]*/g) ?? [] : [...controlsIn(lines)];
   }));
-  const used = changed.filter((f) => !isUiTest(f));
-  const shares = files.filter(isCheck).map((check) => ({ check, why: [...used.filter((f) => users.get(f)?.has(check)), ...[...controlsIn(read(check))].filter((name) => touched.has(name))] }));
+  const shares = files.filter(isCheck).map((check) => ({ check, why: [...[...pathsIn(read(check))].filter((f) => changed.includes(f)), ...[...controlsIn(read(check))].filter((name) => touched.has(name))] }));
   const count = new Map();
   for (const { why } of shares) for (const w of why) count.set(w, (count.get(w) ?? 0) + 1);
   const weigh = (why) => why.reduce((sum, w) => sum + 1 / count.get(w), 0);
@@ -109,15 +108,14 @@ function checksFor(files, read, changed, diff, users) {
     .filter(({ why }) => why.length).sort((a, b) => weigh(b.why) - weigh(a.why));
 }
 
-/** The command that runs a browser check: one that opens the mock page goes through check-ui.py. */
+/** The command that runs a browser check, or where to read it when check-ui.py alone isn't enough. */
 export function checkCommand(check, text) {
-  if (!/YOKE_MOCK_URL|check-ui\.py/.test(text)) return `see the top of ${check} for how to run it`;
+  if (!/YOKE_MOCK_URL|check-ui\.py/.test(text) || /build:web|_FIXTURE=|env\.VOICE_SHOTS;/.test(text)) return `see the top of ${check} for how to run it`;
   const timeout = text.match(/check-ui\.py.* --timeout (\d+)/)?.[1];
   return `python3 scripts/check-ui.py ${timeout ? `--timeout ${timeout} ` : ""}-- node ${check}${text.includes("process.argv") ? ' "$(mktemp -d)"' : ""}`;
 }
 
-/** The tests that use the files in `changed`, and the changed files no test was found for. `diff` is
- *  the changed lines of the app's own code, which the browser checks are matched with. */
+/** The tests that use the files in `changed` or, for browser checks, share names with `diff`, and the changed files no test was found for. */
 export function pick(files, read, changed, diff = "") {
   const { users, modules } = usesIn(files, read);
   const reach = (from) => {
@@ -145,7 +143,7 @@ export function pick(files, read, changed, diff = "") {
     binaries: changed.some(isBinary),
     relay: [...reached].some(isRelay),
     phone: changed.some(isPhone),
-    checks: checksFor(files, read, changed, diff, users),
+    checks: checksFor(files, read, changed, diff),
     untested: changed.filter((f) => ![runsAllUi, runsAllRust, isBinary, isRelay, isPhone, isTested].some((is) => is(f))),
   };
 }

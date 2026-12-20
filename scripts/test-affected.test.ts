@@ -140,11 +140,11 @@ describe("the browser checks a change may break", () => {
     "dev/menu.mjs": "export const openMenu = 1;",
     "dev/badge.check.mjs": `${opens} page.locator('.share-badge').click(); page.locator('.row').first();`,
     "dev/leave.check.mjs": `${opens} page.locator('nav.side'); page.getByRole('navigation', { name: 'Projects' }); page.locator(\`.row-\${item.id}\`);`,
-    "dev/menu.check.mjs": "import { openMenu } from './menu.mjs';",
+    "dev/menu.check.mjs": "import { openMenu } from './menu.mjs'; // dev/menu.mjs, '/src/noted.ts'\nopen('http://a.test/'); import('/src/app.ts'); import('../relay/src/room.ts'); say('AGENTS.md');",
     "dev/pressed.check.mjs": `${opens} // '.share-badge' is gone\nrow.getAttribute('aria-pressed');`,
     ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [`dev/row${n}.check.mjs`, `${opens} page.locator('.row');`])),
   };
-  const found = (diff: string, ...changed: string[]) => pick(Object.keys(checks), (f: string) => checks[f] ?? "", changed, diff).checks;
+  const found = (diff: string, ...changed: string[]) => pick([...new Set([...Object.keys(checks), ...changed])], (f: string) => checks[f] ?? "", changed, diff).checks;
   const diffOf = (file: string, ...changedLines: string[]) => `diff --git ${file} ${file}\n--- ${file}\n+++ ${file}\n@@ -1 +1 @@\n${changedLines.join("\n")}\n`;
 
   it("are those that name a class or label on a changed line, but not one that most checks name", () => {
@@ -158,13 +158,16 @@ describe("the browser checks a change may break", () => {
     expect(found(diffOf("src/side.ts", '+  // "share-badge" and "Projects"', "+  `${row.id}`;", '+  el.toggleAttribute("aria-pressed");'))).toEqual([]);
   });
   it("include those that use a changed file, and leave out those the branch changed", () => {
-    expect(found("", "dev/menu.mjs")).toEqual([{ check: "dev/menu.check.mjs", why: ["dev/menu.mjs"] }]);
     expect(found("", "dev/menu.mjs", "dev/menu.check.mjs")).toEqual([]);
+    expect(found("", "src/app.ts", "dev/menu.mjs", "relay/src/room.ts")).toEqual([{ check: "dev/menu.check.mjs", why: ["dev/menu.mjs", "src/app.ts", "relay/src/room.ts"] }]);
+  });
+  it("don't use a file they name only in a comment or a label, or one with the same name in another folder", () => {
+    for (const f of ["src/noted.ts", "AGENTS.md", "src/room.ts", "web/app.ts"]) expect(found("", f), f).toEqual([]);
   });
   it("come with the command that runs each", () => {
     expect(checkCommand("dev/a.check.mjs", opens)).toBe("python3 scripts/check-ui.py -- node dev/a.check.mjs");
     expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs OUT\n${opens} process.argv[2]`)).toBe('python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs "$(mktemp -d)"');
-    expect(checkCommand("dev/a.check.mjs", "// npm run build:web first")).toBe("see the top of dev/a.check.mjs for how to run it");
+    for (const setup of ["// npm run build:web &&", "// PAGE_FIXTURE=...", "const out = process.env.VOICE_SHOTS; //"]) expect(checkCommand("dev/a.check.mjs", `${setup} check-ui.py\n${opens}`)).toBe("see the top of dev/a.check.mjs for how to run it");
   });
 });
 
@@ -289,8 +292,7 @@ describe("on a real checkout", () => {
   }, 60_000);
 
   it("names at most six browser checks, and how many more there are", () => {
-    const opens = "process.env.YOKE_MOCK_URL; page.locator('.share-badge');";
-    const dir = checkout({ "src/side.ts": 'button("share-badge");\n', ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((n) => [`dev/side${n}.check.mjs`, opens])) });
+    const dir = checkout({ "src/side.ts": 'button("share-badge");\n', ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((n) => [`dev/side${n}.check.mjs`, "process.env.YOKE_MOCK_URL; page.locator('.share-badge');"])) });
     expect(list(dir).stdout).not.toContain("Browser checks");
     write(dir, { "src/side.ts": "" });
     const { stdout } = list(dir);
