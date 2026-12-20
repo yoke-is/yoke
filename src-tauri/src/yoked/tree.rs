@@ -64,7 +64,11 @@ fn agent_in<'a>(mut environ: impl Iterator<Item = &'a [u8]>) -> Option<String> {
 /// Whether `pid` descends from an app in launchd's own session that was started with `tag`: one
 /// an agent opened with `open`, which hands the app the agent's environment. What that app starts
 /// is the person's, as the app is, even in a session of its own (an integrated terminal's shell).
-/// `parent` gives a process's parent and session; `tag_of` reads a process's tag.
+/// So an agent can keep work out of Stop's reach under an app it opened, as it already could in
+/// the app itself: like the rest of the walk, this is no boundary against an agent that sets out to
+/// escape. It reads the live parents, so once the app quits, what it started (now launchd's child)
+/// counts as the agent's again. `parent` gives a process's parent and session; `tag_of` reads a
+/// process's tag.
 #[cfg(any(target_os = "macos", test))]
 fn opened_by_app(
     pid: i32,
@@ -72,19 +76,17 @@ fn opened_by_app(
     parent: impl Fn(i32) -> Option<(i32, i32)>,
     mut tag_of: impl FnMut(i32) -> Option<String>,
 ) -> bool {
-    let mut at = pid;
+    let mut up = parent(pid).map(|(up, _)| up);
     // A bound, since a pid given out again mid-walk could make a loop.
     for _ in 0..64 {
-        let Some((up, _)) = parent(at) else {
+        let Some(at) = up.filter(|&p| p > 1) else {
             return false;
         };
-        if up <= 1 {
-            return false;
-        }
-        if parent(up).is_some_and(|(_, sid)| sid == 1) && tag_of(up).as_deref() == Some(tag) {
+        let above = parent(at);
+        if above.is_some_and(|(_, sid)| sid == 1) && tag_of(at).as_deref() == Some(tag) {
             return true;
         }
-        at = up;
+        up = above.map(|(up, _)| up);
     }
     false
 }
@@ -586,11 +588,17 @@ mod tests {
             .unwrap()
             .success());
         let mut child = tagged_child(&sleep, "t-agent", &["30"]);
+        let mut other = tagged_child(&sleep, "t-other-agent", &["30"]);
         let theirs = tag_of(child.id() as i32);
+        // Read after another process's environment and its parents', into the same buffer.
+        let others = tag_of(other.id() as i32);
         let refused = in_any(child.id() as i32, &[]);
-        let _ = child.kill();
-        let _ = child.wait();
+        for c in [&mut child, &mut other] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
         assert_eq!(theirs.as_deref(), Some("t-agent"));
+        assert_eq!(others.as_deref(), Some("t-other-agent"));
         assert!(
             refused,
             "a process started for an agent passes the socket's check"
