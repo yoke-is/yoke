@@ -359,8 +359,10 @@ let makingProject = false;
 /** The project name as typed, kept while the page is drawn again (a try that failed included). */
 let makeName = "";
 let makeError: string | null = null;
-/** Kept through the sign-in page, so the person comes back to naming their project. */
+/** Kept through the sign-in page, so the person comes back to naming their project: when they
+ *  left for it. A sign-in long after, or one they never finished, starts from the two choices. */
 const CREATE_AFTER_SIGN_IN = "yoke.web.createAfterSignIn";
+const SIGN_IN_WAIT = 30 * 60_000;
 
 function toStep(step: WebStart) {
   webStep = step;
@@ -374,15 +376,16 @@ const choice = (label: string, note: string, step: WebStart, cls: string) =>
 const back = (step: WebStart) => button("Back", () => toStep(step), "link web-back");
 
 function signUpForCreate() {
-  sessionStorage.setItem(CREATE_AFTER_SIGN_IN, "1");
+  sessionStorage.setItem(CREATE_AFTER_SIGN_IN, String(Date.now()));
   signedIn("make a project on yoke.is", () => toStep("yoke"));
 }
 
 function webStartView(enter: () => void, person: boolean): HTMLElement {
   // Read only once someone is signed in: the page is drawn signed out on the way to sign-in and back.
-  if (person && sessionStorage.getItem(CREATE_AFTER_SIGN_IN)) {
+  const left = Number(sessionStorage.getItem(CREATE_AFTER_SIGN_IN));
+  if (person && left) {
     sessionStorage.removeItem(CREATE_AFTER_SIGN_IN);
-    webStep = "yoke";
+    if (Date.now() - left < SIGN_IN_WAIT) webStep = "yoke";
   }
   const section = (title: string, ...body: (Node | null)[]) => h("section", { class: `add-form web-start web-start-${webStep}` }, h("h2", {}, title), ...body);
   switch (webStep) {
@@ -412,7 +415,7 @@ function webStartView(enter: () => void, person: boolean): HTMLElement {
         h("label", {}, "Project name", name),
         makeError ? h("p", { class: "error", role: "alert" }, makeError) : null,
         h("div", { class: "actions" }, make), back("hosted"));
-      form.addEventListener("submit", (ev) => { ev.preventDefault(); void makeProject(name.value, enter); });
+      form.addEventListener("submit", (ev) => { ev.preventDefault(); makeName = name.value; void makeProject(name.value, enter); });
       return form;
     }
     // The invite box is a card of its own, so this step has no card around it.

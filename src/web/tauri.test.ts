@@ -373,13 +373,13 @@ describe('projects on the server', () => {
     let person = 'A';
     const store = await BrowserStore.open(new IDBFactory());
     await store.signIn({ sub: 'A', name: 'Alice', signedIn: true });
-    const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, finish: 200, calls: [] as string[] };
+    const net = { list: async (): Promise<object> => ({ projects: [], invites: [garden] }), join: 201, finish: 200, org: 200, calls: [] as string[] };
     const bridge = createGuestBridge(store, {
       token: async () => person, persist: async () => {}, changed: () => {}, stale: () => {}, now: () => Date.now(),
       socket: () => ({ send() {}, close() {} }) as unknown as WebSocket,
       fetch: (async (url: string, init?: RequestInit) => {
         net.calls.push(`${init?.method ?? 'GET'} ${url.slice('https://yoke.is'.length)} ${init?.body ?? ''}`.trim());
-        if (url === 'https://yoke.is/api/orgs/own') return Response.json({ org: 'org_a', name: 'Alice' });
+        if (url === 'https://yoke.is/api/orgs/own') return net.org === 200 ? Response.json({ org: 'org_a', name: 'Alice' }) : Response.json({ error: 'org_refused' }, { status: net.org });
         if (url === 'https://yoke.is/api/rooms') return Response.json({ room: 'n'.repeat(32), org: 'org_a', kind: 'project' }, { status: 201 });
         if (url.endsWith('/import/finish')) {
           const status = net.finish;
@@ -447,6 +447,15 @@ describe('projects on the server', () => {
       f.as('');
       await expect(f.bridge.invoke('web_create_project', { name: 'Garden' })).rejects.toMatchObject({ message: 'Sign in to make a project on yoke.is.' });
       expect(f.net.calls.filter(c => c.startsWith('POST'))).toEqual([]);
+    } finally { f.end(); }
+  });
+
+  it("says a refused account can't make projects, without asking to try again", async () => {
+    const f = await serverBridge();
+    f.net.org = 403;
+    try {
+      await expect(f.bridge.invoke('web_create_project', { name: 'Garden' })).rejects.toThrow("Yoke can't make projects for this account. Ask for help at yoke.is/support.");
+      expect(f.net.calls.filter(c => c.startsWith('POST'))).toEqual(['POST /api/orgs/own {}']);
     } finally { f.end(); }
   });
 

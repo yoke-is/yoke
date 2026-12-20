@@ -56,7 +56,10 @@ async function standIn(page, signedIn) {
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     if (url.pathname === '/sign-in') return route.fulfill({ status: 200, contentType: 'text/html', body: '<title>Sign in</title><h1>Sign in stand-in</h1>' });
     const body = req.postData() ? JSON.parse(req.postData()) : {};
-    if (req.method() !== 'GET') made.push(`${req.method()} ${url.pathname} ${JSON.stringify(body, (k, v) => (k === 'id' ? undefined : v))}`);
+    // A write's request id is random, so it goes in the record as whether it came, and its shape.
+    const { id, ...rest } = body;
+    const idNote = id === undefined ? '' : /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ? ' +id' : ` bad-id:${JSON.stringify(id)}`;
+    if (req.method() !== 'GET') made.push(`${req.method()} ${url.pathname}${idNote} ${JSON.stringify(rest)}`);
     if (url.pathname === '/api/orgs/own') return send({ org: 'org_check', name: 'Sam Rivera' });
     if (url.pathname === '/api/rooms') return send({ room: ROOM, org: 'org_check', kind: 'project' }, 201);
     if (url.pathname === '/api/projects') return send({ projects: named ? [{ project: ROOM, name: named, role: 'owner', admitted: true, host: 'Sam Rivera' }] : [], invites: [] });
@@ -124,7 +127,7 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         const step = page.getByRole('dialog', { name: 'Sign in' });
         assert.match(await step.innerText(), /Make a project on yoke\.is/, `${where}: the sign-in step says what it is for`);
         await shot(page, `${engineName}-${width}-sign-in-step`);
-        assert.equal(await page.evaluate(() => sessionStorage.getItem('yoke.web.createAfterSignIn')), '1', `${where}: Create is remembered through sign-in`);
+        assert.ok(Number(await page.evaluate(() => sessionStorage.getItem('yoke.web.createAfterSignIn'))) > 0, `${where}: Create is remembered through sign-in`);
         await Promise.all([page.waitForURL(`${relay}/sign-in**`), step.getByRole('button', { name: 'Sign up' }).click()]);
         const resume = new URL(new URL(page.url()).searchParams.get('resume'));
         assert.equal(`${resume.origin}${resume.pathname}`, `${issuer}/oauth/authorize`, `${where}: Create's sign-up goes to sign-in`);
@@ -159,9 +162,9 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         assert.deepEqual(made, [
           'POST /api/orgs/own {}',
           'POST /api/rooms {"org":"org_check","kind":"project"}',
-          `POST /api/projects/${ROOM}/import {"first":true}`,
-          `POST /api/projects/${ROOM}/import/finish {"import":"run-check","tasks":0,"comments":0,"memories":0}`,
-          `PATCH /api/projects/${ROOM}/name {"name":"Garden plans"}`,
+          `POST /api/projects/${ROOM}/import +id {"first":true}`,
+          `POST /api/projects/${ROOM}/import/finish +id {"import":"run-check","tasks":0,"comments":0,"memories":0}`,
+          `PATCH /api/projects/${ROOM}/name +id {"name":"Garden plans"}`,
         ], `${where}: what was made`);
         assert.equal(name(), 'Garden plans', `${where}: the name the server got`);
         await page.getByText('Garden plans').first().waitFor({ timeout: 10000 });

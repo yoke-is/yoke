@@ -128,7 +128,7 @@ describe("the web app's start page", () => {
     press("Sign up or log in");
     // The sign-in step draws the page again before it leaves for the sign-in page.
     welcome(start);
-    expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).toBe("1");
+    expect(Number(sessionStorage.getItem("yoke.web.createAfterSignIn"))).toBeGreaterThan(0);
     // Back from the sign-in page: a new page load, drawn once before it knows who is signed in.
     vi.resetModules();
     ({ welcome } = await import("./guest"));
@@ -136,6 +136,13 @@ describe("the web app's start page", () => {
     welcome(start);
     await signIn("Sam Rivera");
     expect(welcome(start).querySelector("input[name=project-name]")).not.toBeNull();
+    expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).toBeNull();
+  });
+
+  it("starts from the two choices after a sign-in long after leaving for it", async () => {
+    sessionStorage.setItem("yoke.web.createAfterSignIn", String(Date.now() - 31 * 60_000));
+    await signIn("Sam Rivera");
+    expect(choices()).toEqual(["Create project", "Join project"]);
     expect(sessionStorage.getItem("yoke.web.createAfterSignIn")).toBeNull();
   });
 
