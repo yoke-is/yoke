@@ -141,6 +141,8 @@ export async function captureScenes(ids, scenes, open, shoot) {
     for (const id of ids) images.push(await captureScene(id, scenes[id], open, shoot, flaky));
   } finally {
     if (flaky.length) console.error(`Passed only on the second try, so still worth fixing (${flaky.length}):\n${flaky.map((f) => `  ${f}`).join('\n')}`);
+    // On the CI run's page too, since the job is green. Escaped as GitHub asks, so the text stays one command.
+    if (process.env.GITHUB_ACTIONS) for (const f of flaky) console.log(`::warning title=Release scene passed only on its second try::${f.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}`);
   }
   return images;
 }

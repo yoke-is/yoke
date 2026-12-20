@@ -244,8 +244,9 @@ function scenePages(reloads: ("no" | "breaks" | "quiet" | "hash")[], { lateListe
 
 describe("captureScene", () => {
   let said: ReturnType<typeof vi.spyOn>;
-  beforeEach(() => { said = vi.spyOn(console, "error").mockImplementation(() => {}); });
-  afterEach(() => { said.mockRestore(); });
+  // Not in GitHub Actions unless a test says so: these made-up scenes must not warn on a real run.
+  beforeEach(() => { vi.stubEnv("GITHUB_ACTIONS", ""); said = vi.spyOn(console, "error").mockImplementation(() => {}); });
+  afterEach(() => { vi.unstubAllEnvs(); said.mockRestore(); });
 
   it("takes a scene again from a fresh page when the page navigated while it ran", async () => {
     const { captureScene } = await import("./screenshots/release-features.mjs");
@@ -353,6 +354,28 @@ describe("captureScene", () => {
     expect(opened).toEqual(["slow", "slow", "broken", "broken"]);
     expect(said.mock.calls.at(-1)?.[0]).toMatch(/^Passed only on the second try.*\(1\):\n  slow: /);
     expect(said.mock.calls.at(-1)?.[0]).not.toContain("broken");
+  });
+
+  it("warns on the GitHub run for each scene that needed its second try, as one command whatever the error says", async () => {
+    const { captureScenes } = await import("./screenshots/release-features.mjs");
+    const { errors } = await import("playwright-core");
+    const { open, shoot } = scenePages(["no", "no", "no", "no"]);
+    const logged = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      let tries = 0;
+      // Every first try of a run times out.
+      const slow = { query: "", steps: [], run: async () => {
+        if (tries++ % 2 === 0) throw new errors.TimeoutError("100% late\r::error::made up\nCall log:");
+        return { selector: ".window" };
+      } };
+      await captureScenes(["slow"], { slow }, open, shoot);
+      expect(logged).not.toHaveBeenCalled();
+      vi.stubEnv("GITHUB_ACTIONS", "true");
+      await captureScenes(["slow"], { slow }, open, shoot);
+      expect(logged.mock.calls).toEqual([["::warning title=Release scene passed only on its second try::slow: timed out (100%25 late%0D::error::made up)"]]);
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("takes a scene again when its page timed out opening", async () => {
