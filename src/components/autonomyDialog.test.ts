@@ -55,3 +55,20 @@ it("ticking Follow Settings goes back to its level and saves none of the agent's
   await save();
   expect(saved()).toEqual([{ id: "p", cook: "app", setting: {}, responsible: false, expect: 1 }]);
 });
+
+it("moves the handle and its fill together after Undo and a refused save", async () => {
+  const { form, level, slide, save } = await open(view("senior", 1));
+  const at = () => [level.value, level.style.getPropertyValue("--at")];
+  expect(at()).toEqual(["3", "0.75"]);
+  call.mockImplementation(async () => view("intern", 2));
+  [...form.querySelectorAll("button")].find((b) => b.textContent === "Undo last change")!.click();
+  await flush();
+  expect(at()).toEqual(["0", "0"]);
+  slide("3");
+  call.mockImplementation(async (cmd: string) => {
+    if (cmd === "agent_autonomy_set") throw { kind: "refused", message: "Changed since you opened it." };
+    return view("apprentice", 3);
+  });
+  await save();
+  expect(at()).toEqual(["1", "0.25"]);
+});

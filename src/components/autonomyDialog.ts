@@ -2,6 +2,7 @@
 // ahead without the owner's Approve. The core decides and logs every change (`agent_autonomy.rs`).
 import { call, refreshProject, showNotice } from "../app";
 import { button, h } from "../dom";
+import { slideTo } from "../autonomyLogic";
 import type { Project, UiError } from "../logic";
 import type { Member } from "../room";
 import { LEVELS, levelName, needsResponsible, requestsLine, settingFor, type AutonomyPerson, type AutonomyView, type Level } from "../agentAutonomyLogic";
@@ -34,13 +35,12 @@ export function autonomyForm(p: Project, cook: string, shown: string): HTMLEleme
   let members: Member[] = [];
 
   const choice = (): Level | "" => (follow.checked ? "" : LEVELS[Number(level.value)].key);
-  const place = (l: Level) => { level.value = String(LEVELS.findIndex((x) => x.key === l)); };
+  const place = (l: Level) => slideTo(level, LEVELS.findIndex((x) => x.key === l));
   const draw = () => {
     if (!view) return;
     const { name } = LEVELS[Number(level.value)];
     levelTitle.textContent = name;
     level.setAttribute("aria-valuetext", name);
-    level.style.setProperty("--at", String(Number(level.value) / (LEVELS.length - 1)));
     yoloNote.hidden = !needsResponsible(view, choice());
     // What is saved now, not the unsaved pick.
     lead.textContent = requestsLine(view.level, shown, view.approves);
@@ -88,7 +88,7 @@ export function autonomyForm(p: Project, cook: string, shown: string): HTMLEleme
     }
   };
   // Moving the slider gives the agent a level of its own.
-  level.addEventListener("input", () => { follow.checked = false; draw(); });
+  level.addEventListener("input", () => { slideTo(level, Number(level.value)); follow.checked = false; draw(); });
   follow.addEventListener("change", () => { if (follow.checked && view) place(view.follows); draw(); });
   save.disabled = undo.disabled = true;
   const form = h(
