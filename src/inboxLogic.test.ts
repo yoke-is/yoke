@@ -29,6 +29,21 @@ describe("inboxOf", () => {
     expect(inboxCount(inbox)).toBe(4);
   });
 
+  it("leaves out answers to a question asked about a selection, read in its Ask window, but not a question they ask you", () => {
+    const sel = "[Selected in Yoke]\nSettings: the user dragged a box\n[End of selection]";
+    const asked: ChatEvent[] = [
+      { type: "sent", id: "k0", at: 1, text: "Earlier", to: "p", label: "AD" },
+      { type: "sent", id: "k1", at: 10, text: "Tell me about this.", to: "p", label: "AD", context: sel },
+      { type: "reply", id: "k1", at: 20, file: "f", seq: 1, is_final: true, text: "It sets how freely @DROdio's agents act." },
+      { type: "sent", id: "k2", at: 30, text: "And this?", to: "p", label: "AD", context: sel },
+      { type: "reply", id: "k2", at: 40, file: "g", seq: 1, is_final: true, text: ask("Want me to change it?") },
+    ];
+    const inbox = inboxOf([project("p")], new Map([["p", asked]]), HOST, ["DROdio"], { p: { k: eventKey(asked[0]), n: 0 } });
+    expect(inbox.replies).toEqual([]);
+    expect(inbox.mentions).toEqual([]);
+    expect(inbox.answer.map((i) => i.key)).toEqual(["k2"]);
+  });
+
   it("counts as unread what came after the cursor, a question included; one seen before still waits, read", () => {
     const fresh = inboxOf([project("p", ["fern"])], new Map([["p", events]]), HOST, ["DROdio"], after(0));
     expect(fresh.answer.map((i) => i.fresh)).toEqual([true]);
@@ -89,6 +104,42 @@ describe("inboxOf", () => {
     expect(counted("Shipped it.")).toBe(1);
     // Only a leading marker makes a reply quiet: one quoted further down is just text.
     expect(counted(`Done. Agents mark quiet replies with\n${QUIET_MARKER}`)).toBe(1);
+  });
+
+  it("a question a reviewer's correction asks is listed once, as the post the chat draws, in the corrected words", () => {
+    const thread: ChatEvent[] = [
+      { type: "posted", id: "t", at: 1, file: "t.md", text: "_Shown before review._\n\nDeploying now." },
+      { type: "posted", id: "e", at: 2, file: "e.md", text: ask("_Reviewer edit: asks first_\n\nProd or staging?\n\nReply check for msg-t.") },
+    ];
+    const inbox = inboxOf([project("p")], new Map([["p", thread]]), HOST, ["DROdio"], { p: { k: eventKey(thread[0]), n: 0 } });
+    expect(inbox.answer.map((i) => [i.key, i.text, i.fresh ?? false])).toEqual([["t", ask("Prod or staging?"), true]]);
+  });
+
+  it("a reviewer's follow-up to a reply is listed as that reply when it asks, and not at all when it drops the question", () => {
+    const shown: ChatEvent = { type: "reply", id: "m", at: 2, file: "m.md", seq: null, is_final: true, text: ask("_Shown before review._\n\nWhich account should I bill?") };
+    const followUp = (text: string): ChatEvent => ({ type: "reply", id: "m", at: 3, file: "m.2.md", seq: null, is_final: true, text });
+    const sent: ChatEvent = { type: "sent", id: "m", at: 1, text: "Bill it", to: "p", label: "AD" };
+    const reworded = [sent, shown, followUp(ask("_Reviewer edit: names the plan_\n\nWhich plan should I bill?\n\n<!-- yoke:reviews m.md -->"))];
+    const listed = inboxOf([project("p")], new Map([["p", reworded]]), HOST, ["DROdio"], { p: { k: "", n: 0 } });
+    expect(listed.answer.map((i) => [i.key, i.text])).toEqual([["m", ask("Which plan should I bill?")]]);
+    const dropped = [sent, shown, followUp("_Reviewer edit: no question_\n\nBilled the team.\n\n<!-- yoke:reviews m.md -->")];
+    expect(inboxOf([project("p")], new Map([["p", dropped]]), HOST, ["DROdio"], { p: { k: "", n: 0 } }).answer).toEqual([]);
+  });
+
+  it("a question seen before stays seen when a second copy of its reply file comes after the cursor", () => {
+    const question: ChatEvent = { type: "posted", id: "q", at: 1, file: "q.md", text: ask("Prod or staging?") };
+    const inbox = inboxOf([project("p")], new Map([["p", [question, { ...question, at: 2 }]]]), HOST, ["DROdio"], { p: { k: "gone", n: 1 } });
+    expect(inbox.answer.map((i) => [i.key, i.fresh ?? false])).toEqual([["q", false]]);
+    // So does one a reviewer's follow-up reworded, when a second copy of the follow-up comes.
+    const sent: ChatEvent = { type: "sent", id: "m", at: 1, text: "Bill it", to: "p", label: "AD" };
+    const shown: ChatEvent = { type: "reply", id: "m", at: 2, file: "m.md", seq: null, is_final: true, text: ask("_Shown before review._\n\nWhich account should I bill?") };
+    const followUp: ChatEvent = { type: "reply", id: "m", at: 3, file: "m.2.md", seq: null, is_final: true, text: ask("_Reviewer edit: names the plan_\n\nWhich plan should I bill?\n\n<!-- yoke:reviews m.md -->") };
+    const again = inboxOf([project("p")], new Map([["p", [sent, shown, followUp, { ...followUp, at: 4 }]]]), HOST, ["DROdio"], { p: { k: "gone", n: 3 } });
+    expect(again.answer.map((i) => [i.key, i.text, i.fresh ?? false])).toEqual([["m", ask("Which plan should I bill?"), false]]);
+    // A follow-up after the cursor that keeps the question's words still makes it new.
+    const same = { ...followUp, text: ask("_Reviewer edit: tone_\n\nWhich account should I bill?\n\n<!-- yoke:reviews m.md -->") };
+    const kept = inboxOf([project("p")], new Map([["p", [sent, shown, same]]]), HOST, ["DROdio"], { p: { k: "gone", n: 2 } });
+    expect(kept.answer.map((i) => [i.key, i.fresh ?? false])).toEqual([["m", true]]);
   });
 
   it("an answered question leaves; your own messages never count as mentions", () => {

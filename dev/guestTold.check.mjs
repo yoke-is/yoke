@@ -22,8 +22,8 @@ async function open(query, view, width = 1280) {
   return page;
 }
 try {
-  const one = "Done: Sign the Mac build · Shared project: You're Accountable for it.";
-  const two = '2 tasks changed · Shared project: Done: Sign the Mac build; Blocked: Hold Space to talk';
+  const one = 'Done: task-m1 Sign the Mac build · Shared project';
+  const two = '2 tasks changed · Shared project:\nBlocked: task-m2 Hold Space to talk\nDone: task-m1 Sign the Mac build';
   for (const [view, changes, said, width] of [['chat', 1, one, 1280], ['library', 1, one, 1280], ['board', 2, two, 820]]) {
     const page = await open('mode=guest', view, width);
     if (view === 'chat') await page.locator('.thread [data-msg^="q39"]').first().waitFor();
@@ -38,7 +38,7 @@ try {
     await page.waitForFunction(() => Object.keys(localStorage).some((k) => k.startsWith('yoke.told.')));
     await page.evaluate((n) => window.__hostFrame(n), changes);
     await page.locator(view === 'board' ? '.notice' : '.toast').waitFor({ timeout: 10_000 });
-    assert.deepEqual(await inSight(), [view === 'board' ? 'notice' : 'toast'], `${view}: said once, in sight`);
+    assert.deepEqual(await inSight(), [view === 'board' ? 'notice notice-lines' : 'toast toast-lines'], `${view}: said once, in sight`);
     await page.screenshot({ path: `${out}/guest-told-${view}.png` });
     // The host's app sends the same changes with every list: they aren't told again.
     await page.evaluate(async () => (await import('/src/app.ts')).showNotice('Something else'));

@@ -29,6 +29,18 @@ export function paletteMatches(entries: PaletteEntry[], query: string): PaletteE
   }).filter((x) => x.matches).sort((a, b) => a.rank - b.rank || KIND_ORDER.indexOf(a.entry.target.kind) - KIND_ORDER.indexOf(b.entry.target.kind) || a.index - b.index).map((x) => x.entry);
 }
 
+/** `ranked` grouped by kind, so each kind is one run under one heading: kinds in the order of
+ *  their best match (the best match stays first), and rank order kept inside each. */
+export function byKind(ranked: PaletteEntry[]): PaletteEntry[] {
+  const runs = new Map<string, PaletteEntry[]>();
+  for (const entry of ranked) {
+    const run = runs.get(entry.target.kind);
+    if (run) run.push(entry);
+    else runs.set(entry.target.kind, [entry]);
+  }
+  return [...runs.values()].flat();
+}
+
 export const PALETTE_SETTINGS = [
   ["Autonomy", "approval ask before merging risk autonomous"], ["Guidelines", "instructions preferences"],
   ["Risk levels", "risk low medium high very high"], ["Text replacements", "voice dictation words"],

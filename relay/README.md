@@ -34,6 +34,7 @@ npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
+npm run test:node      # the Mac's real node against that server (a Mac with Rust; not run in CI)
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
@@ -52,6 +53,7 @@ A merge to main that changes `relay/` deploys staging by itself (`.github/workfl
 once the `relay-staging` environment holds a `CLOUDFLARE_API_TOKEN` that can deploy only the
 staging Worker. Until then that run skips with a notice and staging is deployed by hand as above.
 Production is never deployed from CI.
+A route added to or removed from `wrangler.toml` reaches yoke.is only with the next production deploy. `.github/workflows/relay-routes-health.yml` compares the routes listed at the commit `/api/health` names with main's, when a merge changes the file and daily, and opens an issue while they differ (`node scripts/ci/relay-routes-live.mjs` runs the same check here).
 
 Before asking anyone to approve a production deploy, run `npm run check:production-access` on the Mac
 and in the folder the deploy will run from. It reads production's deployment list and fails when a
@@ -179,8 +181,9 @@ reads no body; the error itself goes only to the Worker's log.
 | `POST /api/rooms` `{org, kind?}` | any member of `org` (rate-limited per IP) | 201 `{room, org, kind}`; the caller is the host. `kind` is `project` (the default) or `control`; anything else is 400 `bad_kind`. One account may own 50 project rooms across all its orgs (control rooms don't count); past that it is 403 `{error: "room_quota", message}`, where `message` is the copy the app shows |
 | `GET /api/rooms` | signed in (rate-limited per person) | 200 `{rooms: [{room, org, kind, created}], quota: 50}`: the rooms the caller created and hasn't deleted, oldest first. Rooms created before the quota existed aren't listed or counted |
 | `DELETE /api/rooms/<room>` | host | 204: the room is deleted for good (members, invites, devices, backlog), every socket closes with 4005, and its quota slot is free. The room's links stop working (404), and a websocket that connects later closes with 4005 at once |
-| `POST /api/rooms/<room>/invites` `{role?, reusable?}` | host | 201 `{id, secret, expires, role, reusable, created, email}`. `email` says whether this relay is set up to email the invite: it is single use and the Worker has a `RESEND_API_KEY` (a send can still be refused or fail). The app hands over an address only after a `true`. `role` is `owner`, `lead` (Team lead: here it writes as a Collaborator does), `collaborator` (the default) or `viewer`; anything else is 400 `bad_role`. Without `reusable` (or `false`) the invite is single use, for 7 days, and the member it lets in waits for Admit. With `reusable: true` it is a secret link that works for anyone who opens it until the host revokes it (`expires` is `null`), and adds each of them at once, admitted, with its role; anything but a boolean is 400 `bad_reusable` |
-| `GET /api/rooms/<room>/invites` | host | `{invites: [{id, role, created, reusable, expires, used, joined}]}`: every invite not yet cleaned up, oldest first. `joined` counts current members whose latest redeem was this invite; `created` is `null` for invites made before it was recorded |
+| `POST /api/rooms/<room>/invites` `{role?, reusable?, lasts?}` | host | 201 `{id, secret, expires, role, reusable, created, email}`. `email` says whether this relay is set up to email the invite: it is single use and the Worker has a `RESEND_API_KEY` (a send can still be refused or fail). The app hands over an address only after a `true`. `role` is `owner`, `lead` (Team lead: here it writes as a Collaborator does), `collaborator` (the default) or `viewer`; anything else is 400 `bad_role`. Without `reusable` (or `false`) the invite is single use, for 7 days, and the member it lets in waits for Admit. With `reusable: true` it is a secret link that works for anyone who opens it, and adds each of them at once, admitted, with its role; anything but a boolean is 400 `bad_reusable`. `lasts` is how long the link works, in milliseconds from now: one of 60000 (a minute), 3600000 (an hour), 86400000 (a day), 604800000 (a week), 2592000000 (30 days) or 31536000000 (365 days); absent or `null` keeps it until the host revokes it (`expires` is `null`). Anything else, or any `lasts` on a single-use invite, is 400 `bad_lasts`. Once it runs out, opening it is 410 `invite_expired` |
+| `GET /api/rooms/<room>/invites` | host | `{invites: [{id, role, created, reusable, expires, used, joined}]}`: every invite not yet cleaned up, oldest first. `expires` is when it stops working (in the past for one that ran out), `null` for a secret link kept until revoked. `joined` counts current members whose latest redeem was this invite; `created` is `null` for invites made before it was recorded |
+| `PATCH /api/rooms/<room>/invites/<id>` `{lasts}` | host | 200 `{id, expires}`: the secret link now works for `lasts` from now, as above (`null` until revoked, `expires` `null`), whether it was still working or had run out. 400 `bad_lasts`; 404 `no_invite`; 409 `not_reusable` for a single-use invite. Reusable links are never cleaned up, so one that ran out can be renewed |
 | `DELETE /api/rooms/<room>/invites/<id>` | host | 204; a revoked link lets no one else in, and the members it let in stay until the host removes them |
 | `POST /api/rooms/<room>/invite-email` `{to, link, project?}` | host | 200 `{sent: true}` once Resend accepted one plain-text email to `to` from `INVITE_FROM` (default `Yoke <invites@yoke.is>`), reply-to the host's email, naming the host, `project` and the invite's role. `link` must be a join link to this room on yoke.is, relay-staging.yoke.is or this relay whose fragment is a single-use invite's exactly as the app writes it (`i=`, `relay=` for a room on a different server, `w=`, `b=`, and `c=` after a `b=`, in that order; older links can end with `r=` and `n=`; `test-fixtures/emailed-links.json`); anything else is 400 `bad_link`, above all the room key (`k=`), which neither the relay nor Resend may hold. Its `i=` must be a live single-use invite of the room; else 403 `invite_used_or_unknown`. 400 `bad_email`; 409 `control_room`; 429 `rate_limited` past 10 an hour or 30 a day for the room, or 50 a day for the host. 503 `email_unavailable` while the Worker has no `RESEND_API_KEY`, 502 `email_failed` when Resend refuses or is unreachable: the app then opens the host's mail app. The relay stores neither the address nor the link, only each send's time; Resend keeps the emails it sends for 30 days |
 | `POST /api/rooms/<room>/redeem` `{invite}` | an org member with the secret | 201 `{member, name, email, role, admitted}`; 403 used, revoked or unknown, 410 expired, 409 for the host. Any `name` or `role` sent is ignored: the member takes the invite's role, also when they were already a member. A member the host removed stays removed until the host admits them again: a reusable link refuses them (403 `removed`), and a single-use invite adds them waiting for Admit, never admitted, marked `returning` |
@@ -226,6 +229,19 @@ the Mac's word with the link and refuses what would let unredacted text reach an
 any other value is 400 `bad_share`. The sealed snapshot carries the same level, and the item's page
 draws placeholders as blurs only when it says `floor` or `full`.
 
+The item's page opens no socket, and it holds no Clerk sign-in of its own. Sign in opens a
+separate tab on this relay (`sharedItemSignIn` in `relay/src/sharedItemPage.ts`), which loads Clerk and
+hands the item's tab a Clerk session token over a `BroadcastChannel` named
+`yoke-item-share:<random id>`, with the account's name. A token lasts about a minute, so while
+that tab stays open it answers each `ask` with a fresh one, and the page asks before posting a reply
+with a token that has under 30 s left, keeping the fresh one only for the same account
+(`freshSession` in `relay/src/shared-item-client.js`). Once that tab closes and the
+token runs out, the reader signs in again. The page sends the token as a bearer only on this
+section's routes that take a browser session: the member read (GET), Request to join and the reply post.
+Every route that changes the room still needs the desktop app's OAuth token. The link's key never
+reaches the relay: the host's Mac keeps each link's key in `item-shares.json`, and the page reads
+it from the fragment.
+
 A message's link is created with a card preview: POST `{visibility, sealed, preview: {name, text}}`.
 Unlike the snapshot it is plain text, so the item page's `og:title` ("Message from <name>") and
 `og:description` show it to any chat app that unfurls the link. The host's Mac redacts and cuts it
@@ -246,14 +262,18 @@ no item. The host answers by inviting them, so a share link never works as an in
 | `GET /api/rooms/<room>/join-requests` | host | `{requests: [{member, name, email, photo, share, status, created, returning}]}`, oldest first. `status` is `open`, `dismissed` or `invited`. A request goes when its person redeems an invite, or 30 days after it was first made, a dismissed one too: asking again after that starts a new, open request |
 | `PATCH /api/rooms/<room>/join-requests/<user>` `{status}` | host | 204; 400 `bad_status`, 404 `no_request`, 429 `requests_full` when reopening one while 50 are open. Any status to any other, so a dismissal or an invite can be undone |
 
-For the browser check, run `relay/scripts/fake-clerk.mjs <fixture-dir> <port> <relay-origin>`
-and run this relay on loopback with its `relay.env`. Omit the staging custom-domain
-route from the local Wrangler config so the loopback request keeps its own origin.
-From the repo root run
-`node dev/sharedItem.check.mjs <relay-origin> <fixture-dir>`. It creates a synthetic
-room, checks both visibilities, what the sign-in tab offers once signed in, the join prompt that Post opens for a reader who
+For the browser check, run `npm run test:shared-item` here, after `npm ci` in the repo root and in
+this folder. It runs `dev/sharedItem.check.mjs` against this relay on loopback with
+`relay/scripts/fake-clerk.mjs`, on free ports and with a copy of `wrangler.toml` that leaves out the
+staging custom domain, so the loopback request keeps its own origin. It stops what it started and
+deletes its files when it ends, and keeps the screenshots (`YOKE_SCREENSHOTS` names their folder).
+The check creates a synthetic room, checks both visibilities, what the sign-in tab offers once signed in, the join prompt that Post opens for a reader who
 isn't a member, Request to join from that prompt and from a members-only item (recorded once for
 the host, then shown as already asked), and revocation in Chromium, and deletes the room.
+
+To see the page after changing it, run `scripts/slot.sh -- node dev/sharedItemShots.mjs <out-dir>` from the
+repo root. It needs no relay and no Clerk: it writes screenshots of a made-up task, epic and message, and of the
+sign-in tab, at desktop and phone widths, light and dark. Add a snapshot's JSON file to shoot that item alone.
 
 A project room advertises `registry: true` in the host hello. Only the host can send a sealed `registry` frame. The Durable Object replaces its single registry value and forwards it to admitted guests. On connection or admission it replays that value independently of `since` and backlog limits. This frame has no sequence number and says nothing about current host presence. Room deletion removes the value with the room. The [project registry](../docs/project-sharing.md#project-registry) describes the contents.
 
@@ -483,7 +503,7 @@ may read; a Viewer may not write. 401 `unauthorized`, 403 `not_member`, `viewer`
 | `POST /requests/stop` | `{expired}`: the ids of the caller's agents' waiting requests, which now never run; with `name`, that agent's alone |
 | `POST /channels`, `PATCH /channels/<id>` | An Owner only (403 `owner_only`). Takes `name`, `agents` (null for every agent) and `people` (null for everyone, else member ids; 409 `private` to open a private one to everyone). At most 50 |
 | `POST /import` | The creator only. Holds a batch, out of everyone's sight: `tasks`, at most 200 and 2 MB, each with its own `id` and `comments` (`{author, text, created_at}`, the text up to 1 MiB) and, besides the fields above, `created_at`, `created_by`, `updated_at`, `started_at`, `closed_at`. And `memories`, at most 200, each `{key, text}`. With `first`, drops what an earlier try left and starts a new import. `{tasks, comments, memories, import}`: how many it holds now, and the import's random id, made at its first batch. A refusal names the `task`, or the memory's key there |
-| `GET /import?after=<n>` | The creator only. `{tasks, next}`: what it holds, as it will be kept. Ask again from `next` until it is null; that last page also has `memories` |
+| `GET /import?after=<n>` | The creator only. `{tasks, memories, next}`: what it holds, as it will be kept, about 1 MiB a page, the tasks first and then the memories. Ask again from `next` until it is null |
 | `POST /import/finish` | The creator only. Takes the `import` id its batches were answered with and the `tasks`, `comments` and `memories` counts that were compared; 409 `import_unknown` for no id or another import's (so a finish with nothing sent moves nothing), and `import_differs` if it holds anything else. Makes them the project's tasks and memories and answers the counts with `seq`, the last event of theirs |
 
 **Moving a project here.** The tasks and memories come from bd on the creator's Mac, not from the sealed `beads` frames the room
@@ -505,10 +525,13 @@ or null when they are no longer let in. What the server does by itself has `by` 
 
 ### Your projects, and invites to an address
 
-`GET /api/projects` (no room id) is the caller's own list, `{projects, invites}`. `projects`: each server project they made or
+`GET /api/projects` (no room id) is the caller's own list, `{projects, invites}`. `projects`: each project they made or
 are in, `{project, name, role, admitted, host}`, `name` null until an Owner names it and `host` the creator's name.
-`invites`: each project an address of theirs is invited to and they haven't joined, the same without `admitted`.
-A project that hasn't moved here isn't in it. `incomplete: true` means a room couldn't answer just now, so one may be missing.
+A project that hasn't moved here is in it too, with `onServer: false`, once its creator's app has connected to its room
+or someone is in it (a room kept only for a project's shared links is not). Its `name` is the one the creator's app sets with
+`PATCH /api/projects/<room>/name` once its room is connected, and again after a rename; null until then.
+`invites`: each server project an address of theirs is invited to and they haven't joined, the same without `admitted`.
+`incomplete: true` means a room couldn't answer just now, so one may be missing.
 
 An invite is to an address, not to whoever holds a link: only someone Clerk says has **verified** that address can see
 or take it, primary or not. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
@@ -965,7 +988,19 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    still-valid token publishes nothing. If a takedown
    fails, or previews are live while the Cloudflare secrets are unset, the answer is 502
    `previews_takedown_failed` and Clerk is not touched; a retry finishes the rest.
-3. Next, the person's directory is marked deleted, and the item links shared from every
+3. Next, the person leaves each project others made that they joined. Each room adds itself to
+   the joiner's directory when they redeem an invite and whenever they connect; for each room
+   listed there, the room takes them out as a removal does (their membership, their name, email,
+   photo and addresses, invites waiting for those addresses, their member keys, the frames from or
+   to them, and their sockets), drops their own request to join, tells the room they left (a
+   `member` frame with `left: true` and their id, as a leave sends) and deletes the name from their
+   member events in the [project log](#project-server). What they wrote stays, under their user id.
+   A room never takes out its own creator this way. Each room leaves the list once done; if one
+   fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
+   that room. Known limits: a room someone joined before rooms listed themselves (2026-12-19), and
+   hasn't connected to since, isn't listed, so it keeps them; and deletion reaches only the relay
+   the app deletes through, so rooms on another relay (`relay-staging.yoke.is`) keep them.
+4. Next, the person's directory is marked deleted, and the item links shared from every
    room it lists are revoked. A room it doesn't list (made before quotas, or one whose
    deletion stopped after freeing its slot) checks the mark before it serves or takes a
    shared item, a reply to one or a request to join from one, and closes its items the first time it finds it. From then on no room of
@@ -976,7 +1011,7 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    again. What the person wrote in projects others created stays in those projects' logs, under their user id.
    If that fails the answer is 502 `item_shares_revoke_failed` and Clerk is not
    touched; a retry finishes the rest.
-4. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
+5. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
    default `https://api.clerk.com`), which ends their sessions and memberships. A 404
    counts as already deleted, so a retry after a lost answer succeeds. Any other
    failure is 502 `account_deletion_failed`; retrying purges again (a no-op) and

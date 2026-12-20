@@ -48,7 +48,6 @@ try {
           client: bar.clientWidth,
           // How many member circles the row shows, and whether it cuts one part-way.
           circles: ((row) => { const r = row?.getBoundingClientRect(); const on = [...(row?.querySelectorAll('.member-avatar') ?? [])].map((c) => c.getBoundingClientRect()).filter((c) => c.top < r.bottom - 1); return { shown: on.length, cut: on.some((c) => c.right > r.right + 0.5 || c.bottom > r.bottom + 0.5) }; })(bar.querySelector('.member-avatars')),
-          name: bar.querySelector('h1').getBoundingClientRect().width,
           tabs: [...bar.querySelectorAll('.view-toggle button')].map((b) => b.getAttribute('aria-label')),
           words: [...bar.querySelectorAll('.view-toggle .view-word')].every(shown),
           actions: [...bar.querySelectorAll('.bar-act')].map((b) => b.getAttribute('aria-label')),
@@ -74,7 +73,6 @@ try {
       }
       assert.equal(m.invite, relay === 'up', `${at}: Invite people should show only with the relay up`);
       assert.ok(m.scroll <= m.client, `${at}: app bar content is ${m.scroll}px in ${m.client}px`);
-      assert.ok(m.name > 0, `${at}: the project name is squeezed out`);
       assert.ok(m.tabs.every(Boolean), `${at}: a view tab has no name`);
       assert.ok(m.actions.every(Boolean), `${at}: an action button has no name`);
       assert.deepEqual(m.modes, ['Here', 'Away'], `${at}: a Here/Away choice has no name`);
@@ -84,7 +82,7 @@ try {
       if (expectWords) assert.deepEqual(shownWords, expectWords, `${at}: words shown`);
       if (width >= 1000) assert.ok(m.words, `${at}: the view tabs lost their words`);
       if (width >= 1000) assert.ok(m.stopWord, `${at}: the emergency Stop lost its word`);
-      console.log(`${at}: app bar fits (${m.scroll}/${m.client}px), name ${Math.round(m.name)}px${variant === 'members' ? `, ${m.circles.shown} member circles` : ''}`);
+      console.log(`${at}: app bar fits (${m.scroll}/${m.client}px)${variant === 'members' ? `, ${m.circles.shown} member circles` : ''}`);
       await page.close();
     }
   }

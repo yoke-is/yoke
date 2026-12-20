@@ -11,9 +11,10 @@ export interface LinkView {
   joined: number | null;
 }
 
-/** The three role cards, most access first. */
+/** The role cards, most access first. */
 export const ROLE_CARDS: readonly { role: RoomRole; label: string; can: string }[] = [
   { role: "owner", label: "Owner", can: "Full access" },
+  { role: "lead", label: "Team lead", can: "Can add, like a Collaborator for now" },
   { role: "collaborator", label: "Collaborator", can: "Can add, can't delete" },
   { role: "viewer", label: "Viewer", can: "Can only view" },
 ];
