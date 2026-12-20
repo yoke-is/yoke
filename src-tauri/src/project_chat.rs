@@ -210,12 +210,14 @@ impl<'a> Outgoing<'a> {
             Event::Sent { id, text, .. } if self.posts.contains(id.as_str()) => {
                 Some((id.clone(), json!({ "text": text })))
             }
-            // A reply read from the server names its server id as its file.
+            // A reply read from the server names its server id as its file. A progress note
+            // isn't an answer: only the final reply goes.
             Event::Reply {
                 id,
                 file,
                 seq,
                 text,
+                is_final: true,
                 ..
             } if !file.starts_with(FILE) && !self.deleted.contains(id.as_str()) => {
                 let (asked, group) = self.sends.get(id.as_str())?;
@@ -229,20 +231,26 @@ impl<'a> Outgoing<'a> {
                     return None;
                 }
                 let re = re.strip_prefix(FROM_SERVER).unwrap_or(re);
-                let key = format!("{id}|{file}|{}", seq.map_or(-1, i64::from));
-                let digest = ring::digest::digest(&ring::digest::SHA256, key.as_bytes());
-                let hex: String = digest.as_ref()[..16]
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect();
                 Some((
-                    format!("r{hex}"),
+                    reply_id(id, file, *seq),
                     json!({ "text": text, "re": re, "agent": asked }),
                 ))
             }
             _ => None,
         }
     }
+}
+
+/// The id an agent's reply goes to the server under: made from the message it answers and its
+/// place among the answers, so the same reply is posted once.
+fn reply_id(id: &str, file: &str, seq: Option<u32>) -> String {
+    let key = format!("{id}|{file}|{}", seq.map_or(-1, i64::from));
+    let digest = ring::digest::digest(&ring::digest::SHA256, key.as_bytes());
+    let hex: String = digest.as_ref()[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("r{hex}")
 }
 
 /// Whether the server's refusal `code` would hold if the message were sent again. Any other
@@ -428,16 +436,19 @@ fn read_new(
             .ask("GET", &format!("/events?since={}", place.seq), None)
             .map_err(String::from)?;
         let events = threads.load(project).map_err(|e| e.to_string())?;
-        // What this Mac posted, and what it read before: neither goes into the thread again.
-        let outgoing = Outgoing::of(&events, place.start);
+        // What this Mac wrote, posted or not (one deleted since may already be there), and what
+        // it read before: neither goes into the thread again.
         let mut known: BTreeSet<String> = events
             .iter()
-            .filter_map(|e| outgoing.post(e).map(|(id, _)| id))
-            .chain(events.iter().filter_map(|e| match e {
+            .filter_map(|e| match e {
                 Event::Sent { id, .. } if from_server(id) => Some(id[FROM_SERVER.len()..].into()),
-                Event::Reply { file, .. } => file.strip_prefix(FILE).map(str::to_string),
+                Event::Sent { id, author, .. } if author.role == Role::Host => Some(id.clone()),
+                Event::Reply { file, .. } if file.starts_with(FILE) => {
+                    Some(file[FILE.len()..].to_string())
+                }
+                Event::Reply { id, file, seq, .. } => Some(reply_id(id, file, *seq)),
                 _ => None,
-            }))
+            })
             .collect();
         let view = channels::view(dir, project).map_err(|e| e.to_string())?;
         let mut new = Vec::new();

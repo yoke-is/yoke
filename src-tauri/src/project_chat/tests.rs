@@ -1097,3 +1097,69 @@ fn an_answer_to_a_deleted_send_of_a_group_stays_here() {
     sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
     assert_eq!(posted_texts(&log), [json!("Both of you: look")]);
 }
+
+#[test]
+fn a_message_deleted_after_it_was_posted_doesnt_come_back_when_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                host_message(ASKED, "my password is hunter-two", Some("ada")),
+                reply(ASKED, "r1.md", "Noted"),
+            ],
+        )
+        .unwrap();
+    let log = Log::new();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(log.events.borrow().len(), 2);
+    threads
+        .add_from_server(
+            PROJECT,
+            &[Event::Cancelled {
+                id: ASKED.into(),
+                at: crate::chat::now_ms(),
+                deleted: true,
+            }],
+        )
+        .unwrap();
+    // The server's events are read again from the start, as after a read that failed.
+    let mut place = read(dir.path(), PROJECT).unwrap();
+    place.seq = 0;
+    write_json(&path(dir.path(), PROJECT), &place).unwrap();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(texts(&threads), ["my password is hunter-two", "Noted"]);
+}
+
+#[test]
+fn an_agents_progress_note_isnt_posted_as_an_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                host_message(ASKED, "Ship the fix", Some("ada")),
+                Event::Reply {
+                    id: ASKED.into(),
+                    at: crate::chat::now_ms(),
+                    file: "r1.md".into(),
+                    seq: Some(1),
+                    is_final: false,
+                    text: "Looking at the logs".into(),
+                    from: None,
+                },
+                reply(ASKED, "r1.md", "Shipped"),
+            ],
+        )
+        .unwrap();
+    let log = Log::new();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(
+        posted_texts(&log),
+        [json!("Ship the fix"), json!("Shipped")]
+    );
+}
