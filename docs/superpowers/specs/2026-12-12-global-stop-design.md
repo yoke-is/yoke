@@ -3,7 +3,7 @@
 ## Problem
 AGENTS.md promises: "One key stops everything: every agent, schedule and connection.
 Anything long-running must honor the global stop." Yoke has no such key. Each piece stops
-only on its own flag: hosted rooms (`rooms.rs`), the guest connection (`guest.rs`), the
+only on its own flag: hosted rooms (`rooms.rs`), the connection to a joined room (`guest.rs`), the
 phone control room (`control.rs`), voice, Grok calls, terminals. The agents themselves run
 in swarms Yoke doesn't own the processes of.
 
@@ -29,7 +29,7 @@ in swarms Yoke doesn't own the processes of.
 - **D2 Stop means, per piece:**
   - Agents: `kitchen suspend` for every swarm behind this person's own projects in
     `projects.json`, on this Mac or on their own ssh hosts, including swarms Yoke didn't
-    open. A room this Mac joins as a guest has no swarm here, so nothing of the host's is
+    open. A room this Mac joins through an invite has no swarm here, so nothing of the host's is
     suspended. Never `close`, never `clock-out`.
   - Schedules: stay silent with their suspended supervisor and resume with it. The accepted
     verification is a stub-CLI/fake-clock regression through Yoke's suspend/resume path,
@@ -37,9 +37,9 @@ in swarms Yoke doesn't own the processes of.
     This source-backed verification replaces the earlier live-kitchen check; no live
     lifecycle operation is required. The provisional schedule disclaimer is retired.
     Failed or unreachable swarms still appear explicitly as not stopped.
-  - Hosted rooms: each connection's stop flag. Rooms, keys and members are kept; guests see
+  - Hosted rooms: each connection's stop flag. Rooms, keys and members are kept; invited people see
     "host away".
-  - Guest connection: disconnected, not left. The outbox and room key are kept.
+  - Joined-room connection: disconnected, not left. The outbox and room key are kept.
   - Phone control room: disconnected (yoke-vwd6). Its pairing is kept.
   - Voice: listening stops and a pending countdown send is dropped, not sent.
   - Grok: an in-flight call is cancelled and its partial reply discarded.
@@ -102,7 +102,7 @@ in swarms Yoke doesn't own the processes of.
 - **Implements:** D1, D2 (all but agents and schedules), D3, D4, D5, D7.
 - **Interfaces:** `stop::Stop` (shared; `is_stopped()`, `subscribe()`); commands
   `stop_all`, `resume_all`, `stop_state`; `stopped.json`.
-- **Done when:** tests show each loop (hosted rooms, guest, control room, voice, Grok,
+- **Done when:** tests show each loop (hosted rooms, joined rooms, control room, voice, Grok,
   updater) halting within one tick of `stop_all`, a second `stop_all` changing nothing,
   starting actions refused while stopped, the state surviving a reload of `stopped.json`
   and an unreadable one reading as stopped, and the bar on the dev mock in a headless

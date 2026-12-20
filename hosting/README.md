@@ -1,0 +1,53 @@
+# User-project hosting
+
+The relay keeps its existing preview path until `DEPLOY_DISPATCH_NAMESPACE` and `DEPLOY_CONTENT_DOMAIN` are configured. With them set, uploads go to one Workers for Platforms namespace. A flat `project--ydp-<id>.<domain>` address reaches the dispatcher, which checks current Public/Permissioned access before invoking user code.
+
+## Local verification and its limit
+
+From `relay/`, run `npm ci`, `npm test` and `npm run test:hosting`. The last command starts the production dispatcher, access-check signer/verifier and outbound policy in local Wrangler, with fake membership and a service-binding adapter for dispatch. It verifies routing, cookie exchange, credential stripping, limit arguments, egress denial, pause and takedown responses. It removes its temporary state and stops its own processes.
+
+This adapter is explicit: **it does not prove Cloudflare's namespace isolation, CPU budget, subrequest enforcement or outbound interception**. Wrangler 4.173.1 refuses an actual dispatch namespace with `remote=false` before starting: `Dispatch Namespace bindings do not support local development.` Its supported development binding uses a remote namespace. A paid account and subscription must already exist; the setup helper below can create only the staging namespace. [Cloudflare local-development reference](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/reference/local-development/).
+
+## Staging namespace setup and real-platform check
+
+`node hosting/scripts/namespace.mjs --plan` prints the staging-only setup without credentials or network calls. With the hosting account injected, `--check` reads the existing namespace and `--apply` creates it only if missing, with `trusted_workers: false`. Neither command deletes or changes an existing namespace or touches production. An API that omits the existing namespace's trust flag is reported as requiring invocation verification, not assumed safe. [Cloudflare namespace API](https://developers.cloudflare.com/api/workers-for-platforms/dispatch-namespaces/methods/create/).
+
+From the repository root:
+
+```sh
+CLOUDFLARE_ACCOUNT_ID=<hosting account id> \
+CLOUDFLARE_API_TOKEN=<token> \
+node hosting/scripts/namespace.mjs --check
+```
+
+Use the same two variables with `node hosting/scripts/staging-smoke.mjs --run /private/tmp/namespace-evidence.json` for a real platform test. It uploads uniquely named probe scripts into `yoke-user-staging`, deploys temporary dispatcher/outbound Workers, tests actual namespace invocation, credential stripping, untrusted request features, CPU termination, subrequest limits, egress denial and cache isolation when available, then deletes every probe and records cleanup. The temporary public endpoint requires a random test key. Its membership decision is explicitly simulated: this does not prove the real Clerk-to-relay sign-in flow. No production namespace, relay binding, DNS record or paid subscription is changed. The account must already have a `workers.dev` subdomain for the temporary endpoint; the probe does not complete account onboarding itself. Run only after the offline setup tests and local hosting check pass.
+
+## Production configuration
+
+User content uses DROdio's `yoke-site.com` domain and a separate Cloudflare account. Supply that account through `CLOUDFLARE_ACCOUNT_ID` when deploying the hosting Workers; never inherit the relay account. Supply its token through `CLOUDFLARE_API_TOKEN`. No account ID or credential belongs in the repository. New previews default to Permissioned; Public requires an explicit owner action.
+
+| Environment | Dispatch namespace | Content domain | `DEPLOY_HOST_SUFFIX` / `HOST_SUFFIX` | Relay origin |
+| --- | --- | --- | --- | --- |
+| Staging (default) | `yoke-user-staging` | `yoke-site.com` | `--staging` | `https://relay-staging.yoke.is` |
+| Production (`--env production`) | `yoke-user-prod` | `yoke-site.com` | empty | `https://yoke.is` |
+
+Staging uses flat labels such as `project--ydp-<id>--staging.yoke-site.com`, with its own Worker and outbound service. These fit the existing `*.yoke-site.com` certificate; nested staging wildcard TLS is not required. The production dispatcher rejects staging labels before its access check or namespace invocation, including when a missing staging route lets traffic fall through to production. The [more specific `*--staging.yoke-site.com/*` route](https://developers.cloudflare.com/workers/configuration/routing/routes/) must remain assigned to the staging dispatcher. These files configure routes but do not provision DNS or certificates. Staging's outbound policy blocks the entire `yoke-site.com` parent, including production previews.
+
+Both environments share a registrable domain, so this is not a separate browser cookie boundary. The dispatcher's access cookie uses `__Host-`, but tenant JavaScript can still set parent-domain cookies for other tenant applications. Resolve the Public Suffix List and tenant-cookie policy before broadly enabling Public previews or Worker applications; this configuration change does not submit a PSL entry or enable hosting.
+
+1. Configure the relay's `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_DEPLOY_TOKEN` for that hosting account, plus `DEPLOY_DISPATCH_NAMESPACE`, `DEPLOY_CONTENT_DOMAIN` and the matching `DEPLOY_HOST_SUFFIX`. Existing deploy enablement and user allowlisting remain required. The named staging namespace refuses a missing staging suffix before charging.
+2. Use `hosting/wrangler.toml` and `hosting/outbound.toml` in that hosting account: default selects staging, `--env production` selects production. Their namespace, content domain, relay origin and routes are pinned as above. Provision proxied wildcard DNS and matching TLS before enabling the relay settings. `workers_dev=false` keeps dispatchers off default preview hostnames.
+3. Set a random shared key of at least 32 characters as the dispatcher's `ACCESS_CHECK_KEY` secret and relay's `DEPLOY_HOSTING_CHECK_KEY` secret. Keep staging and production keys separate. No real key belongs in either TOML file.
+4. Deploy the relay, outbound Worker and dispatcher through the normal reviewed process, then exercise a real namespace before opening it to users. No source changes are needed when supplying these settings.
+
+The hosting account can be separate from the relay account: its access checks use HTTPS proofs bound to the request method, URL, grant hash and a 30-second time window. Service bindings are limited to one account; the dispatcher never needs a relay binding in the hosting account. User scripts receive only their assets binding, never the service-check key or Clerk credentials. The original preview path retains its same-account service check.
+
+Changing accounts or planes does not migrate an existing live Worker. Take existing previews down before changing their hosting configuration, then deploy them again.
+
+## Isolation, versions and cleanup
+
+Each invocation sets a CPU budget of 50 ms and 50 subrequests; operator variables can select positive values up to 1,000. The dispatcher supplies the verified tenant to the outbound Worker. The policy refuses Yoke, Clerk and Sparkle hosts, numeric destinations and local/metadata names, and does not follow redirects around the check. Bindings bypass outbound interception, so the upload API supplies no privileged user bindings. [Cloudflare custom limits](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/custom-limits/), [outbound controls](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/outbound-workers/).
+
+Uploads get opaque organization and project tags derived from server-verified ownership, allowing bulk takedown by tag. Namespace scripts are immutable uploads with random version suffixes. The meter retains current and previous pointers; Roll back swaps them because namespace Workers have no deployment-version API. A third upload deletes the retired version. Failed deletion stays listed for later takedown. Account deletion, blocking and Take down remove every listed version. A preview that cannot renew loses its files and returns a paused response.
+
+The meter resolves access and the selected version together, so a sharing change cannot authorize one build and then route to another. Membership checks fail closed and have bounded provider deadlines. Namespace scripts have no direct public route: the dispatcher supplies access checks and report-abuse headers for every response.

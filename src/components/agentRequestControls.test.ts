@@ -14,7 +14,7 @@ afterEach(()=>{vi.clearAllTimers();vi.useRealTimers();vi.unstubAllGlobals()});
 async function setup(status:AgentRequestState|null=request()){
   const {chat}=await import("../chat");
   const log=await import("./agentChatLogPanel");
-  if(!log.agentChatLogOpen("p"))log.toggleAgentChatLog("p");
+  log.openAgentChatLog("p");
   chat.threads.set("p",[event]);chat.agentRequests.set("p",status?[status]:[]);
   const draw=()=>{document.body.replaceChildren(log.agentChatLogPanel(p as never)!)};app.render.mockImplementation(draw);draw();
   const row=document.querySelector<HTMLDetailsElement>('details.agent-chat')!;row.open=true;row.dispatchEvent(new Event("toggle"));
@@ -37,6 +37,15 @@ it("requires a separate acknowledged resend, preserving confirmation and focus a
   draw();await Promise.resolve();expect((control('acknowledge') as unknown as HTMLInputElement).checked).toBe(true);
   expect(document.activeElement?.getAttribute('data-agent-control')).toBe('acknowledge');
   expect(control('confirm').disabled).toBe(false);expect(actionCalls()).toHaveLength(0);
+});
+
+it("forgets an open confirmation once its row leaves the log, as the row forgets it was open",async()=>{
+  const {chat,draw,row}=await setup();control('resend').click();control('acknowledge').click();
+  draw();expect(document.querySelector('[role="alertdialog"]')).not.toBeNull();
+  chat.threads.set('p',[]);draw();chat.threads.set('p',[event]);draw();
+  const again=document.querySelector<HTMLDetailsElement>('details.agent-chat')!;expect(again).not.toBe(row);expect(again.open).toBe(false);
+  again.open=true;again.dispatchEvent(new Event('toggle'));
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();expect(control('resend').disabled).toBe(false);expect(actionCalls()).toHaveLength(0);
 });
 
 it("sends once on repeated clicks and records the new request relationship",async()=>{

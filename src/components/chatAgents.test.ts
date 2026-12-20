@@ -61,3 +61,17 @@ it("refreshes pill status colors from the same task and live state as the agents
  app.state.status.set("p", { kitchen_id: "k", agents: [{ ...agent, state: "idle" }] });
  expect(color()).toContain("mark-gray");
 });
+
+it("colours a remote row's mark by the task it borrows from the panel's board", async () => {
+  const { chat } = await import("../chat");
+  const { markColor } = await import("./agentColor");
+  const remote = { ...project, id: "imac" };
+  const agent = { name: "app", role: "cook" as const, backend: "codex", state: "busy" as const, active: null };
+  chat.beadColumns.set("p", new Map([["yoke-7k2.5", "blocked"]]));
+  try {
+    expect(markColor(remote as never, agent).color).toBe("green");
+    expect(markColor(remote as never, agent, { bead: "yoke-7k2.5", project: "p" }).color).toBe("amber");
+  } finally {
+    chat.beadColumns.delete("p");
+  }
+});

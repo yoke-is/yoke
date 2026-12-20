@@ -1,0 +1,368 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { gitFixtureEnv } from "./git-fixture-env";
+import { checkCommand, knownFlakes, pick, rustFilters } from "./test-affected.mjs";
+
+// Put together here, because a test with either of them in its text counts as reading folders, and always runs.
+const READ_FOLDER = `${"readdir"}Sync`, SHELL_TESTS = `${"scripts/tests"}/*.test.sh`;
+
+/** A small repository: path → text. */
+const REPO: Record<string, string> = {
+  "src/price.ts": "export const price = 1;",
+  "src/cart.ts": 'import { price } from "./price";',
+  "src/shop.ts": 'import { cart } from "./cart";',
+  "src/price.test.ts": 'import { price } from "./price";',
+  "src/cart.test.ts": 'import { cart } from "./cart";',
+  "src/shop.test.ts": 'import { shop } from "./shop";',
+  "src/pill.css": ".pill {}",
+  "src/pill.ts": 'import "./pill.css";',
+  "src/pill.test.ts": 'const pill = await import("./pill");',
+  "src/names.ts": 'import names from "../src-tauri/agent-names.txt?raw";',
+  "src/names.test.ts": 'import { names } from "./names";',
+  "src/commands.test.ts": 'const root = readFileSync("src-tauri/src/lib.rs");',
+  "src/colors.test.ts": `for (const f of ${READ_FOLDER}("src")) check(f);`,
+  "src-tauri/agent-names.txt": "iris",
+  "scripts/clean.py": "def clean(): ...",
+  "scripts/tests/test_clean.py": 'SCRIPT = Path(__file__).parents[1] / "clean.py"',
+  "scripts/clean.test.ts": 'run("python3", ["scripts/tests/test_clean.py"]);',
+  "scripts/slot.sh": "echo held",
+  "scripts/tests/slot.test.sh": 'bash "$root/scripts/slot.sh"',
+  "scripts/build.sh": '"$here/slot.sh" -- make',
+  "scripts/tests/build.test.sh": 'echo > "$tmp/src/lib.rs"; bash "$here/../build.sh"',
+  "scripts/tests/notary.test.sh": "echo notary",
+  "scripts/tests/ci.test.sh": `for t in ${SHELL_TESTS}; do echo $t; done`,
+  "relay/src/room.ts": "export const room = 1;",
+  "relay/test/room.test.ts": 'import { room } from "../src/room"; import { gate } from "../../hosting/gate";',
+  "hosting/gate.ts": "export const gate = 1;",
+  "src/shortcuts.json": "{}",
+  "docs/guide.md": "# Guide",
+  "src-tauri/src/lib.rs": 'mod chat;\nmod store;\n#[cfg(feature = "voice")]\nmod speech;\nfn run() { chat::send(); store::read(); team::list(); speech::say(); }\n#[cfg(test)] mod tests {\n #[test]\n fn opens() {}\n #[tokio::test]\n #[ignore]\n async fn every_command_is_listed() {}\n}',
+  "src-tauri/src/store.rs": "pub fn read() {}",
+  "src-tauri/src/chat.rs": "mod activity;\nuse crate::{store::read, seal};",
+  "src-tauri/src/chat/activity.rs": "use super::super::team::list;",
+  "src-tauri/src/team.rs": "// chat::send is another module's\npub fn list() {}",
+  "src-tauri/src/rooms.rs": "fn join() { crate::chat::send() }",
+  "src-tauri/src/links.rs": "fn open() { rooms::join() }\n#[cfg(test)]\nmod tests {\n use crate::team;\n const RULES: &str = include_str!(\"../../docs/guide.md\");\n}",
+  "src-tauri/src/pinned.rs": "fn pin() { links::open() }",
+  "src-tauri/src/seal.rs": 'const KEYS: &str = include_str!("../../src/shortcuts.json");',
+  "src-tauri/src/speech.rs": "use crate::store;",
+  "src-tauri/src/bin/probe.rs": "fn main() {}",
+  "src-tauri-ios/src/store.rs": "use crate::chat;",
+};
+const read = (f: string) => REPO[f] ?? "";
+const picked = (...changed: string[]) => pick([...new Set([...Object.keys(REPO), ...changed])].sort(), read, changed);
+/** The UI tests picked besides the one that reads folders, which always is. */
+const ui = (...changed: string[]) => (picked(...changed).ui as string[]).filter((f) => f !== "src/colors.test.ts");
+
+describe("the UI tests a change can break", () => {
+  it("are the changed one, and those up to two uses away", () => {
+    expect(ui("src/cart.test.ts")).toEqual(["src/cart.test.ts"]);
+    expect(ui("src/cart.ts")).toEqual(["src/cart.test.ts", "src/shop.test.ts"]);
+    expect(ui("src/price.ts")).toEqual(["src/cart.test.ts", "src/price.test.ts"]);
+  });
+  it("follow styles, raw text and imports made while running", () => {
+    expect(ui("src/pill.css")).toEqual(["src/pill.test.ts"]);
+    expect(ui("src-tauri/agent-names.txt")).toEqual(["src/names.test.ts"]);
+  });
+  it("follow the files that tests and scripts name", () => {
+    expect(ui("scripts/clean.py")).toEqual(["scripts/clean.test.ts"]);
+    expect(ui("src-tauri/src/lib.rs")).toEqual(["src/commands.test.ts"]);
+  });
+  it("include those that read folders, whatever changed", () => {
+    expect(picked("docs/guide.md").ui).toEqual(["src/colors.test.ts"]);
+  });
+  it("are all of them when a package or the test setup changed", () => {
+    for (const f of ["package.json", "package-lock.json", "vite.config.ts", "tsconfig.json", ".nvmrc", "scripts/vitest-slot.mjs"]) expect(picked(f).ui, f).toBe("all");
+  });
+  it("still include the users of a deleted file", () => {
+    const { "src/cart.ts": _, ...left } = REPO;
+    expect(pick([...Object.keys(left), "src/cart.ts"], (f: string) => left[f as keyof typeof left] ?? "", ["src/cart.ts"]).ui).toContain("src/shop.test.ts");
+  });
+});
+
+describe("the Rust modules a change can break", () => {
+  it("are the changed ones and those that name them, however they write it, up to two away", () => {
+    expect(picked("src-tauri/src/store.rs").rust).toEqual(["chat", "lib", "rooms", "store"]);
+    expect(picked("src-tauri/src/team.rs").rust).toEqual(["chat", "lib", "links", "rooms", "team"]);
+    expect(picked("src-tauri/src/chat/activity.rs").rust).toEqual(["chat", "lib", "links", "rooms"]);
+  });
+  it("don't come through the crate's root, which names every module", () => {
+    expect(picked("src-tauri/src/lib.rs").rust).toEqual(["lib"]);
+    expect(ui("src-tauri/src/team.rs")).toEqual([]);
+  });
+  it("count an embedded file as part of its module", () => {
+    expect(picked("src/shortcuts.json").rust).toEqual(picked("src-tauri/src/seal.rs").rust);
+    expect(picked("src/shortcuts.json").rust).toEqual(["chat", "lib", "rooms", "seal"]);
+  });
+  it("stop at a module whose tests alone use the change", () => {
+    expect(picked("src-tauri/src/links.rs").rust).toEqual(["links", "pinned"]);
+    expect(picked("src-tauri/src/team.rs").rust).not.toContain("pinned");
+    expect(picked("docs/guide.md").rust).toEqual(["links"]);
+  });
+  it("are none for a change that no Rust uses, and all for a build setting", () => {
+    expect(picked("src/price.ts").rust).toEqual([]);
+    for (const f of ["src-tauri/Cargo.toml", "src-tauri/Cargo.lock", "src-tauri/build.rs", "src-tauri/tauri.conf.json", "src-tauri/capabilities/main.json", ".cargo/config.toml"]) expect(picked(f).rust, f).toBe("all");
+  });
+  it("keep the ones that need the voice build apart: run when changed, else named as left to CI", () => {
+    expect(picked("src-tauri/src/speech.rs")).toMatchObject({ rust: ["lib"], voice: ["speech"], voiceLeftToCi: [] });
+    expect(picked("src-tauri/src/store.rs")).toMatchObject({ voice: [], voiceLeftToCi: ["speech"] });
+  });
+  it("become name filters, with the crate root's own tests by name and the source scans always", () => {
+    expect(rustFilters(["chat", "lib"], read)).toEqual(["chat::", "tests::opens", "every_"]);
+    expect(rustFilters(["chat"], read)).toEqual(["chat::", "every_"]);
+  });
+});
+
+it("picks the shell tests that read the folder, or name a changed script from the repository's root or their own folder", () => {
+  expect(picked("scripts/slot.sh").shell).toEqual(["scripts/tests/build.test.sh", "scripts/tests/ci.test.sh", "scripts/tests/slot.test.sh"]);
+  // build.test.sh writes a lib.rs too, but in a folder of its own.
+  expect(picked("src-tauri/src/lib.rs").shell).toEqual(["scripts/tests/ci.test.sh"]);
+});
+
+it("tells apart the relay, the binaries and the phone", () => {
+  expect(picked("relay/src/room.ts")).toMatchObject({ ui: ["src/colors.test.ts"], rust: [], relay: true, binaries: false, phone: false });
+  expect(picked("hosting/gate.ts")).toMatchObject({ relay: true, untested: [] });
+  expect(picked("src-tauri/src/bin/probe.rs")).toMatchObject({ rust: [], relay: false, binaries: true });
+  expect(picked("src-tauri-ios/src/store.rs")).toMatchObject({ rust: [], phone: true });
+});
+
+it("names the changed files it found no test for", () => {
+  expect(picked("README.md", "docs/guide.md", "src/cart.ts", "package.json", "src-tauri/src/bin/probe.rs", "relay/src/room.ts", "src-tauri-ios/src/store.rs").untested).toEqual(["README.md"]);
+});
+
+describe("the browser checks a change may break", () => {
+  const opens = "await page.goto(process.env.YOKE_MOCK_URL);";
+  const checks: Record<string, string> = {
+    "dev/menu.mjs": "export const openMenu = 1;",
+    "dev/badge.check.mjs": `${opens} page.locator('.share-badge').click(); page.locator('.row').first();`,
+    "dev/leave.check.mjs": `${opens} page.locator('nav.side'); page.getByRole('navigation', { name: 'Projects' }); page.locator(\`.row-\${item.id}\`);`,
+    "dev/menu.check.mjs": "import { openMenu } from './menu.mjs'; // dev/menu.mjs, '/src/noted.ts'\nopen('http://a.test/'); import('/src/app.ts'); import('../relay/src/room.ts'); say('AGENTS.md');",
+    "dev/pressed.check.mjs": `${opens} // '.share-badge' is gone\nrow.getAttribute('aria-pressed');`,
+    ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [`dev/row${n}.check.mjs`, `${opens} page.locator('.row');`])),
+  };
+  const found = (diff: string, ...changed: string[]) => pick([...new Set([...Object.keys(checks), ...changed])], (f: string) => checks[f] ?? "", changed, diff).checks;
+  const diffOf = (file: string, ...changedLines: string[]) => `diff --git ${file} ${file}\n--- ${file}\n+++ ${file}\n@@ -1 +1 @@\n${changedLines.join("\n")}\n`;
+
+  it("are those that name a class or label on a changed line, but not one that most checks name", () => {
+    expect(found(diffOf("src/side.ts", '-  button(text, open, "share-badge"), h("nav", { class: "side row", "aria-label": "Projects" })'))).toEqual([
+      { check: "dev/leave.check.mjs", why: [".side", "Projects"] },
+      { check: "dev/badge.check.mjs", why: [".share-badge"] },
+    ]);
+    expect(found(diffOf("src/side.css", "-.share-badge { color: red; }"))).toEqual([{ check: "dev/badge.check.mjs", why: [".share-badge"] }]);
+  });
+  it("don't come from code, comments or attributes", () => {
+    expect(found(diffOf("src/side.ts", '+  // "share-badge" and "Projects"', "+  `${row.id}`;", '+  el.toggleAttribute("aria-pressed");'))).toEqual([]);
+  });
+  it("include those that use a changed file, and leave out those the branch changed", () => {
+    expect(found("", "dev/menu.mjs", "dev/menu.check.mjs")).toEqual([]);
+    expect(found("", "src/app.ts", "dev/menu.mjs", "relay/src/room.ts")).toEqual([{ check: "dev/menu.check.mjs", why: ["dev/menu.mjs", "src/app.ts", "relay/src/room.ts"] }]);
+  });
+  it("don't use a file they name only in a comment or a label, or one with the same name in another folder", () => {
+    for (const f of ["src/noted.ts", "AGENTS.md", "src/room.ts", "web/app.ts"]) expect(found("", f), f).toEqual([]);
+  });
+  it("come with the command that runs each", () => {
+    expect(checkCommand("dev/a.check.mjs", opens)).toBe("python3 scripts/check-ui.py -- node dev/a.check.mjs");
+    expect(checkCommand("dev/a.check.mjs", `// python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs OUT\n${opens} process.argv[2]`)).toBe('python3 scripts/check-ui.py --timeout 300 -- node dev/a.check.mjs "$(mktemp -d)"');
+    for (const setup of ["// npm run build:web &&", "// PAGE_FIXTURE=...", "const out = process.env.VOICE_SHOTS; //"]) expect(checkCommand("dev/a.check.mjs", `${setup} check-ui.py\n${opens}`)).toBe("see the top of dev/a.check.mjs for how to run it");
+  });
+});
+
+describe("on a real checkout", () => {
+  const made: string[] = [];
+  afterEach(() => { for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+  const git = (dir: string, ...args: string[]) => execFileSync("git", [
+    "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+    "-c", "core.hooksPath=/dev/null", ...args,
+  ], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: gitFixtureEnv() });
+  const write = (dir: string, files: Record<string, string>) => {
+    for (const [f, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, f)), { recursive: true });
+      writeFileSync(join(dir, f), text, { mode: f.endsWith(".sh") ? 0o755 : 0o644 });
+    }
+  };
+  function checkout(more: Record<string, string> = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "affected-"));
+    made.push(dir);
+    git(dir, "init", "-q", "-b", "main");
+    write(dir, { ...REPO, ...more });
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "start");
+    git(dir, "switch", "-q", "-c", "work");
+    return dir;
+  }
+  const script = fileURLToPath(new URL("./test-affected.mjs", import.meta.url));
+  const list = (dir: string, base = "main") => spawnSync("node", [script, "--list", "--base", base], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+
+  it("counts committed, staged, unstaged, new and deleted files, and not what main changed since", () => {
+    const dir = checkout();
+    expect(list(dir).stdout).toContain("Nothing changed since main");
+    write(dir, { "src/shop.ts": "export const shop = 2;" });
+    git(dir, "commit", "-q", "-am", "shop");
+    git(dir, "switch", "-q", "main");
+    write(dir, { "src/pill.ts": "export const pill = 2;" });
+    git(dir, "commit", "-q", "-am", "main moves on");
+    git(dir, "switch", "-q", "work");
+    write(dir, { "src/new.test.ts": "", "scripts/slot.sh": "echo waiting", "src/price.ts": "export const price = 2;" });
+    git(dir, "add", "scripts/slot.sh");
+    git(dir, "rm", "-q", "src/cart.test.ts", "src/pill.css");
+    const { stdout, status } = list(dir);
+    expect(status).toBe(0);
+    expect(stdout).toContain("6 files changed since main");
+    expect(stdout).toMatch(/UI test files: 5 of \d+: src\/colors\.test\.ts src\/new\.test\.ts src\/pill\.test\.ts src\/price\.test\.ts src\/shop\.test\.ts$/m);
+    expect(stdout).toMatch(/Script tests: 3 of 4: /);
+    expect(stdout).toContain("Rust modules: 0 of");
+  });
+
+  it("counts a merge of main that isn't committed yet as main's, not the branch's", () => {
+    const dir = checkout();
+    write(dir, { "src/shop.ts": "export const shop = 2;" });
+    git(dir, "commit", "-q", "-am", "shop");
+    git(dir, "switch", "-q", "main");
+    write(dir, { "src/pill.ts": "export const pill = 2;" });
+    git(dir, "commit", "-q", "-am", "main moves on");
+    git(dir, "switch", "-q", "work");
+    git(dir, "merge", "-q", "--no-commit", "--no-ff", "main");
+    const { stdout, status } = list(dir);
+    expect(status).toBe(0);
+    expect(stdout).toContain("1 file changed since main");
+    expect(stdout).toMatch(/UI test files: 2 of \d+: src\/colors\.test\.ts src\/shop\.test\.ts$/m);
+  });
+
+  it("runs what it picked, and fails by name when a part fails or can't run", () => {
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\nexit "${CARGO_STATUS:-0}"\n' });
+    const run = (env = {}) => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv(env) });
+    write(dir, { "src/price.ts": "export const price = 3;", "src-tauri/src/links.rs": "fn open() {}", "src-tauri/src/speech.rs": "fn say() {}" });
+    mkdirSync(join(dir, "node_modules"));
+    const good = run();
+    expect(good.stdout).toContain("\nui: src/cart.test.ts src/colors.test.ts src/price.test.ts\n");
+    expect(good.stdout).toContain("\nscripts/tests/ci.test.sh\n");
+    expect(good.stdout).toContain("\ncargo: test --lib --features dev-tools,update-e2e -- --quiet links:: pinned:: tests::opens every_\n");
+    expect(good.stdout).toContain("\ncargo: test --lib --features voice,dev-tools -- --quiet speech:: every_\n");
+    expect(good.stdout).toContain("\nEverything picked passed.\n");
+    expect(good.status).toBe(0);
+    write(dir, { "relay/src/room.ts": "export const room = 2;", "scripts/tests/notary.test.sh": "exit 3" });
+    const bad = run({ CARGO_STATUS: "101" });
+    expect(bad.stdout).toContain("run `npm ci` in relay/");
+    expect(bad.stdout).toContain("\nFailed: scripts/tests/notary.test.sh, relay tests, Rust tests, voice build's tests\n");
+    expect(bad.status).toBe(1);
+  }, 60_000);
+
+  it("says to link a twin worktree's relay packages, by the folder a link there leads to", () => {
+    const lock = '{"lockfileVersion":3}';
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "relay/package-lock.json": lock });
+    mkdirSync(join(dir, "node_modules"));
+    const run = () => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    write(dir, { "relay/src/room.ts": "export const room = 2;" });
+    const twin = `${dir}-twin`, dangling = `${dir}-dangling`, shared = `${dir}-shared`;
+    made.push(twin, dangling, shared);
+    git(dir, "worktree", "add", "-q", "--detach", dangling, "main");
+    symlinkSync(`${dir}-gone`, join(dangling, "relay/node_modules"));
+    const bare = run();
+    expect(bare.stdout).toContain("run `npm ci` in relay/, then this again");
+    expect(bare.stdout).not.toContain("ln -s");
+
+    git(dir, "worktree", "add", "-q", "--detach", twin, "main");
+    mkdirSync(shared);
+    symlinkSync(shared, join(twin, "relay/node_modules"));
+    const linked = run();
+    expect(linked.stdout).toContain(`ln -s '${realpathSync(shared)}' relay/node_modules`);
+    expect(linked.stdout).toContain("\nFailed: relay tests\n");
+    expect(linked.stdout.slice(linked.stdout.lastIndexOf("\nFailed:"))).toContain(`ln -s '${realpathSync(shared)}' relay/node_modules`);
+    expect(linked.status).toBe(1);
+  }, 60_000);
+
+  it("says to install the packages, or link a twin worktree's, instead of running UI tests without them", () => {
+    const lock = '{"lockfileVersion":3}';
+    const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "package-lock.json": lock });
+    const run = () => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    write(dir, { "src/price.ts": "export const price = 3;" });
+    const bare = run();
+    expect(bare.stdout).not.toContain("\nui:");
+    expect(bare.stdout).toContain("run `npm ci` here, then this again");
+    expect(bare.stdout).not.toContain("ln -s");
+    expect(bare.stdout).toContain("\nFailed: UI tests\n");
+    // Repeated under the verdict, since Rust tests' output can push the first telling out of sight.
+    expect(bare.stdout.slice(bare.stdout.lastIndexOf("\nFailed:"))).toContain("run `npm ci` here, then this again");
+    expect(bare.status).toBe(1);
+
+    const twin = `${dir}-twin`, other = `${dir}-other`;
+    made.push(twin, other);
+    git(dir, "worktree", "add", "-q", "--detach", other, "main");
+    write(other, { "package-lock.json": '{"lockfileVersion":2}', "node_modules/vitest/package.json": "{}" });
+    git(dir, "worktree", "add", "-q", "--detach", twin, "main");
+    write(twin, { "node_modules/vitest/package.json": "{}" });
+    const linked = run();
+    expect(linked.stdout).toContain(`ln -s '${realpathSync(twin)}/node_modules' node_modules`);
+    expect(linked.stdout).not.toContain(realpathSync(other));
+    expect(linked.status).toBe(1);
+
+    mkdirSync(join(dir, "node_modules"));
+    const installed = run();
+    expect(installed.stdout).toContain("\nui: src/cart.test.ts src/colors.test.ts src/price.test.ts\n");
+    expect(installed.status).toBe(0);
+  }, 60_000);
+
+  it("names at most six browser checks, and how many more there are", () => {
+    const dir = checkout({ "src/side.ts": 'button("share-badge");\n', ...Object.fromEntries([1, 2, 3, 4, 5, 6, 7].map((n) => [`dev/side${n}.check.mjs`, "process.env.YOKE_MOCK_URL; page.locator('.share-badge');"])) });
+    expect(list(dir).stdout).not.toContain("Browser checks");
+    write(dir, { "src/side.ts": "" });
+    const { stdout } = list(dir);
+    expect(stdout.match(/^  \.share-badge: python3 scripts\/check-ui\.py -- node dev\/side\d\.check\.mjs$/gm)).toHaveLength(6);
+    expect(stdout).toContain("(1 more share less with it)");
+  });
+
+  it("stops, and says what to do, when there is nothing to compare with", () => {
+    const { stderr, status } = list(checkout(), "origin/main");
+    expect(status).toBe(2);
+    expect(stderr).toContain("pass --base REF");
+  });
+});
+
+describe("a Rust test that fails", () => {
+  // As `cargo test -- --quiet` prints it.
+  const QUIET = [
+    "running 3 tests",
+    "m::flaky --- FAILED",
+    "m::broken --- FAILED",
+    ".",
+    "failures:",
+    "",
+    "---- m::flaky stdout ----",
+    "thread 'm::flaky' panicked at src/m.rs:4:5:",
+    "",
+    "---- m::broken stdout ----",
+    "",
+    "failures:",
+    "    m::flaky",
+    "    m::broken",
+    "",
+    "test result: FAILED. 1 passed; 2 failed",
+  ].join("\n");
+
+  it("is named with its bead when the known-flaky list has it, and not otherwise", () => {
+    const list = "# a comment\n\nm::flaky yoke-abc12\nm::passes yoke-def34\nm::broken\n";
+    expect(knownFlakes(QUIET, list)).toEqual(["m::flaky is a known flake: yoke-abc12 tracks it."]);
+    expect(knownFlakes("test result: ok. 3 passed", list)).toEqual([]);
+  });
+
+  it("is looked up in a list whose every line names a test in src-tauri and a bead", () => {
+    const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+    const lines = readFileSync(join(root, "scripts/known-flaky.txt"), "utf8").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) {
+      const [test, bead, ...rest] = line.trim().split(/\s+/);
+      expect(bead, line).toMatch(/^yoke-[a-z0-9]+(\.[0-9]+)*$/);
+      expect(rest, line).toEqual([]);
+      // `a::b::tests::name` is in src/a/b.rs, src/a/b/mod.rs, or its own src/a/b/tests.rs.
+      const parts = test.split("::");
+      const fn = parts.pop()!;
+      const mod = (parts.at(-1) === "tests" ? parts.slice(0, -1) : parts).join("/");
+      const files = [`${mod}.rs`, `${mod}/mod.rs`, `${mod}/tests.rs`].map((f) => join(root, "src-tauri/src", f)).filter((f) => existsSync(f));
+      expect(files.some((f) => readFileSync(f, "utf8").includes(`fn ${fn}(`)), test).toBe(true);
+    }
+  });
+});

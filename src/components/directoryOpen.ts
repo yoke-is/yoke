@@ -1,0 +1,16 @@
+import { select, setMode, setView, state } from "../app";
+import { setOpen } from "../agentOpen";
+
+/** Go to an agent: its project's chat, with the agent's row open in the agents panel. */
+export function openAgent(project: string, name: string) {
+  setOpen(project, name, true);
+  setMode({ kind: "view" });
+  select(project);
+  setView("chat");
+}
+
+/** Go to a person's page in a project's People, by their `personKey`. */
+export function openPerson(project: string, key: string) {
+  if (state.selected !== project) select(project);
+  setMode({ kind: "people", person: key });
+}

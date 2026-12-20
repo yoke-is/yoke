@@ -1,11 +1,15 @@
 // Clerk sign-in as the app shows it: the Sign in step that Create room, Invite and
-// Join pass through, and the chip naming who is signed in and to which organization.
+// Join pass through, and the account actions the sidebar's account menu offers.
 // Hosting projects on this Mac never asks for it.
 
-import { call, render } from "./app";
+import { call, render, showNotice } from "./app";
 import { button, h } from "./dom";
 import type { UiError } from "./logic";
 import { closeX } from "./components/closeX";
+import { lostProjects, lostWith, readLost, type Lost } from "./components/lostProjects";
+import { agreement } from "./projectExportLogic";
+import { browserGuest } from "./platform";
+import { connectionsRunning } from "./stopSignal";
 
 /** What the Sign in step says when this build can't sign in; the reason is in the log. */
 export const UNAVAILABLE = "Sign-in isn't available yet. We'll turn it on soon.";
@@ -26,15 +30,23 @@ let person: Person | null | undefined;
 let pending: { what: string; then: () => void; requireOrganization: boolean } | null = null;
 let waiting = false;
 let error: string | null = null;
-let menuOpen = false;
 let welcomeName: string | null = null;
 /** The account confirmation on screen, and whose account it was opened for. */
-let account: { action: "remove" | "delete"; owner: string; agreed: boolean; busy: boolean; error: string | null } | null = null;
+let account: { action: "remove" | "delete"; owner: string; agreed: boolean; busy: boolean; error: string | null; lost: Lost | null } | null = null;
 /** Whether this build can sign in at all: undefined until asked, and the one ask. */
 let available: boolean | undefined;
 let asking: Promise<void> | null = null;
 /** The launch read of the saved session; `person` stays undefined until it settles. */
 let loading: Promise<void> | null = null;
+/** True while the saved session couldn't be checked (offline, Clerk down, the Keychain refusing):
+ *  nobody is shown signed in, but nor is the person told they are signed out. */
+let unchecked = false;
+let recheckTimer: ReturnType<typeof setTimeout> | null = null;
+let recheckTries = 0;
+/** Seconds between checks while the session can't be checked: soon at first, then each minute. */
+const RECHECK_WAITS = [5, 15, 30, 60];
+
+export const signInUnchecked = () => unchecked && !person;
 
 export const signedInPerson = () => person ?? null;
 
@@ -44,14 +56,53 @@ export function shownName(p: Person | null): string {
   return p.name.trim() || p.email.split("@")[0].trim() || p.user_id;
 }
 
-/** Read the saved session at launch; an unreadable one counts as signed out. */
+/** Read the saved session at launch. One that couldn't be checked is asked about again, when
+ *  the network comes back and on a timer, rather than shown as signed out. */
 export function loadPerson(): Promise<void> {
   void checkAvailable();
   return (loading = (async () => {
-    person = await call<Person | null>("auth_person").catch(() => null);
+    await readPerson();
     render();
   })());
 }
+
+async function readPerson() {
+  try {
+    person = await call<Person | null>("auth_person");
+    unchecked = false;
+    recheckTries = 0;
+  } catch (e) {
+    person = null;
+    unchecked = (e as UiError)?.kind === "unchecked";
+  }
+  if (unchecked) scheduleRecheck();
+}
+
+function scheduleRecheck() {
+  if (recheckTimer) return;
+  const wait = RECHECK_WAITS[Math.min(recheckTries++, RECHECK_WAITS.length - 1)];
+  recheckTimer = setTimeout(() => {
+    recheckTimer = null;
+    if (connectionsRunning()) void recheckSignIn();
+    else {
+      // While everything is stopped nothing reaches Clerk: look again soon, so Resume is followed
+      // by a check within seconds rather than after the longest wait.
+      recheckTries = 0;
+      scheduleRecheck();
+    }
+  }, wait * 1000);
+}
+
+/** Ask again whether the saved session works: from the timer, the network coming back, or the row. */
+export async function recheckSignIn() {
+  if (!unchecked || person) return;
+  await readPerson();
+  render();
+}
+
+if (typeof window !== "undefined") window.addEventListener("online", () => {
+  if (connectionsRunning()) void recheckSignIn();
+});
 
 /** Ask once whether this build can sign in; a failed ask counts as yes, and Sign in finds out. */
 function checkAvailable() {
@@ -66,10 +117,27 @@ export function signedIn(what: string, then: () => void, requireOrganization = f
   if (person === undefined && loading) return void loading.then(() => signedIn(what, then, requireOrganization));
   // Signed in is enough: sharing makes a person with no organization the owner of one.
   if (person) return then();
+  // Still signed in, as far as this Mac knows: check again first, and offer Sign in (perhaps as
+  // someone else) only if that still can't say.
+  if (unchecked) return void recheckSignIn().then(() => person ? then() : signInStep(what, then, requireOrganization));
+  signInStep(what, then, requireOrganization);
+}
+
+function signInStep(what: string, then: () => void, requireOrganization: boolean) {
   pending = { what, then, requireOrganization };
   error = null;
   render();
   checkAvailable();
+}
+
+/** When the backend says the saved session no longer works, forget the person and show the
+ *  Sign in step; `then` retries the action once it succeeds. False for any other error. */
+export function signInAgain(e: unknown, what: string, then: () => void, requireOrganization = false): boolean {
+  if ((e as UiError)?.kind !== "auth") return false;
+  person = null;
+  unchecked = false;
+  signedIn(what, then, requireOrganization);
+  return true;
 }
 
 async function signIn() {
@@ -81,6 +149,7 @@ async function signIn() {
     // For sharing, the relay's sign-in page sets up a first team before Clerk's consent; a
     // sign-in that still has none is fine, since sharing then makes the person one of their own.
     person = await call<Person>("auth_sign_in", { prepareOrganization: !!pending?.requireOrganization });
+    unchecked = false;
     welcomeName = shownName(person).split(/\s+/)[0];
     const next = pending;
     pending = null;
@@ -96,7 +165,7 @@ async function signIn() {
 }
 
 function cancel() {
-  if (waiting) void call("auth_cancel_sign_in").catch(() => {});
+  if (waiting || browserGuest) void call("auth_cancel_sign_in").catch(() => {});
   pending = null;
   error = null;
   render();
@@ -104,7 +173,7 @@ function cancel() {
 
 /** What a failed account action says: the backend's own words for an account failure, which
  *  are written to be shown, and fixed words for anything else, which might not be. */
-function accountFailure(e: unknown): string {
+export function accountFailure(e: unknown): string {
   const err = e as Partial<UiError> | null;
   return err?.kind === "account" && err.message ? err.message : "Couldn't finish. Check your connection, then try again.";
 }
@@ -124,10 +193,11 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
   const other = !!person && person.user_id !== a.owner;
   const gone = !person && !a.busy && !a.error;
   const go = button(a.busy ? "Working…" : deleting ? "Delete account permanently" : "Remove this Mac", () => void finishAccount(), "btn danger");
-  go.disabled = a.busy || stale || (deleting && !a.agreed);
+  go.disabled = a.busy || stale || (deleting && (!a.agreed || !a.lost?.projects));
   const agree = h("input", { type: "checkbox" }) as HTMLInputElement;
   agree.checked = a.agreed;
-  agree.disabled = a.busy;
+  // Only what is on screen can be agreed to.
+  agree.disabled = a.busy || !a.lost?.projects;
   agree.addEventListener("change", () => {
     a.agreed = agree.checked;
     render();
@@ -144,14 +214,19 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
         ? h(
             "p",
             { class: "help" },
-            "This permanently deletes your Yoke sign-in and its team memberships, and has Sparkle delete everything it keeps for your Memory. Credits left on the account can't be used after this. It also deletes what Memory kept for you on this Mac and signs you out. Your projects and chats stay on this Mac.",
+            "This permanently deletes your Yoke sign-in and its team memberships, has Sparkle delete everything it keeps for your Memory, takes down any preview sites you published, and turns off links you shared to messages and tasks, except ones shared through Yoke's test server. Credits left on the account can't be used after this." +
+              (browserGuest
+                ? " It signs you out and deletes this browser's project history and any unsent messages."
+                : " It also deletes what Memory kept for you on this Mac and signs you out. " +
+                  (a.lost?.projects?.length ? "Projects that aren't on Yoke's server stay on this Mac." : "Your projects and chats stay on this Mac.")),
           )
         : h(
             "p",
             { class: "help" },
             "This deletes what Memory kept for you on this Mac and signs you out here. Your account, your credits and your Memory at Sparkle stay as they are, and other Macs you're signed in on stay signed in.",
           ),
-      deleting ? h("label", { class: "confirm" }, agree, h("span", {}, "I understand this deletes my account for good and can't be undone.")) : null,
+      a.lost && !stale ? lostProjects(a.lost, a.busy) : null,
+      deleting ? h("label", { class: "confirm" }, agree, h("span", {}, agreement(a.lost?.projects ?? []))) : null,
       other ? h("p", { class: "error", role: "alert" }, "A different account is signed in now. Close this and try again.") : null,
       gone ? h("p", { class: "error", role: "alert" }, "You're signed out now, so there's nothing here to do. Close this.") : null,
       a.error ? h("p", { class: "error", role: "alert" }, a.error) : null,
@@ -163,26 +238,42 @@ function accountDialog(a: NonNullable<typeof account>): HTMLElement {
 async function finishAccount() {
   const a = account;
   if (!a || a.busy || person?.user_id !== a.owner || (a.action === "delete" && !a.agreed)) return;
+  if (a.action === "delete" && !a.lost?.projects) return;
   a.busy = true;
   a.error = null;
   render();
   try {
-    await call(a.action === "delete" ? "auth_delete_account" : "auth_remove_mac", { expectedUser: a.owner });
+    if (a.action === "delete") await call("auth_delete_account", { expectedUser: a.owner, erases: a.lost!.projects!.map((p) => p.project) });
+    else await call("auth_remove_mac", { expectedUser: a.owner });
     person = null;
     account = null;
   } catch (e) {
     a.error = accountFailure(e);
+    // What was agreed to may not be what would go now, so it is read and agreed to again.
+    if (a.lost) {
+      a.agreed = false;
+      void readLost(a.lost);
+    }
     // A deletion that got through can still fail at the last local step: show who is signed in now.
-    person = await call<Person | null>("auth_person").catch(() => person ?? null);
+    await rereadPerson();
   } finally {
     a.busy = false;
     render();
   }
 }
 
-function openAccount(action: "remove" | "delete", owner: string) {
-  menuOpen = false;
-  account = { action, owner, agreed: false, busy: false, error: null };
+/** Who the backend says is signed in now; unchanged when it can't say. */
+export async function rereadPerson() {
+  person = await call<Person | null>("auth_person").catch(() => person ?? null);
+}
+
+/** The signed-in person after an edit to their own account; ignored once it is someone else. */
+export function personEdited(p: Person) {
+  if (person?.user_id === p.user_id) person = p;
+}
+
+export function openAccount(action: "remove" | "delete", owner: string) {
+  account = { action, owner, agreed: false, busy: false, error: null, lost: action === "delete" ? lostWith(owner) : null };
   render();
 }
 
@@ -213,36 +304,33 @@ export function signInOverlay(): HTMLElement | null {
   );
 }
 
-async function signOut() {
-  menuOpen = false;
-  await call("auth_sign_out").catch(() => {});
-  person = null;
+export async function signOut() {
+  try {
+    await call("auth_sign_out");
+    person = null;
+    unchecked = false;
+  } catch (e) {
+    // The saved session may still be there (a Keychain refusal): show whoever the Mac still has.
+    await rereadPerson();
+    // Only an account error is worded for people; anything else gets plain words.
+    if (person) showNotice((e as UiError)?.kind === "account" ? (e as UiError).message : "Couldn't sign out. Try again.");
+  }
   welcomeName = null;
   render();
 }
 
-/** Who is signed in, with Sign out; nothing when signed out. */
-export function personChip(): HTMLElement | null {
-  if (!person) return null;
-  const p = person;
-  const chip = button([h("b", {}, shownName(p)), h("span", { class: "sub" }, "Signed in")], () => { welcomeName = null; menuOpen = !menuOpen; render(); }, "person-chip");
-  chip.setAttribute("title", p.email);
-  chip.setAttribute("aria-expanded", String(menuOpen));
-  return h(
-    "div",
-    { class: "person" },
-    welcomeName ? h("p", { class: "person-welcome", role: "status" }, `Welcome, ${welcomeName}`) : null,
-    menuOpen
-      ? h(
-          "div",
-          { class: "person-menu", role: "menu" },
-          button("Sign out", () => void signOut(), "link"),
-          button("Remove this Mac", () => openAccount("remove", p.user_id), "link"),
-          button("Delete account", () => openAccount("delete", p.user_id), "link"),
-        )
-      : null,
-    chip,
-  );
+/** "Welcome, Ana" after a sign-in, until the account row is first clicked. */
+export function welcomeLine(): HTMLElement | null {
+  return welcomeName ? h("p", { class: "person-welcome", role: "status" }, `Welcome, ${welcomeName}`) : null;
+}
+
+export function clearWelcome() {
+  welcomeName = null;
+}
+
+/** The Sign in step on its own, from the account row. */
+export function startSignIn() {
+  signedIn("sign in", () => {});
 }
 
 /** For tests: forget the session and any step on screen. */
@@ -251,9 +339,13 @@ export function resetSignIn() {
   welcomeName = null;
   loading = null;
   pending = null;
-  waiting = menuOpen = false;
+  waiting = false;
   account = null;
   error = null;
   available = undefined;
   asking = null;
+  unchecked = false;
+  recheckTries = 0;
+  if (recheckTimer) clearTimeout(recheckTimer);
+  recheckTimer = null;
 }

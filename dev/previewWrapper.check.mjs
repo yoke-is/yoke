@@ -8,13 +8,14 @@
 //   YOKE_PREVIEW_TEST_URL=$ORIGIN/dev/visualWorkPage.html YOKE_PREVIEW_FIXTURE=/path/fixture.json \
 //     cargo test --lib page_preview::tests::protocol_response
 //   PREVIEW_ORIGIN=$ORIGIN PREVIEW_FIXTURE=/path/fixture.json node dev/previewWrapper.check.mjs
+// dev/previewChecks.sh does both steps, and runs dev/visualWork.check.mjs too.
 import { chromium } from 'playwright-core';
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 
 const origin = process.env.PREVIEW_ORIGIN;
-assert.ok(origin, 'PREVIEW_ORIGIN must name the local server that serves dev/visualWorkPage.html');
-assert.ok(process.env.PREVIEW_FIXTURE, 'PREVIEW_FIXTURE must name the fixture the Rust test wrote');
+assert.ok(origin, 'PREVIEW_ORIGIN must name the local server that serves dev/visualWorkPage.html: run this through dev/previewChecks.sh (docs/visual-work.md)');
+assert.ok(process.env.PREVIEW_FIXTURE, 'PREVIEW_FIXTURE must name the fixture the Rust test wrote: run this through dev/previewChecks.sh (docs/visual-work.md)');
 const fixture = JSON.parse(await readFile(process.env.PREVIEW_FIXTURE, 'utf8'));
 assert.equal(new URL(fixture.url).origin, origin, 'record the fixture against PREVIEW_ORIGIN');
 

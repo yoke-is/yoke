@@ -25,8 +25,8 @@ interface Combo {
   code: string;
 }
 
-const CODES: Record<string, string> = { ",": "Comma", ".": "Period", "/": "Slash", "[": "BracketLeft", "]": "BracketRight", Escape: "Escape" };
-const GLYPHS: Record<string, string> = { Escape: "Esc" };
+const CODES: Record<string, string> = { Left: "ArrowLeft", ",": "Comma", ".": "Period", "/": "Slash", "[": "BracketLeft", "]": "BracketRight", Escape: "Escape" };
+const GLYPHS: Record<string, string> = { Escape: "Esc", Left: "←" };
 
 function parse(accel: string): Combo {
   const parts = accel.split("+");
@@ -44,7 +44,7 @@ export function glyphs(accel: string): string {
 
 /** The same keys for assistive tech, in aria-keyshortcuts syntax. */
 export function ariaKeys(accel: string): string {
-  return accel.replace("Cmd", "Meta");
+  return accel.replace("Cmd", "Meta").replace(/\bLeft$/, "ArrowLeft");
 }
 
 type Key = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "shiftKey" | "ctrlKey" | "altKey">;

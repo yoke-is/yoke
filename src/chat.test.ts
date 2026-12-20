@@ -135,9 +135,326 @@ describe("noteBeads", () => {
     expect(chat.needsYou.get("lc")).toBe(1);
     expect(noteBeads("lc", [b(["needs-you"])])).toBe(false);
   });
+
+  it("keeps an epic's own column, which an agent's mark reads; its tasks colour its pill", async () => {
+    const { chat, noteBeads } = await import("./chat");
+    const b = (id: string, over: object) => ({ id, title: id, description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null, ...over });
+    // An agent working on the epic isn't shown as held because one of its tasks is.
+    noteBeads("ec", [b("e", { issue_type: "epic", status: "in_progress" }), b("e.1", { parent: "e", status: "blocked" })]);
+    expect(chat.beadColumns.get("ec")?.get("e")).toBe("in_progress");
+    expect(chat.beadMarks.get("ec")?.get("e")?.words).toBe("Epic, 1 blocked");
+  });
 });
 
 describe("sendMessage", () => {
+  const fanHome = { id: "fan-home", name: "Alpha", folder: "/alpha", kitchen: { host: "local", name: "alpha" }, chief: "AP" };
+  const fanRemote = { id: "fan-remote", name: "Beta", folder: "/beta", kitchen: { host: "worker", name: "beta" }, chief: "Mira" };
+  const setupFanout = () => Object.assign(app.state, {
+    role: "host", projects: [fanHome, fanRemote],
+    status: new Map([
+      [fanHome.id, { agents: [{ name: "dragon", role: "eng" }] }],
+      [fanRemote.id, { agents: [{ name: "ph-1", role: "eng" }] }],
+    ]),
+  });
+
+  it("queues a single ticket when the Concierge and the same desk agent are mentioned", async () => {
+    const { agents } = await import("./agents");
+    const { sendMessage } = await import("./chat");
+    setupFanout();
+    const before = agents.frontDesks;
+    agents.frontDesks = { [fanHome.id]: "dragon" };
+    const calls: { to: string; cook?: string; groupId?: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "chat_send") calls.push(args);
+      return null;
+    });
+    try {
+      expect(await sendMessage(fanHome as never, "@AP and @Dragon, ask @ph-1 about the release.")).toBe(true);
+      expect(calls.map(({ to, cook }) => [to, cook ?? null])).toEqual([
+        [fanHome.id, null], [fanRemote.id, "ph-1"],
+      ]);
+    } finally {
+      agents.frontDesks = before;
+      app.call.mockReset();
+    }
+  });
+
+  it("names in the composer only who the group send reaches: not a desk agent its Concierge passes it to", async () => {
+    const { agents } = await import("./agents");
+    const { draftRecipients, sendMessage } = await import("./chat");
+    setupFanout();
+    const before = agents.frontDesks;
+    agents.frontDesks = { [fanHome.id]: "dragon" };
+    const calls: { to: string; cook?: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "chat_send") calls.push(args);
+      return null;
+    });
+    try {
+      const text = "@AP and @Dragon, ask @ph-1 about the release.";
+      const named = draftRecipients(fanHome as never, text);
+      expect(await sendMessage(fanHome as never, text)).toBe(true);
+      const labels = new Map([[fanHome.id, "AP"], [fanRemote.id, "Mira"]]);
+      expect(named).toEqual(calls.map(({ to, cook }) => (cook ? "ph-1" : labels.get(to))));
+      expect(named).toEqual(["AP", "ph-1"]);
+      // Only the Concierge goes out, so the line says nothing, as for any message to it alone.
+      expect(draftRecipients(fanHome as never, "@AP and @Dragon, look at the release.")).toEqual([]);
+    } finally {
+      agents.frontDesks = before;
+      app.call.mockReset();
+    }
+  });
+
+  it("names in the composer exactly who each draft is sent to", async () => {
+    const { agents } = await import("./agents");
+    const { draftRecipients, sendMessage } = await import("./chat");
+    setupFanout();
+    const before = agents.frontDesks;
+    agents.frontDesks = { [fanHome.id]: "dragon" };
+    let calls: [string, string | null][] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "chat_send") calls.push([args.to, args.cook ?? null]);
+      return null;
+    });
+    // Each draft, the composer's line for it, and the sends it makes.
+    const table: [string, string[], [string, string | null][]][] = [
+      ["@AP and @Dragon, ask @ph-1 about the release.", ["AP", "ph-1"], [["fan-home", null], ["fan-remote", "ph-1"]]],
+      ["@Dragon and @AP, ask @ph-1 about the release.", ["AP", "ph-1"], [["fan-home", null], ["fan-remote", "ph-1"]]],
+      ["@Dragon and @AP, look at the release.", [], [["fan-home", null]]],
+      ["@Dragon look at the release.", ["dragon"], [["fan-home", "dragon"]]],
+      ["@ph-1 and @Mira, look at the release.", ["ph-1", "Mira"], [["fan-remote", "ph-1"], ["fan-remote", null]]],
+      ["@Mira look at the release.", ["Mira"], [["fan-remote", null]]],
+      ["@ph-1", [], []],
+      ["What's next?", [], [["fan-home", null]]],
+    ];
+    try {
+      for (const [text, line, sends] of table) {
+        calls = [];
+        const named = draftRecipients(fanHome as never, text);
+        await sendMessage(fanHome as never, text);
+        expect([text, named, calls]).toEqual([text, line, sends]);
+      }
+    } finally {
+      agents.frontDesks = before;
+      app.call.mockReset();
+    }
+  });
+
+  it("sends a button's request in General while a channel of chosen agents is on screen, and typed words in that channel", async () => {
+    const { agents } = await import("./agents");
+    const { sendMessage, tellConcierge } = await import("./chat");
+    const { channelsOf, choose } = await import("./components/channelsPanel");
+    setupFanout();
+    agents.frontDesks = {};
+    const calls: { to?: string; cook?: string; channel?: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {} };
+      if (cmd === "chat_send") calls.push(args);
+      return null;
+    });
+    try {
+      channelsOf(fanHome.id);
+      await vi.waitFor(() => expect(channelsOf(fanHome.id).channels).toHaveLength(2));
+      choose(fanHome.id, "c1");
+      // As Deploy, the Inbox's Approve, the Board's discussion and the drag popover send.
+      await sendMessage(fanHome as never, "Approved.", undefined, false);
+      await sendMessage(fanHome as never, "Document the deployment.");
+      await sendMessage(fanHome as never, "@AP and @Dragon, look at this.", undefined, false);
+      // As a comment on a Board task and an approval posted on a blocked task tell the Concierge.
+      await tellConcierge(fanHome as never, "Approved on task-1.");
+      // As the composer sends.
+      await sendMessage(fanHome as never, "@Dragon what's next?", undefined, true, "@Dragon what's next?", [], true);
+      // Said in a channel that isn't on screen, as an approval of a question asked there: it goes
+      // there, to the channel's agent when it names no one.
+      choose(fanHome.id, "general");
+      await sendMessage(fanHome as never, "Approved.", undefined, false, undefined, [], "c1");
+      expect(calls.map(({ to, cook, channel }) => [to, cook ?? null, channel ?? null])).toEqual([
+        [fanHome.id, null, null], [fanHome.id, null, null], [fanHome.id, null, null], [fanHome.id, "dragon", null],
+        [fanHome.id, "sous", null], [fanHome.id, "dragon", "c1"], [fanHome.id, "dragon", "c1"],
+      ]);
+    } finally {
+      choose(fanHome.id, "general");
+      app.call.mockReset();
+    }
+  });
+
+  it("asks again in the channel on screen, where the message was said", async () => {
+    const { askAgain } = await import("./chat");
+    const { channelsOf, choose } = await import("./components/channelsPanel");
+    setupFanout();
+    const calls: { to?: string; cook?: string; channel?: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {} };
+      if (cmd === "chat_send") calls.push(args);
+      return null;
+    });
+    try {
+      channelsOf(fanHome.id);
+      await vi.waitFor(() => expect(channelsOf(fanHome.id).channels).toHaveLength(2));
+      choose(fanHome.id, "c1");
+      await askAgain(fanHome as never, { text: "Secret plan?", to: fanHome.id, cook: "dragon" } as never);
+      expect(calls.map(({ to, cook, channel }) => [to, cook ?? null, channel ?? null])).toEqual([[fanHome.id, "dragon", "c1"]]);
+    } finally {
+      choose(fanHome.id, "general");
+      app.call.mockReset();
+    }
+  });
+
+  it("sends a composer message naming no one to the channel's agent, and leaves a button's request the Concierge's", async () => {
+    const { chat, composerAgent, draftRecipients, sendMessage } = await import("./chat");
+    const { encodeReply } = await import("./replyLogic");
+    const { channelsOf, choose } = await import("./components/channelsPanel");
+    setupFanout();
+    const calls: { cook?: string; channel?: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "channels_list") return { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {} };
+      if (cmd === "chat_send") calls.push(args);
+      return null;
+    });
+    const typed = (text: string) => sendMessage(fanHome as never, text, undefined, true, text, [], true);
+    try {
+      channelsOf(fanHome.id);
+      await vi.waitFor(() => expect(channelsOf(fanHome.id).channels).toHaveLength(2));
+      expect(composerAgent(fanHome as never)).toBeUndefined();
+      await typed("What's next?");
+      choose(fanHome.id, "c1");
+      expect(composerAgent(fanHome as never)?.name).toBe("dragon");
+      expect(draftRecipients(fanHome as never, "What's next?")).toHaveLength(1);
+      await typed("What's next?");
+      // Naming the Concierge still asks it, for the backend to refuse with the reason.
+      await typed("@AP what's next?");
+      await sendMessage(fanHome as never, "Approved.", undefined, false);
+      expect(calls.map(({ cook, channel }) => [cook ?? null, channel ?? null])).toEqual([[null, null], ["dragon", "c1"], [null, "c1"], [null, null]]);
+      // A Reply to the Concierge's words isn't handed to the channel's agent; one to the person's own is.
+      calls.length = 0;
+      chat.threads.set(fanHome.id, [{ type: "sent", id: "q1", at: 1, text: "Plan?", to: fanHome.id, label: "AP" }]);
+      const quote = (source: string) => encodeReply({ id: "q1", source, from: "AP", text: "The plan." });
+      await sendMessage(fanHome as never, "Go on.", quote("reply|q1|q1.md"), true, "Go on.", [], true);
+      await sendMessage(fanHome as never, "Go on.", quote("message|q1"), true, "Go on.", [], true);
+      expect(calls.map(({ cook }) => cook ?? null)).toEqual([null, "dragon"]);
+    } finally {
+      choose(fanHome.id, "general");
+      chat.threads.delete(fanHome.id);
+      app.call.mockReset();
+    }
+  });
+
+  it("sends an invited person's composer message naming no one to the channel's agent, as the host's", async () => {
+    const { chat, composerAgent, draftRecipients, sendMessage } = await import("./chat");
+    const { encodeReply } = await import("./replyLogic");
+    const { choose } = await import("./components/channelsPanel");
+    setupFanout();
+    const p = fanHome as never;
+    const calls: { cook?: string; channel?: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "chat_send") calls.push(args);
+      return null;
+    });
+    const channels = { channels: [{ id: "general", name: "General", at: 0 }, { id: "c1", name: "room", at: 1, agents: ["gone", "dragon"] }], placed: {}, names: {} };
+    const joined = { room: fanHome.id, member: "user_sam", name: "Sam", access: "collaborator", admitted: true, outbox: [], host: { name: "Dan" }, channels };
+    const before = (app.state as { joined?: unknown }).joined;
+    Object.assign(app.state, { joined });
+    const typed = (text: string, context?: string) => sendMessage(p, text, context, true, text, [], true);
+    try {
+      expect(composerAgent(p)).toBeUndefined();
+      await typed("What's next?");
+      choose(fanHome.id, "c1");
+      expect(composerAgent(p)?.name).toBe("dragon");
+      expect(draftRecipients(p, "What's next?")).toHaveLength(1);
+      await typed("What's next?");
+      // Naming the Concierge, or replying to its words, still asks it, for the host to refuse.
+      await typed("@AP what's next?");
+      // A button outside the chat asks the Concierge in General.
+      await sendMessage(p, "Approved.", undefined, false);
+      expect(calls.map(({ cook, channel }) => [cook ?? null, channel ?? null])).toEqual([[null, null], ["dragon", "c1"], [null, "c1"], [null, null]]);
+      // Said in a channel since left, as in the popover opened over it: it goes there, to its agent.
+      choose(fanHome.id, "general");
+      await sendMessage(p, "What's this?", undefined, true, undefined, [], "c1");
+      expect(calls.at(-1)).toMatchObject({ cook: "dragon", channel: "c1" });
+      choose(fanHome.id, "c1");
+      calls.length = 0;
+      chat.threads.set(fanHome.id, [{ type: "sent", id: "q1", at: 1, text: "Plan?", to: fanHome.id, label: "AP" }]);
+      const quote = (source: string) => encodeReply({ id: "q1", source, from: "AP", text: "The plan." });
+      await typed("Go on.", quote("reply|q1|q1.md"));
+      await typed("Go on.", quote("message|q1"));
+      expect(calls.map(({ cook }) => cook ?? null)).toEqual([null, "dragon"]);
+    } finally {
+      choose(fanHome.id, "general");
+      chat.threads.delete(fanHome.id);
+      Object.assign(app.state, { joined: before });
+      app.call.mockReset();
+    }
+  });
+
+  it("queues one separately identifiable send for each of three mentioned agents", async () => {
+    const { chat, sendMessage } = await import("./chat");
+    setupFanout();
+    chat.threads.delete(fanHome.id);
+    const text = "@AP are you there? @Dragon, can you check? @ph-1 take a look. Thanks @ap.";
+    const sent: { to: string; cook?: string; groupId?: string; text: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, a) => {
+      if (cmd !== "chat_send") return null;
+      sent.push(a);
+      const event = { type: "sent" as const, id: `fan-${sent.length}`, at: sent.length, text: a.text, to: a.to, cook: a.cook, label: a.cook ?? "AP", group_id: a.groupId };
+      // The poll can pick up the persisted event before the command returns.
+      if (sent.length === 1) chat.threads.set(fanHome.id, [event]);
+      return event;
+    });
+    try {
+      expect(await sendMessage(fanHome as never, text)).toBe(true);
+      expect(sent.map(({ to, cook }) => [to, cook])).toEqual([[fanHome.id, undefined], [fanHome.id, "dragon"], [fanRemote.id, "ph-1"]]);
+      expect(sent.map((a) => a.text)).toEqual([text, text, text]);
+      expect(sent[0].groupId).toEqual(expect.any(String));
+      expect(sent.map((a) => a.groupId)).toEqual([sent[0].groupId, sent[0].groupId, sent[0].groupId]);
+      expect(chat.threads.get(fanHome.id)?.map((e) => e.id)).toEqual(["fan-1", "fan-2", "fan-3"]);
+    } finally { app.call.mockReset(); }
+  });
+
+  it("keeps fan-out on owned projects when this Mac has also joined a room", async () => {
+    const { sendMessage } = await import("./chat");
+    const room = { id: "fan-room", name: "Gamma", folder: "", kitchen: { host: "gamma-mac", name: "gamma" }, chief: "Kim" };
+    const state = setupFanout();
+    state.projects.push(room);
+    state.status.set(room.id, { agents: [{ name: "room-agent", role: "eng" }] });
+    const joined = { room: room.id, member: "guest", name: "Sam", access: "collaborator" };
+    Object.assign(state, { joined });
+    const sent: { id: string; to: string; cook?: string; groupId?: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, args) => {
+      if (cmd === "chat_send") sent.push(args);
+      if (cmd === "guest_view") return joined;
+      return null;
+    });
+    try {
+      expect(await sendMessage(fanHome as never, "@Dragon @ph-1 and @Kim, can you check?")).toBe(true);
+      expect(await sendMessage(room as never, "@room-agent can you ask @Kim and @AP?")).toBe(true);
+      expect(sent.map(({ id, to, cook, groupId }) => [id, to, cook, !!groupId])).toEqual([
+        [fanHome.id, fanHome.id, "dragon", true],
+        [fanHome.id, fanRemote.id, "ph-1", true],
+        [room.id, room.id, "room-agent", false],
+      ]);
+    } finally {
+      Object.assign(state, { joined: null });
+      app.call.mockReset();
+    }
+  });
+
+  it("keeps the successful send and names the failed recipient even if the next send succeeds", async () => {
+    const { chat, sendMessage } = await import("./chat");
+    setupFanout();
+    chat.threads.delete(fanHome.id);
+    app.call.mockImplementation(async (cmd: string, a) => {
+      if (cmd !== "chat_send") return null;
+      if (a.cook === "dragon") throw { message: "Agent unavailable." };
+      return { type: "sent", id: "fan-ap", at: 1, text: a.text, to: a.to, label: "AP", group_id: a.groupId };
+    });
+    try {
+      expect(await sendMessage(fanHome as never, "@Dragon and @AP, can you check?")).toBe(true);
+      expect(chat.threads.get(fanHome.id)?.map((e) => e.id)).toEqual(["fan-ap"]);
+      expect(chat.sendError.get(fanHome.id)).toContain("dragon");
+      expect(chat.sendError.get(fanHome.id)).toContain("Agent unavailable.");
+    } finally { app.call.mockReset(); }
+  });
+
   it("spells a saved memory's compact id as its key in what the agents get", async () => {
     const { sendMessage } = await import("./chat");
     const { memoryId } = await import("./memoryIdLogic");
@@ -155,6 +472,31 @@ describe("sendMessage", () => {
     app.call.mockReset();
   });
 
+  it("honors explicit recipients while Help is open, and leaves a plain follow-up with Help", async () => {
+    const { chat, sendMessage } = await import("./chat");
+    setupFanout();
+    const help = { type: "bot" as const, id: "fan-help", at: 1, alias: "help", role: "me" as const, from: "", text: "@help" };
+    const sent: { to: string; cook?: string; text: string }[] = [];
+    app.call.mockImplementation(async (cmd: string, a) => {
+      if (cmd !== "chat_send") return null;
+      sent.push(a);
+      return { type: "sent", id: `help-${sent.length}`, at: sent.length, text: a.text, to: a.to, cook: a.cook, label: a.cook ?? "AP", group_id: a.groupId };
+    });
+    try {
+      chat.threads.set(fanHome.id, [help]);
+      const addressed = "Could @AP and @Dragon check this?";
+      expect(await sendMessage(fanHome as never, addressed)).toBe(true);
+      expect(sent.map(({ to, cook, text }) => [to, cook, text])).toEqual([[fanHome.id, undefined, addressed], [fanHome.id, "dragon", addressed]]);
+      chat.threads.set(fanHome.id, [help]);
+      await sendMessage(fanHome as never, "Where are my settings?");
+      await sendMessage(fanHome as never, "@help How do I add @Dragon?");
+      expect(sent.slice(2).map(({ to, cook, text }) => [to, cook, text])).toEqual([
+        [fanHome.id, undefined, "@help Where are my settings?"],
+        [fanHome.id, undefined, "@help How do I add @Dragon?"],
+      ]);
+    } finally { app.call.mockReset(); }
+  });
+
   it("can send to the Concierge while a Help conversation is open", async () => {
     const { chat, sendMessage } = await import("./chat");
     const p = { id: "hp", name: "H", folder: "/h", kitchen: { host: "local", name: "h" }, chief: "AD" };
@@ -168,5 +510,155 @@ describe("sendMessage", () => {
     await sendMessage(p as never, "👍", "quoted", false);
     expect(sent).toEqual([["hp", "👍"]]);
     app.call.mockReset();
+  });
+
+  it("sends a guest's @agent to that agent in the room's project, and anything else to its Concierge", async () => {
+    const { sendMessage } = await import("./chat");
+    const room = { id: "rm", name: "Sparkle", folder: "", kitchen: { host: "the host's Mac", name: "kitchen" }, chief: "AD" };
+    const other = { id: "ot", name: "Other", folder: "/o", kitchen: { host: "local", name: "o" }, chief: "BE" };
+    const agents = { agents: [{ name: "sous", role: "sous" }, { name: "app", role: "eng" }] };
+    const sent: unknown[] = [];
+    Object.assign(app.state, { role: "guest", status: new Map([["rm", agents]]), projects: [room, other] });
+    app.call.mockImplementation(async (cmd: string, a?: { to: string; text: string; cook?: string }) => {
+      if (cmd === "chat_send") sent.push([a!.to, a!.text, a!.cook ?? null]);
+      return null;
+    });
+    for (const text of ["@app make it blue", "make it blue", "@BE hi", "@grok hi", "thanks @app", "@app and @AD check this"]) await sendMessage(room as never, text);
+    expect(sent).toEqual([
+      ["rm", "@app make it blue", "app"],
+      ["rm", "make it blue", null],
+      ["rm", "@BE hi", null],
+      ["rm", "@grok hi", null],
+      ["rm", "thanks @app", null],
+      ["rm", "@app and @AD check this", "app"],
+    ]);
+    app.call.mockReset();
+    Object.assign(app.state, { role: "host" });
+  });
+});
+
+describe("reply review status", () => {
+  const WAIT = "Reply review: waiting for its reviewer";
+  async function polled(errors: (id: string) => [string, string][]) {
+    vi.resetModules(); vi.useFakeTimers();
+    const app = await import("./app");
+    const chat = await import("./chat");
+    vi.mocked(app.call).mockImplementation((async (_cmd: string, a?: { id: string }) => ({ events: [], cursor: 0, full: true, errors: errors(a?.id ?? "") })) as never);
+    return { app, chat, tick: () => vi.advanceTimersByTimeAsync(15_000) };
+  }
+
+  it("shows held outbox review status even when no chat event was published, and clears it", async () => {
+    let held = true;
+    const { app, chat, tick } = await polled((id) => (held && id === "review-project" ? [[id, WAIT]] : []));
+    try {
+      (app.state as { projects: unknown[] }).projects = [{ id: "review-project", name: "Yoke" }];
+      chat.startPolling();
+      await tick();
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Yoke)`);
+      held = false;
+      await tick();
+      expect(chat.reviewNotice()).toBeNull();
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
+  it("names each project with held replies and counts a batch, and drops a removed project", async () => {
+    const { app, chat, tick } = await polled((id) =>
+      id === "a" ? [["m1", WAIT], ["m2", "Reply review: Checking this reply"]] : id === "b" ? [["m3", WAIT]] : []);
+    try {
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }, { id: "b", name: "Site" }];
+      chat.startPolling();
+      await tick();
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Yoke, 2 messages), and 1 more project`);
+      (app.state as { projects: unknown[] }).projects = [{ id: "b", name: "Site" }];
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Site)`);
+      chat.dropReviewStatus(new Set(["b"]));
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }, { id: "b", name: "Site" }];
+      expect(chat.reviewNotice(), "a removed project's entry is gone, not just hidden").toBe(`${WAIT} (Site)`);
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
+  it("a held status one poll reports stays while the other poll has none to report", async () => {
+    let fromReplies = true;
+    const { app, chat, tick } = await polled((id) => (id === "a" && fromReplies ? [["m1", WAIT]] : []));
+    try {
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }];
+      vi.mocked(app.call).mockImplementation((async (cmd: string, a?: { id: string }) => ({ events: [], cursor: 0, full: true, errors: cmd === "chat_poll" && a?.id === "a" && fromReplies ? [["m1", WAIT]] : [] })) as never);
+      // An open message, so the reply poll runs alongside the outbox's.
+      chat.chat.threads.set("a", [{ type: "sent", id: "m1", at: Date.now(), text: "go", to: "a", label: "AD" }]);
+      chat.startPolling();
+      await tick(); await tick();
+      expect(vi.mocked(app.call).mock.calls.map(([cmd]) => cmd)).toEqual(expect.arrayContaining(["chat_poll", "chat_outbox"]));
+      expect(chat.reviewNotice(), "an outbox poll with nothing held doesn't clear what the reply poll holds").toBe(`${WAIT} (Yoke)`);
+      fromReplies = false;
+      await tick();
+      expect(chat.reviewNotice()).toBeNull();
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
+  it("what the reply poll held goes once there is nothing left for it to poll", async () => {
+    const { app, chat, tick } = await polled(() => []);
+    try {
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }];
+      vi.mocked(app.call).mockImplementation((async (cmd: string, a?: { id: string }) => ({ events: [], cursor: 0, full: true, errors: cmd === "chat_poll" && a?.id === "a" ? [["m1", WAIT]] : [] })) as never);
+      chat.chat.threads.set("a", [{ type: "sent", id: "m1", at: Date.now(), text: "go", to: "a", label: "AD" }]);
+      chat.startPolling();
+      await tick();
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Yoke)`);
+      // The held message is cancelled: the reply poll stops, and its status goes with it.
+      chat.chat.threads.set("a", [{ type: "sent", id: "m1", at: Date.now(), text: "go", to: "a", label: "AD" }, { type: "cancelled", id: "m1", at: Date.now() }]);
+      await tick();
+      expect(chat.reviewNotice()).toBeNull();
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+
+  it("an ordinary notice neither hides held review status nor is replaced by it", async () => {
+    const { app, chat, tick } = await polled((id) => (id === "a" ? [["m1", WAIT]] : []));
+    try {
+      (app.state as { projects: unknown[] }).projects = [{ id: "a", name: "Yoke" }];
+      app.state.notice = "Couldn't save the guidelines.";
+      chat.startPolling();
+      await tick();
+      expect(app.state.notice).toBe("Couldn't save the guidelines.");
+      expect(chat.reviewNotice()).toBe(`${WAIT} (Yoke)`);
+    } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+});
+
+describe("messageAuthor", () => {
+  it("names a person's message author by id and name, the host's as the host, and nothing for anything else", async () => {
+    const { chat, messageAuthor } = await import("./chat");
+    chat.threads.set("ma", [
+      { type: "sent", id: "m-host", at: 1, text: "hi", to: "ma", label: "Concierge" },
+      { type: "sent", id: "m-ana", at: 2, text: "hi", to: "ma", label: "Concierge", author: { id: "a", name: "Ana", role: "guest" } },
+      { type: "posted", id: "m-post", at: 3, file: "x.md", text: "from the Concierge" },
+      { type: "steered", id: "m-steer", at: 4, text: "go", to: "ma", label: "eng1", cook: "eng1", entered: true, author: { id: "b", name: "Ben", role: "guest" } },
+      { type: "bot", id: "m-bot", at: 5, alias: "plow", role: "me", from: "", text: "handed off", author: { name: "Concierge", role: "host" } },
+    ]);
+    expect(messageAuthor("ma", "m-steer")).toEqual({ id: "b", name: "Ben", host: false });
+    expect(messageAuthor("ma", "m-bot")).toBeNull();
+    expect(messageAuthor("ma", "m-host")).toEqual({ name: "", host: true });
+    expect(messageAuthor("ma", "m-ana")).toEqual({ id: "a", name: "Ana", host: false });
+    expect(messageAuthor("ma", "m-post")).toBeNull();
+    expect(messageAuthor("ma", "nope")).toBeNull();
+    expect(messageAuthor("other", "m-ana")).toBeNull();
+  });
+});
+
+describe("tellConcierge", () => {
+  it("asks for an unwatched send to the Concierge only when told to", async () => {
+    const { tellConcierge } = await import("./chat");
+    const sent: Record<string, unknown>[] = [];
+    app.call.mockImplementation(async (cmd: string, a) => {
+      if (cmd === "chat_send") sent.push(a);
+      return null;
+    });
+    const p = { id: "site", name: "Site" } as never;
+    try {
+      expect(await tellConcierge(p, "setup", true)).toBe(true);
+      expect(await tellConcierge(p, "hello")).toBe(true);
+      expect(sent.map(({ cook, unwatched }) => [cook, unwatched])).toEqual([["sous", true], ["sous", undefined]]);
+    } finally {
+      app.call.mockReset();
+    }
   });
 });

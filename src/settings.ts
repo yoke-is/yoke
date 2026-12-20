@@ -1,26 +1,37 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
+import { settingsSearch } from "./settingsSearch";
+import { scrollToShow } from "./settingsNavLogic";
 import { capacitySection } from "./capacity";
+import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
 import { readAloudSection } from "./readAloudSettings";
 import "./settings.css";
-import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, type RiskCode, type RiskSettings } from "./autonomyLogic";
+import { AUTONOMY_LEVELS, autonomyState, autonomyOverrides, instructionsToSave, shownInstructions, type InstructionDrafts, type LevelInstructions, type RiskCode, type RiskSettings } from "./autonomyLogic";
 import { eventLine, runBotExchange, type BotEvent, type BotSettings } from "./bots";
 import type { UiError } from "./logic";
 import { autoRetire } from "./agents";
 import { saveAutoRetire, setDelay, shortTime } from "./autoRetire";
 import { openReport } from "./components/reportProblem";
-import { accountsSection } from "./accounts";
+import { accountsSection, type AccountView } from "./accounts";
+import { macsSection } from "./components/macsSection";
+import { reloadAgentSessions } from "./components/shippingStats";
 import { knightwatchSection } from "./knightwatchSettings";
 import { phoneSection } from "./phone";
 import { roomListSection } from "./roomList";
 import { onePasswordSection } from "./onePassword";
-import { state } from "./app";
+import { blogSettingsSection } from "./blogSettings";
+import { ownProjects } from "./role";
 import { voiceprintSection } from "./voiceprint";
+import { talkKeySection } from "./talkKeySettings";
 import { instructionUpdatesSection } from "./instructionUpdates";
 import { stop } from "./stop";
 import { momentNoise } from "./momentNoise";
+import { otherMemory } from "./otherMemory";
+import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
+import { withHelpAsk } from "./components/helpAsk";
+import { keepImprovingSection } from "./components/keepImproving";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -36,13 +47,34 @@ interface Replacement {
   write: string;
 }
 
+/** The switch thresholds the backend accepts (`SWITCH_AT_CHOICES`); 0 is off. */
+const SWITCH_CHOICES = [0, 70, 80, 85, 90, 95];
+
 interface SettingsData {
   bots: BotSettings;
   tools: ToolPaths;
   auto_update: boolean;
+  /** The percent of an account's limit at which running agents move to another; 0 is off. */
+  switch_at: number;
+  /** Whether the watcher moves agents paused on a limit to another of the person's accounts. */
+  move_paused?: boolean;
+  backlog_sweep: boolean;
+  /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions, the host's own and their agents'. */
+  agent_sessions?: boolean;
+  /** Whether this Mac's Claude Code and Codex token use goes to the Builder Index; off unless turned on. */
+  builder_index?: boolean;
+  /** The Builder Index username; the API key itself never comes to the page. */
+  builder_index_username?: string | null;
+  /** Whether a Builder Index API key is saved in the Keychain. */
+  builder_index_has_key?: boolean;
+  /** While the switch is on, what still keeps reporting from starting. */
+  builder_index_waiting?: string | null;
   guidelines: string;
   risk_levels_error?: string | null;
   risk_levels?: RiskSettings;
+  /** Each autonomy level's agent instructions. */
+  autonomy_instructions?: LevelInstructions[];
+  autonomy_instructions_error?: string | null;
   replacements?: Replacement[];
   /** Where an unreadable replacements file was moved aside to. */
   replacements_moved?: string | null;
@@ -70,15 +102,25 @@ function btn(label: string, onClick: () => void, cls = ""): HTMLButtonElement {
   return b;
 }
 
+/** The yoke.is docs section on who answers for agent work and what YOLO means. */
+const AUTONOMY_DOCS_URL = "https://yoke.is/docs/agents#accountability";
+
 const msg = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as UiError).message) : String(e));
 
 let view: HTMLElement | null = null;
 let removeScrollListener: (() => void) | null = null;
 let disposeAi: (() => void) | null = null;
 let cancelTry: (() => void) | null = null;
+let stopMacs: (() => void) | null = null;
 
 let requestedSection: string | null = null;
 let revealSection: (() => void) | null = null;
+let focusSearch: (() => boolean) | null = null;
+
+/** ⌘F while Settings is open: put the keyboard in its search box. */
+export function focusSettingsSearch(): boolean {
+  return focusSearch?.() ?? false;
+}
 
 /** Select a Settings section, including one whose integration is still loading. */
 export function focusSettingsSection(label: string) {
@@ -87,14 +129,15 @@ export function focusSettingsSection(label: string) {
 }
 
 /** The Settings screen; built once while open so typing survives re-renders. */
-export function settingsView(call: Call): HTMLElement {
+export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => void, onAccountsRead?: (accounts: AccountView[], sequence: number) => void, onMovePausedSaved?: (on: boolean) => void): HTMLElement {
   if (view) return view;
   const el = h("section", { class: "settings", "aria-label": "Settings" });
   view = el;
   bindSettingsDetails(el);
   const nav = h("nav", { class: "settings-nav", "aria-label": "Settings sections" });
   const content = h("div", { class: "settings-content" });
-  let currentSection = "Autonomy";
+  // Empty: the first section shown is current.
+  let currentSection = "";
   let settingsLoaded = false;
   let sections: HTMLElement[] = [];
   const updateNav = () => {
@@ -121,7 +164,17 @@ export function settingsView(call: Call): HTMLElement {
       if (button.textContent === label) button.setAttribute("aria-current", "location");
       else button.removeAttribute("aria-current");
     }
+    // A window too short for every section scrolls the list: keep the current one in it.
+    const current = nav.querySelector<HTMLElement>('[aria-current="location"]');
+    if (!current || nav.scrollHeight <= nav.clientHeight) return;
+    const row = current.getBoundingClientRect();
+    const offset = row.top - nav.getBoundingClientRect().top + nav.scrollTop;
+    const to = scrollToShow(offset, offset + row.height, nav.scrollTop, nav.clientHeight);
+    if (to !== null) nav.scrollTop = to;
   };
+  const search = settingsSearch(nav, () => sections, highlight);
+  focusSearch = search.focus;
+  el.append(h("div", { class: "settings-layout" }, search.element, content));
   revealSection = () => {
     if (!settingsLoaded) return;
     const target = sections.find((part) => part.querySelector("h2")?.textContent === requestedSection);
@@ -151,15 +204,25 @@ export function settingsView(call: Call): HTMLElement {
   };
   // Scroll does not bubble; capture observes the main pane even when it is reparented.
   document.addEventListener("scroll", onScroll, true);
-  // Integrations can load their headings later or hide unavailable features.
-  const observer = new MutationObserver(updateNav);
-  observer.observe(content, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+  // Integrations can add controls or change their labels after a section first appears.
+  const observer = new MutationObserver((changes) => {
+    updateNav();
+    search.scheduleRefresh(changes);
+  });
+  observer.observe(content, {
+    childList: true, subtree: true, characterData: true, attributes: true,
+    attributeFilter: ["hidden", "aria-hidden", "aria-label", "aria-labelledby", "aria-describedby"],
+  });
   removeScrollListener = () => {
     document.removeEventListener("scroll", onScroll, true);
     observer.disconnect();
+    search.dispose();
+    if (focusSearch === search.focus) focusSearch = null;
   };
   let data: SettingsData | null = null;
   let status = "";
+  let pendingSweep: boolean | null = null;
+  let pendingSessions: boolean | null = null;
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
 
   const load = async (beforeDraw?: () => void) => {
@@ -184,6 +247,9 @@ export function settingsView(call: Call): HTMLElement {
   };
 
   // Inputs that keep their text across redraws.
+  const builderUser = h("input", { name: "builder_index_username", "aria-label": "Builder Index username", autocomplete: "off", spellcheck: "false" });
+  const builderKey = h("input", { type: "password", name: "builder_index_key", "aria-label": "Builder Index API key", autocomplete: "off", spellcheck: "false" });
+  let builderLoaded = false;
   const home = h("input", { name: "plow_home", placeholder: "default (~/.plow)", "aria-label": "Plow home", spellcheck: "false" });
   const toolInputs = Object.fromEntries(TOOLS.map((t) => [t, h("input", { name: t, "aria-label": `${t} path`, spellcheck: "false" })])) as Record<
     (typeof TOOLS)[number],
@@ -194,13 +260,20 @@ export function settingsView(call: Call): HTMLElement {
   const ai = aiSettings(call);
   const readAloud = readAloudSection(call);
   disposeAi = () => { ai.dispose(); readAloud.dispose(); };
-  const accounts = accountsSection(call);
-  const knightwatch = knightwatchSection(call, () => state.projects);
+  const accounts = accountsSection(call, undefined, (list, sequence) => {
+    if (view === el) onAccountsRead?.(list, sequence);
+  });
+  stopMacs?.();
+  const macs = macsSection(call, { list: ownProjects, forget: async (p) => (await import("./app")).forgetMac(p) });
+  stopMacs = macs.stop;
+  const knightwatch = knightwatchSection(call, ownProjects);
   const capacity = capacitySection(call);
   const phone = phoneSection(call);
   const roomList = roomListSection(call);
   const onePassword = onePasswordSection(call);
+  const blogs = blogSettingsSection(call);
   const yourVoice = voiceprintSection(call);
+  const pushToTalk = talkKeySection(call);
   const guidelines = h("textarea", { name: "guidelines", rows: "5", "aria-label": "Guidelines", placeholder: "For example: Lead with what needs me. Keep replies short." });
   const instructions = h("textarea", { name: "instructions", rows: "8", "aria-label": "Instructions for new agents", spellcheck: "false" });
   const riskNames = { low: "Low", medium: "Medium", high: "High", very_high: "Very high" } as const;
@@ -208,13 +281,44 @@ export function settingsView(call: Call): HTMLElement {
   const mergeThreshold = h("select", { "aria-label": "Ask before merging at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   let risksLoaded = false;
   let risksSaving = false;
-  const autonomySlider = h("input", { type: "range", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?" });
+  let switchSaving = false;
+  const autonomySlider = h("input", { type: "range", min: "0", max: "4", step: "1", value: "2", "aria-label": "How autonomous should Yoke be?", "aria-describedby": "autonomy-level-help" });
   const actionThreshold = h("select", { "aria-label": "Ask before other actions at" }, ...Object.entries(riskNames).map(([key, name]) => h("option", { value: key.replace("_", "-") }, name)));
   const automaticDeploys = h("input", { type: "checkbox", "aria-label": "Automatic deploys" });
   const autonomyTitle = h("strong", { class: "autonomy-title" });
-  const autonomyDescription = h("p", { class: "help" });
+  const autonomyDescription = h("p", { class: "help", id: "autonomy-level-help" });
   const overrides = h("ul", { class: "autonomy-overrides", "aria-label": "Autonomy overrides" });
   const track = h("div", { class: "autonomy-track" }, autonomySlider);
+  const levelInstructions = h("textarea", { name: "autonomy-instructions", rows: "6", maxlength: "8000", spellcheck: "false" });
+  const levelInstructionsLabel = h("span", {});
+  const levelInstructionsNote = h("p", { class: "help" });
+  // Unsaved edits per level, so moving the slider away and back keeps them.
+  let instructionDrafts: InstructionDrafts = {};
+  const shownLevel = () => AUTONOMY_LEVELS[Number(autonomySlider.value)];
+  // The shown level's instructions as loaded; none when they couldn't be read.
+  const shownSaved = () => data?.autonomy_instructions?.find(l => l.level === shownLevel().code);
+  const drawInstructions = () => {
+    const profile = shownLevel(), levels = data?.autonomy_instructions ?? [];
+    const saved = shownSaved();
+    levelInstructionsLabel.textContent = `Agent instructions at ${profile.name}`;
+    levelInstructions.setAttribute("aria-label", `Agent instructions at ${profile.name}`);
+    levelInstructions.value = shownInstructions(levels, instructionDrafts, profile.code);
+    levelInstructions.disabled = risksSaving || !saved;
+    useDefault.disabled = !saved || levelInstructions.value.trim() === saved.default.trim();
+    levelInstructionsNote.textContent = data?.autonomy_instructions_error
+      ?? (saved?.custom ? "Your wording. It opens every message to an agent while this level is saved." : "Yoke's wording for this level, from its thresholds; it follows a changed threshold once you save. It opens every message to an agent while this level is saved; edit it to use your own.");
+  };
+  levelInstructions.addEventListener("input", () => {
+    instructionDrafts = { ...instructionDrafts, [shownLevel().code]: levelInstructions.value };
+    const saved = data?.autonomy_instructions?.find(l => l.level === shownLevel().code);
+    useDefault.disabled = !saved || levelInstructions.value.trim() === saved.default.trim();
+  });
+  const useDefault = btn("Use Yoke's wording", () => {
+    const saved = data?.autonomy_instructions?.find(l => l.level === shownLevel().code);
+    if (!saved) return;
+    instructionDrafts = { ...instructionDrafts, [saved.level]: saved.default };
+    drawInstructions();
+  }, "autonomy-instructions-default");
   let autonomyLoaded = false;
   const updateAutonomy = () => {
     const index = Number(autonomySlider.value), profile = AUTONOMY_LEVELS[index];
@@ -226,6 +330,7 @@ export function settingsView(call: Call): HTMLElement {
     track.classList.toggle("custom", custom.length > 0);
     overrides.replaceChildren(...custom.map(text => h("li", {}, text)));
     overrides.hidden = !custom.length;
+    drawInstructions();
   };
   autonomySlider.addEventListener("input", () => {
     const profile = AUTONOMY_LEVELS[Number(autonomySlider.value)];
@@ -238,19 +343,46 @@ export function settingsView(call: Call): HTMLElement {
   const setRiskSaving = (busy: boolean) => {
     risksSaving = busy;
     for (const input of [autonomySlider, mergeThreshold, actionThreshold, automaticDeploys]) input.disabled = busy || !data?.risk_levels || !!data.risk_levels_error;
+    levelInstructions.disabled = busy || !data?.risk_levels || !!data.risk_levels_error || !shownSaved();
     for (const button of el.querySelectorAll<HTMLButtonElement>(".save-risk-levels, .save-autonomy")) button.disabled = busy || (button.classList.contains("save-autonomy") && (!data?.risk_levels || !!data.risk_levels_error));
   };
   const autonomySave = btn("Save autonomy", async () => {
     if (risksSaving || !data?.risk_levels || data.risk_levels_error) return;
     const definitions = { ...data.risk_levels, autonomy: AUTONOMY_LEVELS[Number(autonomySlider.value)].code, ask_before_merging_at: mergeThreshold.value, ask_before_acting_at: actionThreshold.value, automatic_deploys: automaticDeploys.checked };
+    // Every level with an unsaved edit, not only the one shown: the slider keeps each level's.
+    const pending = AUTONOMY_LEVELS.flatMap(p => {
+      const text = instructionsToSave(data?.autonomy_instructions ?? [], instructionDrafts, p.code);
+      return text === null ? [] : [{ level: p.code, text }];
+    });
     setRiskSaving(true);
-    try { await save(() => call("set_risk_levels", { definitions }), "Saved autonomy."); }
+    try {
+      await save(async () => {
+        await call("set_risk_levels", { definitions });
+        for (const one of pending) {
+          await call("set_autonomy_instructions", one);
+          const { [one.level]: _, ...rest } = instructionDrafts;
+          instructionDrafts = rest;
+        }
+        instructionDrafts = {};
+      }, "Saved autonomy.", drawInstructions);
+    }
     finally { setRiskSaving(false); }
   }, "save-autonomy");
+  const docsNote = h("span", { "aria-live": "polite" });
+  const docsLink = btn("Who answers for your agents", () => {
+    docsNote.textContent = "";
+    void call("open_url", { url: AUTONOMY_DOCS_URL }).catch(() => (docsNote.textContent = ` Couldn't open it: ${AUTONOMY_DOCS_URL.replace("https://", "")}`));
+  }, "link");
+  // Not a label: a click on the field's name would press its ? rather than reach the slider.
+  const autonomyName = h("span", { class: "field-name" }, "Autonomy level");
+  const autonomyField = withHelpAsk(h("div", { class: "field" }, autonomyName, autonomyTitle, track), autonomyName, "the autonomy level");
   const autonomySection = h("section", { class: "autonomy" },
-    h("h2", {}, "Autonomy"), h("label", { class: "field" }, "Autonomy level", autonomyTitle, track),
+    h("h2", {}, "Autonomy"), autonomyField,
     h("div", { class: "autonomy-levels", "aria-hidden": "true" }, ...AUTONOMY_LEVELS.map(p => h("span", {}, p.name))),
     autonomyDescription, overrides,
+    h("label", { class: "field autonomy-instructions" }, levelInstructionsLabel, levelInstructions),
+    levelInstructionsNote,
+    h("div", { class: "row" }, useDefault),
     h("details", {}, h("summary", {}, "Fine-tune this level"),
       h("label", { class: "field" }, "Ask before merging at", mergeThreshold),
       h("label", { class: "field" }, "Ask before other actions at", actionThreshold),
@@ -258,6 +390,7 @@ export function settingsView(call: Call): HTMLElement {
       h("p", { class: "help" }, "Risk thresholds still apply to automatic deploys. Overrides replace this level’s defaults.")),
     h("details", {}, h("summary", {}, "What each level means"), h("dl", {}, ...AUTONOMY_LEVELS.flatMap(p => [h("dt", {}, p.name), h("dd", {}, p.description)]))),
     settingsHelp("Changes apply to agents' next ticket after Save. Checks, reviews and explicit instructions still apply. Unrecoverable loss always needs approval."),
+    h("p", { class: "help" }, "YOLO stays off until you save it, and saving another level turns it off. At YOLO, requests from people in your projects go to your agents without your Approve, including ones already waiting, except agents you set to another level. You answer for what your agents do, whoever asked. ", docsLink, docsNote),
     h("div", { class: "row" }, autonomySave));
   let guidelinesLoaded = false;
   // The replacements table as edited; saved whole on each change.
@@ -373,6 +506,11 @@ export function settingsView(call: Call): HTMLElement {
       instructions.value = instructionsShown = d.instructions;
       instructionsLoaded = true;
     }
+    if (d && !builderLoaded) {
+      builderUser.value = d.builder_index_username ?? "";
+      builderLoaded = true;
+    }
+    builderKey.placeholder = d?.builder_index_has_key ? "Saved in the Keychain" : "Paste your API key";
     if (d && !homeLoaded) {
       home.value = d.bots.plow_home ?? "";
       homeLoaded = true;
@@ -392,6 +530,33 @@ export function settingsView(call: Call): HTMLElement {
       save(() => call("set_auto_update", { on }), on ? "Yoke will check for updates automatically." : "Automatic update checks are off.");
     });
 
+    const switchAt = h("select", { name: "switch_at", "aria-label": "Move running agents at" },
+      ...SWITCH_CHOICES.map((p) => h("option", { value: String(p) }, p ? `${p}%` : "Off")));
+    switchAt.value = String(d?.switch_at ?? 90);
+    switchAt.disabled = switchSaving;
+    switchAt.addEventListener("change", () => {
+      if (switchSaving) return;
+      const percent = Number(switchAt.value);
+      switchSaving = true;
+      switchAt.disabled = true;
+      void save(async () => {
+        const saved = await call<number>("set_switch_at", { percent });
+        onSwitchAtSaved?.(saved);
+      },
+        percent ? `Yoke will move running agents at ${percent}% of an account's limit.` : "Yoke will move only agents already paused on a limit.",
+        () => { switchSaving = false; });
+    });
+
+    const movePausedBox = h("input", { type: "checkbox", name: "move_paused" });
+    movePausedBox.checked = d?.move_paused ?? false;
+    movePausedBox.addEventListener("change", () => {
+      const on = movePausedBox.checked;
+      void save(async () => {
+        const saved = await call<boolean>("set_move_paused", { on });
+        onMovePausedSaved?.(saved);
+      }, on ? "Yoke will move agents paused on a limit to another of your accounts, unless their limit resets within 15 minutes." : "Agents paused on a limit stay paused until you move or resume them.");
+    });
+
     const retireBox = h("input", { type: "checkbox", name: "auto_retire" });
     retireBox.checked = autoRetire.on;
     const delay = h("select", { name: "auto_retire_delay", "aria-label": "Retire after" }, ...[1, 2, 4, 8].map((n) => h("option", { value: String(n * 3600_000) }, shortTime(n * 3600_000))));
@@ -404,7 +569,62 @@ export function settingsView(call: Call): HTMLElement {
     retireBox.addEventListener("change", saveRetire);
     delay.addEventListener("change", saveRetire);
 
-    const sendBoxes = state.projects.map((p) => {
+    const sweepBox = h("input", { type: "checkbox", name: "backlog_sweep" });
+    sweepBox.checked = pendingSweep ?? d?.backlog_sweep ?? false;
+    sweepBox.disabled = d === null || pendingSweep !== null;
+    sweepBox.addEventListener("change", () => {
+      if (!d || pendingSweep !== null) return;
+      const enabled = sweepBox.checked;
+      pendingSweep = enabled;
+      sweepBox.disabled = true;
+      void save(() => call("set_backlog_sweep", { enabled }), "", () => { pendingSweep = null; });
+    });
+
+    const sessionsBox = h("input", { type: "checkbox", name: "agent_sessions" });
+    sessionsBox.checked = pendingSessions ?? d?.agent_sessions ?? true;
+    sessionsBox.disabled = d === null || pendingSessions !== null;
+    sessionsBox.addEventListener("change", () => {
+      if (!d || pendingSessions !== null) return;
+      const on = sessionsBox.checked;
+      pendingSessions = on;
+      sessionsBox.disabled = true;
+      void save(async () => {
+        await call("set_agent_sessions", { on });
+        reloadAgentSessions();
+      },
+        on ? "Your Shipped chart counts your agent sessions." : "Your Shipped chart no longer counts your agent sessions, and Yoke deleted what it kept of them.",
+        () => { pendingSessions = null; });
+    });
+
+    const builderBox = h("input", { type: "checkbox", name: "builder_index" });
+    builderBox.checked = d?.builder_index ?? false;
+    builderBox.disabled = typeof d?.builder_index !== "boolean";
+    builderBox.addEventListener("change", () => {
+      const on = builderBox.checked;
+      builderBox.disabled = true;
+      void save(() => call("set_builder_index", { on }), on ? "Saved. Yoke will report this Mac's token use once reporting arrives in an update." : "Saved. Yoke won't report this Mac's token use.");
+    });
+
+    const builderReload = () => { builderLoaded = false; };
+    const builderSave = btn("Save account", () => {
+      const username = builderUser.value;
+      const key = builderKey.value;
+      void save(async () => {
+        await call("set_builder_index_account", { username, key });
+        builderKey.value = "";
+      }, "Saved your Builder Index account.", builderReload);
+    }, "builder-index-save");
+    builderSave.disabled = typeof d?.builder_index !== "boolean";
+    const builderKnown = !!(d?.builder_index || d?.builder_index_username || d?.builder_index_has_key);
+    const builderForget = builderKnown
+      ? btn("Turn off and forget", () => {
+          builderKey.value = "";
+          void save(() => call("forget_builder_index"), "Turned off. Your Builder Index username and API key are gone from this Mac.", builderReload);
+        }, "builder-index-forget")
+      : null;
+    const builderWaiting = d?.builder_index_waiting ? h("p", { class: "notice builder-index-waiting", role: "status" }, d.builder_index_waiting) : null;
+
+    const sendBoxes = ownProjects().map((p) => {
       const box = h("input", { type: "checkbox", name: `sparkle_${p.id}` });
       box.checked = d?.sparkle?.projects.includes(p.id) ?? false;
       box.addEventListener("change", () => {
@@ -431,6 +651,7 @@ export function settingsView(call: Call): HTMLElement {
 
     const parts: (Node | null)[] = [
       status ? h("p", { class: "notice" }, status) : null,
+      keepImprovingSection(),
       autonomySection,
       ai.element,
       readAloud.element,
@@ -470,7 +691,9 @@ export function settingsView(call: Call): HTMLElement {
         h("div", { class: "row" }, btn("Add replacement", addReplacement)),
       ),
       capacity,
+      autoscaleSection(call),
       yourVoice,
+      pushToTalk,
       h(
         "section",
         {},
@@ -488,13 +711,33 @@ export function settingsView(call: Call): HTMLElement {
         {},
         h("h2", {}, "Memory"),
         h("p", { class: "help" }, "Send selected projects to Sparkle."),
-        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and their terminal sessions, and Sparkle finds the decisions, memories and actions in it. It sends only when someone opens Memory. Nothing is sent unless you turn a project on here, AI Enabled is on, and credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured chat use; with your own key, Sparkle bills your own account instead. Sparkle keeps what it's sent."),
+        settingsHelp("Memory sends a project's chat to Sparkle (sparkle.ai), including your agents' conversations, tickets and reports, and their terminal sessions, only when someone opens Memory. Words that look like keys or tokens are hidden before any of it is kept or sent. It sends Library text only when the host chooses to find memories in it. For either, turn a project on here and make sure AI Enabled is on. Library text also requires Yoke credits. Chat is sent if credits are available or you saved a Sparkle key in an earlier version. Memory costs 3 credits per minute of Sparkle's measured text use. With your own key, Sparkle bills your own account for chat. Sparkle keeps what it's sent."),
         ...sendBoxes,
         keyControl,
-        momentNoise(call, state.projects),
+        momentNoise(call, ownProjects()),
+        otherMemory(call),
+      ),
+      h(
+        "section",
+        { class: "integrations" },
+        h("h2", {}, "Integrations"),
+        h("h3", {}, "Builder Index"),
+        h("p", { class: "help" }, "Share how much you use Claude Code and Codex with the Builder Index on aiworthusing.com."),
+        h("label", { class: "check" }, builderBox, "Report this Mac's token use to the Builder Index"),
+        builderWaiting,
+        h("label", { class: "field" }, "Username", builderUser),
+        h("label", { class: "field" }, "API key", builderKey),
+        h("p", { class: "help" }, "Reporting needs your Builder Index username and API key. The key is kept in this Mac's Keychain, never in Yoke's files, and Yoke never shows it again."),
+        h("div", { class: "row" }, builderSave, builderForget),
+        settingsHelp(
+          "This version only saves your choice: it sends nothing to the Builder Index yet. Reporting comes in a later update, and only with this on.",
+          "The report will send the token counts of every Claude Code and Codex account Yoke finds on this Mac: input, output and cached tokens, totalled per day and model, starting with the last 180 days. It will never send a prompt, a reply, a folder, a file name or a sign-in, and nothing while this is off, while everything is stopped, or while AI Enabled is off. It's off until you turn it on.",
+        ),
       ),
       knightwatch,
       onePassword,
+      blogs,
+      orphanPreviews(call),
       h("section", {},
         h("h2", {}, "What leaves the Mac"),
         h("p", { class: "help" }, "Plow sends to chat participants. Handoffs are logged; delivered messages cannot be recalled."),
@@ -504,7 +747,7 @@ export function settingsView(call: Call): HTMLElement {
         "section",
         {},
         h("h2", {}, "Plow"),
-        settingsHelp("Bots in Plow chats (add them with Add agent in the toolbar) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
+        settingsHelp("Bots in Plow chats (add them with Add agents in the toolbar) are reached through this Mac's Plow agent line. Yoke never reads or shows its credential."),
         h(
           "label",
           { class: "field" },
@@ -528,7 +771,14 @@ export function settingsView(call: Call): HTMLElement {
         {},
         h("h2", {}, "Updates"),
         h("label", { class: "check" }, autoBox, "Check for updates automatically"),
-        settingsHelp("A new version downloads in the background, and Yoke asks before restarting into it. With this off, click the version number at the bottom of the sidebar to check."),
+        settingsHelp("A new version downloads in the background, and Yoke asks before restarting into it. With this off, use Check for updates in the account menu."),
+      ),
+      h(
+        "section",
+        {},
+        h("h2", {}, "Shipped chart"),
+        h("label", { class: "check" }, sessionsBox, "Count agent sessions on this Mac, yours and your agents'"),
+        settingsHelp("Yoke reads each session's start time, folder and message count from this Mac's agent history, never what was said. It keeps them on this Mac and shows them only on your own row of a project's Shipped chart. Turning this off deletes what it kept."),
       ),
       h(
         "section",
@@ -542,8 +792,19 @@ export function settingsView(call: Call): HTMLElement {
         {},
         h("h2", {}, "Idle agents"),
         h("label", { class: "check" }, retireBox, "Retire an agent idle with nothing queued after ", delay),
-        settingsHelp("Its mark gets a thin ring that empties as the time runs out. Hover an agent and click Keep to pin it. The Concierge is never retired."),
+        settingsHelp("Its mark gets a thin ring that empties as the time runs out. Open its ⋯ menu and choose Keep to pin it. The Concierge is never retired."),
+        h("label", { class: "check" }, sweepBox, "Review blocked tasks and assign ready work"),
+        h("p", { class: "help" }, "Every 15 minutes, Yoke checks projects with Keep improving on and follows your Autonomy settings when it unblocks tasks or helps available agents start work."),
       ),
+      h(
+        "section",
+        {},
+        h("h2", {}, "Usage limits"),
+        h("label", {}, "Move running agents to another of your accounts when theirs reaches ", switchAt),
+        h("label", { class: "check" }, movePausedBox, "Also move agents already paused on a limit"),
+        settingsHelp("Yoke moves one agent at a time, to an account of yours that's under this or 80%, whichever is lower, and offers Move back for the latest move. A replacement takes over the pending tickets and starts a new conversation under a new name, so a paused agent's queued tickets, however old, start again. On its own, Yoke lets an agent whose limit resets within 15 minutes wait for it instead, and resumes an agent on its own account once its limit has reset. To keep one agent paused, open its ⋯ menu and choose Keep paused on its limit."),
+      ),
+      macs.element,
       h(
         "section",
         {},
@@ -567,7 +828,6 @@ export function settingsView(call: Call): HTMLElement {
     content.replaceChildren(...parts.filter((x): x is Node => x !== null));
     setRiskSaving(risksSaving);
     updateNav();
-    el.replaceChildren(h("div", { class: "settings-layout" }, nav, content));
   }
 
   draw();
@@ -579,6 +839,8 @@ export function settingsView(call: Call): HTMLElement {
 export function closeSettings() {
   cancelTry?.();
   cancelTry = null;
+  stopMacs?.();
+  stopMacs = null;
   requestedSection = null;
   revealSection = null;
   disposeAi?.();

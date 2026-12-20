@@ -6,11 +6,13 @@ const operation = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const other = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
 let used: number, cap: number;
 let requests: { method: string; body: Record<string, unknown>; path: string; idempotency: string | null }[];
-let oldBackend: boolean, failClose: boolean, failPurge: boolean, failKey: boolean;
+let oldBackend: boolean, failClose: boolean, failPurge: boolean;
+let keyStatus: number;
 let organization: string;
 beforeEach(() => {
-  used = 187; cap = 0; requests = []; oldBackend = false; failClose = false; failPurge = false; failKey = false; organization = "org_member";
+  used = 187; cap = 0; requests = []; oldBackend = false; failClose = false; failPurge = false; keyStatus = 200; organization = "org_member";
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    expect(new Request(input, init).redirect).toBe("manual");
     const path = new URL(String(input)).pathname;
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(String(init.body)) : {};
@@ -26,7 +28,7 @@ beforeEach(() => {
       if (!path.endsWith("/keys") && failPurge) return new Response(null, { status: 503 });
       return new Response(null, { status: 204 });
     }
-    if (failKey) return new Response(null, { status: 503 });
+    if (keyStatus !== 200) return new Response("private upstream detail", { status: keyStatus });
     return Response.json({ raw_key: "spk_test_fake_device", api_key: { id: "key_device" } });
   });
 });
@@ -165,8 +167,8 @@ it("blocks new leases during an uncertain purge and completes it from the alarm"
   await stub.settleMemory(other);
   expect((await stub.account()).balance_units).toBe(SIGNUP_UNITS - 5 * MEMORY_UNITS_PER_SECOND);
 });
-it("recovers a key-issuance failure after opening the funded ceiling", async () => {
-  const stub = account(); failKey = true;
+it.each([503, 307])("recovers key issuance HTTP %i after opening the funded ceiling", async (status) => {
+  const stub = account(); keyStatus = status;
   expect(await stub.authorizeMemory("user_test", operation, 20)).toEqual({ error: "memory_unavailable" });
   expect((await stub.account()).balance_units).toBe(SIGNUP_UNITS - 20 * MEMORY_UNITS_PER_SECOND);
   await runDurableObjectAlarm(stub);

@@ -5,7 +5,7 @@
 .emergency-stop h2 { font-size: 24px; margin: 10px 0 8px; letter-spacing: -.5px; }
 .emergency-stop-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 .emergency-stop-actions button { font: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 9px 16px; background: var(--white); color: var(--ink); }
-.emergency-stop-actions .emergency-stop-confirm { color: var(--white); background: var(--danger); border-color: var(--danger); font-weight: 600; }
+.emergency-stop-actions .emergency-stop-yes { color: var(--white); background: var(--danger); border-color: var(--danger); font-weight: 600; }
 
 /* Keep the emergency control and every action reachable at the minimum window width. */
 @media (max-width: 900px) {

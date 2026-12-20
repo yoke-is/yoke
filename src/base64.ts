@@ -2,6 +2,12 @@
 // String.fromCharCode's argument list under the engine's limit on large images.
 
 const CHUNK = 0x8000;
+export const PNG_URL = "data:image/png;base64,";
+
+export function pngBase64(picture: string): string {
+  if (!picture.startsWith(PNG_URL) || picture.length === PNG_URL.length) throw new Error("The picture isn't a PNG.");
+  return picture.slice(PNG_URL.length);
+}
 
 export function toBase64(bytes: Uint8Array): string {
   let bin = "";

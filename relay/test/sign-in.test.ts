@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { env } from 'cloudflare:test';
+import worker from '../src/index';
 import { signInPage } from '../src/sign-in';
 const config = { CLERK_ISSUER: 'https://clerk.yoke.test', CLERK_AUDIENCE: 'desktop-test', CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('clerk.yoke.test$').replace(/=+$/, '') };
 
@@ -49,8 +51,83 @@ describe('hosted Yoke sign-in page', () => {
     expect(html.indexOf(`<body><script nonce="${nonce}">`)).toBeLessThan(html.indexOf('<main'));
     expect(html).toContain("sessionStorage.getItem('yoke-sign-in-continue')");
   });
+  it("keeps a phone's browser from zooming in on its fields, and gives the log-in link a full tap", async () => {
+    const html = await signInPage(config).text();
+    const rule = (selector: string) => new RegExp(`(?:^|[}>])${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\{([^}]*)\\}`).exec(html)?.[1] ?? '';
+    const px = (decls: string, prop: string) => Number(new RegExp(`(?:^|;)${prop}:(\\d+(?:\\.\\d+)?)px`).exec(decls)?.[1] ?? NaN);
+    // iPhone Safari zooms the page when a field under 16px takes focus.
+    for (const selector of ['input', '.team']) expect(px(rule(selector), 'font-size'), selector).toBeGreaterThanOrEqual(16);
+    const link = rule('.switch');
+    expect(link).toContain('display:block');
+    expect(px(link, 'min-height')).toBeGreaterThanOrEqual(44);
+  });
   it('rejects incomplete or mismatched public configuration', () => {
     for (const value of [{}, { ...config, CLERK_ISSUER: 'http://evil.test' }, { ...config, CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('other.test$').replace(/=+$/, '') }])
       expect(signInPage(value).status).toBe(503);
+  });
+});
+
+describe("the sign-in page and the Mac app's own client", () => {
+  const config_of = async (env: Parameters<typeof signInPage>[0], search = '') =>
+    JSON.parse(/mountEmailPage\(window\.Clerk, (\{.*?\})\);/.exec(await signInPage(env, { search }).text())![1]);
+  it('gives the page each instance\'s own Mac client, and none when it is not set', async () => {
+    expect(await config_of(config)).not.toHaveProperty('mac');
+    expect(await config_of({ ...config, CLERK_MAC_AUDIENCE: 'mac-test' })).toMatchObject({ client: 'desktop-test', mac: 'mac-test' });
+    const alt = { ...config, CLERK_MAC_AUDIENCE: 'mac-test', CLERK_ALT_ISSUER: 'https://clerk.next.test', CLERK_ALT_AUDIENCE: 'desktop-next', CLERK_ALT_MAC_AUDIENCE: 'mac-next', CLERK_ALT_PUBLISHABLE_KEY: 'pk_live_' + btoa('clerk.next.test$').replace(/=+$/, '') };
+    expect(await config_of(alt, '?resume=' + encodeURIComponent('https://clerk.next.test/oauth/authorize'))).toMatchObject({ client: 'desktop-next', mac: 'mac-next' });
+  });
+});
+
+describe('the sign-in page with a second Clerk instance', () => {
+  const pk = (host: string) => 'pk_live_' + btoa(`${host}$`).replace(/=+$/, '');
+  const both = { ...config, CLERK_ALT_ISSUER: 'https://clerk.next.test', CLERK_ALT_AUDIENCE: 'desktop-next', CLERK_ALT_PUBLISHABLE_KEY: pk('clerk.next.test') };
+  const resume = (origin: string) => '?resume=' + encodeURIComponent(`${origin}/oauth/authorize?client_id=x&response_type=code`);
+  const served = async (env: Parameters<typeof signInPage>[0], search: string) => {
+    const html = await (signInPage(env, { search })).text();
+    return { issuer: html.includes('src="https://clerk.next.test/') ? 'next' : html.includes('src="https://clerk.yoke.test/') ? 'main' : 'none', client: html.includes('"desktop-next"') ? 'next' : 'main' };
+  };
+
+  it("serves the instance whose authorization it resumes, each with its own app and key", async () => {
+    expect(await served(both, resume('https://clerk.next.test'))).toEqual({ issuer: 'next', client: 'next' });
+    expect(await served(both, '?redirect_url=' + encodeURIComponent('https://clerk.next.test/oauth/authorize'))).toEqual({ issuer: 'next', client: 'next' });
+    expect(await served(both, resume('https://accounts.next.test').replace('oauth%2Fauthorize', 'oauth-consent'))).toEqual({ issuer: 'next', client: 'next' });
+    expect((await signInPage(both, { search: resume('https://clerk.next.test') }).text())).toContain(both.CLERK_ALT_PUBLISHABLE_KEY);
+    expect(await served(both, resume('https://clerk.yoke.test'))).toEqual({ issuer: 'main', client: 'main' });
+  });
+
+  it('serves the first instance for anything else, or when the second is not fully set', async () => {
+    expect(await served(both, '')).toEqual({ issuer: 'main', client: 'main' });
+    expect(await served(both, resume('https://clerk.next.test.evil'))).toEqual({ issuer: 'main', client: 'main' });
+    expect(await served(both, '?resume=not-a-url')).toEqual({ issuer: 'main', client: 'main' });
+    const { CLERK_ALT_PUBLISHABLE_KEY: _, ...noKey } = both;
+    expect(await served(noKey, resume('https://clerk.next.test'))).toEqual({ issuer: 'main', client: 'main' });
+  });
+
+  it("matches a development instance's account portal, and only its own", async () => {
+    const dev = { ...config, CLERK_ALT_ISSUER: 'https://brave-fox-1.clerk.accounts.dev', CLERK_ALT_AUDIENCE: 'desktop-next', CLERK_ALT_PUBLISHABLE_KEY: 'pk_test_' + btoa('brave-fox-1.clerk.accounts.dev$').replace(/=+$/, '') };
+    const html = async (origin: string) => (await signInPage(dev, { search: '?redirect_url=' + encodeURIComponent(`${origin}/oauth-consent`) }).text()).includes('src="https://brave-fox-1.clerk.accounts.dev/');
+    expect(await html('https://brave-fox-1.accounts.dev')).toBe(true);
+    expect(await html('https://other-cat-2.accounts.dev')).toBe(false);
+  });
+
+  it("refuses a second instance whose key names another host", () => {
+    expect(signInPage({ ...both, CLERK_ALT_PUBLISHABLE_KEY: pk('clerk.other.test') }, { search: resume('https://clerk.next.test') }).status).toBe(503);
+  });
+});
+
+describe('where the page sends someone once Clerk is done', () => {
+  const live = { ...env, CLERK_PUBLISHABLE_KEY: 'pk_test_' + btoa('clerk.yoke.test$').replace(/=+$/, '') };
+  const home = async (url: string) => {
+    const page = await worker.fetch(new Request(url), live);
+    expect(page.status, url).toBe(200);
+    return JSON.parse(/mountEmailPage\(window\.Clerk, (\{.*?\})\);/.exec(await page.text())![1]).home;
+  };
+  it("lands in the web app after signing up or in from yoke.is, with nothing to resume", async () => {
+    expect(await home('https://yoke.is/sign-up')).toBe('https://app.yoke.is/');
+    expect(await home('https://yoke.is/sign-in')).toBe('https://app.yoke.is/');
+  });
+  it('keeps the default on any other host', async () => {
+    expect(await home('https://relay-staging.yoke.is/sign-up')).toBe('https://yoke.is/');
+    expect(await home('https://app.yoke.is.evil.test/sign-in')).toBe('https://yoke.is/');
   });
 });

@@ -6,5 +6,7 @@
 .task-media-grid .message-image img { width: auto; height: 90px; max-width: 200px; object-fit: contain; }
 
 .task-media-grid .media-caption { display: block; font-size: 11px; line-height: 1.4; margin-top: 4px; overflow-wrap: anywhere; }
-/* The caption and source button wrap to the picture's width instead of widening its column. */
-.task-media-grid .message-media > :not(.message-image) { contain: inline-size; width: 100%; box-sizing: border-box; }
+/* Captions wrap to their picture instead of widening the column; source pills keep their compact width. */
+.task-media-grid .media-caption { contain: inline-size; width: 100%; box-sizing: border-box; }
+
+.task-media-grid .msg-pill { margin-top: 4px; }

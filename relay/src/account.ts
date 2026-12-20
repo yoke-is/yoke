@@ -1,11 +1,40 @@
-import { verifyToken } from "./clerk";
+import { secretFor, verifyToken } from "./clerk";
+import { CloudflareError, takeDownAll } from "./deploy";
+import { jsonWithin } from "./body";
 import type { Env } from "./index";
+import type { ErasedProject } from "./room";
 
 const answer = (error: string, status: number) =>
   new Response(JSON.stringify({ error }), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
-/** Delete the signed-in person's account: their Memory first, then their Clerk user.
- * A failed purge leaves the Clerk identity in place, so the same person can retry. */
+/** The projects whose log goes with `user`'s account, or throws when a room can't say. None once a
+ *  deletion has begun: by then the logs are going, and a retry must be able to finish. */
+async function erasedWith(env: Env, user: string): Promise<ErasedProject[]> {
+  const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(user));
+  if (await directory.accountDeleted()) return [];
+  const made = (await directory.rooms()).filter((r) => r.kind === "project");
+  const asked = await Promise.all(made.map(({ room }) => env.ROOMS.get(env.ROOMS.idFromName(room)).erasedWith(user, room)));
+  return asked.filter((p) => p !== null);
+}
+
+/** `GET /api/account/projects`: what deleting the caller's account would erase for everyone, and
+ *  how many other people are in each. It never leaves one out: if a room can't answer, neither does this. */
+export async function accountProjects(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "GET") return answer("method_not_allowed", 405);
+  const person = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], env);
+  if (!person) return answer("unauthorized", 401);
+  if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `account-projects:${person.user}` })).success) return answer("rate_limited", 429);
+  try {
+    return Response.json({ projects: await erasedWith(env, person.user) }, { headers: { "cache-control": "no-store" } });
+  } catch {
+    return answer("projects_unavailable", 503);
+  }
+}
+
+/** Delete the signed-in person's account: their Memory first, then their live previews and what
+ * the relay kept for their deploys, then their place in projects others made, then the item links
+ * shared from their rooms, then their Macs'
+ * node keys, then their Clerk user. A failed step leaves the Clerk identity in place, so the same person can retry. */
 export async function deleteAccount(request: Request, env: Env): Promise<Response> {
   if (request.method !== "DELETE") return answer("method_not_allowed", 405);
   const bearer = request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1];
@@ -13,7 +42,10 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
   const person = await verifyToken(bearer, env);
   if (!person) return answer("unauthorized", 401);
   if (env.ROOMS_RL && !(await env.ROOMS_RL.limit({ key: `delete-account:${person.user}` })).success) return answer("rate_limited", 429);
-  if (!env.SPARKLE_PARTNER_KEY || !env.CLERK_SECRET_KEY) return answer("account_deletion_unavailable", 503);
+  // The person's own instance: during a move between two, the one their token came from. Known
+  // before anything is deleted, so a missing key refuses the whole request.
+  const key = secretFor(env, person.issuer);
+  if (!env.SPARKLE_PARTNER_KEY || !key) return answer("account_deletion_unavailable", 503);
   let clerk: URL;
   try {
     clerk = new URL(env.CLERK_API_URL ?? "https://api.clerk.com");
@@ -21,6 +53,16 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     return answer("account_deletion_unavailable", 503);
   }
   if (clerk.protocol !== "https:" || clerk.username || clerk.password || clerk.search || clerk.hash) return answer("account_deletion_unavailable", 503);
+  // Nothing goes until the person has been shown each project this erases for others: an app that
+  // doesn't name one, because it is older or the project is newer than its list, is refused.
+  const read = request.body ? await jsonWithin<{ erases?: unknown }>(request) : null;
+  if (read instanceof Response) return read;
+  const shown = Array.isArray(read?.body?.erases) ? read.body.erases : [];
+  try {
+    if ((await erasedWith(env, person.user)).some((p) => !shown.includes(p.project))) return answer("projects_not_confirmed", 409);
+  } catch {
+    return answer("projects_unavailable", 503);
+  }
   try {
     const purged = await env.CREDITS.get(env.CREDITS.idFromName(person.user)).purgeMemory(person.user);
     if ("error" in purged) return answer("memory_purge_failed", 502);
@@ -28,12 +70,62 @@ export async function deleteAccount(request: Request, env: Env): Promise<Respons
     return answer("memory_purge_failed", 502);
   }
   try {
+    const account = env.CREDITS.get(env.CREDITS.idFromName(person.user));
+    // Blocked first, so a deploy racing the sweep, or a later one on a still-valid token, can't
+    // publish a preview nothing tracks (a deploy in flight takes itself down on finding the block).
+    await account.setDeployBlocked(true);
+    if ((await account.liveDeploys()).length) {
+      if (!env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_DEPLOY_TOKEN) {
+        console.error("account takedown failed: deploys aren't configured");
+        return answer("previews_takedown_failed", 502);
+      }
+      await takeDownAll(env, person.user, account);
+    }
+    await account.clearDeploys();
+  } catch (e) {
+    console.error("account takedown failed", e instanceof CloudflareError ? e.message : e);
+    return answer("previews_takedown_failed", 502);
+  }
+  try {
+    // Out of the projects they joined, read from the list each room adds them to (rooms from before
+    // that list, which they haven't opened since, aren't in it). Before the marker below clears the
+    // list, so a failed room stays on it for the retry.
+    const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
+    for (const { room } of await directory.notedProjects()) {
+      await env.ROOMS.get(env.ROOMS.idFromName(room)).forgetJoined(person.user);
+      // Off the list once done, so a retry after a failure goes on from there.
+      await directory.forgetProject(room);
+    }
+  } catch {
+    return answer("joined_projects_failed", 502);
+  }
+  try {
+    // Their shared item links go too: once the account is gone, no one could revoke them. The
+    // marker covers rooms the directory doesn't list; the rooms it lists are cleared now.
+    const directory = env.DIRECTORY.get(env.DIRECTORY.idFromName(person.user));
+    await directory.markDeleted();
+    for (const { room } of await directory.rooms()) {
+      await env.ROOMS.get(env.ROOMS.idFromName(room)).closeItemShares(person.user);
+    }
+  } catch {
+    return answer("item_shares_revoke_failed", 502);
+  }
+  try {
+    // Their Macs too: a node signs in with its key alone, so it would outlive the account.
+    await env.NODES.get(env.NODES.idFromName(person.user)).revokeAll();
+  } catch {
+    return answer("nodes_revoke_failed", 502);
+  }
+  try {
     const removed = await fetch(new URL(`/v1/users/${encodeURIComponent(person.user)}`, clerk), {
-      method: "DELETE", redirect: "error", signal: AbortSignal.timeout(15_000),
-      headers: { authorization: `Bearer ${env.CLERK_SECRET_KEY}` },
+      method: "DELETE", redirect: "manual", signal: AbortSignal.timeout(15_000),
+      headers: { authorization: `Bearer ${key}` },
     });
     // Already gone counts as done: a retry after a lost response must not fail forever.
-    if (!removed.ok && removed.status !== 404) return answer("account_deletion_failed", 502);
+    if (!removed.ok && removed.status !== 404) {
+      void removed.body?.cancel().catch(() => {});
+      return answer("account_deletion_failed", 502);
+    }
   } catch {
     // Neither an upstream body nor an exception may reach the app: either could carry a secret.
     return answer("account_deletion_failed", 502);

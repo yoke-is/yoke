@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), initBeads: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map(), view: "board" } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), initBeads: vi.fn(), state: { role: "host", projects: [] as unknown[], selected: "p", status: new Map(), beads: new Map(), rooms: new Map(), view: "board", mode: { kind: "view" } } };
 vi.mock("../app", () => app);
 vi.mock("../board", () => ({ openBead: vi.fn() }));
 
@@ -24,9 +24,17 @@ describe("showing a message from a card", () => {
         seen.push(this.dataset.msg ?? "");
       });
 
+      const draw = () => {
+        const view = chatView(p as never);
+        document.body.replaceChildren(view);
+        return view;
+      };
       showInChat("p", "m1#0");
       expect(app.setView).toHaveBeenCalledWith("chat");
-      const el = chatView(p as never);
+      draw();
+      // The jump waits for the project's channels to be read.
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      const el = draw();
       await Promise.resolve();
       expect(seen).toEqual(["m1#0"]);
       const reply = el.querySelector<HTMLElement>('[data-msg="m1#0"]')!;
@@ -36,20 +44,20 @@ describe("showing a message from a card", () => {
 
       // A redraw while it's highlighted (a reply arriving) keeps the highlight, and the place: no second jump.
       vi.advanceTimersByTime(SHOWN_MS / 2);
-      const again = chatView(p as never);
+      const again = draw();
       await Promise.resolve();
       expect(seen).toEqual(["m1#0"]);
       expect(again.querySelector('[data-msg="m1#0"]')!.classList).toContain("shown");
       vi.advanceTimersByTime(SHOWN_MS / 2);
       expect(again.querySelector('[data-msg="m1#0"]')!.classList).not.toContain("shown");
-      expect(chatView(p as never).querySelector(".shown")).toBeNull();
+      expect(draw().querySelector(".shown")).toBeNull();
 
       // Showing a message again while it's lit: the first one's timer doesn't put the new highlight out early.
       showInChat("p", "m1");
-      chatView(p as never);
+      draw();
       vi.advanceTimersByTime(SHOWN_MS / 2);
       showInChat("p", "m1");
-      const lit = chatView(p as never);
+      const lit = draw();
       vi.advanceTimersByTime(SHOWN_MS / 2);
       expect(lit.querySelector('[data-msg="m1"]')!.classList).toContain("shown");
       vi.advanceTimersByTime(SHOWN_MS);
@@ -58,16 +66,69 @@ describe("showing a message from a card", () => {
       // A message that isn't drawn in time is dropped, not jumped to on some later visit.
       seen.length = 0;
       showInChat("p", "m3");
-      chatView(p as never);
+      draw();
       vi.advanceTimersByTime(JUMP_MS);
       chat.threads.set("p", [...(chat.threads.get("p") as never[]), { type: "sent", id: "m3", at: 4, text: "late", to: "p", label: "AD" }] as never);
-      const later = chatView(p as never);
+      const later = draw();
       await Promise.resolve();
       expect(seen).toEqual([]);
       expect(later.querySelector(".shown")).toBeNull();
       spy.mockRestore();
     } finally {
+      document.body.replaceChildren();
       vi.useRealTimers();
+    }
+  });
+
+  it("holds a jump until the project's channels are read, then opens the message's channel", async () => {
+    const { chat } = await import("../chat");
+    const { chatView, showInChat } = await import("./chatView");
+    const q = { ...p, id: "q" };
+    app.state.projects = [p, q];
+    chat.threads.set("q", [
+      { type: "sent", id: "m1", at: 1, text: "hello all", to: "q", label: "AD" },
+      { type: "sent", id: "m2", at: 2, text: "launch on Friday", to: "q", label: "AD" },
+    ] as never);
+    let answer: (v: unknown) => void = () => {};
+    app.call.mockImplementation(((cmd: string) => cmd === "channels_list" ? new Promise((r) => { answer = r; }) : Promise.resolve(null)) as never);
+    try {
+      showInChat("q", "m2");
+      // Unread, every message looks to be in General: the jump isn't spent on it.
+      expect(chatView(q as never).querySelector(".shown")).toBeNull();
+      answer({ channels: [{ id: "general", name: "General", at: 0 }, { id: "c-launch", name: "launch", at: 2 }], placed: { m2: "c-launch" } });
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      const view = chatView(q as never);
+      expect(view.querySelector('[data-msg="m2"].shown')).not.toBeNull();
+      expect(view.querySelector('[data-msg="m1"]')).toBeNull();
+    } finally {
+      app.call.mockImplementation(async () => null);
+    }
+  });
+
+  it("reports a shared message missing only when it never appeared", async () => {
+    vi.useFakeTimers();
+    try {
+      const { chat } = await import("../chat");
+      const { chatView, showInChat, JUMP_MS } = await import("./chatView");
+      app.state.view = "chat";
+      const missing = vi.fn();
+      chat.threads.set("p", []);
+      showInChat("p", "arriving", missing);
+      chatView(p as never);
+      vi.advanceTimersByTime(JUMP_MS + 1);
+      chat.threads.set("p", [{ type: "sent", id: "arriving", at: 1, text: "Shared update", to: "p", label: "AD" }]);
+      expect(chatView(p as never).querySelector('[data-msg="arriving"].shown')).not.toBeNull();
+      await Promise.resolve();
+      vi.advanceTimersByTime(10_000);
+      expect(missing).not.toHaveBeenCalled();
+
+      showInChat("p", "deleted", missing);
+      chatView(p as never);
+      vi.advanceTimersByTime(10_000);
+      expect(missing).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      app.state.view = "board";
     }
   });
 });

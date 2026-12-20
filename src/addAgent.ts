@@ -121,9 +121,55 @@ export function nextCookName(taken: Iterable<string>): string {
   }
 }
 
+/** What `agent_models` offers for one runtime: the swarm runtime's model names, the efforts,
+ *  and what this project's last agent of that runtime started with. */
+export interface ModelOffer {
+  models: string[];
+  efforts: string[];
+  saved: { model?: string; effort?: string };
+}
+
+const EFFORT_WORDS: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+
+/** "opus" → "Opus"; a full model id stays as kitchen gave it. */
+export function modelLabel(id: string): string {
+  return /^[a-z]+$/.test(id) ? id[0].toUpperCase() + id.slice(1) : id;
+}
+
+export function effortLabel(id: string): string {
+  return EFFORT_WORDS[id] ?? id;
+}
+
+/** "Opus, high effort", "Opus" or "High effort"; "" when the runtime chooses both. */
+export function modelText(model?: string | null, effort?: string | null): string {
+  const e = effort ? `${effortLabel(effort).toLowerCase()} effort` : "";
+  if (!model) return e ? e[0].toUpperCase() + e.slice(1) : "";
+  return e ? `${modelLabel(model)}, ${e}` : modelLabel(model);
+}
+
 /** What `agent_hire` came to: started, or something to fix first. The fix is a Host setup step Yoke
  *  runs itself (`setup`), else `commands` to run in Terminal, one each. */
 export type Hire = { state: "hired" } | { state: "problem"; message: string; commands: string[]; setup: SetupFix | null };
+
+/** What an Owner guest's `guest_hire` came to: started, or waiting for the host's Approve. */
+export type GuestHire = { state: "added" | "waiting"; name: string };
+
+/** An Owner guest's new agent the host kept for their Approve, and how it went. */
+export type HeldHire = { id: string; name: string } & ({ state: "waiting" } | { state: "added" } | { state: "refused"; error: string });
+
+/** What Add agents says about one of those. */
+export function heldHireText(x: HeldHire): string {
+  if (x.state === "waiting") return `${x.name} waits for the host's approval.`;
+  if (x.state === "added") return `The host approved ${x.name}. It shows under Agents when it's ready.`;
+  return `${x.name} wasn't added: ${x.error}`;
+}
+
+/** What Add agents says once the host's Yoke has answered `guest_hire`. */
+export function guestHireText(r: GuestHire): string {
+  return r.state === "added"
+    ? `Added ${r.name} on the host's Mac. It shows under Agents when it's ready.`
+    : `Asked the host to add ${r.name}. Nothing starts until they approve it; their answer shows here.`;
+}
 
 /** The Host setup steps Add agent can run in place of a command. */
 export type SetupFix = "claude" | "sign_in";
@@ -141,7 +187,7 @@ export type Signin =
   | { state: "starting"; provider: HireBackend }
   | { state: "open"; provider: HireBackend; url: string; code: string | null }
   | { state: "needs_name"; provider: HireBackend }
-  | { state: "saved"; account: { id: string; provider: HireBackend; label: string } }
+  | { state: "saved"; account: { id: string; provider: HireBackend; label: string }; signed_in_as?: string }
   | { state: "failed"; provider: HireBackend; message: string };
 
 /** What an account picker needs of an account (a subset of Settings' `AccountView`). */
@@ -152,6 +198,7 @@ export interface PickableAccount {
   dir: string;
   email: string | null;
   logged_in: boolean;
+  sign_in?: "in" | "out" | "unchecked" | null;
   meter: { windows: { used_percent: number; resets_at: number }[] } | null;
 }
 
@@ -181,12 +228,14 @@ export function accountChoices(accounts: PickableAccount[], backend: HireBackend
   for (const a of mine) {
     if (!a.dir) continue;
     const who = a.email && a.email !== a.label ? ` (${a.email})` : "";
-    const disabled = !a.logged_in
+    // A check that couldn't run says nothing about the account, so it stays the person's to pick.
+    const unchecked = a.sign_in === "unchecked";
+    const disabled = !a.logged_in && !unchecked
       ? "signed out"
       : backend === "codex"
         ? "not yet usable by agents"
         : null;
-    choices.push({ id: a.id, text: `${a.label}${who}${usage(a)}`, disabled });
+    choices.push({ id: a.id, text: `${a.label}${who}${unchecked ? " · couldn't check sign-in" : usage(a)}`, disabled });
   }
   return choices;
 }
@@ -227,7 +276,8 @@ export function busyByAccount(kitchens: { kitchen_id: string; agents: Pick<Agent
 export function preselect(choices: AccountChoice[], accounts: PickableAccount[], nowSec: number, busy: Record<string, number> = {}): string {
   const used = (id: string) => {
     const a = accounts.find((x) => x.id === id);
-    const u = a ? usedPercent(a, nowSec) : null;
+    // An account whose sign-in couldn't be checked is the person's to pick.
+    const u = a && a.sign_in !== "unchecked" ? usedPercent(a, nowSec) : null;
     return u === null ? null : u + (busy[id] ?? 0) * BUSY_AGENT_POINTS;
   };
   let best = choices[0].id;

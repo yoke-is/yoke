@@ -1,6 +1,12 @@
 import { generateKeyPairSync } from "node:crypto";
+import { availableParallelism, loadavg } from "node:os";
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+import { loadedTimeout } from "../scripts/vitest-slot.mjs";
+
+// Each test calls a real Worker and its Durable Objects many times over, so one that takes a
+// second alone can pass vitest's 5 s on a slow CI runner. A Mac loaded past its cores gets longer.
+const timeout = Math.max(20_000, loadedTimeout(loadavg()[0], availableParallelism()));
 
 // A local keypair stands in for the Clerk instance's signing key.
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -8,6 +14,7 @@ const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 20
 const apns = generateKeyPairSync("ec", { namedCurve: "P-256" });
 
 export default defineConfig({
+  test: { testTimeout: timeout, hookTimeout: timeout },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.toml" },
@@ -25,10 +32,15 @@ export default defineConfig({
           CLERK_SECRET_KEY: "sk_test_not_a_real_key",
           CLERK_API_URL: "https://api.clerk.test",
           TEST_JWT_PRIVATE: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+          RESEND_API_KEY: "re_test_fake",
           APNS_KEY: apns.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
           APNS_KEY_ID: "KEYID12345",
           APNS_TEAM_ID: "TEAMID1234",
           APNS_TOPIC: "is.yoke.ios",
+          // What a deploy meter's alarm uses to put up a paused page; tests answer these with a fake.
+          CLOUDFLARE_ACCOUNT_ID: "acct123",
+          CLOUDFLARE_DEPLOY_TOKEN: "cf_test_token",
+          CLOUDFLARE_API_URL: "https://cf.test/client/v4",
           TEST_APNS_PUBLIC: apns.publicKey.export({ type: "spki", format: "pem" }).toString(),
         },
       },

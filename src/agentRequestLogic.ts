@@ -32,7 +32,7 @@ export function agentActionError(error: unknown): string {
     "this request is no longer open": "This request is no longer open.",
     "delivery was confirmed; wait for its reply": "Delivery was confirmed. Wait for the reply.",
     "this request is already being updated": "This request is already being updated.",
-    "only the host can update agent requests": "Only the host can update agent requests.",
+    "only the host can update agent requests": "Only the project owner can update agent requests.",
     "no outgoing agent request here": "This request is unavailable.",
     "confirm that the recipient may already have the first request": "Confirm that the recipient may already have the first request.",
   };

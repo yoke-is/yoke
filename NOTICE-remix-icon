@@ -1,7 +1,10 @@
-This project uses brain-4-line from Remix Icon (https://remixicon.com),
+This project uses brain-4-line and share-box-line from Remix Icon (https://remixicon.com),
 Copyright (c) 2017–2026 Remix Design, licensed under the Remix Icon License v1.0.
-The icon remains governed by that license, including its Section 3 restrictions;
-see LICENSES/Remix-Icon-1.0.txt. Yoke’s MIT license does not apply to this asset.
+These icons remain governed by that license, including its Section 3 restrictions;
+see LICENSES/Remix-Icon-1.0.txt. Yoke’s MIT license does not apply to these assets.
 
 Source: https://github.com/Remix-Design/RemixIcon/blob/019480ec14b97959a1ad35c3de302a224714b068/icons/Health%20%26%20Medical/brain-4-line.svg
 Vendored unchanged as src/assets/memory.svg; rendered inline with size and accessibility attributes.
+
+Source: https://github.com/Remix-Design/RemixIcon/blob/019480ec14b97959a1ad35c3de302a224714b068/icons/System/share-box-line.svg
+Vendored unchanged as src/assets/share-box.svg; rendered inline with size and accessibility attributes.

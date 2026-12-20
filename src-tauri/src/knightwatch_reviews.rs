@@ -161,17 +161,6 @@ pub fn parse(listing: &str, open_heads: Option<&HashMap<u64, String>>) -> Vec<Re
     out
 }
 
-/// Open PR numbers and heads from `gh api repos/.../pulls`; None when that isn't a list of PRs.
-pub fn open_heads(pulls: &serde_json::Value) -> Option<HashMap<u64, String>> {
-    Some(
-        pulls
-            .as_array()?
-            .iter()
-            .filter_map(|p| Some((p["number"].as_u64()?, p["head"]["sha"].as_str()?.into())))
-            .collect(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,16 +245,6 @@ mod tests {
         ) + &line(6, A, "1", "{not json")
             + "garbage line\n";
         assert!(parse(&listing, None).is_empty());
-    }
-
-    #[test]
-    fn open_heads_reads_a_pull_list_and_refuses_anything_else() {
-        let list = serde_json::json!([{"number": 7, "head": {"sha": A}}, {"number": 8}]);
-        assert_eq!(open_heads(&list), Some(HashMap::from([(7, A.to_string())])));
-        assert_eq!(
-            open_heads(&serde_json::json!({"message": "Bad credentials"})),
-            None
-        );
     }
 
     #[test]

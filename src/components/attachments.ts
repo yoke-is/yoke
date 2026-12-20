@@ -8,24 +8,24 @@ import { openInlineSketch, discardSketch, draftInProgress, dropSketches, sketchI
 import { connectionsRunning } from "../stopSignal";
 import { closeX } from "./closeX";
 import { call, render, state } from "../app";
-import { adding, withAttachments, type Attachment } from "../attachLogic";
-import { blobToBase64 } from "../base64";
+import { adding, withAttachments, type Attachment, type DraftAttachment, type RoomPicture } from "../attachLogic";
+import { blobToBase64, PNG_URL, toBase64 } from "../base64";
 import { button, h } from "../dom";
 import type { Project } from "../logic";
 import type { UiError } from "../logic";
 import { CanvasIcon, iconButton } from "./icons";
+import { attachmentTile } from "./attachmentTile";
+import { isGuestIn, roleIn } from "../role";
+import { fitRoomImages, ROOM_PICTURES, TOO_MANY_PICTURES } from "../roomImage";
 
-const files = new Map<string, Attachment[]>();
+const files = new Map<string, DraftAttachment[]>();
 /** What the strip says besides the files: why something failed, or the Screen Recording card. */
 interface Note {
-  kind: "error" | "permission" | "denied";
+  kind: "error" | "denied";
   text: string;
 }
 const notes = new Map<string, Note>();
-const DENIED =
-  "macOS hasn't given Yoke Screen Recording, so the screenshot would show only your desktop picture. Turn Yoke on in System Settings, under Privacy & Security, Screen Recording, then reopen Yoke. If Yoke isn't in the list, click + and choose Yoke in Applications.";
-/** Once the person has read why screenshots need Screen Recording, it isn't explained again. */
-export const EXPLAINED_KEY = "yoke.screenshot.explained";
+const DENIED = "Turn on Screen Recording for Yoke, then reopen Yoke.";
 
 const attached = (id: string) => files.get(id) ?? [];
 
@@ -37,7 +37,7 @@ export function messageFor(id: string, text: string): Outgoing {
 
 export interface Outgoing {
   message: string;
-  sent: Attachment[];
+  sent: DraftAttachment[];
   /** The note showing when the message was built; one raised since stays. */
   note?: Note;
 }
@@ -57,10 +57,20 @@ export function dropAttachments(keep: Set<string>) {
 }
 
 /** Attach `path` to the project's next message; throws when it can't be. */
-async function attach(p: Project, path: string) {
+async function attach(p: Project, path: string, name?: string) {
   const a = await call<Attachment>("chat_attach", { id: p.id, path });
-  files.set(p.id, adding(attached(p.id), a));
+  keepAttachment(p, name ? { ...a, name } : a);
+}
+
+function keepAttachment(p: Project, attachment: DraftAttachment) {
+  files.set(p.id, adding(attached(p.id), attachment));
   notes.delete(p.id);
+  render();
+}
+
+function attachError(p: Project, error: unknown) {
+  const detail = (error as Partial<UiError> | null)?.message;
+  notes.set(p.id, { kind: "error", text: detail ? `Couldn't attach that: ${detail}` : "Couldn't attach that file." });
   render();
 }
 
@@ -68,9 +78,72 @@ async function add(p: Project, path: string) {
   try {
     await attach(p, path);
   } catch (e) {
-    notes.set(p.id, { kind: "error", text: `Couldn't attach that: ${(e as UiError).message}` });
+    attachError(p, e);
+  }
+}
+
+const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+
+/** A host gives their agents a readable path. An invited member sends the image in the room.
+ *  One paste at a time: an invited member's pictures are fitted again together on each. */
+let pasting = Promise.resolve();
+export function attachPngFiles(p: Project, picked: File[]): Promise<void> {
+  pasting = pasting.catch(() => {}).then(() => attachPngFilesNow(p, picked));
+  return pasting;
+}
+
+async function attachPngFilesNow(p: Project, picked: File[]) {
+  const guest = isGuestIn(p.id);
+  const stillInProject = () => state.projects.some(({ id }) => id === p.id) && isGuestIn(p.id) === guest;
+  let failed: { error: unknown } | undefined;
+  const added: RoomPicture[] = [];
+  for (const file of picked) {
+    if (!stillInProject()) return;
+    try {
+      // Match the native PNG save limit before copying bytes out of the browser.
+      if (file.size > 20 * 1024 * 1024) throw new Error("Screenshots can be up to 20 MB.");
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!PNG_SIGNATURE.every((byte, i) => bytes[i] === byte)) throw new Error("That screenshot isn't a readable PNG.");
+      if (!stillInProject()) return;
+      const png = toBase64(bytes);
+      const name = file.name || "Screenshot.png";
+      if (guest) added.push({ name, thumb: "", image: "", source: PNG_URL + png });
+      else {
+        const path = await call<string>("drawing_save", { png });
+        if (!stillInProject()) return;
+        await attach(p, path, name);
+      }
+    } catch (e) {
+      failed = { error: e };
+    }
+  }
+  if (added.length && stillInProject()) {
+    try {
+      await keepRoomPictures(p, added, stillInProject);
+    } catch (e) {
+      // One note at a time: a file that couldn't be read is named over the five-picture limit.
+      failed ??= { error: e };
+    }
+  }
+  if (failed && stillInProject()) attachError(p, failed.error);
+}
+
+/** Every picture goes in the one room message, so all of an invited member's, kept and `added`,
+ *  are fitted again to their share of it, once per paste. Past ROOM_PICTURES the rest are refused. */
+async function keepRoomPictures(p: Project, added: RoomPicture[], stillInProject: () => boolean) {
+  const kept = attached(p.id).filter((f): f is RoomPicture => f.path === undefined);
+  const taken = added.slice(0, Math.max(0, ROOM_PICTURES - kept.length));
+  const pictures = [...kept, ...taken];
+  if (taken.length) {
+    const fitted = await fitRoomImages(pictures.map((f) => f.source ?? f.image));
+    if (!stillInProject()) return;
+    const refit = new Map(pictures.map((f, i) => [f, { ...f, thumb: fitted[i], image: fitted[i] }]));
+    // One removed while fitting stays removed.
+    files.set(p.id, [...attached(p.id).map((f) => (f.path === undefined && refit.get(f)) || f), ...taken.map((f) => refit.get(f)!)]);
+    notes.delete(p.id);
     render();
   }
+  if (taken.length < added.length) throw new Error(TOO_MANY_PICTURES);
 }
 
 export async function attachFile(p: Project) {
@@ -83,28 +156,23 @@ export async function attachFile(p: Project) {
   for (const path of paths) await add(p, path);
 }
 
-/** Take a screenshot for `p`, first saying why macOS will ask for Screen Recording if it will. */
+/** Take a screenshot of any app for `p`. Without Screen Recording, macOS is asked for it (which
+ *  lists Yoke in System Settings) and nothing is captured: it would be only the desktop picture. */
+let capturing = false;
 export async function screenshot(p: Project) {
-  const access = await call<string>("screenshot_access").catch(() => "unavailable");
-  if (access === "not_granted" && !localStorage.getItem(EXPLAINED_KEY)) {
-    notes.set(p.id, {
-      kind: "permission",
-      text: "To take a screenshot, Yoke needs Screen Recording permission. macOS will ask you once; Yoke only captures the part of the screen you drag out, and only when you click this button.",
-    });
+  // One crosshair at a time: ⌘⇧2 or the button pressed again while dragging does nothing.
+  if (capturing) return;
+  capturing = true;
+  try {
+    const access = await call<string>("screenshot_access").catch(() => "unavailable");
+    if (access !== "not_granted") return await capture(p);
+    const asked = await call<string>("screenshot_request_access").catch(() => "not_granted");
+    if (asked !== "not_granted") return await capture(p);
+    notes.set(p.id, { kind: "denied", text: DENIED });
     render();
-    return;
+  } finally {
+    capturing = false;
   }
-  if (access === "not_granted") await askThenCapture(p);
-  else await capture(p);
-}
-
-/** Ask macOS for Screen Recording, which puts Yoke in System Settings' list; capture only with it. */
-async function askThenCapture(p: Project) {
-  const access = await call<string>("screenshot_request_access").catch(() => "not_granted");
-  if (access !== "not_granted") return capture(p);
-  // Without the permission the capture is only the desktop picture: don't take it.
-  notes.set(p.id, { kind: "denied", text: DENIED });
-  render();
 }
 
 async function capture(p: Project) {
@@ -116,7 +184,10 @@ async function capture(p: Project) {
   } catch (e) {
     const err = e as UiError;
     // Without the permission macOS hands back the desktop picture; the backend threw it away.
-    notes.set(p.id, err.kind === "screen-denied" ? { kind: "denied", text: DENIED } : { kind: "error", text: `Couldn't take a screenshot: ${err.message}` });
+    notes.set(
+      p.id,
+      err.kind === "screen-denied" ? { kind: "denied", text: DENIED } : { kind: "error", text: err.kind === "stopped" ? err.message : `Couldn't take a screenshot: ${err.message}` },
+    );
     render();
   }
 }
@@ -132,8 +203,8 @@ export function useCanvasAdapter(a: () => Promise<CanvasAdapter>) {
  *  already under way is kept and shown instead. True when the canvas is opening on `start` (the inline
  *  sketch reports a later failure to load in its own status line). */
 export async function draw(p: Project, start?: string): Promise<boolean> {
-  if(state.role !== "host") {
-    notes.set(p.id,{kind:"error",text:"Only the host can attach sketches."});render();return false;
+  if(roleIn(p.id) !== "host") {
+    notes.set(p.id,{kind:"error",text:"Only the project owner can attach sketches."});render();return false;
   }
   if (document.querySelector(".composer-wrap")) {
     // `image` is kept once attached, so a retry after the editable half failed attaches only that half.
@@ -156,7 +227,7 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
       changed: render,
       running: () => connectionsRunning(),
       attach: async (draft, png) => {
-        if(state.role !== "host")throw new Error("Only the host can attach sketches.");
+        if(roleIn(p.id) !== "host")throw new Error("Only the project owner can attach sketches.");
         const key = JSON.stringify(draft);
         if (frozen?.key !== key) frozen = { key, path: await call<string>("drawing_save", { png: await blobToBase64(png), scene: draft.scene }) };
         if (!connectionsRunning()) throw new Error("stopped");
@@ -164,6 +235,7 @@ export async function draw(p: Project, start?: string): Promise<boolean> {
         if (!connectionsRunning()) throw new Error("stopped");
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
         image.name = draft.note.trim() || "Sketch feedback";
+        image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
         files.set(p.id, adding(adding(attached(p.id), image), editable));
         notes.delete(p.id);
         render();
@@ -289,13 +361,13 @@ export function attachIcons(project: () => Project | null): HTMLButtonElement[] 
   ];
 }
 
-/** A guest's window attaches nothing: the host's files and screen aren't theirs to send. */
-export function syncAttachIcons(icons: HTMLElement[]) {
-  for (const b of icons) b.hidden = state.role === "guest";
+/** Only hosts use these desktop file, screenshot and canvas controls. */
+export function syncAttachIcons(icons: HTMLElement[], p: Project) {
+  for (const b of icons) b.hidden = isGuestIn(p.id);
 }
 
-/** What's attached to `p`'s next message, for inside the message box: a thumbnail for an image,
- *  a named chip for anything else. Null when nothing is. */
+/** What's attached to `p`'s next message, for inside the message box: a thumbnail for an image
+ *  or a PDF (its first page), which opens it large, and a named chip for anything else. Null when nothing is. */
 export function attachmentChips(p: Project): HTMLElement | null {
   const list = attached(p.id);
   if (!list.length) return null;
@@ -304,8 +376,8 @@ export function attachmentChips(p: Project): HTMLElement | null {
       files.set(p.id, attached(p.id).filter((x) => x !== f));
       render();
     }, "attach-x");
-    if (f.thumb) return h("span", { class: "attach-chip attach-image", title: f.path }, h("img", { class: "attach-thumb", src: f.thumb, alt: f.name }), remove);
-    return h("span", { class: "attach-chip", title: f.path }, h("span", { class: "attach-name" }, f.name), remove);
+    if (f.thumb) return attachmentTile({ project: p.id, name: f.name, picture: f.thumb, large: f.image, pdf: !!f.path && /\.pdf$/i.test(f.path), path: f.path, remove });
+    return h("span", { class: "attach-chip", title: f.path ?? f.name }, h("span", { class: "attach-name" }, f.name), remove);
   });
   return h("div", { class: "attach-strip" }, ...chips);
 }
@@ -321,30 +393,8 @@ export function attachmentNote(p: Project): HTMLElement | null {
       "div",
       { class: "attach-note permission", role: "status" },
       h("p", {}, note.text),
-      h(
-        "div",
-        { class: "attach-actions" },
-        button("Open System Settings", () => void call("screenshot_open_settings").catch(() => {}), "btn primary"),
-        button("Not now", () => (notes.delete(p.id), render()), "btn"),
-      ),
-    );
-  }
-  if (note?.kind === "permission") {
-    const go = () => {
-      localStorage.setItem(EXPLAINED_KEY, "1");
-      void askThenCapture(p);
-    };
-    noteEl = h(
-      "div",
-      { class: "attach-note permission", role: "status" },
-      h("p", {}, note.text),
-      h(
-        "div",
-        { class: "attach-actions" },
-        button("Continue", go, "btn primary"),
-        button("Open System Settings", () => void call("screenshot_open_settings").catch(() => {}), "btn"),
-        button("Not now", () => (notes.delete(p.id), render()), "btn"),
-      ),
+      button("Open System Settings", () => void call("screenshot_open_settings").catch(() => {}), "btn primary"),
+      iconButton(X, "Not now", () => (notes.delete(p.id), render()), "attach-x"),
     );
   }
   return noteEl;

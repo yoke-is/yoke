@@ -1,4 +1,5 @@
 import { call, render, state } from "./app";
+import { SOON } from "./renderSoon";
 import type { UiError } from "./logic";
 
 export interface Destination { id: string; name: string }
@@ -47,7 +48,7 @@ export async function refreshAvailability() {
   } catch (e) {
     if (mine === generation) availability.error = (e as UiError).message;
   } finally { reading = false; }
-  if (mine === generation && JSON.stringify([availability.value, availability.error]) !== shown) render();
+  if (mine === generation && JSON.stringify([availability.value, availability.error]) !== shown) render(SOON);
 }
 export async function availabilitySettings(away = false) {
   availability.open = !availability.open || away;

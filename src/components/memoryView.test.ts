@@ -26,7 +26,7 @@ vi.mock("../board", () => ({ openBead }));
 vi.mock("../app", () => ({
   call: vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
     calls.push([cmd, a]);
-    if (cmd === "memory_read") return structuredClone(memory);
+    if (cmd === "memory_read" || cmd === "room_memory") return structuredClone(memory);
     if (cmd === "allow_memory_agents") {
       if (allowFails) throw { kind: "failed", message: "Couldn't save Settings" };
       memory = { ...(memory as object), ask_agents: false };
@@ -66,9 +66,10 @@ vi.mock("../app", () => ({
     return null;
   }),
   render: vi.fn(),
+  loadProjects: vi.fn(),
   setMode: (m: unknown) => setMode(m),
   setView: (v: unknown) => setView(v),
-  state: { projects: [], role: "host" },
+  state: { projects: [], role: "host", selected: "p1", mode: { kind: "view" }, view: "memory" },
 }));
 
 const { focusMemory, memoryView, resetMemory, leaveMemory } = await import("./memoryView");
@@ -85,7 +86,8 @@ async function drawn(): Promise<HTMLElement> {
   return el;
 }
 
-afterEach(() => {
+afterEach(async () => {
+  (await import("./chatTaskPanel")).clearChatTask();
   resetMemory();
   forgetFails = false;
   holdFeedback = null;
@@ -96,6 +98,31 @@ afterEach(() => {
 });
 
 describe("the Memory view", () => {
+  it("never sends an invited Owner to a Settings switch that is the host's", async () => {
+    const { state } = await import("../app");
+    (state as { role: string }).role = "guest";
+    try {
+      // "off" and "no_key" describe this Mac's own Memory, which a room answer never carries.
+      for (const shown of [
+        { state: "off" },
+        { state: "no_key" },
+        { state: "ready", moments: [] },
+        { state: "error", message: "The host hasn't turned on Memory for this project." },
+      ]) {
+        resetMemory();
+        memory = shown;
+        const el = await drawn();
+        expect(calls.some(([cmd]) => cmd === "room_memory"), shown.state).toBe(true);
+        const note = el.querySelector(".mem-notice")?.textContent ?? "";
+        expect(note, shown.state).not.toContain("Settings");
+        expect([...el.querySelectorAll("button")].map((b) => b.textContent), shown.state).not.toContain("Open Settings");
+        if (shown.state === "error") expect(note).toBe("The host hasn't turned on Memory for this project.Try again");
+        else expect(note).toBe("");
+      }
+    } finally {
+      (state as { role: string }).role = "host";
+    }
+  });
   it("shows the credit pause while keeping previously found moments", async () => {
     memory = { state: "ready", moments: [moment("kept-credit", "memory", "Kept while paused", "person:Pat", 1000, "Pat")], notice: "AI Enabled is off on this Mac." };
     const el = await drawn();
@@ -103,21 +130,23 @@ describe("the Memory view", () => {
     expect(el.textContent).toContain("Kept while paused");
     expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Open Settings")).toBe(true);
   });
-  it("shows a saved memory's task and source chat as pills that jump across tabs", async () => {
+  it("opens a saved memory's task over Memory and jumps to its source message in Chat", async () => {
     const { chat } = await import("../chat");
+    const { chatTask } = await import("./chatTaskPanel");
     chat.threads.set("p1", [{ type: "sent", id: "m1", at: 1000, text: "Cap srch-44", to: "p1", label: "AD" }] as never);
     try {
       const el = await drawn();
       const row = el.querySelector('[data-id="mem:crawl-cap"]')!;
       const task = row.querySelector<HTMLButtonElement>(".bead-pill")!;
       expect(task.textContent).toContain("task-44");
+      setView.mockClear();
       task.click();
-      expect(setView).toHaveBeenLastCalledWith("board");
-      expect(openBead).toHaveBeenCalledWith("srch-44");
+      expect(chatTask(p.id)).toBe("srch-44");
+      expect(setView).not.toHaveBeenCalled();
       const epic = [...row.querySelectorAll<HTMLButtonElement>(".bead-pill")].find((pill) => pill.textContent?.includes("epic-41"))!;
       expect(epic).toBeDefined();
       epic.click();
-      expect(openBead).toHaveBeenLastCalledWith("srch-41");
+      expect(chatTask(p.id)).toBe("srch-41");
       const message = row.querySelector<HTMLButtonElement>(".msg-pill")!;
       expect(message.textContent).toBe("msg-m1");
       message.click();
@@ -202,7 +231,7 @@ describe("the Memory view", () => {
     try {
       const el = await drawn();
       const ask = el.querySelector<HTMLElement>('[aria-label="Agent conversations"]')!;
-      expect(ask.textContent).toContain("and their terminal sessions");
+      expect(ask.textContent).toContain("and their terminal sessions, with words that look like keys or tokens hidden first.");
       expect(ask.textContent).toContain("Until you allow it, Memory sends this project's chat as before, without those.");
       allowFails = true;
       [...ask.querySelectorAll("button")].find((b) => b.textContent === "Send agent conversations too")!.click();
@@ -222,7 +251,7 @@ describe("the Memory view", () => {
     memory = { state: "ready", moments: [], ask_transcripts: true };
     const el = await drawn();
     const ask = el.querySelector<HTMLElement>('[aria-label="Agent conversations"]')!;
-    expect(ask.textContent).toContain("terminal sessions");
+    expect(ask.textContent).toContain("terminal sessions to Sparkle, with words that look like keys or tokens hidden first.");
     expect(ask.textContent).toContain("Until you allow it, Memory sends this project's chat and agent conversations as before, without those.");
     [...ask.querySelectorAll("button")].find((b) => b.textContent === "Send terminal sessions too")!.click();
     await flush();
@@ -401,10 +430,34 @@ describe("the Memory view", () => {
     editor.querySelector("select")!.value = "0";
     [...editor.querySelectorAll("button")].find((b) => b.textContent === "Save")!.click();
     await flush();
-    expect(calls).toContainEqual(["memory_save", { id: "p1", key: "never-idle", text: "No agent is ever idle", priority: 0 }]);
+    expect(calls).toContainEqual(["memory_save", { id: "p1", provider: "beads", key: "never-idle", text: "No agent is ever idle", priority: 0 }]);
     const after = memoryView(p);
     expect(after.querySelector(".mem-edit")).toBeNull();
     expect(after.querySelector('.mem-history [data-id="mem:never-idle"]')!.textContent).toContain("P0");
+  });
+
+  it("waits for the local save and its reload before switching memory providers", async () => {
+    gated = [];
+    try {
+      focusMemory("never-idle");
+      const el = await drawn();
+      const editor = el.querySelector<HTMLElement>(".mem-edit")!;
+      editor.querySelector("textarea")!.value = "Updated locally";
+      [...editor.querySelectorAll("button")].find(b => b.textContent === "Save")!.click();
+      await flush();
+      [...el.querySelectorAll("button")].find(b => b.textContent === "Connect Memory Stack")!.click();
+      const dialog = document.querySelector("dialog.project-registry")!;
+      dialog.querySelector("input")!.value = "fixture";
+      dialog.querySelector<HTMLButtonElement>("button.primary")!.click();
+      await flush();
+      expect(calls.some(([c]) => c === "change_memory_provider")).toBe(false);
+      gated.shift()!();
+      await flush();
+      expect(calls.filter(([c]) => c === "change_memory_provider")).toEqual([
+        ["change_memory_provider", { id: "p1", provider: "beads", choice: { provider: "memorycloud", memorycloud: "fixture" } }],
+      ]);
+      expect(calls.map(([c]) => c).slice(-3)).toEqual(["memory_save", "memories_list", "change_memory_provider"]);
+    } finally { gated = null; }
   });
 
   it("keeps the last text saved when an earlier save of the same memory would finish after it", async () => {
@@ -678,6 +731,7 @@ it("keeps newer typing back to the original value while a save is pending", asyn
 describe("Memory map navigation", () => {
   it("refocuses from rows, routes destination pills, and closes the detail panel back to the project", async () => {
     const { chat } = await import("../chat");
+    const { chatTask } = await import("./chatTaskPanel");
     const { leaveMemory } = await import("./memoryView");
     const before = saved;
     saved = [{ key: "cap", text: "Cap srch-44", priority: 1, said: { by: "Pat", at: 1000, message: "source" } }];
@@ -694,9 +748,10 @@ describe("Memory map navigation", () => {
       el.querySelector<HTMLButtonElement>('[data-node="bead:srch-44"]')!.click();
       el = draw();
       expect(active(el)).toBe("bead:srch-44");
+      setView.mockClear();
       el.querySelector<HTMLButtonElement>('.mem-map-detail .bead-pill')!.click();
-      expect(setView).toHaveBeenLastCalledWith("board");
-      expect(openBead).toHaveBeenLastCalledWith("srch-44");
+      expect(chatTask(p.id)).toBe("srch-44");
+      expect(setView).not.toHaveBeenCalled();
       leaveMemory();
       el = await drawn();
       expect(active(el)).toBe("bead:srch-44");
@@ -810,13 +865,13 @@ describe("editing and deleting a saved memory from its card", () => {
       const el = await drawn();
       el.querySelector<HTMLButtonElement>('[aria-label="Delete mem:crawl-cap"]')!.click();
       await flush(); await flush();
-      expect(calls).toContainEqual(["memory_forget", { id: "p1", key: "crawl-cap" }]);
+      expect(calls).toContainEqual(["memory_forget", { id: "p1", provider: "beads", key: "crawl-cap" }]);
       let after = memoryView(p);
       expect(after.querySelector('[data-id="mem:crawl-cap"]')).toBeNull();
       expect(after.querySelector(".mem-deleted")?.textContent).toContain("Deleted mem:crawl-cap.");
       [...after.querySelectorAll<HTMLButtonElement>(".mem-deleted button")].find((b) => b.textContent === "Undo")!.click();
       await flush(); await flush();
-      expect(calls).toContainEqual(["memory_restore", { id: "p1", memory: before[0] }]);
+      expect(calls).toContainEqual(["memory_restore", { id: "p1", provider: "beads", memory: before[0] }]);
       after = memoryView(p);
       expect(after.querySelector(".mem-deleted")).toBeNull();
       expect(after.querySelector('[data-id="mem:crawl-cap"]')?.textContent).toContain("Lena Ortiz");

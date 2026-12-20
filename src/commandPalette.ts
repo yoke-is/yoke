@@ -3,64 +3,107 @@ import { call, select, selectedProject, setMode, setView, state } from "./app";
 import { agents } from "./agents";
 import { agentName, stateWord } from "./agentLogic";
 import { beadLabel, type Bead } from "./boardLogic";
-import { openBead } from "./board";
 import { h, button } from "./dom";
-import { PALETTE_SETTINGS, paletteMatches, type PaletteEntry } from "./commandPaletteLogic";
+import { Bot, CornerDownRight, Folder, Hash, Inbox, MessageSquare, MessagesSquare, Search, Settings, SquareCheck, User } from "lucide";
+import type { Icon } from "./components/icons";
+import { icon } from "./components/icons";
+import { byKind, messageMatches, PALETTE_SETTINGS, paletteMatches, snippet, type PaletteEntry } from "./commandPaletteLogic";
+import { chat } from "./chat";
+import { knownMentions, showInChat } from "./components/chatView";
+import { channelsOf, choose, hasChannels } from "./components/channelsPanel";
+import { openPerson } from "./components/directoryOpen";
+import { channelTag } from "./channelsLogic";
+import { personKey } from "./directoryLogic";
+import { shortDate } from "./mentionMenuLogic";
+import { isPersonMention } from "./peopleMentionLogic";
+import { openProjectTask } from "./components/chatTaskPanel";
 import { openDialog } from "./components/dialogs";
 import { openLive } from "./components/liveView";
+import { AGENT_CHAT_LOG_TITLE, openAgentChatLog } from "./components/agentChatLogPanel";
+import { hasAgentTalk, searchInbox, unreadCount } from "./components/inboxView";
+import { isRemoteAgent } from "./logic";
 import { openReport } from "./components/reportProblem";
 import { focusSettingsSection } from "./settings";
+import { featuresIn, roleIn } from "./role";
 
 interface Palette {
   el: HTMLElement; input: HTMLInputElement; list: HTMLElement; status: HTMLElement;
   entries: PaletteEntry[]; results: PaletteEntry[]; selected: number; returnTo: HTMLElement | null;
   pending: Set<string>; failed: Map<string, string>;
+  beforeActivate?: () => void;
 }
 let palette: Palette | null = null;
-const headings = { project: "Projects", task: "Tasks", agent: "Agents", setting: "Settings", action: "Actions" };
+const headings = { project: "Projects", task: "Tasks", person: "People", agent: "Agents", chat: "Chats", "agent-log": "Agent conversations", setting: "Settings", action: "Actions", inbox: "Inbox", message: "Messages" };
+/** Each kind's icon, as the @ menu draws its rows. */
+const icons: Record<keyof typeof headings, Icon> = {
+  project: Folder, task: SquareCheck, person: User, agent: Bot, chat: Hash, "agent-log": MessagesSquare,
+  setting: Settings, action: CornerDownRight, inbox: Inbox, message: MessageSquare,
+};
+/** The text each message result was found in, for its snippet. */
+const found = new Map<string, string>();
 
 function destinations(): PaletteEntry[] {
   const entries: PaletteEntry[] = [];
   for (const p of state.projects) {
     entries.push({ id: `project:${p.id}`, label: p.name, detail: `Project · ${p.kitchen.host === "local" ? "This Mac" : p.kitchen.host}`, keywords: `${p.subtitle ?? ""} ${p.folder}`, target: { kind: "project", project: p.id } });
     const st = state.status.get(p.id);
-    if (state.role === "host" && st && typeof st === "object" && "agents" in st) for (const a of st.agents) {
+    if (roleIn(p.id) === "host" && st && typeof st === "object" && "agents" in st) for (const a of st.agents) {
       entries.push({ id: `agent:${p.id}:${a.name}`, label: agentName(p, a, agents.aliases[p.id]), detail: `${p.name} · ${stateWord(a)}`, keywords: `${a.name} ${a.backend ?? ""}`, target: { kind: "agent", project: p.id, agent: a.name } });
+    }
+    // The log opens beside any view, so this reaches it from the Board or Library too.
+    if (!isRemoteAgent(p) && hasAgentTalk(p.id)) {
+      const n = unreadCount(p.id, "agents");
+      entries.push({ id: `agent-log:${p.id}`, label: p.name, detail: n ? `${AGENT_CHAT_LOG_TITLE} · ${n} new` : AGENT_CHAT_LOG_TITLE, keywords: "agent conversations agents talk", target: { kind: "agent-log", project: p.id } });
     }
   }
   const action = (id: string, label: string, detail = "Action", keywords = "") => entries.push({ id: `action:${id}`, label, detail, keywords, target: { kind: "action", action: id } });
   const p = selectedProject();
   if (p) {
+    // The open project's people and chats, as its @ menu offers them. A person's page is the host's.
+    if (roleIn(p.id) === "host") {
+      const seen = new Set<string>();
+      for (const m of knownMentions(p).filter(isPersonMention)) {
+        const key = personKey({ you: m.person.self, id: m.person.id, name: m.person.name });
+        if (seen.has(key)) continue;
+        seen.add(key);
+        entries.push({ id: `person:${p.id}:${key}`, label: m.label, detail: m.person.self ? "You" : p.name, keywords: `@${m.handle} people`, target: { kind: "person", project: p.id, person: key } });
+      }
+    }
+    if (hasChannels(p.id)) {
+      const now = Date.now();
+      for (const c of channelsOf(p.id).channels) entries.push({ id: `chat:${p.id}:${c.id}`, label: channelTag(c.name), detail: c.at ? `${p.name} · ${shortDate(c.at, now)}` : p.name, keywords: `${c.name} chat channel`, target: { kind: "chat", project: p.id, channel: c.id } });
+    }
     action("chat", "Open Chat", p.name); action("board", "Open Board", p.name, "tasks");
-    if (state.role === "host") action("memory", "Open Memory", p.name);
+    action("library", "Open Library", p.name, "files links recordings");
+    if (featuresIn(p.id).memory) action("memory", "Open Memory", p.name);
     action("message", "Focus message box", p.name, "compose send chat");
-    if (state.role === "host") {
-      action("add-agent", "Add agent…", p.name);
+    if (roleIn(p.id) === "host") {
+      action("add-agent", "Add agents…", p.name);
       if (state.relayUp) action("invite", "Invite people…", p.name);
     }
   }
   if (state.role === "host") {
     for (const [section, keywords] of PALETTE_SETTINGS) entries.push({ id: `setting:${section}`, label: section, detail: "Setting", keywords, target: { kind: "setting", section } });
-    action("settings", "Open Settings"); action("swarms", "Open Swarms"); action("add-project", "Add project…");
+    action("settings", "Open Settings"); action("add-project", "Add project…");
   }
   action("report", "Report a problem…", "Action", "help support");
   return entries;
 }
 
 /** Stable element outside the app's redraw root, so polling cannot replace the search field. */
-export function openCommandPalette() {
+export function openCommandPalette(beforeActivate?: () => void) {
   if (state.role === "fresh" || state.setup) return;
   if (palette) { closeCommandPalette(); return; }
   // A palette never stacks over another modal, where Escape could close both.
   if (document.querySelector('[aria-modal="true"]')) return;
-  const input = h("input", { role: "combobox", "aria-label": "Search commands", "aria-autocomplete": "list", "aria-expanded": "true", "aria-controls": "command-results", autocomplete: "off", spellcheck: "false", placeholder: "Jump to a project, task, agent or action…" });
+  const input = h("input", { role: "combobox", "aria-label": "Search commands", "aria-autocomplete": "list", "aria-expanded": "true", "aria-controls": "command-results", autocomplete: "off", spellcheck: "false", placeholder: "Search projects, people, agents, chats, tasks and messages…" });
   const list = h("div", { id: "command-results", class: "command-results", role: "listbox", "aria-label": "Destinations" });
   const status = h("p", { class: "command-status", role: "status" });
   const close = button("esc", () => closeCommandPalette(), "command-close"); close.setAttribute("aria-label", "Close command palette");
   const el = h("div", { class: "command-scrim" }, h("section", { class: "command-palette", role: "dialog", "aria-modal": "true", "aria-label": "Command palette" },
     h("div", { class: "command-search" }, input, close), list, status,
     h("footer", { class: "command-footer" }, h("span", {}, h("kbd", {}, "↑ ↓"), " navigate"), h("span", {}, h("kbd", {}, "↵"), " open"), h("span", {}, h("kbd", {}, "esc"), " close"))));
-  const current: Palette = { el, input, list, status, entries: destinations(), results: [], selected: 0, returnTo: document.activeElement instanceof HTMLElement ? document.activeElement : null, pending: new Set(state.projects.map((p) => p.id)), failed: new Map() };
+  const current: Palette = { el, input, list, status, entries: destinations(), results: [], selected: 0, returnTo: document.activeElement instanceof HTMLElement ? document.activeElement : null, pending: new Set(state.projects.map((p) => p.id)), failed: new Map(), beforeActivate };
   palette = current;
   input.addEventListener("input", () => { current.selected = 0; draw(current, false); });
   el.addEventListener("click", (e) => { if (e.target === el) closeCommandPalette(); });
@@ -100,22 +143,46 @@ export function closeCommandPalette(restore = true) {
 
 function draw(current: Palette, keepSelection = true) {
   const selectedId = keepSelection ? current.results[current.selected]?.id : undefined;
-  current.results = paletteMatches(current.entries, current.input.value);
+  current.results = [...byKind(paletteMatches(current.entries, current.input.value)), ...messageResults(current.input.value), ...inboxResult(current.input.value)];
   current.selected = Math.max(0, current.results.findIndex((e) => e.id === selectedId));
   current.list.replaceChildren();
   let group = "";
   let container = current.list;
   for (const [index, entry] of current.results.entries()) {
     const kind = entry.target.kind;
-    if (kind !== group) { container = h("div", { role: "group", "aria-label": headings[kind] }, h("h2", { role: "presentation" }, headings[kind])); current.list.append(container); group = kind; }
-    const row = button([h("span", { class: "command-option-label" }, entry.label), h("span", { class: "command-option-detail" }, entry.detail)], () => activate(entry), "command-option");
+    if (kind !== group) { container = h("div", { class: "command-group", role: "group", "aria-label": headings[kind] }, h("h2", { role: "presentation" }, headings[kind])); current.list.append(container); group = kind; }
+    const label = h("span", { class: "command-option-label" }, entry.label);
+    if (kind === "message") {
+      const cut = snippet(found.get(entry.id) ?? "", current.input.value);
+      label.append(h("span", { class: "command-snippet" }, cut.before, cut.match ? h("mark", {}, cut.match) : null, cut.after));
+    }
+    const row = button([icon(icons[kind], 15), h("span", { class: "command-option-text" }, label, h("span", { class: "command-option-detail" }, entry.detail))], () => activate(entry), "command-option");
+    // A name cut short on its one line is read in full on hover.
+    row.title = entry.detail ? `${entry.label}\n${entry.detail}` : entry.label;
     row.id = `command-result-${index}`; row.setAttribute("role", "option"); row.setAttribute("tabindex", "-1"); row.setAttribute("aria-selected", String(index === current.selected));
     row.addEventListener("pointermove", () => { current.selected = index; highlight(current); });
     container.append(row);
   }
   highlight(current);
-  current.status.textContent = [!current.results.length ? "No matching destinations." : "", current.pending.size ? "Loading tasks…" : "", current.failed.size ? `Tasks unavailable in ${[...current.failed.values()].join(", ")}.` : ""].filter(Boolean).join(" ");
+  current.status.textContent = [!current.results.some((e) => e.target.kind !== "inbox") ? "No matching destinations." : "", current.pending.size ? "Loading tasks…" : "", current.failed.size ? `Tasks unavailable in ${[...current.failed.values()].join(", ")}.` : ""].filter(Boolean).join(" ");
   current.status.hidden = !current.status.textContent;
+}
+/** A search typed here, run over everything in the Inbox: a guest's Mac has no Inbox. Last, so Enter
+ *  still opens the best match and ↑ from the top reaches it. */
+function inboxResult(query: string): PaletteEntry[] {
+  const q = query.trim();
+  if (!q || state.role === "guest") return [];
+  return [{ id: "inbox", label: `Search the Inbox for “${q}”`, detail: "Show all that match", target: { kind: "inbox", query: q } }];
+}
+/** Chat messages matching `query` in the threads this window holds: a guest's are its own rooms'. */
+function messageResults(query: string): PaletteEntry[] {
+  found.clear();
+  return messageMatches(state.projects, chat.threads, query).map((m) => {
+    const id = `message:${m.project}:${m.key}`;
+    found.set(id, m.text);
+    const p = state.projects.find((x) => x.id === m.project);
+    return { id, label: m.who, detail: p?.name ?? "", target: { kind: "message", project: m.project, key: m.key } };
+  });
 }
 function highlight(current: Palette) {
   const rows = current.list.querySelectorAll<HTMLElement>(".command-option");
@@ -125,28 +192,35 @@ function highlight(current: Palette) {
   else current.input.removeAttribute("aria-activedescendant");
 }
 function activate(entry: PaletteEntry) {
-  closeCommandPalette(false);
+  const returnTo = palette?.returnTo ?? null;
+  palette?.beforeActivate?.();
   const t = entry.target;
+  // A dialog opened from here gives focus back, when it closes, to where the palette would have.
+  closeCommandPalette(t.kind === "action" && (t.action === "add-agent" || t.action === "invite"));
   if (t.kind === "project") { select(t.project); setView("chat"); }
-  else if (t.kind === "task") { select(t.project); setView("board"); void openBead(t.task); }
+  else if (t.kind === "task") openProjectTask(t.project, t.task, returnTo);
+  else if (t.kind === "agent-log") { select(t.project); setMode({ kind: "view" }); openAgentChatLog(t.project); }
   else if (t.kind === "agent") { const p = state.projects.find((p) => p.id === t.project); if (p) { select(p.id); setView("chat"); openLive(p, t.agent); } }
+  else if (t.kind === "person") openPerson(t.project, t.person);
+  else if (t.kind === "chat") { select(t.project); setMode({ kind: "view" }); setView("chat"); choose(t.project, t.channel); }
   else if (t.kind === "setting") { setMode({ kind: "settings" }); focusSettingsSection(t.section); }
+  else if (t.kind === "message") { select(t.project); setMode({ kind: "view" }); showInChat(t.project, t.key); }
+  else if (t.kind === "inbox") searchInbox(t.query);
   else {
     const p = selectedProject();
-    if (["chat", "board", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "memory"); }
+    if (["chat", "board", "library", "memory"].includes(t.action)) { setMode({ kind: "view" }); setView(t.action as "chat" | "board" | "library" | "memory"); }
     else if (t.action === "settings") setMode({ kind: "settings" });
-    else if (t.action === "swarms") setMode({ kind: "kitchens" });
     else if (t.action === "add-project") setMode({ kind: "add" });
     else if (t.action === "report") openReport();
     else if (p && ["add-agent", "invite"].includes(t.action)) { setMode({ kind: "view" }); openDialog(t.action === "invite" ? "invite" : "bots", p.id); }
-    else if (p && t.action === "message") { setMode({ kind: "view" }); setView("chat"); document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")?.focus(); }
+    else if (p && t.action === "message") { setMode({ kind: "view" }); setView("chat"); document.querySelector<HTMLElement>(".composer-wrap .vc-text")?.focus(); }
   }
 }
 
-export function installCommandPalette() {
+export function installCommandPalette(beforeActivate?: () => void) {
   document.addEventListener("keydown", (e) => {
     if (e.isComposing) return;
-    if (e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopImmediatePropagation(); openCommandPalette(); return; }
+    if (e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); e.stopImmediatePropagation(); openCommandPalette(beforeActivate); return; }
     const current = palette; if (!current) return;
     if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); closeCommandPalette(); }
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -161,6 +235,11 @@ export function installCommandPalette() {
     }
   }, true);
 }
-export function commandPaletteButton() {
-  return button(["Search", h("kbd", {}, "⌘K")], () => openCommandPalette(), "add command-launch");
+/** A magnifier with its ⌘K hint, beside the logo. */
+export function commandPaletteButton(beforeActivate?: () => void) {
+  const b = button([icon(Search), h("kbd", { "aria-hidden": "true" }, "⌘K")], () => openCommandPalette(beforeActivate), "command-launch");
+  b.setAttribute("aria-label", "Search");
+  b.setAttribute("aria-keyshortcuts", "Meta+K");
+  b.title = "Search (⌘K)";
+  return b;
 }

@@ -3,9 +3,11 @@
 # open a Yoke window. An agent's run puts a window over the person's own Yoke on their
 # screen; check changes with tests, dev/mock.html in a headless browser, or CI instead.
 # Set YOKE_AGENT_MAY_OPEN_APP=1 in the agent's environment when a window is wanted.
-# Best-effort text matching of the usual spellings, not a sandbox. Splitting ignores
-# quotes, so a heredoc line or the text after a ; inside a string that starts like a
-# launch is refused too.
+# Best-effort text matching of the usual spellings, not a sandbox. A ; & | ( inside quotes on
+# one line doesn't start a command. Every newline does, and from a quoted -c or eval string, a
+# $( or backtick in double quotes, or a quote left open at a line's end, splitting ignores
+# quotes, so a heredoc line, or a line of multi-line quoted text, that starts like a launch
+# (or has one after a ;) is refused too.
 set -uo pipefail
 [ "${YOKE_AGENT_MAY_OPEN_APP:-}" = 1 ] && exit 0
 
@@ -30,6 +32,7 @@ patterns=(
   "${start}[^ ]*open +([^ ]+ +)*([^ ]*Yoke\.app|-a +[\"']?Yoke$end)"
 )
 cli='--bin[ =]yoke-[[:alnum:]-]+' # cargo run of a command-line check, before any --
+shell_c='(^| )(-[[:alpha:]]*c|eval) +$' # a quote opened here holds commands
 
 refuse() {
   echo "Refused: this would open a Yoke window on the screen of the person using this Mac." >&2
@@ -43,5 +46,30 @@ while IFS= read -r seg; do
     if [ "${patterns[$i]}" = "$cargo_run" ] && printf '%s\n' "${seg%% -- *}" | grep -Eq -- "$cli"; then continue; fi
     refuse
   done
-done < <(printf '%s\n' "$cmd" | tr ';&|(\n' '\n\n\n\n\n')
+done < <(printf '%s\n' "$cmd" | awk -v shc="$shell_c" '
+  # One segment per command: ; & | ( and a newline end one. Inside quotes they do not. Where the
+  # quotes cannot be trusted (a quoted string after a -c flag or eval, which is itself commands,
+  # a $( or backtick inside double quotes, or a quote still open at the end of a line), this line
+  # from there on and every later line split as if there were no quotes.
+  {
+    n = split($0, ch, ""); seg = ""; q = ""
+    for (i = 1; i <= n; i++) {
+      c = ch[i]
+      if (c == "\\" && !loose && q != "'\''") { seg = seg c ch[i + 1]; i++; continue }
+      if (q != "") {
+        if (q == "\"" && (c == "`" || (c == "(" && ch[i - 1] == "$"))) { loose = 1; q = ""; print seg; seg = ""; continue }
+        if (c == q) q = ""
+        seg = seg c; continue
+      }
+      if (!loose && (c == "\"" || c == "'\''")) {
+        if (seg ~ shc) loose = 1
+        else q = c
+        seg = seg c; continue
+      }
+      if (index(";&|(", c)) { print seg; seg = ""; continue }
+      seg = seg c
+    }
+    if (q != "") loose = 1
+    print seg
+  }')
 exit 0

@@ -185,3 +185,27 @@ it("sends one request for a double-click on Give it its own swarm or Undo", asyn
   await settle();
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "undo_project_action")).toHaveLength(1);
 });
+
+it("gives an earlier action its Undo back once a CLAUDE.md pointer is undone or closed", async () => {
+  const { teamLine } = await import("./team");
+  for (const [id, press, cmd] of [["ptr-undo", "Undo", "undo_project_action"], ["ptr-done", "Done", "dismiss_project_action"]] as const) {
+    const q = { ...d, id, name: id.toUpperCase() };
+    app.state.projects = [yoke, q];
+    const added = { ...action, id: `${id}-added`, project: id, summary: "Added it with its own swarm." };
+    const pointer = { ...action, id: `${id}-pointer`, project: id, kind: "claude_pointer", summary: "Wrote CLAUDE.md with one line, @AGENTS.md." };
+    let open: unknown = pointer;
+    app.call.mockImplementation((async (c: string) => {
+      if (c === cmd) {
+        open = added;
+        return { ...pointer, undone: c === "undo_project_action" };
+      }
+      return c === "last_project_action" ? open : null;
+    }) as never);
+    teamLine(q as never);
+    await settle();
+    [...teamLine(q as never)!.querySelectorAll("button")].find((b) => b.textContent === press)!.click();
+    await settle();
+    await settle();
+    expect(teamLine(q as never)?.textContent).toContain("Added it with its own swarm.");
+  }
+});

@@ -19,6 +19,7 @@ beforeEach(async () => {
     .setSubject("user_owner").setIssuer(env.CLERK_ISSUER).setExpirationTime("1h")
     .sign(await importPKCS8(env.TEST_JWT_PRIVATE, "RS256"));
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    expect(new Request(input, init).redirect).toBe("manual");
     const url = new URL(String(input));
     expect(url.origin).toBe("https://sparkle.test");
     seen.push({ path: url.pathname, method: init?.method ?? "GET", headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : null });
@@ -88,10 +89,10 @@ describe("Sparkle provisioning through the relay", () => {
     expect(seen).toHaveLength(0);
   });
 
-  it("treats a revoked device as removed and refuses other upstream deletion failures", async () => {
+  it.each([500, 307])("treats a revoked device as removed and refuses upstream HTTP %i", async (status) => {
     upstreamStatus = 404;
     expect((await call("/keys/key_device", "DELETE")).status).toBe(204);
-    upstreamStatus = 500;
+    upstreamStatus = status;
     expect((await call("/keys/key_device", "DELETE")).status).toBe(502);
   });
 

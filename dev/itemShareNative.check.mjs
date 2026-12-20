@@ -1,0 +1,66 @@
+// Invoked by the ignored native publisher test against local Wrangler and fake Clerk.
+import assert from 'node:assert/strict';
+import { mkdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium } from 'playwright-core';
+
+const [manifest, fixtureDir] = process.argv.slice(2);
+const { origin, publicLink, memberLink, expectedTask } = JSON.parse(await readFile(manifest, 'utf8'));
+const base = new URL(origin);
+assert.equal(base.protocol, 'http:');
+assert.equal(base.hostname, '127.0.0.1');
+for (const link of [publicLink, memberLink]) assert.equal(new URL(link).origin, origin);
+const { guest } = JSON.parse(await readFile(join(fixtureDir, 'browser.json'), 'utf8'));
+const output = process.env.YOKE_ITEM_SHARE_SCREENSHOTS;
+if (output) await mkdir(output, { recursive: true });
+
+const browser = await chromium.launch();
+try {
+  const context = await browser.newContext({ viewport: { width: 390, height: 820 } });
+  await context.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin) return route.continue();
+    if (url.origin !== 'https://fake-clerk.test' || !url.pathname.startsWith('/npm/')) return route.abort();
+    return route.fulfill({
+      contentType: 'application/javascript',
+      headers: { 'access-control-allow-origin': '*' },
+      body: `window.Clerk = {
+        load: async () => {},
+        user: {firstName: "Fixture"},
+        organization: {id: "org_fake"},
+        session: {id: "sess_fixture", getToken: async () => ${JSON.stringify(guest)}},
+        redirectWithAuth: async (url) => { location.href = url; }
+      };`,
+    });
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8_000);
+  if (expectedTask === null) {
+    for (const link of [publicLink, memberLink]) {
+      await page.goto(link);
+      await page.getByText('This shared item is unavailable.', { exact: false }).waitFor();
+      assert.equal(await page.locator('article:visible').count(), 0);
+    }
+    if (output) await page.screenshot({ path: join(output, 'revoked.png') });
+  } else {
+    await page.goto(publicLink);
+    await page.getByText(expectedTask, { exact: true }).waitFor();
+    assert.equal(await page.getByText('Members-only reply sample.', { exact: true }).count(), 0);
+    if (output) await page.screenshot({ path: join(output, expectedTask === 'Updated task sample.' ? 'refreshed.png' : 'public.png') });
+    await page.goto(memberLink);
+    const signIn = page.getByRole('link', { name: 'Sign in to Yoke', exact: true });
+    await signIn.waitFor();
+    assert.equal(await page.locator('article:visible').count(), 0);
+    const popup = context.waitForEvent('page');
+    await signIn.click();
+    const auth = await popup;
+    await auth.getByRole('button', { name: 'Continue', exact: true }).click();
+    await auth.waitForURL('**/token');
+    assert.equal(new URL(auth.url()).origin, origin);
+    await page.getByText('Members-only reply sample.', { exact: true }).waitFor();
+    assert.equal(await page.getByText(expectedTask, { exact: true }).count(), 0);
+    if (output) await page.screenshot({ path: join(output, 'members.png') });
+  }
+} finally {
+  await browser.close();
+}

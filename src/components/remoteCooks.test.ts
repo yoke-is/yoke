@@ -2,7 +2,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({
-  call: vi.fn(async (..._args: unknown[]): Promise<unknown> => null), render: vi.fn(), select: vi.fn(), setView: vi.fn(), setMode: vi.fn(), loadProjects: vi.fn(), removeProject: vi.fn(), showNotice: vi.fn(), refreshProject: vi.fn(),
+  call: vi.fn(async (..._args: unknown[]): Promise<unknown> => null), render: vi.fn(), select: vi.fn(), setView: vi.fn(), setMode: vi.fn(), loadProjects: vi.fn(), removeProject: vi.fn(), forgetMac: vi.fn(), showNotice: vi.fn(), refreshProject: vi.fn(), selectedProject: vi.fn(),
   state: { role: "host", selected: "local", projects: [] as unknown[], status: new Map<string, unknown>(), mode: { kind: "view" }, view: "chat", beads: new Map(), rooms: new Map() },
 }));
 const board = vi.hoisted(() => ({ openBead: vi.fn() }));
@@ -29,6 +29,7 @@ beforeEach(() => {
   app.state.role = "host"; app.state.selected = "local"; app.state.projects = [local, remote];
   app.state.status = new Map([["remote", { kitchen_id: "r", agents: structuredClone(cooks) }]]);
   app.select.mockImplementation((id: string) => { app.state.selected = id; });
+  app.selectedProject.mockImplementation(() => app.state.projects.find((p) => (p as { id: string }).id === app.state.selected));
   app.call.mockImplementation(async (cmd: unknown) => cmd === "agent_brief" ? brief : cmd === "beads_list" ? beads : null);
   document.body.replaceChildren();
 });
@@ -38,17 +39,27 @@ async function view(withFacts = true) {
     const { agents } = await import("../agents"); agents.briefs.set(remote.id, brief);
     const { noteBeads } = await import("../chat"); noteBeads(remote.id, beads as never);
   }
-  return (await import("./remoteAgents")).remoteGroup(local as never)!;
+  const { macRows } = await import("./remoteAgents");
+  const { h } = await import("../dom");
+  const { remoteAgentRow } = await import("./agentsPanel");
+  return h("ul", {}, ...macRows(local as never, remoteAgentRow));
 }
 
 it("lists every remote cook under its Mac with backend marks, live state and the correct task pill", async () => {
+  const { setOpen } = await import("../agentOpen");
+  for (const a of cooks.slice(1)) setOpen(remote.id, a.name, true);
   const el = await view();
-  const rows = [...el.querySelectorAll<HTMLElement>('.remote-cook')];
+  // The Mac's row, then its lead drawn as this Mac's lead is, with its agents nested under it.
+  expect(el.querySelector('.mac-head .name')?.textContent).toBe("Pool House iMac");
+  const lead = el.querySelector<HTMLElement>('.remote-cook[data-cook="sous"]')!;
+  expect([lead.querySelector('.name')?.textContent, lead.classList.contains('agent-child'), lead.querySelector('.kind')?.getAttribute('title')]).toEqual(["AP", false, expect.stringContaining("Claude")]);
+  const rows = [...el.querySelectorAll<HTMLElement>('.remote-cook.agent-child')];
   expect(rows.map((r) => r.querySelector('.name')?.textContent)).toEqual(["ph-1", "ph-2", "ph-3", "ph-4"]);
   expect(rows.map((r) => r.querySelector('.kind')?.getAttribute('title'))).toEqual(expect.arrayContaining([expect.stringContaining("Codex"), expect.stringContaining("Claude")]));
   expect(rows.map((r) => r.querySelector('.task-pill .pill-id')?.textContent)).toEqual(["task-ph1", "task-ph2", "task-ph3", "task-ph4"]);
   expect(rows[0].classList).toContain('mark-green');
-  expect(rows[2].querySelector('.now')?.textContent).toContain('idle');
+  // As in a local row, an idle agent's state is in its mark, not a line.
+  expect(rows[2].querySelector('.kind')?.getAttribute('title')).toContain('idle');
   expect(rows[3].querySelector('.now')?.textContent).toContain('permission prompt');
   expect(rows[3].classList).not.toContain('mark-green');
   let projectAtOpen = "";
@@ -59,13 +70,94 @@ it("lists every remote cook under its Mac with backend marks, live state and the
   expect(board.openBead).toHaveBeenCalledWith('yoke-ph1');
 });
 
+it("a remote cook is closed by default like a local one: its mark and its task's pill, and the caret opens it", async () => {
+  const el = await view();
+  const row = el.querySelector<HTMLElement>('.remote-cook[data-cook="ph-1"]')!;
+  const caret = row.querySelector<HTMLButtonElement>('.caret')!;
+  expect(caret.getAttribute('aria-expanded')).toBe('false');
+  // Closed on a task, the task's pill takes the place of its name and role.
+  expect(row.querySelector('.name, .role')).toBeNull();
+  expect(row.querySelector('.who > .task-pill .pill-id')?.textContent).toBe('task-ph1');
+  // A held agent's reason stays on a closed row.
+  expect(el.querySelector('.remote-cook[data-cook="ph-4"] .now')?.textContent).toContain('permission prompt');
+  caret.click();
+  const { isOpen } = await import("../agentOpen");
+  expect(isOpen(remote.id, "ph-1")).toBe(true);
+  const opened = (await view()).querySelector<HTMLElement>('.remote-cook[data-cook="ph-1"]')!;
+  expect(opened.querySelector('.caret')?.getAttribute('aria-expanded')).toBe('true');
+  expect(opened.querySelector('.task-pill .pill-id')?.textContent).toBe('task-ph1');
+});
+
+it("the host renames a remote cook in Yoke, kept by its Mac's project", async () => {
+  app.call.mockImplementation(async (cmd: unknown) => cmd === "agent_brief" ? brief : cmd === "beads_list" ? beads : cmd === "set_agent_alias" ? { projects: { [remote.id]: { "ph-1": "Builder" } } } : null);
+  // Like a local agent, it renames from its open row; closed, its whole pill opens it.
+  const { setOpen } = await import("../agentOpen");
+  setOpen(remote.id, "ph-1", true);
+  const el = await view();
+  document.body.append(el);
+  el.querySelector<HTMLButtonElement>('.remote-cook[data-cook="ph-1"] button.name')!.click();
+  // The box replaces the name at the next render.
+  document.body.replaceChildren(await view());
+  const input = document.querySelector<HTMLInputElement>('.remote-cook[data-cook="ph-1"] .agent-rename input')!;
+  expect(input.value).toBe('ph-1');
+  input.value = 'Builder';
+  input.form!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith('set_agent_alias', { id: remote.id, cook: 'ph-1', alias: 'Builder' }));
+  const again = await view();
+  expect(again.querySelector('.remote-cook[data-cook="ph-1"] .name .label')?.textContent).toBe('Builder');
+});
+
+it("an open remote cook shows its live screen and ⋯ actions; a closed one reads no screen", async () => {
+  const { setOpen } = await import("../agentOpen");
+  setOpen(remote.id, "ph-1", true);
+  const el = await view();
+  const open = el.querySelector<HTMLElement>('.remote-cook[data-cook="ph-1"]')!;
+  expect(open.querySelector('.peek .preview')).not.toBeNull();
+  expect(open.querySelector('.acts button')).not.toBeNull();
+  const closed = el.querySelector<HTMLElement>('.remote-cook[data-cook="ph-3"]')!;
+  expect(closed.querySelector('.preview')).toBeNull();
+  (await import("./agentPreview")).stopPreviews();
+});
+
+it("a remote cook's live screen opens over the project on screen, which stays selected", async () => {
+  const { setOpen } = await import("../agentOpen");
+  setOpen(remote.id, "ph-1", true);
+  const el = await view();
+  el.querySelector<HTMLButtonElement>('.remote-cook[data-cook="ph-1"] .peek')!.click();
+  expect([app.state.selected, app.select.mock.calls.length]).toEqual(["local", 0]);
+  const { closeLive, liveCook, liveOverlay } = await import("./liveView");
+  expect(liveOverlay()).not.toBeNull();
+  expect(liveCook()).toEqual({ project: remote.id, cook: "ph-1" });
+  // Its screen poll outlives vi.resetModules and would call app.call in later tests.
+  closeLive();
+  (await import("./agentPreview")).stopPreviews();
+});
+
+it("a remote cook's Instructions select its Mac's project first, so the dialog stays open", async () => {
+  const { setOpen } = await import("../agentOpen");
+  setOpen(remote.id, "ph-1", true);
+  (await view()).querySelector<HTMLButtonElement>('.remote-cook[data-cook="ph-1"] .acts button')!.click();
+  const menu = (await view()).querySelector<HTMLElement>('.remote-cook[data-cook="ph-1"]')!;
+  const item = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent === "Instructions")!;
+  item.click();
+  expect(app.state.selected).toBe(remote.id);
+  const { dialogOverlay } = await import("./dialogs");
+  expect(dialogOverlay()).not.toBeNull();
+  (await import("./agentPreview")).stopPreviews();
+});
+
+it("lists no remote cooks in someone else's project: they aren't its agents", async () => {
+  app.state.role = "guest";
+  expect((await view()).children).toHaveLength(0);
+});
+
 it("updates membership and states from a new bridge snapshot without showing stale cooks", async () => {
   await view();
   app.state.status.set(remote.id, { kitchen_id: "r", agents: [{ ...cooks[0] }, { ...cooks[1], state: "stopped" }] });
   const el = await view();
-  expect(el.querySelectorAll('.remote-cook')).toHaveLength(1);
-  expect(el.querySelector('.remote-cook .now')?.textContent).toContain('stopped');
-  expect(el.querySelector('.remote-cook')?.classList).not.toContain('mark-green');
+  expect(el.querySelectorAll('.remote-cook.agent-child')).toHaveLength(1);
+  expect(el.querySelector('.remote-cook.agent-child .kind')?.getAttribute('title')).toContain('stopped');
+  expect(el.querySelector('.remote-cook.agent-child')?.classList).not.toContain('mark-green');
 });
 
 it("shows checking and unreachable states instead of cached cook rows", async () => {
@@ -79,14 +171,19 @@ it("shows checking and unreachable states instead of cached cook rows", async ()
 });
 
 it("loads remote ticket and task facts through existing commands, while guests issue no host reads", async () => {
+  const { setOpen } = await import("../agentOpen");
+  for (const a of cooks.slice(1)) setOpen(remote.id, a.name, true);
   await view(false);
   await vi.waitFor(() => {
     expect(app.call).toHaveBeenCalledWith('agent_brief', { id: remote.id });
-    expect(app.call).toHaveBeenCalledWith('beads_list', { id: remote.id });
+    expect(app.call).toHaveBeenCalledWith('beads_list', { id: remote.id, known: '' });
   });
   expect((await view(false)).querySelectorAll('.task-pill')).toHaveLength(4);
   vi.resetModules(); app.call.mockClear(); app.state.role = 'guest';
   await view(false);
+  // Long enough for any poll an earlier test left running (the live screen's) to have fired.
+  const { PEEK_MS } = await import("./liveView");
+  await new Promise((r) => setTimeout(r, PEEK_MS + 200));
   expect(app.call).not.toHaveBeenCalled();
 });
 

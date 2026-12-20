@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { verifyToken, type ClerkEnv } from "./clerk";
 import { AUTH_TIMEOUT_MS, cleanName } from "./room";
+import { jsonWithin } from "./body";
 
 /** Unacked mail waits this long for its Mac, then the sender is told it expired. */
 export const MAIL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -76,7 +77,18 @@ export class Directory extends DurableObject<MailEnv> {
       CREATE TABLE IF NOT EXISTS macs (id TEXT PRIMARY KEY, name TEXT NOT NULL, sign_pub TEXT NOT NULL UNIQUE, box_pub TEXT NOT NULL, created INTEGER NOT NULL, revoked INTEGER);
       CREATE TABLE IF NOT EXISTS grants (grantee TEXT PRIMARY KEY, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS rooms (id TEXT PRIMARY KEY, org TEXT NOT NULL, kind TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS invite_emails (at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS listed (room TEXT PRIMARY KEY, at INTEGER NOT NULL);
     `);
+  }
+
+  /** Count one invite email this person sends at `now`, unless they already sent `perDay` in
+   *  the last day. Only the time is kept. */
+  async countInviteEmail(now: number, perDay: number): Promise<boolean> {
+    this.sql.exec("DELETE FROM invite_emails WHERE at <= ?", now - DAY_MS);
+    if (this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM invite_emails").one().n >= perDay) return false;
+    this.sql.exec("INSERT INTO invite_emails (at) VALUES (?)", now);
+    return true;
   }
 
   async enroll(owner: string, mac: Omit<MacRecord, "created" | "revoked">): Promise<{ id: string } | { error: string; status: number }> {
@@ -136,8 +148,46 @@ export class Directory extends DurableObject<MailEnv> {
     return true;
   }
 
+  /** Lists a room of this person's that was made before rooms were listed here. Nothing once they
+   * deleted their account: a room's listing can still be on its way when the deletion lands. */
+  async noteRoom(room: string, org: string): Promise<void> {
+    if (await this.accountDeleted()) return;
+    this.sql.exec("INSERT OR IGNORE INTO rooms (id, org, kind, created) VALUES (?, ?, 'project', ?)", room, org, Date.now());
+  }
+
+  /** Set when this person deletes their account. Their rooms check it before serving or taking a
+   * shared item, so it holds in rooms this directory doesn't list. */
+  async markDeleted(): Promise<void> {
+    await this.ctx.storage.put("account_deleted", true);
+    this.sql.exec("DELETE FROM listed");
+  }
+
+  async accountDeleted(): Promise<boolean> {
+    return (await this.ctx.storage.get("account_deleted")) === true;
+  }
+
   async releaseRoom(room: string): Promise<void> {
     this.sql.exec("DELETE FROM rooms WHERE id = ?", room);
+  }
+
+  /** Notes a project to ask when listing: one this person joined or, in an invited address's object
+   *  (`invitedAt`), one that address is invited to. It grants nothing: the room says who is let in. */
+  async noteProject(room: string): Promise<void> {
+    this.sql.exec("INSERT INTO listed (room, at) VALUES (?1, ?2) ON CONFLICT (room) DO UPDATE SET at = ?2", room, Date.now());
+  }
+
+  /** Drops a project whose room said no, unless it was noted again since it was read. */
+  async dropProject(room: string, at: number): Promise<void> {
+    this.sql.exec("DELETE FROM listed WHERE room = ? AND at = ?", room, at);
+  }
+
+  /** Drops a project whatever its note says, as a room does when the invite it noted has ended. */
+  async forgetProject(room: string): Promise<void> {
+    this.sql.exec("DELETE FROM listed WHERE room = ?", room);
+  }
+
+  async notedProjects(): Promise<{ room: string; at: number }[]> {
+    return this.sql.exec<{ room: string; at: number }>("SELECT room, at FROM listed ORDER BY at, rowid").toArray();
   }
 
   async rooms(): Promise<{ room: string; org: string; kind: string; created: number }[]> {
@@ -177,9 +227,14 @@ export class Mailbox extends DurableObject<MailEnv> {
   }
 
   // A probe for a Mac that was never enrolled must not create storage. A removed Mac has no owner.
+  // Asking the table itself, not sqlite_master, reads one row instead of the whole schema.
   private meta(k: string): string | undefined {
-    if (!this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'meta'").toArray().length) return undefined;
-    return this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = ?", k).toArray()[0]?.v;
+    try {
+      return this.sql.exec<{ v: string }>("SELECT v FROM meta WHERE k = ?", k).toArray()[0]?.v;
+    } catch (e) {
+      if (e instanceof Error && /no such table/i.test(e.message)) return undefined;
+      throw e;
+    }
   }
 
   async init(owner: string, mac: string, signPub: string): Promise<boolean> {
@@ -391,7 +446,9 @@ export async function mail(request: Request, env: MailEnv, path: string): Promis
   const dir = env.DIRECTORY.get(env.DIRECTORY.idFromName(user));
 
   if (path === "/macs" && method === "POST") {
-    const b = await request.json<Record<string, unknown>>().catch(() => null);
+    const readB = await jsonWithin<Record<string, unknown>>(request);
+    if (readB instanceof Response) return readB;
+    const b = readB.body;
     if (!isKey(b?.sign_pub) || !isKey(b.box_pub)) return error("bad_key", 400);
     const name = typeof b.name === "string" ? cleanName(b.name) : "";
     if (!name) return error("bad_name", 400);
@@ -413,7 +470,9 @@ export async function mail(request: Request, env: MailEnv, path: string): Promis
 
   if (path === "/grants" && method === "GET") return json({ grants: await dir.grants() });
   if (path === "/grants" && method === "POST") {
-    const b = await request.json<Record<string, unknown>>().catch(() => null);
+    const readB = await jsonWithin<Record<string, unknown>>(request);
+    if (readB instanceof Response) return readB;
+    const b = readB.body;
     const days = b?.days ?? 30;
     if (typeof b?.grantee !== "string" || !/^user_\w+$/.test(b.grantee) || b.grantee === user) return error("bad_grantee", 400);
     if (!Number.isSafeInteger(days) || (days as number) < 1 || (days as number) > GRANT_DAYS_MAX) return error("bad_days", 400);

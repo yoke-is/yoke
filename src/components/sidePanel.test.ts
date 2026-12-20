@@ -31,6 +31,15 @@ it("closes with the X at the top right, and the newest panel closes on Escape's 
   expect(closeSidePanel()).toBe(false);
 });
 
+it("leaves a newer panel under an inert ancestor open when Escape closes the visible panel", () => {
+  const visible = mount();
+  const covered = mount();
+  covered.panel.parentElement!.setAttribute("inert", "");
+  expect(closeSidePanel()).toBe(true);
+  expect(visible.onClose).toHaveBeenCalledOnce();
+  expect(covered.onClose).not.toHaveBeenCalled();
+});
+
 it("keeps resizing the panel on screen when a redraw replaces it mid-drag", () => {
   const { edge } = mount();
   edge.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX: 700, bubbles: true }));

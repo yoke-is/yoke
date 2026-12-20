@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Yoke uses the microphone so you can talk to your agents. Speech is transcribed on this Mac; audio never leaves it.</string>
+  <string>Yoke uses the microphone so you can talk to your agents and record audio for a project's Library. Speech is transcribed on this Mac. A recording you save is kept on the Mac that hosts the project, and people with access to a shared project can listen to it.</string>
 </dict>
 </plist>

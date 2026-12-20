@@ -80,6 +80,7 @@ fn main() {
                 file,
                 is_final,
                 text,
+                from,
                 ..
             } = e
             {
@@ -87,7 +88,8 @@ fn main() {
                     continue;
                 }
                 println!(
-                    "[{label} after {}s, {file}{}]\n{text}\n",
+                    "[{} after {}s, {file}{}]\n{text}\n",
+                    from.as_deref().unwrap_or(label),
                     start.elapsed().as_secs(),
                     if *is_final { "" } else { ", progress" }
                 );

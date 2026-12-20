@@ -6,6 +6,8 @@ const app = vi.hoisted(() => {
   return { call: vi.fn(), render: vi.fn(), state, statusWriter: (id: string) => (st: unknown) => state.status.set(id, st) };
 });
 vi.mock("./app", () => app);
+const room = vi.hoisted(() => ({ waitingToJoin: vi.fn((): { name: string }[] => []), askingToJoin: vi.fn((): string[] => []) }));
+vi.mock("./room", () => room);
 
 const { BEADS_EVERY, LIGHT_MS, lightOf, startLights } = await import("./statusLights");
 const { prompts, waitingAgents } = await import("./agentPrompts");
@@ -95,6 +97,20 @@ describe("status lights", () => {
     await vi.advanceTimersByTimeAsync(LIGHT_MS * 2);
     expect(app.state.status.get("p")).toMatchObject({ kind: "timeout" });
     expect(lightOf(p)).toEqual({ color: "red", why: "2 items need you" });
+  });
+
+  it("turns red, by name, while someone waits for the host to let them in", () => {
+    const p = app.state.projects[0] as never;
+    app.state.status.set("p", busy);
+    room.waitingToJoin.mockReturnValueOnce([{ name: "Wren Ito" }]);
+    expect(lightOf(p)).toEqual({ color: "red", why: "Wren Ito is waiting on you" });
+  });
+
+  it("turns red, by name, while someone who asked to join from a shared item waits for an answer", () => {
+    const p = app.state.projects[0] as never;
+    app.state.status.set("p", busy);
+    room.askingToJoin.mockReturnValueOnce(["Lena Fischer"]);
+    expect(lightOf(p)).toEqual({ color: "red", why: "Lena Fischer is waiting on you" });
   });
 
   it("replaces stale remote agents when their swarm stops answering", async () => {
@@ -193,7 +209,7 @@ describe("status lights", () => {
     vi.useFakeTimers();
     const p = app.state.projects[0] as never;
     app.state.status.set("p", busy);
-    const task = (id: string, status: string, labels: string[] = []) => ({ id, title: id, description: "", status, issue_type: "task", priority: 2, assignee: null, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
+    const task = (id: string, status: string, labels: string[] = []) => ({ id, title: id, description: "", status, issue_type: "task", priority: 2, assignee: status === "in_progress" ? "a" : null, labels, parent: null, dependencies: [], created_at: null, updated_at: null, closed_at: null });
     let beads: unknown[] = [];
     answer(Array.from({ length: 40 }, () => () => Promise.resolve(busy)), () => beads);
     startLights();

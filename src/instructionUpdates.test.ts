@@ -20,11 +20,11 @@ const update = (n: number, over: Partial<InstructionUpdate> = {}): InstructionUp
 describe("Settings > Agents: recommended updates", () => {
   it("shows missing-key setup even before any recommendations exist", async () => {
     const call = vi.fn(async (cmd: string) => cmd === "instruction_scan_status"
-      ? { state: "missing-key", message: "The weekly scan needs an Exa API key in your Yoke vault." } : []);
+      ? { state: "missing-key", message: "The weekly scan needs an Exa API key." } : []);
     const el = instructionUpdatesSection(call as never, () => {});
     await flush();
     expect(el.hidden).toBe(false);
-    expect(el.textContent).toContain("The weekly scan needs an Exa API key in your Yoke vault.");
+    expect(el.textContent).toContain("The weekly scan needs an Exa API key.");
     expect(call).toHaveBeenCalledWith("instruction_scan_status");
   });
 
@@ -101,6 +101,7 @@ describe("Settings > Agents: recommended updates", () => {
     await flush();
     expect(el.textContent).toContain("exactly once anymore");
     expect(button(el, "Accept update 1")!.disabled).toBe(false);
+    expect(button(el, "Accept update 1")!.closest("details")!.open).toBe(true);
     expect(changed).not.toHaveBeenCalled();
   });
 
@@ -125,12 +126,11 @@ describe("Settings > Agents: recommended updates", () => {
   });
 });
 
-it("shows a proposal's text whenever its Accept control is revealed", async () => {
-  const el = instructionUpdatesSection(vi.fn(async () => [update(1)]) as never, () => {});
+it.each(["pending", "accepted", "skipped"] as const)("keeps %s proposals reviewable, with pending actions expanded", async (state) => {
+  const el = instructionUpdatesSection(vi.fn(async () => [update(1, { state })]) as never, () => {});
   await flush();
-  const accept = button(el, "Accept update 1")!;
-  const disclosure = accept.closest("details")!;
-  expect(disclosure).not.toBeNull();
-  expect(disclosure.open).toBe(false);
+  const disclosure = el.querySelector<HTMLDetailsElement>("li details")!;
+  expect(disclosure.open).toBe(state === "pending");
   expect(disclosure.querySelector("blockquote")?.textContent).toBe("Text 1.");
+  expect(button(el, state === "pending" ? "Accept update 1" : "Undo update 1")?.closest("details")).toBe(disclosure);
 });

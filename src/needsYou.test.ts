@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { columnOf, unblockPlan } from "./boardLogic";
 import { boardView, openBead, stopBoard } from "./board";
 import { hostTask } from "./boardTestFixtures";
-const task = (over = {}) => ({...hostTask,status:'in_progress',labels:['needs-you'],...over});
+const task = (over = {}) => ({...hostTask,status:'in_progress',assignee:'eng1',labels:['needs-you'],...over});
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 it("adding and removing needs-you moves between Blocked and the underlying lane", () => {
   const b=task(); const byId=new Map([[b.id,b]]);
@@ -21,7 +21,7 @@ it("shows Needs you only in Blocked and explains the request in plain words", as
   await vi.waitFor(()=>expect(el.querySelector('.unblock h3')?.textContent).toBe('Needs you'));
   expect(el.querySelector('.unblock')?.textContent).toContain('Ask the Concierge to explain these technical terms');
   expect(el.querySelector('.comment')?.textContent).toContain('org_id and kid with a capture');
-  expect(el.querySelector('.how')?.textContent).toContain('Approve sharing org_id');
+  expect(el.querySelector('.needs-you-action .how')?.textContent).toContain('Approve sharing org_id');
   expect(el.querySelector('.approve')).not.toBeNull();
 });
 

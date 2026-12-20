@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["../hosting/src", "src/hostingCheck.ts"]
+}

@@ -6,10 +6,12 @@ export interface ProjectAction {
   id: string;
   at: number;
   project: string;
-  kind: "added" | "own_team";
+  kind: "added" | "own_team" | "claude_pointer";
   summary: string;
   before?: KitchenRef;
   after: KitchenRef;
+  /** The file it wrote, for an action that wrote one. */
+  file?: string;
   undone: boolean;
   dismissed?: boolean;
 }
@@ -17,6 +19,7 @@ export interface ProjectAction {
 /** What Undo will do, so the person knows before pressing it. */
 export function undoHint(a: ProjectAction, projects: Project[]): string {
   if (a.kind === "added") return "Undo removes it from Yoke. Its folder, swarm and beads stay.";
+  if (a.kind === "claude_pointer") return "Undo deletes that CLAUDE.md while it still holds just that line.";
   const was = projects.find((x) => x.id !== a.project && a.before && x.kitchen.host === a.before.host && x.kitchen.name === a.before.name);
   return `Undo moves it back to ${was?.name ?? a.before?.name ?? "the shared"}'s Concierge. The new one keeps running.`;
 }
@@ -26,3 +29,11 @@ export function sharingNote(a: ProjectAction, projects: Project[]): string {
   const was = projects.find((x) => x.id !== a.project && a.before && x.kitchen.host === a.before.host && x.kitchen.name === a.before.name);
   return `Shares ${was?.name ?? a.before?.name ?? "another project"}'s swarm.`;
 }
+
+/** Add agent's offer, for a Claude agent in a project whose folder has AGENTS.md and no CLAUDE.md. */
+export const CLAUDE_POINTER = {
+  why: "Claude agents read CLAUDE.md, not AGENTS.md, and this project's folder has only AGENTS.md.",
+  button: "Point CLAUDE.md at AGENTS.md",
+  busy: "Writing…",
+  done: "Wrote CLAUDE.md with one line, @AGENTS.md. Undo is at the top of the project's chat.",
+};

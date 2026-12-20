@@ -7,13 +7,22 @@ const call = vi.fn(async (cmd: string, a?: unknown) => {
   if (cmd === "app_version") return "0.2.0";
   if (cmd === "update_schedule") return { e2e_restart_ms: null };
   if (cmd === "whats_new") return backend.whats_new(a as { again: boolean });
-  if (cmd === "update_check") return { kind: "up-to-date" };
+  if (cmd === "update_check") return checkOutcome;
   return null;
 });
+let checkOutcome: unknown = { kind: "up-to-date" };
 vi.mock("../app", () => ({ call, render: vi.fn() }));
 const reviewAutonomyAfterUpdate = vi.fn();
 vi.mock("./autonomyReview", () => ({ reviewAutonomyAfterUpdate }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+
+/** Click the account menu's item named `label`. */
+function pick(items: HTMLElement[], label: string) {
+  const all = items.flatMap((el) => [el, ...el.querySelectorAll<HTMLElement>("button")]);
+  const b = all.find((el) => el.tagName === "BUTTON" && el.textContent === label);
+  if (!b) throw new Error(`no ${label} in ${all.map((el) => el.textContent).join(" | ")}`);
+  b.click();
+}
 
 async function launch() {
   const mod = await import("./versionLabel");
@@ -29,6 +38,7 @@ describe("what's new", () => {
     call.mockClear();
     reviewAutonomyAfterUpdate.mockClear();
     backend = { whats_new: ({ again }) => (again ? notes : null) };
+    checkOutcome = { kind: "up-to-date" };
   });
 
   it("shows nothing at launch when the backend has nothing new", async () => {
@@ -68,11 +78,11 @@ describe("what's new", () => {
 
   it("builds the dialog afresh after it was closed", async () => {
     backend.whats_new = () => ({ ...notes });
-    const { whatsNewModal, versionLabel } = await launch();
+    const { whatsNewModal, updateMenuItems } = await launch();
     const first = whatsNewModal()!;
     first.querySelector<HTMLElement>("[aria-label=Close]")!.click();
     expect(whatsNewModal()).toBeNull();
-    (versionLabel()!.querySelector("button.version") as HTMLElement).click();
+    pick(updateMenuItems(() => {}), "What's new in 0.2.0");
     await vi.waitFor(() => expect(whatsNewModal()).not.toBeNull());
     expect(whatsNewModal()).not.toBe(first);
   });
@@ -107,18 +117,69 @@ describe("what's new", () => {
     expect(again.whatsNewModal()).toBeNull();
   });
 
-  it("the version label reopens this version's notes and still checks for an update", async () => {
-    const { whatsNewModal, versionLabel } = await launch();
+  it("the menu's What's new reopens this version's notes and closes the menu", async () => {
+    const { whatsNewModal, updateMenuItems } = await launch();
     expect(whatsNewModal()).toBeNull();
-    (versionLabel()!.querySelector("button.version") as HTMLElement).click();
+    const close = vi.fn();
+    pick(updateMenuItems(close), "What's new in 0.2.0");
     await vi.waitFor(() => expect(whatsNewModal()).not.toBeNull());
     expect(call).toHaveBeenCalledWith("whats_new", { again: true });
-    expect(call).toHaveBeenCalledWith("update_check");
+    expect(close).toHaveBeenCalled();
+  });
+
+  it("shows the version, and Check for updates answers beside it with the menu still open", async () => {
+    const { updateMenuItems } = await launch();
+    const close = vi.fn();
+    const items = updateMenuItems(close);
+    expect(items[0].textContent).toBe("Yoke v0.2.0");
+    pick(items, "Check for updates");
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith("update_check"));
+    await vi.waitFor(() => expect(updateMenuItems(close)[0].textContent).toBe("Yoke v0.2.0Up to date"));
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("offers Update now in place of Check for updates once an update is ready", async () => {
+    checkOutcome = { kind: "ready", version: "0.3.0" };
+    const m = await launch();
+    pick(m.updateMenuItems(() => {}), "Check for updates");
+    await vi.waitFor(() => expect(m.updateReady()).toBe(true));
+    const items = m.updateMenuItems(() => {});
+    expect(items[0].textContent).toBe("Yoke v0.2.0Update ready");
+    expect(items.map((el) => el.textContent)).not.toContain("Check for updates");
+    pick(items, "Update now");
+    expect(call).toHaveBeenCalledWith("update_restart");
+  });
+
+  it("keys Check for updates and Update now alike, so focus stays on that place when one becomes the other", async () => {
+    checkOutcome = { kind: "ready", version: "0.3.0" };
+    const m = await launch();
+    const key = (label: string) => m.updateMenuItems(() => {}).find((el) => el.textContent === label)?.dataset.focusKey;
+    const before = key("Check for updates");
+    pick(m.updateMenuItems(() => {}), "Check for updates");
+    await vi.waitFor(() => expect(m.updateReady()).toBe(true));
+    expect(before).toBe("account-menu:update");
+    expect(key("Update now")).toBe(before);
+  });
+
+  it("Install updates automatically is a checkbox kept across launches", async () => {
+    const kept = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) });
+    const m = await launch();
+    const box = () => m.updateMenuItems(() => {}).find((el) => el.getAttribute("role") === "menuitemcheckbox")!;
+    expect(box().textContent).toBe("Install updates automatically");
+    expect(box().getAttribute("aria-checked")).toBe("false");
+    box().click();
+    expect(box().getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.getItem("yoke.update.auto-restart")).toBe("true");
+    vi.resetModules();
+    const again = await launch();
+    expect(again.updateMenuItems(() => {}).find((el) => el.getAttribute("role") === "menuitemcheckbox")!.getAttribute("aria-checked")).toBe("true");
+    vi.unstubAllGlobals();
   });
 
   it("offers the autonomy review only when What's new opens by itself after an update", async () => {
     const quiet = await launch();
-    (quiet.versionLabel()!.querySelector("button.version") as HTMLElement).click();
+    pick(quiet.updateMenuItems(() => {}), "What's new in 0.2.0");
     await vi.waitFor(() => expect(quiet.whatsNewModal()).not.toBeNull());
     expect(reviewAutonomyAfterUpdate).not.toHaveBeenCalled();
 

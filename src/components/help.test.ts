@@ -59,11 +59,11 @@ describe("@help in chat", () => {
     app.state.status = new Map([["p", sous]]);
   });
 
-  it("the sidebar's Help link posts @help as the user and Help answers 'How can I help?'", async () => {
+  it("the account menu's Help posts @help as the user and Help answers 'How can I help?'", async () => {
     const m = await load();
     m.chat.threads.set("p", []);
-    const { helpLink } = await import("./helpCard");
-    helpLink().click();
+    const { openHelp } = await import("./helpCard");
+    openHelp();
     await vi.waitFor(() => expect(recorded()).toHaveLength(2));
     expect(recorded().map((e) => [e.role, e.from, e.text])).toEqual([["me", "me", "@help"], ["bot", "Help", "How can I help?"]]);
     const el = m.draw();
@@ -76,11 +76,11 @@ describe("@help in chat", () => {
     expect(m.report.reportModal()).toBeNull();
   });
 
-  it("the Help link brings the chat into view from the board or a form", async () => {
+  it("Help brings the chat into view from the board or a form", async () => {
     const m = await load();
     m.chat.threads.set("p", []);
-    const { helpLink } = await import("./helpCard");
-    helpLink().click();
+    const { openHelp } = await import("./helpCard");
+    openHelp();
     expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
     expect(app.setView).toHaveBeenCalledWith("chat");
   });

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { mapGraph, plexLayout, thoughtTitle, routeUpperLink, visit, type MemoryNavigation } from "./memoryMapLogic";
+import { mapGraph, placeTag, plexLayout, thoughtTitle, routeUpperLink, visit, type MemoryNavigation } from "./memoryMapLogic";
 import { savedItems } from "./memoryLogic";
 import type { Bead } from "./boardLogic";
 
@@ -119,4 +119,75 @@ it("routes upper links in measured gutters on both sides, including a narrow gap
   const wide = { ...source, right: 470 };
   expect(routeUpperLink(wide, right, [right, rightChild], { x: 0, y: 0 })!.tagX).toBe(475);
   expect(routeUpperLink(source, { ...right, top: 290, bottom: 314 }, [right], { x: 0, y: 0 })).toBeNull();
+});
+
+// Titles as a 1000px window lays out the whole project: Rules, Memories and Decisions columns
+// with long titles, and the project below.
+const project = { left: 338, right: 414, top: 288, bottom: 312 };
+const rules = [{ left: 100, right: 160, top: 112, bottom: 134 }, { left: 66, right: 196, top: 140, bottom: 160 }, { left: 66, right: 196, top: 220, bottom: 240 }];
+const memories = [{ left: 330, right: 422, top: 80, bottom: 102 }, { left: 268, right: 484, top: 108, bottom: 128 }, { left: 268, right: 484, top: 190, bottom: 210 }];
+const decisions = [{ left: 570, right: 670, top: 112, bottom: 134 }, { left: 516, right: 724, top: 166, bottom: 186 }];
+const all = [project, ...rules, ...memories, ...decisions];
+const runX = (route: ReturnType<typeof routeUpperLink>) => route!.segments[0][0];
+
+it("keeps an upper link's run out of the next column and apart from its neighbour's run", () => {
+  const toRules = runX(routeUpperLink(project, rules[0], all, { x: 0, y: 0 }));
+  const toMemories = runX(routeUpperLink(project, memories[0], all, { x: 0, y: 0 }));
+  const toDecisions = runX(routeUpperLink(project, decisions[0], all, { x: 0, y: 0 }));
+  // Rules and Memories share the gutter between their columns, each in its own third.
+  expect(toRules).toBeGreaterThan(196);
+  expect(toMemories).toBeLessThan(268);
+  expect(toMemories - toRules).toBeGreaterThanOrEqual(20);
+  // Every link into a column takes the same run, wherever its title is in the column.
+  expect(runX(routeUpperLink(project, rules[2], all, { x: 0, y: 0 }))).toBe(toRules);
+  expect(runX(routeUpperLink(project, memories[2], all, { x: 0, y: 0 }))).toBe(toMemories);
+  expect(runX(routeUpperLink(project, decisions[1], all, { x: 0, y: 0 }))).toBe(toDecisions);
+  // The Decisions run passes beside the Memories titles, not through them.
+  expect(toDecisions).toBeGreaterThan(484);
+  expect(toDecisions).toBeLessThan(516);
+});
+
+it("keeps a run between its column and a title close beside it", () => {
+  const right = { left: 500, right: 580, top: 100, bottom: 124 };
+  const child = { left: 480, right: 600, top: 140, bottom: 164 };
+  const abutting = { left: 400, right: 480, top: 140, bottom: 164 };
+  const source = { left: 300, right: 380, top: 300, bottom: 324 };
+  // Touching: the run follows the shared edge, never inside the title.
+  expect(runX(routeUpperLink(source, right, [right, child, abutting], { x: 0, y: 0 }))).toBe(480);
+  // A narrow gutter: its middle.
+  expect(runX(routeUpperLink(source, right, [right, child, { ...abutting, right: 472 }], { x: 0, y: 0 }))).toBe(476);
+  // Wide enough for thirds: the third nearest the column, at least 6px from it.
+  expect(runX(routeUpperLink(source, right, [right, child, { ...abutting, right: 468 }], { x: 0, y: 0 }))).toBe(474);
+  expect(runX(routeUpperLink(source, right, [right, child, { ...abutting, right: 450 }], { x: 0, y: 0 }))).toBe(470);
+  // The same on a run after its column, to the source's left.
+  const left = { left: 100, right: 180, top: 100, bottom: 124 };
+  const leftChild = { left: 80, right: 200, top: 140, bottom: 164 };
+  const near = { left: 200, right: 280, top: 140, bottom: 164 };
+  expect(runX(routeUpperLink(source, left, [left, leftChild, near], { x: 0, y: 0 }))).toBe(200);
+  expect(runX(routeUpperLink(source, left, [left, leftChild, { ...near, left: 208 }], { x: 0, y: 0 }))).toBe(204);
+  expect(runX(routeUpperLink(source, left, [left, leftChild, { ...near, left: 230 }], { x: 0, y: 0 }))).toBe(210);
+});
+
+it("moves a link's label along its link to the nearest place clear of titles and labels", () => {
+  const link = routeUpperLink(project, memories[0], all, { x: 0, y: 0 })!;
+  const size = { width: 70, height: 18 };
+  const free = (p: { x: number; y: number }, taken: { left: number; right: number; top: number; bottom: number }[]) =>
+    !taken.some((t) => t.left < p.x + 35 && p.x - 35 < t.right && t.top < p.y + 9 && p.y - 9 < t.bottom);
+  const spot = placeTag({ x: link.tagX, y: link.tagY }, link.segments, size, all);
+  expect(free(spot, all)).toBe(true);
+  // On the link itself, between a segment's ends.
+  const on = (p: { x: number; y: number }) => link.segments.some(([x1, y1, x2, y2]) => {
+    const t = ((p.x - x1) * (x2 - x1) + (p.y - y1) * (y2 - y1)) / ((x2 - x1) ** 2 + (y2 - y1) ** 2);
+    return t >= 0 && t <= 1 && Math.hypot(x1 + t * (x2 - x1) - p.x, y1 + t * (y2 - y1) - p.y) < 0.01;
+  });
+  expect(on(spot)).toBe(true);
+  // A second label on the same spot goes elsewhere on its own link.
+  const placed = { left: spot.x - 35, right: spot.x + 35, top: spot.y - 9, bottom: spot.y + 9 };
+  const other = placeTag(spot, link.segments, size, [...all, placed]);
+  expect(free(other, [...all, placed])).toBe(true);
+  // Where nothing is free, the spot on the link it overlaps least; with nowhere to go, where it was asked to be.
+  const tight = placeTag({ x: 0, y: 0 }, [[0, 0, 200, 0]], { width: 40, height: 10 }, [{ left: -30, right: 150, top: -5, bottom: 5 }, { left: 150, right: 230, top: -2, bottom: 2 }]);
+  // Clear of the first title from x = 173; from there every spot covers the thin one alike, and the nearest sample wins.
+  expect(tight).toEqual({ x: 176, y: 0 });
+  expect(placeTag({ x: 5, y: 6 }, [], size, [])).toEqual({ x: 5, y: 6 });
 });

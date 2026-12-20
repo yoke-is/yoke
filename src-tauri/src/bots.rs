@@ -191,6 +191,44 @@ pub fn for_sous(b: &KitchenBridge) -> Option<crate::preamble::PlowAgents> {
 }
 
 /// The chats this Mac's agent line is in, for Add agent to pick from.
+pub(crate) fn web_chat(
+    b: &KitchenBridge,
+    chat: &str,
+    text: Option<&str>,
+    running: impl Fn() -> bool,
+) -> Result<Value> {
+    check_chat(chat)?;
+    let line = plow(b, load(b.store())?.plow_home)?;
+    let ChatList::Ready { chats } = line.chats()? else {
+        return Err(BridgeError::Refused("Connect a Plow agent first.".into()));
+    };
+    if !chats.iter().any(|item| item.uid == chat) || !running() {
+        return Err(BridgeError::Refused("This chat is unavailable.".into()));
+    }
+    if let Some(body) = text {
+        if body.len() > 16000 || body.trim().is_empty() {
+            return Err(BridgeError::Invalid("Enter a shorter message.".into()));
+        }
+        let sent = line
+            .send_if(chat, body, &running)
+            .map_err(|_| BridgeError::Refused("Check delivery in Plow before retrying.".into()))?;
+        return Ok(serde_json::json!({"confirmed":sent.is_some_and(|s|!s.outcome_unknown)}));
+    }
+    let (_, page) = line.call(&["chat", "read", chat, "--limit", "50"], None)?;
+    Ok(Value::Array(
+        messages(&page)
+            .into_iter()
+            .rev()
+            .map(|row| {
+                serde_json::json!({
+                    "body":row.msg.body,"at":row.msg.created_at,"direction":row.direction,
+                    "name":row.msg.sender["name"].as_str().unwrap_or_default()
+                })
+            })
+            .collect(),
+    ))
+}
+
 pub fn chat_list(b: &KitchenBridge) -> Result<ChatList> {
     let home = load(b.store())?.plow_home;
     match plow(b, home) {

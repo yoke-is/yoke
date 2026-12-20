@@ -6,10 +6,16 @@ import { codeBlock } from "./codeSnippet";
 
 // Retain native disclosure state and keyboard focus when status polling redraws its row.
 const guides = new Map<string, HTMLDetailsElement>();
+/** Another dialog that is actually showing owns Escape and Tab; a hidden or closed one doesn't. */
+function otherModalShown(): boolean {
+  return [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')].some((el) =>
+    !el.classList.contains("remote-access-guide") && !el.closest('[hidden], [inert], [aria-hidden="true"]')
+    && !(el instanceof HTMLDialogElement && !el.open));
+}
 document.addEventListener("keydown", (e) => {
   if (e.defaultPrevented || (e.key !== "Escape" && e.key !== "Tab")) return;
   const guide = [...guides.values()].find((g) => g.open && g.isConnected);
-  if (!guide || document.querySelector('[aria-modal="true"]:not(.remote-access-guide)')) return;
+  if (!guide || otherModalShown()) return;
   e.preventDefault(); e.stopImmediatePropagation();
   if (e.key === "Escape") { guide.open = false; guide.querySelector("summary")?.focus(); }
   else {
@@ -56,12 +62,12 @@ export function remoteAccessHelp(p: Project, kind: RemoteAccessHelp): HTMLDetail
     if (kind === "local") section("Then try again", text("The message names a sending-side access issue. Check it on this Mac first; it does not establish that Remote Login is disabled on the destination. A later account or key rejection may also need destination-account checks."));
     else section("Then try again", text("After the sender and destination account are confirmed, return to the project to read its status again. This guide does not change permissions, authorize a key or start a swarm."));
   }
-  const referenceStatus = h("p", { role: "status" }); referenceStatus.hidden = true;
+  // Screen readers announce changes to a live region that already exists, so it stays in place, empty until needed.
+  const referenceStatus = h("p", { role: "status", class: "remote-reference-status" });
   body.append(button("OpenSSH key and fingerprint reference", () => {
-    referenceStatus.hidden = true;
+    referenceStatus.textContent = "";
     void Promise.resolve().then(() => call("open_url", { url: "https://man.openbsd.org/ssh-keygen" })).catch(() => {
       referenceStatus.textContent = "Couldn't open the reference. Try again or check your browser.";
-      referenceStatus.hidden = false;
     });
   }, "link remote-reference"), referenceStatus);
   guide.append(scrim); guides.set(key, guide); return guide;

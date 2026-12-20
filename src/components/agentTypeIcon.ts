@@ -6,12 +6,13 @@ import plow from "../assets/kinds/plow.svg?raw";
 import muse from "../assets/kinds/muse.svg?raw";
 import type { AgentType } from "../addAgent";
 import { h } from "../dom";
+import { trustedSvg } from "../trustedMarkup";
 
 const marks: Record<AgentType["key"], string> = { claude, codex, grok, plow, muse };
 
 export function agentTypeIcon(key: AgentType["key"]): HTMLElement {
   const el = h("span", { class: "product-icon", "aria-hidden": "true" });
-  el.innerHTML = marks[key];
+  el.append(trustedSvg(marks[key]));
   el.querySelector("title")?.remove();
   return el;
 }

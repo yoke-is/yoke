@@ -14,6 +14,38 @@ beforeEach(() => {
 });
 afterEach(() => { stopped();document.body.replaceChildren();vi.restoreAllMocks(); });
 const action=(root:HTMLElement,text:string)=>[...root.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent===text)!;
+it("lets a guest open the published build instead of the host's dev server",async()=>{
+ const local={...page,src:"http://localhost:3000/"};
+ const publication={...page,src:"https://published.example.test/",publishedFrom:local.src};
+ const io={...access(),guest:true,publications:[publication]};
+ const root=pagePreview(local,io);document.body.append(root);
+ expect(action(root,"Load live page").disabled).toBe(false);
+ action(root,"Load live page").click();await flush();
+ expect(io.frame).toHaveBeenCalledWith(publication.src);
+ expect(io.frame).not.toHaveBeenCalledWith(local.src);
+ expect(root.textContent).toContain("Published build");
+});
+
+it("offers deployment only to the host and never starts it while stopped",async()=>{
+ const local={...page,src:"http://localhost:3000/"};const deploy=vi.fn(async()=>{});
+ let running=true;const io={...access(),running:()=>running,deploy};
+ const root=pagePreview(local,io);document.body.append(root);
+ expect(action(root,"Deploy preview")).toBeDefined();
+ action(root,"Deploy preview").click();await flush();expect(deploy).toHaveBeenCalledWith(local);
+ running=false;action(root,"Deploy preview").click();await flush();expect(deploy).toHaveBeenCalledTimes(1);
+ const guest=pagePreview(local,{...io,guest:true});
+ expect(action(guest,"Deploy preview")).toBeUndefined();
+});
+
+it("exposes publishing while the host's local live frame is open",async()=>{
+ const deploy=vi.fn(async()=>{});const local={...page,src:"http://localhost:3000/"};
+ const root=pagePreview(local,{...access(),deploy});document.body.append(root);
+ action(root,"Load live page").click();await flush();
+ const live=document.querySelector<HTMLElement>(".page-live-layer")!;
+ expect(action(live,"Deploy preview")).toBeDefined();
+ action(live,"Deploy preview").click();await flush();
+ expect(deploy).toHaveBeenCalledWith(local);
+});
 it("loads only after requesting a scoped wrapper, then returns to its still",async()=>{
  const io=access();const root=pagePreview(page,io);document.body.append(root);
  expect(document.querySelector<HTMLIFrameElement>(".page-live-layer iframe")).toBeNull();expect(io.frame).not.toHaveBeenCalled();
@@ -67,7 +99,10 @@ it("stops the previous frame before a delayed reload",async()=>{
 
 it("returns a task's page to its exact source message",()=>{
  const show=vi.fn();const root=pagePreview({...page,source:{task:"task-1",message:"m1#2",author:"Sam"}},{...access(),show});document.body.append(root);
- expect(root.textContent).toContain("From Sam");action(root,"Show source message").click();expect(show).toHaveBeenCalledWith("m1#2");
+ expect(root.textContent).toContain("From Sam");
+ const source=root.querySelector<HTMLButtonElement>(".msg-pill")!;
+ expect(source).not.toBeNull();expect(source.textContent).toBe("msg-m1");
+ source.click();expect(show).toHaveBeenCalledWith("m1#2");
 });
 
 it("restores the conversation's scroll after expanded content leaves normal flow",()=>{

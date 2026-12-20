@@ -1,3 +1,15 @@
+/** The name the first organization gets; the relay's OWN_ORG_NAME is the same. */
+const OWN_ORG_NAME = 'Yoke project';
+
+/** The oldest first organization the person runs, ties broken by id: the one the relay picks too. */
+function oldestOwn(memberships) {
+  const time = (o) => new Date(o.createdAt ?? 0).getTime() || 0;
+  return memberships
+    .filter((m) => m.role === 'org:admin' && m.organization?.name === OWN_ORG_NAME)
+    .map((m) => m.organization)
+    .sort((a, b) => time(a) - time(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+}
+
 /** Prepare the first project organization before OAuth fixes its organization grants. */
 export async function ensureOrganization(clerk) {
   if (!clerk.user) throw new Error('not_signed_in');
@@ -5,7 +17,17 @@ export async function ensureOrganization(clerk) {
   const { data } = await clerk.user.getOrganizationMemberships({ pageSize: 2 });
   // Several memberships are chosen on OAuth consent, never by API result ordering.
   if (data.length > 1) return undefined;
-  const org = data[0]?.organization ?? await clerk.createOrganization({ name: 'Yoke project' });
+  let org = data[0]?.organization;
+  if (!org) {
+    const made = await clerk.createOrganization({ name: OWN_ORG_NAME });
+    // Clerk can't make this atomic, so two tabs can each make one. As a best effort, each tab reads
+    // the memberships again, settles on the oldest, and deletes its own if that isn't the oldest.
+    // The new organization already exists, so a failed reread or delete never fails sign-in.
+    const after = await clerk.user.getOrganizationMemberships({ pageSize: 100 }).then((r) => r.data, () => []);
+    const first = oldestOwn(after);
+    org = first && first.id !== made.id ? first : made;
+    if (org !== made) await Promise.resolve().then(() => made.destroy()).catch(() => {});
+  }
   await clerk.setActive({ organization: org.id });
   return org.id;
 }
@@ -96,10 +118,11 @@ function accountPortal(issuer) {
   return host.startsWith('clerk.') ? `https://accounts.${host.slice('clerk.'.length)}` : null;
 }
 
-/** A hosted login may resume only this client's authorization, back to the desktop app's loopback
- *  callback or the iPhone app's URL scheme, at one of the places Clerk sends it from: the issuer's
- *  authorize endpoints, or the consent page on the issuer's account portal. */
-export function resumeUrl(value, issuer, client) {
+/** A hosted login may resume only this client's authorization, back to an approved native or web
+ *  callback, at one of the places Clerk sends it from: the issuer's
+ *  authorize endpoints, or the consent page on the issuer's account portal. `mac` is the Mac app's
+ *  own client, whose authorizations may return only to the Mac's loopback listener. */
+export function resumeUrl(value, issuer, client, mac) {
   if (!value) return null;
   let url;
   try { url = new URL(value); } catch { throw new Error('invalid_resume'); }
@@ -108,13 +131,17 @@ export function resumeUrl(value, issuer, client) {
     ? url.pathname === '/oauth/authorize' || url.pathname === '/oauth/authorize-with-immediate-redirect'
     : url.origin === accountPortal(issuer) && url.pathname === '/oauth-consent';
   const one = (name) => { const values = url.searchParams.getAll(name); return values.length === 1 ? values[0] : null; };
+  const returnsToWeb = ['https://app.yoke.is/oauth/callback', 'https://app-staging.yoke.is/oauth/callback'].includes(one('redirect_uri'));
   // The desktop app's loopback listener (RFC 8252), on whichever port it was given.
   const loopback = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/.exec(one('redirect_uri') ?? '');
-  const returnsToApp = (loopback && Number(loopback[1]) <= 65535) || one('redirect_uri') === 'is.yoke.ios:/oauth/callback';
+  const returnsToMac = !!loopback && Number(loopback[1]) <= 65535;
+  const returnsToApp = returnsToMac || one('redirect_uri') === 'is.yoke.ios://oauth/callback';
+  const forMac = !!mac && mac !== client && one('client_id') === mac;
   if (!allowed || url.protocol !== 'https:' || url.username || url.password ||
-      !client || one('client_id') !== client || one('response_type') !== 'code' || !returnsToApp ||
+      !(forMac ? returnsToMac : client && one('client_id') === client) || one('response_type') !== 'code' ||
       // The authorize endpoints redirect only to a registered redirect_uri; the consent page is a web page that could follow one.
-      (url.pathname === '/oauth-consent' && url.searchParams.has('redirect_url')))
+      (url.pathname === '/oauth-consent' && url.searchParams.has('redirect_url')) ||
+      !(returnsToApp || returnsToWeb))
     throw new Error('invalid_resume');
   return url.href;
 }
@@ -140,11 +167,53 @@ function takeContinue(clerk) {
   return !!clerk.session?.id && saved?.session === clerk.session.id && Date.now() - saved.at < 120000;
 }
 
+/** Whether `next` resumes the Mac app's own client. Its consent screen is off, so Clerk shows no team
+ *  picker and would sign a person in several teams into whichever one it last used. */
+function forMacApp(next, config) {
+  if (!next || !config.mac || config.mac === config.client) return false;
+  return new URL(next).searchParams.get('client_id') === config.mac;
+}
+
+/** Ask a person in several teams which one the Mac signs into, make it the session's active team
+ *  (the one Clerk puts in the token), then `proceed`. A failure at either step stays on the list
+ *  to try again. Says whether it asked: one team, or none, needs no question. */
+async function pickTeam(clerk, root, proceed) {
+  const { data } = await clerk.user.getOrganizationMemberships({ pageSize: 100 });
+  const teams = data.map((m) => m.organization).filter((o) => o?.id);
+  if (teams.length < 2) return false;
+  const previous = root.querySelector('form'), form = previous.cloneNode(false);
+  previous.replaceWith(form);
+  root.querySelector('h1').textContent = 'Which team should Yoke use?';
+  const error = root.querySelector('[role="alert"]');
+  const current = teams.some((t) => t.id === clerk.organization?.id) ? clerk.organization.id : teams[0].id;
+  for (const team of teams) {
+    const label = root.createElement('label'), input = root.createElement('input');
+    label.className = 'team';
+    input.type = 'radio'; input.name = 'team'; input.value = team.id; input.checked = team.id === current;
+    label.append(input, team.name || team.id);
+    form.append(label);
+  }
+  const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue'; form.append(button);
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (button.disabled) return;
+    button.disabled = true; error.textContent = '';
+    try {
+      await clerk.setActive({ organization: form.querySelector('input[name="team"]:checked').value });
+      await proceed();
+    }
+    catch { error.textContent = 'Could not continue with that team. Try again.'; }
+    finally { button.disabled = false; }
+  });
+  settle(root);
+  return true;
+}
+
 /** Show the page itself again after "Signing you in…" (see sign-in.html). */
 export function settle(root = document) { root.documentElement.classList.remove('resuming'); }
 
 export function mountExistingSession(clerk, config, root = document) {
-  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client);
+  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac);
   const previous = root.querySelector('form'), form = previous.cloneNode(false);
   previous.replaceWith(form);
   const button = root.createElement('button'); button.type = 'submit'; button.textContent = 'Continue'; form.append(button);
@@ -158,9 +227,14 @@ export function mountExistingSession(clerk, config, root = document) {
     button.disabled = true; error.textContent = '';
     try {
       await ensureOrganization(clerk);
-      // An automatic continue never re-arms itself, so a bounce that keeps coming back stops at this screen.
-      if (pressed) rememberContinue(clerk);
-      await clerk.redirectWithAuth(next ?? config.home);
+      const proceed = async () => {
+        // An automatic continue never re-arms itself, so a bounce that keeps coming back stops at this screen.
+        if (pressed) rememberContinue(clerk);
+        await clerk.redirectWithAuth(next ?? config.home);
+      };
+      // An automatic continue comes straight back from a pick already made, so only a press asks.
+      if (pressed && forMacApp(next, config) && await pickTeam(clerk, root, proceed)) return;
+      await proceed();
     }
     catch { settle(root); error.textContent = 'Could not prepare project access. Try again or use a different account.'; }
     finally { button.disabled = false; }
@@ -180,8 +254,11 @@ export function mountEmailPage(clerk, config, root = document) {
   const form = root.querySelector('form'), heading = root.querySelector('h1');
   const toggle = root.querySelector('.switch'), error = root.querySelector('[role="alert"]');
   const protect = { container: root.querySelector('#clerk-protect-check') };
-  let flow = null, result = null, busy = false, signingUp = true, names = false;
-  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client);
+  // A link that says #log-in opens on Log in; the page opens on Sign up otherwise. The mark is read
+  // once, so the toggle's reload opens on Sign up, as its label says.
+  let flow = null, result = null, busy = false, signingUp = location.hash !== '#log-in', names = false;
+  if (!signingUp) history.replaceState(history.state, '', location.pathname + location.search);
+  const next = resumeUrl(resumeParam(location.search), config.issuer, config.client, config.mac);
   const button = () => form.querySelector('button[type="submit"]');
   const field = (text, name, attrs = {}) => {
     const label = root.createElement('label'); label.textContent = text;
@@ -194,14 +271,17 @@ export function mountEmailPage(clerk, config, root = document) {
     result = value;
     if (value.status === 'complete' && value.createdSessionId) {
       await clerk.setActive({ session: value.createdSessionId });
-      try { await ensureOrganization(clerk); }
+      const proceed = async () => { rememberContinue(clerk); await clerk.redirectWithAuth(next ?? config.home); };
+      try {
+        await ensureOrganization(clerk);
+        if (forMacApp(next, config) && await pickTeam(clerk, root, proceed)) return;
+      }
       catch {
         mountExistingSession(clerk, config, root);
         error.textContent = 'Could not prepare project access. Try again or use a different account.';
         return;
       }
-      rememberContinue(clerk);
-      await clerk.redirectWithAuth(next ?? config.home); return;
+      await proceed(); return;
     }
     const missing = value.missingFields ?? [];
     if (flow.kind === 'sign_up' && missing.length && missing.every((f) => f === 'first_name' || f === 'last_name')) {
@@ -211,11 +291,15 @@ export function mountEmailPage(clerk, config, root = document) {
     }
     throw new Error('additional_verification_required');
   };
+  const showMode = () => {
+    button().textContent = signingUp ? 'Sign up' : 'Log in';
+    toggle.textContent = signingUp ? 'or log in' : 'or sign up';
+  };
+  if (!signingUp) showMode();
   toggle.addEventListener('click', (event) => {
     event.preventDefault(); if (busy) return;
     if (flow) { location.reload(); return; }
-    signingUp = !signingUp; button().textContent = signingUp ? 'Sign up' : 'Log in';
-    toggle.textContent = signingUp ? 'or log in' : 'or sign up'; form.querySelector('input')?.focus();
+    signingUp = !signingUp; showMode(); form.querySelector('input')?.focus();
   });
   form.addEventListener('submit', async (event) => {
     event.preventDefault(); if (busy || !form.reportValidity()) return;

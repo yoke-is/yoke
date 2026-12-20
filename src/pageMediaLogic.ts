@@ -11,6 +11,8 @@ export interface PageMedia {
   revision?: string;
   capturedAt?: string;
   source?: MediaSource;
+  /** Original dev-server address retained when a built preview replaces it. */
+  publishedFrom?: string;
 }
 
 /** Page references are explicit preview fences; ordinary links keep their existing behavior. */
@@ -25,10 +27,13 @@ export function pageMedia(block: Block): PageMedia | null {
       ? String((data as Record<string, unknown>)[key]).slice(0, max) : undefined;
     const snapshot = field("snapshot", 6 * 1024 * 1024);
     const at = field("capturedAt", 80);
+    const from = field("publishedFrom", 4096);
+    const publishedFrom = from && pageUrl(from);
     return {
       kind: "page", id: field("id", 200) || url.href, src: url.href, alt: field("title", 300) || url.host,
       ...(snapshot && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(snapshot) ? { snapshot } : {}),
       ...(field("revision", 80) ? { revision: field("revision", 80) } : {}),
+      ...(publishedFrom && hostOnlyPage(publishedFrom.href) ? { publishedFrom: publishedFrom.href } : {}),
       ...(at && Number.isFinite(Date.parse(at)) ? { capturedAt: new Date(at).toISOString() } : {}),
     };
   } catch { return null; }

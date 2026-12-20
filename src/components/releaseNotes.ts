@@ -1,8 +1,10 @@
 // What's new's body: the release notes in their sections, each with the slot for its banner,
 // and beside each bullet that names one, its demo: a small looping thumbnail that a click
-// enlarges, over the dialog, with the bullet's words under it.
+// enlarges, over the dialog, with the bullet's words under it. A real capture's notes walk
+// through the enlarged picture, one step card at a time.
 
-import { BUNDLED_CAPTURES, type Captures, captureScene } from "./releaseCaptures";
+import { demoTour } from "./demoTour";
+import { BUNDLED_CAPTURES, type Captures, type Step, captureFor, captureScene } from "./releaseCaptures";
 import { DEMO_MARK, notesParts, sectionKey } from "../whatsNewLogic";
 import { h } from "../dom";
 import { closeX } from "./closeX";
@@ -13,7 +15,12 @@ import { demo, sectionBanner } from "./whatsNewDemos";
 export function releaseNotes(notes: string, version?: string, captures: Captures = BUNDLED_CAPTURES): HTMLElement[] {
   return notesParts(notes).flatMap((part) => {
     const body = markdown(part.body);
-    for (const block of body) for (const [li, id] of takeMarks(block)) withDemo(li, captureScene(captures, version, id) ?? demo(id));
+    for (const block of body) {
+      for (const [li, id] of takeMarks(block)) {
+        const capture = captureFor(captures, version, id);
+        withDemo(li, capture ? captureScene(capture) : demo(id), capture?.steps);
+      }
+    }
     if (part.section === null) return body;
     const key = sectionKey(part.section);
     return [h("section", { class: "notes-section", "data-section": key }, h("div", { class: "section-banner" }, sectionBanner(key)), h("h3", {}, part.section), ...body)];
@@ -37,54 +44,82 @@ function takeMarks(root: HTMLElement): Map<HTMLLIElement, string> {
   return found;
 }
 
-function withDemo(li: HTMLLIElement, scene: HTMLElement | null) {
+function withDemo(li: HTMLLIElement, scene: HTMLElement | null, steps: readonly Step[] = []) {
   if (!scene) return;
   const words = h("div", { class: "demo-words" }, ...li.childNodes);
-  li.replaceChildren(thumb(scene, words), words);
+  li.replaceChildren(thumb(scene, words, steps), words);
   li.classList.add("has-demo");
   li.parentElement?.classList.add("with-demos");
 }
 
-function thumb(scene: HTMLElement, words: HTMLElement): HTMLElement {
+function thumb(scene: HTMLElement, words: HTMLElement, steps: readonly Step[]): HTMLElement {
   const title = words.querySelector("strong")?.textContent?.replace(/:$/, "") ?? scene.getAttribute("aria-label") ?? "";
   const open = h("button", { type: "button", class: "demo-open", "aria-label": `Show how it works: ${title}` });
-  open.addEventListener("click", () => openDemo(scene, words, open));
+  open.addEventListener("click", () => openDemo(scene, words, open, steps));
   return h("span", { class: "demo-thumb" }, h("span", { class: "demo-frame", "aria-hidden": "true" }, scene), open);
 }
 
 // The enlarged demo, over the dialog; one at a time.
-let zoom: { el: HTMLElement; back: HTMLElement } | null = null;
+let zoom: { el: HTMLElement; back: HTMLElement; stop: () => void } | null = null;
 
-function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement) {
+function openDemo(scene: HTMLElement, words: HTMLElement, back: HTMLElement, steps: readonly Step[]) {
   closeDemo();
   const dialog = back.closest(".whats-new-scrim");
   if (!dialog) return;
   const big = scene.cloneNode(true) as HTMLElement;
-  const close = closeX(() => void closeDemo());
+  const stage = h("div", { class: "demo-stage" }, big);
+  const close = () => void closeDemo();
+  // With step cards, the X is on the card.
+  const tour = steps.length ? demoTour(stage, big, steps, close) : null;
+  const x = tour ? null : closeX(close);
   const el = h(
     "div",
     { class: "demo-zoom-scrim" },
     h(
       "figure",
       { class: "demo-zoom", role: "dialog", "aria-modal": "true", "aria-label": big.getAttribute("aria-label") ?? "Demo" },
-      close,
-      h("div", { class: "demo-stage" }, big),
+      x,
+      stage,
       h("figcaption", {}, ...[...words.childNodes].map((n) => n.cloneNode(true))),
     ),
   );
   el.addEventListener("click", (e) => e.target === el && closeDemo());
   dialog.append(el);
-  zoom = { el, back };
-  close.focus();
+  const notes = dialog.querySelector(".whats-new");
+  notes?.setAttribute("inert", "");
+  const tab = (e: KeyboardEvent) => e.key === "Tab" && keepTabIn(el, e);
+  document.addEventListener("keydown", tab, true);
+  zoom = {
+    el,
+    back,
+    stop: () => {
+      tour?.stop();
+      document.removeEventListener("keydown", tab, true);
+      notes?.removeAttribute("inert");
+    },
+  };
+  (tour ?? x)?.focus();
+}
+
+/** Tab goes round the enlarged demo's controls, also from the page's body (a click on the picture
+ *  puts focus there); a dialog opened above it keeps its own Tab. */
+function keepTabIn(el: HTMLElement, e: KeyboardEvent) {
+  const top = [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].at(-1);
+  if (!top || !el.contains(top)) return;
+  const stops = [...el.querySelectorAll<HTMLElement>("button:not(:disabled), a[href]")];
+  const at = stops.indexOf(document.activeElement as HTMLElement);
+  e.preventDefault();
+  stops.at(e.shiftKey ? Math.max(at, 0) - 1 : (at + 1) % stops.length)?.focus();
 }
 
 /** Closes the enlarged demo, if one is showing, and says whether one was. */
 export function closeDemo(): boolean {
   if (!zoom) return false;
-  const { el, back } = zoom;
+  const { el, back, stop } = zoom;
   zoom = null;
   // One left behind when its dialog went some other way isn't showing: Escape is the dialog's.
   const showing = el.isConnected;
+  stop();
   el.remove();
   if (back.isConnected) back.focus();
   return showing;

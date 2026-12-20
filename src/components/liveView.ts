@@ -13,7 +13,8 @@ import { blobToBase64 } from "../base64";
 import { h, keepingFocus } from "../dom";
 import { liveOwnerLine, ownerTitle } from "../ownerLogic";
 import { markdown } from "./markdownView";
-import type { AgentState, Project, UiError } from "../logic";
+import { isRemoteAgent, type AgentState, type Project, type UiError } from "../logic";
+import { isGuestIn } from "../role";
 import { kindIcon } from "./kindIcon";
 import { markColor } from "./agentColor";
 import { withoutStatusLine } from "../previewLogic";
@@ -135,10 +136,15 @@ export function closeLive() {
   live = null;
 }
 
-/** The overlay for the current render, or null; closes when its project isn't on screen. */
+/** The overlay for the current render, or null; closes when its project isn't on screen. Another
+ *  Mac's agent is listed in the panel of every project this Mac hosts, so its view stays over the
+ *  chat of any of them while that Mac is still one of the person's. */
 export function liveOverlay(): HTMLElement | null {
   if (!live) return null;
-  if (state.selected !== live.project.id || state.view !== "chat" || state.mode.kind !== "view") {
+  const mac = live.project.id;
+  const anyChat = isRemoteAgent(live.project) && state.projects.some((p) => p.id === mac) && !!state.selected && !isGuestIn(state.selected);
+  const shown = state.selected === mac || anyChat;
+  if (!shown || state.view !== "chat" || state.mode.kind !== "view") {
     closeLive();
     return null;
   }
@@ -164,8 +170,9 @@ function paint() {
   const kind = kindOf(a?.backend);
   live.title.className = `live-name ${a ? `${agentTone(a)} mark-${markColor(live.project, a).color}` : "idle mark-gray"}`;
   const shown = agentName(live.project, a ?? { name: live.cook }, agents.aliases[live.project.id]);
-  const owned = liveOwnerLine(a?.owner, live.project.kitchen.host, state.role === "guest");
-  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `Agent name: ${live.cook}` }, shown), owned && a?.owner ? h("span", { class: "live-owner", title: ownerTitle(a.owner, state.role === "guest") }, ` · ${owned}`) : "");
+  const guest = isGuestIn(live.project.id);
+  const owned = liveOwnerLine(a?.owner, live.project.kitchen.host, guest);
+  live.title.replaceChildren(kind ? kindIcon(kind) : "", h("b", shown === live.cook ? {} : { title: `Agent name: ${live.cook}` }, shown), owned && a?.owner ? h("span", { class: "live-owner", title: ownerTitle(a.owner, guest) }, ` · ${owned}`) : "");
   const brief = agents.briefs.get(live.project.id);
   const busy = (live.lastState ?? a?.state) === "busy";
   const ticket = busy && a?.active ? brief?.tickets[a.active] || a.active : null;
@@ -222,7 +229,7 @@ async function peek() {
  * Mac (a shell run by ssh has no ~/.local/bin on its PATH), every word quoted.
  */
 function popOut(opened: Project, cook: string, who: string, note: HTMLElement): HTMLElement | string {
-  if (state.role === "guest") return "";
+  if (isGuestIn(opened.id)) return "";
   let opening = false;
   return iconButton(SquareTerminal, `Open ${who}'s terminal`, () => {
     if (opening) return;

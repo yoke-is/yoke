@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-const app = vi.hoisted(() => ({ setMode: vi.fn() }));
+const app = vi.hoisted(() => ({ setMode: vi.fn(), call: vi.fn() }));
 vi.mock("../app", () => app);
 import { remoteProblemNote } from "./remoteProblem";
 import { remoteProblem } from "../remoteStatus";
@@ -71,4 +71,37 @@ it("wraps keyboard focus, respects a different modal and closes on the scrim", (
   const other = document.createElement('div'); other.setAttribute('aria-modal','true'); document.body.append(other);
   document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); expect(guide.open).toBe(true); other.remove();
   guide.querySelector<HTMLElement>('.remote-help-scrim')!.click(); expect(guide.open).toBe(false); expect(document.activeElement).toBe(guide.querySelector('summary'));
+});
+it("announces a failed reference open in a status region that is always present, and clears it on retry", async () => {
+  const note = remoteProblemNote({ ...p, id: "reference-guide" }, { label: "Identity", action: "Compare keys", help: "identity" }); document.body.append(note);
+  const guide = note.querySelector("details")!; guide.open = true;
+  const status = guide.querySelector<HTMLElement>('[role="status"]')!;
+  // A live region that only appears with its message may not be announced; this one is there, empty, from the start.
+  expect(status.hidden).toBe(false); expect(status.textContent).toBe("");
+  const reference = [...guide.querySelectorAll("button")].find((b) => b.textContent === "OpenSSH key and fingerprint reference")!;
+  app.call.mockRejectedValueOnce(new Error("no browser"));
+  reference.click();
+  await vi.waitFor(() => expect(status.textContent).toBe("Couldn't open the reference. Try again or check your browser."));
+  expect(status.hidden).toBe(false);
+  let opened!: () => void;
+  app.call.mockImplementationOnce(() => new Promise<void>((resolve) => { opened = resolve; }));
+  reference.click();
+  expect(status.textContent).toBe("");
+  await vi.waitFor(() => expect(app.call).toHaveBeenLastCalledWith("open_url", { url: "https://man.openbsd.org/ssh-keygen" }));
+  opened(); await Promise.resolve(); await Promise.resolve();
+  expect(status.textContent).toBe("");
+});
+it("keeps Escape and Tab when another aria-modal element is present but hidden or closed", () => {
+  const note = remoteProblemNote({ ...p, id: "hidden-modal-guide" }, { label: "Local access", action: "Check this Mac", help: "local" }); document.body.append(note);
+  const hidden = document.createElement("div"); hidden.setAttribute("aria-modal", "true"); hidden.hidden = true;
+  const closed = document.createElement("dialog"); closed.setAttribute("aria-modal", "true");
+  const tucked = document.createElement("div"); tucked.hidden = true; const inner = document.createElement("div"); inner.setAttribute("aria-modal", "true"); tucked.append(inner);
+  document.body.append(hidden, closed, tucked);
+  const guide = note.querySelector("details")!; guide.open = true;
+  const stops = [...guide.querySelectorAll<HTMLElement>(".remote-access-guide button")];
+  stops.at(-1)!.focus();
+  document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+  expect(document.activeElement).toBe(stops[0]);
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect(guide.open).toBe(false);
 });

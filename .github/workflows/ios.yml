@@ -1,7 +1,8 @@
 name: iOS
 
 # Yoke for iPhone (src-tauri-ios/, src/mobile/): build it for the simulator, unsigned, launch it
-# there and keep a screenshot. Signing and TestFlight upload come later, with the team's keys.
+# there and keep a screenshot; then build it for a device in Release, unsigned, and check it carries
+# the production APNs settings and a build number. Signing and TestFlight upload come later.
 # Not part of ci-gate on purpose: a slow or flaky simulator must not hold up the merge queue
 # for the desktop app. A red run here still shows on the PR.
 on:
@@ -11,6 +12,8 @@ on:
       # The phone opens frames with the Mac's own seal code.
       - "src-tauri/src/seal.rs"
       - "src/mobile/**"
+      - "scripts/ios-project.sh"
+      - "scripts/ios-check-signing.sh"
       - "src/dom.ts"
       - "mobile.html"
       - "vite.mobile.config.ts"
@@ -29,7 +32,7 @@ concurrency:
 jobs:
   simulator:
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       # Two Tauri apps live in this repo: point the CLI (and the Xcode build's call back into it) at the phone's.
       TAURI_APP_PATH: ${{ github.workspace }}/src-tauri-ios
@@ -38,6 +41,9 @@ jobs:
       # (src-tauri-ios/src/auth.rs). Without them Settings says sign-in isn't set up.
       YOKE_CLERK_ISSUER: ${{ vars.YOKE_CLERK_ISSUER }}
       YOKE_CLERK_CLIENT_ID: ${{ vars.YOKE_CLERK_CLIENT_ID }}
+      # The Apple team signs only from a secret, never the repo. A fork's pull request has none,
+      # so it is exported only when set: Tauri reads APPLE_DEVELOPMENT_TEAM at init and at build.
+      YOKE_IOS_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -66,7 +72,9 @@ jobs:
       - name: Xcode project
         run: |
           command -v xcodegen >/dev/null || brew install xcodegen
+          if [ -n "$YOKE_IOS_TEAM" ]; then export APPLE_DEVELOPMENT_TEAM="$YOKE_IOS_TEAM"; fi
           npx tauri ios init --ci --skip-targets-install
+          scripts/ios-project.sh
       # The Xcode project's Rust build phase calls back into the running Tauri CLI, so the build
       # goes through it rather than straight to xcodebuild.
       - name: Build for the simulator, unsigned
@@ -78,6 +86,7 @@ jobs:
           app=$( (grep -i -E 'iphonesimulator|-sim' <<<"$apps" || grep -v -i 'iphoneos' <<<"$apps" || true) | head -1)
           test -n "$app" || { echo "the build left no simulator .app"; exit 1; }
           echo "APP=$app" >> "$GITHUB_ENV"
+          scripts/ios-check-signing.sh "$app" sandbox
       - name: APNs registration unit tests on the simulator
         run: |
           udid=$(xcrun simctl list devices available -j | node -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8")); const d=Object.values(j.devices).flat().find((x)=>/^iPhone \d+$/.test(x.name)) ?? Object.values(j.devices).flat().find((x)=>x.name.startsWith("iPhone")); console.log(d.udid)')
@@ -101,6 +110,16 @@ jobs:
           xcrun simctl io "$udid" screenshot evidence/ios/simulator-shell.png
           # Still running 20 s after launch: it didn't crash on start.
           xcrun simctl spawn "$udid" launchctl list | grep -q is.yoke.ios
+      # The build a TestFlight upload starts from, without signing: production APNs, and a build
+      # number that rises with every run.
+      - name: Build for a device in Release, unsigned
+        run: |
+          if [ -n "$YOKE_IOS_TEAM" ]; then export APPLE_DEVELOPMENT_TEAM="$YOKE_IOS_TEAM"; fi
+          npx tauri ios build --target aarch64 --no-sign --ci --build-number "$GITHUB_RUN_NUMBER"
+          ipa=$(find src-tauri-ios/gen/apple/build -name '*.ipa' | head -1)
+          test -n "$ipa" || { echo "the build left no .ipa"; exit 1; }
+          rm -rf "$RUNNER_TEMP/ipa" && unzip -q "$ipa" -d "$RUNNER_TEMP/ipa"
+          scripts/ios-check-signing.sh "$RUNNER_TEMP"/ipa/Payload/*.app production "$GITHUB_RUN_NUMBER"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

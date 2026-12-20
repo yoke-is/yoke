@@ -1,7 +1,7 @@
 // The toolbar on an image in a chat message: thumbs up, thumbs down and Annotate. Each one
 // answers with a reply quoting that image, so the thread keeps it and the agent gets it.
 import { ThumbsDown, ThumbsUp } from "lucide";
-import { render, state } from "../app";
+import { render } from "../app";
 import { chat, sendMessage } from "../chat";
 import { imageData, imageRef } from "../chatImages";
 import { h } from "../dom";
@@ -10,6 +10,7 @@ import type { Project } from "../logic";
 import { encodeReply } from "../replyLogic";
 import { sourceAt } from "../replySources";
 import { turns, type ChatEvent, type Turn } from "../thread";
+import { roleIn, viewerIn } from "../role";
 import { draw } from "./attachments";
 import { replyTo } from "./composer";
 import { CanvasIcon, icon, iconButton } from "./icons";
@@ -32,7 +33,7 @@ export function imageTools(p: Project, key: string): ImageTools {
     const message = sourceAt(events, key);
     if (!message) return null;
     const ref = imageReference(message, index, alt);
-    const counts = imageReactions(folded(events), ref.source, index, chat.viewer);
+    const counts = imageReactions(folded(events), ref.source, index, viewerIn(p.id));
     let sending = false;
     const react = (reaction: Reaction) => async () => {
       if (sending || counts.mine === reaction) return;
@@ -40,7 +41,7 @@ export function imageTools(p: Project, key: string): ImageTools {
       buttons.forEach((b) => (b.disabled = true));
       let sent = false;
       try {
-        sent = (await sendMessage(p, REACTION_TEXT[reaction], encodeReply(ref), false)) === true;
+        sent = (await sendMessage(p, REACTION_TEXT[reaction], encodeReply(ref), false, REACTION_TEXT[reaction], [], true)) === true;
       } catch (e) {
         console.error("reaction failed", e);
       } finally {
@@ -56,7 +57,7 @@ export function imageTools(p: Project, key: string): ImageTools {
       return b;
     });
     // Attaching a drawing is the host's: a guest's window attaches nothing.
-    const annotate = state.role === "host"
+    const annotate = roleIn(p.id) === "host"
       ? iconButton(CanvasIcon, "Annotate", () => void annotateImage(p, ref, src, img), "image-tool")
       : null;
     const bar = h("div", { class: "image-tools", role: "toolbar", "aria-label": `${alt || "Image"}: feedback` }, ...buttons, annotate);
@@ -75,7 +76,7 @@ export function imageTools(p: Project, key: string): ImageTools {
 /** Quote the image in the next reply and open it on the canvas to draw over. */
 async function annotateImage(p: Project, ref: Parameters<typeof replyTo>[1], src: string, img: HTMLImageElement) {
   try {
-    const data = imageRef(src) ? await imageData(src) : src;
+    const data = imageRef(src) ? await imageData(src, p.id) : src;
     const size = img.naturalWidth ? { width: img.naturalWidth, height: img.naturalHeight } : imageRef(src)?.size ?? await naturalSize(data);
     // Quoted only once the canvas opens on it: a sketch already under way keeps the composer as it was.
     if (await draw(p, annotationScene(data, size.width, size.height))) replyTo(p, ref);

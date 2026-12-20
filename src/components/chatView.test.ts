@@ -70,6 +70,366 @@ describe("cancelling a message still being worked on", () => {
   });
 });
 
+describe("a message sent to several agents", () => {
+  const sent = (at: number) => {
+    const shared = { type: "sent" as const, at, text: "Check the relay", to: "p", group_id: "relay-check" };
+    return [
+      { ...shared, id: "to-build", label: "Build", cook: "build" },
+      { ...shared, id: "to-ops", label: "Operations", cook: "ops" },
+    ];
+  };
+
+  it("shows one bubble and can cancel one recipient while the other still waits", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now());
+    app.state.projects = [p];
+    chat.threads.set("p", [build, ops]);
+    app.call.mockClear();
+    app.call.mockImplementation((async (cmd: string) => cmd === "chat_cancel" ? [build, ops, { type: "cancelled", id: ops.id, at: Date.now() }] : null) as never);
+
+    const view = chatView(p as never);
+    expect(view.querySelectorAll(".msg.me")).toHaveLength(1);
+    expect([...view.querySelectorAll(".working .cancel")].map((b) => b.getAttribute("aria-label"))).toEqual(["Cancel message to Build", "Cancel message to Operations"]);
+    view.querySelector<HTMLButtonElement>('[aria-label="Cancel message to Operations"]')!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(app.call).toHaveBeenCalledWith("chat_cancel", { id: "p", message: ops.id });
+    const after = chatView(p as never);
+    expect(after.querySelector(".working.cancelled")?.textContent).toBe("Cancelled for Operations");
+    expect(after.querySelector('[aria-label="Cancel message to Build"]')).not.toBeNull();
+  });
+
+  it("marks only the addressed occurrence when code splits the same handle into two text runs", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now());
+    app.state.projects = [p];
+    const text = "touch`readme`@yoke and then @yoke";
+    chat.threads.set("p", [{ ...build, text }, { ...ops, text }]);
+    const view = chatView(p as never);
+    expect([...view.querySelectorAll(".msg.me .bubble :is(.mention, .agent-pill)")].map((n) => n.textContent)).toEqual(["@yoke"]);
+  });
+
+  it("keeps literal mentions in links and image captions intact", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now());
+    app.state.projects = [p];
+    const text = "[Ask @yoke now](https://example.com)\n\n![Diagram by @yoke](data:image/png;base64,YQ==)";
+    chat.threads.set("p", [{ ...build, text }, { ...ops, text }]);
+    const bubble = chatView(p as never).querySelector(".msg.me .bubble");
+    expect(bubble?.querySelector("[role=link]")?.textContent).toBe("Ask @yoke now");
+    expect(bubble?.querySelector("img")?.alt).toBe("Diagram by @yoke");
+    expect(bubble?.querySelector(".media-caption")?.textContent).toBe("Diagram by @yoke");
+  });
+
+  it("distinguishes cancellation controls for recipients that share a display name", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now());
+    app.state.projects = [p];
+    chat.threads.set("p", [build, { ...ops, label: build.label }]);
+    const view = chatView(p as never);
+    expect([...view.querySelectorAll(".working .cancel")].map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Cancel message to Build (@build)",
+      "Cancel message to Build (@ops)",
+    ]);
+  });
+
+  it("keeps a late recipient reply beneath its shared bubble when another message was sent", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const at = Date.now() - 1000;
+    const [build, ops] = sent(at);
+    app.state.projects = [p];
+    const later = { type: "sent" as const, id: "later", to: "p", label: "AD", at: at + 100, text: "Another question" };
+    chat.threads.set("p", [build, ops, later, { type: "reply", id: ops.id, at: at + 200, file: "ops.md", seq: null, is_final: true, text: "The relay is healthy." }]);
+
+    const view = chatView(p as never);
+    expect([...view.querySelectorAll(".msg[data-msg]")].map((node) => node.getAttribute("data-msg"))).toEqual([build.id, `${ops.id}#0`, later.id]);
+  });
+
+  it("names the agent who replied and asks only its unanswered sibling again", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now() - 11 * 60_000);
+    app.state.projects = [p];
+    chat.threads.set("p", [build, ops, { type: "reply", id: ops.id, at: Date.now(), file: "ops.md", seq: null, is_final: true, text: "The relay is healthy." }]);
+    app.call.mockClear();
+    app.call.mockImplementation((async () => ({ ...build, id: "second-check" })) as never);
+
+    const view = chatView(p as never);
+    expect(view.querySelector('[data-msg="to-ops#0"] .who b')?.textContent).toBe("Operations");
+    const again = [...view.querySelectorAll<HTMLButtonElement>(".working button")].filter((b) => b.textContent?.includes("again"));
+    expect(again.map((b) => b.textContent)).toEqual(["Ask Build again"]);
+    again[0].click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(app.call).toHaveBeenCalledOnce();
+    expect(app.call.mock.calls[0]).toEqual(["chat_send", expect.objectContaining({ to: "p", cook: "build", text: "Check the relay" })]);
+  });
+});
+
+describe("a message Yoke says wasn't picked up", () => {
+  it("isn't also shown as being worked on while its agent looks busy", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "busy", active: null }] }]]);
+    const sent = { type: "sent", id: "m1", at: Date.now(), text: "Fix the login page", to: "p", label: "Concierge" } as const;
+    const yoke = { type: "agent_chat", at: Date.now(), from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false } as const;
+    const note = { ...yoke, id: "not-picked-up-m1", text: "<!-- yoke:needs-answer -->\nNot picked up: Concierge isn't working on your message." } as const;
+    const wait = (id = "m1") => chatView(p as never).querySelector(`.working[data-for="${id}"]`)!.textContent;
+    // Busy may be on someone else's message: only a pickup note or a progress reply says it's this one.
+    chat.threads.set("p", [sent]);
+    expect(wait()).toMatch(/^Waiting for Concierge, who is busy, /);
+    chat.threads.set("p", [sent, note]);
+    expect(wait()).toMatch(/^Waiting for Concierge, \d/);
+    const pickedUp = { ...yoke, id: "picked-up-m1", text: "Concierge has now picked up your message." } as const;
+    const progress = { type: "reply", id: "m1", at: Date.now(), file: "m1.1.md", seq: 1, is_final: false, text: "Looking at it now" } as const;
+    const ownLine = { ...yoke, id: "a1", from: { name: "Concierge", project: "p" }, file: "a1.md", text: "On it: checking the login page" } as const;
+    for (const since of [pickedUp, progress, ownLine]) {
+      chat.threads.set("p", [sent, note, since]);
+      expect(wait(), since.type).toMatch(/^Concierge is working on it, /);
+    }
+    // Progress on m1 is stale once the lead has answered a later message: it may be busy on a third.
+    const m2 = { ...sent, id: "m2", at: Date.now() + 1, text: "And the signup page" } as const;
+    const m2Done = { type: "reply", id: "m2", at: Date.now() + 2, file: "m2.md", seq: null, is_final: true, text: "Signup is fixed." } as const;
+    const m3 = { ...sent, id: "m3", at: Date.now() + 3, text: "Now the footer" } as const;
+    chat.threads.set("p", [sent, progress, m2, m2Done, m3]);
+    expect([...chatView(p as never).querySelectorAll<HTMLElement>(".working")].map((w) => w.dataset.for)).toEqual(["m1", "m3"]);
+    for (const id of ["m1", "m3"]) expect(wait(id), id).toMatch(/^Waiting for Concierge, who is busy, /);
+    // Idle or blocked again with no answer, the lead isn't working on it, but it did pick it up.
+    for (const state of ["idle", "blocked"]) {
+      app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state, active: null }] }]]);
+      chat.threads.set("p", [sent, progress]);
+      expect(wait(), state).toMatch(/^Waiting for Concierge, \d/);
+    }
+    // Nothing on the message yet: idle, it still has to pick it up.
+    chat.threads.set("p", [sent]);
+    expect(wait()).toMatch(/^Waiting for Concierge to pick it up, /);
+    // Yoke cut the ticket short: the lead may have started on it, so it isn't said to have to pick it up.
+    const cutShort = { ...yoke, id: "cut-short-m1", text: "<!-- yoke:needs-answer -->\nConcierge isn't working on your message." } as const;
+    for (const state of ["idle", "busy"]) {
+      app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state, active: null }] }]]);
+      chat.threads.set("p", [sent, cutShort]);
+      expect(wait(), state).toMatch(/^Waiting for Concierge, \d/);
+    }
+    app.state.status = new Map();
+  });
+});
+
+describe("a message to a cook", () => {
+  it("doesn't say an idle cook has yet to pick it up once it said something on it, or Yoke cut it short", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "busy", active: null }, { name: "build", role: "cook", state: "idle", active: null }] }]]);
+    const sent = { type: "sent", id: "m1", at: Date.now(), text: "Fix the login page", to: "p", label: "Concierge", cook: "build" } as const;
+    const yoke = { type: "agent_chat", at: Date.now(), from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false } as const;
+    const wait = () => chatView(p as never).querySelector(".working")!.textContent!.replace(/, \d.*/, "");
+    try {
+      chat.threads.set("p", [sent]);
+      const name = wait().match(/^Waiting for (.+) to pick it up$/)?.[1];
+      expect(name).toBeTruthy();
+      const progress = { type: "reply", id: "m1", at: Date.now(), file: "m1.1.md", seq: 1, is_final: false, text: "Looking at it now" } as const;
+      const pickedUp = { ...yoke, id: "picked-up-m1", text: "build has now picked up your message." } as const;
+      const cutShort = { ...yoke, id: "cut-short-m1", text: "<!-- yoke:needs-answer -->\nbuild isn't working on your message." } as const;
+      for (const since of [progress, pickedUp, cutShort]) {
+        chat.threads.set("p", [sent, since]);
+        expect(wait(), since.type === "reply" ? "progress" : since.id).toBe(`Waiting for ${name}`);
+      }
+      // Yoke's note that it wasn't picked up still says it has to be.
+      chat.threads.set("p", [sent, progress, { ...yoke, id: "not-picked-up-m1", text: "<!-- yoke:needs-answer -->\nNot picked up: build isn't working on your message." }]);
+      expect(wait()).toBe(`Waiting for ${name} to pick it up`);
+    } finally {
+      app.state.status = new Map();
+    }
+  });
+});
+
+describe("an invited person's message the lead has picked up", () => {
+  it("isn't said to be queued behind someone else's, even once the lead goes idle", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    const sam = { id: "g1", name: "Sam", role: "guest" } as const;
+    // This Mac joined Sam's way into the project, as the room's guest.
+    (app.state as Record<string, unknown>).joined = { room: "p", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] };
+    const now = Date.now();
+    const theirs = { type: "sent", id: "b", at: now - 60_000, text: "Ship it", to: "p", label: "Concierge", author: { id: "", name: "DROdio", role: "host" } } as const;
+    const mine = { type: "sent", id: "c", at: now - 30_000, text: "Can I help?", to: "p", label: "Concierge", author: sam } as const;
+    const progress = { type: "reply", id: "c", at: now, file: "c.1.md", seq: 1, is_final: false, text: "Looking at it now" } as const;
+    const line = () => [...chatView(p as never).querySelectorAll(".working")].map((w) => w.textContent).at(-1);
+    try {
+      app.state.status = new Map([["p", { kitchen_id: "k", agents: [{ name: "sous", role: "sous", state: "idle", active: null }] }]]);
+      chat.threads.set("p", [theirs, mine]);
+      expect(line()).toMatch(/^Queued behind DROdio's message, /);
+      chat.threads.set("p", [theirs, mine, progress]);
+      expect(line()).toMatch(/^Waiting for Concierge, \d/);
+    } finally {
+      delete (app.state as Record<string, unknown>).joined;
+      app.state.status = new Map();
+    }
+  });
+});
+
+describe("the line under a waiting message", () => {
+  // Every agent state against the last word on the message. `past`: the agent has answered a later
+  // message since its progress; `past cut`: since Yoke's note that it cut the ticket short.
+  const words = ["none", "progress", "picked up", "not picked up", "cut short", "past", "past cut"] as const;
+  type Word = (typeof words)[number];
+  const all = (line: string) => Object.fromEntries(words.map((w) => [w, line])) as Record<Word, string>;
+  const [plain, busy, pick, on] = ["Waiting for X", "Waiting for X, who is busy", "Waiting for X to pick it up", "X is working on it"];
+  const idle = { none: pick, progress: plain, "picked up": plain, "not picked up": pick, "cut short": plain, past: pick, "past cut": pick };
+  const queued = "Queued behind DROdio's message";
+  const grid: Record<string, Record<string, Record<Word, string>>> = {
+    cook: { unknown: all(plain), gone: all("X isn't in this project's swarm any more"), busy: all(busy), idle, blocked: idle },
+    lead: {
+      unknown: all(plain),
+      gone: all(plain),
+      busy: { none: busy, progress: on, "picked up": on, "not picked up": plain, "cut short": plain, past: busy, "past cut": plain },
+      idle,
+      blocked: idle,
+    },
+    "lead, for an invited person behind someone else": {
+      unknown: { ...all(queued), progress: plain, "picked up": plain, "cut short": plain },
+      gone: { ...all(queued), progress: plain, "picked up": plain, "cut short": plain },
+      busy: { ...all(queued), progress: on, "picked up": on, "cut short": plain },
+      idle: { ...all(queued), progress: plain, "picked up": plain, "cut short": plain },
+      blocked: { ...all(queued), progress: plain, "picked up": plain, "cut short": plain },
+    },
+  };
+
+  it.each(Object.keys(grid))("says one true thing in every state: %s", async (to) => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const cook = to === "cook" ? { cook: "build" } : {};
+    const guest = to.includes("invited");
+    const sam = { id: "g1", name: "Sam", role: "guest" } as const;
+    const now = Date.now();
+    const sent = (id: string, at: number) => ({ type: "sent", id, at, text: id, to: "p", label: "X", ...cook, ...(guest ? { author: sam } : {}) }) as const;
+    const ahead = { type: "sent", id: "m0", at: now - 60_000, text: "First", to: "p", label: "X", author: { id: "", name: "DROdio", role: "host" } } as const;
+    const progress = { type: "reply", id: "m1", at: now, file: "m1.1.md", seq: 1, is_final: false, text: "Looking at it now" } as const;
+    const yoke = (id: string, text: string) => ({ type: "agent_chat", id: `${id}-m1`, at: now, from: { name: "Yoke", project: "p" }, to: { name: "you", project: "p" }, reply_to: "m1", is_final: false, text }) as const;
+    const cut = yoke("cut-short", "<!-- yoke:needs-answer -->\nX isn't working on your message.");
+    const later = [sent("m2", now + 1), { type: "reply", id: "m2", at: now + 2, file: "m2.md", seq: null, is_final: true, text: "Done." }];
+    const said: Record<Word, unknown[]> = {
+      none: [],
+      progress: [progress],
+      "picked up": [yoke("picked-up", "X has now picked up your message.")],
+      "not picked up": [yoke("not-picked-up", "<!-- yoke:needs-answer -->\nNot picked up: X isn't working on your message.")],
+      "cut short": [cut],
+      past: [progress, ...later],
+      "past cut": [cut, ...later],
+    };
+    const name = to === "cook" ? "build" : "sous";
+    const status = (state: string) => {
+      if (state === "unknown") return new Map();
+      const other = { name: "elm", role: "cook", state: "idle", active: null };
+      const mine = { name, role: to === "cook" ? "cook" : "sous", state, active: null };
+      return new Map([["p", { kitchen_id: "k", agents: state === "gone" ? [other] : [other, mine] }]]);
+    };
+    app.state.projects = [p];
+    app.state.role = "host";
+    if (guest) (app.state as Record<string, unknown>).joined = { room: "p", member: "g1", name: "Sam", connected: true, host_online: true, admitted: true, removed: false, problem: null, omitted_beads: 0, outbox: [] };
+    try {
+      const got: typeof grid[string] = {};
+      for (const state of Object.keys(grid[to])) {
+        app.state.status = status(state);
+        got[state] = {} as Record<Word, string>;
+        for (const word of words) {
+          chat.threads.set("p", [...(guest ? [ahead] : []), sent("m1", now - 30_000), ...said[word]] as never);
+          const line = [...chatView(p as never).querySelectorAll(".working")].at(-1)!.textContent!.replace(/, \d.*/, "");
+          got[state][word] = line.replace(/Concierge|Build(?!\w)|build/, "X");
+        }
+      }
+      expect(got).toEqual(grid[to]);
+    } finally {
+      delete (app.state as Record<string, unknown>).joined;
+      app.state.status = new Map();
+    }
+  });
+});
+
+describe("a sent message's attachments", () => {
+  const pic = "data:image/png;base64,AAAA";
+  const text = `Look\n\nAttached:\n- /private/var/folders/x/Shot-1.png\n\n![Shot-1.png](${pic})`;
+
+  it("show the host a Finder link under their own picture, and a guest's file name as plain text", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const sent = { type: "sent", id: "m1", at: 1, text, to: "p", label: "Concierge" } as const;
+    chat.threads.set("p", [sent]);
+    let view = chatView(p as never);
+    expect(view.querySelector("button.attach-caption")?.textContent).toBe("Shot-1.png");
+    expect(view.textContent).not.toContain("/private");
+    // A guest chose the path their message names: the host's Finder doesn't go there.
+    chat.threads.set("p", [{ ...sent, author: { id: "g1", name: "Sam", role: "guest" } }]);
+    view = chatView(p as never);
+    expect(view.querySelector("button.attach-caption")).toBeNull();
+    expect(view.querySelector(".attach-caption")?.textContent).toBe("Shot-1.png");
+  });
+
+  it("keep focus on a file name through a redraw, and don't take it back once it moved", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text, to: "p", label: "Concierge" }]);
+    const { keepingFocus } = await import("../dom");
+    const root = document.body.appendChild(document.createElement("main"));
+    // As main.ts's render() does: the whole window is rebuilt inside keepingFocus.
+    const redraw = async () => {
+      keepingFocus(() => root.replaceChildren(chatView(p as never)));
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    await redraw();
+    const first = root.querySelector<HTMLButtonElement>("button.attach-caption")!;
+    first.focus();
+    await redraw();
+    expect(root.querySelector("button.attach-caption")).not.toBe(first);
+    expect(document.activeElement?.classList.contains("attach-caption")).toBe(true);
+    const other = document.body.appendChild(document.createElement("button"));
+    other.focus();
+    await redraw();
+    expect(document.activeElement).toBe(other);
+    // A click away that leaves the name in place: focus stays on the page, not the name.
+    root.querySelector<HTMLButtonElement>("button.attach-caption")!.focus();
+    (document.activeElement as HTMLElement).blur();
+    await redraw();
+    expect(document.activeElement).toBe(document.body);
+    // A name that had focus and left with its thread doesn't take focus when it is drawn again.
+    root.querySelector<HTMLButtonElement>("button.attach-caption")!.focus();
+    keepingFocus(() => root.replaceChildren());
+    await redraw();
+    expect(document.activeElement).toBe(document.body);
+    root.remove();
+    other.remove();
+  });
+
+  it("keep focus on the second of two pictures of the same file, not the first", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { keepingFocus } = await import("../dom");
+    app.state.projects = [p];
+    app.state.role = "host";
+    const twice = `Look\n\nAttached:\n- /private/var/folders/x/Shot-1.png\n- /private/var/folders/x/Shot-1.png\n\n![Shot-1.png](${pic})\n\n![Shot-1.png](${pic})`;
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: twice, to: "p", label: "Concierge" }]);
+    const root = document.body.appendChild(document.createElement("main"));
+    keepingFocus(() => root.replaceChildren(chatView(p as never)));
+    const names = () => [...root.querySelectorAll<HTMLButtonElement>("button.attach-caption")];
+    expect(names().length).toBe(2);
+    names()[1].focus();
+    keepingFocus(() => root.replaceChildren(chatView(p as never)));
+    expect(document.activeElement).toBe(names()[1]);
+    root.remove();
+  });
+});
+
 describe("the user's own message bubble", () => {
   it("renders Markdown, keeping @-mentions and links", async () => {
     const { chat } = await import("../chat");
@@ -81,17 +441,39 @@ describe("the user's own message bubble", () => {
     expect(bubble.querySelector("strong")?.textContent).toBe("ship it");
     expect(bubble.querySelector("code")?.textContent).toBe("npm test");
     expect([...bubble.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["one", "two"]);
-    expect(bubble.querySelector(".mention")?.textContent).toBe("@yoke");
+    expect(bubble.querySelector(":is(.mention, .agent-pill)")?.textContent).toBe("@yoke");
     expect(bubble.querySelector("a")?.getAttribute("data-href")).toBe("https://yoke.is");
     expect(bubble.textContent).not.toContain("**");
     // Underscores in a name are not emphasis.
     chat.bots = { ...chat.bots, aliases: { my_agent_name: "c1" } };
     chat.threads.set("p", [{ type: "sent", id: "m2", at: 1, text: "ask @my_agent_name about snake_case_id", to: "p", label: "Concierge" }]);
     const named = chatView(p as never).querySelector(".msg.me .bubble")!;
-    expect([named.querySelector(".mention")?.textContent, named.querySelector("em")]).toEqual(["@my_agent_name", null]);
+    expect([named.querySelector(":is(.mention, .agent-pill)")?.textContent, named.querySelector("em")]).toEqual(["@my_agent_name", null]);
     // The copy button still copies the text as typed.
     expect(bubble.querySelector(":scope > .copy")).not.toBeNull();
   });
+});
+
+it("draws a clickable agent mention next to a role badge in a reply", async () => {
+  const { chat } = await import("../chat");
+  const { chatView } = await import("./chatView");
+  app.state.projects = [p];
+  app.state.status.set(p.id, { agents: [{ name: "aspen", role: "cook", state: "idle", active: null, backend: "claude" }] });
+  const text = "[R] @aspen had built it. Ask @aspen. Email team@aspen.dev. Keep `@aspen` literal.";
+  chat.threads.set(p.id, [
+    { type: "sent", id: "arci", at: 1, text: "Who built it?", to: p.id, label: "Concierge" },
+    { type: "reply", id: "arci", at: 2, text, file: "arci.md", seq: null, is_final: true },
+  ]);
+  try {
+    const reply = chatView(p as never).querySelector('[data-msg^="arci#"]')!;
+    expect(reply.querySelector(".arci-r")?.getAttribute("title")).toBe("Responsible");
+    expect(reply.querySelector(".arci-r + button.agent-pill[data-agent=aspen]")?.textContent).toBe("@aspen");
+    expect([...reply.querySelectorAll(".agent-pill")].map((pill) => pill.textContent)).toEqual(["@aspen", "@aspen"]);
+    expect(reply.querySelector("code")?.textContent).toBe("@aspen");
+    expect(reply.textContent).toContain("team@aspen.dev");
+  } finally {
+    app.state.status.delete(p.id);
+  }
 });
 
 describe("a bot's answer", () => {
@@ -151,13 +533,12 @@ describe("a message's More menu", () => {
       const menus = [...view.querySelectorAll<HTMLDetailsElement>("details.msg-menu")];
       expect(menus.length).toBe(2);
       menus[0].open = true; menus[0].dispatchEvent(new Event("toggle"));
-      expect([...menus[0].querySelectorAll("button.item")].map((b) => b.textContent)).toEqual(["Reply", "Grok", "Codex"]);
-      expect(menus[0].querySelector(".draft-help")?.textContent).toBe("You send it in the other app. Claude desktop isn't available from this menu.");
+      expect([...menus[0].querySelectorAll("button[data-app]")].map((b) => b.textContent)).toEqual(["Grok", "Codex"]);
       expect(menus[0].querySelector('button[aria-label="Draft in Grok"]')?.getAttribute("title")).toContain("clipboard");
       menus[0].open = true;
-      [...menus[0].querySelectorAll<HTMLButtonElement>("button.item")].find((b) => b.textContent === "Grok")!.click();
+      menus[0].querySelector<HTMLButtonElement>('button[data-app="grok"]')!.click();
       expect(menus[0].open).toBe(false);
-      menus[1].querySelectorAll<HTMLButtonElement>("button.item")[1].click();
+      menus[1].querySelector<HTMLButtonElement>('button[data-app="codex"]')!.click();
       const opened = () => (app.call.mock.calls as unknown[][]).filter((c) => c[0] === "open_in_app");
       await vi.waitFor(() => expect(opened()).toHaveLength(2));
       expect(opened()).toEqual([
@@ -235,6 +616,28 @@ describe("a message whose image loaded by reference", () => {
   });
 });
 
+describe("an agent citing its earlier message", () => {
+  it("shows the msg id as a pill that opens that message", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    const first = "01M9YHTR0XYR33CZX85Q80BES1";
+    chat.threads.set("p", [
+      { type: "posted", id: first, at: 1, file: "research.md", text: "Research finished." },
+      { type: "posted", id: "01M9YHTR0XYR33CZX85Q80BES2", at: 2, file: "follow-up.md", text: `As I said in msg-${first}, it's done.` },
+    ]);
+    app.setView.mockClear();
+    const view = chatView(p as never);
+    const pill = [...view.querySelectorAll<HTMLButtonElement>(".msg-pill")].find((b) => b.textContent === `msg-${first.slice(-7)}`);
+    expect(pill).toBeDefined();
+    pill!.click();
+    expect(app.setView).toHaveBeenCalledWith("chat");
+    // The next draw lands on the message the pill names: a posted message is drawn as its reply.
+    const again = chatView(p as never);
+    expect(again.querySelector(`[data-msg="${first}#0"]`)?.classList.contains("shown")).toBe(true);
+  });
+});
+
 describe("reply controls", () => {
   it("offers Copy and More, with Reply first in More, on asks and answers, and renders saved quotes above the sent words", async () => {
     const { chat } = await import("../chat");
@@ -251,11 +654,15 @@ describe("reply controls", () => {
     for (const key of ["source", "source#0"]) {
       const message = view.querySelector(`[data-msg="${key}"]`)!;
       const copy = message.querySelector('.copy')!;
-      const menu = copy.nextElementSibling as HTMLDetailsElement;
+      // Reply is its own button right after Copy, then the More menu.
+      const reply = copy.nextElementSibling as HTMLButtonElement;
+      expect([reply.className, reply.getAttribute("aria-label")]).toEqual(["message-reply", "Reply"]);
+      const menu = reply.nextElementSibling as HTMLDetailsElement;
       expect(menu.className).toBe("msg-menu");
       menu.open = true;
       menu.dispatchEvent(new Event("toggle"));
-      expect(menu.querySelector(".items")!.firstElementChild?.textContent).toBe("Reply");
+      expect(menu.querySelector(".items")!.firstElementChild?.className).toBe("message-menu-id");
+      expect(menu.querySelector(".message-reply")).toBeNull();
       expect(message.querySelector('.message-menu-id .msg-pill')).not.toBeNull();
     }
     const response = view.querySelector('[data-msg="response"]')!;
@@ -305,4 +712,138 @@ it("keeps task-tracking errors visible instead of folding them", async () => {
   const view = chatView(project as never);
   expect(view.querySelector<HTMLDetailsElement>(".project-facts")!.open).toBe(true);
   expect(view.querySelector(".facts")!.textContent).toContain("can't check: Permission refused");
+});
+
+describe("a project with an empty chat", () => {
+  it("offers Add agents, and Invite people while the relay is up, to the host only", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", []);
+    const start = () => chatView(p as never).querySelector(".chat-start");
+    const labels = () => [...start()!.querySelectorAll("button")].map((b) => b.textContent);
+    expect(start()?.querySelector("h2")?.textContent).toBe("Ask the Concierge for something");
+    expect(labels()).toEqual(["Add agents"]);
+    expect(start()?.querySelector("p")?.textContent).toBe("Type below, or bring in agents.");
+    (app.state as { relayUp?: boolean }).relayUp = true;
+    expect(labels()).toEqual(["Add agents", "Invite people"]);
+    expect(start()?.querySelector("p")?.textContent).toBe("Type below, or bring in agents and people.");
+    Object.assign(app.state, { role: "guest", joined: { room: "r", name: "Sam", access: "member", admitted: true, outbox: [] } });
+    expect(start()).toBeNull();
+    Object.assign(app.state, { role: "host", joined: undefined });
+    chat.threads.set("p", [{ type: "sent", id: "m1", at: 1, text: "hi", to: "p", label: "Concierge" }]);
+    expect(start()).toBeNull();
+    // Before the thread has loaded, an empty chat isn't known yet.
+    chat.threads.delete("p");
+    expect(start()).toBeNull();
+    (app.state as { relayUp?: boolean }).relayUp = false;
+  });
+});
+
+describe("deleting a message from its menu", () => {
+  const sent = (at: number) => {
+    const shared = { type: "sent" as const, at, text: "Check the relay", to: "p", group_id: "relay-check" };
+    return [
+      { ...shared, id: "to-build", label: "Build", cook: "build" },
+      { ...shared, id: "to-ops", label: "Operations", cook: "ops" },
+    ];
+  };
+  const menuOf = (view: HTMLElement) => {
+    const menu = view.querySelector<HTMLDetailsElement>(".msg.me details.msg-menu")!;
+    menu.open = true;
+    menu.dispatchEvent(new Event("toggle"));
+    return menu;
+  };
+
+  it("removes it for every agent it went to, and the bubble with it", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now());
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", [build, ops]);
+    app.call.mockClear();
+    const gone = [build, ops, { type: "cancelled", id: build.id, at: Date.now(), deleted: true }, { type: "cancelled", id: ops.id, at: Date.now(), deleted: true }];
+    app.call.mockImplementation((async (cmd: string) => (cmd === "chat_cancel" ? gone : null)) as never);
+    const del = menuOf(chatView(p as never)).querySelector<HTMLButtonElement>("button.delete-message")!;
+    expect(del.hidden).toBe(false);
+    del.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(app.call).toHaveBeenCalledWith("chat_cancel", { id: "p", message: build.id, delete: true });
+    expect(chatView(p as never).querySelector(".msg.me")).toBeNull();
+  });
+
+  it("isn't offered once an agent has replied", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const [build, ops] = sent(Date.now());
+    app.state.projects = [p];
+    app.state.role = "host";
+    chat.threads.set("p", [build, ops, { type: "reply", id: ops.id, at: Date.now(), file: "o.md", seq: 1, is_final: false, text: "Looking." }]);
+    expect(menuOf(chatView(p as never)).querySelector<HTMLButtonElement>("button.delete-message")!.hidden).toBe(true);
+  });
+});
+
+describe("a question asked about a selection", () => {
+  it("stays in its Ask window: the main chat shows neither it nor its answer", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Autonomy level" }], "Settings");
+    chat.threads.set("p", [
+      { type: "sent", id: "m1", at: 1, text: "Plain question in General", to: "p", label: "Concierge" },
+      { type: "sent", id: "m2", at: 2, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: "Autonomy sets how freely agents act." },
+    ]);
+    const view = chatView(p as never);
+    expect(view.textContent).toContain("Plain question in General");
+    expect(view.textContent).not.toContain("Tell me about this.");
+    expect(view.textContent).not.toContain("Autonomy sets how freely agents act.");
+    expect(view.querySelector('[data-msg="m2"]')).toBeNull();
+  });
+
+  it("shows one whose answer asks the person something, so it isn't missed once the Ask window closes", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    const { NEEDS_ANSWER_MARKER } = await import("../thread");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Autonomy level" }], "Settings");
+    chat.threads.set("p", [
+      { type: "sent", id: "m2", at: 2, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: `${NEEDS_ANSWER_MARKER}\nWant me to raise it to Senior?` },
+    ]);
+    expect(chatView(p as never).textContent).toContain("Want me to raise it to Senior?");
+  });
+
+  it("shows one still unanswered past the wait, where the chat offers to ask again", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Autonomy level" }], "Settings");
+    const at = Date.now();
+    chat.threads.set("p", [
+      { type: "sent", id: "old", at: at - 3_600_000, text: "Is this still on?", to: "p", label: "Concierge", context: block },
+      { type: "sent", id: "new", at, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+    ]);
+    const text = chatView(p as never).textContent;
+    expect(text).toContain("Is this still on?");
+    expect(text).not.toContain("Tell me about this.");
+  });
+
+  it("leaves an otherwise empty chat its start: what to ask, and Add agents", async () => {
+    const { chat } = await import("../chat");
+    const { chatView } = await import("./chatView");
+    const { contextBlock } = await import("../drag/selection");
+    app.state.projects = [p];
+    const block = contextBlock([{ kind: "region", text: "Autonomy level" }], "Settings");
+    chat.threads.set("p", [
+      { type: "sent", id: "m2", at: 2, text: "Tell me about this.", to: "p", label: "Concierge", context: block },
+      { type: "reply", id: "m2", at: 3, file: "m2.md", seq: null, is_final: true, text: "Autonomy sets how freely agents act." },
+    ]);
+    expect(chatView(p as never).querySelector(".chat-start h2")?.textContent).toBe("Ask the Concierge for something");
+  });
 });

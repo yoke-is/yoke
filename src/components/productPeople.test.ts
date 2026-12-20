@@ -1,0 +1,311 @@
+// @vitest-environment happy-dom
+import { beforeEach, expect, it, vi } from "vitest";
+import type { Product, ProductLink } from "./shippedLogic";
+const app = vi.hoisted(() => ({ setView: vi.fn(), render: vi.fn(), call: vi.fn() }));
+vi.mock("../app", () => app);
+const { shippedView } = await import("./shippedView");
+const { keepingFocus } = await import("../dom");
+const { closeSidePanel } = await import("./sidePanel");
+
+const product = (o: Partial<Product> = {}): Product => ({
+  id: "p1.docs", project: "p1", name: "Metrics dashboard", url: "https://ydp-p1.yoke-is.workers.dev", visibility: "private", can_switch: true,
+  state: "live", description: null, built_by: "Wren Ito", deployed_at: 1_797_000_000, ...o,
+});
+const ada: ProductLink = { id: "a".repeat(32), used: new Date(2026, 11, 16, 9).getTime(), name: "Ada" };
+const sam: ProductLink = { id: "b".repeat(32), used: null, name: "Sam" };
+const URL_ = "https://relay.example.test/preview/ydp-p1#link=the-secret";
+
+let n = 0;
+const flush = async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, 0)); };
+const $ = <T extends HTMLElement = HTMLElement>(css: string) => document.querySelector<T>(css);
+const panel = () => $(".side-panel")!;
+const access = () => $(".shipped-access")!.textContent;
+const rows = () => [...document.querySelectorAll(".shipped-people li")].map((li) => li.textContent);
+const press = (label: string) => {
+  const b = [...panel().querySelectorAll<HTMLButtonElement>("button")].find((x) => x.textContent === label || x.getAttribute("aria-label") === label)!;
+  b.focus();
+  b.click();
+};
+const calls = (cmd: string) => app.call.mock.calls.filter(([c]) => c === cmd).map(([, a]) => a);
+const name = (value: string) => { $<HTMLInputElement>(".shipped-people input")!.value = value; };
+
+/** What each command answers; an Error or a stopped refusal is thrown, a function is called. */
+let answers: Record<string, unknown>;
+/** What each clipboard write began with: a text, or a promise of one. */
+let written: Promise<string>[];
+
+/** Open Shipped on `products`, with the first one's panel open. */
+async function opened(...products: Product[]) {
+  const p = { id: `people${++n}`, name: "P" } as never;
+  answers = { products, product_links: [], ...answers };
+  const draw = () => keepingFocus(() => document.body.replaceChildren(shippedView(p)));
+  app.render.mockImplementation(draw);
+  draw();
+  await flush();
+  $<HTMLButtonElement>(".shipped-open")!.click();
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  document.body.replaceChildren();
+  answers = {};
+  written = [];
+  app.call.mockImplementation(async (cmd: string, args: unknown) => {
+    const a = answers[cmd];
+    const is = typeof a === "function" ? await (a as (x: unknown) => unknown)(args) : a;
+    if (is instanceof Error || (is as { kind?: string } | null)?.kind === "stopped") throw is;
+    return is ?? null;
+  });
+  vi.stubGlobal("ClipboardItem", class { constructor(readonly data: Record<string, Promise<Blob>>) {} });
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+    write: vi.fn(async ([item]: { data: Record<string, Promise<Blob>> }[]) => {
+      const text = item.data["text/plain"].then((b) => b.text());
+      written.push(text);
+      await text;
+    }),
+    writeText: vi.fn(async (t: string) => { written.push(Promise.resolve(t)); }),
+  } });
+});
+
+it("says who can open a private product, and names each link's person", async () => {
+  await opened(product());
+  expect(access()).toBe("Checking…");
+  expect($(".shipped-people")).toBeNull();
+  await flush();
+  expect(calls("product_links")).toEqual([{ id: "p1.docs" }]);
+  expect(access()).toBe("Signed-in project members");
+  expect(rows()).toEqual([]);
+
+  answers.product_links = [ada, sam, { ...sam, id: "c".repeat(32), name: null }];
+  await opened(product());
+  await flush();
+  expect(access()).toBe("Signed-in project members, and anyone who used a link below");
+  expect(rows()).toEqual(["For Ada · used Dec 16Remove", "For Sam · not used yetRemove", "Unnamed link · not used yetRemove"]);
+});
+
+it("says when the links can't be read, never that there are none", async () => {
+  answers.product_links = new Error("offline");
+  await opened(product());
+  await flush();
+  expect(access()).toBe("Signed-in project members, and anyone you gave a link");
+  expect($(".shipped-people [role=alert]")!.textContent).toBe("Couldn't read this product's links.");
+  answers.product_links = [ada];
+  press("Try again");
+  expect(access()).toBe("Checking…");
+  await flush();
+  expect($(".shipped-people [role=alert]")).toBeNull();
+  expect(rows()).toEqual(["For Ada · used Dec 16Remove"]);
+});
+
+it.each([
+  ["public", { visibility: "public" }],
+  ["paused", { state: "paused", can_switch: false }],
+  ["down", { visibility: null, state: "down", can_switch: false }],
+  ["unread", { visibility: null, state: "unknown", can_switch: false }],
+] as [string, Partial<Product>][])("offers no links for a %s product", async (_, is) => {
+  await opened(product(is));
+  await flush();
+  expect(calls("product_links")).toEqual([]);
+  expect($(".shipped-people")).toBeNull();
+});
+
+it("makes a link for the person named and copies it, from inside the press", async () => {
+  await opened(product());
+  await flush();
+  press("Add people");
+  expect(document.activeElement).toBe($(".shipped-people input"));
+  expect(panel().textContent).toContain("Works once, for 7 days.");
+  // Nothing to call it by yet.
+  press("Copy link");
+  expect(calls("product_link_make")).toEqual([]);
+
+  let give!: (url: string) => void;
+  answers.product_link_make = () => new Promise((r) => { give = r; });
+  name("Sam");
+  press("Copy link");
+  // WebKit refuses a write that begins after an await.
+  expect(written).toHaveLength(1);
+  expect(calls("product_link_make")).toEqual([{ id: "p1.docs", name: "Sam" }]);
+  press("Copying…");
+  expect(calls("product_link_make")).toHaveLength(1);
+  answers.product_links = [sam];
+  give(URL_);
+  await flush();
+  expect(await written[0]).toBe(URL_);
+  expect(rows()).toEqual(["For Sam · not used yetRemove"]);
+  expect(access()).toBe("Signed-in project members, and anyone who used a link below");
+  expect($(".shipped-people [role=status]")!.textContent).toBe("Link for Sam copied.");
+  expect($(".shipped-people input")).toBeNull();
+  expect(document.activeElement!.textContent).toBe("Add people");
+  expect(document.body.innerHTML).not.toContain("the-secret");
+});
+
+it("copies the same link again when the first copy failed, without making another", async () => {
+  await opened(product());
+  await flush();
+  press("Add people");
+  answers.product_link_make = URL_;
+  vi.mocked(navigator.clipboard.write).mockRejectedValueOnce(new Error("NotAllowedError"));
+  name("Sam");
+  press("Copy link");
+  answers.product_links = [sam];
+  await flush();
+  expect($(".shipped-people [role=alert]")!.textContent).toBe("The link is made but wasn't copied. Press Copy link again.");
+  expect(rows()).toEqual(["For Sam · not used yetRemove"]);
+  expect(document.body.innerHTML).not.toContain("the-secret");
+  press("Copy link");
+  await flush();
+  expect(calls("product_link_make")).toHaveLength(1);
+  expect(await written.at(-1)).toBe(URL_);
+  expect($(".shipped-people [role=status]")!.textContent).toBe("Link for Sam copied.");
+});
+
+it("brings the form back when a link it was making couldn't be copied, so the link can be", async () => {
+  await opened(product());
+  await flush();
+  press("Add people");
+  let give!: (url: string) => void;
+  answers.product_link_make = () => new Promise((r) => { give = r; });
+  vi.mocked(navigator.clipboard.write).mockRejectedValueOnce(new Error("NotAllowedError"));
+  name("Sam");
+  press("Copy link");
+  press("Cancel");
+  expect($(".shipped-people input")).toBeNull();
+  give(URL_);
+  await flush();
+  expect($<HTMLInputElement>(".shipped-people input")!.value).toBe("Sam");
+  expect($(".shipped-people [role=alert]")!.textContent).toBe("The link is made but wasn't copied. Press Copy link again.");
+  press("Copy link");
+  await flush();
+  expect(await written.at(-1)).toBe(URL_);
+  expect(calls("product_link_make")).toHaveLength(1);
+});
+
+it("never copies a link that was removed", async () => {
+  await opened(product());
+  await flush();
+  press("Add people");
+  answers.product_link_make = URL_;
+  vi.mocked(navigator.clipboard.write).mockRejectedValueOnce(new Error("NotAllowedError"));
+  name("Sam");
+  press("Copy link");
+  answers.product_links = [sam];
+  await flush();
+  press("Remove the link for Sam");
+  await flush();
+  press("Copy link");
+  await flush();
+  expect(calls("product_link_make")).toHaveLength(2);
+});
+
+it("makes a new link when the name changed after a failed copy", async () => {
+  await opened(product());
+  await flush();
+  press("Add people");
+  answers.product_link_make = URL_;
+  vi.mocked(navigator.clipboard.write).mockRejectedValueOnce(new Error("NotAllowedError"));
+  name("Sam");
+  press("Copy link");
+  await flush();
+  name("Ada");
+  press("Copy link");
+  await flush();
+  expect(calls("product_link_make").map((a) => (a as { name: string }).name)).toEqual(["Sam", "Ada"]);
+});
+
+it("says why a link wasn't made, and keeps the name", async () => {
+  await opened(product());
+  await flush();
+  press("Add people");
+  for (const [why, says] of [
+    [new Error("This product has 50 links, the most it can. Remove one first."), "This product has 50 links, the most it can. Remove one first."],
+    [{ kind: "stopped", message: "Everything is stopped. Resume to add people to a product." }, "Everything is stopped. Resume to add people to a product."],
+  ] as const) {
+    answers.product_link_make = why;
+    name("Sam");
+    press("Copy link");
+    await flush();
+    expect($(".shipped-people [role=alert]")!.textContent).toBe(says);
+    expect($<HTMLInputElement>(".shipped-people input")!.value).toBe("Sam");
+  }
+});
+
+it("removes a link and reads the list again, whether or not it went through", async () => {
+  answers.product_links = [ada, sam];
+  await opened(product());
+  await flush();
+  answers.product_link_remove = () => { answers.product_links = [ada]; };
+  press("Remove the link for Sam");
+  expect(rows()).toEqual(["For Ada · used Dec 16Remove", "For Sam · not used yetRemoving…"]);
+  await flush();
+  expect(calls("product_link_remove")).toEqual([{ id: "p1.docs", link: sam.id }]);
+  expect(rows()).toEqual(["For Ada · used Dec 16Remove"]);
+  expect(document.activeElement!.textContent).toBe("Add people");
+  answers.product_link_remove = new Error("The link wasn't removed. Try again in a minute.");
+  press("Remove the link for Ada");
+  await flush();
+  expect($(".shipped-people [role=alert]")!.textContent).toBe("The link wasn't removed. Try again in a minute.");
+  expect(rows()).toEqual(["For Ada · used Dec 16Remove"]);
+  answers.product_links = new Error("offline");
+  press("Remove the link for Ada");
+  await flush();
+  expect(access()).toBe("Signed-in project members, and anyone you gave a link");
+});
+
+it("keeps a name being typed across redraws, and Escape closes the form before the panel", async () => {
+  await opened(product());
+  await flush();
+  press("Add people");
+  const field = $<HTMLInputElement>(".shipped-people input")!;
+  field.value = "Sa";
+  field.setSelectionRange(1, 1);
+  app.render();
+  expect($(".shipped-people input")).toBe(field);
+  expect([field.value, field.selectionStart, document.activeElement]).toEqual(["Sa", 1, field]);
+  const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  field.dispatchEvent(escape);
+  expect(escape.defaultPrevented).toBe(true);
+  expect($(".shipped-people input")).toBeNull();
+  expect(document.activeElement!.textContent).toBe("Add people");
+  expect(panel()).not.toBeNull();
+  press("Add people");
+  expect($<HTMLInputElement>(".shipped-people input")!.value).toBe("");
+  press("Cancel");
+  expect(document.activeElement!.textContent).toBe("Add people");
+  expect(closeSidePanel()).toBe(true);
+});
+
+it("shows a product only its own links, and reads them again each time its panel opens", async () => {
+  const held: ((links: ProductLink[]) => void)[] = [];
+  answers.product_links = () => new Promise((r) => held.push(r as (links: ProductLink[]) => void));
+  await opened(product(), product({ id: "p1", name: "Log viewer" }));
+  $<HTMLButtonElement>('.shipped-open[aria-label="Log viewer details"]')!.click();
+  await flush();
+  expect(calls("product_links")).toEqual([{ id: "p1.docs" }, { id: "p1" }]);
+  held[1]([sam]);
+  held[0]([ada]);
+  await flush();
+  expect(rows()).toEqual(["For Sam · not used yetRemove"]);
+  $<HTMLButtonElement>(".side-panel-close")!.click();
+  $<HTMLButtonElement>('.shipped-open[aria-label="Log viewer details"]')!.click();
+  expect(access()).toBe("Checking…");
+  await flush();
+  expect(calls("product_links")).toHaveLength(3);
+});
+
+it("reads the links again once a product that went public is private again", async () => {
+  const pr = product();
+  answers.product_links = [sam];
+  await opened(pr);
+  await flush();
+  answers.site_access_set = (a: { access: string }) => { pr.visibility = a.access === "public" ? "public" : "private"; };
+  press("Public");
+  press("Make public");
+  await flush();
+  expect(access()).toBe("Anyone with the link");
+  expect($(".shipped-people")).toBeNull();
+  answers.product_links = [ada, sam];
+  press("Private");
+  await flush();
+  expect(rows()).toEqual(["For Ada · used Dec 16Remove", "For Sam · not used yetRemove"]);
+});

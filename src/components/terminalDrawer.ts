@@ -6,14 +6,15 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { ChevronDown, Plus, SquareChevronRight, SquareTerminal, X } from "lucide";
-import { call, render, state } from "../app";
+import { call, render } from "../app";
 import { h } from "../dom";
 import { registerTextSelection } from "../drag/textSelection";
 import type { Project } from "../logic";
+import { isGuestIn } from "../role";
 import { afterClose, clampHeight, iconAction, isCommandBlock, pasteFor, startFolder, tabTitle, type Paste } from "../terminalLogic";
-import { TALK_KEY } from "../voice/pushToTalk";
 import { icon, iconButton } from "./icons";
 import type { CodeAction } from "./markdownView";
+import { isTalkKey } from "../voice/talkKey";
 
 type TermEvent = { kind: "output"; id: number; data: string } | { kind: "exit"; id: number; code: number | null };
 
@@ -292,7 +293,7 @@ async function paste(p: Project, block: string, agent?: string): Promise<Paste> 
 
 /** Run in terminal for `p`'s command blocks; none in a guest's window, which has no terminal. */
 export function runAction(p: Project): CodeAction | undefined {
-  if (state.role === "guest") return undefined;
+  if (isGuestIn(p.id)) return undefined;
   return (code, lang) => (isCommandBlock(lang) ? runButton(p, code) : null);
 }
 
@@ -319,7 +320,7 @@ export function terminalIcon(project: () => Project | null): HTMLButtonElement {
 
 /** Keep the icon's pressed state true to the drawer, for project `p`. */
 export function syncTerminalIcon(b: HTMLElement, p: Project) {
-  b.hidden = state.role === "guest";
+  b.hidden = isGuestIn(p.id);
   b.setAttribute("aria-pressed", String(drawer.open && drawer.tabs[drawer.active]?.project === p.id));
 }
 
@@ -327,7 +328,7 @@ let built: { el: HTMLElement; tabs: HTMLElement; body: HTMLElement; note: HTMLEl
 
 /** The drawer for the chat of `p`, or null while it is closed. */
 export function terminalDrawer(p: Project): HTMLElement | null {
-  if (!drawer.open || drawer.active < 0 || state.role === "guest") return null;
+  if (!drawer.open || drawer.active < 0 || isGuestIn(p.id)) return null;
   built ??= build();
   // Each draw moves the drawer into the new chat view, which takes the keyboard away from the
   // shell before the window could note where it was: give it back after.
@@ -367,9 +368,10 @@ function build() {
   const grip = h("div", { class: "term-grip", role: "separator", "aria-orientation": "horizontal", "aria-label": "Resize the terminal", title: "Resize the terminal", tabindex: "0" });
   const body = h("div", { class: "term-body" });
   const el = h("section", { class: "term-drawer", "aria-label": "Terminal" }, grip, h("header", { class: "term-head" }, icon(SquareTerminal, 14), tabs, h("span", { class: "term-spacer" }), note, hide), body);
-  // Holding ⌘ here is a shortcut in the shell (⌘C, ⌘V), never Push to talk.
+  // Holding ⌘ here is a shortcut in the shell (⌘C, ⌘V), and the talk key (Fn←, ⌥→) is one too:
+  // neither is ever Push to talk.
   el.addEventListener("keydown", (e) => {
-    if (e.key === TALK_KEY) e.stopPropagation();
+    if (e.key === "Meta" || isTalkKey(e)) e.stopPropagation();
   });
   grip.addEventListener("pointerdown", (down) => {
     if (down.button !== 0) return;

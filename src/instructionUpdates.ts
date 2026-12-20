@@ -80,7 +80,7 @@ export function instructionUpdatesSection(call: Call, defaultChanged: () => void
         ? [btn("Accept", () => void act("instruction_update_accept", u, `Applied ${n} to ${u.target}.`), `Accept ${n}`), btn("Skip", () => void act("instruction_update_skip", u, `Skipped ${n}.`), `Skip ${n}`)]
         : [btn("Undo", () => void act("instruction_update_undo", u, u.state === "accepted" ? `Put back ${u.target} as it was before ${n}.` : `${n} is waiting again.`), `Undo ${n}`)];
     for (const b of buttons) b.disabled = busy;
-    return h(
+    const item = h(
       "li",
       { class: u.state },
       h("p", {}, h("b", {}, u.target)),
@@ -90,6 +90,8 @@ export function instructionUpdatesSection(call: Call, defaultChanged: () => void
         h("div", { class: "row" }, ...buttons)),
       decided ? h("p", { class: "muted" }, decided) : null,
     );
+    if (u.state === "pending") item.querySelector("details")!.open = true;
+    return item;
   };
 
   function draw() {

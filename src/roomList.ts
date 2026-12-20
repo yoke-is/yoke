@@ -29,7 +29,7 @@ export function roomLabel(r: OwnedRoom): string {
 
 /** "3 of 50 rooms", so the limit is plain before it is reached. */
 export function roomCount(rooms: number, quota: number): string {
-  return `${rooms} of ${quota} room${quota === 1 ? "" : "s"}`;
+  return `${rooms} of ${quota} shared project${quota === 1 ? "" : "s"}`;
 }
 
 export function roomListSection(call: Call): HTMLElement {
@@ -51,7 +51,7 @@ export function roomListSection(call: Call): HTMLElement {
       listError = "";
       loaded = true;
     } catch (e) {
-      listError = `Can't list your rooms: ${message(e)}`;
+      listError = `Can't list your shared projects: ${message(e)}`;
     }
     draw();
   };
@@ -64,10 +64,10 @@ export function roomListSection(call: Call): HTMLElement {
     try {
       await call("room_delete", { room: r.room });
       rooms = rooms.filter((x) => x.room !== r.room);
-      const what = r.name ? `the room for ${r.name}` : "the room";
-      status = `Deleted ${what}. Its guests were disconnected and its links no longer work.`;
+      const what = r.name ? r.name : "that project";
+      status = `Stopped sharing ${what}. Everyone who joined was disconnected, and its links no longer work.`;
     } catch (e) {
-      status = `Couldn't delete the room: ${message(e)}`;
+      status = `Couldn't stop sharing: ${message(e)}`;
     }
     deleting = null;
     draw();
@@ -84,7 +84,7 @@ export function roomListSection(call: Call): HTMLElement {
       "span",
       { class: "room-name" },
       roomLabel(r),
-      h("span", { class: "help" }, ` · opened ${when}`),
+      h("span", { class: "help" }, ` · shared ${when}`),
     );
     if (confirming === r.room) {
       return h(
@@ -97,9 +97,9 @@ export function roomListSection(call: Call): HTMLElement {
           h(
             "span",
             { class: "help" },
-            "Delete for good? Guests are disconnected and its links stop working.",
+            "Stop sharing for good? Everyone who joined is disconnected, and its links stop working.",
           ),
-          button("Delete room", () => void remove(r), "danger"),
+          button("Stop sharing", () => void remove(r), "danger"),
           button("Cancel", () => {
             confirming = null;
             draw();
@@ -107,7 +107,7 @@ export function roomListSection(call: Call): HTMLElement {
         ),
       );
     }
-    const b = button(deleting === r.room ? "Deleting…" : "Delete", () => {
+    const b = button(deleting === r.room ? "Stopping…" : "Stop sharing…", () => {
       confirming = r.room;
       draw();
     });
@@ -117,9 +117,9 @@ export function roomListSection(call: Call): HTMLElement {
 
   function draw() {
     const kids: (HTMLElement | null)[] = [
-      h("h2", {}, "Your rooms"),
-      h("p", { class: "help" }, "Deleting disconnects everyone."),
-      settingsHelp("Each project you invite people to has a room on Yoke's relay. Delete a room you no longer use: everyone in it is disconnected, and you can open a new one for its project."),
+      h("h2", {}, "Shared projects"),
+      h("p", { class: "help" }, "Stopping disconnects everyone."),
+      settingsHelp("Each project you invite people to is shared through Yoke's relay. Stop sharing one you no longer use: everyone in it is disconnected, and you can share it again later."),
       status ? h("p", { class: "notice" }, status) : null,
       listError ? h("p", { class: "notice" }, listError) : null,
       loaded ? h("p", { class: "help" }, roomCount(rooms.length, quota)) : null,
@@ -127,7 +127,7 @@ export function roomListSection(call: Call): HTMLElement {
         ? h("ul", { class: "room-rows" }, ...rooms.map(row))
         : null,
       loaded && !rooms.length
-        ? h("p", { class: "help" }, "You haven't opened any rooms.")
+        ? h("p", { class: "help" }, "You haven't shared any projects.")
         : null,
     ];
     el.replaceChildren(...kids.filter((k): k is HTMLElement => k !== null));

@@ -1,0 +1,200 @@
+// Direct messages in the window: each shared project's conversations, read now and then, and the
+// one conversation open beside the project. The Rust side (dm.rs) keeps and counts them.
+import { call, render, state } from "./app";
+import { chat } from "./chat";
+import { sameList, type DmList, type DmThread } from "./dmLogic";
+import { isGuestIn } from "./role";
+import { roomMembers } from "./room";
+
+const POLL_MS = 5000;
+
+/** Project id → its conversations as last read. */
+export const dmLists = new Map<string, DmList>();
+
+/** The conversation open in the side panel. */
+let open: { project: string; with: string } | null = null;
+/** The open conversation's messages as last read, and what the last read failed with. */
+let thread: { key: string; got: DmThread | null; error: string | null } | null = null;
+
+const keyOf = (o: { project: string; with: string }) => `${o.project}|${o.with}`;
+
+export function dmOpen(project: string): string | null {
+  return open?.project === project ? open.with : null;
+}
+
+/** The open conversation's messages, once read; an error says why they couldn't be. */
+export function openThread(): { got: DmThread | null; error: string | null } | null {
+  return open && thread?.key === keyOf(open) ? thread : null;
+}
+
+/** Conversations whose copy on this Mac was deleted this session, "project|with": each one's
+ *  panel offers Undo, which dm.rs allows for a day. */
+const deleted = new Set<string>();
+
+export function dmDeleted(project: string, other: string): boolean {
+  return deleted.has(keyOf({ project, with: other }));
+}
+
+export function openDm(project: string, other: string): void {
+  open = { project, with: other };
+  void readThread();
+  render();
+}
+
+export function closeDm(): void {
+  open = null;
+  thread = null;
+  render();
+}
+
+async function readList(id: string): Promise<void> {
+  try {
+    const list = await call<DmList>("dm_conversations", { id });
+    if (sameList(dmLists.get(id), list)) return;
+    dmLists.set(id, list);
+    render();
+  } catch (e) {
+    // "invalid" is lib.rs's answer for a project with no one to write to here: never shared,
+    // not let in yet, or left or removed. Its list goes. Any other failure, such as a read of
+    // this Mac's files that failed ("failed"), may pass, so the last list stays.
+    if ((e as { kind?: string }).kind === "invalid" && dmLists.delete(id)) render();
+  }
+}
+
+async function readThread(): Promise<void> {
+  if (!open) return;
+  const at = { ...open };
+  const key = keyOf(at);
+  try {
+    const got = await call<DmThread>("dm_conversation", { id: at.project, with: at.with });
+    if (!open || keyOf(open) !== key) return;
+    const was = thread?.key === key ? JSON.stringify(thread.got) : null;
+    thread = { key, got, error: null };
+    if (was !== JSON.stringify(got)) render();
+  } catch (e) {
+    if (!open || keyOf(open) !== key) return;
+    thread = { key, got: thread?.key === key ? thread.got : null, error: (e as { message?: string }).message ?? String(e) };
+    render();
+  }
+}
+
+/** Read every shared project's conversations now, and the open one; the rest of the window draws
+ *  from what was last read. */
+export async function refreshDms(): Promise<void> {
+  // Every project, not only those whose room this window has read (none yet after launch): one
+  // never shared answers "invalid" and lists nothing.
+  const ids = new Set(state.projects.map((p) => p.id));
+  for (const id of [...dmLists.keys()]) if (!ids.has(id)) dmLists.delete(id);
+  await Promise.all([...ids].map(readList));
+  await readThread();
+}
+
+let polling = false;
+
+/** Read every few seconds; a slow read is never stacked on. These are reads of this Mac's own
+ *  files, which Stop allows (stop.rs), so they go on while everything is stopped. */
+export function startDmPolling(): void {
+  const tick = () => {
+    if (polling) return;
+    polling = true;
+    void refreshDms().finally(() => { polling = false; });
+  };
+  tick();
+  setInterval(tick, POLL_MS);
+}
+
+/** Send `text` to the open conversation's other person. Resolves with an error sentence, or null. */
+export async function sendDm(text: string): Promise<string | null> {
+  if (!open) return null;
+  const { project, with: to } = open;
+  try {
+    await call("dm_send", { id: project, to, text });
+  } catch (e) {
+    return (e as { message?: string }).message ?? String(e);
+  }
+  await Promise.all([readThread(), readList(project)]);
+  return null;
+}
+
+export async function resendDm(message: string): Promise<string | null> {
+  if (!open) return null;
+  const { project, with: to } = open;
+  try {
+    await call("dm_resend", { id: project, to, message });
+  } catch (e) {
+    return (e as { message?: string }).message ?? String(e);
+  }
+  await readThread();
+  return null;
+}
+
+/** Delete this Mac's copy of the open conversation; the other person keeps theirs. Resolves with
+ *  an error sentence, or null. */
+export async function forgetDm(): Promise<string | null> {
+  if (!open) return null;
+  const at = { ...open };
+  try {
+    await call("dm_forget", { id: at.project, with: at.with });
+  } catch (e) {
+    return (e as { message?: string }).message ?? String(e);
+  }
+  deleted.add(keyOf(at));
+  await Promise.all([readThread(), readList(at.project)]);
+  render();
+  return null;
+}
+
+export const NOTHING_TO_UNDO = "There's nothing left to bring back for this conversation.";
+
+/** Undo: bring back the open conversation's deleted copy. */
+export async function unforgetDm(): Promise<string | null> {
+  if (!open) return null;
+  const at = { ...open };
+  let back: boolean;
+  try {
+    back = await call<boolean>("dm_unforget", { id: at.project, with: at.with });
+  } catch (e) {
+    return (e as { message?: string }).message ?? String(e);
+  }
+  if (!back) {
+    // Past its day, or already back: the note and its Undo go.
+    deleted.delete(keyOf(at));
+    render();
+    return NOTHING_TO_UNDO;
+  }
+  deleted.delete(keyOf(at));
+  await Promise.all([readThread(), readList(at.project)]);
+  render();
+  return null;
+}
+
+/** This person has seen the open conversation up to `at` (a message's `when`); false when that
+ *  couldn't be saved, so it is tried again. */
+export async function markDmRead(at: number): Promise<boolean> {
+  if (!open) return false;
+  const { project, with: other } = open;
+  try {
+    await call("dm_read", { id: project, with: other, at });
+  } catch {
+    return false;
+  }
+  await readList(project);
+  return true;
+}
+
+/** Who a member id is in project `p`, as this Mac knows them. */
+export function dmName(p: string, member: string): string {
+  const project = state.projects.find((x) => x.id === p);
+  if (project && !isGuestIn(p)) {
+    const m = roomMembers(project)?.find((x) => x.id === member);
+    if (m?.name.trim()) return m.name.trim();
+  }
+  if (isGuestIn(p) && state.joined?.host_id === member) return state.joined.host?.name.trim() || "The host";
+  // An invited person knows the others by the names on their messages.
+  const events = chat.threads.get(p) ?? [];
+  for (let i = events.length - 1; i >= 0; i--) {
+    const a = (events[i] as { author?: { id?: string; name?: string } }).author;
+    if (a?.id === member && a.name?.trim()) return a.name.trim();
+  }
+  return "Someone in this project";
+}

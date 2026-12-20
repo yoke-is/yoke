@@ -181,3 +181,11 @@ describe("chargeMeter", () => {
     expect(await chargeMeter(r.call).authorize({ speaker: "mac", operation: "read_reply", chars: 1, reply: "a" })).toEqual({ ok: false, reason: "unavailable" });
   });
 });
+it('routes only the current utterance measured audio level', async () => {
+  const r = rig(), speaker = macSpeaker(r.call, r.listen), on = { ...handlers(), level: vi.fn() };
+  speaker.speak({ text: 'Measured.', voice: null, rate: 1, reply: 'a', last: true }, on); await flush();
+  const id = r.calls[0][1].id;
+  r.fire('tts_level', { id: 'old', level: .9 }); r.fire('tts_level', { id, level: .35 });
+  expect(on.level).toHaveBeenCalledExactlyOnceWith(.35);
+  speaker.stop(); r.fire('tts_level', { id, level: .8 }); expect(on.level).toHaveBeenCalledTimes(1);
+});

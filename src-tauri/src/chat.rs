@@ -3,29 +3,52 @@
 //! staff (its own, or another one by @-mention); replies are appended as they
 //! are polled, then their files are moved aside on the sous's machine.
 
-use crate::bridge::{BridgeError, KitchenBridge, Outgoing, Reply, Result};
+use crate::bridge::{BridgeError, KitchenBridge, OutboxNote, Outgoing, Reply, Result};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
 pub(crate) use activity::OBSERVED_NOTE;
 mod agent;
+/// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
+#[cfg(test)]
+pub(crate) mod agent_limits {
+    pub(crate) use super::agent::{
+        MAX_AGENT_POSTS_IN_A_ROW, MAX_OPEN_THREAD_COPIES, MAX_THREAD_MENTIONS,
+    };
+}
 mod agent_control;
+mod front_desk;
 pub use agent_control::{AgentAction, AgentRequestState};
+mod pickup;
+pub(crate) use pickup::phone_text;
+mod memory;
+mod reaction;
+pub use reaction::EMOJI as REACTIONS;
+mod review_queue;
 
-/// An agent as named in the project's roster. Project ids disambiguate Macs.
+/// An agent as named in the project's roster, or a session connected to the project. Project ids
+/// disambiguate Macs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentPeer {
     pub name: String,
     pub project: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
+    /// A session from outside the swarm (`session_members.rs`), as it was when the message was
+    /// recorded. What it is sent goes to its inbox (`session_inbox.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session: bool,
+    /// The host, posting into the project's agent thread from Yoke's window rather than an agent.
+    /// Only that window's command sets it; a record from another Mac must not be trusted with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person: bool,
 }
 
 /// Unanswered messages older than this are no longer polled.
@@ -39,6 +62,8 @@ pub enum Role {
     Host,
     Guest,
     Agent,
+    /// Yoke's own one-line notice to an agent, which asks for no reply.
+    Notice,
     /// Internal only: serialization and deserialization intentionally fail for this role.
     #[serde(skip)]
     Automatic,
@@ -65,6 +90,14 @@ impl Author {
             role: Role::Guest,
         }
     }
+}
+
+/// Whether `e` stays on this Mac, sent neither to the room nor to a paired phone: agents'
+/// coordination, reactions, and Yoke's notices to agents. Readers built before these can't
+/// decode them either.
+pub(crate) fn stays_on_this_mac(e: &Event) -> bool {
+    matches!(e, Event::AgentChat { .. } | Event::Reaction { .. })
+        || matches!(e, Event::Sent { author, .. } if author.role == Role::Notice)
 }
 
 /// Longest display name, in characters.
@@ -140,6 +173,10 @@ pub enum Event {
         observed: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resend_of: Option<String>,
+        /// Set on a post to the project's agent thread: the id of the post, shared by the
+        /// copy each participant it mentions was sent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread: Option<String>,
     },
     /// A message from the human. `to` is the project whose chief of staff got it.
     /// `context`: the block describing what the user had selected, sent ahead of `text`.
@@ -156,6 +193,17 @@ pub enum Event {
         context: Option<String>,
         #[serde(default)]
         author: Author,
+        /// The id the recipient's kitchen gave this message's ticket, when it gave one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
+        /// The message this recipient's send belongs to when the host addressed several agents.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group_id: Option<String>,
+        /// Yoke's own setup message, sent for the host by a switch they turned: Yoke doesn't
+        /// watch whether it is picked up, so an agent that is paused leaves no note asking the
+        /// person to act. Its ticket waits in the agent's queue until the agent takes it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        unwatched: bool,
     },
     /// One reply file's text, for message `id`.
     Reply {
@@ -165,6 +213,9 @@ pub enum Event {
         seq: Option<u32>,
         is_final: bool,
         text: String,
+        /// Set only when a recorded helper dispatch supplied this answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
     },
     /// A message the project's Concierge posted unasked: an outbox file's text.
     Posted {
@@ -187,8 +238,52 @@ pub enum Event {
         #[serde(default)]
         author: Author,
     },
+    /// The host typed `text` into `cook`'s live session in `to`'s kitchen, mid-task, instead of
+    /// queueing it as a ticket. No ticket means no report, so nothing waits on an answer.
+    /// `entered`: Enter went through too; false leaves the line in the agent's input.
+    Steered {
+        id: String,
+        at: u64,
+        text: String,
+        to: String,
+        label: String,
+        cook: String,
+        entered: bool,
+        #[serde(default)]
+        author: Author,
+    },
+    /// The host pressed Escape on `cook` in `to`'s kitchen, ending the turn it was in the middle
+    /// of. The step under way stopped unfinished, and no report comes for it until the agent is
+    /// told to go on.
+    Interrupted {
+        id: String,
+        at: u64,
+        to: String,
+        label: String,
+        cook: String,
+        #[serde(default)]
+        author: Author,
+    },
     /// The human cancelled message `id` before it was answered; its Concierge was told to drop it.
-    Cancelled { id: String, at: u64 },
+    /// `deleted`: they deleted it before any agent replied, so no one sees it any more.
+    Cancelled {
+        id: String,
+        at: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        deleted: bool,
+    },
+    /// `author` put `emoji` on message `target`, a reply source as the window names it
+    /// (`message|id`, `reply|id|file` or `posted|id`); `on` false takes it back. The latest line
+    /// for an author, target and emoji holds. Nothing is sent and no one waits on it.
+    Reaction {
+        id: String,
+        at: u64,
+        target: String,
+        emoji: String,
+        on: bool,
+        #[serde(default)]
+        author: Author,
+    },
 }
 
 impl Event {
@@ -275,7 +370,7 @@ const BASE64: [bool; 256] = {
 
 /// The alt text's and data URL's ranges in `line` if it is only `![alt](data:image/...)` in a
 /// format markdown.ts shows: its image rule, without a regex over multi-megabyte lines.
-fn image_line(line: &str) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+pub(crate) fn image_line(line: &str) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
     let rest = line.strip_prefix("![")?;
     let alt_end = 2 + rest.find(']')?;
     let data = alt_end + 2;
@@ -293,10 +388,10 @@ fn image_line(line: &str) -> Option<(std::ops::Range<usize>, std::ops::Range<usi
 }
 
 /// The lines markdown.ts draws as images: a line that is only `![alt](data:image/...)` in a
-/// format it shows, outside a code fence.
+/// format it shows, outside a code fence (three or more marks, closed by at least as many).
 fn shown_images(text: &str) -> Vec<ShownImage> {
     static FENCE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let fence = FENCE.get_or_init(|| regex::Regex::new(r"^\s*(```|~~~)").unwrap());
+    let fence = FENCE.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})").unwrap());
     let mut found = Vec::new();
     if !text.contains("](data:image/") {
         return found;
@@ -333,8 +428,9 @@ fn texts(e: &Event) -> Vec<&String> {
         Event::AgentChat { text, .. }
         | Event::Reply { text, .. }
         | Event::Posted { text, .. }
-        | Event::Bot { text, .. } => vec![text],
-        Event::Cancelled { .. } => Vec::new(),
+        | Event::Bot { text, .. }
+        | Event::Steered { text, .. } => vec![text],
+        Event::Cancelled { .. } | Event::Interrupted { .. } | Event::Reaction { .. } => Vec::new(),
     }
 }
 
@@ -358,7 +454,7 @@ fn base64_bytes(b64: &str, start: usize, len: usize) -> Option<Vec<u8>> {
 
 /// An image's width and height from its header, for `data` (a `data:image/...;base64,` URL)
 /// in a format the window shows; None when the header can't be read.
-fn image_size(data: &str) -> Option<(u32, u32)> {
+pub(crate) fn image_size(data: &str) -> Option<(u32, u32)> {
     let (kind, b64) = data.strip_prefix("data:image/")?.split_once(";base64,")?;
     let at = |start: usize, len: usize| base64_bytes(b64, start, len);
     let be16 = |b: &[u8], i: usize| u32::from(u16::from_be_bytes([b[i], b[i + 1]]));
@@ -429,8 +525,9 @@ fn refer_images(e: &mut Event, thread: &str, at: u64) {
         Event::AgentChat { text, .. }
         | Event::Reply { text, .. }
         | Event::Posted { text, .. }
-        | Event::Bot { text, .. } => vec![text],
-        Event::Cancelled { .. } => Vec::new(),
+        | Event::Bot { text, .. }
+        | Event::Steered { text, .. } => vec![text],
+        Event::Cancelled { .. } | Event::Interrupted { .. } | Event::Reaction { .. } => Vec::new(),
     };
     for text in fields {
         let images = shown_images(text);
@@ -457,6 +554,93 @@ fn refer_images(e: &mut Event, thread: &str, at: u64) {
     }
 }
 
+/// `text` with its shown images re-encoded smaller (`capture::shrink`) so they take `excess`
+/// fewer bytes in all, each getting an equal share of what is left. An image already within its
+/// share, one that won't get that small, a GIF (it may be animated), or one reached after
+/// `give_up` says so, stays as it was.
+pub fn shrink_images(text: &str, excess: usize, give_up: &dyn Fn() -> bool) -> String {
+    let images = shown_images(text);
+    let total: usize = images.iter().map(|i| i.data.len()).sum();
+    let Some(left) = total.checked_sub(excess).filter(|_| !images.is_empty()) else {
+        return text.to_string();
+    };
+    let share = left / images.len();
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for i in images {
+        let data = &text[i.data.clone()];
+        let gif = data.starts_with("data:image/gif");
+        let Some((w, h)) = image_size(data).filter(|_| data.len() > share && !gif) else {
+            continue;
+        };
+        let mut sides = [1600, 1280, 1024, 800, 640]
+            .map(|px| px.min(w.max(h)))
+            .to_vec();
+        sides.dedup();
+        if let Some(small) = crate::capture::shrink(data, &sides, share, give_up) {
+            out.push_str(&text[from..i.data.start]);
+            out.push_str(&small);
+            from = i.data.end;
+        }
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+/// Each image `text` draws, as `save` keeps it: called with the image's place among them, its
+/// file extension and its bytes, it gives back the path an agent can read. The paths are listed
+/// under "Attached:" ahead of the first image, as a host's own message lists its files, so the
+/// ticket that turns the images into "[Image attached]" still names where each one is. An image
+/// that can't be read or kept is an error, and `discard` is given each path kept before it.
+pub fn with_saved_images(
+    text: &str,
+    mut save: impl FnMut(usize, &str, &[u8]) -> std::result::Result<String, String>,
+    mut discard: impl FnMut(&str),
+) -> std::result::Result<String, String> {
+    use base64::Engine;
+    let images = shown_images(text);
+    let Some(first) = images.first().map(|i| i.line.start) else {
+        return Ok(text.to_string());
+    };
+    let mut paths: Vec<String> = Vec::new();
+    for (n, image) in images.iter().enumerate() {
+        let url = &text[image.data.clone()];
+        let read = url
+            .strip_prefix("data:image/")
+            .and_then(|rest| rest.split_once(";base64,"))
+            .and_then(|(kind, body)| {
+                let ext = match kind {
+                    "jpeg" => "jpg",
+                    "png" => "png",
+                    "gif" => "gif",
+                    "webp" => "webp",
+                    _ => return None,
+                };
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(body)
+                    .ok()?;
+                Some((ext, bytes))
+            });
+        let kept = match read {
+            Some((ext, bytes)) => save(n, ext, &bytes),
+            None => Err(format!("image {} couldn't be read", n + 1)),
+        };
+        match kept {
+            Ok(path) => paths.push(path),
+            Err(e) => {
+                paths.iter().for_each(|p| discard(p));
+                return Err(e);
+            }
+        }
+    }
+    let list: String = paths.iter().map(|p| format!("- {p}\n")).collect();
+    Ok(format!(
+        "{}Attached:\n{list}\n{}",
+        &text[..first],
+        &text[first..]
+    ))
+}
+
 /// Image bytes, including code examples, stay out of text-only exports and shell arguments.
 pub fn text_only(text: &str) -> String {
     text_with_image_notice(text, "[Image attached]")
@@ -474,10 +658,11 @@ pub fn text_with_image_notice(text: &str, notice: &str) -> String {
         .into_owned()
 }
 
-/// Keep the renderer's fence token and matching closer rules for text-only copies.
+/// Keep the renderer's fence token and matching closer rules for text-only copies: a fence of
+/// three or more marks closes on a line starting with at least as many.
 fn page_references(text: &str) -> String {
     static OPEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let open = OPEN.get_or_init(|| regex::Regex::new(r"^\s*(```|~~~)\s*([^\s`]*)").unwrap());
+    let open = OPEN.get_or_init(|| regex::Regex::new(r"^\s*(`{3,}|~{3,})\s*([^\s`]*)").unwrap());
     let mut output = String::new();
     let mut fence: Option<(String, bool, String)> = None;
     for line in text.split_inclusive('\n') {
@@ -519,8 +704,10 @@ fn page_references(text: &str) -> String {
 pub struct Threads {
     dir: PathBuf,
     write: Mutex<()>,
-    audit: Mutex<()>,
+    /// Projects whose agent activity is being read now; each is read by one poll at a time.
+    audit: Mutex<HashSet<String>>,
     polling: Mutex<HashSet<String>>,
+    reply_checks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Messages being cancelled (thread/id), so a second cancel of one can't also tell the Concierge.
     cancelling: Mutex<HashSet<String>>,
     /// Each thread's last outbox error, so a kitchen that stays down is logged once.
@@ -529,9 +716,19 @@ pub struct Threads {
     requests: Mutex<HashMap<String, agent_control::RequestIndex>>,
     /// Each thread's messages still waiting for an answer, read the same way.
     open: Mutex<HashMap<String, OpenIndex>>,
+    /// Each thread's looks at whether agents took its messages up.
+    looks: Mutex<HashMap<String, Arc<Mutex<pickup::Looks>>>>,
     /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
     /// held is checked against the file once per run, not on every poll.
     held_notes: Mutex<HashSet<String>>,
+    /// Held outbox posts whose sender has its note beside the file (project/file/run of posts).
+    outbox_notes: Mutex<HashSet<String>>,
+    /// When each project on another Mac may next have its agent activity read over SSH.
+    remote_activity: Mutex<HashMap<String, std::time::Instant>>,
+    /// When each thread's ended front-desk messages were last swept for reply files left behind.
+    desk_swept: Mutex<HashMap<String, std::time::Instant>>,
+    /// Each project's latest failure to read its agents' activity, until a read works.
+    activity_errors: Mutex<HashMap<String, String>>,
     /// Bytes read from thread files, for the poll cost tests.
     #[cfg(test)]
     read: std::sync::atomic::AtomicU64,
@@ -542,13 +739,19 @@ impl Threads {
         Threads {
             dir: app_dir.join("threads"),
             write: Mutex::new(()),
-            audit: Mutex::new(()),
+            audit: Mutex::new(HashSet::new()),
             polling: Mutex::new(HashSet::new()),
+            reply_checks: Mutex::new(HashMap::new()),
             cancelling: Mutex::new(HashSet::new()),
             outbox_errors: Mutex::new(HashMap::new()),
             requests: Mutex::new(HashMap::new()),
             open: Mutex::new(HashMap::new()),
+            looks: Mutex::new(HashMap::new()),
             held_notes: Mutex::new(HashSet::new()),
+            outbox_notes: Mutex::new(HashSet::new()),
+            remote_activity: Mutex::new(HashMap::new()),
+            desk_swept: Mutex::new(HashMap::new()),
+            activity_errors: Mutex::new(HashMap::new()),
             #[cfg(test)]
             read: Default::default(),
         }
@@ -558,6 +761,11 @@ impl Threads {
     /// lines appended since the last call are read; a file that no longer continues where it
     /// left off is read again whole.
     pub(crate) fn open_messages(&self, thread: &str) -> io::Result<Vec<(String, String)>> {
+        self.open_index(thread, |index| index.open(now_ms()))
+    }
+
+    /// What `get` finds in the thread's index, brought up to date first.
+    fn open_index<T>(&self, thread: &str, get: impl FnOnce(&mut OpenIndex) -> T) -> io::Result<T> {
         let mut indexes = self.open.lock().unwrap_or_else(|e| e.into_inner());
         let index = indexes.entry(thread.to_string()).or_default();
         let (lines, read, full) = self.read_lines(thread, Some(index.read))?;
@@ -566,7 +774,7 @@ impl Threads {
         }
         lines.iter().for_each(|(_, e)| index.add(e));
         index.read = read;
-        Ok(index.open(now_ms()))
+        Ok(get(index))
     }
 
     #[cfg(test)]
@@ -758,7 +966,21 @@ impl Threads {
                 buf.insert(0, '\n');
             }
         }
-        f.write_all(buf.as_bytes())
+        f.write_all(buf.as_bytes())?;
+        self.audit(thread, events);
+        Ok(())
+    }
+
+    /// Enter `events` in their project's audit log. The thread already has them, so a log that
+    /// can't be written is noted in the app log rather than failing what was recorded.
+    fn audit(&self, thread: &str, events: &[Event]) {
+        let Some(app_dir) = self.dir.parent() else {
+            return;
+        };
+        let facts: Vec<_> = events.iter().map(crate::audit::from_event).collect();
+        if let Err(e) = crate::audit::record(app_dir, thread, &facts) {
+            crate::applog::write(&format!("audit log for {thread} not written: {e}"));
+        }
     }
 
     /// Ticket `to`'s chief of staff as the host and record the message in `thread`.
@@ -769,7 +991,7 @@ impl Threads {
         to: &Project,
         text: &str,
     ) -> Result<Event> {
-        self.send_with(bridge, thread, to, text, None, &bridge.host_author())
+        self.send_intake_with(bridge, thread, to, text, None, &bridge.host_author())
     }
 
     /// `send` from `author`, with what they selected in the window sent ahead
@@ -783,55 +1005,356 @@ impl Threads {
         context: Option<&str>,
         author: &Author,
     ) -> Result<Event> {
-        let label = if to.chief.trim().is_empty() {
-            to.name.clone()
-        } else {
-            to.chief.clone()
-        };
-        self.send_ticket(bridge, thread, to, None, label, text, context, author)
+        self.send_ticket(
+            bridge,
+            thread,
+            to,
+            None,
+            text,
+            context,
+            author,
+            None,
+            &[],
+            false,
+            false,
+            None,
+        )
     }
 
-    /// Ticket `cook` in `to`'s kitchen as the host, and record the message in
-    /// `thread` under the cook's name as the human sees it.
-    pub fn send_to_cook(
+    /// Person-to-project chat. The owner may give intake its own existing cook.
+    pub(crate) fn send_intake_with(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+    ) -> Result<Event> {
+        self.send_ticket(
+            bridge,
+            thread,
+            to,
+            None,
+            text,
+            context,
+            author,
+            None,
+            &[],
+            true,
+            false,
+            None,
+        )
+    }
+
+    /// Send to `to` from a person in the project's room, `author`: to its agent `cook` when given,
+    /// else its Concierge. `intake` and `id` as in `send_from_host`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_from_room(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: Option<&str>,
+        text: &str,
+        context: Option<&str>,
+        author: &Author,
+        intake: bool,
+        id: Option<String>,
+    ) -> Result<Event> {
+        self.send_ticket(
+            bridge,
+            thread,
+            to,
+            cook,
+            text,
+            context,
+            author,
+            None,
+            &[],
+            intake,
+            false,
+            id,
+        )
+    }
+
+    /// The host's message from the composer, to `cook` or the Concierge: one recipient's ticket
+    /// of a message to several agents when `group_id` is given. Once it is sent, the Library keeps
+    /// the sketches `sketches` names, the composer's own list of what it attached. With `intake`,
+    /// a project with a front desk routes it there unless it names another agent. `id`: the
+    /// message's id, chosen beforehand (a new one when `None`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_from_host(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: Option<&str>,
+        text: &str,
+        context: Option<&str>,
+        group_id: Option<String>,
+        sketches: &[String],
+        intake: bool,
+        id: Option<String>,
+    ) -> Result<Event> {
+        self.send_ticket(
+            bridge,
+            thread,
+            to,
+            cook,
+            text,
+            context,
+            &bridge.host_author(),
+            group_id,
+            sketches,
+            intake,
+            false,
+            id,
+        )
+    }
+
+    /// Record a notice Yoke sent `cook` on its own, as kitchen ticket `ticket`, under the author
+    /// Yoke; without a cook, a line about one that didn't go. It is for the host's eyes: no reply
+    /// is waited for and it isn't anyone's ask.
+    pub(crate) fn record_notice(
+        &self,
+        project: &Project,
+        cook: Option<&str>,
+        ticket: Option<String>,
+        text: &str,
+    ) -> io::Result<()> {
+        let event = Event::Sent {
+            id: crate::store::new_id(),
+            at: now_ms(),
+            text: cook.map_or_else(|| text.to_string(), |cook| format!("@{cook} {text}")),
+            to: project.id.clone(),
+            label: cook.unwrap_or_default().into(),
+            cook: cook.map(str::to_owned),
+            context: None,
+            author: Author {
+                role: Role::Notice,
+                name: "Yoke".into(),
+                ..Author::default()
+            },
+            ticket,
+            group_id: None,
+            unwatched: true,
+        };
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        self.append(&project.id, &[event])
+    }
+
+    /// Yoke's own setup message to `to`'s Concierge for the host, after they turned a switch:
+    /// sent as theirs, but not watched for pickup (`Event::Sent`'s `unwatched`). `id` as in
+    /// `send_from_host`.
+    pub(crate) fn send_setup_from_host(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        text: &str,
+        id: Option<String>,
+    ) -> Result<Event> {
+        let author = bridge.host_author();
+        self.send_ticket(
+            bridge,
+            thread,
+            to,
+            None,
+            text,
+            None,
+            &author,
+            None,
+            &[],
+            false,
+            true,
+            id,
+        )
+    }
+
+    /// The host's `text` typed into `cook`'s live session now, mid-task, rather than queued as
+    /// a ticket behind its current work; recorded in `thread`. Each backend takes a line
+    /// entered while it works as input to the work under way.
+    pub fn steer_cook(
         &self,
         bridge: &KitchenBridge,
         thread: &str,
         to: &Project,
         cook: &str,
         text: &str,
-        context: Option<&str>,
+    ) -> Result<Event> {
+        self.steer_cook_as(bridge, thread, to, cook, text, &bridge.host_author(), None)
+    }
+
+    /// `steer_cook`, recorded under `id`, chosen beforehand.
+    pub fn steer_cook_with_id(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: &str,
+        text: &str,
+        id: String,
+    ) -> Result<Event> {
+        self.steer(bridge, thread, to, cook, text, &bridge.host_author(), id)
+    }
+
+    /// `steer_cook` for `author`: the host, or an Owner guest whose steer the host's app runs
+    /// with every one of the host's checks. `id` as in `send_from_host`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn steer_cook_as(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: &str,
+        text: &str,
+        author: &Author,
+        id: Option<String>,
+    ) -> Result<Event> {
+        let id = id.unwrap_or_else(crate::store::new_id);
+        self.steer(bridge, thread, to, cook, text, author, id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn steer(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: &str,
+        text: &str,
+        author: &Author,
+        id: String,
     ) -> Result<Event> {
         crate::agents::check_cook(cook)?;
         let here = bridge.status(to)?;
-        if !here
+        let Some(agent) = here
             .agents
             .iter()
-            .any(|a| a.name == cook && a.role != "sous")
-        {
+            .find(|a| a.name == cook && a.role != "sous")
+        else {
             return Err(BridgeError::Invalid(format!(
                 "{cook} isn't an agent in {} any more.",
                 to.name
             )));
+        };
+        let label = crate::agents::cook_label(bridge, to, cook)?;
+        let line = steer_line(bridge, thread, to, author, text);
+        if line != text.trim()
+            && line.trim().chars().count() > crate::agents::MAX_LINE
+            && text.trim().chars().count() <= crate::agents::MAX_LINE
+        {
+            return Err(BridgeError::Invalid(format!(
+                "With its Library items spelled out, this steer is longer than one line of {} characters. Shorten it, or press Enter to queue the message.",
+                crate::agents::MAX_LINE
+            )));
         }
-        let label = crate::agents::load_aliases(bridge.store())?
-            .projects
-            .get(&to.id)
-            .and_then(|names| names.get(cook))
-            .map(|n| n.trim().to_string())
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| cook.to_string());
-        let author = bridge.host_author();
-        self.send_ticket(
-            bridge,
-            thread,
-            to,
-            Some(cook),
+        // A blocked agent isn't working to steer. type_line refuses a question on its screen.
+        if blocked(agent) {
+            return Err(BridgeError::Refused(format!(
+                "{label} is waiting on a question or is blocked, so a steer could answer it. Answer it first, or press Enter to queue the message."
+            )));
+        }
+        let typed =
+            crate::agents::type_line(bridge, to, cook, &line, crate::agents::Typing::Unseen)
+                .map_err(|e| match e {
+                    BridgeError::Refused(d) => BridgeError::Refused(format!(
+                        "{d} You can also press Enter to queue the message."
+                    )),
+                    other => other,
+                })?;
+        let e = Event::Steered {
+            id,
+            at: now_ms(),
+            text: text.trim().to_string(),
+            to: to.id.clone(),
             label,
-            text,
-            context,
-            &author,
-        )
+            cook: cook.to_string(),
+            entered: typed.sent,
+            author: Author {
+                name: display_name(&author.name),
+                ..author.clone()
+            },
+        };
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        // The words already reached the agent: an error here would invite typing them twice.
+        if let Err(err) = self.append(thread, std::slice::from_ref(&e)) {
+            eprintln!("yoke: a steer to {cook} was typed but not recorded: {err}");
+        }
+        Ok(e)
+    }
+
+    /// The host's Escape on `cook`, ending the turn it is in the middle of; recorded in
+    /// `thread`. Refused when the agent shows a question (Escape would decline it) or isn't
+    /// mid-turn. Only the host interrupts.
+    pub fn interrupt_cook(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        to: &Project,
+        cook: &str,
+    ) -> Result<Event> {
+        crate::agents::check_cook(cook)?;
+        let here = bridge.status(to)?;
+        let Some(agent) = here
+            .agents
+            .iter()
+            .find(|a| a.name == cook && a.role != "sous")
+        else {
+            return Err(BridgeError::Invalid(format!(
+                "{cook} isn't an agent in {} any more.",
+                to.name
+            )));
+        };
+        let label = crate::agents::cook_label(bridge, to, cook)?;
+        let screen = crate::agents::peek(bridge, to, cook, false).map_err(|e| {
+            eprintln!(
+                "yoke: couldn't read {cook}'s screen in {} before an interrupt: {e}",
+                to.id
+            );
+            BridgeError::Refused(format!(
+                "Couldn't read {label}'s screen, so nothing was pressed. Try again."
+            ))
+        })?;
+        if blocked(agent) || crate::agents::at_question(&screen.lines) {
+            return Err(BridgeError::Invalid(format!(
+                "{label} is waiting on a question or is blocked, and Escape would decline it. Answer it first."
+            )));
+        }
+        if agent.state != "busy" || !crate::agents::mid_turn(&screen.lines) {
+            return Err(BridgeError::Invalid(format!(
+                "{label} isn't in the middle of a turn, so there's nothing to interrupt."
+            )));
+        }
+        if let Err(err) = crate::agents::press_escape(bridge, to, cook) {
+            crate::report::record(&format!(
+                "yoke: interrupting {cook} in {} failed: {err}",
+                to.name
+            ));
+            return Err(BridgeError::Failed(format!(
+                "Escape may not have reached {label} ({err}). Open its live view to see whether it stopped."
+            )));
+        }
+        crate::report::record(&format!("yoke: interrupted {cook} in {}", to.name));
+        let author = bridge.host_author();
+        let e = Event::Interrupted {
+            id: crate::store::new_id(),
+            at: now_ms(),
+            to: to.id.clone(),
+            label,
+            cook: cook.to_string(),
+            author: Author {
+                name: display_name(&author.name),
+                ..author
+            },
+        };
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        // Escape already went: an error here would invite pressing it again.
+        if let Err(err) = self.append(thread, std::slice::from_ref(&e)) {
+            eprintln!("yoke: {cook} was interrupted but it wasn't recorded: {err}");
+        }
+        Ok(e)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -841,49 +1364,178 @@ impl Threads {
         thread: &str,
         to: &Project,
         cook: Option<&str>,
-        label: String,
         text: &str,
         context: Option<&str>,
         author: &Author,
+        group_id: Option<String>,
+        sketches: &[String],
+        intake: bool,
+        unwatched: bool,
+        id: Option<String>,
     ) -> Result<Event> {
-        let context = context.map(str::trim).filter(|c| !c.is_empty());
-        let id = crate::store::new_id();
-        let unconfirmed = match bridge.send_ticket_in_thread(
-            to,
-            cook.unwrap_or("sous"),
-            text,
-            context,
-            author,
-            &id,
-            thread,
-            self,
-        ) {
-            Ok(_) => None,
-            // The words stay in the thread, so nobody is invited to send them a second time.
-            Err(BridgeError::Unconfirmed(detail)) => Some(Event::Posted {
-                id: crate::store::new_id(),
-                at: now_ms(),
-                file: format!("send-unconfirmed-{id}.md"),
-                text: format!("Yoke couldn't confirm that {label} got this message ({detail}). It may have arrived: check before sending it again."),
-            }),
-            Err(e) => return Err(e),
+        let desk = if intake && matches!(author.role, Role::Host | Role::Guest) {
+            bridge
+                .front_desk(to)
+                .filter(|desk| cook.is_none_or(|cook| cook == desk))
+        } else {
+            None
         };
-        let e = Event::Sent {
-            id,
-            at: now_ms(),
+        // While the lead is busy, the host's message that names no agent goes to an idle
+        // researcher, so they aren't left waiting behind the lead's queue. An invited person's
+        // message was admitted by the lead's autonomy, so it stays with the lead.
+        let researcher = if intake && desk.is_none() && cook.is_none() && author.role == Role::Host
+        {
+            front_desk::idle_researcher(bridge, to)
+        } else {
+            None
+        };
+        let desk = desk.or_else(|| researcher.clone());
+        let label = if let Some(researcher) = researcher.as_deref() {
+            crate::agents::cook_label(bridge, to, researcher).unwrap_or_else(|_| researcher.into())
+        } else if desk.is_some() {
+            desk_label(to)
+        } else if let Some(cook) = cook {
+            crate::agents::check_cook(cook)?;
+            let here = bridge.status(to)?;
+            if !here
+                .agents
+                .iter()
+                .any(|a| a.name == cook && a.role != "sous")
+            {
+                return Err(BridgeError::Refused(format!(
+                    "{cook} isn't an agent in {} any more.",
+                    to.name
+                )));
+            }
+            crate::agents::cook_label(bridge, to, cook)?
+        } else if to.chief.trim().is_empty() {
+            to.name.clone()
+        } else {
+            to.chief.clone()
+        };
+        let cook = desk.as_deref().or(cook);
+        let context = context.map(str::trim).filter(|c| !c.is_empty());
+        let id = id.unwrap_or_else(crate::store::new_id);
+        let mut e = Event::Sent {
+            id: id.clone(),
+            at: 0,
             text: text.to_string(),
             to: to.id.clone(),
-            label,
+            label: label.clone(),
             cook: cook.map(str::to_string),
             context: context.map(str::to_string),
             author: Author {
                 name: display_name(&author.name),
                 ..author.clone()
             },
+            ticket: None,
+            group_id: group_id.clone(),
+            unwatched,
         };
-        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        let events: Vec<Event> = std::iter::once(e.clone()).chain(unconfirmed).collect();
-        self.append(thread, &events)?;
+        let sent = if let Some(desk) = desk.as_deref() {
+            if text.trim().is_empty() {
+                return Err(BridgeError::Invalid("empty message".into()));
+            }
+            front_desk::record_route(bridge, thread, to, desk, &id, researcher.is_some())?;
+            front_desk::desk_prompt(bridge, thread, to, &e, researcher.is_some())
+                .and_then(|prompt| bridge.send_desk_prompt(to, desk, &id, &prompt))
+        } else {
+            bridge.send_ticket_in_thread(
+                to,
+                cook.unwrap_or("sous"),
+                text,
+                context,
+                author,
+                &id,
+                thread,
+                self,
+            )
+        };
+        let unconfirmed = match sent {
+            Ok(sent) => {
+                if let Event::Sent { ticket, .. } = &mut e {
+                    *ticket = sent.ticket_id();
+                }
+                None
+            }
+            Err(BridgeError::Unconfirmed(detail)) => {
+                eprintln!("yoke: message to {label} was unconfirmed: {detail}");
+                Some(Event::Posted {
+                    id: crate::store::new_id(),
+                    at: now_ms(),
+                    file: unconfirmed_file(&id),
+                    text: unconfirmed_note(&label),
+                })
+            }
+            Err(e) if desk.is_some() && crate::bridge::unknown_cook(&e) => {
+                // The chosen desk left the swarm; nothing was queued, so the lead takes it.
+                front_desk::forget_route(bridge, &id);
+                // Under the same id, which its channel may already be recorded under.
+                let sent = self.send_ticket(
+                    bridge,
+                    thread,
+                    to,
+                    None,
+                    text,
+                    context,
+                    author,
+                    group_id,
+                    sketches,
+                    false,
+                    unwatched,
+                    Some(id.clone()),
+                )?;
+                if researcher.is_some() {
+                    return Ok(sent);
+                }
+                let desk = desk.as_deref().unwrap_or_default();
+                let shown = crate::agents::cook_label(bridge, to, desk)
+                    .unwrap_or_else(|_| desk.to_string());
+                // The message went out: failing to record the note mustn't invite sending it twice.
+                let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+                let noted = self.load(thread).and_then(|events| {
+                    match front_desk::away_note(&events, desk, &shown) {
+                        Some(note) => self.append(thread, &[note]),
+                        None => Ok(()),
+                    }
+                });
+                if let Err(err) = noted {
+                    eprintln!("yoke: couldn't note that the front desk left: {err}");
+                }
+                return Ok(sent);
+            }
+            Err(e) => {
+                if desk.is_some() {
+                    front_desk::forget_route(bridge, &id);
+                }
+                return Err(e);
+            }
+        };
+        let at = now_ms();
+        if let Event::Sent { at: sent_at, .. } = &mut e {
+            *sent_at = at;
+        }
+        let confirmed = unconfirmed.is_none();
+        {
+            let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+            let events: Vec<Event> = std::iter::once(e.clone()).chain(unconfirmed).collect();
+            self.append(thread, &events)?;
+        }
+        if confirmed && author.role == Role::Host {
+            let store = bridge.store();
+            for path in crate::sketch::sent_pictures(store.dir(), sketches) {
+                use crate::library::{Artifact, Library};
+                let picture = Artifact::Picture {
+                    path: &path,
+                    source: "sketch",
+                    title: "Sketch",
+                    limit: crate::capture::MAX_DRAWING as u64,
+                };
+                if let Err(err) = Library::keep_artifact(store, thread, picture, &author.name, at) {
+                    eprintln!("yoke: couldn't keep a sent sketch in the Library: {err}");
+                }
+            }
+        }
         Ok(e)
     }
 
@@ -896,11 +1548,101 @@ impl Threads {
         thread: &str,
         message: &str,
     ) -> Result<Vec<Event>> {
+        self.cancel_one(bridge, thread, message, None, None)?;
+        Ok(self.history(thread)?)
+    }
+
+    /// Cancel `message` as `cancel` does, for room member `member` (an id) who sent it. One already
+    /// cancelled is not an error, so a member whose ask went unanswered can ask again.
+    pub fn cancel_by(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        message: &str,
+        member: &str,
+    ) -> Result<()> {
+        self.cancel_one(bridge, thread, message, None, Some(member))
+    }
+
+    /// Delete the host's message `message`, and every other send of it when it went to several
+    /// agents, while no agent has replied to any of them: each is cancelled as `cancel` does, and
+    /// recorded as deleted, so no one in the project sees it any more. Returns the whole thread.
+    pub fn delete(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        message: &str,
+    ) -> Result<Vec<Event>> {
+        let events = self.load(thread)?;
+        let group = events.iter().find_map(|e| match e {
+            Event::Sent { id, group_id, .. } if id == message => Some(group_id.as_deref()),
+            _ => None,
+        });
+        let Some(group) = group else {
+            return Err(BridgeError::Invalid(
+                "no such message in this thread".into(),
+            ));
+        };
+        let sends: Vec<String> = match group {
+            Some(g) => (events.iter())
+                .filter_map(|e| match e {
+                    Event::Sent { id, group_id, .. } if group_id.as_deref() == Some(g) => {
+                        Some(id.clone())
+                    }
+                    _ => None,
+                })
+                .collect(),
+            None => vec![message.to_string()],
+        };
+        if replied(&events, &sends) {
+            return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
+        }
+        // A delete that stopped partway is finished by deleting again: the sends it already
+        // deleted are skipped.
+        let left: Vec<&String> = (sends.iter())
+            .filter(|s| {
+                !events
+                    .iter()
+                    .any(|e| matches!(e, Event::Cancelled { id, deleted: true, .. } if id == *s))
+            })
+            .collect();
+        // Each send is checked again under its own lock; this keeps a group from being half
+        // deleted when one of its sends is already answered or cancelled.
+        let open = open_messages(&events, now_ms());
+        if left.is_empty() || left.iter().any(|s| !open.iter().any(|(id, _)| id == *s)) {
+            return Err(BridgeError::Invalid(
+                "that message is already answered or cancelled".into(),
+            ));
+        }
+        // A send that fails leaves the ones before it cancelled: the window and Memory hide a
+        // message only once every send of it is deleted, so the rest still shows, open.
+        for send in left {
+            self.cancel_one(bridge, thread, send, Some(&sends), None)?;
+        }
+        Ok(self.history(thread)?)
+    }
+
+    /// Cancel one send, `message`, after checking it is still open and the host's, or `member`'s
+    /// when a room member asks. With `deleting`, the sends of the message the host is deleting: none
+    /// may have a reply, checked again under this send's lock, and the line records that it was
+    /// deleted.
+    fn cancel_one(
+        &self,
+        bridge: &KitchenBridge,
+        thread: &str,
+        message: &str,
+        deleting: Option<&[String]>,
+        member: Option<&str>,
+    ) -> Result<()> {
         let _active = self
             .agent_enter(thread, message)
             .map_err(|_| BridgeError::Invalid("that message is already being cancelled".into()))?;
+        let _route = front_desk::lock_route(bridge, message)?;
         let events = self.load(thread)?;
-        let Some((to, text, at, role, to_cook)) = events.iter().find_map(|e| match e {
+        if deleting.is_some_and(|sends| replied(&events, sends)) {
+            return Err(BridgeError::Invalid(ALREADY_REPLIED.into()));
+        }
+        let Some((to, text, at, sender, to_cook, ticket)) = events.iter().find_map(|e| match e {
             Event::Sent {
                 id,
                 to,
@@ -908,18 +1650,34 @@ impl Threads {
                 at,
                 author,
                 cook,
+                ticket,
                 ..
-            } if id == message => Some((to.clone(), text.clone(), *at, author.role, cook.clone())),
+            } if id == message => Some((to, text, *at, author, cook.as_deref(), ticket.as_deref())),
             _ => None,
         }) else {
             return Err(BridgeError::Invalid(
                 "no such message in this thread".into(),
             ));
         };
-        if role != Role::Host {
-            return Err(BridgeError::Invalid(
-                "only the host's own messages can be cancelled".into(),
-            ));
+        match member {
+            None if sender.role != Role::Host => {
+                return Err(BridgeError::Invalid(
+                    "only the host's own messages can be cancelled".into(),
+                ));
+            }
+            Some(m) if sender.role != Role::Guest || sender.id != m => {
+                return Err(BridgeError::Invalid(
+                    "you can cancel only your own messages".into(),
+                ));
+            }
+            Some(_)
+                if events
+                    .iter()
+                    .any(|e| matches!(e, Event::Cancelled { id, .. } if id == message)) =>
+            {
+                return Ok(());
+            }
+            _ => {}
         }
         if !open_messages(&events, now_ms())
             .iter()
@@ -932,21 +1690,23 @@ impl Threads {
             };
             return Err(BridgeError::Invalid(why.into()));
         }
-        bridge.cancel_to_sous(
-            &bridge.store().get_project(&to)?,
-            message,
-            &text,
-            to_cook.as_deref(),
-        )?;
+        let route = ticket.and_then(|id| crate::limit_move::ticket_route(bridge.store(), to, id));
+        let helper = front_desk::queued_helper(bridge, message)?;
+        let cook = helper
+            .as_deref()
+            .or_else(|| route.as_ref().map(|r| r.cook.as_str()))
+            .or(to_cook);
+        bridge.cancel_to_sous(&bridge.store().get_project(to)?, message, text, cook)?;
         let e = Event::Cancelled {
             id: message.to_string(),
             at: now_ms(),
+            deleted: deleting.is_some(),
         };
         {
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
             self.append(thread, std::slice::from_ref(&e))?;
         }
-        Ok(self.history(thread)?)
+        Ok(())
     }
 
     /// Persist internal recovery activity under the same lock as other thread writes.
@@ -999,6 +1759,26 @@ impl Threads {
         self.append(thread, std::slice::from_ref(e))
     }
 
+    /// A reserved post still renders as a preview on older guests. Repeating a share after
+    /// a lost answer reuses the recorded post instead of duplicating it in the conversation.
+    pub(crate) fn publish_preview(&self, thread: &str, text: String) -> io::Result<Event> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(event) = self.load(thread)?.into_iter().rev().find(|event| {
+            matches!(event, Event::Posted { file, text: old, .. } if file.starts_with("yoke-preview/") && old == &text)
+        }) {
+            return Ok(event);
+        }
+        let id = ulid::Ulid::new().to_string();
+        let event = Event::Posted {
+            file: format!("yoke-preview/{id}.json"),
+            id,
+            at: now_ms(),
+            text,
+        };
+        self.append(thread, std::slice::from_ref(&event))?;
+        Ok(event)
+    }
+
     /// Fetch new replies for the thread's open messages, record them, then move
     /// their files aside. One message that can't be checked (host down, project
     /// gone) doesn't hold back the others. A second poll of the same thread
@@ -1040,6 +1820,7 @@ impl Threads {
             .ok()
             .flatten()
             .map(|ps| ps.into_iter().map(|p| p.id).collect());
+        let mut unanswered = HashSet::new();
         for (id, to) in self.open_messages(thread)? {
             // Its project was removed from Yoke: nowhere to look, and no point retrying.
             if known.as_ref().is_some_and(|k| !k.contains(&to)) {
@@ -1047,6 +1828,17 @@ impl Threads {
             }
             if let Err(e) = self.poll_message(bridge, thread, &id, &to) {
                 errors.push((id, e.to_string()));
+                if matches!(e, BridgeError::Unreachable(_) | BridgeError::Timeout(_)) {
+                    unanswered.insert(to);
+                }
+            }
+        }
+        if let Err(e) = self.check_picked_up(bridge, thread, &unanswered, now_ms()) {
+            eprintln!("yoke: checking which messages in {thread} were picked up: {e}");
+        }
+        if self.desk_sweep_due(thread) {
+            if let Err(e) = self.sweep_desk_replies(bridge, thread, &unanswered) {
+                eprintln!("yoke: moving reply files left behind in {thread}: {e}");
             }
         }
         self.snapshot(thread, since, errors)
@@ -1119,11 +1911,27 @@ impl Threads {
             }
         }
         let _done = Done(&self.polling, key);
+        let mut errors = Vec::new();
         if let Ok(project) = bridge.store().get_project(thread) {
-            let why = self
-                .poll_outbox(bridge, thread, &project, held, deliver)
-                .err();
-            let why = why.map(|e| e.to_string());
+            let read = self.poll_outbox(bridge, thread, &project, held, deliver);
+            // The inboxes are on the same Mac: one that just didn't answer isn't asked again.
+            let left = match read {
+                Err(BridgeError::Unreachable(_) | BridgeError::Timeout(_)) => Ok(()),
+                _ => self.send_answers(bridge, &project, deliver),
+            };
+            let directory = if read.is_ok() {
+                agent::publish_directory(bridge, &project, deliver)
+            } else {
+                Ok(())
+            };
+            let failed: Vec<_> = [read, left, directory]
+                .into_iter()
+                .filter_map(|done| Some(done.err()?.to_string()))
+                .collect();
+            let why = (!failed.is_empty()).then(|| failed.join("; "));
+            if let Some(why) = &why {
+                errors.push((thread.to_string(), why.clone()));
+            }
             // Only an error returns true, so `why` is set when this logs.
             if self.outbox_failed(thread, why.as_deref()) {
                 eprintln!(
@@ -1132,7 +1940,7 @@ impl Threads {
                 );
             }
         }
-        self.snapshot(thread, since, Vec::new())
+        self.snapshot(thread, since, errors)
     }
 
     /// Record the thread's outbox outcome; whether it's a new error worth logging.
@@ -1300,12 +2108,56 @@ impl Threads {
             let mut files = Vec::new();
             let mut ordinary = Vec::new();
             for post in posts {
-                if post.text.starts_with(agent::MARKER) {
+                if post.text.starts_with(memory::MARKER) {
+                    // It writes to the project server, so it waits for Resume like a request.
                     if !deliver() {
                         continue;
                     }
+                    let known = |name: &str| match agent::member(bridge, project, name) {
+                        Ok(m) => Ok(matches!(m, agent::Member::Agent | agent::Member::Session)),
+                        Err(e) => Err(io::Error::other(e.to_string())),
+                    };
+                    let save = |id: &str, agent: &str, key: &str, text: Option<&str>| {
+                        let brief = crate::storage::brief(bridge.store(), project)
+                            .map_err(|e| e.to_string())?;
+                        let server = memory::server_of(bridge.store().dir(), &project.id, &brief)?;
+                        crate::project_tasks::remember(&server, id, agent, key, text)
+                    };
+                    match self.agent_memory(thread, &project.id, &post, &known, &save) {
+                        Ok(()) => files.push(post.file),
+                        Err(error) => {
+                            failed.get_or_insert(error);
+                        }
+                    }
+                    continue;
+                }
+                if post.text.starts_with(reaction::MARKER) {
+                    // Checking its sender can read the roster on another Mac, so it waits for
+                    // Resume, unnoted: it only shows on its message once read.
+                    if !deliver() {
+                        continue;
+                    }
+                    let known = |name: &str| match agent::member(bridge, project, name) {
+                        Ok(m) => Ok(matches!(m, agent::Member::Agent | agent::Member::Session)),
+                        Err(e) => Err(io::Error::other(e.to_string())),
+                    };
+                    match self.agent_reaction(thread, &post.text, &known) {
+                        Ok(_) => files.push(post.file),
+                        Err(error) => {
+                            failed.get_or_insert(error.into());
+                        }
+                    }
+                    continue;
+                }
+                if post.text.starts_with(agent::MARKER) {
+                    if !deliver() {
+                        if let Err(error) = self.held_agent_note(thread, &post) {
+                            failed.get_or_insert(error);
+                        }
+                        continue;
+                    }
                     match self.agent_outbox(bridge, project, &post, deliver) {
-                        Ok(true) => {}
+                        Ok(true) => self.held_agent_sent(thread, &post),
                         Ok(false) => continue,
                         Err(error) => {
                             failed.get_or_insert(error);
@@ -1317,13 +2169,48 @@ impl Threads {
                 }
                 files.push(post.file);
             }
-            {
+            let published: Vec<_> = ordinary
+                .iter()
+                .map(|post| Outgoing {
+                    file: post.file.clone(),
+                    text: crate::reply_review::published_text(bridge, &post.text),
+                })
+                .collect();
+            let shown: Vec<(String, String)> = published
+                .iter()
+                .map(|o| (o.file.clone(), o.text.clone()))
+                .collect();
+            let ids = {
                 let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-                let fresh = new_posts(&self.load(thread)?, ordinary, now_ms());
+                let events = self.load(thread)?;
+                let fresh = new_posts(&events, published, now_ms());
+                for event in &fresh {
+                    if let Event::Posted { file, .. } = event {
+                        if let Some(post) = ordinary.iter().find(|post| post.file == *file) {
+                            if let Err(error) = review_queue::stage(
+                                bridge,
+                                thread,
+                                project,
+                                event,
+                                &post.text,
+                                Some("sous"),
+                                true,
+                            ) {
+                                crate::report::record(&format!(
+                                    "couldn't save a pending reply check: {error}"
+                                ));
+                                failed.get_or_insert_with(|| {
+                                    BridgeError::Invalid(format!("Reply review: {error}"))
+                                });
+                            }
+                        }
+                    }
+                }
                 self.append(thread, &fresh)?;
-            }
+                posted_ids(events.iter().chain(&fresh), &shown)
+            };
             // Every file read is recorded now; one a failed move leaves won't show twice.
-            bridge.ack_outbox(project, &files)?;
+            bridge.ack_outbox_noting(project, &files, &ids)?;
         }
         if let Some(error) = failed {
             return Err(error);
@@ -1336,38 +2223,171 @@ impl Threads {
 
     fn poll_message(&self, bridge: &KitchenBridge, thread: &str, id: &str, to: &str) -> Result<()> {
         let project = bridge.store().get_project(to)?;
-        let replies = bridge.poll_replies(&project, id)?;
-        // Nothing to record or move: leave the thread file unread.
-        if replies.is_empty() {
+        if self.poll_helper(bridge, &project, thread, id)? {
             return Ok(());
         }
+        let raw = bridge.poll_replies(&project, id)?;
+        if raw.is_empty() {
+            return Ok(());
+        }
+        let sent = self.load(thread)?.into_iter().find_map(|e| match e {
+            Event::Sent {
+                id: asked,
+                author,
+                cook,
+                ..
+            } if asked == id => Some((
+                cook.unwrap_or_else(|| "sous".into()),
+                author.role == Role::Host,
+            )),
+            _ => None,
+        });
+        let direct_answer = raw.iter().any(|reply| {
+            reply.is_final && !reply.text.trim_start().starts_with(front_desk::HANDOFF)
+        });
+        let mut replies = Vec::new();
+        let mut original = HashMap::new();
+        let mut failed = None;
+        for mut reply in raw {
+            if let Some(request) = reply.text.trim_start().strip_prefix(front_desk::HANDOFF) {
+                if direct_answer {
+                    continue;
+                }
+                match self.desk_handoff(bridge, &project, thread, id, request, &reply) {
+                    Ok(Some(text)) => {
+                        reply.text = format!("{}{text}", front_desk::RECEIPT);
+                        reply.is_final = false;
+                        replies.push(reply);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        failed.get_or_insert(error);
+                    }
+                }
+                continue;
+            }
+            if sent.is_some() {
+                let shown = crate::reply_review::published_text(bridge, &reply.text);
+                original.insert(
+                    reply.file.clone(),
+                    std::mem::replace(&mut reply.text, shown),
+                );
+                replies.push(reply);
+                continue;
+            }
+            match crate::reply_review::candidate_text(
+                bridge,
+                self,
+                &project,
+                &format!("~/.yoke/replies/{}", reply.file),
+                &reply.text,
+            ) {
+                Ok(Some(text)) => {
+                    reply.text = text;
+                    replies.push(reply);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    failed.get_or_insert(error);
+                }
+            }
+        }
+        if replies.is_empty() {
+            return failed.map_or(Ok(()), Err);
+        }
         let fresh = {
+            let route = front_desk::lock_route(bridge, id)?;
             let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
             let events = self.load(thread)?;
+            if route.is_some() {
+                if front_desk::ended(&events, id) {
+                    return Ok(());
+                }
+                if front_desk::has_helper_slot(bridge, id)? {
+                    replies.retain(|reply| reply.text.starts_with(front_desk::RECEIPT));
+                }
+            }
             let fresh = agent::replies(&events, id, &replies)
                 .unwrap_or_else(|| new_replies(&events, id, replies, now_ms()));
+            if let Some((sender, owner)) = sent {
+                for event in &fresh {
+                    if let Event::Reply { file, .. } = event {
+                        if let Some(text) = original.get(file) {
+                            if let Err(error) = review_queue::stage(
+                                bridge,
+                                thread,
+                                &project,
+                                event,
+                                text,
+                                Some(&sender),
+                                owner,
+                            ) {
+                                crate::report::record(&format!(
+                                    "couldn't save a pending reply check: {error}"
+                                ));
+                                failed.get_or_insert_with(|| {
+                                    BridgeError::Invalid(format!("Reply review: {error}"))
+                                });
+                            }
+                        }
+                    }
+                }
+            }
             self.append(thread, &fresh)?;
             fresh
         };
+        let answered = fresh
+            .iter()
+            .any(|e| matches!(e, Event::Reply { is_final: true, .. }));
+        if let Some(researcher) = answered
+            .then(|| front_desk::researcher_of(bridge, id))
+            .flatten()
+        {
+            let shown = crate::agents::cook_label(bridge, &project, &researcher)
+                .unwrap_or_else(|_| researcher.clone());
+            let note =
+                format!("While you were busy, {shown} answered msg-{id} in the project chat.");
+            if let Err(error) = bridge.send_notice(&project, crate::bridge::CHIEF_OF_STAFF, &note) {
+                eprintln!("yoke: couldn't tell the lead that {researcher} answered {id}: {error}");
+            }
+        }
         let files: Vec<String> = fresh.iter().filter_map(file_of).collect();
         // A failed move leaves the file; it's recorded, so it won't show twice.
-        if let Err(e) = bridge.ack_replies(&project, id, &files) {
+        if let Err(e) = bridge.ack_replies_noting(&project, id, &files, true) {
             eprintln!("yoke: moving shown replies for {id}: {e}");
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 }
 
 fn file_of(e: &Event) -> Option<String> {
+    reply_file(e).map(|(_, file)| file.to_string())
+}
+
+/// The message an event answers and the reply file it records, for an event that records one.
+fn reply_file(e: &Event) -> Option<(&str, &str)> {
     match e {
-        Event::Reply { file, .. }
+        Event::Reply { id, file, .. }
         | Event::AgentChat {
             file: Some(file),
-            reply_to: Some(_),
+            reply_to: Some(id),
             ..
-        } => Some(file.clone()),
+        } => Some((id, file)),
         _ => None,
     }
+}
+
+const ALREADY_REPLIED: &str = "an agent has already replied to that message";
+
+/// Whether an agent has replied to any of `sends`: a progress note counts, the front desk's
+/// receipt that it passed the message on doesn't.
+fn replied(events: &[Event], sends: &[String]) -> bool {
+    events.iter().any(|e| match e {
+        Event::Reply { id, text, .. } => {
+            sends.contains(id) && !text.starts_with(front_desk::RECEIPT)
+        }
+        _ => false,
+    })
 }
 
 /// (message id, target project id) of messages with no final reply, sent
@@ -1383,13 +2403,50 @@ pub fn open_messages(events: &[Event], now: u64) -> Vec<(String, String)> {
 #[derive(Default)]
 struct OpenIndex {
     read: u64,
-    /// Messages that wait for an answer (id, sent at, where the answer comes from), oldest first.
-    asked: Vec<(String, u64, String)>,
+    /// Messages that wait for an answer, oldest first. Two readers share it: `open` picks the
+    /// messages polled for a reply, and pickup's `waiting` the ones looked up for a pickup note.
+    /// To quiet a message's pickup note, filter in `waiting`: leaving it out of `asked` would
+    /// also stop its reply from ever being read.
+    asked: Vec<Asked>,
     answered: HashSet<String>,
+    /// Messages Yoke has said their agent hasn't picked up, until it does.
+    noted: HashSet<String>,
+    /// Messages whose pickup is settled: the agent has replied on it, or Yoke's last word stands.
+    settled: HashSet<String>,
+    /// Answers to connected sessions (event id, when, session), until one is known to be in its
+    /// inbox.
+    answers: Vec<(String, u64, String)>,
+}
+
+struct Asked {
+    id: String,
+    at: u64,
+    /// The project the answer comes from.
+    to: String,
+    /// The recipient's ticket for a person's message; an agent request's is in its receipt.
+    ticket: Option<String>,
+    /// The connected session it went to, which has no ticket.
+    session: Option<String>,
+    /// Polled for its reply, but not looked up for pickup.
+    unwatched: bool,
 }
 
 impl OpenIndex {
     fn add(&mut self, event: &Event) {
+        // Yoke's own lines about a request name no file, and are for the person.
+        if let Event::AgentChat {
+            id,
+            at,
+            to,
+            reply_to: Some(_),
+            file: Some(_),
+            ..
+        } = event
+        {
+            if to.session {
+                self.answers.push((id.clone(), *at, to.name.clone()));
+            }
+        }
         match event {
             Event::Reply {
                 id, is_final: true, ..
@@ -1402,7 +2459,22 @@ impl OpenIndex {
             } => {
                 self.answered.insert(id.clone());
             }
-            Event::Sent { id, at, to, .. } => self.asked.push((id.clone(), *at, to.clone())),
+            Event::Sent {
+                id,
+                at,
+                to,
+                ticket,
+                unwatched,
+                author,
+                ..
+            } if author.role != Role::Notice => self.asked.push(Asked {
+                id: id.clone(),
+                at: *at,
+                to: to.clone(),
+                ticket: ticket.clone(),
+                session: None,
+                unwatched: *unwatched,
+            }),
             Event::AgentChat {
                 id,
                 at,
@@ -1410,7 +2482,29 @@ impl OpenIndex {
                 reply_to: None,
                 activity: None,
                 ..
-            } => self.asked.push((id.clone(), *at, to.project.clone())),
+            } => self.asked.push(Asked {
+                id: id.clone(),
+                at: *at,
+                to: to.project.clone(),
+                ticket: None,
+                session: to.session.then(|| to.name.clone()),
+                unwatched: false,
+            }),
+            // Only an agent's replies come from a file; a line without one is Yoke's own.
+            Event::AgentChat {
+                id: line,
+                reply_to: Some(id),
+                file: None,
+                ..
+            } if pickup::can_be_taken_back(line) => {
+                self.noted.insert(id.clone());
+            }
+            Event::Reply { id, .. }
+            | Event::AgentChat {
+                reply_to: Some(id), ..
+            } => {
+                self.settled.insert(id.clone());
+            }
             _ => {}
         }
     }
@@ -1418,11 +2512,22 @@ impl OpenIndex {
     fn open(&mut self, now: u64) -> Vec<(String, String)> {
         // An answer is for good, so answered messages needn't be kept.
         let answered = &self.answered;
-        self.asked.retain(|(id, ..)| !answered.contains(id));
+        self.asked.retain(|m| !answered.contains(&m.id));
         self.asked
             .iter()
-            .filter(|(_, at, _)| now.saturating_sub(*at) < POLL_FOR_MS)
-            .map(|(id, _, to)| (id.clone(), to.clone()))
+            .filter(|m| now.saturating_sub(m.at) < POLL_FOR_MS)
+            .map(|m| (m.id.clone(), m.to.clone()))
+            .collect()
+    }
+
+    /// The answers to connected sessions that aren't `known` to be in their inbox, each with its
+    /// session's name.
+    fn unsent(&mut self, now: u64, known: impl Fn(&str) -> bool) -> HashMap<String, String> {
+        self.answers
+            .retain(|(id, at, _)| now.saturating_sub(*at) < POLL_FOR_MS && !known(id));
+        let unsent = self.answers.iter();
+        unsent
+            .map(|(id, _, name)| (id.clone(), name.clone()))
             .collect()
     }
 }
@@ -1446,6 +2551,7 @@ pub fn new_replies(events: &[Event], id: &str, replies: Vec<Reply>, now: u64) ->
             seq: r.seq,
             is_final: r.is_final,
             text: r.text,
+            from: None,
         })
         .collect()
 }
@@ -1476,18 +2582,45 @@ pub fn new_posts(events: &[Event], posts: Vec<Outgoing>, now: u64) -> Vec<Event>
     let seen: HashSet<(&str, &str)> = events
         .iter()
         .filter_map(|e| match e {
-            Event::Posted { file, text, .. } => Some((file.as_str(), text.as_str())),
+            Event::Posted { file, text, .. } => Some((file.as_str(), post_body(text))),
             _ => None,
         })
         .collect();
     posts
         .into_iter()
-        .filter(|p| !seen.contains(&(p.file.as_str(), p.text.as_str())))
+        .filter(|p| !seen.contains(&(p.file.as_str(), post_body(&p.text))))
         .map(|p| Event::Posted {
             id: crate::store::new_id(),
             at: now,
             file: p.file,
             text: p.text,
+        })
+        .collect()
+}
+
+fn post_body(text: &str) -> &str {
+    text.strip_prefix("_Shown before review._\n\n")
+        .or_else(|| text.strip_prefix("_Unreviewed: reply review is paused._\n\n"))
+        .unwrap_or(text)
+}
+
+/// (file, message id) for each post shown now, as (file, text): the Posted event recording those
+/// exact words under that name, so an agent can cite what it posted. Nothing for any other file.
+fn posted_ids<'a>(
+    events: impl Iterator<Item = &'a Event>,
+    shown: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut ids: HashMap<(&str, &str), &str> = HashMap::new();
+    for e in events {
+        if let Event::Posted { id, file, text, .. } = e {
+            ids.insert((file.as_str(), post_body(text)), id.as_str());
+        }
+    }
+    shown
+        .iter()
+        .filter_map(|(f, t)| {
+            ids.get(&(f.as_str(), post_body(t)))
+                .map(|id| (f.clone(), (*id).to_string()))
         })
         .collect()
 }
@@ -1503,6 +2636,48 @@ fn check_name(thread: &str) -> io::Result<()> {
     }
 }
 
+/// A steer's line as typed into an agent on this Mac: the person's words, then each Library
+/// item they name, in brief, from the Library of `thread`'s project. An agent on another Mac,
+/// and an Owner guest's steer, get the words as written, as a queued message does.
+fn steer_line(
+    bridge: &KitchenBridge,
+    thread: &str,
+    to: &Project,
+    author: &Author,
+    text: &str,
+) -> String {
+    if to.kitchen.host != crate::store::LOCAL || author.role == Role::Guest {
+        return text.to_string();
+    }
+    match crate::library::Library::of(bridge.store().dir(), thread) {
+        Ok(library) => library.with_refs_line(text.trim()),
+        Err(_) => text.to_string(),
+    }
+}
+
+/// Whether `agent` is blocked, waiting on the person. A blocked agent isn't working to steer or
+/// interrupt.
+fn blocked(agent: &crate::bridge::AgentState) -> bool {
+    agent.state == "blocked" || agent.blocked.is_some()
+}
+
+fn desk_label(project: &Project) -> String {
+    if project.chief.trim().is_empty() {
+        "Concierge".into()
+    } else {
+        project.chief.clone()
+    }
+}
+
+/// The file name of the note that message `id` may not have arrived.
+pub(crate) fn unconfirmed_file(id: &str) -> String {
+    format!("send-unconfirmed-{id}.md")
+}
+
+pub(crate) fn unconfirmed_note(label: &str) -> String {
+    format!("Yoke couldn't confirm that {label} got this message. It may have arrived: check before sending it again.")
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1516,6 +2691,9 @@ mod tests {
 
     fn sent(id: &str, at: u64) -> Event {
         Event::Sent {
+            ticket: None,
+            group_id: None,
+            unwatched: false,
             id: id.into(),
             at,
             text: "hi".into(),
@@ -1564,6 +2742,115 @@ mod tests {
     }
 
     #[test]
+    fn a_longer_fence_closes_only_on_a_fence_at_least_as_long() {
+        // A paste in a four-backtick fence, with an unclosed three-backtick line inside it.
+        let image = "![A](data:image/png;base64,aGVsbG8=)";
+        let text = format!("````pasted\n```sh\nls\n````\n{image}\n");
+        assert_eq!(
+            shown_images(&text).len(),
+            1,
+            "the image after the paste is drawn"
+        );
+        let inside = format!("````pasted\n```\n{image}\n````\n");
+        assert!(
+            shown_images(&inside).is_empty(),
+            "an image inside the paste is code"
+        );
+        let payload =
+            r#"{"url":"https://example.test/work","snapshot":"data:image/png;base64,aGVsbG8="}"#;
+        let preview = format!("````preview\n{payload}\n```\n{payload}\n````\nAfter");
+        let exported = text_only(&preview);
+        assert!(!exported.contains("aGVsbG8="), "{exported}");
+        assert!(exported.ends_with("After"), "{exported}");
+    }
+
+    /// markdown.ts runs the same cases (src/chatFences.test.ts): both sides must agree on which
+    /// image lines are drawn, or images after a fence go unswapped.
+    #[test]
+    fn shown_images_match_the_renderer_on_the_shared_fence_cases() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            text: String,
+            drawn: Vec<String>,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../test-fixtures/chat-fences.json")).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let shown = shown_images(&case.text);
+            for s in &shown {
+                let (alt, data) = (&case.text[s.alt.clone()], &case.text[s.data.clone()]);
+                assert_eq!(
+                    case.text[s.line.clone()].trim(),
+                    format!("![{alt}]({data})"),
+                    "{}",
+                    case.name
+                );
+            }
+            let drawn: Vec<&str> = shown.into_iter().map(|s| &case.text[s.alt]).collect();
+            assert_eq!(drawn, case.drawn, "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn an_image_in_a_message_is_saved_and_its_path_listed_for_the_agent() {
+        let png = "![Inbox mockup](data:image/png;base64,aGVsbG8=)";
+        let jpeg = "![Second](data:image/jpeg;base64,d29ybGQ=)";
+        let text = format!("See these\n\n{png}\n{jpeg}");
+        let mut kept = Vec::new();
+        let out = with_saved_images(
+            &text,
+            |n, ext, bytes| {
+                kept.push((n, ext.to_string(), bytes.to_vec()));
+                Ok(format!("/tmp/shot-{n}.{ext}"))
+            },
+            |_| panic!("nothing to discard"),
+        )
+        .unwrap();
+        assert_eq!(
+            kept,
+            vec![
+                (0, "png".to_string(), b"hello".to_vec()),
+                (1, "jpg".to_string(), b"world".to_vec())
+            ]
+        );
+        assert_eq!(
+            text_only(&out),
+            "See these\n\nAttached:\n- /tmp/shot-0.png\n- /tmp/shot-1.jpg\n\n[Image attached]\n[Image attached]"
+        );
+        // Words alone, or an image only quoted in a code block, keep their text as it was.
+        let fenced = format!("```\n{png}\n```");
+        for plain in ["just words", fenced.as_str()] {
+            let out = with_saved_images(plain, |_, _, _| Err("not called".into()), |_| ()).unwrap();
+            assert_eq!(out, plain);
+        }
+        // One that can't be kept, or read, stops the message, so it isn't sent without it, and
+        // the ones kept before it are taken back.
+        let mut discarded = Vec::new();
+        let full = with_saved_images(
+            &text,
+            |n, _, _| match n {
+                0 => Ok("/tmp/shot-0.png".into()),
+                _ => Err("disk full".into()),
+            },
+            |p| discarded.push(p.to_string()),
+        );
+        assert_eq!(full, Err("disk full".to_string()));
+        assert_eq!(discarded, ["/tmp/shot-0.png"]);
+        // Base64 of a length no image has: shown as an image line, but there are no bytes to keep.
+        let broken = format!("{png}\n![Torn](data:image/png;base64,abcde)");
+        let mut discarded = Vec::new();
+        let torn = with_saved_images(
+            &broken,
+            |n, _, _| Ok(format!("/tmp/shot-{n}.png")),
+            |p| discarded.push(p.to_string()),
+        );
+        assert_eq!(torn, Err("image 2 couldn't be read".to_string()));
+        assert_eq!(discarded, ["/tmp/shot-0.png"]);
+    }
+
+    #[test]
     fn text_only_keeps_prose_and_line_endings_but_removes_image_bytes() {
         let image = "![A](data:image/png;base64,aGVsbG8=)";
         assert_eq!(text_only(image), "[Image attached]");
@@ -1584,6 +2871,9 @@ mod tests {
     #[test]
     fn context_is_kept_on_the_sent_event_and_old_lines_still_read() {
         let e = Event::Sent {
+            ticket: None,
+            group_id: None,
+            unwatched: false,
             id: "A".into(),
             at: 1,
             text: "hi".into(),
@@ -1596,11 +2886,116 @@ mod tests {
         let line = serde_json::to_string(&e).unwrap();
         assert!(line.contains(r#""context":"[Selected]""#));
         assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), e);
-        assert!(!serde_json::to_string(&sent("A", 1))
-            .unwrap()
-            .contains("context"));
+        let plain = serde_json::to_string(&sent("A", 1)).unwrap();
+        assert!(!plain.contains("context"));
+        assert!(!plain.contains("unwatched"));
         let old = r#"{"type":"sent","id":"A","at":1,"text":"hi","to":"P","label":"AD"}"#;
         assert_eq!(serde_json::from_str::<Event>(old).unwrap(), sent("A", 1));
+    }
+
+    #[test]
+    fn the_group_id_survives_thread_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let threads = Threads::new(dir.path());
+        let grouped: Event = serde_json::from_value(serde_json::json!({
+            "type": "sent", "id": "A", "at": 1, "to": "P", "label": "AD",
+            "text": "@AD @Builder check this", "group_id": "chat-group",
+        }))
+        .unwrap();
+        threads.append("P", &[grouped, sent("B", 2)]).unwrap();
+        let history = Threads::new(dir.path()).load("P").unwrap();
+        let grouped = serde_json::to_value(&history[0]).unwrap();
+        let standalone = serde_json::to_value(&history[1]).unwrap();
+        assert_eq!(grouped["group_id"], "chat-group");
+        assert!(standalone.get("group_id").is_none());
+    }
+
+    #[test]
+    fn a_sent_message_keeps_the_ticket_id_its_kitchen_gave() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let Event::Sent { id, ticket, .. } = t.send(&rig.bridge, &p.id, &p, "ship it").unwrap()
+        else {
+            panic!("expected a sent message")
+        };
+        assert_eq!(ticket.as_deref(), Some("t1"));
+        let kept = t.load(&p.id).unwrap();
+        assert!(kept.iter().any(
+            |e| matches!(e, Event::Sent { id: i, ticket: Some(k), .. } if *i == id && k == "t1")
+        ));
+    }
+
+    #[test]
+    fn sending_a_host_sketch_keeps_one_copy_in_the_sending_projects_library() {
+        use crate::library::Library;
+        let rig = crate::bridge::tests::Rig::new();
+        let from = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let to = rig.project(crate::store::LOCAL, "other", "/work/other");
+        let store = rig.bridge.store();
+        let threads = Threads::new(store.dir());
+        let library = Library::of(store.dir(), &from.id).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nsketch";
+        let scene = r#"{"type":"excalidraw","elements":[]}"#;
+        let path = crate::sketch::save(store.dir(), png, scene).unwrap();
+        assert!(library.list().unwrap().is_empty());
+        let id = path.file_stem().unwrap().to_str().unwrap()["Sketch-".len()..].to_string();
+        let text = format!("Look\n\nAttached:\n- {}", path.display());
+        let host = rig.bridge.host_author();
+        for _ in 0..2 {
+            threads
+                .send_from_host(
+                    &rig.bridge,
+                    &from.id,
+                    &to,
+                    None,
+                    &text,
+                    None,
+                    None,
+                    std::slice::from_ref(&id),
+                    true,
+                    None,
+                )
+                .unwrap();
+        }
+        let items = library.list().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].added_by, host.name);
+        assert_eq!(
+            library.bytes(&items[0].id).unwrap(),
+            ("image/png".into(), png.to_vec())
+        );
+        assert!(Library::of(store.dir(), &to.id)
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn a_message_that_only_names_a_sketch_keeps_nothing_in_the_library() {
+        use crate::library::Library;
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let store = rig.bridge.store();
+        let threads = Threads::new(store.dir());
+        let path = crate::sketch::save(
+            store.dir(),
+            b"\x89PNG\r\n\x1a\nsketch",
+            r#"{"type":"excalidraw","elements":[]}"#,
+        )
+        .unwrap();
+        // Another project's attachment list, pasted as the end of this message.
+        let text = format!(
+            "From the other project:\n\nAttached:\n- {}",
+            path.canonicalize().unwrap().display()
+        );
+        threads.send(&rig.bridge, &p.id, &p, &text).unwrap();
+        assert!(Library::of(store.dir(), &p.id)
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -1663,6 +3058,99 @@ mod tests {
     }
 
     #[test]
+    fn grouped_sends_keep_each_recipients_ticket_and_cancel_only_one() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"builder","role":"eng","state":"idle"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let ask = |cook| {
+            t.send_from_host(
+                &rig.bridge,
+                &p.id,
+                &p,
+                cook,
+                "@AD @builder check this",
+                None,
+                Some("chat-group".into()),
+                &[],
+                true,
+                None,
+            )
+            .unwrap()
+        };
+        let a = ask(None);
+        let b = ask(Some("builder"));
+        let (
+            Event::Sent {
+                id: first,
+                cook: None,
+                group_id: Some(first_group),
+                ..
+            },
+            Event::Sent {
+                id: second,
+                cook: Some(cook),
+                group_id: Some(second_group),
+                ..
+            },
+        ) = (&a, &b)
+        else {
+            panic!("expected two grouped messages, one to the Concierge and one to a cook");
+        };
+        assert_eq!(first_group, "chat-group");
+        assert_eq!(first_group, second_group);
+        assert_eq!(cook, "builder");
+        assert_ne!(first, second);
+        let calls = rig.calls();
+        let tickets: Vec<_> = calls.iter().filter(|c| c[0] == "ticket").collect();
+        assert_eq!(tickets.len(), 2);
+        assert_eq!(&tickets[0][4], "sous");
+        assert_eq!(&tickets[1][4], "builder");
+        assert!(tickets[0][5].contains(&format!("~/.yoke/replies/{first}.md")));
+        assert!(tickets[1][5].contains(&format!("~/.yoke/replies/{second}.md")));
+        let reopened = Threads::new(rig.bridge.store().dir());
+        assert_eq!(reopened.load(&p.id).unwrap(), vec![a.clone(), b.clone()]);
+        let after = reopened.cancel(&rig.bridge, &p.id, first).unwrap();
+        assert_eq!(
+            open_messages(&after, now_ms()),
+            vec![(second.clone(), p.id)]
+        );
+    }
+
+    #[test]
+    fn a_setup_message_tickets_the_lead_as_the_hosts_and_stays_unwatched_once_saved() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let e = t
+            .send_setup_from_host(&rig.bridge, &p.id, &p, "Keep improving is now on", None)
+            .unwrap();
+        let Event::Sent {
+            id,
+            unwatched: true,
+            author,
+            ..
+        } = &e
+        else {
+            panic!("{e:?}")
+        };
+        assert_eq!(author.role, Role::Host);
+        let calls = rig.calls();
+        let tickets: Vec<_> = calls.iter().filter(|c| c[0] == "ticket").collect();
+        assert_eq!(tickets.len(), 1);
+        assert_eq!(&tickets[0][4], "sous");
+        let reopened = Threads::new(rig.bridge.store().dir());
+        assert_eq!(reopened.load(&p.id).unwrap(), vec![e.clone()]);
+        assert_eq!(
+            reopened.open_messages(&p.id).unwrap(),
+            vec![(id.clone(), p.id.clone())]
+        );
+    }
+
+    #[test]
     fn a_message_to_a_cook_tickets_that_cook_with_the_preamble() {
         let rig = crate::bridge::tests::Rig::with_status(
             r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"codex-1","role":"eng","state":"idle"}]}"#,
@@ -1671,13 +3159,17 @@ mod tests {
         let t = Threads::new(rig.bridge.store().dir());
         crate::agents::set_alias(rig.bridge.store(), &p.id, "codex-1", "Builder").unwrap();
         let e = t
-            .send_to_cook(
+            .send_from_host(
                 &rig.bridge,
                 &p.id,
                 &p,
-                "codex-1",
+                Some("codex-1"),
                 "@codex-1 fix the test",
                 Some("[Selected]"),
+                None,
+                &[],
+                true,
+                None,
             )
             .unwrap();
         let calls = rig.calls();
@@ -1726,8 +3218,19 @@ mod tests {
         // The sous and cooks that aren't in the kitchen aren't reached this way.
         for cook in ["sous", "ghost", "bad name"] {
             assert!(
-                t.send_to_cook(&rig.bridge, &p.id, &p, cook, "hi", None)
-                    .is_err(),
+                t.send_from_host(
+                    &rig.bridge,
+                    &p.id,
+                    &p,
+                    Some(cook),
+                    "hi",
+                    None,
+                    None,
+                    &[],
+                    true,
+                    None,
+                )
+                .is_err(),
                 "{cook}"
             );
         }
@@ -1735,26 +3238,440 @@ mod tests {
     }
 
     #[test]
+    fn a_message_or_steer_sent_under_a_chosen_id_is_recorded_under_it() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"busy"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let chosen: Vec<String> = (0..3).map(|_| crate::store::new_id()).collect();
+        let sent = t
+            .send_from_host(
+                &rig.bridge,
+                &p.id,
+                &p,
+                Some("eng1"),
+                "fix it",
+                None,
+                None,
+                &[],
+                true,
+                Some(chosen[0].clone()),
+            )
+            .unwrap();
+        let steered = t
+            .steer_cook_with_id(&rig.bridge, &p.id, &p, "eng1", "now", chosen[1].clone())
+            .unwrap();
+        let setup = t
+            .send_setup_from_host(&rig.bridge, &p.id, &p, "on", Some(chosen[2].clone()))
+            .unwrap();
+        let ids: Vec<_> = (t.load(&p.id).unwrap().into_iter())
+            .filter_map(|e| match e {
+                Event::Sent { id, .. } | Event::Steered { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, chosen);
+        assert!(matches!(sent, Event::Sent { id, .. } if id == chosen[0]));
+        assert!(matches!(steered, Event::Steered { id, .. } if id == chosen[1]));
+        assert!(matches!(setup, Event::Sent { id, .. } if id == chosen[2]));
+    }
+
+    #[test]
+    fn a_steer_types_into_the_cook_now_and_is_recorded_without_a_ticket() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"eng1","role":"eng","state":"busy"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        crate::agents::set_alias(rig.bridge.store(), &p.id, "eng1", "Builder").unwrap();
+        let e = t
+            .steer_cook(&rig.bridge, &p.id, &p, "eng1", " use the v2 API ")
+            .unwrap();
+        let calls = rig.calls();
+        assert!(!calls.iter().any(|c| c[0] == "ticket"), "{calls:?}");
+        let typed = calls.iter().find(|c| c[0] == "type").unwrap();
+        assert_eq!(typed.last().unwrap(), "use the v2 API");
+        assert!(calls
+            .iter()
+            .any(|c| c[0] == "press" && c.last().unwrap() == "Enter"));
+        let Event::Steered {
+            text,
+            label,
+            cook,
+            to,
+            entered,
+            author,
+            ..
+        } = &e
+        else {
+            panic!("{e:?}")
+        };
+        assert_eq!(
+            (
+                text.as_str(),
+                label.as_str(),
+                cook.as_str(),
+                to.as_str(),
+                *entered
+            ),
+            ("use the v2 API", "Builder", "eng1", p.id.as_str(), true)
+        );
+        assert_eq!(author.role, Role::Host);
+        assert_eq!(t.load(&p.id).unwrap(), vec![e]);
+        // An Enter that fails is recorded as such: the line sits in the agent's input.
+        let e = t
+            .steer_cook(&rig.bridge, &p.id, &p, "eng1", "FAILPRESS now")
+            .unwrap();
+        assert!(matches!(e, Event::Steered { entered: false, .. }), "{e:?}");
+        // The sous, agents not in the kitchen, and text that isn't one line aren't steered.
+        for (cook, text) in [
+            ("sous", "hi"),
+            ("ghost", "hi"),
+            ("eng1", "two\nlines"),
+            ("eng1", "  "),
+        ] {
+            assert!(
+                t.steer_cook(&rig.bridge, &p.id, &p, cook, text).is_err(),
+                "{cook}: {text:?}"
+            );
+        }
+        assert_eq!(t.load(&p.id).unwrap().len(), 2);
+        assert_eq!(rig.calls().iter().filter(|c| c[0] == "type").count(), 2);
+    }
+
+    #[test]
+    fn a_steer_spells_out_its_library_items_for_an_agent_on_this_mac_only() {
+        for host in [crate::store::LOCAL, "box"] {
+            let rig = crate::bridge::tests::Rig::with_status(
+                r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy"}]}"#,
+            );
+            let p = rig.project(host, "chef", "/work/chef");
+            let t = Threads::new(rig.bridge.store().dir());
+            let lib = crate::library::Library::of(rig.bridge.store().dir(), &p.id).unwrap();
+            let add = |title: &str| {
+                lib.add(
+                    crate::library::NewItem {
+                        kind: Some(crate::library::Kind::Text),
+                        title: title.into(),
+                        text: Some("the plan".into()),
+                        ..Default::default()
+                    },
+                    "AD",
+                    1,
+                )
+                .unwrap()
+            };
+            let item = add("Brief");
+            let text = format!("follow lib-{}", item.id);
+            let e = t.steer_cook(&rig.bridge, &p.id, &p, "eng1", &text).unwrap();
+            let calls = rig.calls();
+            let typed = calls
+                .iter()
+                .find(|c| c[0] == "type")
+                .unwrap()
+                .last()
+                .unwrap();
+            assert!(typed.starts_with(&text), "{host}: {typed}");
+            assert_eq!(
+                typed.contains(&format!("lib-{} is \"Brief\", pasted text at ", item.id)),
+                host == crate::store::LOCAL,
+                "{host}: {typed}"
+            );
+            // The thread keeps the words as written, so people still see the pill.
+            assert!(
+                matches!(&e, Event::Steered { text: t, .. } if *t == text),
+                "{e:?}"
+            );
+            if host != crate::store::LOCAL {
+                continue;
+            }
+            // An Owner guest's steer goes as written, as a guest's queued message does.
+            let guest = Author {
+                role: Role::Guest,
+                name: "Sam".into(),
+                ..Author::default()
+            };
+            t.steer_cook_as(&rig.bridge, &p.id, &p, "eng1", &text, &guest, None)
+                .unwrap();
+            let calls = rig.calls();
+            let typed = calls.iter().rfind(|c| c[0] == "type").unwrap();
+            assert_eq!(typed.last().unwrap(), &text);
+            // Spelled out, a steer that no longer fits one line is refused, typing nothing.
+            let long = add(&"x".repeat(150));
+            let text = format!("lib-{} lib-{} lib-{}", item.id, long.id, long.id);
+            let more = add(&"y".repeat(150));
+            let text = format!("{text} lib-{}", more.id);
+            assert!(
+                lib.with_refs_line(&text).chars().count() > crate::agents::MAX_LINE,
+                "the case needs a spelled-out line over one line's length"
+            );
+            let before = rig.calls().iter().filter(|c| c[0] == "type").count();
+            let e = t
+                .steer_cook(&rig.bridge, &p.id, &p, "eng1", &text)
+                .unwrap_err();
+            assert!(e.to_string().contains("press Enter to queue"), "{e}");
+            assert_eq!(
+                rig.calls().iter().filter(|c| c[0] == "type").count(),
+                before
+            );
+            // Words already too long for a line get type_line's own refusal, not the Library's.
+            let e = t
+                .steer_cook(&rig.bridge, &p.id, &p, "eng1", &"z".repeat(501))
+                .unwrap_err();
+            assert!(e.to_string().contains("Type one line"), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_steer_never_types_over_a_question_or_into_a_blocked_agent() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"busy"},{"name":"eng2","role":"eng","state":"busy","blocked":{"reason":"permission prompt"}}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let e = t
+            .steer_cook(&rig.bridge, &p.id, &p, "eng2", "yes")
+            .unwrap_err();
+        assert!(e.to_string().contains("waiting on a question"), "{e}");
+        fs::write(
+            rig.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"busy","lines":["Do you want to proceed?","❯ 1. Yes","  2. No"]}"#,
+        )
+        .unwrap();
+        let e = t
+            .steer_cook(&rig.bridge, &p.id, &p, "eng1", "1")
+            .unwrap_err();
+        assert!(e.to_string().contains("waiting on a question"), "{e}");
+        fs::write(
+            rig.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"busy","lines":["Overwrite config.toml? [Y/n]",""]}"#,
+        )
+        .unwrap();
+        let e = t
+            .steer_cook(&rig.bridge, &p.id, &p, "eng1", "y")
+            .unwrap_err();
+        assert!(e.to_string().contains("waiting on a question"), "{e}");
+        assert!(!rig
+            .calls()
+            .iter()
+            .any(|c| c[0] == "type" || c[0] == "press"));
+        assert!(t.load(&p.id).unwrap().is_empty());
+        // Ordinary numbered output, with no cursor on an option, isn't a question.
+        fs::write(
+            rig.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"busy","lines":["Plan:","1. Read the tests","2. Fix the bug","  k/eng1 | eng | t1"]}"#,
+        )
+        .unwrap();
+        let e = t
+            .steer_cook(&rig.bridge, &p.id, &p, "eng1", "skip step 1")
+            .unwrap();
+        assert!(matches!(&e, Event::Steered { entered: true, .. }), "{e:?}");
+        assert_eq!(t.load(&p.id).unwrap(), vec![e]);
+        let typed = rig.calls();
+        assert!(typed
+            .iter()
+            .any(|c| c[0] == "type" && c.last().unwrap() == "skip step 1"));
+        assert!(typed.iter().any(|c| c[0] == "press"));
+        // A screen that can't be read refuses the steer in words for the person, typing nothing.
+        fs::write(rig.dir.path().join("peek.json"), "not json").unwrap();
+        let before = rig.calls().iter().filter(|c| c[0] == "type").count();
+        let e = t
+            .steer_cook(&rig.bridge, &p.id, &p, "eng1", "go")
+            .unwrap_err();
+        assert!(matches!(&e, BridgeError::Refused(_)), "{e:?}");
+        assert!(
+            e.to_string().starts_with("Couldn't read eng1's screen"),
+            "{e}"
+        );
+        assert_eq!(
+            rig.calls().iter().filter(|c| c[0] == "type").count(),
+            before
+        );
+    }
+
+    #[test]
+    fn an_interrupt_presses_escape_mid_turn_only_and_is_recorded() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"busy"},{"name":"eng1","role":"eng","state":"busy"},{"name":"FAILPRESS","role":"eng","state":"busy"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        crate::agents::set_alias(rig.bridge.store(), &p.id, "eng1", "Builder").unwrap();
+        let presses = |rig: &crate::bridge::tests::Rig| {
+            rig.calls()
+                .into_iter()
+                .filter(|c| c[0] == "press")
+                .collect::<Vec<_>>()
+        };
+        // An idle agent whose recent output quotes the hint isn't mid-turn.
+        let idle = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"eng1","role":"eng","state":"idle"},{"name":"eng2","role":"eng","state":"busy","blocked":{"reason":"permission prompt"}}]}"#,
+        );
+        let ip = idle.project(crate::store::LOCAL, "chef", "/work/chef");
+        let it = Threads::new(idle.bridge.store().dir());
+        fs::write(
+            idle.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"idle","lines":["✻ Working… (12s · esc to interrupt)","> "]}"#,
+        )
+        .unwrap();
+        let e = it
+            .interrupt_cook(&idle.bridge, &ip.id, &ip, "eng1")
+            .unwrap_err();
+        assert!(e.to_string().contains("nothing to interrupt"), "{e}");
+        // A blocked agent's Escape would decline what it waits on, working line or not.
+        let e = it
+            .interrupt_cook(&idle.bridge, &ip.id, &ip, "eng2")
+            .unwrap_err();
+        assert!(e.to_string().contains("Escape would decline it"), "{e}");
+        assert!(presses(&idle).is_empty());
+        // The default screen shows output but no working line: the turn is over.
+        let e = t
+            .interrupt_cook(&rig.bridge, &p.id, &p, "eng1")
+            .unwrap_err();
+        assert!(e.to_string().contains("nothing to interrupt"), "{e}");
+        // The hint quoted in output above the last lines isn't a working line.
+        let mut old: Vec<String> = vec!["grep: esc to interrupt".into()];
+        old.extend((0..14).map(|i| format!("line {i}")));
+        fs::write(
+            rig.dir.path().join("peek.json"),
+            serde_json::json!({"agent":"eng1","state":"busy","lines":old}).to_string(),
+        )
+        .unwrap();
+        let e = t
+            .interrupt_cook(&rig.bridge, &p.id, &p, "eng1")
+            .unwrap_err();
+        assert!(e.to_string().contains("nothing to interrupt"), "{e}");
+        // Escape on a question would decline it.
+        fs::write(
+            rig.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"busy","lines":["✻ Working… (3s · esc to interrupt)","Do you want to proceed?","❯ 1. Yes","  2. No"]}"#,
+        )
+        .unwrap();
+        let e = t
+            .interrupt_cook(&rig.bridge, &p.id, &p, "eng1")
+            .unwrap_err();
+        assert!(e.to_string().contains("Escape would decline it"), "{e}");
+        assert!(presses(&rig).is_empty());
+        assert!(t.load(&p.id).unwrap().is_empty());
+        fs::write(
+            rig.dir.path().join("peek.json"),
+            r#"{"agent":"eng1","state":"busy","lines":["● Editing src/api.rs","✻ Working… (12s · esc to interrupt)","  k/eng1 | eng | t1"]}"#,
+        )
+        .unwrap();
+        // The Concierge and agents not in the kitchen aren't interrupted from chat.
+        for cook in ["sous", "ghost"] {
+            assert!(
+                t.interrupt_cook(&rig.bridge, &p.id, &p, cook).is_err(),
+                "{cook}"
+            );
+        }
+        assert!(presses(&rig).is_empty());
+        let e = t.interrupt_cook(&rig.bridge, &p.id, &p, "eng1").unwrap();
+        assert_eq!(
+            presses(&rig),
+            vec![vec![
+                "press".to_string(),
+                "--kitchen".into(),
+                "chef".into(),
+                "--expect=esc to interrupt".into(),
+                "--".into(),
+                "eng1".into(),
+                "Escape".into()
+            ]]
+        );
+        let Event::Interrupted {
+            label,
+            cook,
+            to,
+            author,
+            ..
+        } = &e
+        else {
+            panic!("{e:?}")
+        };
+        assert_eq!(
+            (label.as_str(), cook.as_str(), to.as_str()),
+            ("Builder", "eng1", p.id.as_str())
+        );
+        assert_eq!(author.role, Role::Host);
+        assert_eq!(t.load(&p.id).unwrap(), vec![e]);
+        // A failed press is reported as maybe not reaching the agent, and not recorded.
+        let e = t
+            .interrupt_cook(&rig.bridge, &p.id, &p, "FAILPRESS")
+            .unwrap_err();
+        assert!(e.to_string().contains("may not have reached"), "{e}");
+        assert_eq!(t.load(&p.id).unwrap().len(), 1);
+        // An unreadable screen refuses in words for the person, pressing nothing.
+        fs::write(rig.dir.path().join("peek.json"), "not json").unwrap();
+        let before = presses(&rig).len();
+        let e = t
+            .interrupt_cook(&rig.bridge, &p.id, &p, "eng1")
+            .unwrap_err();
+        assert!(matches!(&e, BridgeError::Refused(_)), "{e:?}");
+        assert_eq!(presses(&rig).len(), before);
+    }
+
+    #[test]
     fn a_send_the_kitchen_may_have_queued_is_recorded_unconfirmed_not_handed_back() {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
-        let t = Threads::new(rig.bridge.store().dir());
+        let root = rig.bridge.store().dir();
+        let t = Threads::new(root);
+        let path = crate::sketch::save(
+            root,
+            b"\x89PNG\r\n\x1a\nsketch",
+            r#"{"type":"excalidraw","elements":[]}"#,
+        )
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+        let message = format!("ship it\n\nAttached:\n- {}", path.display());
         fs::write(rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
         let e = t
-            .send_with(&rig.bridge, &p.id, &p, "ship it", None, &Author::default())
+            .send_with(&rig.bridge, &p.id, &p, &message, None, &Author::default())
             .expect("an uncertain send is not an error the composer turns into a resend");
         let Event::Sent { id, text, .. } = &e else {
             panic!("{e:?}")
         };
-        assert_eq!(text, "ship it");
+        assert_eq!(text, &message);
         let thread = t.load(&p.id).unwrap();
         assert!(
             matches!(&thread[..], [Event::Sent { id: sent, .. }, Event::Posted { file, text, .. }]
                 if sent == id && file == &format!("send-unconfirmed-{id}.md")
-                    && text.contains("couldn't confirm") && text.contains("before sending it again")),
+                    && text.contains("couldn't confirm")
+                    && !text.contains("supervisor response uses kitchen format")
+                    && text.contains("before sending it again")),
             "{thread:?}"
         );
         assert_eq!(rig.calls().iter().filter(|c| c[0] == "ticket").count(), 1);
+        assert!(crate::library::Library::of(root, &p.id)
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn an_unconfirmed_room_send_records_a_note_without_host_diagnostics() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        fs::write(rig.dir.path().join("ticket-reply-unreadable"), "").unwrap();
+        t.send_with(
+            &rig.bridge,
+            &p.id,
+            &p,
+            "Please check the chart.",
+            None,
+            &Author::guest("m1", "Sam"),
+        )
+        .unwrap();
+        assert!(matches!(
+            &t.load(&p.id).unwrap()[..],
+            [Event::Sent { .. }, Event::Posted { text, .. }]
+                if text.contains("got this message. It may have arrived")
+        ));
     }
 
     #[test]
@@ -1798,12 +3715,19 @@ mod tests {
         let e = t
             .send_with(&rig.bridge, &p.id, &p, "make it blue", None, &sam)
             .unwrap();
-        let body = &rig.calls()[0][5];
+        // Each send reads the roster first, to see whether the lead is busy.
+        let tickets = || -> Vec<Vec<String>> {
+            rig.calls()
+                .into_iter()
+                .filter(|c| c[0] == "ticket")
+                .collect()
+        };
+        let body = &tickets()[0][5];
         assert!(
-            body.contains("This message is from the guest \"Sam\","),
+            body.contains("This message is from the invited person \"Sam\","),
             "{body}"
         );
-        assert!(body.contains("They are a guest in this room"), "{body}");
+        assert!(body.contains("They were invited to this project"), "{body}");
         assert!(
             matches!(&t.load(&p.id).unwrap()[..], [Event::Sent { author, .. }] if *author == sam)
         );
@@ -1824,7 +3748,7 @@ mod tests {
         assert!(
             matches!(host, Event::Sent { author: Author { role: Role::Host, ref name, .. }, .. } if name == "Pat")
         );
-        assert!(!rig.calls()[1][5].contains("guest"));
+        assert!(!tickets()[1][5].contains("guest"));
     }
 
     #[test]
@@ -2335,6 +4259,47 @@ exit 5
     }
 
     #[test]
+    fn a_sent_outbox_file_and_a_shown_reply_name_their_message_beside_them() {
+        let (rig, p, outbox, _) = plow_rig();
+        let t = Threads::new(rig.bridge.store().dir());
+        fs::write(outbox.join("note.md"), "Research finished.").unwrap();
+        t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .unwrap();
+        let posted = |t: &Threads| -> Vec<String> {
+            t.load(&p.id)
+                .unwrap()
+                .into_iter()
+                .filter_map(|e| match e {
+                    Event::Posted { id, file, .. } if file == "note.md" => Some(id),
+                    _ => None,
+                })
+                .collect()
+        };
+        let first = posted(&t);
+        assert_eq!(first.len(), 1);
+        let note = || fs::read_to_string(outbox.join("sent/note.md.msg")).unwrap();
+        assert_eq!(note(), format!("msg-{}\n", first[0]));
+        // The same name posted again with new words names the new message.
+        fs::write(outbox.join("note.md"), "Research finished, again.").unwrap();
+        t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .unwrap();
+        let both = posted(&t);
+        assert_eq!(both.len(), 2);
+        assert_eq!(note(), format!("msg-{}\n", both[1]));
+        // The note isn't an outbox file: the next poll posts nothing more.
+        t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true)
+            .unwrap();
+        assert_eq!(posted(&t).len(), 2);
+        // The name reused for something that isn't a posted message drops the old note, so it
+        // can't name a message this file isn't.
+        fs::write(outbox.join("note.md"), "<!-- yoke:plow cedar -->\nwork").unwrap();
+        let _ = t.poll_outbox(&rig.bridge, &p.id, &p, false, &|| true);
+        assert!(outbox.join("sent/note.md").exists());
+        assert_eq!(posted(&t).len(), 2);
+        assert!(!outbox.join("sent/note.md.msg").exists());
+    }
+
+    #[test]
     fn an_unreadable_project_list_holds_back_only_plow_handoffs() {
         let (rig, p, outbox, calls) = plow_rig();
         fs::write(rig.bridge.store().dir().join("projects.json"), "{broken").unwrap();
@@ -2409,6 +4374,7 @@ exit 5
         let line = |id: &str| Event::Cancelled {
             id: id.into(),
             at: 1,
+            deleted: false,
         };
         let ids = |ev: &[Event]| {
             ev.iter()
@@ -2468,6 +4434,9 @@ exit 5
                     text: "No pictures here.".into(),
                 },
                 Event::Sent {
+                    ticket: None,
+                    group_id: None,
+                    unwatched: false,
                     id: "01PICS".into(),
                     at: 2,
                     text: format!(
@@ -2732,6 +4701,165 @@ exit 5
     }
 
     #[test]
+    fn deleting_a_message_to_several_agents_cancels_each_send_and_records_it_deleted() {
+        let rig = crate::bridge::tests::Rig::with_status(
+            r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"builder","role":"eng","state":"idle"}]}"#,
+        );
+        let p = rig.project(crate::store::LOCAL, "chef", "/work/chef");
+        let t = Threads::new(rig.bridge.store().dir());
+        let ask = |cook| {
+            let sent = t
+                .send_from_host(
+                    &rig.bridge,
+                    &p.id,
+                    &p,
+                    cook,
+                    "@AD @builder check this",
+                    None,
+                    Some("chat-group".into()),
+                    &[],
+                    true,
+                    None,
+                )
+                .unwrap();
+            let Event::Sent { id, .. } = sent else {
+                panic!("not a sent event")
+            };
+            id
+        };
+        let (first, second) = (ask(None), ask(Some("builder")));
+        let before = rig.calls().len();
+        let events = t.delete(&rig.bridge, &p.id, &second).unwrap();
+        let deleted: Vec<&str> = (events.iter())
+            .filter_map(|e| match e {
+                Event::Cancelled {
+                    id, deleted: true, ..
+                } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deleted, [first.as_str(), second.as_str()]);
+        assert!(open_messages(&events, now_ms()).is_empty());
+        // Each agent it went to is told to drop it, so no reply follows.
+        let told: Vec<_> = rig.calls()[before..]
+            .iter()
+            .filter(|c| c[0] == "ticket" && c.iter().any(|a| a == "--notice"))
+            .cloned()
+            .collect();
+        assert_eq!(told.len(), 2, "{told:?}");
+        // Read back as written, and deleted again it is refused.
+        assert_eq!(t.load(&p.id).unwrap(), events);
+        assert!(t.delete(&rig.bridge, &p.id, &first).is_err());
+
+        // A delete that stopped after the first send is finished by deleting again.
+        let (first, second) = (ask(None), ask(Some("builder")));
+        let sends = [first.clone(), second.clone()];
+        t.cancel_one(&rig.bridge, &p.id, &first, Some(&sends), None)
+            .unwrap();
+        let before = rig.calls().len();
+        let events = t.delete(&rig.bridge, &p.id, &first).unwrap();
+        let deleted: Vec<&str> = (events.iter())
+            .filter_map(|e| match e {
+                Event::Cancelled {
+                    id, deleted: true, ..
+                } if sends.contains(id) => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deleted, [first.as_str(), second.as_str()]);
+        let told = (rig.calls()[before..].iter())
+            .filter(|c| c[0] == "ticket" && c.iter().any(|a| a == "--notice"))
+            .count();
+        assert_eq!(told, 1, "only the send still open is cancelled");
+    }
+
+    #[test]
+    fn a_message_an_agent_has_replied_to_cant_be_deleted_but_a_receipt_isnt_a_reply() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = rig.project("box", "k", "/");
+        let t = Threads::new(rig.bridge.store().dir());
+        let send = |text| {
+            let Event::Sent { id, .. } = t.send(&rig.bridge, &p.id, &p, text).unwrap() else {
+                panic!("not a sent event")
+            };
+            id
+        };
+        let reply = |id: &str, text: String| Event::Reply {
+            id: id.into(),
+            at: now_ms(),
+            file: format!("{id}.md"),
+            seq: Some(1),
+            is_final: false,
+            text,
+            from: None,
+        };
+        let progress = send("Rewrite the relay");
+        t.append(&p.id, &[reply(&progress, "On it.".into())])
+            .unwrap();
+        let before = rig.calls().len();
+        let err = t.delete(&rig.bridge, &p.id, &progress).unwrap_err();
+        assert!(err.to_string().contains("already replied"), "{err}");
+        assert_eq!(rig.calls().len(), before);
+        assert!(!(t.load(&p.id).unwrap().iter()).any(|e| matches!(e, Event::Cancelled { .. })));
+        // The front desk's receipt says it was handed on: no agent has answered yet.
+        let handed = send("Fix the tests");
+        let receipt = format!("{}Passed to the builder.", front_desk::RECEIPT);
+        t.append(&p.id, &[reply(&handed, receipt)]).unwrap();
+        let events = t.delete(&rig.bridge, &p.id, &handed).unwrap();
+        assert!(matches!(
+            events.last(),
+            Some(Event::Cancelled { id, deleted: true, .. }) if *id == handed
+        ));
+        // An answered or cancelled one is refused too.
+        let cancelled = send("Ship it");
+        t.cancel(&rig.bridge, &p.id, &cancelled).unwrap();
+        assert!(t.delete(&rig.bridge, &p.id, &cancelled).is_err());
+        assert!(t.delete(&rig.bridge, &p.id, "01NOPE").is_err());
+        // A reply that lands after delete's first look is still seen under the send's lock.
+        let late = send("Tidy the docs");
+        t.append(&p.id, &[reply(&late, "Looking.".into())]).unwrap();
+        let before = rig.calls().len();
+        let err = (t.cancel_one(
+            &rig.bridge,
+            &p.id,
+            &late,
+            Some(std::slice::from_ref(&late)),
+            None,
+        ))
+        .unwrap_err();
+        assert!(err.to_string().contains("already replied"), "{err}");
+        assert_eq!(rig.calls().len(), before);
+        assert!(!(t.load(&p.id).unwrap().iter())
+            .any(|e| matches!(e, Event::Cancelled { id, .. } if *id == late)));
+    }
+
+    #[test]
+    fn a_deleted_cancel_line_reads_as_written_and_an_old_one_is_not_deleted() {
+        let old: Event = serde_json::from_str(r#"{"type":"cancelled","id":"m","at":1}"#).unwrap();
+        assert_eq!(
+            old,
+            Event::Cancelled {
+                id: "m".into(),
+                at: 1,
+                deleted: false
+            }
+        );
+        // A plain cancel is written as before, so an older Yoke reads it the same.
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"type":"cancelled","id":"m","at":1}"#
+        );
+        let gone = Event::Cancelled {
+            id: "m".into(),
+            at: 1,
+            deleted: true,
+        };
+        let line = serde_json::to_string(&gone).unwrap();
+        assert!(line.contains(r#""deleted":true"#), "{line}");
+        assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), gone);
+    }
+
+    #[test]
     fn an_idle_poll_with_an_open_message_reads_only_the_new_end_of_the_thread() {
         let rig = crate::bridge::tests::Rig::new();
         let p = rig.project("box", "k", "/");
@@ -2765,6 +4893,7 @@ exit 5
             &[Event::Cancelled {
                 id: id.clone(),
                 at: now_ms(),
+                deleted: false,
             }],
         )
         .unwrap();
@@ -2838,6 +4967,9 @@ exit 5
         let p = rig.project("box", "k", "/");
         let t = Threads::new(rig.bridge.store().dir());
         let msg = |id: &str, at: u64, role: Role| Event::Sent {
+            ticket: None,
+            group_id: None,
+            unwatched: false,
             id: id.into(),
             at,
             text: "hi".into(),
@@ -2892,6 +5024,9 @@ exit 5
         t.append(
             &p.id,
             &[Event::Sent {
+                ticket: None,
+                group_id: None,
+                unwatched: false,
                 id: id.clone(),
                 at: now_ms(),
                 text: "Rename the relay".into(),
@@ -2930,6 +5065,9 @@ exit 5
         t.append(
             &p.id,
             &[Event::Sent {
+                ticket: None,
+                group_id: None,
+                unwatched: false,
                 id: "01BADCOOK".into(),
                 at: now_ms(),
                 text: "hi".into(),
@@ -2959,6 +5097,9 @@ exit 5
         t.append(
             &p.id,
             &[Event::Sent {
+                ticket: None,
+                group_id: None,
+                unwatched: false,
                 id: id.clone(),
                 at: now_ms(),
                 text: "hi".into(),
@@ -2994,6 +5135,9 @@ exit 5
         let t = Threads::new(rig.bridge.store().dir());
         let (a, b) = (crate::store::new_id(), crate::store::new_id());
         let send = |id: &str, to: &str| Event::Sent {
+            ticket: None,
+            group_id: None,
+            unwatched: false,
             id: id.into(),
             at: now_ms(),
             text: "q".into(),
@@ -3024,6 +5168,11 @@ exit 5
             .iter()
             .any(|e| matches!(e, Event::Reply { id, is_final: true, .. } if id == &a)));
         assert!(replies.join("shown").join(format!("{a}.md")).exists());
+        // Beside it, the message it answers, for the agent to cite.
+        assert_eq!(
+            fs::read_to_string(replies.join("shown").join(format!("{a}.md.msg"))).unwrap(),
+            format!("msg-{a}\n")
+        );
         // Answered and recorded: the next poll doesn't record it again.
         let again = t.poll(&rig.bridge, "T").unwrap();
         assert_eq!(again.events.len(), polled.events.len());

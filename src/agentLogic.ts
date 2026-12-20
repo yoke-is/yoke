@@ -12,11 +12,15 @@ export function conciergeName(p: Pick<Project, "chief">): string {
 
 /** An agent's shown name: the Concierge for the sous, else its Yoke name or kitchen name. */
 export function agentName(p: Pick<Project, "chief">, a: { name: string; role?: string }, aliases: Record<string, string> | undefined): string {
-  return a.role === "sous" ? conciergeName(p) : displayName(a.name, aliases);
+  if (a.role === "sous") return conciergeName(p);
+  // A researcher the lead hands questions to goes by its number (`researcher-2` is "researcher 2").
+  const n = a.role === "researcher" ? /^researcher[-_](\d+)$/.exec(a.name)?.[1] : undefined;
+  const shown = displayName(a.name, aliases);
+  return n && shown === a.name ? `researcher ${n}` : shown;
 }
 
 /** A few words for an agent's state: "working", "idle", "blocked", "not taking tickets", "stopped" (the global stop suspended its kitchen), else kitchen's own word. */
-export function stateWord(a: AgentState): string {
+export function stateWord(a: Pick<AgentState, "state" | "blocked"> & Partial<AgentState>): string {
   if (a.state === "stopped") return "stopped";
   const tone = agentTone(a);
   if (tone === "ok") return "working";
@@ -163,12 +167,35 @@ export function leadingBead(text: string | undefined, known: ReadonlySet<string>
  * in-progress bead assigned to it by name (`claims`: assignee → bead id).
  */
 export function taskBead(
-  a: Pick<AgentState, "name" | "active">,
+  a: Pick<AgentState, "name" | "active" | "task">,
   tickets: Record<string, string> | undefined,
   known: ReadonlySet<string>,
   claims: ReadonlyMap<string, string> | undefined,
 ): string | null {
-  return (a.active ? leadingBead(tickets?.[a.active], known) : null) ?? claims?.get(a.name) ?? null;
+  const shared = a.task && known.has(a.task) ? a.task : null;
+  return shared ?? (a.active ? leadingBead(tickets?.[a.active], known) : null) ?? claims?.get(a.name) ?? null;
+}
+
+/** The task an agent row shows, and the project it belongs to: the agent's own project's task,
+ *  else, for another Mac's agent, its ticket's leading id among the panel's project's tasks, since
+ *  that Mac's project often has no task list while its agents work the panel's. */
+export function rowTask(
+  own: string | null,
+  ticket: string | undefined,
+  project: string,
+  panel: string | null,
+  panelIds: ReadonlySet<string>,
+): { bead: string; project: string } | null {
+  if (own) return { bead: own, project };
+  if (!panel || panel === project) return null;
+  const bead = leadingBead(ticket, panelIds);
+  return bead ? { bead, project: panel } : null;
+}
+
+/** A guest's line for a busy agent: the Board's title for its task, never the host's ticket id. */
+export function guestWorkingLine(a: Pick<AgentState, "state">, title: string | undefined): string {
+  if (a.state !== "busy") return "";
+  return title?.trim() || "Working";
 }
 
 /** Assignee → the in-progress bead they touched last. */
@@ -341,6 +368,8 @@ export interface LightFacts {
   waiting?: string[];
   /** The same agents by kitchen name: held at their prompt, they wait on the person rather than being blocked. */
   waitingAgents?: string[];
+  /** Agents whose only prompt is an optional tip, by kitchen name: held at the tip, not blocked. */
+  tipAgents?: string[];
   /** Tasks in the project's board's Blocked column. */
   blockedTasks?: number;
   /** Tasks within that total that are waiting on the person. */
@@ -362,7 +391,8 @@ const tasks = (n: number, one: string, many: string) => (n === 1 ? `1 task ${one
  * A project's light, red > amber > green > gray. Red: a person must act: something waits on
  * them (an agent at a prompt only they can answer, said first; a bead labelled needs-you; an
  * agent's question), its kitchen can't be reached, or an agent in its kitchen is blocked.
- * Amber: its board has tasks blocked on something else, such as another task.
+ * Amber: its board has tasks blocked on something else, such as another task, or an agent is held
+ * at an optional tip of its tool.
  * Green: the project has tasks in progress. Gray: it has none. Before its beads are read (or
  * when it has none to read), green and gray follow its kitchen's agents instead. Null until
  * its kitchen has answered, unless something is already red or amber.
@@ -391,12 +421,17 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   const where = facts.sharedWith?.length ? ` in the ${facts.kitchen} swarm, which this project shares with ${andList(facts.sharedWith)}` : "";
   const count = (n: number, what: string) => `${n === 1 ? "1 agent is" : `${n} agents are`} ${what}${where}`;
   const held = new Set(facts.waitingAgents ?? []);
-  const blocked = agents.filter((a) => agentTone(a) === "blocked" && !held.has(a.name ?? "")).length;
+  const tipSet = new Set(facts.tipAgents ?? []);
+  const stuck = agents.filter((a) => agentTone(a) === "blocked" && !held.has(a.name ?? ""));
+  // An agent held only at an optional tip isn't blocked on the person, but it isn't working either.
+  const tips = stuck.filter((a) => tipSet.has(a.name ?? "")).length;
+  const blocked = stuck.length - tips;
   const working = agents.filter((a) => agentTone(a) === "ok").length;
-  const line = blocked ? count(blocked, "blocked") : working ? count(working, "working") : `No agent is working${where}`;
+  const main = blocked ? count(blocked, "blocked") : working ? count(working, "working") : `No agent is working${where}`;
+  const line = tips ? `${main}; ${tips === 1 ? "1 agent is" : `${tips} agents are`} at an optional tip` : main;
   const agentColor = toneColor(blocked ? "blocked" : working ? "ok" : "idle");
-  // A person's part or a blocked agent is red; otherwise the beads decide.
-  const color = needsYou || blocked ? "red" : (beadColor ?? agentColor);
+  // A person's part or a blocked agent is red, an agent at a tip amber; otherwise the beads decide.
+  const color = needsYou || blocked ? "red" : tips ? "amber" : (beadColor ?? agentColor);
   return light(color, lead ? `${lead}; ${line[0].toLowerCase()}${line.slice(1)}` : line, !!blockedLead || blocked > 0);
 }
 

@@ -5,6 +5,8 @@ import { stripMarkers } from "../thread";
 import { icon } from "./icons";
 
 export const COPIED_MS = 1500;
+/** A secret link shows its green check longer: making the link and copying it is one click. */
+export const LINK_COPIED_MS = 3000;
 
 /** A reply's Markdown source without the hidden `<!-- yoke:… -->` markers agents add. */
 export function copyableReply(text: string): string {
@@ -16,9 +18,14 @@ export function copyableReply(text: string): string {
 
 /** Put `text` on the clipboard. Text still being prepared goes as a pending clipboard item, so
  *  the write stays part of the click that asked for it. */
-function writeClipboard(text: string | Promise<string>): Promise<void> {
+export function writeClipboard(text: string | Promise<string>): Promise<void> {
   if (typeof text === "string") return navigator.clipboard.writeText(text);
-  if (typeof ClipboardItem !== "undefined") return navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })) })]);
+  if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+    const data = text.then((t) => new Blob([t], { type: "text/plain" }));
+    // A refused or superseded write may never read the item's data.
+    void data.catch(() => {});
+    return navigator.clipboard.write([new ClipboardItem({ "text/plain": data })]);
+  }
   return text.then((t) => navigator.clipboard.writeText(t));
 }
 

@@ -2,9 +2,9 @@
 // Back up and Restore. A first backup can be undone (archived in 1Password) after a confirm
 // naming it; a restore can be undone while the file still holds what was restored; restoring
 // over a file here, and deleting the copy a restore kept, ask first.
-import { state } from "./app";
 import { canBackUp, canRestore, outcomeText, restoreReplaces, restoreText, rowText, type BackedUp, type EnvList, type Restored } from "./envBackupsLogic";
 import type { Project } from "./logic";
+import { ownProjects } from "./role";
 import type { Call } from "./settings";
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string, string> = {}, ...kids: (Node | string | null)[]): HTMLElementTagNameMap[K] {
@@ -263,7 +263,7 @@ export function envBackupsSection(call: Call): EnvBackups {
   }
 
   function draw() {
-    const all = state.projects;
+    const all = ownProjects();
     el.replaceChildren(h("h3", { class: "env-title" }, "Projects' .env files"), ...(all.length ? all.map(projectView) : [h("p", { class: "help" }, "No projects yet.")]));
   }
 

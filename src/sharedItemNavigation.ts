@@ -1,0 +1,33 @@
+import { listen } from "@tauri-apps/api/event";
+import { call, select, setView, state } from "./app";
+import { openSharedBead } from "./board";
+import { isGuestIn } from "./role";
+import { showInChat } from "./components/chatView";
+import { toast } from "./components/toast";
+
+export type SharedItemDestination = { project: string; kind: "message" | "task" | "epic"; id: string };
+
+/** Navigate inside a project the current account already has open or available. */
+export function openSharedItem({ project, kind, id }: SharedItemDestination): boolean {
+  if (state.role === "fresh" || state.setup || !state.projects.some((p) => p.id === project)) return false;
+  if (isGuestIn(project) && (!state.joined?.admitted || state.joined.removed || state.joined.deleted || state.joined.left_org)) return false;
+  select(project);
+  const missing = () => toast("This item isn't available in the project.");
+  if (kind === "message") showInChat(project, id, missing);
+  else {
+    setView("board");
+    openSharedBead(project, id, kind, missing);
+  }
+  return true;
+}
+
+/** Listen before taking the launch link so an opening during startup is picked up too. */
+export async function watchSharedItemLinks(ready: Promise<unknown>) {
+  const take = async () => {
+    await ready;
+    const destination = await call<SharedItemDestination | null>("take_shared_item_link").catch(() => null);
+    if (destination && !openSharedItem(destination)) toast("Open this project before opening the shared item.");
+  };
+  await listen("shared-item-link", () => void take());
+  await take();
+}

@@ -1,0 +1,114 @@
+import { beforeEach, expect, it, vi } from "vitest";
+const app = vi.hoisted(() => {
+  const state = { mode: { kind: "view" } as { kind: string }, view: "chat", selected: "a" as string | null, projects: [{ id: "a" }, { id: "b" }] };
+  return {
+    state,
+    render: vi.fn(),
+    select: vi.fn((id: string) => { state.selected = id; state.mode = { kind: "view" }; }),
+    setMode: vi.fn((m: { kind: string }) => { state.mode = m; }),
+    setView: vi.fn((v: string) => { state.view = v; }),
+  };
+});
+const board = vi.hoisted(() => ({ task: null as string | null, notify: null as null | (() => void) }));
+vi.mock("./app", () => app);
+vi.mock("./board", () => ({
+  boardTask: () => board.task,
+  closeBoardTask: vi.fn(() => { board.task = null; }),
+  landOn: vi.fn(),
+  openBead: vi.fn((id: string) => { board.task = id; }),
+  onBoardTask: (fn: () => void) => { board.notify = fn; },
+}));
+const chatPanel = vi.hoisted(() => ({ task: null as string | null }));
+vi.mock("./components/chatTaskPanel", () => ({
+  chatTask: () => chatPanel.task,
+  clearChatTask: vi.fn(() => { chatPanel.task = null; }),
+  openChatTask: vi.fn((_p: string, id: string) => { chatPanel.task = id; }),
+}));
+import { goBack, notePlace } from "./nav";
+import { landOn, openBead } from "./board";
+import { openChatTask } from "./components/chatTaskPanel";
+
+let now = 0;
+beforeEach(() => {
+  now += 60_000;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+});
+const go = (fn: () => void) => { fn(); notePlace(); now += 10; };
+
+it("goes back from a message opened on the Board to the Board with that card still open", () => {
+  go(() => { app.state.view = "board"; });
+  go(() => { board.task = "t1"; });
+  // Opening the card's message switches to Chat; leaving the Board stops it and its card.
+  go(() => { app.state.view = "chat"; board.task = null; });
+  expect(goBack()).toBe(true);
+  expect(app.state.view).toBe("board");
+  expect(landOn).toHaveBeenCalledWith("t1", false);
+  // The Board lists its tasks and opens the card: the restore arrives.
+  go(() => { board.task = "t1"; });
+  expect(goBack()).toBe(true);
+  expect(board.task).toBeNull();
+  notePlace();
+  expect(goBack()).toBe(false);
+});
+
+it("goes back across projects and reopens a task beside Chat", () => {
+  go(() => { app.state.selected = "a"; app.state.view = "chat"; board.task = null; chatPanel.task = null; });
+  go(() => { chatPanel.task = "t9"; });
+  go(() => { app.state.selected = "b"; chatPanel.task = null; });
+  expect(goBack()).toBe(true);
+  expect(app.select).toHaveBeenLastCalledWith("a");
+  expect(openChatTask).toHaveBeenLastCalledWith("a", "t9", null);
+});
+
+it("goes back out of Settings, and opens a card on a Board already showing", () => {
+  go(() => { app.state.selected = "a"; app.state.view = "board"; board.task = "t2"; chatPanel.task = null; });
+  go(() => { board.task = "t3"; });
+  expect(goBack()).toBe(true);
+  expect(openBead).toHaveBeenLastCalledWith("t2");
+  notePlace();
+  go(() => { app.state.mode = { kind: "settings" }; });
+  go(() => { app.state.mode = { kind: "view" }; });
+  expect(goBack()).toBe(true);
+  expect(app.state.mode.kind).toBe("settings");
+});
+
+it("going back to Chat with no task beside it closes the one open now", () => {
+  go(() => { app.state.mode = { kind: "view" }; app.state.selected = "a"; app.state.view = "chat"; board.task = null; chatPanel.task = null; });
+  go(() => { chatPanel.task = "t4"; });
+  expect(goBack()).toBe(true);
+  expect(chatPanel.task).toBeNull();
+});
+
+it("restores a task over Library and then returns to the same Library without the task", () => {
+  go(() => { app.state.mode = { kind: "view" }; app.state.selected = "a"; app.state.view = "library"; board.task = null; chatPanel.task = null; });
+  go(() => { chatPanel.task = "t5"; });
+  go(() => { app.state.view = "memory"; chatPanel.task = null; });
+  expect(goBack()).toBe(true);
+  expect(app.state.view).toBe("library");
+  expect(openChatTask).toHaveBeenLastCalledWith("a", "t5", null);
+  notePlace();
+  expect(goBack()).toBe(true);
+  expect(app.state.view).toBe("library");
+  expect(chatPanel.task).toBeNull();
+});
+
+it("goes back to Settings in the project it was opened from", () => {
+  go(() => { app.state.selected = "a"; app.state.view = "chat"; app.state.mode = { kind: "settings" }; board.task = null; chatPanel.task = null; });
+  // ⌘2 from Settings: project b's view.
+  go(() => { app.state.selected = "b"; app.state.mode = { kind: "view" }; });
+  app.select.mockClear();
+  expect(goBack()).toBe(true);
+  expect(app.select).toHaveBeenCalledWith("a");
+  expect(app.state).toMatchObject({ selected: "a", mode: { kind: "settings" } });
+});
+
+it("goes back from a person's page to the one before, then to People", () => {
+  go(() => { app.state.selected = "a"; app.state.view = "chat"; board.task = null; chatPanel.task = null; app.state.mode = { kind: "people" }; });
+  go(() => { app.state.mode = { kind: "people", person: "id:ana" } as { kind: string }; });
+  go(() => { app.state.mode = { kind: "people", person: "you" } as { kind: string }; });
+  expect(goBack()).toBe(true);
+  expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people", person: "id:ana" });
+  notePlace();
+  expect(goBack()).toBe(true);
+  expect(app.setMode).toHaveBeenLastCalledWith({ kind: "people" });
+});

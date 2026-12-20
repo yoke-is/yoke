@@ -1,0 +1,33 @@
+/* A long paste as a pill, in the message box and in the thread, and the dialog that shows all of it. */
+.paste-strip { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px 0; }
+.paste-pill { display: inline-flex; align-items: center; gap: 2px; min-width: 0; max-width: min(320px, 100%); border-radius: 6px; background: var(--white); box-shadow: inset 0 0 0 1px var(--rule); color: var(--ink); }
+.paste-pill:hover { box-shadow: inset 0 0 0 1px var(--side-sel); background: var(--side); }
+.paste-pill .attach-x { margin-right: 4px; flex: none; }
+.paste-open { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 8px 6px 9px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.paste-open:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
+.paste-open > .icon { flex: none; color: var(--muted); }
+.paste-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.paste-title { overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.paste-lines { font-weight: 400; color: var(--muted); }
+.paste-start { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+
+/* In a sent message: on a line of its own, and the text itself once shown as regular text. */
+.bubble .paste-sent, .reply-body .paste-sent { display: block; margin: 6px 0; white-space: normal; }
+.bubble .paste-sent:first-child, .reply-body .paste-sent:first-child { margin-top: 0; }
+.bubble .paste-sent:last-child, .reply-body .paste-sent:last-child { margin-bottom: 0; }
+.paste-fold { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 4px; padding: 2px 6px; border: 0; border-radius: 4px; background: none; color: var(--muted); font: 12px/1.4 var(--text); cursor: pointer; }
+.paste-fold:hover { background: var(--side-hover); color: var(--ink); }
+.paste-plain { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.paste-scrim { position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center; padding: 24px; background: rgba(21, 20, 15, 0.32); }
+.paste-dialog { display: flex; flex-direction: column; width: min(760px, calc(100vw - 48px)); max-height: calc(100vh - 80px); overflow: hidden; border-radius: 6px; background: var(--white); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22); }
+.paste-head { display: flex; align-items: center; gap: 10px; padding: 16px 16px 0 20px; }
+.paste-head > .icon { flex: none; color: var(--muted); }
+.paste-head h2 { margin: 0; font: 600 17px/1.3 var(--display); }
+.paste-head .paste-lines { flex: 1; font-size: 13px; }
+.paste-close { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }
+.paste-close:hover { background: var(--side); color: var(--ink); }
+.paste-actions { display: flex; gap: 8px; padding: 12px 20px 14px; border-bottom: 1px solid var(--rule); }
+.paste-copy { display: inline-flex; align-items: center; gap: 6px; }
+.paste-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px 20px; background: var(--code-bg); font: 13px/1.6 ui-monospace, "SF Mono", monospace; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.paste-body:focus-visible { outline: 2px solid var(--amber); outline-offset: -2px; }

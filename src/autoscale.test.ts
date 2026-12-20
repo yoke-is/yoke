@@ -1,0 +1,74 @@
+// @vitest-environment happy-dom
+import { describe, expect, it, vi } from "vitest";
+import { autoscaleSection } from "./autoscale";
+vi.mock("./agents", () => ({ autoRetire: { kept: new Set<string>() } }));
+const flush = () => new Promise(r => setTimeout(r, 0));
+describe("automatic staffing settings", () => {
+  it("persists the opt-in and Undo switches it off", async () => {
+    let enabled = false;
+    const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "autoscale_set") enabled = !!args?.enabled;
+      if (cmd === "autoscale_undo") enabled = false;
+      return { enabled, note: "Added Finch (codex)", last: {}, pending: null };
+    });
+    const el = autoscaleSection(call as never); await flush();
+    const box = el.querySelector("input")!;
+    expect(box.checked).toBe(false);
+    box.checked = true; box.dispatchEvent(new Event("change")); await flush();
+    expect(call).toHaveBeenCalledWith("autoscale_set", { enabled: true });
+    expect(box.checked).toBe(true);
+    el.querySelector("button")!.click(); await flush();
+    expect(call).toHaveBeenCalledWith("autoscale_undo", undefined);
+    expect(box.checked).toBe(false);
+  });
+  it("hides Undo until there is a staffing change to undo, and shows the backend's pause", async () => {
+    let last: unknown = null;
+    const call = vi.fn(async () => ({ enabled: true, note: "Automatic staffing is on, paused while everything is stopped.", last, pending: null }));
+    const el = autoscaleSection(call as never); await flush();
+    const undo = [...el.querySelectorAll("button")].find((b) => b.textContent === "Undo last staffing change")!;
+    expect(undo.hidden).toBe(true);
+    expect(el.querySelector("[role=status]")!.textContent).toBe("Automatic staffing is on, paused while everything is stopped.");
+    last = {};
+    [...el.querySelectorAll("button")].find((b) => b.textContent === "Refresh staffing status")!.click(); await flush();
+    expect(undo.hidden).toBe(false);
+    expect(undo.disabled).toBe(false);
+  });
+  it("restores a failed save and refuses Undo of an uncertain outcome", async () => {
+    const call = vi.fn(async (cmd: string) => {
+      if (cmd === "autoscale_set") throw Error("offline");
+      return { enabled: false, note: "Check staffing", last: {}, pending: {} };
+    });
+    const el = autoscaleSection(call as never); await flush();
+    expect(el.querySelector("button")!.disabled).toBe(true);
+    const box = el.querySelector("input")!; box.checked = true; box.dispatchEvent(new Event("change")); await flush();
+    expect(box.checked).toBe(false);
+    expect(el.textContent).toContain("could not be updated");
+  });
+});
+
+it("explains Keep before Undo and reloads the backend's confirmed Off state after refusal", async () => {
+  let enabled = true;
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "autoscale_undo") { enabled = false; throw "This agent is kept. Turn off Keep before undoing its addition."; }
+    return { enabled, note: "Added Atlas (codex)", last: { name: "Atlas" }, pending: null };
+  });
+  const el = autoscaleSection(call as never); await flush();
+  el.querySelector("button")!.click(); await flush();
+  expect(el.querySelector("input")!.checked).toBe(false);
+  expect(el.textContent).toContain("Atlas is kept. Turn off Keep");
+});
+
+it("does not name a stale agent when Undo is refused and the reload fails", async () => {
+  let reads = 0;
+  const call = vi.fn(async (cmd: string) => {
+    if (cmd === "autoscale_undo") throw "This agent is kept.";
+    if (reads++ > 0) throw Error("offline");
+    return { enabled: true, note: "Added Atlas (codex)", last: { name: "Atlas" }, pending: null };
+  });
+  const el = autoscaleSection(call as never); await flush();
+  el.querySelector("button")!.click(); await flush();
+  expect(el.querySelector("input")!.disabled).toBe(true);
+  expect(el.querySelector("button")!.disabled).toBe(true);
+  expect(el.textContent).not.toContain("Atlas is kept");
+  expect(el.textContent).toContain("Refresh staffing status");
+});

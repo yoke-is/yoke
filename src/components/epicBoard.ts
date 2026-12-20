@@ -27,7 +27,8 @@ export function epicBoard(strip: StripGroup[], open: (id: string) => void, pill?
         "div",
         { class: `status-col col-${g.column}` },
         titled ? h("p", { class: "col-name" }, name, h("span", {}, ` ${g.tasks.length}`)) : null,
-        ...(bars.length ? bars : [h("i", { class: "no-tasks" })]),
+        // Titled pills stack in their own grid, so each is as wide as the column's widest.
+        ...(!bars.length ? [h("i", { class: "no-tasks" })] : titled ? [h("div", { class: "pills" }, ...bars)] : bars),
       );
     }),
   );

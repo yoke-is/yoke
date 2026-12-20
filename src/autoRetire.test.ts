@@ -7,9 +7,9 @@ const M = 60_000;
 const fresh = (): AutoRetire => ({ on: true, delayMs: 2 * H, idleSince: new Map(), kept: new Set() });
 const agent = (name: string, extra: Partial<AgentState> = {}): AgentState => ({ name, role: "eng", state: "idle", active: null, ...extra });
 /** Read the kitchen every minute from `from` to `to`, as the sweep does; what came due at the last reading. */
-function watch(s: AutoRetire, list: AgentState[], from: number, to: number, project = "p") {
+function watch(s: AutoRetire, list: AgentState[], from: number, to: number, project = "p", improving = false) {
   let due: string[] = [];
-  for (let t = from; t <= to; t += M) due = observe(s, project, list, t);
+  for (let t = from; t <= to; t += M) due = observe(s, project, list, t, improving);
   return due;
 }
 
@@ -96,9 +96,31 @@ describe("auto-retire", () => {
   it("counts down in hours to one decimal, then minutes in the last hour, then seconds", () => {
     const [M, H] = [60_000, 3600_000];
     expect([2 * H, 1.96 * H, H, H - 1, 36 * M + 59_000, M, M - 1, 35_200, 1].map((ms) => retireText(ms, false))).toEqual([
-      "2.0 hrs until retired", "1.9 hrs until retired", "1.0 hrs until retired", "59 min until retired", "36 min until retired",
+      "2.0 h until retired", "1.9 h until retired", "1.0 h until retired", "59 min until retired", "36 min until retired",
       "1 min until retired", "60 sec until retired", "36 sec until retired", "1 sec until retired",
     ]);
     expect([retireText(1.96 * H, true), retireCount(36 * M).unit]).toEqual(["1.9", "min"]);
   });
 });
+
+describe("automatic staffing owns its own retirement clocks", () => {
+  it("does not show or execute the separate idle-retire timer for staffed agents", () => {
+    const s = fresh(); s.staffed = new Set([clockKey("p", "Atlas")]);
+    expect(watch(s, [agent("Atlas"), agent("manual")], 0, 2 * H)).toEqual(["manual"]);
+    expect(retiresIn(s, "p", "Atlas", 2 * H)).toBeNull();
+  });
+
+  it("passes over a project's improver while Keep improving is on, and only then", () => {
+    const s = fresh();
+    expect(watch(s, [agent("improver")], 0, 3 * H, "p", true)).toEqual([]);
+    expect(retiresIn(s, "p", "improver", 3 * H, true)).toBeNull();
+    // Another idle agent in the same project still goes.
+    expect(watch(s, [agent("improver"), agent("rev")], 3 * H + M, 5 * H + M, "p", true)).toEqual(["rev"]);
+    // Switched off, its clock runs the whole delay from its last reading while spared, as a kept agent's does.
+    expect(watch(s, [agent("improver")], 5 * H + 2 * M, 7 * H)).toEqual([]);
+    expect(observe(s, "p", [agent("improver")], 7 * H + M)).toEqual(["improver"]);
+    // Only the cook kitchen's improve check looks for, by its exact name.
+    expect(watch(fresh(), [agent("Improver")], 0, 2 * H, "p", true)).toEqual(["Improver"]);
+  });
+});
+

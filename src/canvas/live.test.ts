@@ -28,14 +28,14 @@ describe("a guest's live canvas tab", () => {
       if (cmd === "guest_canvas_take") return { parts: sent.splice(0), resync: false, cursors: [] };
       throw new Error(cmd);
     }) as never;
-    const tab = guestPanel(call, "yoke-1", "c1");
+    const tab = guestPanel("room", call, "yoke-1", "c1");
     // The tab reads the canvas before the host has answered: nothing yet.
     expect(await tab.initial()).toBeNull();
     // Receiving sync1 waits for the host's file hash; a timer tick need not finish it.
     // Wait for that reply before taking it, while the editor is still loading.
     expect(deliveries).toHaveLength(1);
     await Promise.all(deliveries);
-    await guestTake(call);
+    await guestTake("room", call);
     const drawn: unknown[] = [];
     tab.link.onRemote((elements) => drawn.push(...elements));
     expect(drawn).toEqual([box]);
@@ -51,13 +51,13 @@ describe("a guest's live canvas tab", () => {
     };
     try {
       guestViewer(true);
-      const viewing = guestPanel(call, "yoke-7", "c1");
+      const viewing = guestPanel("room", call, "yoke-7", "c1");
       expect(viewing.link.viewOnly).toBe(true);
       await viewing.initial();
       viewing.link.edit([box], {});
       expect(scene(viewing)).toEqual([]);
       guestViewer(false);
-      const editing = guestPanel(call, "yoke-8", "c1");
+      const editing = guestPanel("room", call, "yoke-8", "c1");
       expect(editing.link.viewOnly).toBe(false);
       await editing.initial();
       const box2: El = { ...box, id: "box2" };
@@ -93,7 +93,7 @@ describe("a guest's live canvas tab", () => {
       return null;
     }) as never;
     live.guestHostOnline(false);
-    await live.guestPanel(call, "yoke-2", "c1").initial();
+    await live.guestPanel("room", call, "yoke-2", "c1").initial();
     expect(asked).toHaveLength(1);
     live.guestHostOnline(true);
     expect(asked).toHaveLength(2);
@@ -109,12 +109,12 @@ describe("a guest's live canvas tab", () => {
       if (cmd === "guest_canvas_take") return { parts: [], resync, cursors: [] };
       return null;
     }) as never;
-    await live.guestPanel(call, "yoke-3", "c1").initial();
+    await live.guestPanel("room", call, "yoke-3", "c1").initial();
     expect(asked).toHaveLength(1);
-    await live.guestTake(call);
+    await live.guestTake("room", call);
     expect(asked).toHaveLength(1);
     resync = true;
-    await live.guestTake(call);
+    await live.guestTake("room", call);
     expect(asked).toHaveLength(2);
   });
 
@@ -158,13 +158,13 @@ describe("a guest's live canvas tab", () => {
       if (cmd === "guest_canvas_take") return { parts: toGuest.splice(0), resync: false, cursors: [] };
       return null;
     }) as never;
-    const asked = live.guestCanvases(call, "yoke-1");
+    const asked = live.guestCanvases("room", call, "yoke-1");
     await new Promise((r) => setTimeout(r, 0));
-    await live.guestTake(call);
+    await live.guestTake("room", call);
     expect(await asked).toEqual(["c1", "c2"]);
     vi.useFakeTimers();
     const silent = (async () => null) as never;
-    const unanswered = live.guestCanvases(silent, "yoke-9");
+    const unanswered = live.guestCanvases("room", silent, "yoke-9");
     await vi.advanceTimersByTimeAsync(8000);
     expect(await unanswered).toBeNull();
     vi.useRealTimers();
@@ -191,7 +191,7 @@ describe("a guest's live canvas tab", () => {
       return null;
     }) as never;
     const hostTab = live.hostPanel("p1", hostCall, "yoke-1", "c1");
-    const guestTab = live.guestPanel(guestCall, "yoke-1", "c1");
+    const guestTab = live.guestPanel("room", guestCall, "yoke-1", "c1");
     const onHost: { name: string; x: number }[][] = [];
     const onGuest: { name: string; x: number; sel: string[] }[][] = [];
     const stopHost = hostTab.link.presence!.onPeers((p) => onHost.push(p));
@@ -206,7 +206,7 @@ describe("a guest's live canvas tab", () => {
     hostTab.link.presence!.move(7, 8, []);
     await vi.waitFor(() => expect(hostOut).toHaveLength(1));
     toGuest.push({ from: "host", name: "Host", cursor: hostOut[0] });
-    await live.guestTake(guestCall);
+    await live.guestTake("room", guestCall);
     expect(onGuest.at(-1)!.map((p) => [p.name, p.x])).toEqual([["Host", 7]]);
     // The host's pointer leaves the canvas: it goes from the guest's screen, and comes back when it moves.
     hostTab.link.presence!.away();

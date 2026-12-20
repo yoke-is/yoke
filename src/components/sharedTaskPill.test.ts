@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-vi.mock("../app", () => ({ setView: vi.fn(), call: vi.fn(), render: vi.fn(), state: { projects: [] } }));
+vi.mock("../app", () => ({ setView: vi.fn(), call: vi.fn(), render: vi.fn(), state: { projects: [], selected: "p", view: "board", mode: { kind: "view" } } }));
 vi.mock("../board", () => ({ openBead: vi.fn() }));
 afterEach(async () => {
   const { chat } = await import("../chat");

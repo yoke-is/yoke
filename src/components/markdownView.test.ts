@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
+import { chatMarkdownCases, chatMarkdownShape } from "../chatMarkdownShape";
 
 const call = vi.fn(async (..._a: unknown[]) => null as unknown);
 vi.mock("../app", () => ({ call }));
@@ -8,8 +9,8 @@ describe("links in chat messages", () => {
   it("make a reply's bare URLs and Markdown links open in the default browser", async () => {
     const { markdown } = await import("./markdownView");
     const [p] = markdown("Pushed: https://github.com/yoke-is/yoke/pull/13. Notes in [the doc](https://x.test/doc).");
-    const links = [...p.querySelectorAll<HTMLElement>("a")];
-    expect(links.map((a) => [a.textContent, a.dataset.href])).toEqual([
+    const links = [...p.querySelectorAll<HTMLElement>('[role="link"]')];
+    expect(links.map((a) => [a.querySelector(".pr-label")?.textContent ?? a.textContent, a.dataset.href])).toEqual([
       ["https://github.com/yoke-is/yoke/pull/13", "https://github.com/yoke-is/yoke/pull/13"],
       ["the doc", "https://x.test/doc"],
     ]);
@@ -81,5 +82,102 @@ describe("Markdown tables", () => {
     expect(host.querySelector("img")).toBeNull();
     expect(host.querySelector("td a")?.getAttribute("data-href")).toBe("https://example.test");
     expect(host.lastElementChild?.textContent).toBe("After.");
+  });
+});
+
+describe("ARCI letters in chat messages", () => {
+  it("draw [A], [R], [C] and [I] as coloured squares, and the chat's own pills still find the mention", async () => {
+    const { markdown } = await import("./markdownView");
+    const { withArci } = await import("./arciPill");
+    const { h } = await import("../dom");
+    // Stands in for the chat's decorator, which turns a known @handle into a mention.
+    const mentions = (t: string) => t.split(/(@ana)/).map((part) => (part === "@ana" ? h("span", { class: "mention" }, part) : part));
+    const [p] = markdown("[A] @ana owns it, [R] @eng1 builds it. [C] @ops were you aware? [I] @app **[C] @x** not in `[R] @code`, nor [A] ship [B] wait", withArci(mentions));
+    const pills = [...p.querySelectorAll<HTMLElement>(".arci")];
+    expect(pills.map((x) => [x.textContent, x.className, x.title])).toEqual([
+      ["A", "arci arci-a", "Accountable"],
+      ["R", "arci arci-r", "Responsible"],
+      ["C", "arci arci-c", "Consulted"],
+      ["I", "arci arci-i", "Informed"],
+      ["C", "arci arci-c", "Consulted"],
+    ]);
+    expect(p.querySelector(".arci-a")?.nextSibling?.textContent).toBe(" ");
+    expect(p.querySelector(".mention")?.textContent).toBe("@ana");
+    expect(p.textContent).toContain("[R] @code");
+    expect(p.textContent).toContain("[A] ship [B] wait");
+  });
+
+  it("aren't drawn outside chat: markdown alone keeps the text", async () => {
+    const { markdown } = await import("./markdownView");
+    const [p] = markdown("[A] @ana in release notes");
+    expect(p.querySelector(".arci")).toBeNull();
+  });
+});
+
+describe("the chat Markdown cases the shared item page draws too", () => {
+  it("are each well formed, and say why wherever the page draws one differently", () => {
+    for (const c of chatMarkdownCases as unknown as Record<string, unknown>[]) {
+      expect(Object.keys(c).filter((k) => !["name", "text", "shape", "sharedPage"].includes(k)), String(c.name)).toEqual([]);
+      const strings = (xs: unknown) => Array.isArray(xs) && xs.length > 0 && xs.every((x) => typeof x === "string");
+      expect([typeof c.name, typeof c.text, strings(c.shape)], String(c.name)).toEqual(["string", "string", true]);
+      const page = c.sharedPage as { shape?: unknown; why?: unknown } | undefined;
+      if (page) {
+        expect([strings(page.shape), typeof page.why === "string" && page.why.trim() !== ""], String(c.name)).toEqual([true, true]);
+        expect(page.shape, `${String(c.name)}: a sharedPage that draws the same as the app`).not.toEqual(c.shape);
+      }
+    }
+    const names = chatMarkdownCases.map((c) => c.name);
+    expect(names.filter((n, i) => names.indexOf(n) !== i)).toEqual([]);
+  });
+
+  it.each(chatMarkdownCases)("draws '$name' as test-fixtures/chat-markdown.json says the app does", async (c) => {
+    const { markdown } = await import("./markdownView");
+    expect(chatMarkdownShape(markdown(c.text))).toEqual(c.shape);
+  });
+});
+
+describe("pull requests an agent names by number alone", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const pr = (number: number) => ({ url: `https://github.com/yoke-is/yoke/pull/${number}`, repo: "yoke-is/yoke", state: "merged" });
+
+  it("become pills in bold and in list items, with no word saying PR", async () => {
+    call.mockImplementation(async (cmd: unknown, args: unknown) =>
+      cmd === "pull_request" ? pr((args as { number: number }).number) : null);
+    try {
+      const { markdown } = await import("./markdownView");
+      const root = document.createElement("div");
+      root.append(...markdown("Both landed:\n\n- **#1062** Someone who stopped waiting no longer shows as waiting\n- #1247 merged after review", undefined, undefined, "", undefined, "p1", undefined, true));
+      for (let i = 0; i < 5 && root.querySelectorAll(".pr-pill").length < 2; i++) await settle();
+      const pills = [...root.querySelectorAll<HTMLElement>(".pr-pill")];
+      expect(pills.map((p) => [p.querySelector(".pr-label")?.textContent, p.dataset.href])).toEqual([
+        ["#1062", "https://github.com/yoke-is/yoke/pull/1062"],
+        ["#1247", "https://github.com/yoke-is/yoke/pull/1247"],
+      ]);
+      expect(pills[0].closest("strong")).not.toBeNull();
+      expect(pills.every((p) => p.closest("li"))).toBe(true);
+      pills[1].click();
+      expect(call).toHaveBeenLastCalledWith("open_url", { url: "https://github.com/yoke-is/yoke/pull/1247" });
+    } finally {
+      call.mockImplementation(async () => null);
+    }
+  });
+
+  it("stay text in a person's message, and where GitHub has no such pull request", async () => {
+    call.mockImplementation(async (cmd: unknown, args: unknown) =>
+      cmd === "pull_request" && (args as { number: number }).number === 1062 ? pr(1062) : null);
+    try {
+      const { markdown } = await import("./markdownView");
+      const person = document.createElement("div");
+      person.append(...markdown("- **#1062** is mine", undefined, undefined, "", undefined, "p1"));
+      const agent = document.createElement("div");
+      agent.append(...markdown("Step #4040 of the plan", undefined, undefined, "", undefined, "p1", undefined, true));
+      for (let i = 0; i < 5; i++) await settle();
+      expect(person.querySelector(".pr-pill")).toBeNull();
+      expect(person.textContent).toContain("#1062");
+      expect(agent.querySelector(".pr-pill")).toBeNull();
+      expect(agent.textContent).toBe("Step #4040 of the plan");
+    } finally {
+      call.mockImplementation(async () => null);
+    }
   });
 });

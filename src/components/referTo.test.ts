@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const app = {
@@ -30,7 +31,7 @@ async function load() {
   const { referTo } = await import("./composer");
   // Showing the chat draws it, as main.ts does.
   app.setView.mockImplementation(() => void document.body.replaceChildren(chatView(p as never)));
-  const box = () => document.querySelector<HTMLTextAreaElement>(".composer-wrap textarea")!;
+  const box = () => document.querySelector<TextBox>(".composer-wrap .vc-text")!;
   /** The task the message is about, as its pill over the words shows it. */
   const pill = () => document.querySelector(".composer-wrap .vc-box .ref-chip .bead-pill")?.textContent ?? null;
   return { chatView, referTo, box, pill };
@@ -183,5 +184,31 @@ describe("writing about a task from its card", () => {
     expect(m.pill()).toBe("yoke-1v8");
     expect(m.box().value).toBe("");
     expect(document.activeElement).toBe(m.box());
+  });
+});
+
+describe("replying with words chosen from a message", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    app.setView.mockReset();
+    store.clear();
+    document.body.replaceChildren();
+  });
+
+  it("quotes them after the draft, then leaves an empty line with the caret on it", async () => {
+    const m = await load();
+    const { replyQuoting, quoteLines } = await import("./composer");
+    expect(quoteLines("  first line\n\nsecond line  \n")).toBe("> first line\n>\n> second line");
+    document.body.replaceChildren(m.chatView(p as never));
+    m.box().value = "half a thought  ";
+    replyQuoting(p as never, "Ship it on Friday?\nOr wait for QA.");
+    expect(app.setView).toHaveBeenCalledWith("chat");
+    const want = "half a thought\n\n> Ship it on Friday?\n> Or wait for QA.\n\n";
+    expect(m.box().value).toBe(want);
+    expect(document.activeElement).toBe(m.box());
+    expect([m.box().selectionStart, m.box().selectionEnd]).toEqual([want.length, want.length]);
+    m.box().value = "";
+    replyQuoting(p as never, "Only this");
+    expect(m.box().value).toBe("> Only this\n\n");
   });
 });

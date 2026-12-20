@@ -4,6 +4,8 @@
 # a throwaway repo with an origin/main ref stands in for a worktree.
 # Run: bash scripts/tests/stop-cargo-check.test.sh
 set -uo pipefail
+unset YOKE_CARGO
+export YOKE_CARGO_WARM_DIR="" # Only the hook's own cargo call is counted here.
 hook="$(cd "$(dirname "$0")/../.." && pwd)/scripts/stop-cargo-check.sh"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/repo/src-tauri/src"
@@ -60,6 +62,44 @@ grep -q E0425 "$tmp/err"; expect "failure output reaches the agent" 0 $?
 run '{}'; expect "a failed state is checked again on the next turn" 2 $?
 run '{"stop_hook_active": true}'; expect "second stop after a failure is let through" 0 $?
 run '{"stop_hook_active": true}' "$tmp/nojq:$tmp/bin"; expect "loop guard works without jq" 0 $?
+
+
+# Without cargo the check can't run, and complaining would only send the agent back to
+# write about the hook (a roborev review stores that message in place of its review).
+# Every command on this machine's PATH but cargo, linked into one directory, and a HOME
+# with none.
+nocargo="$tmp/nocargo"; mkdir -p "$nocargo"; IFS=: read -ra dirs <<< "$PATH"
+for d in "${dirs[@]}"; do [ -n "$d" ] || continue; for f in "$d"/*; do n="${f##*/}"
+  [ "$n" != cargo ] && [ -f "$f" ] && [ -x "$f" ] && [ ! -e "$nocargo/$n" ] && ln -s "$f" "$nocargo/$n"
+done; done
+expect "the cargo-free PATH has git but no cargo" "git" "$(PATH="$nocargo" command -v git >/dev/null && echo git)$(PATH="$nocargo" command -v cargo)"
+reset; echo '// edit' >> "$r/src-tauri/src/main.rs"
+rm -f "$tmp/calls"
+printf '{}' | HOME="$tmp/home" PATH="$nocargo" CLAUDE_PROJECT_DIR="$r" bash "$hook" >/dev/null 2>"$tmp/err"
+expect "no cargo anywhere: stops quietly" "0 skipped" "$? $(called)"
+expect "no cargo anywhere: says nothing" "" "$(cat "$tmp/err")"
+mkdir -p "$tmp/home/.cargo/bin"; cp "$tmp/bin/cargo" "$tmp/home/.cargo/bin/cargo"; touch "$tmp/fail"
+printf '{}' | HOME="$tmp/home" PATH="$nocargo" CLAUDE_PROJECT_DIR="$r" bash "$hook" >/dev/null 2>"$tmp/err"
+expect "cargo only in ~/.cargo/bin: still checked" "2 checked" "$? $(called)"
+rm -rf "$tmp/home"
+
+# roborev's daemon runs review agents as its descendants. A stand-in daemon named roborev
+# (a script, so it shows as `bash .../roborev daemon run`) runs the hook below it.
+mkdir -p "$tmp/rr"
+cat > "$tmp/rr/roborev" <<'SH'
+#!/usr/bin/env bash
+bash -c 'bash "$HOOK"'
+SH
+chmod +x "$tmp/rr/roborev"; cp "$tmp/rr/roborev" "$tmp/rr/not-roborev"
+under() { # name args... -> hook exit status, run beneath "$tmp/rr/<name> args..."
+  local name="$1"; shift; rm -f "$tmp/calls"
+  printf '{}' | HOOK="$hook" PATH="$tmp/bin:$PATH" CLAUDE_PROJECT_DIR="$r" "$tmp/rr/$name" "$@" >/dev/null 2>"$tmp/err"
+}
+under roborev daemon run; expect "under the roborev daemon: stops quietly without checking" "0 skipped" "$? $(called)"
+expect "under the roborev daemon: says nothing" "" "$(cat "$tmp/err")"
+run '{}'; expect "outside roborev the same failing change still sends the agent back" 2 $?
+under roborev refine; expect "under a roborev command other than the daemon: still checks" "2 checked" "$? $(called)"
+under not-roborev roborev daemon; expect "an ancestor merely naming roborev in its arguments: still checks" "2 checked" "$? $(called)"
 
 [ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
 echo "all passed"

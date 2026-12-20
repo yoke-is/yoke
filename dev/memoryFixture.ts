@@ -5,7 +5,7 @@ import type { ChatEvent } from "../src/thread";
 
 export const HOOLI_BEADS = [
   { id: "srch-41", title: "Fresher search results", status: "open", issue_type: "epic" },
-  { id: "srch-42", title: "Rank fresher pages first", status: "in_progress", issue_type: "task", parent: "srch-41", assignee: "ranker" },
+  { id: "srch-42", title: "Rank fresher pages first", status: "in_progress", issue_type: "task", parent: "srch-41", labels: ["risk:high", "size:M"], assignee: "ranker" },
   { id: "srch-43", title: "Tests for the freshness flag", status: "in_progress", issue_type: "task", parent: "srch-41", assignee: "tests" },
   { id: "srch-44", title: "Raise the crawl rate for news sites", status: "open", issue_type: "task", parent: "srch-41", labels: ["blocked"], assignee: "crawler" },
   { id: "srch-45", title: "Freshness flag, off by default", status: "closed", issue_type: "task", parent: "srch-41" },

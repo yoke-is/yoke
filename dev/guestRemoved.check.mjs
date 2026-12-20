@@ -1,0 +1,53 @@
+// Headless look at a guest the host removed: their Yoke leaves the project on its own and says who
+// removed them from what, on a Mac that also hosts and in a guest-only window that starts over.
+//   python3 scripts/check-ui.py -- node dev/guestRemoved.check.mjs OUT_DIR
+import { chromium } from 'playwright-core';
+import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
+
+const out = process.argv[2] ?? tmpdir();
+const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+try {
+  const errors = [];
+  const open = async (query) => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`${process.env.YOKE_MOCK_URL}?${query}`);
+    await page.locator('html[data-mock-ready]').waitFor({ state: 'attached' });
+    return page;
+  };
+  const sidebarText = (page) => page.locator('nav.side').textContent();
+
+  // A Mac that hosts its own projects and joined one: before, the joined project is in the sidebar.
+  let page = await open('joined&update=none');
+  await page.getByText('Shared project').first().waitFor();
+  await page.screenshot({ path: `${out}/0-before-joined.png` });
+  await page.close();
+
+  // Removed: the joined project leaves the sidebar, with the note.
+  page = await open('joined&revoked&update=none');
+  await page.locator('.toast', { hasText: 'DROdio removed you from Shared project.' }).waitFor();
+  assert.ok(!(await sidebarText(page)).includes('Shared project'), 'the project left the sidebar');
+  await page.screenshot({ path: `${out}/1-host-mac-removed.png` });
+  await page.close();
+
+  // Stopped sharing (or the project deleted).
+  page = await open('joined&revoked=deleted&update=none');
+  await page.locator('.toast', { hasText: 'DROdio stopped sharing Shared project.' }).waitFor();
+  assert.ok(!(await sidebarText(page)).includes('Shared project'));
+  await page.screenshot({ path: `${out}/2-host-mac-stopped-sharing.png` });
+  await page.close();
+
+  // A guest-only Mac: Leave reloads to the first-run screen, and the note shows there once.
+  page = await open('mode=guest&revoked&relay=up&update=none');
+  await page.waitForFunction(() => document.querySelector('.toast')?.textContent?.includes('removed you from'), null, { timeout: 15_000 });
+  // This Yoke is a guest nowhere now, so it can take a new invite.
+  await page.getByText('Join with a link').waitFor();
+  await page.screenshot({ path: `${out}/3-guest-window-removed.png` });
+  assert.equal(await page.evaluate(() => localStorage.getItem('yoke.guest.shutOutNote')), null, 'told once');
+
+  assert.deepEqual(errors, []);
+  console.log('guest removed check passed');
+} finally {
+  await browser.close();
+}

@@ -1,4 +1,4 @@
-//! Local sketch drafts and immutable picture/scene pairs. No path comes from the webview.
+//! Local sketch drafts and immutable picture/scene pairs.
 use crate::bridge::{BridgeError, Result};
 use crate::capture::MAX_DRAWING;
 use serde::{Deserialize, Serialize};
@@ -108,6 +108,30 @@ pub fn save(root: &Path, png: &[u8], scene: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// The saved pictures of the sketches `ids`, the composer's own list of what it attached, in order.
+pub(crate) fn sent_pictures(root: &Path, ids: &[String]) -> Vec<PathBuf> {
+    let dir = root.join("sketches");
+    if ids.is_empty() || !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
+    let regular = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+    let mut pictures = Vec::new();
+    for id in ids {
+        // A ULID as `save` writes it, so an id names one file in the folder and nothing else.
+        if !ulid::Ulid::from_string(id).is_ok_and(|u| u.to_string() == *id) {
+            continue;
+        }
+        let picture = dir.join(format!("Sketch-{id}.png"));
+        if regular(&picture)
+            && regular(&picture.with_extension("excalidraw"))
+            && !pictures.contains(&picture)
+        {
+            pictures.push(picture);
+        }
+    }
+    pictures
+}
+
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -180,6 +204,63 @@ fn prune(root: &Path, dir: &Path, now: SystemTime) -> Result<()> {
 mod tests {
     use super::*;
     const SCENE: &str = r#"{"type":"excalidraw","elements":[],"files":{}}"#;
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nsynthetic picture";
+
+    /// The id `save` gave the sketch at `path`.
+    fn id(path: &Path) -> String {
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        stem.strip_prefix("Sketch-").unwrap().to_string()
+    }
+
+    #[test]
+    fn keeps_each_sketch_named_once_in_order() {
+        let root = tempfile::tempdir().unwrap();
+        let first = save(root.path(), PNG, SCENE).unwrap();
+        let second = save(root.path(), PNG, SCENE).unwrap();
+        save(root.path(), PNG, SCENE).unwrap();
+        let ids = [id(&first), id(&second), id(&first)];
+        assert_eq!(sent_pictures(root.path(), &ids), [first, second]);
+        assert!(sent_pictures(root.path(), &[]).is_empty());
+    }
+
+    #[test]
+    fn does_not_accept_other_names_symlinks_or_incomplete_pairs() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let outside = save(elsewhere.path(), PNG, SCENE).unwrap();
+        let file_link = save(root.path(), PNG, SCENE).unwrap();
+        fs::remove_file(&file_link).unwrap();
+        symlink(&outside, &file_link).unwrap();
+        let scene_link = save(root.path(), PNG, SCENE).unwrap();
+        fs::remove_file(scene_link.with_extension("excalidraw")).unwrap();
+        symlink(
+            outside.with_extension("excalidraw"),
+            scene_link.with_extension("excalidraw"),
+        )
+        .unwrap();
+        let incomplete = save(root.path(), PNG, SCENE).unwrap();
+        fs::remove_file(incomplete.with_extension("excalidraw")).unwrap();
+        let kept = save(root.path(), PNG, SCENE).unwrap();
+        let ids = [
+            id(&outside),
+            id(&file_link),
+            id(&scene_link),
+            id(&incomplete),
+            id(&kept).to_lowercase(),
+            format!("../sketches/Sketch-{}", id(&kept)),
+            String::new(),
+        ];
+        assert!(sent_pictures(root.path(), &ids).is_empty());
+
+        let linked_root = tempfile::tempdir().unwrap();
+        symlink(
+            outside.parent().unwrap(),
+            linked_root.path().join("sketches"),
+        )
+        .unwrap();
+        assert!(sent_pictures(linked_root.path(), &[id(&outside)]).is_empty());
+    }
 
     #[test]
     fn drafts_reopen_from_disk_and_stay_with_their_project() {

@@ -1,15 +1,20 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import type { Bead } from "../boardLogic";
-const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "kinds", status: new Map(), beads: new Map(), rooms: new Map() } };
+const app = { call: vi.fn(async () => null), render: vi.fn(), refreshProject: vi.fn(), setView: vi.fn(), state: { role: "host", view: "chat", mode: { kind: "view" }, joined: { name: "Sam", outbox: [] }, projects: [] as unknown[], selected: "kinds", status: new Map(), beads: new Map(), rooms: new Map() } };
 vi.mock("../app", () => app);
 const openBead = vi.fn();
 vi.mock("../board", () => ({ openBead }));
 const p = { id: "kinds", name: "Project", folder: "/project", kitchen: { host: "local", name: "project" } };
-afterEach(async () => { const { chat } = await import("../chat"); chat.threads.delete(p.id); chat.filedFor.delete(p.id); openBead.mockClear(); });
+afterEach(async () => {
+  const { chat } = await import("../chat");
+  const { clearChatTask } = await import("./chatTaskPanel");
+  chat.threads.delete(p.id); chat.filedFor.delete(p.id); clearChatTask();
+});
 it("renders kind aliases as clickable task pills in bold and lists without duplicating Filed as", async () => {
   const { chat, noteBeads } = await import("../chat");
   const { chatView } = await import("./chatView");
+  const { chatTask } = await import("./chatTaskPanel");
   app.state.projects = [p];
   const kinds = ["bug", "feature", "chore"];
   noteBeads(p.id, kinds.map((issue_type, i) => ({ id: `yoke-xzzf.${i + 10}`, issue_type, title: issue_type, status: "open", priority: 1, labels: ["size:S"], parent: null, assignee: null, dependencies: [], description: "", created_at: null, updated_at: null, closed_at: null } as Bead)));
@@ -21,7 +26,7 @@ it("renders kind aliases as clickable task pills in bold and lists without dupli
   expect(view.querySelector("strong .bead-pill")).not.toBeNull();
   expect(view.querySelector("code .bead-pill")).toBeNull();
   expect(view.textContent).toContain("Unknown bug-missing");
-  pills.forEach(pill => pill.click());
-  expect(openBead.mock.calls).toEqual([["yoke-xzzf.10"], ["yoke-xzzf.11"], ["yoke-xzzf.12"]]);
+  expect(pills.map(pill => { pill.click(); return chatTask(p.id); })).toEqual(["yoke-xzzf.10", "yoke-xzzf.11", "yoke-xzzf.12"]);
+  expect(openBead).not.toHaveBeenCalled();
   expect(view.querySelector(".filed")).toBeNull();
 });

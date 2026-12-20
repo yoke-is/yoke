@@ -1,0 +1,27 @@
+name = "yoke-hosting-staging"
+main = "src/dispatcher.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+routes = [{ pattern = "*--staging.yoke-site.com/*", zone_name = "yoke-site.com" }]
+vars = { CONTENT_DOMAIN = "yoke-site.com", HOST_SUFFIX = "--staging", LOGIN_ORIGIN = "https://relay-staging.yoke.is", CPU_MS = "50", SUBREQUESTS = "50" }
+# ACCESS_CHECK_KEY is a secret shared only with the relay's DEPLOY_HOSTING_CHECK_KEY.
+[[dispatch_namespaces]]
+binding = "DISPATCHER"
+namespace = "yoke-user-staging"
+remote = true
+[dispatch_namespaces.outbound]
+service = "yoke-hosting-outbound-staging"
+parameters = ["tenant"]
+
+[env.production]
+name = "yoke-hosting"
+workers_dev = false
+routes = [{ pattern = "*.yoke-site.com/*", zone_name = "yoke-site.com" }]
+vars = { CONTENT_DOMAIN = "yoke-site.com", HOST_SUFFIX = "", LOGIN_ORIGIN = "https://yoke.is", CPU_MS = "50", SUBREQUESTS = "50" }
+[[env.production.dispatch_namespaces]]
+binding = "DISPATCHER"
+namespace = "yoke-user-prod"
+remote = true
+[env.production.dispatch_namespaces.outbound]
+service = "yoke-hosting-outbound"
+parameters = ["tenant"]

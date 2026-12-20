@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  refusedWhilePreparing,
   agentRow,
   beadsLabel,
   problemDetail,
   isUnreachable,
   isRemoteAgent,
   kitchenLabel,
+  projectLabel,
   orderAgents,
   toUiError,
   validateNewProject,
@@ -54,14 +56,31 @@ describe("kitchenLabel", () => {
   });
 });
 
+describe("projectLabel", () => {
+  const p = (id: string, name: string, host: string, kitchen: string): Project => ({ id, name, folder: "/x", kitchen: { host, name: kitchen } });
+  it("adds where its swarm runs only when another project has the same name", () => {
+    const desk = p("1", "Yoke", "local", "yoke"), site = p("2", "Yoke", "imac", "yoke-site"), other = p("3", "Notes", "local", "notes");
+    expect(projectLabel(desk, [desk, site, other])).toBe("Yoke · yoke on this Mac");
+    expect(projectLabel(site, [desk, site, other])).toBe("Yoke · yoke-site on imac");
+    expect(projectLabel(other, [desk, site, other])).toBe("Notes");
+    expect(projectLabel(desk, [desk, other])).toBe("Yoke");
+  });
+});
+
 describe("agents", () => {
   const a = (name: string, role: string, state: string, active: string | null = null): AgentState => ({ name, role, state, active });
   it("puts the sous first, then busy agents", () => {
     const order = orderAgents([a("zed", "eng", "idle"), a("bee", "eng", "busy", "t1"), a("sous", "sous", "idle"), a("amy", "eng", "idle")]);
     expect(order.map((x) => x.name)).toEqual(["sous", "bee", "amy", "zed"]);
   });
+  it("puts the researchers right after the sous, in their numbers' order, busy or not", () => {
+    const order = orderAgents([a("bee", "eng", "busy", "t1"), a("researcher-10", "researcher", "idle"), a("researcher-2", "researcher", "busy", "t2"), a("sous", "sous", "idle"), a("amy", "eng", "idle")]);
+    expect(order.map((x) => x.name)).toEqual(["sous", "researcher-2", "researcher-10", "bee", "amy"]);
+    // Numbers in any agent's name compare as numbers.
+    expect(orderAgents([a("eng-10", "eng", "idle"), a("eng-2", "eng", "idle")]).map((x) => x.name)).toEqual(["eng-2", "eng-10"]);
+  });
   it("says what a working agent is doing and nothing for an idle one", () => {
-    expect(agentRow(a("sous", "sous", "idle"))).toEqual({ name: "sous", role: "", busy: false, line: "" });
+    expect(agentRow(a("sous", "sous", "idle"))).toEqual({ name: "sous", role: "concierge", busy: false, line: "" });
     expect(agentRow(a("app", "eng", "busy", "424d9c61"))).toEqual({ name: "app", role: "eng", busy: true, line: "Working on 424d9c61" });
     expect(agentRow(a("app", "eng", "busy")).line).toBe("Working");
   });
@@ -98,4 +117,9 @@ describe("errors", () => {
     expect(toUiError("boom")).toEqual({ kind: "failed", message: "boom" });
     expect(isUnreachable(toUiError("boom"))).toBe(false);
   });
+});
+
+it("only call's refusal while a swarm is being prepared counts as not read yet", () => {
+  expect(refusedWhilePreparing({ kind: "preparing", message: "This project's swarm is being prepared." })).toBe(true);
+  for (const e of [{ kind: "swarm_unresolved", message: "" }, new Error("preparing"), "preparing", null, undefined]) expect(refusedWhilePreparing(e)).toBe(false);
 });

@@ -40,6 +40,6 @@ it("keeps Memory's consent, costs, gating and retention facts available under Mo
   const details = memory.querySelector<HTMLDetailsElement>("details")!;
   expect(details).not.toBeNull();
   expect(details.open).toBe(false);
-  for (const fact of ["Sparkle (sparkle.ai)", "tickets and reports", "only when someone opens Memory", "turn a project on here", "AI Enabled is on", "credits are available", "3 credits per minute", "bills your own account", "keeps what it's sent"])
+  for (const fact of ["Sparkle (sparkle.ai)", "tickets and reports", "only when someone opens Memory", "Library text only when the host chooses", "turn a project on here", "AI Enabled is on", "Library text also requires Yoke credits", "credits are available", "3 credits per minute", "bills your own account", "keeps what it's sent"])
     expect(details.textContent).toContain(fact);
 });

@@ -1,0 +1,29 @@
+// Headless check: a guest cut off from the room (?mode=guest&cutoff) is told why, has no message
+// box to send from, and can leave the project.
+//   python3 scripts/check-ui.py -- node dev/cutoffGuestSend.check.mjs OUT_DIR [chromium|webkit]
+import { chromium, webkit } from 'playwright-core';
+import assert from 'node:assert/strict';
+
+const REASON = "This project no longer lets your Yoke account in. Ask the host for a new link, or leave it to join another.";
+const out = process.argv[2] ?? '.';
+const kind = process.argv[3] ?? 'chromium';
+const engine = kind === 'webkit' ? webkit : chromium;
+const browser = await engine.launch({ headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const url = new URL(process.env.YOKE_MOCK_URL);
+  for (const [k, v] of [['mode', 'guest'], ['cutoff', '1'], ['silent', '1'], ['update', 'none']]) url.searchParams.set(k, v);
+  await page.goto(url.href);
+  await page.locator('html[data-mock-ready]').waitFor();
+  const notice = page.locator('main.chat .banner').filter({ has: page.getByText(REASON, { exact: true }) });
+  await notice.getByRole('button', { name: 'Leave project', exact: true }).waitFor({ timeout: 5000 });
+  assert.equal(await page.locator('main.chat .composer-wrap').innerText(), "You can't send messages in this project any more.");
+  assert.equal(await page.getByRole('textbox', { name: 'Message', exact: true }).count(), 0);
+  await page.screenshot({ path: `${out}/${process.env.SHOT_TAG ?? 'after'}-${kind}-cutoff-cannot-send.png` });
+  console.log(`${kind}: told why, with no message box and a way to leave`);
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+}

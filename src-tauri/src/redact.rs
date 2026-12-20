@@ -1,0 +1,930 @@
+//! Hides what a share link's audience must not see, on the host, before the
+//! text is sealed. A hidden span becomes a placeholder that carries its kind
+//! and a coarsened length, never one of its characters: `U+E000`, the kind's
+//! letter, the length in decimal, `U+E001`.
+//!
+//! Detection is regular expressions and small checks, no model. It errs toward
+//! hiding: a harmless word blurred costs a reader a word, a leaked key can't be
+//! taken back. Detectors run on a copy without Unicode format characters, so a
+//! key split by a zero-width space is still one word; each span is mapped back
+//! to the original and covers every character between its ends.
+
+use crate::secrets;
+use regex::{Captures, Regex, RegexBuilder};
+use std::net::Ipv6Addr;
+use std::ops::Range;
+use std::sync::LazyLock;
+
+pub const OPEN: char = '\u{E000}';
+pub const CLOSE: char = '\u{E001}';
+
+/// What a span is. The order is the precedence when spans overlap: the merged
+/// span takes the earliest kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Secret,
+    Env,
+    Link,
+    Url,
+    Email,
+    Phone,
+    Address,
+    Path,
+    Ip,
+    Card,
+    Person,
+    Withheld,
+}
+
+impl Kind {
+    pub fn letter(self) -> char {
+        match self {
+            Kind::Secret => 's',
+            Kind::Env => 'v',
+            Kind::Link => 'k',
+            Kind::Url => 'u',
+            Kind::Email => 'e',
+            Kind::Phone => 'p',
+            Kind::Address => 'a',
+            Kind::Path => 'h',
+            Kind::Ip => 'i',
+            Kind::Card => 'c',
+            Kind::Person => 'n',
+            Kind::Withheld => 'x',
+        }
+    }
+}
+
+/// How much is hidden. `Floor` is what no outside audience ever gets: keys,
+/// settings' values, capability links and private URLs. `Full` adds every
+/// other kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    None,
+    Floor,
+    Full,
+}
+
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Level::None => "none",
+            Level::Floor => "floor",
+            Level::Full => "full",
+        }
+    }
+}
+
+/// The people the host's Mac knows by name. `names` are hidden at `Full`;
+/// the host's own name and the agents' names are not.
+#[derive(Clone, Debug, Default)]
+pub struct People {
+    pub host: Option<String>,
+    pub names: Vec<String>,
+    pub agents: Vec<String>,
+}
+
+impl People {
+    /// Whether `name`, or the @mention of it, is one of the agents.
+    pub fn is_agent(&self, name: &str) -> bool {
+        self.agents.iter().any(|a| same_name(a, name))
+    }
+
+    /// Whether `name`, or the @mention of it, is the host.
+    pub fn is_host(&self, name: &str) -> bool {
+        self.host.as_deref().is_some_and(|h| same_name(h, name))
+    }
+}
+
+fn same_name(known: &str, name: &str) -> bool {
+    let bare = |s: &str| s.trim().trim_start_matches('@').trim().to_lowercase();
+    !bare(known).is_empty() && bare(known) == bare(name)
+}
+
+/// The placeholder for `chars` hidden characters of `kind`. The length is
+/// rounded up to a multiple of 4, at least 4 and at most 48, so a blur doesn't
+/// tell a 4-digit PIN from a 6-digit one.
+pub fn placeholder(kind: Kind, chars: usize) -> String {
+    let len = chars.div_ceil(4).saturating_mul(4).clamp(4, 48);
+    format!("{OPEN}{}{len}{CLOSE}", kind.letter())
+}
+
+/// The text with every span replaced by its placeholder, and the placeholder
+/// delimiters dropped from everything else, so a placeholder in the result
+/// can only have come from here.
+fn apply(text: &str, spans: &[(Range<usize>, Kind)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let keep =
+        |out: &mut String, s: &str| out.extend(s.chars().filter(|c| !matches!(*c, OPEN | CLOSE)));
+    let mut at = 0;
+    for (range, kind) in spans {
+        keep(&mut out, &text[at..range.start]);
+        out.push_str(&placeholder(*kind, text[range.clone()].chars().count()));
+        at = range.end;
+    }
+    keep(&mut out, &text[at..]);
+    out
+}
+
+pub fn redact(text: &str, level: Level, people: &People) -> String {
+    if level == Level::None {
+        return text.to_string();
+    }
+    apply(text, &spans(text, level, people))
+}
+
+/// Sorted, non-overlapping byte ranges of `text` to hide at `level`.
+pub fn spans(text: &str, level: Level, people: &People) -> Vec<(Range<usize>, Kind)> {
+    if level == Level::None {
+        return Vec::new();
+    }
+    let (norm, map) = normalize(text);
+    let mut hits: Vec<(Range<usize>, Kind)> = Vec::new();
+    for r in secrets::spans(&norm, true) {
+        hits.push((r, Kind::Secret));
+    }
+    env(&norm, &mut hits);
+    for (r, kind, floor) in urls(&norm) {
+        if floor || level == Level::Full {
+            hits.push((r, kind));
+        }
+    }
+    if level == Level::Full {
+        full_only(&norm, people, &mut hits);
+    }
+    let mut hits: Vec<(Range<usize>, Kind)> = hits
+        .into_iter()
+        .filter(|(r, _)| !r.is_empty())
+        .map(|(r, kind)| (map[r.start]..map[r.end - 1] + 1, kind))
+        .collect();
+    hits.extend(tag_runs(text).into_iter().map(|r| (r, Kind::Withheld)));
+    hits.sort_by_key(|(r, kind)| (r.start, *kind));
+    let mut merged: Vec<(Range<usize>, Kind)> = Vec::new();
+    for (r, kind) in hits {
+        match merged.last_mut() {
+            Some((last, k)) if r.start < last.end => {
+                last.end = last.end.max(r.end);
+                *k = (*k).min(kind);
+            }
+            _ => merged.push((r, kind)),
+        }
+    }
+    merged
+}
+
+/// Runs of more than 7 Unicode tag characters. A flag such as England's uses
+/// a few; a longer run can spell out hidden ASCII, a key included. Other
+/// format characters inside a run are part of it.
+fn tag_runs(text: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut run: Option<(usize, usize, usize)> = None;
+    for (at, c) in text.char_indices() {
+        if ('\u{E0020}'..='\u{E007F}').contains(&c) {
+            let (start, _, n) = run.unwrap_or((at, at, 0));
+            run = Some((start, at + c.len_utf8(), n + 1));
+        } else if is_format(c) {
+            // Other invisible characters between tags don't break the run.
+        } else if let Some((start, end, n)) = run.take() {
+            if n > 7 {
+                out.push(start..end);
+            }
+        }
+    }
+    if let Some((start, end, _)) = run.filter(|r| r.2 > 7) {
+        out.push(start..end);
+    }
+    out
+}
+
+fn is_format(c: char) -> bool {
+    matches!(c,
+        '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{E0001}' | '\u{E0020}'..='\u{E007F}' | '\u{34F}' | '\u{115F}' | '\u{1160}'
+        | '\u{3164}' | '\u{FFA0}' | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}'
+        | OPEN | CLOSE)
+}
+
+/// `text` without format characters, and for each of its bytes the offset of
+/// the same byte in `text`.
+fn normalize(text: &str) -> (String, Vec<usize>) {
+    let mut norm = String::with_capacity(text.len());
+    let mut map = Vec::with_capacity(text.len());
+    for (at, c) in text.char_indices() {
+        if !is_format(c) {
+            norm.push(c);
+            map.extend(at..at + c.len_utf8());
+        }
+    }
+    (norm, map)
+}
+
+fn re(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("valid pattern")
+}
+
+fn group(caps: &Captures, names: &[&str]) -> Option<Range<usize>> {
+    names.iter().find_map(|n| caps.name(n)).map(|m| m.range())
+}
+
+/// Settings' values: `NAME=value` and `NAME_PART: value` lines, inline
+/// `NAME_PART=value`, and any key named like a credential, in prose, JSON,
+/// YAML or a URL's query. The name stays; the value is hidden.
+fn env(text: &str, hits: &mut Vec<(Range<usize>, Kind)>) {
+    static LINE: LazyLock<Regex> = LazyLock::new(|| {
+        re(
+            r"(?m)^[ \t]*(?:export[ \t]+)?(?:[A-Z][A-Z0-9_]*[ \t]*=|[A-Z][A-Z0-9]*_[A-Z0-9_]*[ \t]*:)[ \t]*(?P<v>[^\r\n]*[^\s])",
+        )
+    });
+    static INLINE: LazyLock<Regex> =
+        LazyLock::new(|| re(r#"\b[A-Z][A-Z0-9]*_[A-Z0-9_]*=(?P<v>[^\s"'`]+)"#));
+    static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+        re(
+            r#"(?i)(?P<pre>[?&#;])?(?P<k>[\w.-]*(?:key|token|secret|password|passwd|pwd|auth|credential|dsn|private)[\w.-]*)["']?[ \t]*[:=][ \t]*(?:"(?P<q>(?:[^"\\\r\n]|\\.)+)"|'(?P<s>(?:[^'\\\r\n]|\\.)+)'|(?P<v>[^\s:][^\r\n]*))"#,
+        )
+    });
+    for regex in [&*LINE, &*INLINE] {
+        for caps in regex.captures_iter(text) {
+            if let Some(r) = group(&caps, &["v"]) {
+                hits.push((r, Kind::Env));
+            }
+        }
+    }
+    const WORDS: &[&str] = &[
+        "key",
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "pwd",
+        "auth",
+        "credential",
+        "dsn",
+        "private",
+    ];
+    let mut at = 0;
+    while let Some(caps) = NAMED.captures_at(text, at) {
+        // A match can run to the end of the line; the next search starts
+        // where this one's hidden value ends, so a second credential on the
+        // line is still found.
+        // The key is never empty, so each search starts further on.
+        at = caps.name("k").map_or(text.len(), |k| k.end());
+        // `author` names a person, not a credential; `authorization` still counts.
+        let name = caps["k"]
+            .to_lowercase()
+            .replace("authoriz", "auth")
+            .replace("authoris", "auth")
+            .replace("author", "");
+        if !WORDS.iter().any(|w| name.contains(w)) {
+            continue;
+        }
+        let Some(mut r) = group(&caps, &["q", "s", "v"]) else {
+            continue;
+        };
+        if caps.name("v").is_some() {
+            // In a URL's query or fragment the value ends at the next parameter;
+            // anywhere else it is the rest of the line, spaces and all.
+            let value = &text[r.clone()];
+            let len = if caps.name("pre").is_some() {
+                value.find(|c: char| c.is_whitespace() || "&#\"'<>`".contains(c))
+            } else {
+                None
+            }
+            .unwrap_or(value.trim_end().len());
+            r.end = r.start + len;
+        }
+        at = at.max(r.end);
+        hits.push((r, Kind::Env));
+    }
+}
+
+/// Every URL with its kind, and whether it is hidden at the floor too.
+fn urls(text: &str) -> Vec<(Range<usize>, Kind, bool)> {
+    static URL: LazyLock<Regex> = LazyLock::new(|| {
+        re(
+            r#"(?i)\b(?:[a-z][a-z0-9+.-]*://[^\s<>"'`]+|www\.[^\s<>"'`]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+:[\w./~-]+|(?:[a-z0-9-]+\.)+[a-z]{2,24}/[^\s<>"'`]*)"#,
+        )
+    });
+    let mut out = Vec::new();
+    for m in URL.find_iter(text) {
+        let mut url = m.as_str();
+        loop {
+            let trimmed =
+                url.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '_', '\'', '"', ']', '}']);
+            let trimmed = match trimmed.strip_suffix(')') {
+                Some(t) if t.matches('(').count() < t.matches(')').count() + 1 => t,
+                _ => trimmed,
+            };
+            if trimmed.len() == url.len() {
+                break;
+            }
+            url = trimmed;
+        }
+        if let Some((kind, floor)) = url_kind(url) {
+            out.push((m.start()..m.start() + url.len(), kind, floor));
+        }
+    }
+    out
+}
+
+const SHARE_HOSTS: &[&str] = &[
+    "zoom.us",
+    "docs.google.com",
+    "drive.google.com",
+    "meet.google.com",
+    "dropbox.com",
+    "dropboxusercontent.com",
+    "figma.com",
+    "loom.com",
+    "notion.so",
+    "notion.site",
+    "gist.github.com",
+    "hooks.slack.com",
+    "ngrok.app",
+    "ngrok.io",
+    "ngrok-free.app",
+    "pages.dev",
+    "vercel.app",
+    "netlify.app",
+    "workers.dev",
+];
+
+const PRIVATE_SUFFIXES: &[&str] = &[
+    ".local",
+    ".internal",
+    ".lan",
+    ".corp",
+    ".home.arpa",
+    ".localhost",
+];
+
+fn on_host(host: &str, domain: &str) -> bool {
+    host == domain || host.strip_suffix(domain).is_some_and(|h| h.ends_with('.'))
+}
+
+/// `None` for a URL anyone may see (the docs pages of yoke.is).
+fn url_kind(url: &str) -> Option<(Kind, bool)> {
+    let lower = url.to_ascii_lowercase();
+    let (scheme, rest) = match lower.split_once("://") {
+        Some((s, r)) => (s, r),
+        None if lower.starts_with("www.") => ("", lower.as_str()),
+        // `user@host:path`, as git writes it, or a bare `host/path`.
+        None => match lower
+            .split_once('@')
+            .filter(|(user, _)| !user.contains('/'))
+        {
+            Some((_, r)) => return Some((Kind::Url, url_kind(&format!("ssh://{r}"))?.1)),
+            None => ("", lower.as_str()),
+        },
+    };
+    let fragment = rest.split_once('#').map_or("", |(_, f)| f);
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let path = &rest[authority.len()..];
+    let userinfo = authority.contains('@');
+    let hostport = authority.rsplit('@').next().unwrap_or("");
+    let host = match hostport.strip_prefix('[') {
+        Some(h) => h.split(']').next().unwrap_or(""),
+        None => hostport.split(':').next().unwrap_or(""),
+    }
+    .trim_end_matches('.');
+    let keyed = fragment
+        .split('&')
+        .any(|p| p.starts_with("k=") || p.starts_with("i=") || p.starts_with("w="));
+    let yoke = on_host(host, "yoke.is");
+    let capability = ["/join", "/s/", "/live"]
+        .iter()
+        .any(|p| path.starts_with(p));
+    if scheme == "yoke"
+        || keyed
+        || (yoke && capability)
+        || SHARE_HOSTS.iter().any(|d| on_host(host, d))
+        || (on_host(host, "chief.bot") && path.starts_with("/shared"))
+    {
+        return Some((Kind::Link, true));
+    }
+    let private = userinfo
+        || host == "localhost"
+        || !host.contains('.')
+        || dotted_quad(host).is_some()
+        || host.parse::<Ipv6Addr>().is_ok()
+        || PRIVATE_SUFFIXES.iter().any(|s| host.ends_with(s));
+    if private {
+        return Some((Kind::Url, true));
+    }
+    if (host == "yoke.is" || host == "www.yoke.is")
+        && (path == "/docs" || path.starts_with("/docs/"))
+    {
+        return None;
+    }
+    Some((Kind::Url, false))
+}
+
+fn full_only(text: &str, people: &People, hits: &mut Vec<(Range<usize>, Kind)>) {
+    static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
+        re(
+            r"[\p{L}\p{N}._%+-]+@[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}",
+        )
+    });
+    static PHONE: LazyLock<Regex> = LazyLock::new(|| {
+        re(r"(?:\+\d{1,3}[ .-]?)?(?:\(\d{1,5}\)[ .-]?)?\d{1,5}(?:[ .-]?\d{1,5}){1,6}")
+    });
+    static CARD: LazyLock<Regex> = LazyLock::new(|| re(r"\d(?:[ -]?\d){12,18}"));
+    static DATE: LazyLock<Regex> =
+        LazyLock::new(|| re(r"^(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})"));
+    static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+        re(
+            r"\b\d{1,6}[A-Za-z]?(?:[ \t]+[A-Z][A-Za-z'.-]*){1,4}[ \t]+(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Lane|Ln|Drive|Dr|Way|Court|Ct|Place|Pl)\b\.?(?:,?[ \t]+(?:Apt|Apartment|Unit|Suite|Ste|Floor|Fl|#)\.?[ \t]*[A-Za-z0-9-]+)?(?:,[ \t]*[A-Z][A-Za-z]+(?:[ \t]+[A-Z][A-Za-z]+){0,3})?(?:,?[ \t]+[A-Z]{2}\b)?(?:,?[ \t]+\d{5}(?:-\d{4})?\b)?|\b\d{5}-\d{4}\b",
+        )
+    });
+    static HOME: LazyLock<Regex> = LazyLock::new(|| {
+        re(
+            r#"(?:/Users/|/home/|[A-Za-z]:\\Users\\)(?P<n>[^/\\\s"'`)\]]+)|(?:^|[\s("'`\[])~(?P<t>[A-Za-z_][A-Za-z0-9_.-]*)"#,
+        )
+    });
+    static IPV4: LazyLock<Regex> = LazyLock::new(|| re(r"\d{1,3}(?:\.\d{1,3}){3}"));
+    static IPV6: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?i)(?:[0-9a-f]{1,4}|:)(?::[0-9a-f]{0,4}){2,7}(?:\.\d{1,3}){0,3}"));
+
+    for m in EMAIL.find_iter(text) {
+        hits.push((m.range(), Kind::Email));
+    }
+    for m in CARD.find_iter(text) {
+        if alone(text, m.range(), false) && luhn(m.as_str()) {
+            hits.push((m.range(), Kind::Card));
+        }
+    }
+    for m in PHONE.find_iter(text) {
+        let digits = m.as_str().bytes().filter(u8::is_ascii_digit).count();
+        let card = digits >= 13 && luhn(m.as_str());
+        if (10..=15).contains(&digits)
+            && !card
+            && dotted_quad(m.as_str()).is_none()
+            && alone(text, m.range(), false)
+            && !DATE.is_match(m.as_str())
+        {
+            hits.push((m.range(), Kind::Phone));
+        }
+    }
+    for m in ADDRESS.find_iter(text) {
+        hits.push((m.range(), Kind::Address));
+    }
+    for caps in HOME.captures_iter(text) {
+        if let Some(r) = group(&caps, &["n", "t"]) {
+            hits.push((r, Kind::Path));
+        }
+    }
+    for m in IPV4.find_iter(text) {
+        if let Some([a, b, c, _]) = dotted_quad(m.as_str()) {
+            let docs = matches!((a, b, c), (192, 0, 2) | (198, 51, 100) | (203, 0, 113));
+            if !docs && alone(text, m.range(), true) {
+                hits.push((m.range(), Kind::Ip));
+            }
+        }
+    }
+    for m in IPV6.find_iter(text) {
+        let hex = m.as_str().bytes().filter(u8::is_ascii_hexdigit).count();
+        let before = text[..m.start()].chars().next_back();
+        let after = text[m.end()..].chars().next();
+        let edge =
+            |c: Option<char>| c.is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == ':'));
+        if let Ok(ip) = m.as_str().parse::<Ipv6Addr>() {
+            let docs = ip.segments()[..2] == [0x2001, 0x0db8];
+            if hex >= 3 && !docs && edge(before) && edge(after) {
+                hits.push((m.range(), Kind::Ip));
+            }
+        }
+    }
+    people_spans(text, people, hits);
+}
+
+/// Four numbers of 0 to 255 joined by dots, leading zeros allowed.
+fn dotted_quad(s: &str) -> Option<[u8; 4]> {
+    let parts: Option<Vec<u8>> = s
+        .split('.')
+        .map(|p| {
+            p.parse()
+                .ok()
+                .filter(|_| p.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .collect();
+    <[u8; 4]>::try_from(parts?).ok()
+}
+
+/// Not part of a longer token. No letter, digit or `_` touches it, except an
+/// extension written right after a number (`x45`, `Ext.45`). A `:` or `/` is
+/// punctuation (`tel:`, a port, `Fax/`, a CIDR suffix, a path segment). An
+/// address (`ip`) is joined only by a `.` and a digit, as in a longer version;
+/// a number is joined by a `.` or `-` and a letter or digit, as in a bead id.
+/// Anything else counts as alone: a blurred host name or path segment is the
+/// safer mistake.
+fn alone(text: &str, r: Range<usize>, ip: bool) -> bool {
+    let mut before = text[..r.start].chars().rev();
+    let mut after = text[r.end..].chars();
+    let rest = &text[r.end..];
+    let joined = |sep: char, next: Option<char>| match sep {
+        '.' if ip => next.is_some_and(|c| c.is_ascii_digit()),
+        '.' | '-' if !ip => next.is_some_and(|c| c.is_alphanumeric()),
+        _ => false,
+    };
+    let left = match before.next() {
+        None => true,
+        Some(c) if c.is_alphanumeric() || c == '_' => false,
+        Some(c) => !joined(c, before.next()),
+    };
+    let extension = !ip && {
+        let b = rest.as_bytes();
+        let marker = if b.len() >= 3 && b[..3].eq_ignore_ascii_case(b"ext") {
+            Some(3)
+        } else if b.first().is_some_and(|c| c.eq_ignore_ascii_case(&b'x')) {
+            Some(1)
+        } else {
+            None
+        };
+        // The marker's bytes are ASCII, so slicing after them is safe.
+        marker.map(|n| &rest[n..]).is_some_and(|tail| {
+            tail.trim_start_matches(['.', ' '])
+                .starts_with(|c: char| c.is_ascii_digit())
+        })
+    };
+    let right = match after.next() {
+        None => true,
+        Some(_) if extension => true,
+        Some(c) if c.is_alphanumeric() || c == '_' => false,
+        Some(c) => !joined(c, after.next()),
+    };
+    left && right
+}
+
+fn luhn(number: &str) -> bool {
+    let digits: Vec<u32> = number.chars().filter_map(|c| c.to_digit(10)).collect();
+    if !(13..=19).contains(&digits.len()) {
+        return false;
+    }
+    let sum: u32 = digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, d)| {
+            if i % 2 == 1 {
+                if d * 2 > 9 {
+                    d * 2 - 9
+                } else {
+                    d * 2
+                }
+            } else {
+                *d
+            }
+        })
+        .sum();
+    sum.is_multiple_of(10)
+}
+
+/// Known people's full names and first names, matched without case at word
+/// boundaries, `@mentions` included. A span that is exactly an agent's name is
+/// not a person.
+fn people_spans(text: &str, people: &People, hits: &mut Vec<(Range<usize>, Kind)>) {
+    people_spans_within(text, people, NAMES_LIMIT, hits);
+}
+
+/// The compiled size one names pattern may take (the `regex` crate's default).
+const NAMES_LIMIT: usize = 10 * (1 << 20);
+
+/// The forms of the known people's names to hide: each full name and first
+/// name, longest first, without the host's or an agent's, without most case
+/// duplicates and without any that hold no letter or digit.
+fn name_forms(people: &People) -> Vec<String> {
+    let mut forms: Vec<String> = Vec::new();
+    for name in &people.names {
+        let name = name.trim();
+        if people.is_host(name) {
+            continue;
+        }
+        forms.push(name.to_string());
+        if let Some(first) = name.split_whitespace().next() {
+            forms.push(first.to_string());
+        }
+        // How the thread writes them as an @mention: "Zoë Smith" is `zoe-smith` and `zoe`.
+        forms.extend(crate::control::handles(name));
+    }
+    forms.retain(|f| {
+        f.chars().any(char::is_alphanumeric) && !people.is_agent(f) && !people.is_host(f)
+    });
+    forms.sort_by_cached_key(|f| (std::cmp::Reverse(f.len()), f.to_lowercase()));
+    forms.dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
+    forms
+}
+
+/// One case-insensitive, word-bounded pattern for `forms`, within `limit`.
+fn names_pattern(forms: &[String], limit: usize) -> Result<Regex, regex::Error> {
+    // A word boundary only at an edge that is a word character, by the regex
+    // engine's own `\w`, so a name that ends in `Jr.` or `²` matches whole.
+    static WORD: LazyLock<Regex> = LazyLock::new(|| re(r"^\w$"));
+    let word = |c: Option<char>| c.is_some_and(|c| WORD.is_match(c.encode_utf8(&mut [0; 4])));
+    let alternatives: Vec<String> = forms
+        .iter()
+        .map(|f| {
+            let start = if word(f.chars().next()) { r"\b" } else { "" };
+            let end = if word(f.chars().next_back()) {
+                r"\b"
+            } else {
+                ""
+            };
+            format!("{start}{}{end}", regex::escape(f))
+        })
+        .collect();
+    RegexBuilder::new(&format!("(?:{})", alternatives.join("|")))
+        .case_insensitive(true)
+        .size_limit(limit)
+        .build()
+}
+
+fn people_spans_within(
+    text: &str,
+    people: &People,
+    limit: usize,
+    hits: &mut Vec<(Range<usize>, Kind)>,
+) {
+    let forms = name_forms(people);
+    if forms.is_empty() {
+        return;
+    }
+    let pattern = |forms: &[String]| names_pattern(forms, limit);
+    // One pattern for every name, or one per 64 names if that is too big to
+    // build; names that still can't be matched withhold the whole text.
+    let regexes: Vec<Regex> = match pattern(&forms) {
+        Ok(regex) => vec![regex],
+        Err(_) => match forms.chunks(64).map(pattern).collect() {
+            Ok(each) => each,
+            Err(_) => {
+                hits.push((0..text.len(), Kind::Withheld));
+                return;
+            }
+        },
+    };
+    for regex in &regexes {
+        for m in regex.find_iter(text) {
+            hits.push((m.range(), Kind::Person));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    fn people() -> People {
+        People {
+            host: Some("Hollis Quent".into()),
+            names: vec![
+                "Dana Example".into(),
+                "Rowan Fakename".into(),
+                "Maple Testperson".into(),
+                "Zoë Smith".into(),
+            ],
+            agents: vec!["maple".into(), "otter".into()],
+        }
+    }
+
+    /// The fixture's `expect` names each kind its input must be hidden as, in
+    /// order, with the original length of each; the test checks the result has
+    /// exactly those placeholders and none of the hidden text.
+    #[test]
+    fn corpus() {
+        let corpus: Value =
+            serde_json::from_str(include_str!("../../test-fixtures/stream-redaction.json"))
+                .unwrap();
+        let people = people();
+        let mut failures = Vec::new();
+        for case in corpus["positives"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let input = case["input"].as_str().unwrap();
+            let level = if case["floor"].as_bool() == Some(true) {
+                Level::Floor
+            } else {
+                Level::Full
+            };
+            let found = spans(input, level, &people);
+            let want: Vec<(String, String)> = case["hidden"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| {
+                    (
+                        h[0].as_str().unwrap().to_string(),
+                        h[1].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect();
+            let got: Vec<(String, String)> = found
+                .iter()
+                .map(|(r, k)| (k.letter().to_string(), input[r.clone()].to_string()))
+                .collect();
+            if got != want {
+                failures.push(format!("{name}: got {got:?}, want {want:?}"));
+                continue;
+            }
+            let out = redact(input, level, &people);
+            for (kind, hidden) in &want {
+                let len = hidden
+                    .chars()
+                    .count()
+                    .div_ceil(4)
+                    .saturating_mul(4)
+                    .clamp(4, 48);
+                assert!(
+                    out.contains(&format!("{OPEN}{kind}{len}{CLOSE}")),
+                    "{name}: {out}"
+                );
+                assert!(!out.contains(hidden.as_str()), "{name}: {out}");
+            }
+        }
+        for case in corpus["positives"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let input = case["input"].as_str().unwrap();
+            let level = if case["floor"].as_bool() == Some(true) {
+                Level::Floor
+            } else {
+                Level::Full
+            };
+            let kinds = |text: &str, level| -> Vec<Kind> {
+                spans(text, level, &people)
+                    .into_iter()
+                    .map(|(_, k)| k)
+                    .collect()
+            };
+            // An invisible character between every pair changes nothing found.
+            let spread: String = input.chars().flat_map(|c| [c, '\u{200B}']).collect();
+            if kinds(&spread, level) != kinds(input, level) {
+                failures.push(format!("{name}: differs with format characters"));
+            }
+            // What the floor hides, everything hides.
+            let full = redact(input, Level::Full, &people);
+            for h in case["hidden"].as_array().unwrap() {
+                if full.contains(h[1].as_str().unwrap()) {
+                    failures.push(format!("{name}: shown at full: {full:?}"));
+                }
+            }
+        }
+        for case in corpus["negatives"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let input = case["input"].as_str().unwrap();
+            let out = redact(input, Level::Full, &people);
+            if out != input {
+                failures.push(format!("{name}: changed to {out:?}"));
+            }
+        }
+        for case in corpus["floor_negatives"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let input = case["input"].as_str().unwrap();
+            let out = redact(input, Level::Floor, &people);
+            if out != input {
+                failures.push(format!("{name}: changed at the floor to {out:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn placeholder_length_is_coarsened() {
+        assert_eq!(placeholder(Kind::Email, 0), "\u{E000}e4\u{E001}");
+        assert_eq!(placeholder(Kind::Email, 4), "\u{E000}e4\u{E001}");
+        assert_eq!(placeholder(Kind::Email, 6), "\u{E000}e8\u{E001}");
+        assert_eq!(placeholder(Kind::Email, 12), "\u{E000}e12\u{E001}");
+        assert_eq!(placeholder(Kind::Email, 13), "\u{E000}e16\u{E001}");
+        assert_eq!(placeholder(Kind::Secret, 5000), "\u{E000}s48\u{E001}");
+    }
+
+    #[test]
+    fn a_key_longer_than_any_frame_is_hidden_whole() {
+        let key = format!("sk-ant-api03-{}", "Ab1Cd2Ef3Gh4".repeat(400));
+        let out = redact(&format!("key {key} end"), Level::Floor, &People::default());
+        assert_eq!(out, "key \u{E000}s48\u{E001} end");
+    }
+
+    #[test]
+    fn source_delimiters_are_dropped_so_a_placeholder_cannot_be_forged() {
+        let forged = "see \u{E000}e12\u{E001} here";
+        assert_eq!(
+            redact(forged, Level::Full, &People::default()),
+            "see e12 here"
+        );
+        assert_eq!(redact(forged, Level::None, &People::default()), forged);
+    }
+
+    #[test]
+    fn a_split_key_is_hidden_with_its_invisible_characters() {
+        let text = "token ghp_ABCDEF\u{200B}GHIJKLMNOPQRSTUVWX done";
+        assert_eq!(
+            redact(text, Level::Floor, &People::default()),
+            "token \u{E000}s32\u{E001} done"
+        );
+    }
+
+    #[test]
+    fn the_floor_hides_keys_and_links_but_not_people_or_public_urls() {
+        let text = "Mail dana@example.com, see https://example.com/page, key ghp_ABCDEFGHIJKLMNOPQRSTUVWX, \
+                    join https://yoke.is/join/r1#k=abc&i=x, chat https://chief.bot/shared/chat/abc123, \
+                    local http://localhost:3000/admin";
+        let out = redact(text, Level::Floor, &People::default());
+        assert!(out.contains("dana@example.com"), "{out}");
+        assert!(out.contains("https://example.com/page"), "{out}");
+        for gone in ["ghp_", "yoke.is/join", "chief.bot", "localhost"] {
+            assert!(!out.contains(gone), "{gone}: {out}");
+        }
+    }
+
+    fn member_names(n: usize) -> People {
+        let mut names: Vec<String> = (0..n).map(|i| format!("Pérsön Number{i}")).collect();
+        names.push("Dana Example".into());
+        // A member whose first name is an agent's.
+        names.push("Otter Fakename".into());
+        People {
+            names,
+            agents: vec!["otter".into()],
+            ..People::default()
+        }
+    }
+
+    #[test]
+    fn names_too_many_for_one_pattern_are_matched_in_groups() {
+        let people = member_names(1000);
+        let all = name_forms(&people);
+        let text = "ask Dana Example or Pérsön Number999, then @otter";
+        let spans_at = |limit: usize| {
+            let mut hits = Vec::new();
+            people_spans_within(text, &people, limit, &mut hits);
+            hits
+        };
+        // The smallest limit at which the names are matched rather than the
+        // text withheld; at it, one pattern for every name can't be built.
+        let limit = (10..30)
+            .map(|p| 1usize << p)
+            .find(|l| spans_at(*l).iter().all(|(_, k)| *k != Kind::Withheld))
+            .expect("a limit that fits each group");
+        assert!(names_pattern(&all, limit).is_err(), "limit {limit}");
+        let hits = spans_at(limit);
+        let found: Vec<&str> = hits.iter().map(|(r, _)| &text[r.clone()]).collect();
+        assert!(found.contains(&"Dana Example"), "{found:?}");
+        assert!(found.contains(&"Pérsön Number999"), "{found:?}");
+        assert!(!found.iter().any(|f| f.contains("otter")), "{found:?}");
+    }
+
+    #[test]
+    fn names_that_cannot_be_matched_withhold_the_whole_text() {
+        let mut hits = Vec::new();
+        let text = "ask Dana Example";
+        people_spans_within(text, &member_names(3), 1, &mut hits);
+        assert_eq!(hits, vec![(0..text.len(), Kind::Withheld)]);
+    }
+
+    #[test]
+    fn a_name_and_its_first_name_overlapping_become_one_placeholder() {
+        let out = redact("Dana Example", Level::Full, &member_names(0));
+        assert_eq!(out, "\u{E000}n12\u{E001}");
+    }
+
+    #[test]
+    fn an_agent_mention_stays_and_an_empty_roster_entry_hides_nothing() {
+        let mut people = member_names(0);
+        people.names.push("@".into());
+        people.names.push("  ".into());
+        people.names.push("--".into());
+        let text = "@otter and @Otter, with Dana, a@b and x--y";
+        let dana = placeholder(Kind::Person, "Dana".len());
+        assert_eq!(
+            redact(text, Level::Full, &people),
+            format!("@otter and @Otter, with {dana}, a@b and x--y")
+        );
+        // The member whose first name is an agent's is hidden by full name.
+        let out = redact("Otter Fakename asked otter", Level::Full, &people);
+        let full = placeholder(Kind::Person, "Otter Fakename".len());
+        assert_eq!(out, format!("{full} asked otter"));
+    }
+
+    #[test]
+    fn a_name_ending_in_punctuation_is_hidden_whole() {
+        let mut people = member_names(0);
+        people.names.push("Rowan Fakename Jr.".into());
+        let out = redact("Rowan Fakename Jr. said so", Level::Full, &people);
+        let whole = placeholder(Kind::Person, "Rowan Fakename Jr.".len());
+        assert_eq!(out, format!("{whole} said so"));
+        // A form that starts with a word character still needs a boundary.
+        let out = redact("Danaher and (Dana)", Level::Full, &people);
+        let dana = placeholder(Kind::Person, "Dana".len());
+        assert_eq!(out, format!("Danaher and ({dana})"));
+        // Edges that aren't word characters to the regex: `@` and `²`.
+        for name in ["@Rowan Fakename", "Rowan Fakename²"] {
+            people.names = vec![name.into()];
+            let out = redact(&format!("{name} said so"), Level::Full, &people);
+            let whole = placeholder(Kind::Person, name.chars().count());
+            assert_eq!(out, format!("{whole} said so"), "{name}");
+        }
+    }
+
+    #[test]
+    fn none_changes_nothing() {
+        let text = "Mail dana@example.com with ghp_ABCDEFGHIJKLMNOPQRSTUVWX";
+        assert_eq!(redact(text, Level::None, &people()), text);
+    }
+}

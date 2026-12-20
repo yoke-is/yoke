@@ -5,6 +5,7 @@ use crate::chat::{Event, Role, Threads};
 use crate::presence_media::Media;
 use crate::store;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -45,6 +46,10 @@ struct Job {
     error: Option<String>,
 }
 impl Job {
+    /// What this copies, while its thread still has it and, for a note of Yoke's, it still holds.
+    fn feedback<'a>(&self, events: &'a [Event]) -> Option<Feedback<'a>> {
+        feedback(&self.project, events, events.get(self.index)?).filter(|f| f.key == self.key)
+    }
     fn pending(&self) -> bool {
         !self.dismissed && (self.parts.is_empty() || self.parts.contains(&Attempt::Pending))
     }
@@ -373,7 +378,7 @@ impl Presence {
                         {
                             s.acknowledge(at.min(now));
                         }
-                        if let Some(feedback) = feedback(&events, event) {
+                        if let Some(feedback) = feedback(&p.id, &events, event) {
                             if feedback.at >= s.began
                                 && feedback.at > s.human_at
                                 && !s
@@ -394,6 +399,13 @@ impl Presence {
                                 });
                             }
                         }
+                    }
+                    // What has been said since can settle a note: it's then no reason to text the
+                    // person, or to go Away.
+                    let open = |j: &&mut Job| j.project == p.id && !j.finished();
+                    for job in s.jobs.iter_mut().filter(open) {
+                        job.dismissed |=
+                            job.key.starts_with(NOTE_KEY) && job.feedback(&events).is_none();
                     }
                 } else {
                     s.problem = Some(format!(
@@ -462,7 +474,11 @@ impl Presence {
             if s.mode != Mode::Away || !allowed() {
                 return Ok(None);
             }
-            let jobs: Vec<Job> = s.jobs.iter().filter(|j| untouched(j)).cloned().collect();
+            // A note of Yoke's own is a text of its own, sent before the updates after it.
+            let jobs: Vec<Job> = (s.jobs.iter().filter(|j| untouched(j)))
+                .take_while(|j| !j.key.starts_with(NOTE_KEY))
+                .cloned()
+                .collect();
             Ok(s.recipient
                 .clone()
                 .filter(|_| jobs.len() >= 2)
@@ -486,14 +502,10 @@ impl Presence {
                 loaded.insert(job.project.clone(), events);
             }
             let events = &loaded[&job.project];
-            let Some(item) = events
-                .get(job.index)
-                .and_then(|e| feedback(events, e))
-                .filter(|f| f.key == job.key)
-            else {
+            let Some(item) = job.feedback(events) else {
                 continue;
             };
-            let Ok(media) = Media::from_markdown(&self.dir, item.text) else {
+            let Ok(media) = Media::from_markdown(&self.dir, &copy_text(&item.text)) else {
                 continue;
             };
             let first = media
@@ -615,14 +627,10 @@ impl Presence {
                 }
                 let plow = bots::owner_line(b, &dest.id)?;
                 let events = threads.load(&job.project)?;
-                let item = events
-                    .get(job.index)
-                    .and_then(|e| feedback(&events, e))
-                    .filter(|f| f.key == job.key)
-                    .ok_or_else(|| {
-                        BridgeError::Invalid("This update is no longer in the saved chat.".into())
-                    })?;
-                let media = Media::from_markdown(&self.dir, item.text)?;
+                let item = job.feedback(&events).ok_or_else(|| {
+                    BridgeError::Invalid("This update is no longer in the saved chat.".into())
+                })?;
+                let media = Media::from_markdown(&self.dir, &copy_text(&item.text))?;
                 let parts = media.files.len().div_ceil(4).max(1);
                 self.edit(now, |s| {
                     if let Some(j) = s.jobs.iter_mut().find(|j| j.id == job.id) {
@@ -733,8 +741,10 @@ fn clip(text: &str, max: usize) -> String {
 struct Feedback<'a> {
     key: String,
     at: u64,
-    text: &'a str,
+    text: Cow<'a, str>,
 }
+/// What the key of a note of Yoke's own starts with.
+const NOTE_KEY: &str = "note:";
 fn host_response(e: &Event) -> Option<u64> {
     match e {
         Event::Sent { at, author, .. } if author.role == Role::Host => Some(*at),
@@ -750,15 +760,187 @@ fn host_response(e: &Event) -> Option<u64> {
         _ => None,
     }
 }
-fn feedback<'a>(events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
+/// A reply holding this says the message it answers was room conversation, not for the agent.
+const ROOM_MARKER: &str = "<!-- yoke:room-conversation -->";
+/// A message holding this asks the person something, wherever it stands, as `needsAnswer` in
+/// src/thread.ts decides.
+const NEEDS_ANSWER_MARKER: &str = "<!-- yoke:needs-answer -->";
+/// What an Away copy says: without the markers for Yoke, which agents write at its start or on
+/// lines of their own (after a review notice, say). A marker quoted in a code block stays.
+fn copy_text(text: &str) -> Cow<'_, str> {
+    let rest = feedback_markers(text).2;
+    let mut fence: Option<&str> = None;
+    let mut dropped = false;
+    let kept: Vec<&str> = rest
+        .lines()
+        .filter(|line| {
+            let t = line.trim();
+            if let Some(f) = fence {
+                if t.starts_with(f) {
+                    fence = None;
+                }
+                return true;
+            }
+            if let Some(f) = ["```", "~~~"].into_iter().find(|f| t.starts_with(f)) {
+                fence = Some(f);
+                return true;
+            }
+            let marker = t.starts_with("<!-- yoke:") && t.ends_with("-->");
+            dropped |= marker;
+            !marker
+        })
+        .collect();
+    if !dropped {
+        return rest.into();
+    }
+    let mut out = kept.join("\n");
+    while out.contains("\n\n\n") {
+        out = out.replace("\n\n\n", "\n\n");
+    }
+    out.trim().to_string().into()
+}
+
+/// Whether `marker` stands on a line of its own outside code, as `hasMarker` in src/thread.ts
+/// decides: a review notice may come before it, and a marker quoted in code is only an example.
+fn has_marker(text: &str, marker: &str) -> bool {
+    let mut prose = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        if let Some(fence) = ["```", "~~~"].into_iter().find(|f| rest.starts_with(f)) {
+            // A fenced block runs to the next fence, or to the end when it never closes.
+            i += rest[3..].find(fence).map_or(rest.len(), |end| end + 6);
+            prose.push_str("code");
+            continue;
+        }
+        if let Some(span) = rest.strip_prefix('`') {
+            if let Some(end) = span
+                .find(['`', '\n'])
+                .filter(|&e| span[e..].starts_with('`'))
+            {
+                i += end + 2;
+                prose.push_str("code");
+                continue;
+            }
+        }
+        let c = rest.chars().next().unwrap_or_default();
+        prose.push(c);
+        i += c.len_utf8().max(1);
+    }
+    prose.lines().any(|line| line.trim() == marker)
+}
+
+fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedback<'a>> {
+    let (quiet, urgent, _) = match e {
+        Event::Reply { text, .. } | Event::Posted { text, .. } => feedback_markers(text),
+        _ => (false, false, ""),
+    };
+    if quiet {
+        return None;
+    }
     let host_request = |id: &str| {
         events.iter().any(|x| matches!(x, Event::Sent { id: request, author, .. } if request == id && author.role == Role::Host))
     };
     match e {
-        Event::Posted { id, at, text, .. } => Some(Feedback { key: format!("post:{id}"), at: *at, text }),
-        Event::Reply { id, file, at, text, .. } if host_request(id) && !text.trim_start().starts_with("<!-- yoke:room-conversation -->") => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text }),
-        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text }),
+        Event::Posted { id, at, text, .. } => Some(Feedback { key: format!("post:{id}"), at: *at, text: text.into() }),
+        Event::AgentChat { id, at, .. } => {
+            let text = crate::chat::phone_text(project, events, e)?;
+            Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, text: text.into() })
+        }
+        Event::Reply { id, file, at, text, .. } if host_request(id) && (urgent || has_marker(text, NEEDS_ANSWER_MARKER) || !has_marker(text, ROOM_MARKER)) => Some(Feedback { key: format!("reply:{id}:{file}"), at: *at, text: text.into() }),
+        Event::Bot { id, at, role, text, .. } if role == "bot" && !id.starts_with("plow-outbox-") && events.iter().any(|x| matches!(x, Event::Bot { id: request, role, author, .. } if request == id && role == "me" && author.role == Role::Host)) => Some(Feedback { key: format!("bot:{id}:{at}"), at: *at, text: text.into() }),
         _ => None,
+    }
+}
+
+/// What agents read from `~/.yoke/presence.json`: whether the person is Here (Yoke alone reaches
+/// them) or Away (Yoke also copies agent feedback to their iMessage), and whether the timer chose it.
+pub fn for_agents(s: &Snapshot) -> String {
+    serde_json::json!({"mode": s.mode, "automatic": s.automatic}).to_string()
+}
+
+/// How old `~/.yoke/presence.json` may be before agents stop trusting it: Yoke rewrites it every
+/// `AGENT_REFRESH`, so an older one means Yoke quit, the Mac slept, everything is stopped or the
+/// writes are failing, and agents take it as Here.
+pub const AGENT_STALE_SECS: u64 = 120;
+
+/// What an agent runs to learn Here or Away: it prints `away` only for a presence file that says
+/// so and was written within `AGENT_STALE_SECS`, and `here` for anything else (missing, unknown
+/// or stale), so a stale Away never makes an agent count on an iMessage copy. The age is the
+/// file's own modification time on the agent's Mac, which the write there sets, so the two Macs'
+/// clocks never have to agree; and it needs only `sh`, `stat` (GNU's or BSD's) and `grep`.
+pub fn agent_read() -> String {
+    format!(
+        r#"f=~/.yoke/presence.json; m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) && case $m in ''|*[!0-9]*) false;; esac && a=$(( $(date +%s) - m )) && [ "$a" -ge -5 ] && [ "$a" -le {AGENT_STALE_SECS} ] && grep -q '"mode":"away"' "$f" && echo away || echo here"#
+    )
+}
+
+/// How long a Mac whose presence file couldn't be written waits before Yoke tries it again, so
+/// one asleep Mac doesn't cost an SSH timeout every tick.
+pub const AGENT_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+/// How often an unchanged presence file is written again: its modification time is the heartbeat
+/// agents check against `AGENT_STALE_SECS`, so a live Yoke never looks stale, even with one
+/// failed write and its `AGENT_RETRY` inside the window.
+pub const AGENT_REFRESH: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Keeps each agent Mac's presence file in step with Here/Away, writing only what changed.
+#[derive(Default)]
+pub struct AgentCopies {
+    written: Mutex<BTreeMap<String, (String, std::time::Instant)>>,
+    failed: Mutex<BTreeMap<String, std::time::Instant>>,
+}
+
+impl AgentCopies {
+    /// Writes `json` to each host whose file doesn't already hold it, or last got it
+    /// `AGENT_REFRESH` ago, and answers how each write went. A host that failed is left alone for
+    /// `AGENT_RETRY` from when its write gave up, then tried after the others, so it never holds
+    /// them up. Nothing more is tried once `go` says no (global Stop).
+    pub fn publish<'a>(
+        &self,
+        json: &str,
+        hosts: impl IntoIterator<Item = &'a str>,
+        clock: impl Fn() -> std::time::Instant,
+        go: impl Fn() -> bool,
+        write: impl Fn(&str, &str) -> Result<()>,
+    ) -> Vec<(String, Result<()>)> {
+        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        let mut failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        let hosts: std::collections::BTreeSet<&str> = hosts.into_iter().collect();
+        written.retain(|h, _| hosts.contains(h.as_str()));
+        failed.retain(|h, _| hosts.contains(h.as_str()));
+        let now = clock();
+        let mut due: Vec<&str> = hosts
+            .into_iter()
+            .filter(|h| {
+                !written
+                    .get(*h)
+                    .is_some_and(|(w, at)| w == json && now.duration_since(*at) < AGENT_REFRESH)
+            })
+            .filter(|h| {
+                !failed
+                    .get(*h)
+                    .is_some_and(|at| now.duration_since(*at) < AGENT_RETRY)
+            })
+            .collect();
+        due.sort_by_key(|h| failed.contains_key(*h));
+        let mut outcomes = Vec::new();
+        for host in due {
+            if !go() {
+                break;
+            }
+            let outcome = write(host, json);
+            match &outcome {
+                Ok(()) => {
+                    failed.remove(host);
+                    written.insert(host.to_string(), (json.to_string(), now));
+                }
+                Err(_) => {
+                    failed.insert(host.to_string(), clock());
+                }
+            }
+            outcomes.push((host.to_string(), outcome));
+        }
+        outcomes
     }
 }
 
@@ -857,6 +1039,304 @@ impl crate::stop::Halt for PresenceLoop {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_room_conversation_reply_is_never_copied_even_after_a_review_notice() {
+        let ev = |v: serde_json::Value| serde_json::from_value::<Event>(v).unwrap();
+        let sent = ev(
+            serde_json::json!({"type":"sent","id":"m1","at":1,"text":"hi","to":"p","label":"P"}),
+        );
+        let reply = |text: &str| {
+            ev(
+                serde_json::json!({"type":"reply","id":"m1","at":2,"file":"m1.md","seq":null,"is_final":true,"text":text}),
+            )
+        };
+        let copied = |text: &str| {
+            let r = reply(text);
+            feedback("p", &[sent.clone(), r.clone()], &r).is_some()
+        };
+        let marker = "<!-- yoke:room-conversation -->";
+        assert!(!copied(&format!("{marker}\nnot for me")));
+        assert!(!copied(&format!(
+            "_Unreviewed: reply review is paused._\n\n{marker}\nnot for me"
+        )));
+        assert!(!copied(&format!(
+            "_Unreviewed: its reviewer is unavailable._\n\n  {marker}  \nnot for me"
+        )));
+        // A marker an agent quotes in code is an example, not the marker.
+        assert!(copied(&format!("Start with:\n\n```\n{marker}\n```")));
+        assert!(copied(&format!(
+            "Start with `{marker}` when it isn't for you."
+        )));
+        assert!(copied(&format!("~~~\n{marker}\n~~~")));
+        // A fence that never closes runs to the end, as in src/thread.ts.
+        assert!(copied(&format!("```\n{marker}")));
+        // Inline code can't span a line break, so the marker on the next line still counts.
+        assert!(!copied(&format!("a ` that never closes\n{marker}")));
+        assert!(copied("Done."));
+        // An ask still needs the person after a notice and the marker; one quoted in code doesn't.
+        let ask = "<!-- yoke:needs-answer -->";
+        assert!(copied(&format!(
+            "_Unreviewed: reply review is paused._\n\n{marker}\n{ask}\nCan I ship it?"
+        )));
+        assert!(!copied(&format!(
+            "{marker}\nMark an ask with:\n\n```\n{ask}\n```"
+        )));
+    }
+
+    #[test]
+    fn plows_answer_is_copied_when_the_host_asked_and_not_when_a_guest_did() {
+        let line = |role: &str, asker: &str| -> Event {
+            serde_json::from_value(serde_json::json!({
+                "type": "bot", "id": "b1", "at": 2, "alias": "plow", "role": role,
+                "from": "Plow", "text": "Done.", "author": {"role": asker},
+            }))
+            .unwrap()
+        };
+        for (asker, copied) in [("host", true), ("guest", false)] {
+            let events = [line("me", asker), line("bot", "host")];
+            let answer = feedback("p", &events, &events[1]);
+            assert_eq!(answer.is_some(), copied, "{asker}");
+        }
+    }
+
+    fn failures(outcomes: Vec<(String, Result<()>)>) -> Vec<String> {
+        outcomes
+            .into_iter()
+            .filter(|(_, r)| r.is_err())
+            .map(|(h, _)| h)
+            .collect()
+    }
+
+    #[test]
+    fn a_live_yoke_never_looks_stale_even_after_one_failed_write() {
+        // With one Mac that can't be reached: due a tick late, the write fails after its whole
+        // timeout, the retry waits out its back-off, is taken a tick late too and takes its whole
+        // timeout to land. Several Macs failing at once can take longer: the safe direction,
+        // since a late file reads as Here.
+        let t = crate::bridge::PRESENCE_TIMEOUT;
+        let worst = TICK_EVERY + AGENT_REFRESH + t + AGENT_RETRY + TICK_EVERY + t;
+        assert!(
+            worst < std::time::Duration::from_secs(AGENT_STALE_SECS),
+            "{worst:?}"
+        );
+        assert!(agent_read().contains(&format!("-le {AGENT_STALE_SECS} ")));
+    }
+
+    /// What `agent_read` prints with `file` (or none) as `~/.yoke/presence.json`, written
+    /// `age` seconds ago.
+    fn agent_reads(file: Option<&str>, age: i64) -> String {
+        agent_reads_with(file, age, "/usr/bin:/bin")
+    }
+
+    fn agent_reads_with(file: Option<&str>, age: i64, path: &str) -> String {
+        let home = tempfile::tempdir().unwrap();
+        if let Some(text) = file {
+            let path = home.path().join(".yoke/presence.json");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            let now = std::time::SystemTime::now();
+            let at = if age >= 0 {
+                now - std::time::Duration::from_secs(age as u64)
+            } else {
+                now + std::time::Duration::from_secs((-age) as u64)
+            };
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(agent_read())
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn an_agent_reads_away_only_from_a_fresh_file_and_here_from_anything_else() {
+        let away = Some(r#"{"automatic":false,"mode":"away"}"#);
+        assert_eq!(agent_reads(away, 0), "away");
+        assert_eq!(agent_reads(away, 60), "away");
+        // Stale: Yoke quit, the Mac slept, everything is stopped or the writes failed.
+        assert_eq!(agent_reads(away, AGENT_STALE_SECS as i64 + 30), "here");
+        // Written "in the future" by more than a moment: not trusted either.
+        assert_eq!(agent_reads(away, -600), "here");
+        // Missing, or anything but a fresh Away.
+        assert_eq!(agent_reads(None, 0), "here");
+        assert_eq!(
+            agent_reads(Some(r#"{"automatic":false,"mode":"gone"}"#), 0),
+            "here"
+        );
+        assert_eq!(agent_reads(Some("not json"), 0), "here");
+        assert_eq!(agent_reads(Some(""), 0), "here");
+        assert_eq!(
+            agent_reads(Some(r#"{"automatic":true,"mode":"here"}"#), 0),
+            "here"
+        );
+        // Exactly what Yoke writes reads as Away.
+        let mut snap = snapshot(&Saved::new(0), false);
+        snap.mode = Mode::Away;
+        assert_eq!(agent_reads(Some(&for_agents(&snap)), 0), "away");
+    }
+
+    #[test]
+    fn the_reader_works_with_gnus_stat_first_on_path_and_says_here_for_an_odd_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let away = Some(r#"{"automatic":false,"mode":"away"}"#);
+        let fake = |body: &str| {
+            let bin = tempfile::tempdir().unwrap();
+            let stat = bin.path().join("stat");
+            std::fs::write(&stat, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&stat, std::fs::Permissions::from_mode(0o755)).unwrap();
+            bin
+        };
+        // GNU: `-c %Y FILE` prints the time; `-f` reports on the file system and fails.
+        let gnu = fake(
+            r#"if [ "$1" = -c ]; then exec /usr/bin/stat -f %m "$3"; fi
+echo "  File: \"$2\""; echo "    ID: 0 Namelen: 255 Type: apfs"; exit 1"#,
+        );
+        let path = format!("{}:/usr/bin:/bin", gnu.path().display());
+        assert_eq!(agent_reads_with(away, 0, &path), "away");
+        assert_eq!(
+            agent_reads_with(away, AGENT_STALE_SECS as i64 + 30, &path),
+            "here"
+        );
+        // A stat that answers with something other than a number: here, never an error.
+        let odd = fake("echo soon");
+        let path = format!("{}:/usr/bin:/bin", odd.path().display());
+        assert_eq!(agent_reads_with(away, 0, &path), "here");
+    }
+
+    #[test]
+    fn agents_read_here_or_away_and_each_mac_is_written_only_when_it_changes() {
+        let mut snap = snapshot(&Saved::new(0), false);
+        assert_eq!(for_agents(&snap), r#"{"automatic":false,"mode":"here"}"#);
+        let copies = AgentCopies::default();
+        let writes = Mutex::new(Vec::new());
+        let write = |h: &str, j: &str| {
+            writes.lock().unwrap().push((h.to_string(), j.to_string()));
+            Ok(())
+        };
+        let go = || true;
+        let t0 = std::time::Instant::now();
+        let here = for_agents(&snap);
+        assert_eq!(
+            copies
+                .publish(&here, ["local", "imac"], || t0, go, write)
+                .len(),
+            2
+        );
+        assert!(copies
+            .publish(&here, ["imac", "local"], || t0, go, write)
+            .is_empty());
+        assert_eq!(
+            writes.lock().unwrap().len(),
+            2,
+            "unchanged: nothing written again"
+        );
+        snap.mode = Mode::Away;
+        snap.automatic = true;
+        let away = for_agents(&snap);
+        assert_eq!(away, r#"{"automatic":true,"mode":"away"}"#);
+        copies.publish(&away, ["local", "imac"], || t0, go, write);
+        let w = writes.lock().unwrap().clone();
+        assert_eq!(
+            w[2..],
+            [
+                ("imac".into(), away.clone()),
+                ("local".into(), away.clone())
+            ]
+        );
+        // A Mac that leaves the projects and comes back is written again.
+        copies.publish(&away, ["local"], || t0, go, write);
+        copies.publish(&away, ["local", "imac"], || t0, go, write);
+        assert_eq!(writes.lock().unwrap().last().unwrap().0, "imac");
+        assert_eq!(writes.lock().unwrap().len(), 5);
+        // An unchanged file is written again now and then, in case it was removed.
+        let early = t0 + AGENT_REFRESH - std::time::Duration::from_millis(1);
+        assert!(copies
+            .publish(&away, ["local", "imac"], || early, go, write)
+            .is_empty());
+        let later = t0 + AGENT_REFRESH;
+        assert_eq!(
+            copies
+                .publish(&away, ["local", "imac"], || later, go, write)
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn what_agents_read_follows_the_settings_toggle() {
+        let s = setup();
+        let read = |now| for_agents(&s.presence.state(now, false).unwrap());
+        assert_eq!(read(2_000), r#"{"automatic":false,"mode":"here"}"#);
+        s.presence.set(Mode::Away, 3_000, false).unwrap();
+        assert_eq!(read(4_000), r#"{"automatic":false,"mode":"away"}"#);
+        s.presence.set(Mode::Here, 5_000, false).unwrap();
+        assert_eq!(read(6_000), r#"{"automatic":false,"mode":"here"}"#);
+    }
+
+    #[test]
+    fn a_mac_that_cant_be_written_waits_from_when_it_gave_up_and_then_goes_after_the_others() {
+        let copies = AgentCopies::default();
+        let t0 = std::time::Instant::now();
+        let clock = std::cell::Cell::new(t0);
+        let tries = Mutex::new(Vec::new());
+        // Each write to the asleep Mac takes 8 seconds to give up.
+        let write = |h: &str, _: &str| {
+            tries.lock().unwrap().push(h.to_string());
+            if h == "asleep" {
+                clock.set(clock.get() + std::time::Duration::from_secs(8));
+                Err(BridgeError::Failed("ssh: timed out".into()))
+            } else {
+                Ok(())
+            }
+        };
+        let now = || clock.get();
+        let go = || true;
+        let hosts = ["asleep", "local"];
+        assert_eq!(
+            failures(copies.publish("a", hosts, now, go, write)),
+            ["asleep"]
+        );
+        clock.set(t0 + AGENT_RETRY);
+        assert!(failures(copies.publish("b", hosts, now, go, write)).is_empty());
+        assert_eq!(*tries.lock().unwrap(), ["asleep", "local", "local"]);
+        // Its wait counts from when it gave up, not from when the tick began.
+        clock.set(t0 + std::time::Duration::from_secs(8) + AGENT_RETRY);
+        let outcomes = copies.publish("c", ["asleep", "local", "mini"], now, go, write);
+        let order: Vec<_> = outcomes.iter().map(|(h, _)| h.as_str()).collect();
+        assert_eq!(order, ["local", "mini", "asleep"]);
+    }
+
+    #[test]
+    fn stop_ends_the_writes_between_one_mac_and_the_next() {
+        let copies = AgentCopies::default();
+        let tries = Mutex::new(0);
+        let write = |_: &str, _: &str| {
+            *tries.lock().unwrap() += 1;
+            Ok(())
+        };
+        let go = || *tries.lock().unwrap() < 1;
+        let t0 = std::time::Instant::now();
+        let outcomes = copies.publish("a", ["a", "b", "c"], || t0, go, write);
+        assert_eq!(outcomes.len(), 1);
+        // The Macs Stop cut off are written on the next tick after Resume.
+        assert_eq!(
+            copies
+                .publish("a", ["a", "b", "c"], || t0, || true, write)
+                .len(),
+            2
+        );
+    }
+
     use super::*;
     use crate::bridge::tests::Rig;
     use crate::chat::Author;
@@ -993,6 +1473,9 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             ..Author::default()
         };
         let e = Event::Sent {
+            ticket: None,
+            group_id: None,
+            unwatched: false,
             id: id.into(),
             at,
             text: "ok".into(),
@@ -1121,6 +1604,194 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             "{}",
             sent[1].1
         );
+    }
+
+    /// A line of Yoke's own about message `about`, as the thread file has it.
+    fn yokes_line(s: &Setup, kind: &str, about: &str, at: u64, text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "agent_chat", "id": format!("{kind}-{about}"), "at": at,
+            "from": {"name": "Yoke", "project": s.project, "mac": null},
+            "to": {"name": "AP", "project": s.project},
+            "reply_to": about, "text": text, "file": null,
+        })
+    }
+
+    #[test]
+    fn away_texts_each_of_yokes_notes_once_without_what_the_message_said() {
+        use serde_json::{json, Value};
+
+        let s = setup();
+        let save = |event| add(&s, &serde_json::from_value(event).unwrap());
+        let marked = |text: &str| format!("<!-- yoke:needs-answer -->\n{text}");
+        let note =
+            |kind: &str, about: &str, text: &str| yokes_line(&s, kind, about, 2_000, &marked(text));
+        let undelivered = "Agent message was not delivered. Check AP's live screen before submitting a new request. It was not resent automatically.";
+        save(note(
+            "not-picked-up",
+            "sams",
+            "Not picked up: AP isn't working on Sam's message “Ship “it” now”. Check AP's live screen.",
+        ));
+        // What Yoke says when the Concierge is signed out.
+        save(note(
+            "cut-short",
+            "yours",
+            "AP is paused, so it isn't working on your message “Ship it”. Check AP's live screen.",
+        ));
+        save(note("not-delivered", "request", undelivered));
+        save(yokes_line(
+            &s,
+            "not-delivered",
+            "stopped",
+            2_000,
+            undelivered,
+        ));
+        for (about, field, value) in [
+            ("peer", "/from/name", json!("AP")),
+            ("foreign", "/from/project", json!("other-project")),
+            ("remote", "/from/mac", json!("other-mac")),
+            ("file", "/file", json!("agent-reply.md")),
+            ("report", "/activity", json!("report")),
+            ("missing", "/reply_to", Value::Null),
+        ] {
+            let mut other = note("not-delivered", about, "Private agent line");
+            other["activity"] = Value::Null;
+            *other.pointer_mut(field).unwrap() = value;
+            save(other);
+        }
+        post(&s, "o1", 2_100, "First update.");
+        post(&s, "o2", 2_200, "Second update.");
+
+        tick(&s, 3_000, true);
+        assert!(sends(&s.plow).is_empty(), "Here sends nothing");
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        assert!(tick(&s, 5_000, false).stopped);
+        assert!(sends(&s.plow).is_empty(), "Stop sends nothing");
+
+        for now in [6_000, 7_000, 8_000] {
+            tick(&s, now, true);
+        }
+        let text = |t: &str| {
+            (
+                "chat|send|cht_me|-|".to_string(),
+                format!("Yoke · Yoke\n{t}"),
+            )
+        };
+        assert_eq!(
+            sends(&s.plow),
+            [
+                text("Not picked up: AP isn't working on Sam's message. Check AP's live screen."),
+                text("AP is paused, so it isn't working on your message. Check AP's live screen."),
+                text(undelivered),
+            ],
+        );
+        let restarted = Setup {
+            presence: Presence::new(s.rig.bridge.store().dir().to_path_buf()),
+            ..s
+        };
+        assert_eq!(tick(&restarted, 9_000, true).pending, 0);
+        tick(&restarted, 10_000, true);
+        let msgs = sends(&restarted.plow);
+        assert_eq!(msgs.len(), 4, "{msgs:?}");
+        assert!(msgs[3].1.contains("2 updates while you were away"));
+    }
+
+    #[test]
+    fn a_note_settled_before_it_goes_out_is_no_text_and_no_reason_to_go_away() {
+        const MINUTE: u64 = 60_000;
+        let s = setup();
+        let save = |event| add(&s, &serde_json::from_value(event).unwrap());
+        let stuck = "<!-- yoke:needs-answer -->\nNot picked up: AP isn't working on your message “Ship it”. Check AP's live screen.";
+        let picked_up = "AP has now picked up your message “Ship it”.";
+        save(yokes_line(&s, "not-picked-up", "m1", MINUTE, stuck));
+        assert_eq!(tick(&s, 2 * MINUTE, true).pending, 1);
+        save(yokes_line(&s, "picked-up", "m1", 3 * MINUTE, picked_up));
+        let later = tick(&s, 20 * MINUTE, true);
+        assert_eq!((later.mode, later.pending), (Mode::Here, 0));
+        assert!(sends(&s.plow).is_empty());
+
+        // One that still stands after ten minutes is both.
+        save(yokes_line(&s, "not-picked-up", "m2", 20 * MINUTE, stuck));
+        assert_eq!(tick(&s, 21 * MINUTE, true).mode, Mode::Here);
+        assert!(tick(&s, 31 * MINUTE, true).automatic);
+        assert_eq!(sends(&s.plow).len(), 1);
+    }
+
+    #[test]
+    fn a_single_away_copy_leaves_out_protocol_markers_even_after_a_review_notice() {
+        let s = setup();
+        post(&s, "u1", 2_000, "<!-- yoke:urgent -->\n<!-- yoke:needs-answer -->\nThe release needs an immediate decision.");
+        s.presence.set(Mode::Away, 3_000, false).unwrap();
+        tick(&s, 4_000, true);
+        // An ask the agent also marked as room conversation still needs the person, as in Chat.
+        host_says(&s, "m1", 5_000);
+        let reply: Event = serde_json::from_value(serde_json::json!({"type":"reply","id":"m1","at":6_000,"file":"m1.md","seq":null,"is_final":true,
+            "text":"_Unreviewed: reply review is paused._\n\n<!-- yoke:room-conversation -->\n<!-- yoke:needs-answer -->\nCan I ship it?"})).unwrap();
+        add(&s, &reply);
+        tick(&s, 7_000, true);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent[0]
+                .1
+                .contains("The release needs an immediate decision."),
+            "{}",
+            sent[0].1
+        );
+        assert!(
+            sent[1]
+                .1
+                .contains("_Unreviewed: reply review is paused._\n\nCan I ship it?"),
+            "{}",
+            sent[1].1
+        );
+        assert!(
+            sent.iter().all(|(_, text)| !text.contains("<!-- yoke:")),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn an_away_copy_drops_marker_lines_but_keeps_notices_and_code() {
+        let ask = "<!-- yoke:needs-answer -->";
+        let room = "<!-- yoke:room-conversation -->";
+        for notice in [
+            "_Shown before review._",
+            "_Unreviewed: reply review is paused._",
+            "_Unreviewed: its reviewer is unavailable._",
+        ] {
+            assert_eq!(
+                copy_text(&format!("{notice}\n\n{room}\n{ask}\nShip it?")),
+                format!("{notice}\n\nShip it?")
+            );
+        }
+        assert_eq!(
+            copy_text(&format!("{room}\nDone.\n\n  {ask}  \n\nShip it?")),
+            "Done.\n\nShip it?"
+        );
+        let example = format!("Mark an ask with:\n\n```\n{ask}\n```");
+        assert_eq!(copy_text(&example), example);
+        assert_eq!(copy_text("Plain."), "Plain.");
+        assert_eq!(copy_text(&format!("Ship it?\n\n{ask}\n")), "Ship it?");
+    }
+
+    #[test]
+    fn hands_urgent_digest_quotes_the_warning_instead_of_protocol_markers() {
+        let s = setup();
+        post(&s, "urgent", 2_000, "<!-- yoke:quiet -->\n<!-- yoke:urgent -->\n<!-- yoke:needs-answer -->\nThe release needs an immediate decision.");
+        post(&s, "other", 2_100, "Another update.");
+        assert_eq!(tick(&s, 3_000, true).pending, 2);
+        s.presence.set(Mode::Away, 4_000, false).unwrap();
+        assert_eq!(tick(&s, 5_000, true).pending, 0);
+        let sent = sends(&s.plow);
+        assert_eq!(sent.len(), 1);
+        assert!(
+            sent[0]
+                .1
+                .contains("The release needs an immediate decision."),
+            "{}",
+            sent[0].1
+        );
+        assert!(!sent[0].1.contains("<!-- yoke:"));
     }
 
     #[test]
@@ -1539,4 +2210,50 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             std::time::Duration::from_secs(2)
         ));
     }
+}
+
+#[cfg(test)]
+mod hands_feedback_tests {
+    use super::*;
+    #[test]
+    fn routine_reviewed_posts_stay_in_yoke_and_urgent_posts_remain_eligible() {
+        let quiet = Event::Posted {
+            id: "quiet".into(),
+            at: 1,
+            file: "quiet.md".into(),
+            text: "<!-- yoke:quiet -->\nAdded to your Hands list.".into(),
+        };
+        assert!(feedback("p", &[], &quiet).is_none());
+        let urgent = Event::Posted {
+            id: "urgent".into(),
+            at: 2,
+            file: "urgent.md".into(),
+            text: "<!-- yoke:needs-answer -->\nA decision cannot wait.".into(),
+        };
+        assert!(feedback("p", &[], &urgent).is_some());
+    }
+}
+
+/// Attention markers are leading protocol data; an urgent request overrides quiet.
+fn feedback_markers(mut text: &str) -> (bool, bool, &str) {
+    let mut quiet = false;
+    let mut urgent = false;
+    loop {
+        text = text.trim_start();
+        if let Some(rest) = text.strip_prefix("<!-- yoke:quiet -->") {
+            quiet = true;
+            text = rest;
+        } else if let Some(rest) = text
+            .strip_prefix("<!-- yoke:urgent -->")
+            .or_else(|| text.strip_prefix("<!-- yoke:needs-answer -->"))
+        {
+            urgent = true;
+            text = rest;
+        } else if let Some(rest) = text.strip_prefix("<!-- yoke:room-conversation -->") {
+            text = rest;
+        } else {
+            break;
+        }
+    }
+    (quiet && !urgent, urgent, text)
 }

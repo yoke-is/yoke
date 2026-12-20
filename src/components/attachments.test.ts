@@ -397,57 +397,41 @@ describe("composer attachments", () => {
     expect(document.querySelector(".attach-note")).toBeNull();
   });
 
-  it("explain Screen Recording the first time, and capture only when the person continues", async () => {
+  /** The one line and its buttons: what the person sees when Yoke can't capture the screen. */
+  const deniedCard = () => {
+    const card = document.querySelector(".attach-note.permission")!;
+    return { text: card.querySelector("p")!.textContent, buttons: [...card.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent) };
+  };
+
+  it("without Screen Recording, ask macOS itself (so Yoke is listed), capture nothing, and show one line and a button to System Settings", async () => {
     access = "not_granted";
     icons()[1].click();
     await flush();
+    expect(calls("screenshot_request_access")).toHaveLength(1);
     expect(calls("screenshot_take")).toEqual([]);
-    const card = document.querySelector(".attach-note.permission")!;
-    expect(card.textContent).toContain("Screen Recording permission");
-    expect(card.getAttribute("role")).toBe("status");
-    const buttons = [...card.querySelectorAll("button")];
-    expect(buttons.map((b) => b.textContent)).toEqual(["Continue", "Open System Settings", "Not now"]);
-    buttons[1].click();
+    expect(document.querySelector(".attach-note.permission")!.getAttribute("role")).toBe("status");
+    expect(deniedCard()).toEqual({ text: "Turn on Screen Recording for Yoke, then reopen Yoke.", buttons: ["Open System Settings", "Not now"] });
+    [...document.querySelectorAll<HTMLButtonElement>(".attach-note button")].find((b) => b.textContent === "Open System Settings")!.click();
     expect(calls("screenshot_open_settings")).toHaveLength(1);
     expect(calls("screenshot_take")).toEqual([]);
-    // The person says yes when macOS asks.
-    access = "granted";
-    buttons[0].click();
+  });
+
+  it("capture straight away when macOS grants Screen Recording on asking", async () => {
+    call.mockImplementation(async (cmd: string, a: { path?: string }) => {
+      if (cmd === "screenshot_access") return "not_granted";
+      if (cmd === "screenshot_request_access") return "granted";
+      if (cmd === "screenshot_take") return shot;
+      if (cmd === "chat_attach") return { path: `/there${a.path}`, name: a.path!.split("/").pop() };
+      return null;
+    });
+    icons()[1].click();
     await flush();
-    expect(calls("screenshot_request_access")).toHaveLength(1);
     expect(calls("screenshot_take")).toHaveLength(1);
     expect(chips()).toEqual(["Screenshot-1.png"]);
-  });
-
-  it("on Continue, ask macOS itself, so Yoke is listed in System Settings, and don't capture a blank", async () => {
-    access = "not_granted";
-    icons()[1].click();
-    await flush();
-    [...document.querySelectorAll<HTMLButtonElement>(".attach-note button")].find((b) => b.textContent === "Continue")!.click();
-    await flush();
-    expect(calls("screenshot_request_access")).toHaveLength(1);
-    expect(calls("screenshot_take")).toEqual([]);
-    const card = document.querySelector(".attach-note.permission")!;
-    expect(card.textContent).toContain("Privacy & Security, Screen Recording");
-    expect(card.textContent).toContain("click +");
-  });
-
-  it("once explained, ask macOS again instead of capturing, and point to System Settings", async () => {
-    access = "not_granted";
-    store.set(at.EXPLAINED_KEY, "1");
-    icons()[1].click();
-    await flush();
-    expect(calls("screenshot_request_access")).toHaveLength(1);
-    expect(calls("screenshot_take")).toEqual([]);
-    const card = document.querySelector(".attach-note.permission")!;
-    expect(card.textContent).toContain("Privacy & Security, Screen Recording");
-    [...card.querySelectorAll("button")].find((b) => b.textContent === "Open System Settings")!.click();
-    expect(calls("screenshot_open_settings")).toHaveLength(1);
+    expect(document.querySelector(".attach-note")).toBeNull();
   });
 
   it("show the card, not a capture, when asking macOS fails", async () => {
-    access = "not_granted";
-    store.set(at.EXPLAINED_KEY, "1");
     call.mockImplementation(async (cmd: string) => {
       if (cmd === "screenshot_access") return "not_granted";
       if (cmd === "screenshot_request_access") throw { kind: "failed", message: "no answer" };
@@ -456,7 +440,7 @@ describe("composer attachments", () => {
     icons()[1].click();
     await flush();
     expect(calls("screenshot_take")).toEqual([]);
-    expect(document.querySelector(".attach-note.permission")!.textContent).toContain("Privacy & Security, Screen Recording");
+    expect(deniedCard().text).toBe("Turn on Screen Recording for Yoke, then reopen Yoke.");
   });
 
   it("drop a shot macOS blanked, and point to System Settings", async () => {
@@ -469,7 +453,19 @@ describe("composer attachments", () => {
     await flush();
     expect(calls("screenshot_take")).toHaveLength(1);
     expect(calls("chat_attach")).toEqual([]);
-    expect(document.querySelector(".attach-note.permission")!.textContent).toContain("Privacy & Security, Screen Recording");
+    expect(deniedCard().buttons).toEqual(["Open System Settings", "Not now"]);
+  });
+
+  it("say only that everything is stopped when the stop refuses the capture", async () => {
+    call.mockImplementation(async (cmd: string) => {
+      if (cmd === "screenshot_access") return "granted";
+      if (cmd === "screenshot_take") throw { kind: "stopped", message: "Everything is stopped. Resume to take a screenshot." };
+      return null;
+    });
+    icons()[1].click();
+    await flush();
+    expect(calls("chat_attach")).toEqual([]);
+    expect(document.querySelector(".attach-note.error")!.textContent).toBe("Everything is stopped. Resume to take a screenshot.");
   });
 
   it("clear a note the message went out under, but not one raised while it was on its way", async () => {
@@ -505,13 +501,34 @@ describe("composer attachments", () => {
     expect(document.querySelector(".attach-note.error")).toBeNull();
   });
 
-  it("let the person put the explanation away without capturing", async () => {
+  it("let the person put the Screen Recording card away without capturing", async () => {
     access = "not_granted";
     icons()[1].click();
     await flush();
-    [...document.querySelectorAll<HTMLButtonElement>(".attach-note button")].find((b) => b.textContent === "Not now")!.click();
+    document.querySelector<HTMLButtonElement>('.attach-note button[aria-label="Not now"]')!.click();
     expect(document.querySelector(".attach-note")).toBeNull();
     expect(calls("screenshot_take")).toEqual([]);
+  });
+
+  it("start no second capture while the first is still being dragged out", async () => {
+    let done = (_: string | null) => {};
+    call.mockImplementation(async (cmd: string, a: { path?: string }) => {
+      if (cmd === "screenshot_access") return "granted";
+      if (cmd === "screenshot_take") return new Promise((r) => (done = r));
+      if (cmd === "chat_attach") return { path: `/there${a.path}`, name: a.path!.split("/").pop() };
+      return null;
+    });
+    void at.screenshot(here as never);
+    await flush();
+    void at.screenshot(here as never);
+    await flush();
+    expect(calls("screenshot_take")).toHaveLength(1);
+    done("/tmp/yoke-shots/Screenshot-1.png");
+    await flush();
+    expect(chips()).toEqual(["Screenshot-1.png"]);
+    void at.screenshot(here as never);
+    await flush();
+    expect(calls("screenshot_take")).toHaveLength(2);
   });
 
   it("attach nothing when the person presses Esc during the capture", async () => {
@@ -525,7 +542,7 @@ describe("composer attachments", () => {
   it("aren't offered in a guest's window", () => {
     const b = icons();
     app.state.role = "guest";
-    at.syncAttachIcons(b);
+    at.syncAttachIcons(b, here as never);
     expect(b.every((x) => x.hidden)).toBe(true);
   });
 

@@ -2,8 +2,13 @@
 //! and print the reply file it writes back.
 //!
 //! Usage: yoke-roundtrip [--project NAME]... [--timeout SECS] [--text TEXT]
+//!        yoke-roundtrip --isolated [--keep]
 //! With no --project, every configured project is tried. Uses the same
 //! Application Support config as the app.
+//!
+//! yoke-roundtrip --isolated [--keep] runs the same scripts with no live swarm: a throwaway home
+//! and a stand-in kitchen carry a ticket and its reply, an agent request and its answer, and a
+//! request to a connected session and its answer. It never touches ~/.yoke or a real agent.
 
 use std::time::{Duration, Instant};
 use yoke_lib::bridge::KitchenBridge;
@@ -16,11 +21,18 @@ fn main() {
         "Yoke round-trip test. Please reply with one short sentence confirming you received this, \
          and say which kitchen you are. No beads needed for this test.",
     );
+    let mut isolated = false;
+    let mut text_set = false;
+    let mut timeout_set = false;
+    let mut keep = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--isolated" => isolated = true,
+            "--keep" => keep = true,
             "--project" => names.push(args.next().expect("--project NAME")),
             "--timeout" => {
+                timeout_set = true;
                 timeout = Duration::from_secs(
                     args.next()
                         .expect("--timeout SECS")
@@ -28,12 +40,28 @@ fn main() {
                         .expect("seconds"),
                 )
             }
-            "--text" => text = args.next().expect("--text TEXT"),
+            "--text" => {
+                text = args.next().expect("--text TEXT");
+                text_set = true;
+            }
             other => {
                 eprintln!("unknown argument {other}");
                 std::process::exit(2);
             }
         }
+    }
+
+    if isolated {
+        if !names.is_empty() || timeout_set || text_set {
+            fail(&"--isolated takes only --keep: it messages no project");
+        }
+        // No other thread has started yet, so this process may point its own HOME elsewhere.
+        let result = yoke_lib::roundtrip::isolated(keep, true, &mut |s| println!("{s}"));
+        if let Err(e) = result {
+            fail(&e);
+        }
+        println!("isolated round trip: all three exchanges passed");
+        return;
     }
 
     let bridge = KitchenBridge::open(Store::new(Store::app_dir()));

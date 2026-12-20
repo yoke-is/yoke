@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
@@ -48,7 +49,7 @@ describe("reply drafts in the composer", () => {
     expect(document.querySelector(".reply-quote")?.textContent).toContain("RE: ");
     expect(document.querySelector(".reply-quote .msg-pill")).not.toBeNull();
     expect(hasComposerDrafts()).toBe(true);
-    const text = document.querySelector("textarea")!;
+    const text = document.querySelector<TextBox>(".vc-text")!;
     text.value = "The next release.";
     text.dispatchEvent(new Event("input", { bubbles: true }));
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
@@ -66,7 +67,7 @@ describe("reply drafts in the composer", () => {
     app.render.mockImplementation(draw);
     draw();
     replyTo(p as never, { id: "source", source: "message|source", from: "Host", text: "Original" });
-    const text = document.querySelector("textarea")!;
+    const text = document.querySelector<TextBox>(".vc-text")!;
     text.value = "@grok Answer this";
     text.dispatchEvent(new Event("input", { bubbles: true }));
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
@@ -82,7 +83,7 @@ describe("reply drafts in the composer", () => {
     app.render.mockImplementation(draw);
     draw();
     replyTo(p as never, { id: "source", source: "message|source", from: "Host", text: "Original" });
-    const text = document.querySelector("textarea")!;
+    const text = document.querySelector<TextBox>(".vc-text")!;
     text.value = "@help";
     text.dispatchEvent(new Event("input", { bubbles: true }));
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
@@ -112,7 +113,7 @@ describe("a Viewer's composer", () => {
       expect([...document.querySelectorAll("button")].some((b) => /send/i.test(b.getAttribute("aria-label") ?? b.textContent ?? ""))).toBe(false);
       s.joined = { access: "collaborator" };
       document.body.replaceChildren(composer(p as never));
-      expect(document.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(false);
+      expect(document.querySelector<TextBox>(".vc-text")!.disabled).toBe(false);
     } finally {
       s.role = "host";
       delete s.joined;

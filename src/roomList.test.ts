@@ -62,38 +62,38 @@ afterEach(() => document.body.replaceChildren());
 describe("room list", () => {
   it("names each room by its project here, and counts rooms against the limit", async () => {
     const el = await mount(fake().call);
-    expect(el.textContent).toContain("2 of 50 rooms");
+    expect(el.textContent).toContain("2 of 50 shared projects");
     const rows = [...el.querySelectorAll("li")].map(
       (li) => li.querySelector(".room-name")?.textContent ?? "",
     );
-    expect(rows[0]).toMatch(/^Website · opened /);
-    expect(rows[1]).toMatch(/^Not open on this Mac · opened /);
+    expect(rows[0]).toMatch(/^Website · shared /);
+    expect(rows[1]).toMatch(/^Not open on this Mac · shared /);
     expect(roomLabel(ELSEWHERE)).toBe("Not open on this Mac");
     expect(roomLabel({ ...ELSEWHERE, project: "gone" })).toBe("A project no longer on this Mac");
-    expect(roomCount(1, 1)).toBe("1 of 1 room");
+    expect(roomCount(1, 1)).toBe("1 of 1 shared project");
   });
 
   it("deletes a room only on a second, explicit press", async () => {
     const { call, state } = fake();
     const el = await mount(call);
-    buttons(el, "Delete")[0].click();
+    buttons(el, "Stop sharing…")[0].click();
     await flush();
     expect(call).not.toHaveBeenCalledWith("room_delete", expect.anything());
     expect(el.textContent).toContain(
-      "Delete for good? Guests are disconnected and its links stop working.",
+      "Stop sharing for good? Everyone who joined is disconnected, and its links stop working.",
     );
     buttons(el, "Cancel")[0].click();
     await flush();
-    expect(buttons(el, "Delete room")).toHaveLength(0);
+    expect(buttons(el, "Stop sharing")).toHaveLength(0);
 
-    buttons(el, "Delete")[0].click();
+    buttons(el, "Stop sharing…")[0].click();
     await flush();
-    buttons(el, "Delete room")[0].click();
+    buttons(el, "Stop sharing")[0].click();
     await flush();
     expect(call).toHaveBeenCalledWith("room_delete", { room: HERE.room });
     expect(state.rooms).toEqual([ELSEWHERE]);
-    expect(el.textContent).toContain("Deleted the room for Website.");
-    expect(el.textContent).toContain("1 of 50 rooms");
+    expect(el.textContent).toContain("Stopped sharing Website.");
+    expect(el.textContent).toContain("1 of 50 shared projects");
   });
 
   it("says why a list or a delete failed, in the relay's plain words", async () => {
@@ -101,7 +101,7 @@ describe("room list", () => {
     state.failList = true;
     let el = await mount(call);
     expect(el.textContent).toContain(
-      "Can't list your rooms: The relay didn't accept your sign-in.",
+      "Can't list your shared projects: The relay didn't accept your sign-in.",
     );
     expect(el.querySelector("li")).toBeNull();
     document.body.replaceChildren();
@@ -109,19 +109,19 @@ describe("room list", () => {
     state.failList = false;
     state.failDelete = true;
     el = await mount(call);
-    buttons(el, "Delete")[0].click();
+    buttons(el, "Stop sharing…")[0].click();
     await flush();
-    buttons(el, "Delete room")[0].click();
+    buttons(el, "Stop sharing")[0].click();
     await flush();
     expect(el.textContent).toContain(
-      "Couldn't delete the room: couldn't reach the relay",
+      "Couldn't stop sharing: couldn't reach the relay",
     );
     expect(el.querySelectorAll("li")).toHaveLength(2);
   });
 
   it("says so when there are no rooms", async () => {
     const el = await mount(fake([]).call);
-    expect(el.textContent).toContain("0 of 50 rooms");
-    expect(el.textContent).toContain("You haven't opened any rooms.");
+    expect(el.textContent).toContain("0 of 50 shared projects");
+    expect(el.textContent).toContain("You haven't shared any projects.");
   });
 });

@@ -5,6 +5,20 @@ import { room, beads } from "./boardTestFixtures";
 
 afterEach(() => { stopBoard(); document.body.replaceChildren(); });
 
+it("switches an unchanged task's local page to a newly shared build", async () => {
+  const media = [{ kind: "page" as const, id: "landing", src: "http://localhost:3000/", alt: "Landing" }];
+  let publications: import("./pageMediaLogic").PageMedia[] = [];
+  const links = { mentions: () => [], show: vi.fn(), media: () => media, pageAccess: () => ({ publications }) };
+  const call = vi.fn(async () => beads) as never;
+  const el = boardView(room, call, true, undefined, undefined, links); document.body.append(el);
+  await vi.waitFor(() => expect(el.querySelector('[data-bead-id="demo-1"]')).not.toBeNull()); await openBead("demo-1");
+  expect(el.querySelector<HTMLButtonElement>(".page-load")!.disabled).toBe(true);
+  publications = [{ ...media[0], src: "https://built.example.test/", publishedFrom: media[0].src }];
+  boardView(room, call, true, undefined, undefined, links);
+  expect(el.querySelector(".page-origin")?.textContent).toBe("https://built.example.test");
+  expect(el.querySelector<HTMLButtonElement>(".page-load")!.disabled).toBe(false);
+});
+
 it("shows task media above mentions, enlarges it, and refreshes on chat-only updates", async () => {
   let images = [{ kind: "image" as const, src: "data:image/png;base64,YQ==", alt: "A" }];
   const links = { mentions: () => [], show: vi.fn(), media: () => images };

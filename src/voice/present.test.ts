@@ -16,6 +16,7 @@ const base: VoiceView = {
   starting: false,
   listening: true,
   speaking: false,
+  outputPlaying: false,
   pttHeld: false,
   micFailed: false,
   levels: [],
@@ -27,6 +28,13 @@ const base: VoiceView = {
 };
 
 describe("barState", () => {
+  it("in Push to talk names the key to draw as a pill, except over a notice", () => {
+    expect(barState({ ...base, mode: "ptt", listening: false })).toMatchObject({ caption: "Fn to talk", captionKey: "Fn" });
+    const notice = barState({ ...base, mode: "ptt", listening: false, notice: "Switched to Push to talk" });
+    expect(notice.caption).toBe("Switched to Push to talk");
+    expect(notice.captionKey).toBeUndefined();
+  });
+
   it("is hidden in Send mode and when voice is unavailable", () => {
     expect(barState({ ...base, mode: "send", listening: false }).visible).toBe(false);
     expect(barState({ ...base, available: false }).visible).toBe(false);
@@ -101,9 +109,9 @@ describe("levelHeight", () => {
 
 describe("countdownLabel", () => {
   it("rounds up to whole seconds and never shows 0", () => {
-    expect(countdownLabel(1_200)).toBe("Sending in 2 s");
-    expect(countdownLabel(2_000)).toBe("Sending in 2 s");
-    expect(countdownLabel(10)).toBe("Sending in 1 s");
+    expect(countdownLabel(1_200)).toBe("Sending in 2s");
+    expect(countdownLabel(2_000)).toBe("Sending in 2s");
+    expect(countdownLabel(10)).toBe("Sending in 1s");
   });
 });
 
@@ -122,4 +130,10 @@ describe("heldLine", () => {
     const once = heldLine({ ...base, held: { text: "Bye, five.", count: 1, unchecked: "measure" } });
     expect(once).toBe("Couldn't check the latest was your voice. Held, not sent: “Bye, five.”");
   });
+});
+
+it("shows responding or muted from actual output playback", () => {
+  const speaking = { ...base, outputPlaying: true, listening: false };
+  expect(barState(speaking)).toMatchObject({ caption: "Responding", tone: "responding", levels: false });
+  expect(barState(speaking, true)).toMatchObject({ caption: "Muted", tone: "responding", levels: false });
 });

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { TextBox } from "../voice/textBox";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const call = vi.fn(async (cmd: string, a?: Record<string, unknown>): Promise<unknown> => {
@@ -40,7 +41,7 @@ describe("@-mentions in the composer", () => {
     const draw = () => document.body.replaceChildren(composer(p as never));
     app.render.mockImplementation(draw);
     draw();
-    const text = document.querySelector("textarea")!;
+    const text = document.querySelector<TextBox>(".vc-text")!;
     text.value = "@impro";
     text.selectionStart = text.selectionEnd = text.value.length;
     text.dispatchEvent(new Event("input", { bubbles: true }));
@@ -59,7 +60,7 @@ describe("@-mentions in the composer", () => {
     const draw = () => document.body.replaceChildren(composer(p as never));
     app.render.mockImplementation(draw);
     draw();
-    const text = document.querySelector("textarea")!;
+    const text = document.querySelector<TextBox>(".vc-text")!;
     const type = (value: string, caret = value.length) => {
       text.value = value;
       text.selectionStart = text.selectionEnd = caret;
@@ -88,5 +89,102 @@ describe("@-mentions in the composer", () => {
     document.querySelector<HTMLButtonElement>(".vc-send")!.click();
     await new Promise((r) => setTimeout(r, 0));
     expect(call.mock.calls.find(([cmd]) => cmd === "chat_send")?.[1]?.text).toBe("@improver please look");
+  });
+  it("shows code between backticks as code while it's written, leaves a name inside it plain, and sends the words as typed", async () => {
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    text.value = "@improver run `npm test -- @reviewer18` please";
+    text.selectionStart = text.selectionEnd = text.value.length;
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    const draft = document.querySelector(".vc-ghost-draft")!;
+    expect([...draft.querySelectorAll(".vc-code")].map((c) => c.textContent)).toEqual(["`npm test -- @reviewer18`"]);
+    expect([...draft.querySelectorAll(".vc-mark")].map((m) => m.textContent)).toEqual(["@improver"]);
+    expect(draft.textContent).toBe(text.value);
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(call.mock.calls.find(([cmd]) => cmd === "chat_send")?.[1]?.text).toBe("@improver run `npm test -- @reviewer18` please");
+  });
+  it("draws > lines as one quote in the box, with the words above and below it plain, and sends them as typed", async () => {
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    text.value = "Hello world.\n> I can't approve `held` messages\n> for you.\nAssuming it's fixed.";
+    text.selectionStart = text.selectionEnd = text.value.length;
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    for (const where of [text, document.querySelector(".vc-ghost-draft")!]) {
+      const quotes = [...where.querySelectorAll(".vc-quote")];
+      expect(quotes.map((q) => q.textContent)).toEqual(["> I can't approve `held` messages\n> for you."]);
+      expect([...quotes[0].querySelectorAll(".vc-quote-mark")].map((m) => m.textContent)).toEqual(["> ", "> "]);
+      expect(quotes[0].querySelector(".vc-code")?.textContent).toBe("`held`");
+      expect(where.textContent).toBe(text.value);
+    }
+    document.querySelector<HTMLButtonElement>(".vc-send")!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(call.mock.calls.find(([cmd]) => cmd === "chat_send")?.[1]?.text).toBe("Hello world.\n> I can't approve `held` messages\n> for you.\nAssuming it's fixed.");
+  });
+  it("leaves a name in a quote plain, since it asks no one, and draws one below the quote as a pill", async () => {
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    text.value = "> @improver said so\n@improver ok";
+    text.selectionStart = text.selectionEnd = text.value.length;
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    const quote = text.querySelector(".vc-quote")!;
+    expect(quote.textContent).toBe("> @improver said so");
+    expect(quote.querySelectorAll(".vc-mark")).toHaveLength(0);
+    expect([...text.querySelectorAll(".vc-mark")].map((m) => m.textContent)).toEqual(["@improver"]);
+    expect(text.textContent).toBe(text.value);
+  });
+  it("keeps an agent's pill drawn as one below a quote", async () => {
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    text.value = "> quoted words\n@improver take this";
+    text.selectionStart = text.selectionEnd = text.value.length;
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(text.querySelector(".vc-quote")?.textContent).toBe("> quoted words");
+    expect([...text.querySelectorAll(".vc-mark.agent-mention")].map((m) => m.textContent)).toEqual(["@improver"]);
+    expect(text.textContent).toBe(text.value);
+  });
+  it("quotes words chosen from a message below what's written, as a quote with room to write under it", async () => {
+    const { composer, replyQuoting } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    text.value = "Hello world.";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    replyQuoting(p as never, "Once you install 0.1.28,\nnew ones won't be held.");
+    expect(text.value).toBe("Hello world.\n\n> Once you install 0.1.28,\n> new ones won't be held.\n\n");
+    expect(text.selectionStart).toBe(text.value.length);
+    expect([...text.querySelectorAll(".vc-quote")].map((q) => q.textContent)).toEqual(["> Once you install 0.1.28,\n> new ones won't be held."]);
+  });
+  it("still takes a whole pill away with one Backspace when code sits beside it", async () => {
+    const { composer } = await import("./composer");
+    const draw = () => document.body.replaceChildren(composer(p as never));
+    app.render.mockImplementation(draw);
+    draw();
+    const text = document.querySelector<TextBox>(".vc-text")!;
+    text.value = "`ls` @improver";
+    text.selectionStart = text.selectionEnd = text.value.length;
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    expect([...document.querySelectorAll(".vc-ghost-draft .vc-mark")].map((m) => m.textContent)).toEqual(["@improver"]);
+    text.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+    expect(text.value).toBe("`ls` ");
+    // Inside code, Backspace is the box's own.
+    text.value = "`@improver`";
+    text.selectionStart = text.selectionEnd = "`@improver".length;
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(text.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }))).toBe(true);
+    expect(text.value).toBe("`@improver`");
   });
 });

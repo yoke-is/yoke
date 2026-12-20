@@ -1,5 +1,7 @@
 // Pure UI logic (no DOM, no Tauri) so it can be unit-tested.
+import type { Level } from "./agentAutonomyLogic";
 import type { AgentOwner } from "./ownerLogic";
+import { browserGuest } from "./platform";
 
 export interface KitchenRef {
   host: string;
@@ -7,6 +9,8 @@ export interface KitchenRef {
 }
 
 export interface Project {
+  storage?: import("./registryLogic").Registry["storage"];
+  task_tracker?: "beads" | "linear" | "postgres";
   id: string;
   name: string;
   folder: string;
@@ -19,6 +23,8 @@ export interface Project {
   remote_agent?: boolean;
   /** Keep improving: tickets end with a retro, and an improver works its lessons. */
   improving?: boolean;
+  /** In the web app: listed from the server but still kept on its creator's Mac, so it can't open here yet. */
+  on_mac?: true;
 }
 
 export interface AgentState {
@@ -26,12 +32,17 @@ export interface AgentState {
   role: string;
   state: string;
   active: string | null;
+  /** In a room, the bead the host's ticket for `active` names; the ticket itself stays the host's. */
+  task?: string;
   /** Seconds on the active ticket, when kitchen says. */
   active_seconds?: number | null;
   /** What runs it: "claude", "codex", … */
   backend?: string | null;
   /** Tickets waiting behind the active one. */
   queued?: number | null;
+  /** The model and reasoning effort kitchen started it with; absent for the runtime's own. */
+  model?: string | null;
+  effort?: string | null;
   /** Why kitchen holds it, when it does. */
   blocked?: unknown;
   /** Why the agent's CLI stopped taking turns (a plan or spend limit, say), as kitchen reports it. */
@@ -40,6 +51,8 @@ export interface AgentState {
   owner?: AgentOwner | null;
   /** The saved account Add agent hired it on; absent on its kitchen's usual login. */
   account?: string | null;
+  /** Its autonomy level, and whether that is the host's from Settings; absent for a guest. */
+  autonomy?: { level: Level; inherited: boolean };
 }
 
 export interface KitchenStatus {
@@ -51,6 +64,11 @@ export interface UiError {
   kind: string;
   message: string;
 }
+
+/** Whether `call` refused `e` because its project's swarm is still being prepared. A view that
+ *  reads when it is drawn, as at launch, treats that as not read yet, never as a failure: the app
+ *  draws again once the swarm is ready, and that draw reads again. */
+export const refusedWhilePreparing = (e: unknown) => (e as UiError | null)?.kind === "preparing";
 
 export interface NewProjectForm {
   name: string;
@@ -95,10 +113,17 @@ export function kitchenLabel(p: Project): string {
   return p.kitchen.name ? `${p.kitchen.name} on ${where}` : `finding swarm on ${where}`;
 }
 
-/** Sous first, then busy agents, then the rest; alphabetical within each. */
+/** A project's name, and where its swarm runs when another project has the same name, so two
+ *  of them can be told apart: "Yoke · yoke on this Mac". */
+export function projectLabel(p: Project, all: readonly Project[]): string {
+  return all.some((o) => o.id !== p.id && o.name === p.name) ? `${p.name} · ${kitchenLabel(p)}` : p.name;
+}
+
+/** The lead first, then its researchers (busy or idle, so each keeps its place under the lead),
+ *  then busy agents, then the rest; by name within each, numbers in a name compared as numbers. */
 export function orderAgents(agents: AgentState[]): AgentState[] {
-  const rank = (a: AgentState) => (a.role === "sous" ? 0 : a.state === "busy" ? 1 : 2);
-  return [...agents].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  const rank = (a: AgentState) => (a.role === "sous" ? 0 : a.role === "researcher" ? 1 : a.state === "busy" ? 2 : 3);
+  return [...agents].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { numeric: true }));
 }
 
 export interface AgentRow {
@@ -113,8 +138,8 @@ export function agentRow(a: AgentState): AgentRow {
   const busy = a.state === "busy";
   return {
     name: a.name,
-    // The sous is named the Concierge; it carries no role label.
-    role: a.role === "sous" ? "" : a.role,
+    // The sous is the project lead, named and labelled the Concierge.
+    role: a.role === "sous" ? "concierge" : a.role,
     busy,
     line: busy ? (a.active ? `Working on ${a.active}` : "Working") : "",
   };
@@ -127,6 +152,49 @@ export function toUiError(e: unknown): UiError {
     return { kind: typeof o.kind === "string" ? o.kind : "failed", message: String(o.message) };
   }
   return { kind: "failed", message: String(e) };
+}
+
+/** Kinds whose message may be a tool's own text; every other kind is worded for the person. */
+const RAW_KINDS = ["failed", "store", "parse", "missing_tool", "unconfirmed", "io"];
+/** Marks of a tool's text: the prefixes `BridgeError` prints, a tool's name, an OS or parser error. */
+const TOOL_TEXT = /^(command failed|timed out|tool not found|unexpected output|not confirmed|can't reach [^ ]+):|\b(bd|ssh|gh|dolt|database|os error|line \d+)\b/i;
+
+/** Yoke's own sentence inside `e`, or null when its text is a tool's. */
+function ownWords(e: UiError): string | null {
+  if (!RAW_KINDS.includes(e.kind)) return e.message;
+  // Setting up a project's swarm words its failure, then sends it as a failed command.
+  const said = e.message.replace(/^settings: |^command failed: (?=Could not prepare this project's swarm\.)/, "");
+  return /^[^\n]*[.!?]$/.test(said) && !TOOL_TEXT.test(said) ? said : null;
+}
+
+/** What didn't answer (`from`), what to say when there are no better words (`failed`), and where the
+ *  steps are for a Mac whose identity nobody has confirmed (`unconfirmed`), which a retry never fixes. */
+export interface Refusal {
+  from?: string;
+  failed?: string;
+  unconfirmed?: string;
+}
+
+/** Why something didn't happen, in plain words with the next step, for a toast, usually after
+ *  "Couldn't change task-x: ". Words Yoke wrote for the person are shown as they are; a tool's
+ *  own text (a command name, "database is locked") never is. */
+export function refusalWords(e: UiError, { from = "the task list", failed = `${from} didn't take it.`, unconfirmed = "The Agents panel in Chat shows how to fix that." }: Refusal = {}): string {
+  if (e.kind === "timeout") return `${from} didn't answer in time. Try again in a moment.`;
+  if (e.kind === "unreachable" && e.message.includes("couldn't confirm that the Mac answering")) return `Yoke couldn't confirm it's the right Mac. ${unconfirmed}`;
+  if (e.kind === "unreachable") return `couldn't reach ${from}. Try again once it's reachable.`;
+  const own = ownWords(e);
+  if (own !== null) return own;
+  if (/\b(locked|busy)\b/i.test(e.message)) return `${from} is busy with another change. Try again in a moment.`;
+  return `${failed} Try again${browserGuest ? "" : ", and use Report a problem if it keeps happening"}.`;
+}
+
+/** `refusalWords` for a caught error; text it leaves out goes to the app's log through `call`. */
+export function plainWords(call: (cmd: string, args: Record<string, unknown>) => Promise<unknown>, e: unknown, says?: Refusal): string {
+  const raw = toUiError(e);
+  // A browser's own error (TypeError, a module that didn't load) is never worded for the person.
+  const words = refusalWords(e instanceof Error && e.name !== "Error" ? { kind: "failed", message: `${e.name}: ${e.message}`.replace(/[.!?]$/, "") } : raw, says);
+  if (!raw.message.endsWith(words)) void (async () => call("log_ui", { line: `a toast left out: ${raw.kind}: ${raw.message}` }))().catch(() => {});
+  return words;
 }
 
 export function isUnreachable(e: UiError): boolean {

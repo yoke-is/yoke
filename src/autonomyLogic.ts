@@ -29,3 +29,18 @@ export function autonomyOverrides(index: number, merge: RiskCode, act: RiskCode,
 export function untouchedAutonomy(saved: RiskSettings): boolean {
   return !saved.autonomy && (saved.ask_before_merging_at ?? "medium") === "medium" && saved.ask_before_acting_at == null && saved.automatic_deploys == null;
 }
+/** One autonomy level's agent instructions, as `get_settings` sends them. */
+export interface LevelInstructions { level: AutonomyCode; text: string; default: string; custom: boolean }
+export type InstructionDrafts = Partial<Record<AutonomyCode, string>>;
+/** What the Autonomy section shows for `level`: an unsaved edit, else the saved (or default) text. */
+export function shownInstructions(levels: LevelInstructions[], drafts: InstructionDrafts, level: AutonomyCode): string {
+  return drafts[level] ?? levels.find(l => l.level === level)?.text ?? "";
+}
+/** What Save sends for `level`: null when nothing changed, "" to go back to the generated
+ *  default (an edit that matches it), else the host's own wording. */
+export function instructionsToSave(levels: LevelInstructions[], drafts: InstructionDrafts, level: AutonomyCode): string | null {
+  const draft = drafts[level], saved = levels.find(l => l.level === level);
+  if (draft === undefined || !saved) return null;
+  if (draft.trim() === "" || draft.trim() === saved.default.trim()) return saved.custom ? "" : null;
+  return draft.trim() === saved.text.trim() ? null : draft;
+}

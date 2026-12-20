@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { checkChangelogPage, docsRelease, evaluate, parseWaivers, readHandled, readRange, readRelease } from "./release-gate.mjs";
+import { checkChangelogPage, compiledRelay, docsRelease, evaluate, missingRelayRoutes, parseWaivers, readHandled, readRange, readRelease, readSwitchCommits, relayRoutes } from "./release-gate.mjs";
 
 const feat = { sha: "a".repeat(40), subject: "Board: drag cards (#42)", files: ["src/board.ts"] };
 const fix = { sha: "b".repeat(40), subject: "Voice: hold filler (#43)", files: ["src/voice.ts"] };
@@ -154,5 +154,85 @@ describe("readHandled", () => {
     expect(() => readHandled({ shas: "aaaaaaa" })).toThrow(/handled\.json/);
     expect(() => readHandled({ shas: ["aaaaaaa"] })).toThrow(/handled\.json/);
     expect(() => readHandled(null)).toThrow(/handled\.json/);
+  });
+});
+
+describe("production switches", () => {
+  const relayCommit = { sha: "e".repeat(40), subject: "Make yoke.is the default relay (#1349)" };
+  const clerkVar = { name: "YOKE_CLERK_ISSUER", updatedAt: "2026-12-17T06:39:35Z" };
+
+  it("blocks until someone checks a relay or sign-in change against the release's scope", () => {
+    const r = evaluate({ ...base, relay: "https://yoke.is", switchCommits: [relayCommit], switchVars: [clerkVar] });
+    expect(keys(r, "blocking")).toEqual(["switches"]);
+    expect(r.report).toMatch(/Production switches changed since v0\.1\.6 \(2\):\n {2}Relay compiled in: https:\/\/yoke\.is\n {2}eeeeeee Make yoke\.is the default relay \(#1349\)\n {2}repository variable YOKE_CLERK_ISSUER updated 2026-12-17T06:39:35Z/);
+    expect(r.report).toMatch(/BLOCKING switches: .*--waive switches="in scope: what you checked"/);
+    const waived = evaluate({ ...base, switchCommits: [relayCommit], waivers: parseWaivers(["switches=in scope: production relay ships in v0.1.7"]) });
+    expect([waived.blocked, keys(waived, "waived")]).toEqual([false, ["switches"]]);
+  });
+
+  it("blocks a release of chores too, and lets one with no switch change pass", () => {
+    const chores = { since: "v0.1.6", commits: [chore, bump], relay: "https://yoke.is" };
+    const r = evaluate({ ...chores, switchVars: [clerkVar] });
+    expect(r.blocked).toBe(true);
+    expect(r.report).toMatch(/repository variable YOKE_CLERK_ISSUER updated/);
+    expect(r.report).toMatch(/RELEASE BLOCKED/);
+    const quiet = evaluate(chores);
+    expect([quiet.blocked, quiet.gaps]).toEqual([false, []]);
+    expect(quiet.report).toMatch(/Production switches changed since v0\.1\.6 \(0\):\n {2}Relay compiled in: https:\/\/yoke\.is\n/);
+    expect(evaluate({ ...base, relay: "https://yoke.is" }).blocked).toBe(false);
+  });
+
+  it("finds the switch commits with git, once each, oldest first", () => {
+    const calls = [];
+    const git = (args) => {
+      calls.push(args);
+      if (args.includes("^pub const (DEFAULT|PRODUCTION|STAGING)_RELAY")) return `${"b".repeat(40)}\x1f2026-12-17T01:00:00Z\x1fRelay\n`;
+      if (args.includes("YOKE_CLERK_")) return `${"a".repeat(40)}\x1f2026-12-16T01:00:00Z\x1fClerk\n${"b".repeat(40)}\x1f2026-12-17T01:00:00Z\x1fRelay\n`;
+      return "";
+    };
+    expect(readSwitchCommits(git, "v0.1.6..HEAD")).toEqual([{ sha: "a".repeat(40), subject: "Clerk" }, { sha: "b".repeat(40), subject: "Relay" }]);
+    expect(calls.map((a) => a.slice(a.indexOf("v0.1.6..HEAD")))).toEqual([
+      ["v0.1.6..HEAD", "--", "src-tauri/src/relay.rs"],
+      ["v0.1.6..HEAD", "--", ".github/workflows/release.yml", "scripts/release-local.sh"],
+      ["v0.1.6..HEAD", "--", "src-tauri/src/auth.rs"],
+    ]);
+  });
+
+  it("reads the relay this source compiles in", () => {
+    expect(compiledRelay(readFileSync(new URL("../../src-tauri/src/relay.rs", import.meta.url), "utf8"))).toMatch(/^https:\/\//);
+    expect(compiledRelay('pub const PRODUCTION_RELAY: &str = "https://yoke.is";\npub const DEFAULT_RELAY: &str = PRODUCTION_RELAY;')).toBe("https://yoke.is");
+    expect(compiledRelay('pub const DEFAULT_RELAY: &str = "https://relay-staging.yoke.is";')).toBe("https://relay-staging.yoke.is");
+    expect(compiledRelay("no relay here")).toBe(null);
+  });
+});
+
+describe("relay routes", () => {
+  const site = (path) => path.startsWith("/api/") ? { status: 404, body: '{"ok":false,"error":"not_found"}' } : { status: 404, body: "" };
+  const unknownId = { status: 404, body: '{"error":"not_found"}' };
+  const live = { "/api/account": { status: 401, body: '{"error":"unauthorized"}' }, "/s/release-gate": unknownId, "/api/orgs/release-gate": unknownId };
+  const get = async (path) => live[path] ?? site(path);
+
+  it("reads the production routes, and not staging's or a commented one", () => {
+    expect(relayRoutes('routes = [{ pattern = "relay-staging.yoke.is", custom_domain = true }]\n  # { pattern = "yoke.is/old" }\n  { pattern = "yoke.is/s/*", zone_name = "yoke.is" },\n')).toEqual(["/s/*"]);
+    expect(relayRoutes(readFileSync(new URL("../../relay/wrangler.toml", import.meta.url), "utf8"))).toEqual(expect.arrayContaining(["/api/account", "/api/rooms*", "/sign-in*"]));
+    expect(() => relayRoutes("")).toThrow(/format this gate reads/);
+  });
+
+  it("names the routes the site answers, and not the relay's own 404s", async () => {
+    expect(await missingRelayRoutes(["/api/account", "/s/*", "/api/orgs/*"], get)).toEqual([]);
+    expect(await missingRelayRoutes(["/api/account", "/api/account/projects", "/s/*", "/preview/*"], get)).toEqual(["/api/account/projects", "/preview/*"]);
+  });
+
+  it("refuses an answer that settles nothing", async () => {
+    await expect(missingRelayRoutes(["/api/account"], async (p) => p === "/api/account" ? { status: 503, body: "" } : site(p))).rejects.toThrow("/api/account: HTTP 503");
+    await expect(missingRelayRoutes(["/api/account"], async () => ({ status: 200, body: "hi" }))).rejects.toThrow(/expected the site's 404, got HTTP 200/);
+    await expect(missingRelayRoutes(["/api/account"], async (p) => ({ status: 404, body: `no ${p}` }))).rejects.toThrow(/differs from path to path/);
+  });
+
+  it("blocks the release until the relay is deployed or the gap is waived", () => {
+    const r = evaluate({ ...base, missingRoutes: ["/api/account/projects"] });
+    expect([r.blocked, keys(r, "blocking")]).toEqual([true, ["relay-routes"]]);
+    expect(r.report).toMatch(/BLOCKING relay-routes: the relay live on yoke\.is lacks \/api\/account\/projects\. Deploy the relay to production first/);
+    expect(evaluate({ ...base, missingRoutes: ["/x"], waivers: parseWaivers(["relay-routes=the app doesn't call it yet"]) }).blocked).toBe(false);
   });
 });

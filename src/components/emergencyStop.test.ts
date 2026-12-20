@@ -26,7 +26,7 @@ it("does not stop on the first click or Cancel, and focuses the safe choice", ()
 
 it("confirms exactly once and duplicate clicks cannot stop twice", async () => {
   show();
-  const confirm = dialog().querySelector<HTMLButtonElement>(".emergency-stop-confirm")!;
+  const confirm = dialog().querySelector<HTMLButtonElement>(".emergency-stop-yes")!;
   confirm.click(); confirm.click();
   expect(call).toHaveBeenCalledExactlyOnceWith("stop_all", { by: "button" });
   expect(dialog()).toBeNull();
@@ -37,7 +37,9 @@ it("Escape and backdrop cancellation never stop agents", () => {
   show();
   dialog().dispatchEvent(new Event("cancel", { cancelable: true }));
   expect(dialog()).toBeNull();
-  show(); dialog().click();
+  show();
+  for (const type of ["pointerdown", "pointerup"]) dialog().dispatchEvent(new Event(type, { bubbles: true }));
+  dialog().click();
   expect(dialog()).toBeNull();
   expect(call).not.toHaveBeenCalled();
 });
@@ -61,4 +63,20 @@ it("cycles Tab and Shift-Tab within the confirmation", () => {
   controls[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
   expect(document.activeElement).toBe(controls.at(-1));
   expect(call).not.toHaveBeenCalled();
+});
+
+it("opens over another confirmation already on screen", async () => {
+  const { confirmDialog } = await import("./confirmDialog");
+  confirmDialog({ title: "Forget app?", detail: "", yes: "Forget", from: null, act: vi.fn() });
+  show();
+  expect(dialog().open).toBe(true);
+  document.querySelector<HTMLButtonElement>(".confirm-dialog-cancel")!.click();
+});
+
+it("gives focus back to the Stop button the toolbar redrew meanwhile", () => {
+  const trigger = show();
+  const redrawn = stopButton()!;
+  trigger.replaceWith(redrawn);
+  dialog().querySelector<HTMLButtonElement>(".emergency-stop-cancel")!.click();
+  expect(document.activeElement).toBe(redrawn);
 });

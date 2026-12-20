@@ -13,6 +13,9 @@ scan = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scan)
 
 
+SETUP = {'cli': '/usr/bin/false', 'vault': 'Example', 'item': 'Exa key'}
+
+
 class ScanTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -35,7 +38,7 @@ class ScanTests(unittest.TestCase):
         vault = Mock(return_value=[])
         search = Mock(side_effect=AssertionError('must not search'))
         empty = self.root / 'empty'
-        result = scan.research(empty, vault, search)
+        result = scan.research(empty, vault, search, env={}, setup=SETUP)
         self.assertEqual(result, {'state': 'missing-key', 'message': scan.MISSING_KEY})
         self.assertEqual(vault.call_count, 1)
         self.assertEqual(vault.call_args.args[0][0:2], ['item', 'list'])
@@ -43,9 +46,9 @@ class ScanTests(unittest.TestCase):
         self.assertFalse(empty.exists())
 
     def test_key_read_once_and_only_public_results_persist(self):
-        vault = Mock(side_effect=[[{'title': scan.KEY_TITLE}], {'fields': [{'id': 'credential', 'value': 'fake-secret'}]}])
+        vault = Mock(side_effect=[[{'title': 'Exa key'}], {'fields': [{'id': 'credential', 'value': 'fake-secret'}]}])
         search = Mock(return_value=[{'title': 'Guide', 'url': 'https://agents.md', 'text': 'Use focused instructions.'}])
-        result = scan.research(self.support, vault, search, '2026-12-14')
+        result = scan.research(self.support, vault, search, '2026-12-14', env={}, setup=SETUP)
         self.assertEqual(vault.call_count, 2)
         search.assert_called_once_with('fake-secret')
         text = Path(result['research']).read_text()
@@ -53,11 +56,49 @@ class ScanTests(unittest.TestCase):
         self.assertIn('Use focused instructions.', text)
 
     def test_empty_credential_stops_without_search(self):
-        vault = Mock(side_effect=[[{'title': scan.KEY_TITLE}], {'fields': [{'id': 'credential', 'value': ''}]}])
+        vault = Mock(side_effect=[[{'title': 'Exa key'}], {'fields': [{'id': 'credential', 'value': ''}]}])
         search = Mock()
         with self.assertRaises(scan.ScanError):
-            scan.research(self.support, vault, search)
+            scan.research(self.support, vault, search, env={}, setup=SETUP)
         search.assert_not_called()
+
+    def test_only_the_configured_item_in_the_configured_vault_counts(self):
+        vault = Mock(return_value=[{'title': 'Another key'}])
+        self.assertFalse(scan.has_key(vault, SETUP))
+        self.assertEqual(vault.call_args.args[0], ['item', 'list', '--vault', 'Example', '--format', 'json'])
+
+    def test_env_key_is_used_without_setup_or_vault(self):
+        search = Mock(return_value=[])
+        result = scan.research(self.support, Mock(side_effect=AssertionError('no vault')), search,
+                               '2026-12-14', env={'EXA_API_KEY': ' env-secret '})
+        search.assert_called_once_with('env-secret')
+        self.assertEqual(result['state'], 'researched')
+        self.assertTrue(scan.key_present(env={'EXA_API_KEY': 'env-secret'}))
+
+    def test_setup_file_names_the_cli_vault_and_item(self):
+        path = self.root / 'instruction-scan.json'
+        with self.assertRaises(scan.ScanError) as missing:
+            scan.load_setup(path)
+        self.assertEqual(str(missing.exception), scan.NOT_SET_UP)
+        for bad in ['not json', '[]', json.dumps({**SETUP, 'cli': 'relative/cli'}), json.dumps({**SETUP, 'item': ''})]:
+            path.write_text(bad)
+            with self.assertRaises(scan.ScanError) as error:
+                scan.load_setup(path)
+            self.assertEqual(str(error.exception), scan.BAD_SETUP)
+        path.write_text(json.dumps(SETUP))
+        self.assertEqual(scan.load_setup(path), SETUP)
+
+    def test_configured_cli_is_run_with_the_configured_vault(self):
+        cli = self.root / 'vault-cli'
+        log = self.root / 'args'
+        cli.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "' + str(log) + '"\necho \'[{"title":"Exa key"}]\'\n')
+        cli.chmod(0o755)
+        setup = {**SETUP, 'cli': str(cli)}
+        self.assertTrue(scan.key_present(env={}, setup=setup))
+        self.assertEqual(log.read_text().split(), ['item', 'list', '--vault', 'Example', '--format', 'json'])
+        with self.assertRaises(scan.ScanError) as error:
+            scan.vault_for({**SETUP, 'cli': str(self.root / 'absent')})(['item', 'list'])
+        self.assertEqual(str(error.exception), scan.VAULT_ERROR)
 
     def test_search_uses_only_fixed_public_query_and_safe_errors(self):
         response = Mock()

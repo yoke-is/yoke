@@ -15,9 +15,10 @@ Give each person an autonomy dial: an explicit choice of how much agents may do 
 - **Red:** a human must act to unblock progress. Make the needed action visible. A dependency, busy runner or ordinary delay alone is not a red condition.
 - **Amber:** waiting, delayed or queued work. Do not turn a wait red merely because it takes time.
 - **Green:** measured, active progress. A blocked agent never shows green.
+- **Blue:** another person @-mentioned you, such as a blue mark on the chat's scroll rail, until you open the message. The rail's ticks for other messages, shown while the pointer is on it, are a lighter blue than that mark. A message that also waits on your answer stays red.
 - **Gray:** idle or inactive. When status is unknown, say so instead of suggesting progress or completion.
 
-Colour carries status, not decoration; use words or icons too. The one exception is the Memory map, whose groups may use distinct accessible colours to tell categories apart. Navigation motion settles and respects reduced motion. Keep counts consistent. Queued and done are different states. Never hide something a person must act on behind a “+N more” count.
+Colour carries status, not decoration; use words or icons too. The exceptions are the Memory map, whose groups may use distinct accessible colours to tell categories apart, and the ARCI letters in chat (A purple, R blue, C green, I yellow), which always show their letter and name their role on hover. Navigation motion settles and respects reduced motion. Keep counts consistent. Queued and done are different states. Never hide something a person must act on behind a “+N more” count.
 
 ## References are controls
 
@@ -48,6 +49,8 @@ Voice in, text out: voice runs on-device (Silero VAD + Parakeet via sherpa-onnx)
 Never add a decorative colored bar or shading along the left edge of a navigation item, card, callout, quote, editor, or selected row. This includes left or inline-start accent borders, directional inset shadows, gradients, and pseudo-elements used as stripes. Neutral decorative stripes are also excluded.
 
 Show active or selected states with a plain background highlight, text weight, or a complete outline. Keep status in its dot, icon, or badge.
+
+Quotes are the one exception, at the host's request: words a message quotes (its `>` lines, and the words of a message it replies to) show with a 3px amber bar down their left side, in the chat and in the composer, so they read apart from the person's own words. Nothing else takes a bar.
 
 Neutral one-pixel structural boundaries between panes, segmented controls, and tree branches remain valid. A timeline spine and a functional progress meter convey structure or measured progress rather than selection decoration.
 

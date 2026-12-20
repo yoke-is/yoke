@@ -311,3 +311,50 @@ describe("readAloudOffered", () => {
     expect(readAloudOffered(null)).toBe(true);
   });
 });
+
+it("mutes the current reply without another charge and keeps word progress", async () => {
+  const speaker = fakeSpeaker(), meter = fakeMeter();
+  const player = createPlayer({ speaker, meter });
+  await player.play("a", THREE);
+  speaker.word(6, 3);
+  player.setMuted(true);
+  expect(speaker.spoken.at(-1)).toMatchObject({ text: "one.", muted: true });
+  speaker.word(0, 3);
+  expect(player.state.word).toEqual({ start: 6, len: 3 });
+  expect(meter.asked).toHaveLength(1);
+  speaker.finish();
+  expect(speaker.spoken.at(-1)).toMatchObject({ text: "Second one.", muted: true });
+  player.setMuted(false);
+  expect(speaker.spoken.at(-1)?.muted ?? false).toBe(false);
+  expect(meter.asked).toHaveLength(1);
+  player.stop();
+});
+
+it("keeps the last word offset across rapid Mac mute reversals", async () => {
+  const speaker = fakeSpeaker(), meter = fakeMeter();
+  const player = createPlayer({ speaker, meter });
+  await player.play("a", reply("<p>First second third.</p>"));
+  speaker.word(6, 6);
+  player.setMuted(true);
+  player.setMuted(false);
+  expect(speaker.spoken.map(u => u.text)).toEqual(["First second third.", "second third.", "second third."]);
+  expect(meter.asked).toHaveLength(1);
+});
+
+it('keeps measured levels before mute gain and ignores old utterances without charging again', async () => {
+  const callbacks: SpeakHandlers[] = [];
+  const speaker: Speaker = { id: 'pcm', billing: 'credits', waitsForStart: true, speak: (_u, on) => { callbacks.push(on); }, stop: () => {} };
+  const meter = fakeMeter(), player = createPlayer({ speaker, meter });
+  await player.play('measured', reply('<p>One paragraph.</p><p>Another paragraph.</p>'));
+  callbacks[0].started?.();
+  callbacks[0].level?.(.25); expect(player.state).toMatchObject({ level: { sequence: 1, value: .25 } });
+  player.setMuted(true); callbacks[0].level?.(.9);
+  expect(player.state).toMatchObject({ muted: true, level: { value: .25 } });
+  callbacks[1].level?.(.4); expect(player.state).toMatchObject({ level: { sequence: 2, value: .4 } });
+  callbacks[1].done(); callbacks[1].level?.(.9);
+  expect(player.state).toMatchObject({ status: 'playing', paragraph: 1, level: { sequence: 2, value: .4 } });
+  callbacks[2].started?.();
+  callbacks[2].level?.(.6); expect(player.state).toMatchObject({ level: { sequence: 3, value: .6 } });
+  expect(meter.asked).toHaveLength(1);
+  player.stop(); callbacks[2].level?.(.8); expect(player.state.status).toBe('idle'); expect(player.state.level).toBeUndefined();
+});

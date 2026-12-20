@@ -1,12 +1,16 @@
 // App state and the actions that change it. Components read `state` and call
 // actions; every action ends by asking for a render.
 
+import { holdForPress } from "./pressHold";
 import { invoke } from "@tauri-apps/api/core";
 import { rememberRemote } from "./remoteStatus";
 import type { View } from "./context";
 import { ensureBeadIds, loadThreads } from "./chat";
+import { SOON, SOON_BATCH } from "./renderSoon";
 import { noteLatest } from "./components/team";
-import { toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
+import { toast } from "./components/toast";
+import { isGuestIn } from "./role";
+import { plainWords, toUiError, type KitchenStatus, type Project, type UiError } from "./logic";
 
 export interface KitchenInfo {
   id: string;
@@ -20,17 +24,22 @@ export type Mode =
   | { kind: "add" }
   | { kind: "rename"; id: string }
   | { kind: "settings" }
-  | { kind: "kitchens" };
+  | { kind: "inbox" }
+  /** People, or one person's page there when `person` names their key (`personKey`). */
+  | { kind: "people"; person?: string };
 
 /** A guest's joined room, as the backend reports it. */
 export interface Pending {
   id: string;
   text: string;
   context?: string;
+  /** The channel it is sent in; none for General. */
+  channel?: string;
   at: number;
   ack: { status: "sent" | "waiting" | "held" | "refused" | "failed"; message?: string; error?: string } | null;
 }
 export interface GuestView {
+  registry?: import("./registryLogic").Registry | null;
   room: string;
   member: string;
   name: string;
@@ -38,22 +47,43 @@ export interface GuestView {
   host_online: boolean;
   admitted: boolean;
   /** What the host let this guest do; a Viewer can't type or act. */
-  access?: "owner" | "collaborator" | "viewer";
+  access?: "owner" | "lead" | "collaborator" | "viewer";
   removed: boolean;
+  /** The relay said the host removed this guest (a sign-in to another account is only `removed`). */
+  revoked?: boolean;
   /** The host deleted the room: it is gone for everyone. */
   deleted?: boolean;
   /** The guest is no longer in the host's organization. */
   left_org?: boolean;
+  /** Signed in as another Yoke account than the one that joined: the relay won't let it in. */
+  other_account?: boolean;
+  /** The relay isn't letting in the account that joined, and didn't say the host removed it. */
+  not_let_in?: boolean;
   problem: string | null;
+  /** The project is on the server, so nothing waits on a host's Mac: where each request to an agent
+   *  is, who is in it, and whether this person made the project. Only the web app opens one so far. */
+  server?: { requests: Record<string, { state: string; reason?: string }>; mine: boolean; people: import("./serverProjectLogic").ServerPerson[] };
   /** Beads the host's snapshot left out to fit. */
   omitted_beads: number;
+  /** How many of those were open; an older Yoke doesn't say. */
+  omitted_open_beads?: number;
   outbox: Pending[];
+  /** The host's own name, and where their photo is when they have one; none from an older Yoke. */
+  host?: { name: string; photo?: string | null } | null;
+  /** The host's member id once the relay has named it: whom a direct message to the host goes to. */
+  host_id?: string | null;
+  /** The channels this person can read, where each message is, and the names of the people the
+   *  channels are for; none until the host shares them, as an older Yoke never does. */
+  channels?: (import("./channelsLogic").ChannelsView & { names: Record<string, string> }) | null;
+  /** This Owner's new agents the host kept for their Approve, and how each went; none from an older Yoke. */
+  hires?: import("./addAgent").HeldHire[];
 }
 
 export const state = {
-  /** What this copy of Yoke is: it hosts projects, is a guest in a room, or hasn't chosen yet. */
+  /** What this copy of Yoke is: it hosts projects, only joined one, or hasn't chosen yet. A host
+   *  may have joined one too; what it is in a project is `roleIn` in role.ts. */
   role: "host" as "host" | "guest" | "fresh",
-  /** The joined room, for a guest. */
+  /** The room this Mac joined, if any. */
   joined: null as GuestView | null,
   /** Host setup's checklist is on screen: after choosing to host, until a folder is opened or it is skipped. */
   setup: false,
@@ -65,7 +95,7 @@ export const state = {
   preparingSwarms: false,
   swarmFailures: new Set<string>(),
   selected: null as string | null,
-  view: (["board", "memory", "deploy"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
+  view: (["board", "library", "memory", "deploy", "shipped"].includes(localStorage.getItem("yoke.view") ?? "") ? localStorage.getItem("yoke.view") : "chat") as View,
   mode: { kind: "view" } as Mode,
   loadError: null as UiError | null,
   notice: null as string | null,
@@ -77,7 +107,46 @@ let renderFn: () => void = () => {};
 export function onRender(fn: () => void) {
   renderFn = fn;
 }
-export function render() {
+let soonFrame = 0;
+let soonTimer: ReturnType<typeof setTimeout> | 0 = 0;
+let drewAt = -Infinity;
+
+/** With SOON, waits for the next frame and, after a recent redraw, for the rest of SOON_BATCH
+ *  (see renderSoon.ts); any render() before then does the redraw, and the waiting one is dropped. */
+export function render(when?: unknown) {
+  // Dev only, for dev/benchThread.mjs --why: who asked for this render. Not in production builds.
+  if (import.meta.env.DEV) (globalThis as { __renderWhy?: (soon: boolean) => void }).__renderWhy?.(when === SOON);
+  if (when === SOON) {
+    if (soonFrame || soonTimer) return;
+    const nextFrame = () => {
+      soonFrame = requestAnimationFrame(() => {
+        soonFrame = 0;
+        draw();
+      });
+    };
+    const wait = drewAt + SOON_BATCH.ms - performance.now();
+    if (wait > 0) soonTimer = setTimeout(() => {
+      soonTimer = 0;
+      nextFrame();
+    }, wait);
+    else nextFrame();
+    return;
+  }
+  draw();
+}
+
+/** Clears what waits and stamps the time before drawing, so a draw that throws still counts
+ *  as one and no read stays stuck waiting. */
+function draw() {
+  if (soonFrame) cancelAnimationFrame(soonFrame);
+  if (soonTimer) clearTimeout(soonTimer);
+  soonFrame = 0;
+  soonTimer = 0;
+  // A click in progress would be lost to a redraw: it runs right after the click instead.
+  if (holdForPress(draw)) return;
+  // Dev only, for dev/pressRedraw.check.mjs: each redraw that actually draws.
+  if (import.meta.env.DEV) (globalThis as { __drew?: () => void }).__drew?.();
+  drewAt = performance.now();
   renderFn();
 }
 
@@ -88,11 +157,14 @@ export function selectedProject(): Project | undefined {
 const readySwarms = new Map<string, string>();
 const swarmKey = (p: Project) => JSON.stringify([p.folder, p.kitchen.host, p.kitchen.name]);
 const swarmReady = (id: string) => { const p = state.projects.find(p => p.id === id); return p && readySwarms.get(id) === swarmKey(p); };
+/** Whether project `id`'s swarm is still being prepared, so `call` refuses to read it. */
+export const swarmPreparing = (id: string) => !isGuestIn(id) && state.preparingSwarms && !swarmReady(id);
 
+// A view that reads on its first draw treats a "preparing" refusal as not read yet: refusedWhilePreparing (logic.ts).
 export async function call<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const projectId = args.id === undefined ? undefined : state.projects.find(p => p.id === args.id)?.id;
-  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || ["rename_project", "remove_project", "set_chief", "set_remote_agent", "chat_history", "last_project_action"].includes(cmd) || (cmd === "room_act" && args.act === "close");
-  if (projectId && state.role !== "guest" && !safe && (state.swarmFailures.has(projectId) || (state.preparingSwarms && !swarmReady(projectId)))) {
+  const safe = cmd.startsWith("stop") || cmd.startsWith("resume") || cmd.startsWith("dm_") || ["project_registry", "rename_project", "remove_project", "set_chief", "chat_history", "last_project_action", "item_share_get", "item_share_members_apart", "item_share_revoke"].includes(cmd) || (cmd === "room_act" && args.act === "close");
+  if (projectId && !isGuestIn(projectId) && !safe && (state.swarmFailures.has(projectId) || swarmPreparing(projectId))) {
     if (state.swarmFailures.has(projectId)) throw {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."} satisfies UiError;
     throw {kind:"preparing",message:"This project's swarm is being prepared. Try again shortly."} satisfies UiError;
   }
@@ -110,9 +182,17 @@ export function setMode(mode: Mode) {
 }
 
 export function setView(view: View) {
+  // Leaving Chat or Board saves it too: a launch restored onto one never went through here.
+  const build = [view, state.view].find((v) => v === "chat" || v === "board");
+  if (build) localStorage.setItem("yoke.build", build);
   state.view = view;
   localStorage.setItem("yoke.view", view);
   render();
+}
+
+/** Where Build returns to: the last of Chat and Board shown, kept across launches. */
+export function lastBuildView(): "chat" | "board" {
+  return globalThis.localStorage?.getItem("yoke.build") === "board" ? "board" : "chat";
 }
 
 export function showNotice(msg: string) {
@@ -131,9 +211,13 @@ export async function loadProjects() {
     state.projects = projects;
     state.loaded = true;
     if (!projects.some(p => p.id === state.selected)) state.selected = projects[0]?.id ?? null;
-    if (state.role !== "guest" && projects.some(p => readySwarms.get(p.id) !== swarmKey(p))) {
+    // The project this Mac joined has its swarm on the host's Mac: nothing here to check, and the
+    // reports below list only this Mac's own.
+    const joined = projects.filter((p) => isGuestIn(p.id));
+    const own = projects.filter((p) => !isGuestIn(p.id));
+    if (own.some(p => readySwarms.get(p.id) !== swarmKey(p))) {
       state.preparingSwarms = true;
-      for (const p of projects) if (!swarmReady(p.id)) { state.status.delete(p.id); state.beads.delete(p.id); }
+      for (const p of own) if (!swarmReady(p.id)) { state.status.delete(p.id); state.beads.delete(p.id); }
       render();
       // One check per Mac, side by side: a Mac slow to answer over SSH holds up only its own projects.
       const messages = new Map<string, string>();
@@ -142,10 +226,10 @@ export async function loadProjects() {
         if (generation !== projectLoad) return;
         const here = (list: Project[]) => list.filter((p) => p.kitchen.host === host);
         if (Array.isArray(result)) {
-          projects = result;
+          projects = [...result, ...joined];
           for (const p of here(result)) { state.swarmFailures.delete(p.id); readySwarms.set(p.id, swarmKey(p)); }
         } else if (result) {
-          projects = result.projects;
+          projects = [...result.projects, ...joined];
           for (const p of here(result.projects)) state.swarmFailures.delete(p.id);
           for (const p of here(result.ready)) readySwarms.set(p.id, swarmKey(p));
           for (const id of result.blocked) { state.swarmFailures.add(id); readySwarms.delete(id); state.status.set(id, {kind:"swarm_unresolved",message:"This project's swarm could not be verified. Check its Mac and folder, then edit and save the project to retry."}); }
@@ -158,7 +242,7 @@ export async function loadProjects() {
         render();
         if (state.selected && here(projects).some((p) => p.id === state.selected) && swarmReady(state.selected)) refreshProject(state.selected);
       };
-      const hosts = [...new Set(projects.map((p) => p.kitchen.host))];
+      const hosts = [...new Set(own.map((p) => p.kitchen.host))];
       const checks = await Promise.allSettled(hosts.map(check));
       const failure = checks.find((c): c is PromiseRejectedResult => c.status === "rejected");
       if (failure) {
@@ -197,7 +281,7 @@ export function statusWriter(id: string) {
 }
 
 export async function refreshProject(id: string) {
-  if (state.swarmFailures.has(id) || (state.preparingSwarms && !swarmReady(id))) return;
+  if (!isGuestIn(id) && (state.swarmFailures.has(id) || swarmPreparing(id))) return;
   const seq = (refreshSeq.get(id) ?? 0) + 1;
   refreshSeq.set(id, seq);
   if (!state.status.has(id)) state.status.set(id, "loading");
@@ -237,16 +321,36 @@ export async function renameProject(id: string, name: string, subtitle: string, 
 
 export async function removeProject(p: Project) {
   // Forget only: the folder and its files are never touched.
+  let note: string | null;
   try {
-    await call("remove_project", { id: p.id });
+    note = await call<string | null>("remove_project", { id: p.id });
   } catch (e) {
     showNotice((e as UiError).message);
     return;
   }
   state.mode = { kind: "view" };
-  state.notice = `Removed “${p.name}” from Yoke. Its folder is untouched.`;
+  state.notice = `Removed “${p.name}” from Yoke. Its folder is untouched.${note ? ` ${note}` : ""}`;
   state.status.delete(p.id);
   loadProjects();
+}
+
+/** Forget one of the person's other Macs in Yoke, leaving the person where they are; resolves once
+ *  the project list has been read again, or false when it couldn't forget it (the notice says why).
+ *  Its agents keep running on that Mac. */
+export async function forgetMac(p: Project): Promise<boolean> {
+  let note: string | null;
+  try {
+    note = await call<string | null>("remove_project", { id: p.id });
+  } catch (e) {
+    showNotice((e as UiError).message);
+    return false;
+  }
+  // A view about it (a rename) ends; other views stay. A selection of it moves on with the list.
+  if ("id" in state.mode && state.mode.id === p.id) state.mode = { kind: "view" };
+  state.notice = `Forgot “${p.name}”. Its agents keep running on ${p.kitchen.host}.${note ? ` ${note}` : ""}`;
+  state.status.delete(p.id);
+  await loadProjects();
+  return true;
 }
 
 export async function initBeads(p: Project) {
@@ -258,16 +362,28 @@ export async function initBeads(p: Project) {
   refreshProject(p.id);
 }
 
-export async function addProject(f: { name: string; folder: string; host: string; kitchen: string }): Promise<UiError | null> {
+/** Whether a project is being added: preparing its swarm can't be stopped, so another waits. */
+let adding = false;
+
+/** Add a project, and open it if `shown()` (its form is still on screen). A person who left the
+ *  form stays where they went and is told how the add ended. */
+export async function addProject(f: { name: string; folder: string; host: string; kitchen: string; storage?: import("./components/projectStorage").StorageRequest }, shown: () => boolean = () => true): Promise<UiError | null> {
+  if (adding) return { kind: "busy", message: "Another project is still being added. Try again once it's in the list." };
+  adding = true;
   try {
     const p = await call<Project>("add_project", f);
-    state.mode = { kind: "view" };
-    state.selected = p.id;
-    state.notice = null;
+    if (shown()) {
+      state.mode = { kind: "view" };
+      state.selected = p.id;
+      state.notice = null;
+    } else toast(`${p.name} was added.`);
     loadProjects();
     void noteLatest(p.id);
     return null;
   } catch (e) {
+    if (!shown()) toast(`Couldn't add ${f.name}: ${plainWords(call, e, { from: "that Mac", failed: "Yoke couldn't set it up.", unconfirmed: "Add it again and stay on the form to see how to fix that." })}`);
     return e as UiError;
+  } finally {
+    adding = false;
   }
 }
