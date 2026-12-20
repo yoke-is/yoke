@@ -118,6 +118,20 @@ pub struct Agent {
     pub at: u64,
 }
 
+impl Agent {
+    /// Whether it is starting or may still run, in `procs` (a [`tree::snapshot`]). `running`
+    /// alone may be out of date: a node that restarted isn't told when an agent it finds still
+    /// running exits, so this asks, as [`Agents::list`] does, whether anything in its session, or
+    /// started for it wherever it went, still runs.
+    pub fn may_run(&self, procs: &[tree::Proc]) -> bool {
+        match self.life {
+            Life::Starting => true,
+            Life::Running => self.runs(procs),
+            _ => false,
+        }
+    }
+}
+
 /// How a Stop of one agent ended, as the spec names the four.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -691,21 +705,38 @@ fn send(out: &Mutex<UnixStream>, reply: &Message) -> io::Result<()> {
         .write_all(l.as_bytes())
 }
 
+/// Why a Stop fails when this Mac's processes couldn't be listed.
+pub const UNLISTED: &str =
+    "Stop ended nothing: this Mac's processes couldn't be listed, so the node can't tell what of the agent runs. Try Stop again.";
+
 /// End `a`'s whole process tree: its four-way outcome, and whether nothing of it runs after.
 /// An agent that already exited may have left processes in its session; those end too.
-pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
+/// Errs, ending nothing, when this Mac's processes can't be listed.
+pub fn stop(a: Option<&Agent>, grace: Duration) -> Result<(Outcome, bool), &'static str> {
+    stop_listing(a, grace, tree::listed)
+}
+
+/// [`stop`], with the processes read from `listed`.
+pub(super) fn stop_listing(
+    a: Option<&Agent>,
+    grace: Duration,
+    listed: impl FnOnce() -> Option<Vec<tree::Proc>>,
+) -> Result<(Outcome, bool), &'static str> {
     let Some(a) = a else {
-        return (Outcome::NotFound, true);
+        return Ok((Outcome::NotFound, true));
     };
     if matches!(a.life, Life::Unconfirmed | Life::Starting) {
-        return (Outcome::Unconfirmed, true);
+        return Ok((Outcome::Unconfirmed, true));
     }
     let Some(pid) = a.pid else {
-        return (Outcome::AlreadyFinished, true);
+        return Ok((Outcome::AlreadyFinished, true));
     };
-    let procs = tree::snapshot();
+    // With no listing every check below reads "nothing runs", which would answer
+    // already_finished while the agent still runs. A real listing holds the node itself, so an
+    // empty one failed too.
+    let procs = listed().filter(|p| !p.is_empty()).ok_or(UNLISTED)?;
     if a.life == Life::Running && a.leads(&procs) {
-        return (Outcome::Cancelled, tree::end(pid, Some(a.tag()), grace));
+        return Ok((Outcome::Cancelled, tree::end(pid, Some(a.tag()), grace)));
     }
     // The kernel never gives out a pid still in use as a session's id, so while anything of
     // the session runs it is still this agent's; a pid given out since is told by its start.
@@ -721,5 +752,5 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
     } else {
         true
     };
-    (Outcome::AlreadyFinished, ended)
+    Ok((Outcome::AlreadyFinished, ended))
 }

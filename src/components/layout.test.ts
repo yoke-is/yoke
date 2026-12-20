@@ -6,6 +6,7 @@ const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name:
 let bots: Record<string, string> = {};
 let chatList: unknown = { state: "ready", chats: [] };
 let hired: unknown = { state: "hired" };
+let nodeStopped = "cancelled";
 let started: unknown = null;
 let aliasFails = "";
 /** What `setup_install` fails with, if anything. */
@@ -55,7 +56,7 @@ const call = vi.fn(async (cmd: string, a?: Record<string, string>) => {
   }
   if (cmd === "agent_models") return modelOffer;
   if (cmd === "node_agent_start") return "a-1";
-  if (cmd === "node_agent_stop") return "cancelled";
+  if (cmd === "node_agent_stop") return nodeStopped;
   if (cmd === "agent_hire") {
     if (hired instanceof Error) throw { kind: "failed", message: hired.message };
     return hired;
@@ -111,6 +112,7 @@ beforeEach(() => {
   setupGate = null;
   chatList = { state: "ready", chats: [] };
   hired = { state: "hired" };
+  nodeStopped = "cancelled";
   app.state.status = new Map();
   const saved = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v), removeItem: (k: string) => saved.delete(k) });
@@ -664,10 +666,36 @@ describe("toolbar", () => {
     withText(bar, "Add agents")!.click();
     const { dialogOverlay } = await import("./dialogs");
     const d = dialogOverlay()!;
+    d.querySelector<HTMLElement>(".where-here")!.click();
     if (chats) d.querySelector<HTMLElement>(".type-tile.type-plow")!.click();
     await flush();
     return { bar, d, dialogOverlay };
   };
+
+  it("opens on where agents run: this Mac's list, or a worker Mac's setup in Settings", async () => {
+    const bar = (await import("./toolbar")).toolbar();
+    withText(bar, "Add agents")!.click();
+    const { dialogOverlay } = await import("./dialogs");
+    const d = dialogOverlay()!;
+    const where = d.querySelector<HTMLElement>('[role="group"][aria-label="Where agents run"]')!;
+    const boxes = [...where.querySelectorAll<HTMLButtonElement>("button")];
+    expect(boxes.map((b) => [b.className.includes("where-worker"), b.querySelector(".label")!.textContent])).toEqual([[false, "On this Mac"], [true, "+ Add a worker Mac"]]);
+    const list = d.querySelector<HTMLElement>(".add-agent")!;
+    expect([where.hidden, list.hidden]).toEqual([false, true]);
+    boxes[0].click();
+    expect([where.hidden, list.hidden]).toEqual([true, false]);
+    d.querySelector<HTMLElement>(".dialog-x")!.click();
+
+    withText(bar, "Add agents")!.click();
+    vi.mocked(app.setMode).mockClear();
+    dialogOverlay()!.querySelector<HTMLElement>(".where-worker")!.click();
+    expect(dialogOverlay()).toBeNull();
+    expect(app.setMode).toHaveBeenLastCalledWith({ kind: "settings" });
+    const { macsSection } = await import("./macsSection");
+    const macs = macsSection((async () => []) as never);
+    expect(macs.element.querySelector<HTMLElement>("#mac-setup")!.hidden).toBe(false);
+    macs.stop();
+  });
 
   it("opens on a tile per kind of agent, with the chat picker under Advanced", async () => {
     const { d } = await openAddAgent(false);
@@ -915,6 +943,24 @@ describe("toolbar", () => {
       d.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
       await vi.waitFor(() => expect(call).toHaveBeenCalledWith("node_agent_stop", { id: "p", agent: "a-1" }));
       await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("Stopped Atlas and everything it started."));
+    } finally {
+      d.remove();
+    }
+  });
+
+  it("doesn't call a node agent the node has no record of finished when Stop it ends nothing", async () => {
+    nodeStopped = "not_found";
+    const { d } = await openAddAgent();
+    document.body.append(d);
+    try {
+      withText(d, "Claude")!.click();
+      const node = d.querySelector<HTMLInputElement>(".hire-node input")!;
+      node.checked = true;
+      node.dispatchEvent(new Event("change"));
+      withText(d, "Add")!.click();
+      await vi.waitFor(() => expect(d.querySelector(".node-agent-stop")).not.toBeNull());
+      d.querySelector<HTMLButtonElement>(".node-agent-stop")!.click();
+      await vi.waitFor(() => expect(d.querySelector(".hire-status")!.textContent).toBe("This Mac's node has no record of Atlas, so this Stop ended nothing and Atlas may still run."));
     } finally {
       d.remove();
     }
