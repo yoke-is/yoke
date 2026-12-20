@@ -380,7 +380,7 @@ export async function addProject(f: { name: string; folder: string; host: string
     void noteLatest(p.id);
     return null;
   } catch (e) {
-    if (!shown()) toast(`Couldn't add ${f.name}: ${plainWords(call, e, { from: "that Mac", failed: "Yoke couldn't set it up." })}`);
+    if (!shown()) toast(`Couldn't add ${f.name}: ${plainWords(call, e, { from: "that Mac", failed: "Yoke couldn't set it up.", unconfirmed: "Add it again and stay on the form to see how to fix that." })}`);
     return e as UiError;
   } finally {
     adding = false;

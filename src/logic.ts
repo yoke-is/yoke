@@ -1,6 +1,7 @@
 // Pure UI logic (no DOM, no Tauri) so it can be unit-tested.
 import type { Level } from "./agentAutonomyLogic";
 import type { AgentOwner } from "./ownerLogic";
+import { browserGuest } from "./platform";
 
 export interface KitchenRef {
   host: string;
@@ -158,22 +159,25 @@ function ownWords(e: UiError): string | null {
   return /^[^\n]*[.!?]$/.test(said) && !TOOL_TEXT.test(said) ? said : null;
 }
 
-/** What didn't answer (`from`), and what to say when there are no better words (`failed`). */
+/** What didn't answer (`from`), what to say when there are no better words (`failed`), and where the
+ *  steps are for a Mac whose identity nobody has confirmed (`unconfirmed`), which a retry never fixes. */
 export interface Refusal {
   from?: string;
   failed?: string;
+  unconfirmed?: string;
 }
 
 /** Why something didn't happen, in plain words with the next step, for a toast, usually after
  *  "Couldn't change task-x: ". Words Yoke wrote for the person are shown as they are; a tool's
  *  own text (a command name, "database is locked") never is. */
-export function refusalWords(e: UiError, { from = "the task list", failed = `${from} didn't take it.` }: Refusal = {}): string {
+export function refusalWords(e: UiError, { from = "the task list", failed = `${from} didn't take it.`, unconfirmed = "The Agents panel in Chat shows how to fix that." }: Refusal = {}): string {
   if (e.kind === "timeout") return `${from} didn't answer in time. Try again in a moment.`;
+  if (e.kind === "unreachable" && e.message.includes("couldn't confirm that the Mac answering")) return `Yoke couldn't confirm it's the right Mac. ${unconfirmed}`;
   if (e.kind === "unreachable") return `couldn't reach ${from}. Try again once it's reachable.`;
   const own = ownWords(e);
   if (own !== null) return own;
   if (/\b(locked|busy)\b/i.test(e.message)) return `${from} is busy with another change. Try again in a moment.`;
-  return `${failed} Try again, and use Report a problem if it keeps happening.`;
+  return `${failed} Try again${browserGuest ? "" : ", and use Report a problem if it keeps happening"}.`;
 }
 
 /** `refusalWords` for a caught error; text it leaves out goes to the app's log through `call`. */

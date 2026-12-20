@@ -9,6 +9,9 @@ import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { plainWords } from "./logic";
 
+const platform = vi.hoisted(() => ({ browserGuest: false }));
+vi.mock("./platform", () => ({ get browserGuest() { return platform.browserGuest; } }));
+
 const AGAIN = "Try again, and use Report a problem if it keeps happening.";
 const SAVE = { from: "Yoke", failed: "something went wrong." };
 
@@ -23,6 +26,7 @@ describe("plainWords", () => {
     [{ kind: "store", message: "settings: Permission denied (os error 13)" }, `something went wrong. ${AGAIN}`],
     [{ kind: "failed", message: "command failed: Remote project was not added: the connection check failed on mini: Permission denied, please try again." }, `something went wrong. ${AGAIN}`],
     [{ kind: "unreachable", message: "can't reach mini: ssh: connection refused" }, "couldn't reach Yoke. Try again once it's reachable."],
+    [{ kind: "unreachable", message: "can't reach imac: Yoke couldn't confirm that the Mac answering is the one this Mac knows as imac. If it is, connect once in Terminal with `ssh imac` and accept its key, then try again." }, "Yoke couldn't confirm it's the right Mac. The Agents panel in Chat shows how to fix that."],
     [new TypeError("Importing a module script failed."), `something went wrong. ${AGAIN}`],
   ])("keeps a tool's text out of the toast and in the log: %o", (e, words) => {
     const kind = e instanceof Error ? "failed" : e.kind;
@@ -39,6 +43,11 @@ describe("plainWords", () => {
     [new Error("This browser no longer has the key to this project. Ask the host for a new link."), "This browser no longer has the key to this project. Ask the host for a new link."],
   ])("keeps the words Yoke wrote for the person: %o", (e, words) => {
     expect(said(e)).toEqual({ words, logged: [] });
+  });
+
+  it("doesn't send a browser guest to Report a problem, which the browser can't send", () => {
+    platform.browserGuest = true;
+    try { expect(said({ kind: "failed", message: "x" }).words).toBe("something went wrong. Try again."); } finally { platform.browserGuest = false; }
   });
 
   it("still gives words when the log can't be written", async () => {
