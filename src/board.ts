@@ -1920,9 +1920,12 @@ class Board {
   /** Undo of a reorder: each epic still at the rank the move gave it goes back to the one it had. */
   private async undoRerank(writes: RankWrite[], before: Map<string, number | null>) {
     this.render();
-    // A later move still being stored changes ranks too: read once it has settled.
-    await this.rankQueue;
-    const byId = await this.fresh();
+    // A later move changes ranks too: read once it is stored, and again if one was made meanwhile.
+    let seen: Promise<unknown>, byId: Map<string, Bead> | null;
+    do {
+      await (seen = this.rankQueue);
+      byId = await this.fresh();
+    } while (seen !== this.rankQueue);
     if (!byId) return this.toast("Couldn't read the board, so the epics' order was left as it is.");
     const back = writes.filter((w) => byId.get(w.id)?.rank === w.rank);
     if (back.length && !(await this.writeRanks(undoRankWrites(back, before)))) return;

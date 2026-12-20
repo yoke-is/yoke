@@ -168,11 +168,13 @@ describe("epic rank", () => {
   const setup = (all: Bead[], room = false) => {
     const store = all.map((b) => ({ ...b }));
     const writes: { bead: string; rank: number | null }[] = [];
-    const ctl = { failList: false };
+    const ctl: { failList: boolean; hold?: Promise<void> } = { failList: false };
     const call = vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "beads_list") {
         if (ctl.failList) throw { kind: "failed", message: "bd list: locked" };
-        return store.map((b) => ({ ...b }));
+        const now = store.map((b) => ({ ...b }));
+        if (ctl.hold) await ctl.hold;
+        return now;
       }
       if (cmd === "bead_write") {
         const w = args!.write as { kind: string; rank: number | null };
@@ -230,7 +232,7 @@ describe("epic rank", () => {
   /** Moves e-c to the top of three ranked epics; the toast's Undo is then on offer. */
   async function movedToTop() {
     const b = setup([epic("e-a", 1), epic("e-b", 2), epic("e-c", 3)]);
-    await vi.waitFor(() => expect(order(b.el)).toHaveLength(3));
+    await vi.waitFor(() => expect(order(b.el)).toEqual(["#1 e-a", "#2 e-b", "#3 e-c"]));
     b.el.querySelector<HTMLElement>('[data-epic="e-c"] .rank')!.click();
     b.el.querySelector<HTMLElement>(".rank-menu button")!.click();
     await vi.waitFor(() => expect(b.el.querySelector(".board-toast")?.textContent).toContain("to #1"));
@@ -244,9 +246,12 @@ describe("epic rank", () => {
     // Someone else ranks e-b before Undo.
     store.find((b) => b.id === "e-b")!.rank = 9;
     undo();
-    await vi.waitFor(() => expect(toast()).toContain("Put back the rank of 2 epics. 1 changed since the move and was left as it is."));
-    expect(writes).toEqual([{ bead: "e-c", rank: 3 }, { bead: "e-a", rank: 1 }]);
+    // The fake bd answers at once, so every write has landed a turn after the first two.
+    await vi.waitFor(() => expect(writes.length).toBeGreaterThan(1));
+    await new Promise((r) => setTimeout(r));
     expect(store.map((b) => b.rank)).toEqual([1, 9, 3]);
+    expect(writes).toEqual([{ bead: "e-c", rank: 3 }, { bead: "e-a", rank: 1 }]);
+    await vi.waitFor(() => expect(toast()).toContain("Put back the rank of 2 epics. 1 changed since the move and was left as it is."));
   });
 
   it("Undo writes nothing when every rank changed since the move", async () => {
@@ -267,6 +272,27 @@ describe("epic rank", () => {
     await vi.waitFor(() => expect(toast()).toContain("Put back no ranks. 3 changed since the move"));
     expect(writes).toEqual([{ bead: "e-b", rank: 1 }, { bead: "e-c", rank: 2 }, { bead: "e-a", rank: 3 }]);
     expect(store.map((b) => b.rank)).toEqual([3, 1, 2]);
+  });
+
+  it.each([
+    { again: "works", says: "Put back no ranks. 3 changed since the move and were left as they are." },
+    { again: "fails", says: "Couldn't read the board, so the epics' order was left as it is." },
+  ])("Undo leaves a move made while it was reading, when reading again $again", async ({ again, says }) => {
+    const { el, ctl, store, writes, undo, toast } = await movedToTop();
+    let release!: () => void;
+    ctl.hold = new Promise((r) => { release = r; });
+    undo();
+    // Undo's read has the ranks from before this move, and hasn't come back yet.
+    await new Promise((r) => setTimeout(r));
+    el.querySelector<HTMLElement>('[data-epic="e-b"] .rank')!.click();
+    el.querySelector<HTMLElement>(".rank-menu button")!.click();
+    await vi.waitFor(() => expect(toast()).toContain("Moved “Epic e-b” to #1."));
+    ctl.failList = again === "fails";
+    release();
+    await new Promise((r) => setTimeout(r));
+    expect(store.map((b) => b.rank)).toEqual([3, 1, 2]);
+    expect(writes).toEqual([{ bead: "e-b", rank: 1 }, { bead: "e-c", rank: 2 }, { bead: "e-a", rank: 3 }]);
+    await vi.waitFor(() => expect(toast()).toContain(says));
   });
 
   it("Undo writes nothing when the board can't be read again", async () => {
