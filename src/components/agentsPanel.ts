@@ -29,7 +29,7 @@ import { nodeAgents } from "./nodeAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
-import { tipAgents } from "../agentPrompts";
+import { atTip } from "../agentPrompts";
 import type { LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
 import { openAutonomy, openInstructions, openSessionSetup } from "./dialogs";
@@ -241,7 +241,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
   const doing = guest ? guestWorkingLine(a, bead ? beadTitle(beadProject, bead) : undefined) : named ? ticketWords(first!, bead!) : workingLine(a, tickets);
-  const tip = tipAgents(p).includes(a.name);
+  const tip = atTip(p, a.name);
   const held = heldLine(a, tip);
   const line = held || (previewing ? "" : doing);
   const open = liveCook();

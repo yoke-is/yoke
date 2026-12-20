@@ -336,7 +336,7 @@ export function heldTone(a: Pick<AgentState, "state" | "blocked">, tip: boolean)
   return tip && tone === "blocked" ? "problem" : tone;
 }
 
-const atTip = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts) => heldTone(a, !!task.tip) !== agentTone(a);
+const tipHeld = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts) => !!task.tip && agentTone(a) === "blocked";
 const ownColor = (a: Pick<AgentState, "state" | "blocked">, task: TaskFacts): LightColor => toneColor(heldTone(a, !!task.tip));
 
 /**
@@ -356,7 +356,7 @@ export function agentColor(a: Pick<AgentState, "state" | "blocked">, task: TaskF
 /** The mark's tooltip words: the agent's state, and why its task colours it when that does. */
 export function colorWhy(a: AgentState, task: TaskFacts = {}): string {
   const own = ownColor(a, task);
-  const word = atTip(a, task) ? "at an optional tip" : stateWord(a);
+  const word = tipHeld(a, task) ? "at an optional tip" : stateWord(a);
   if (own !== "red" && task.asked) return `${word}, waiting on your answer`;
   if (own !== "red" && task.needsYou) return `${word}, its task needs you`;
   if (own !== "red" && own !== "amber" && task.column === "blocked") return `${word}, its task is blocked`;

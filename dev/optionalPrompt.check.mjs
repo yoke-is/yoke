@@ -36,7 +36,7 @@ try {
     assert.ok(light.endsWith('; 1 agent is at an optional tip'), `the light says where the agent is held: ${light}`);
     // The Agents panel reads the tip the same way: each row at it (this Mac's and the other Mac's
     // Concierge) is amber with the light's words, not 'blocked', and no count says it needs you:
-    // every 'needs you' counted is a row whose own task or question needs the person.
+    // the 'needs you' counted over the people add up to the red rows alone.
     const panel = page.locator('aside.panel');
     const tipRows = panel.locator('li.agent', { has: page.locator('[title$="at an optional tip"]') });
     await tipRows.first().waitFor();
@@ -46,8 +46,8 @@ try {
     assert.deepEqual([...new Set(await tipRows.locator('.now').allTextContents())], ['At an optional tip'], 'the row says where it is held');
     const counted = await panel.locator('li.owner-head .agent-counts').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label') ?? ''));
     const needYou = counted.reduce((n, c) => n + Number(/(\d+) needs? you/.exec(c)?.[1] ?? 0), 0);
-    const askRows = await panel.locator('li.agent.mark-red').filter({ has: page.locator('[title$="its task needs you"], [title$="waiting on your answer"]') }).count();
-    assert.equal(needYou, askRows, `only rows whose task or question needs the person count as needing you: ${JSON.stringify(counted)}`);
+    const redRows = await panel.locator('li.agent.mark-red:not(.mac-head)').count();
+    assert.equal(needYou, redRows, `only red rows, and so no row at the tip, count as needing you: ${JSON.stringify(counted)}`);
     await panel.screenshot({ path: `${out}/optional-tip-panel-${tag}.png` });
     await page.locator('.agent-offer button.offer-dismiss', { hasText: 'Not now' }).click();
     await page.locator('.agent-offer').waitFor({ state: 'detached' });
