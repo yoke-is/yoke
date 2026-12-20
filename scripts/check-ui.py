@@ -169,10 +169,11 @@ def compare(repo, command, base, **options):
             os.symlink(repo / "node_modules", Path(folder) / "node_modules")
         print(f"Before ({base}):", flush=True)
         before = check(repo, command, site=Path(folder), env={"SHOT_TAG": "before"}, **options)
-    # The before run's status says only that the check ran there: one that skips its asserts under
-    # SHOT_TAG=before exits 0 whatever the base does.
-    print(f"Check exited {after} on this checkout and {before} on {base}. A check that skips its asserts "
-          "when SHOT_TAG=before also exits 0 there, so read its before shots rather than that status.", flush=True)
+    print(f"Check exited {after} on this checkout and {before} on {base}", flush=True)
+    if before == 0:
+        # One that skips its asserts under SHOT_TAG=before exits 0 whatever the base does.
+        print("A check that skips its asserts when SHOT_TAG=before also exits 0 there, "
+              "so read its before shots rather than that status.", flush=True)
     return after
 
 

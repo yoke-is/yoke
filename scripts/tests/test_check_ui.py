@@ -318,11 +318,14 @@ server.serve_forever()
         code = ('import os,urllib.request; from pathlib import Path; tag=os.environ["SHOT_TAG"]; '
                 'Path(tag).write_bytes(urllib.request.urlopen(os.environ["YOKE_MOCK_URL"].replace("/dev/mock.html","/page.txt"),timeout=2).read()); '
                 'raise SystemExit(3 if tag == "before" else 0)')
-        with patch.object(ui.tempfile, "tempdir", scratch.name):
+        out = io.StringIO()
+        with patch.object(ui.tempfile, "tempdir", scratch.name), contextlib.redirect_stdout(out):
             result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
                                 server_command=self.command, startup_timeout=5)
         # The after run's status is the result: a before run may fail where the change is missing.
         self.assertEqual(result, 0)
+        self.assertIn("Check exited 0 on this checkout and 3 on HEAD\n", out.getvalue())
+        self.assertNotIn("skips its asserts", out.getvalue())
         self.assertEqual((self.repo / "after").read_text(), "new")
         self.assertEqual((self.repo / "before").read_text(), "old")
         self.assertEqual(list(Path(scratch.name).glob("check-ui-base-*")), [])
@@ -341,15 +344,16 @@ server.serve_forever()
         # A check that writes the tag it was given and skips its asserts on the before run.
         code = 'import os; from pathlib import Path; Path(os.environ["SHOT_TAG"]).touch()'
         out, err = io.StringIO(), io.StringIO()
-        with patch.dict(os.environ, {"SHOT_TAG": "after"}), patch.object(ui.tempfile, "tempdir", scratch.name), \
+        with patch.dict(os.environ, {"SHOT_TAG": "mine"}), patch.object(ui.tempfile, "tempdir", scratch.name), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             result = ui.compare(self.repo, [sys.executable, "-c", code], "HEAD", port=self.port,
                                 server_command=self.command, startup_timeout=5)
         self.assertEqual(result, 0)
-        self.assertTrue((self.repo / "before").exists(), "the base run gets SHOT_TAG=before, not the caller's")
-        self.assertIn("SHOT_TAG=after from your shell is ignored: --base names the runs after and before.", err.getvalue())
-        self.assertIn("Check exited 0 on this checkout and 0 on HEAD. A check that skips its asserts when "
-                      "SHOT_TAG=before also exits 0 there, so read its before shots rather than that status.",
+        self.assertEqual(sorted(p.name for p in self.repo.iterdir() if p.name in ("after", "before", "mine")),
+                         ["after", "before"], "each run gets its own tag, never the caller's")
+        self.assertIn("SHOT_TAG=mine from your shell is ignored: --base names the runs after and before.", err.getvalue())
+        self.assertIn("Check exited 0 on this checkout and 0 on HEAD\nA check that skips its asserts when "
+                      "SHOT_TAG=before also exits 0 there, so read its before shots rather than that status.\n",
                       out.getvalue())
         self.assert_server_gone()
 
