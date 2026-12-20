@@ -29,6 +29,7 @@ npm ci
 npm test               # vitest inside the Workers runtime (Miniflare)
 npm run typecheck
 npm run test:workerd   # the project server on plain workerd, with its data in a folder
+npm run test:node      # the Mac's real node against that server (a Mac with Rust; not run in CI)
 npm run deploy:staging # https://relay-staging.yoke.is; never yoke.is itself
 npm run deploy:production              # yoke.is/api/rooms*, /api/projects*, /api/nodes*, /api/orgs/*, /api/memory/*, /api/speech/*, /api/account,
                                        # /api/account/photo, /api/account/projects, /api/credits*, /api/health, /s/*, /sign-in*, /sign-up*,
@@ -522,7 +523,8 @@ or null when they are no longer let in. What the server does by itself has `by` 
 `GET /api/projects` (no room id) is the caller's own list, `{projects, invites}`. `projects`: each project they made or
 are in, `{project, name, role, admitted, host}`, `name` null until an Owner names it and `host` the creator's name.
 A project that hasn't moved here is in it too, with `onServer: false`, once its creator's app has connected to its room
-or someone is in it (a room kept only for a project's shared links is not); its name stays on the Mac, so `name` is null.
+or someone is in it (a room kept only for a project's shared links is not). Its `name` is the one the creator's app sets with
+`PATCH /api/projects/<room>/name` once its room is connected, and again after a rename; null until then.
 `invites`: each server project an address of theirs is invited to and they haven't joined, the same without `admitted`.
 `incomplete: true` means a room couldn't answer just now, so one may be missing.
 

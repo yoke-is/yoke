@@ -49,12 +49,12 @@ describe("reactions in the chat", () => {
   });
 
   it("says in a toast when a reaction couldn't be saved, leaving a failed send's error", async () => {
-    app.call.mockImplementation(async (cmd: unknown) => { if (cmd === "chat_react") throw { kind: "io", message: "disk full" }; return []; });
+    app.call.mockImplementation(async (cmd: unknown) => { if (cmd === "chat_react") throw { kind: "store", message: "settings: No space left on device (os error 28)" }; return []; });
     const { chat } = await import("../chat");
     const el = await view();
     chat.sendError.set("p", "couldn't send: offline");
     el.querySelector<HTMLButtonElement>('[data-msg="m1#0"] .reaction-chip')!.click();
-    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toBe("Couldn't save your reaction: disk full"));
+    await vi.waitFor(() => expect(document.querySelector(".toast")?.textContent).toBe("Couldn't save your reaction: something went wrong. Try again, and use Report a problem if it keeps happening."));
     expect(chat.sendError.get("p")).toBe("couldn't send: offline");
   });
 
