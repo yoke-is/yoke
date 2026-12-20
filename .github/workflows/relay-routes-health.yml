@@ -14,6 +14,10 @@ on:
     - cron: "41 15 * * *"
   workflow_dispatch:
 
+concurrency:
+  group: relay-routes-health
+  cancel-in-progress: false
+
 permissions:
   contents: read
   issues: write

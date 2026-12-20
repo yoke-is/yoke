@@ -39,10 +39,16 @@ describe("check", () => {
     ]);
   });
 
-  it("reads a dirty stamp's commit and says what it can't see", () => {
+  it("can't tell from a dirty stamp, even when the commit's routes match", () => {
     const r = check({ commit: `${SHA}-dirty` }, at({ [SHA]: toml("/a") }), toml("/a"));
-    expect(r.code).toBe(0);
-    expect(r.lines[0]).toBe(`The live relay was deployed from ${SHA} with uncommitted changes, which this can't see.`);
+    expect(r.code).toBe(2);
+    expect(r.lines[0]).toBe(`The live relay was deployed from ${SHA} with uncommitted changes, so its routes can't be told from that commit.`);
+  });
+
+  it("can't tell when the live commit's wrangler.toml lists no yoke.is routes", () => {
+    const r = check({ commit: SHA }, at({ [SHA]: 'name = "yoke-relay"\n' }), toml("/a"));
+    expect(r.code).toBe(2);
+    expect(r.lines[1]).toBe("Its routes can't be read: relay/wrangler.toml: no yoke.is routes in the format this gate reads");
   });
 
   it("can't tell when the live relay names no commit, or one this clone lacks", () => {

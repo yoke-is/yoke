@@ -8,8 +8,9 @@
 //
 //   node scripts/ci/relay-routes-live.mjs
 //
-// Exit 0 when they match, 1 when they differ, 2 when it can't tell (yoke.is didn't answer, the live
-// relay names no commit, or that commit isn't in this clone's history): an unknown is not a pass.
+// Only the route paths are compared. Exit 0 when they match, 1 when they differ, 2 when it can't tell
+// (yoke.is didn't answer, the live relay names no commit or one with uncommitted changes, or that
+// commit isn't in this clone's history or lists no routes): an unknown is not a pass.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -33,8 +34,15 @@ export function check(health, showAt, mainToml) {
   if (!/^[0-9a-f]{40}$/.test(sha)) return { code: 2, lines: [`${HEALTH_URL} names "${stamp}", not a commit.`] };
   const liveToml = showAt(sha);
   if (liveToml == null) return { code: 2, lines: [`The live relay was deployed from ${sha}, which isn't in this clone's history (fetch it, or it was never pushed).`] };
-  const lines = [`The live relay was deployed from ${sha}${stamp !== sha ? " with uncommitted changes, which this can't see" : ""}.`];
-  const { added, removed } = routeDrift(liveToml, mainToml);
+  if (stamp !== sha) return { code: 2, lines: [`The live relay was deployed from ${sha} with uncommitted changes, so its routes can't be told from that commit.`] };
+  const lines = [`The live relay was deployed from ${sha}.`];
+  let drift;
+  try {
+    drift = routeDrift(liveToml, mainToml);
+  } catch (e) {
+    return { code: 2, lines: [...lines, `Its routes can't be read: ${e.message}`] };
+  }
+  const { added, removed } = drift;
   if (!added.length && !removed.length) return { code: 0, lines: [...lines, "Its yoke.is routes match relay/wrangler.toml."] };
   if (added.length) lines.push(`Listed in relay/wrangler.toml but not live yet: ${added.join(", ")}`);
   if (removed.length) lines.push(`Removed from relay/wrangler.toml but still live: ${removed.join(", ")}`);
