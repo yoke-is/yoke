@@ -205,7 +205,8 @@ const LIBRARY: &str =
 /// The retro line for a project with Keep improving on.
 const IMPROVING: &str = "- Keep improving is on for this project. End every ticket you give a cook
   (except the improver's) by asking for a short retro: what would have made the
-  work faster, safer or clearer. The cook searches first (bd search), then files
+  work faster, safer or clearer. The cook searches first, by title (bd search TEXT)
+  and by description (bd list --desc-contains TEXT), then files
   each actionable lesson as a bead labeled retro (bd create -l retro), or
   comments on the open bead it matches. The improver cook works those beads, so
   the work order leaves them out. Keep a cook named improver in this project's
@@ -1296,6 +1297,16 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_settles_every_message_that_asked_it() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        // Two needs-answer messages carried one choice; resolving only the first left the other
+        // still waiting, and the person answered the same choice again.
+        assert!(t.contains(
+            "so it stops waiting.\n  If several of your messages asked it, put one such line for each of their ids."
+        ));
+    }
+
+    #[test]
     fn a_request_to_the_person_is_labelled_and_the_label_goes_when_work_resumes() {
         let t = render("01J", "P", &host("Pat"), "x");
         // The Board reads needs-you as "waiting on the person", whatever the status says.
@@ -1789,7 +1800,11 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
     #[test]
     fn asks_to_search_before_filing() {
         let t = render("01J", "P", &host("Pat"), "x");
-        assert!(t.contains("Search first (bd search) and comment on a matching open bead"));
+        let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        // bd search reads titles only: a match in a description needs bd list --desc-contains.
+        assert!(t.contains(
+            "Search first, by title (bd search TEXT) and by description (bd list --desc-contains TEXT), and comment on a matching open bead"
+        ));
     }
 
     #[test]
@@ -1927,6 +1942,13 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         );
         assert!(on.contains("- Keep improving is on for this project."));
         assert!(on.contains("bd create -l retro"));
+        assert!(
+            on.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains("by title (bd search TEXT) and by description (bd list --desc-contains TEXT), then files"),
+            "bd search reads titles only"
+        );
         assert!(
             on.contains("(except the improver's)"),
             "its own work can't feed itself"
