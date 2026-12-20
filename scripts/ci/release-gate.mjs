@@ -51,24 +51,28 @@ export const FEATURES_PATHS = ["public/features.html", "public/features.css", "p
 // An entry is found by an id starting with its commit's short sha. The page as fetched must have
 // at least one, so a markup change on yoke.is fails as that, rather than as every commit missing.
 const entryId = (short) => `id="${short}`;
-export function checkChangelogPage(html) {
-  if (!/id="[0-9a-f]{7}(?:[0-9a-f]{33})?["-]/.test(html)) throw new Error("yoke.is/changelog: no entries in the format this gate reads (an id starting with a commit's short sha)");
+const ENTRY_ID = /(?<![\w-])id="([0-9a-f]{7}(?:[0-9a-f]{33})?(?:-[^"]*)?)"/g;
+const entryIds = (html) => [...html.matchAll(ENTRY_ID)].map((m) => m[1]);
+export function checkChangelogPage(html, where = "yoke.is/changelog") {
+  if (!entryIds(html).length) throw new Error(`${where}: no entries in the format this gate reads (an id starting with a commit's short sha)`);
   return html;
 }
 
 // yoke.is/changelog shows 50 entries a page, newest first, at /changelog?page=N, and a page past the
 // last shows the last one again. An entry on a later page is still an entry, so every page is read,
 // or a user-visible commit whose entry moved there reads as judged not user-facing. Reading stops at
-// the first page with no entry the earlier ones lacked (past the end, empty, or redirected back to
-// one already read), so it needs no link to the next page.
+// the first page whose entries were all on earlier pages (the repeat past the end, or a redirect back
+// to one already read), so it needs no link to the next page. Every page must hold entries, and a page
+// that doesn't answer 200 stops the gate: were the site to answer 404 past its end, the gate would
+// stop on every release until this is changed, rather than read fewer pages than there are.
 export async function readChangelog(get, maxPages = 200) {
   const pages = [], seen = new Set();
   for (let n = 1; n <= maxPages; n++) {
     const path = n === 1 ? "/changelog" : `/changelog?page=${n}`;
     const { status, body } = await get(path);
     if (status !== 200) throw new Error(`https://yoke.is${path}: HTTP ${status}`);
-    const ids = (n === 1 ? checkChangelogPage(body) : body).match(/id="[0-9a-f]{7}[^"]*"/g) ?? [];
-    if (n > 1 && ids.every((id) => seen.has(id))) return pages.join("\n");
+    const ids = entryIds(checkChangelogPage(body, `https://yoke.is${path}`));
+    if (ids.every((id) => seen.has(id))) return pages.join("\n");
     for (const id of ids) seen.add(id);
     pages.push(body);
   }

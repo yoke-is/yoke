@@ -163,18 +163,23 @@ describe("readChangelog", () => {
     expect(r.report).not.toContain("Judged not user-facing");
   });
 
-  it("ends at a page with no entries, or one sent back to a page already read", async () => {
-    const empty = site(three, () => ({ status: 200, body: "<p>No entries.</p>" }));
-    await readChangelog(empty.get);
-    expect(empty.asked.at(-1)).toBe("/changelog?page=4");
+  it("ends at a page sent back to one already read, and reads on past a page with one entry seen before", async () => {
     const back = site(three, () => ({ status: 200, body: three["/changelog"] }));
     await readChangelog(back.get);
     expect(back.asked.at(-1)).toBe("/changelog?page=4");
+    // An entry that moved down a page while it was read shows on two pages; the new one beside it counts.
+    const mixed = site({ "/changelog": page(e, f), "/changelog?page=2": page(f, fix.sha) }, () => ({ status: 200, body: page(fix.sha) }));
+    const html = await readChangelog(mixed.get);
+    expect(mixed.asked).toEqual(["/changelog", "/changelog?page=2", "/changelog?page=3"]);
+    expect(html).toContain(`id="${fix.sha.slice(0, 7)}`);
   });
 
   it("refuses a page that doesn't answer or can't be read, and a list that never ends", async () => {
     await expect(readChangelog(site({ "/changelog": page(feat.sha) }).get)).rejects.toThrow("https://yoke.is/changelog?page=2: HTTP 404");
     await expect(readChangelog(site({ "/changelog": "<p>No entries yet.</p>" }).get)).rejects.toThrow(/format this gate reads/);
+    // A later page without entries (an error or challenge page served with 200) is not the end.
+    const challenge = site(three, () => ({ status: 200, body: '<p>Checking your browser</p><div data-id="aaaaaaa-x">' }));
+    await expect(readChangelog(challenge.get)).rejects.toThrow("https://yoke.is/changelog?page=4: no entries in the format this gate reads");
     const endless = async (path) => ({ status: 200, body: page((Number(path.split("=")[1] ?? 1)).toString(16).padEnd(40, "0")) });
     await expect(readChangelog(endless, 3)).rejects.toThrow("https://yoke.is/changelog: more than 3 pages");
   });
