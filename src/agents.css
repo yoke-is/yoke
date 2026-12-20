@@ -222,3 +222,4 @@
 .node-life { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--idle); }
 .node-life.green { background: var(--ok); }
 .node-life.amber { background: var(--warn); }
+/* A Front desk an earlier version saved: where the chat goes, and the way back to the Concierge. */

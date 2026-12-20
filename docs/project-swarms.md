@@ -12,6 +12,10 @@ The old sharing offer is removed. Automatic separation is logged with Undo, whic
 
 Stop retains prior swarm references from routing repair history for projects that still exist, so changing a folder does not hide its previous swarm.
 
+## Concierge
+
+A person's chat in a project goes to its project lead, the Concierge, whose row in the Agents panel is labelled concierge. The host can rename it from that row. A Front desk agent chosen in an earlier version no longer takes any chat.
+
 ## Researchers
 
 While a project's lead is busy, a message from you that names no agent goes to an idle agent with the researcher role in that project, one not given a message in the last minute. It answers the message itself, and Yoke tells the lead who answered. An invited person's message stays with the lead. Reports, reply checks, work-order sweeps and lead timers stay with the lead.

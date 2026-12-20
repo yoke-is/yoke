@@ -180,6 +180,21 @@ describe("on a real checkout", () => {
     expect(stdout).toContain("Rust modules: 0 of");
   });
 
+  it("counts a merge of main that isn't committed yet as main's, not the branch's", () => {
+    const dir = checkout();
+    write(dir, { "src/shop.ts": "export const shop = 2;" });
+    git(dir, "commit", "-q", "-am", "shop");
+    git(dir, "switch", "-q", "main");
+    write(dir, { "src/pill.ts": "export const pill = 2;" });
+    git(dir, "commit", "-q", "-am", "main moves on");
+    git(dir, "switch", "-q", "work");
+    git(dir, "merge", "-q", "--no-commit", "--no-ff", "main");
+    const { stdout, status } = list(dir);
+    expect(status).toBe(0);
+    expect(stdout).toContain("1 file changed since main");
+    expect(stdout).toMatch(/UI test files: 2 of \d+: src\/colors\.test\.ts src\/shop\.test\.ts$/m);
+  });
+
   it("runs what it picked, and fails by name when a part fails or can't run", () => {
     const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\nexit "${CARGO_STATUS:-0}"\n' });
     const run = (env = {}) => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv(env) });
