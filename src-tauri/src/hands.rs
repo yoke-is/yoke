@@ -899,6 +899,28 @@ struct Settled {
     urgent: bool,
 }
 
+/// Whether the Board files a comment in the audit log, by the same rule (`splitComments` in
+/// `src/boardLogic.ts`): it starts with "Log:" and asks nothing.
+fn is_log_note(text: &str) -> bool {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static LOG: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^\s*log[ \t]*:").expect("valid"));
+    static ASKS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)unblock\s*:|\?").expect("valid"));
+    LOG.is_match(text) && !ASKS.is_match(text)
+}
+
+/// What a task's review reads, and so what asks for a new one when it changes. Audit-log notes
+/// and `updated_at`, which moves with a claim or a status, leave the ask as it was.
+fn task_candidate(detail: &crate::beads::BeadDetail) -> String {
+    let comments: Vec<_> = (detail.comments.iter())
+        .filter(|c| !is_log_note(&c.text))
+        .collect();
+    let labels: BTreeSet<_> = detail.bead.labels.iter().collect();
+    serde_json::json!({"title":detail.bead.title,"description":detail.bead.description,"labels":labels,"comments":comments}).to_string()
+}
+
 /// Labelled tasks are candidates, not proof that a person must act. Their latest
 /// instructions pass through the same policy review as a reply before collection.
 pub(crate) fn sync_tasks(bridge: &KitchenBridge, allowed: &impl Fn() -> bool) -> Result<Snapshot> {
@@ -1036,7 +1058,7 @@ fn sync_tasks_at(
                     continue;
                 }
             };
-            let candidate = serde_json::json!({"title":detail.bead.title,"description":detail.bead.description,"updated_at":detail.bead.updated_at,"comments":detail.comments}).to_string();
+            let candidate = task_candidate(&detail);
             let hash = crate::reply_review::key(&project.id, &source, &candidate, &policy);
             // Asked before the review is read: a verdict, once written, stays, so this outcome
             // is the verdict's even if a late one lands while the review is read.
@@ -1547,6 +1569,72 @@ mod task_intake_tests {
         list("2026-12-17T00:00:00Z", 2);
         sync_tasks_at(&rig.bridge, &|| true, now + Duration::from_secs(366)).unwrap();
         assert_eq!(reads(), 6, "a changed task is read");
+    }
+
+    #[test]
+    fn only_a_changed_ask_sends_a_reviewed_task_for_review_again() {
+        let _sweep = lock_task_sweeps();
+        let (rig, _) = sign_in_task();
+        rig.kitchen_cases("  show) cat \"$(dirname \"$0\")/bead.json\" ;;\n  comments) cat \"$(dirname \"$0\")/comments.json\" ;;");
+        let task = |updated: &str, labels: &[&str], comments: &[&str]| {
+            let task = serde_json::json!([{"id":"yoke-human","title":"Finish sign-in","status":"blocked","issue_type":"task","labels":labels,"updated_at":updated,"comment_count":comments.len()}]).to_string();
+            fs::write(rig.dir.path().join("list.json"), &task).unwrap();
+            fs::write(rig.dir.path().join("bead.json"), &task).unwrap();
+            let comments: Vec<_> = (comments.iter())
+                .map(|text| serde_json::json!({"author":"cook","text":text}))
+                .collect();
+            fs::write(
+                rig.dir.path().join("comments.json"),
+                serde_json::json!(comments).to_string(),
+            )
+            .unwrap();
+        };
+        let reviews = || {
+            (rig.calls().iter())
+                .filter(|call| call.first().is_some_and(|arg| arg == "ticket"))
+                .count()
+        };
+        let start = Instant::now();
+        let sweep = |minute: u64| {
+            sync_tasks_at(
+                &rig.bridge,
+                &|| true,
+                start + Duration::from_secs(61 * minute),
+            )
+            .unwrap()
+        };
+        let ask = "Unblock: Open Accounts and finish browser sign-in.";
+        task("2026-12-16T00:00:00Z", &["needs-you"], &[ask]);
+        sweep(0);
+        answer_task_review(
+            &rig,
+            serde_json::json!({"allow":true,"reason":"human-only","human_only":{"title":"Finish sign-in","steps":["Open Accounts and finish browser sign-in."]}}),
+        );
+        sweep(1);
+        assert_eq!(reviews(), 1);
+
+        let note = "Log: stale-claim triage, released the claim.";
+        task("2026-12-17T00:00:00Z", &["needs-you"], &[ask, note]);
+        let swept = sweep(2);
+        assert_eq!(reviews(), 1, "a log note and a released claim ask nothing");
+        assert!(swept.problem.is_none());
+        assert!(swept.items.len() == 1 && swept.items[0].active);
+
+        let changed = "Log: tried again. Unblock: Approve the sign-in on your phone.";
+        task(
+            "2026-12-17T00:00:00Z",
+            &["needs-you"],
+            &[ask, note, changed],
+        );
+        sweep(3);
+        assert_eq!(reviews(), 2, "a changed Unblock is reviewed");
+        task(
+            "2026-12-17T00:00:00Z",
+            &["needs-you", "discussion"],
+            &[ask, note, changed, note],
+        );
+        sweep(4);
+        assert_eq!(reviews(), 3, "a changed hold label is reviewed");
     }
 
     #[test]

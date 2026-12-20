@@ -10,7 +10,10 @@ Reply review identifies human-only requests against the current owner's autonomy
 policy. Its bound verdict may add `human_only: {title, steps}` and `urgent: true`.
 Replies to people you invited stay in their conversations. The periodic task
 sweep also reviews open `needs-you` tasks with current comments;
-a label alone does not establish that a person must act. Closed or unlabelled
+a label alone does not establish that a person must act. A task is reviewed
+again when its title, description, labels or comments change. Audit-log notes
+(comments that start with `Log:` and ask nothing) are left out of the review,
+so a new one doesn't repeat it, and neither does a changed status or claim. Closed or unlabelled
 tasks leave the active list on the next successful sweep. Incomplete scans show
 a status rather than treating the list as fully checked.
 
