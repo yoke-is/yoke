@@ -5,6 +5,11 @@
 // URL flags (`?a&b=2`). Several hide what a check may be looking for: read a flag's line before
 // adding it to a URL, and look here before adding a flag, so one name keeps one meaning.
 // mockFlags.test.ts fails when a flag is read but not listed, or listed but no longer read.
+// With no flag, the open project's thread holds no message (`.thread .msg[data-msg]` finds
+// none). For a check that needs one to select, quote or scroll, add a flag that puts some there:
+// `code` one Concierge post, `arci` and `reactions` two, `media` and `filed` four, `hooli` 17.
+// The thread is kept in localStorage, so a later load without the flag still shows them; use a
+// fresh browser context for each run.
 //   access=ROLE         a guest's role (mode=guest; default collaborator)
 //   accounts            Settings lists saved Claude and Codex accounts, with limit meters
 //   agentactivity       routine agent activity in chat, collapsible, plus a permission question
