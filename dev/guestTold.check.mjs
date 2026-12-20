@@ -38,7 +38,7 @@ try {
     await page.waitForFunction(() => Object.keys(localStorage).some((k) => k.startsWith('yoke.told.')));
     await page.evaluate((n) => window.__hostFrame(n), changes);
     await page.locator(view === 'board' ? '.notice' : '.toast').waitFor({ timeout: 10_000 });
-    assert.deepEqual(await inSight(), [view === 'board' ? 'notice' : 'toast'], `${view}: said once, in sight`);
+    assert.deepEqual(await inSight(), [view === 'board' ? 'notice notice-lines' : 'toast toast-lines'], `${view}: said once, in sight`);
     await page.screenshot({ path: `${out}/guest-told-${view}.png` });
     // The host's app sends the same changes with every list: they aren't told again.
     await page.evaluate(async () => (await import('/src/app.ts')).showNotice('Something else'));

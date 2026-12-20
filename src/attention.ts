@@ -184,11 +184,18 @@ export function tellAboutTask(thread: string, title: string, body: string) {
   void call("notify", { thread, title, body }).catch(() => {});
 }
 
+let said: string | null = null;
+/** The last task news said in the window: shown with its line breaks, one task to a line. */
+export function saidNews(): string | null {
+  return said;
+}
+
 function say(line: string) {
+  said = line;
   showNotice(line);
   // The Board keeps that line in sight, unless a narrow window has another pane over it. A long
   // chat has it far above what's on screen, and the other pages don't have it.
-  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line);
+  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line, { lines: true });
 }
 
 /** Yoke is in front again: say what only a banner told meanwhile, each once, one under another. */

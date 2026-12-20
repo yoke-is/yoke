@@ -39,6 +39,10 @@ try {
   if (tag === 'after') {
     const project = await page.evaluate(async () => { const { state } = await import('/src/app.ts'); return state.projects.find((p) => p.id === state.selected).name; });
     assert.equal(said, `Done: task-a1 Add agents opens on two boxes · ${project}\n2 tasks changed · ${project}:\nBlocked: task-c1 Sign the Mac build\nDone: task-b1 Worker setup: list Tailscale peers`);
+    // Task news keeps its line breaks; any other notice is shown as before.
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.toast, .notice')].map((e) => getComputedStyle(e).whiteSpace)), ['pre-line', 'pre-line']);
+    await page.evaluate(async () => (await import('/src/app.ts')).showNotice('One\ntwo'));
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.notice')).whiteSpace), 'normal');
     assert.deepEqual(errors, []);
   }
   console.log('ok');

@@ -145,6 +145,9 @@ impl Changes {
                 return false;
             }
             let b = by_id[c.id.as_str()];
+            if improvement_note(b) {
+                return false;
+            }
             c.title.clone_from(&b.title);
             c.tell = look.concerned(b, &by_id, self.asks.get(&c.id));
             !c.tell.is_empty()
@@ -458,6 +461,17 @@ mod tests {
             {"id": "r", "title": "Retro: x", "labels": ["retro"], "status": "closed"},
         ]));
         assert_eq!(done, [("t", State::Done)]);
+        let reopened = json!([
+            {"id": "t", "title": "Ship it", "status": "closed", "labels": ["retro"]},
+            {"id": "r", "title": "Retro: x", "labels": ["retro"]},
+        ]);
+        // One relabelled as a note after it was told leaves the list the guests get.
+        assert_eq!(host.look(&reopened), []);
+        let closed =
+            json!([{"id": "r", "title": "Retro: x", "labels": ["retro"], "status": "closed"}]);
+        let closed: Vec<Bead> = Vec::deserialize(&closed).unwrap();
+        // Nor are its comments read for asks.
+        assert_eq!(host.changes.due(&closed), Vec::<String>::new());
     }
 
     #[test]
