@@ -281,7 +281,7 @@ describe("a host's message to a lead that is mid-turn", () => {
     delete (app.state as Record<string, unknown>).statusReadAt;
   });
 
-  it("says at once that the lead has it and where it waits, until a turn starts on it", async () => {
+  it("says at once that the lead has it and how much waits behind its turn, until a turn starts on it", async () => {
     const { chat } = await import("../chat");
     const { chatView } = await import("./chatView");
     app.state.projects = [p];
@@ -296,9 +296,9 @@ describe("a host's message to a lead that is mid-turn", () => {
     // Read after the send: the swarm's count of tickets behind the lead's turn holds this one.
     readAt(now);
     app.state.status = lead("busy", 1);
-    expect(line()).toBe("Concierge has it, next after its current step");
+    expect(line()).toBe("Concierge has it, busy with 1 ticket waiting");
     app.state.status = lead("busy", 3);
-    expect(line()).toBe("Concierge has it, one of 3 tickets waiting after its current step");
+    expect(line()).toBe("Concierge has it, busy with 3 tickets waiting");
     app.state.status = lead("busy", 0);
     expect(line()).toBe("Concierge has it and is busy");
     // A read from before the send doesn't count this message yet, so it says nothing about the queue.

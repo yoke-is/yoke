@@ -24,10 +24,10 @@ try {
   };
 
   const busy = await send('&busylead', 'Is the relay up?');
-  await busy.page.waitForFunction(() => /has it, next after its current step/.test(document.querySelectorAll('.working')[document.querySelectorAll('.working').length - 1]?.textContent ?? ''), null, { timeout: 5000 });
+  await busy.page.waitForFunction(() => /has it, busy with 1 ticket waiting/.test(document.querySelectorAll('.working')[document.querySelectorAll('.working').length - 1]?.textContent ?? ''), null, { timeout: 5000 });
   const tookMs = Date.now() - busy.sentAt;
   assert.ok(tookMs < 3000, `the line came ${tookMs} ms after the send`);
-  assert.match(await busy.line(), /^AD has it, next after its current step, \d+ s/);
+  assert.match(await busy.line(), /^AD has it, busy with 1 ticket waiting, \d+ s/);
   await busy.page.locator('.thread').screenshot({ path: `${out}/busy-lead.png` });
 
   const idle = await send('', 'Is the relay up?');

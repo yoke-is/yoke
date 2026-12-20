@@ -222,15 +222,13 @@ export function turns(events: ChatEvent[]): Turn[] {
   return out.filter((t) => !deleted.has(t.id) || kept.has(t.group_id));
 }
 
-/** What a busy lead's waiting line says about a message it hasn't started on. `queued` is how many
- *  tickets its swarm says wait behind its current turn, from a read that began after the message was
- *  sent (`null` when there is none yet): a lead's turn names no ticket, so its tickets wait in that
- *  count until a turn starts on them. One waiting is this message alone, so it is next; with more,
- *  the swarm doesn't say which comes first. Zero means a turn started on it since, which only a
- *  pickup note can confirm, so that says no more than that the lead is busy. */
+/** What a busy lead's waiting line says about a message sent to it that no word yet shows it
+ *  started on. `queued` is how many tickets its swarm says wait behind its current turn, from a read
+ *  that began after the message was sent (`null` when there is none yet). That count is the lead's,
+ *  not the message's place: its current turn may be this very message, so the line says what the
+ *  count says about the lead and nothing about which ticket comes next. */
 export function busyLeadLine(name: string, queued: number | null | undefined): string {
-  if (queued === 1) return `${name} has it, next after its current step`;
-  if (queued && queued > 1) return `${name} has it, one of ${queued} tickets waiting after its current step`;
+  if (queued && queued > 0) return `${name} has it, busy with ${queued} ${queued === 1 ? "ticket" : "tickets"} waiting`;
   return `${name} has it and is busy`;
 }
 
