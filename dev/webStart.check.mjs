@@ -124,7 +124,7 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         await press(page, 'On yoke.is');
         await shot(page, `${engineName}-${width}-yoke-signed-out`);
         await press(page, 'Sign up or log in');
-        const step = page.getByRole('dialog', { name: 'Sign in' });
+        const step = page.locator('.dialog.signin');
         assert.match(await step.innerText(), /Make a project on yoke\.is/, `${where}: the sign-in step says what it is for`);
         await shot(page, `${engineName}-${width}-sign-in-step`);
         assert.ok(Number(await page.evaluate(() => sessionStorage.getItem('yoke.web.createAfterSignIn'))) > 0, `${where}: Create is remembered through sign-in`);
@@ -143,7 +143,7 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         assert.match(await page.locator('.web-invited').innerText(), /Sign up or log in with the address you were invited at/, `${where}: invited by email`);
         await shot(page, `${engineName}-${width}-join`);
         await page.locator('.web-invited button', { hasText: 'Sign up or log in' }).click();
-        await Promise.all([page.waitForURL(`${relay}/sign-in**`), page.getByRole('dialog', { name: 'Sign in' }).getByRole('button', { name: 'Log in' }).click()]);
+        await Promise.all([page.waitForURL(`${relay}/sign-in**`), page.locator('.dialog.signin').getByRole('button', { name: 'Log in' }).click()]);
         assert.deepEqual(errors, [], `${where}: page errors`);
         await context.close();
       }
