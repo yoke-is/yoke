@@ -181,15 +181,16 @@ function changedSince(root, base) {
   return { from, changed, diff, files: [...new Set([...names("ls-files", "-co", "--exclude-standard", "-z"), ...changed])].sort() };
 }
 
-/** What to do when `folder` ("" or "relay/") has no packages installed: `npm ci`, or, as that installs
- *  software, a link to the packages of another worktree whose lockfile is byte for byte the same.
- *  Where those are a link too, it names the folder they lead to, which outlasts that worktree. */
 /** Whether DIR/node_modules is a folder of packages. A link to a file isn't (say, to the script that
  *  makes the link), though existsSync says it exists and the tests then fail with 'vitest: command not found'. */
 function hasPackages(dir) {
   try { return statSync(join(dir, "node_modules")).isDirectory(); } catch { return false; }
 }
 
+/** What to do when `folder` ("" or "relay/") has no packages installed: `npm ci`, or, as that installs
+ *  software, a link to the packages of another worktree whose lockfile is byte for byte the same.
+ *  Where those are a link too, it names the folder they lead to, which outlasts that worktree.
+ *  A node_modules that is there but isn't a folder is named, to be removed first. */
 function installAdvice(root, folder = "") {
   const lockOf = (dir) => (existsSync(join(dir, "package-lock.json")) ? readFileSync(join(dir, "package-lock.json")) : null);
   const own = lockOf(join(root, folder));
@@ -205,7 +206,7 @@ function installAdvice(root, folder = "") {
   const where = folder ? `in ${folder}` : "here";
   const nm = join(root, folder, "node_modules");
   if (existsSync(nm)) {
-    return `\n${folder}node_modules leads to ${realpathSync(nm)}, a file, not a folder of packages, so the ${folder ? "relay" : "UI"} tests can't load. Remove that link, then run \`npm ci\` ${where} and this again.${link}`;
+    return `\n${folder}node_modules leads to ${realpathSync(nm)}, a file, not a folder of packages, so the ${folder ? "relay" : "UI"} tests can't load. Remove it (rm ${folder}node_modules), then run \`npm ci\` ${where} and this again.${link.replace(" Or link", " Or, once it's removed, link")}`;
   }
   const missing = folder ? "The relay has packages of its own, which aren't installed" : "This checkout has no node_modules, so the UI tests can't load";
   return `\n${missing}: run \`npm ci\` ${where}, then this again.${link}`;

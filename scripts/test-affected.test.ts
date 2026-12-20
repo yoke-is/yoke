@@ -254,11 +254,14 @@ describe("on a real checkout", () => {
   it("doesn't take a node_modules link to a file for installed packages", () => {
     const dir = checkout({ "package.json": '{"scripts":{"test":"echo ui:"}}', "helper/node-modules": "#!/bin/sh\n" });
     symlinkSync(join(dir, "helper/node-modules"), join(dir, "node_modules"));
-    write(dir, { "src/price.ts": "export const price = 3;" });
+    symlinkSync(join(dir, "helper/node-modules"), join(dir, "relay/node_modules"));
+    write(dir, { "src/price.ts": "export const price = 3;", "relay/src/room.ts": "export const room = 2;" });
     const { stdout, status } = spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
     expect(stdout).not.toContain("ui:");
-    expect(stdout).toContain(`node_modules leads to ${realpathSync(join(dir, "helper/node-modules"))}, a file, not a folder of packages, so the UI tests can't load. Remove that link`);
-    expect(stdout).toContain("Failed: UI tests");
+    const helper = realpathSync(join(dir, "helper/node-modules"));
+    expect(stdout).toContain(`\nnode_modules leads to ${helper}, a file, not a folder of packages, so the UI tests can't load. Remove it (rm node_modules)`);
+    expect(stdout).toContain(`relay/node_modules leads to ${helper}, a file, not a folder of packages, so the relay tests can't load. Remove it (rm relay/node_modules)`);
+    expect(stdout).toContain("Failed: UI tests, relay tests");
     expect(status).toBe(1);
   }, 60_000);
 
@@ -275,6 +278,12 @@ describe("on a real checkout", () => {
     const bare = run();
     expect(bare.stdout).toContain("run `npm ci` in relay/, then this again");
     expect(bare.stdout).not.toContain("ln -s");
+    // A twin whose relay/node_modules is a link to a file has no packages to share.
+    const filed = `${dir}-filed`;
+    made.push(filed);
+    git(dir, "worktree", "add", "-q", "--detach", filed, "main");
+    symlinkSync(join(filed, "package.json"), join(filed, "relay/node_modules"));
+    expect(run().stdout).not.toContain("ln -s");
 
     git(dir, "worktree", "add", "-q", "--detach", twin, "main");
     mkdirSync(shared);
