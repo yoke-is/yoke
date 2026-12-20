@@ -39,6 +39,9 @@ pub struct Scope {
     /// Who asked for, and who is Accountable for, the tasks the message names, when that is
     /// someone other than its author ([`crate::accountable::asked_lines`]).
     pub asked: Vec<String>,
+    /// The message is the host's, to a project lead with researchers it can hand slow
+    /// questions to.
+    pub hand_off: bool,
 }
 
 /// A project's share of the agents, from the split the person set in the sidebar.
@@ -189,6 +192,18 @@ pub fn jobs_brief(jobs: &BTreeMap<String, crate::jobs::Job>, reader: &str) -> Op
 const PEERS: &str = "- These projects have their own Concierge. Use their @project-name in Yoke agent chat; never file their beads here:\n";
 
 /// Where this project's Library is, for a sous on the Mac that keeps it.
+/// For a lead with researchers: hand a slow question to one and stay free for the next.
+const HAND_OFF: &str =
+    "- This project has researchers. If answering needs more than about 20 seconds
+  of work (reading code, running commands, searching), hand it to one and stay
+  free: write these two lines to {{id}}.1.md (same tmp-then-rename) and end your
+  turn without writing {{id}}.md:
+  {{marker}}
+  {\"helper\":\"researcher\"}
+  Yoke gives the message to an idle researcher, tells the person who has it,
+  and tells you once it is answered. Answer quick questions yourself.
+";
+
 const LIBRARY: &str =
     "- This project's Library is its canonical source material: the files, pasted text,
   links and recordings people keep for it, on your machine. These are the items the
@@ -661,6 +676,7 @@ fn scope(id: &str) -> Scope {
         jobs: None,
         storage: Default::default(),
         asked: Vec::new(),
+        hand_off: false,
     }
 }
 
@@ -829,6 +845,15 @@ pub fn render_with_risks(
     } else {
         format!("- Optional progress notes before the answer: {id}.1.md, {id}.2.md, … (same\n  tmp-then-rename).\n")
     };
+    let progress =
+        if project.hand_off && project.helper_reply.is_none() && author.role == Role::Host {
+            format!(
+                "{progress}{}",
+                fill(HAND_OFF, &[("id", id), ("marker", crate::chat::HANDOFF)])
+            )
+        } else {
+            progress
+        };
     // Strip CLI-specific blocks before filling any user-controlled slots.
     let mut template = String::new();
     let mut rest = TEMPLATE;

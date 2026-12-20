@@ -15,6 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod activity;
 pub(crate) use activity::OBSERVED_NOTE;
+pub(crate) use front_desk::HANDOFF;
 mod agent;
 /// The limits on agent thread posts, for the preamble's test that agents are told the real ones.
 #[cfg(test)]
@@ -1367,14 +1368,15 @@ impl Threads {
             None
         };
         // While the lead is busy, the host's message that names no agent goes to an idle
-        // researcher, so they aren't left waiting behind the lead's queue. An invited person's
-        // message was admitted by the lead's autonomy, so it stays with the lead.
-        let researcher = if intake && desk.is_none() && cook.is_none() && author.role == Role::Host
-        {
-            front_desk::idle_researcher(bridge, to)
-        } else {
-            None
-        };
+        // researcher, so they aren't left waiting behind the lead's queue; a lead that takes it
+        // can hand it to a researcher itself. An invited person's message was admitted by the
+        // lead's autonomy, so it stays with the lead.
+        let researchers = (intake && desk.is_none() && cook.is_none() && author.role == Role::Host)
+            .then(|| front_desk::researchers(bridge, to));
+        let hand_off = researchers
+            .as_ref()
+            .is_some_and(|r| r.take.is_none() && r.any);
+        let researcher = researchers.and_then(|r| r.take);
         let desk = desk.or_else(|| researcher.clone());
         let label = if let Some(researcher) = researcher.as_deref() {
             crate::agents::cook_label(bridge, to, researcher).unwrap_or_else(|_| researcher.into())
@@ -1435,6 +1437,7 @@ impl Threads {
                 &id,
                 thread,
                 self,
+                hand_off,
             )
         };
         let unconfirmed = match sent {
