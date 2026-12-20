@@ -98,7 +98,7 @@ const MEMBER = matches(/^user_\w+$/);
 const SERVER: Author = { user: "server" };
 
 /** What a person or agent may set on a task. The names are the task tracker's, so boards read both alike. */
-const TASK_FIELDS: Record<string, (v: unknown) => boolean> = {
+export const TASK_FIELDS: Record<string, (v: unknown) => boolean> = {
   title: text(500, 1),
   description: text(TEXT_MAX),
   status: WORD,
@@ -119,7 +119,7 @@ const TASK_FIELDS: Record<string, (v: unknown) => boolean> = {
   metadata: (v) => !!v && typeof v === "object" && !Array.isArray(v) && JSON.stringify(v).length <= 16 * 1024,
 };
 /** What only an import may set: the server writes these itself otherwise. */
-const HISTORY_FIELDS: typeof TASK_FIELDS = {
+export const HISTORY_FIELDS: typeof TASK_FIELDS = {
   created_at: TIME,
   created_by: orNull(NAME),
   updated_at: TIME,
@@ -420,6 +420,25 @@ export class ProjectLog {
         this.settle(SERVER, r, r.state === "taken" ? "unconfirmed" : r.by === member ? "cancelled" : "expired", "removed");
       }
     });
+  }
+
+  /** Who the events after `after` name: each person a `member` event recorded, and each agent the
+   *  creator's own writes came from, asked or put in a channel. Anyone can give a write an agent's
+   *  name, so only the creator's say which names are agents. `seq` is the newest event read. */
+  named(after: number): { seq: number; people: string[]; agents: string[] } {
+    const found = { seq: after, people: [] as string[], agents: [] as string[] };
+    const rows = this.sql.exec<{ seq: number; agent: string | null; person: string | null; asked: string | null; held: string | null }>(
+      `SELECT seq, agent, CASE kind WHEN 'member' THEN json_extract(data, '$.name') END AS person,
+         CASE kind WHEN 'message' THEN json_extract(data, '$.to.agent') END AS asked,
+         CASE kind WHEN 'channel' THEN json_extract(data, '$.agents') END AS held
+       FROM events WHERE seq > ?1 AND (kind = 'member' OR (by = ?2 AND (agent IS NOT NULL OR kind IN ('message', 'channel')))) ORDER BY seq`, after, this.host);
+    for (const r of rows) {
+      found.seq = r.seq;
+      if (typeof r.person === "string") found.people.push(r.person);
+      for (const a of [r.agent, r.asked, ...(r.held ? JSON.parse(r.held) as string[] : [])]) if (typeof a === "string") found.agents.push(a);
+    }
+    found.seq = Math.max(found.seq, this.head());
+    return found;
   }
 
   tasks(): Fields[] {

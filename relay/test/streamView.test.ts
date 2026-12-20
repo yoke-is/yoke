@@ -1,0 +1,382 @@
+import { env, runInDurableObject } from "cloudflare:test";
+import { expect, it } from "vitest";
+import corpus from "../../test-fixtures/stream-redaction.json";
+import logSource from "../src/projectLog.ts?raw";
+import { HISTORY_FIELDS, ProjectLog, TASK_FIELDS } from "../src/projectLog";
+import type { Level } from "../src/redact";
+import { type Context, EVENT_RULES, FIELD_MAX, FIT_TASKS, hidden, type Person, StreamView, unruled, WITHHELD } from "../src/streamView";
+
+type Case = { name: string; input: string; hidden: [string, string][]; floor?: boolean };
+const positives = corpus.positives as Case[];
+
+// The people the corpus was written for (src-tauri/src/redact.rs, relay/test/redact.test.ts).
+const HOST = "user_hollis";
+const host: Person = { id: HOST, name: "Hollis Quent", role: "owner", photo: "https://img.clerk.test/hollis", online: true };
+const roster: Person[] = [
+  host,
+  { id: "user_dana", name: "Dana Example", role: "collaborator", photo: "https://img.clerk.test/dana" },
+  { id: "user_rowan", name: "Rowan Fakename", role: "collaborator" },
+  { id: "user_maple", name: "Maple Testperson", role: "viewer" },
+  { id: "user_zoe", name: "Zoë Smith", role: "collaborator" },
+];
+const ctx = (level: Level, more: Partial<Context> = {}): Context => ({ level, host, members: roster, project: "Launch", ...more });
+let n = 0;
+const rid = () => `req${String(++n).padStart(16, "0")}`;
+
+/** A fresh project log, in a Durable Object's storage, for `run`. */
+function withLog<T>(run: (log: ProjectLog, sql: SqlStorage) => T | Promise<T>): Promise<T> {
+  return runInDurableObject(env.CREDITS.get(env.CREDITS.newUniqueId()), (_, state) => run(new ProjectLog(state.storage, {}, HOST, () => {}), state.storage.sql));
+}
+
+/** The project's people, its two agents (each named by a write or a channel), and its General chat. */
+function people(log: ProjectLog) {
+  for (const m of roster.slice(1)) log.member(m.id, m.role!, m.name);
+  log.post({ user: HOST, agent: "maple" }, rid(), { text: "Ready." }, () => true);
+  log.setChannel({ user: HOST }, null, { name: "Builds", agents: ["otter"] }, roster.map((m) => m.id));
+}
+
+/** Every string a viewer would be sent by each read, run together. */
+function everything(view: StreamView, c: Context): string {
+  const out: unknown[] = [view.project(c), view.tasks(c), view.channels(c), view.members(c)];
+  for (const ch of view.channels(c).channels) out.push(view.messages(c, ch.id as string, Number.MAX_SAFE_INTEGER));
+  for (const t of view.tasks(c).tasks) out.push(view.taskWithChanges(c, t.id as string));
+  for (let since = 0; ;) {
+    const page = view.since(c, since);
+    out.push(page);
+    if (!page.more) break;
+    since = page.seq;
+  }
+  const strings: string[] = [];
+  const walk = (v: unknown) => {
+    // The ids the server makes are random hex, which can hold a short original such as `abc`.
+    if (typeof v === "string") strings.push(/^[ct]-[0-9a-f]{10}$/.test(v) ? "" : v);
+    else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) (walk(k), walk(x));
+  };
+  walk(out);
+  return strings.join("\u0001");
+}
+
+/** The corpus in every free-text place a stream projects: chat, task titles, descriptions and labels,
+ *  channel names (those that fit a channel's 40 characters, up to the log's 50 channels), and
+ *  the project's name. */
+function seed(log: ProjectLog) {
+  people(log);
+  let channels = 1;
+  for (const c of positives) {
+    log.post({ user: "user_dana" }, rid(), { text: c.input }, () => true);
+    log.createTask({ user: "user_dana" }, { title: c.input, description: `Steps:\n\n${c.input}`, ...(c.input.length <= 100 && { labels: [c.input] }) });
+    // A setting's value alone is no secret: it is one only beside its name.
+    const name = [c.input, ...c.hidden.filter(([kind]) => kind !== "v").map(([, h]) => h)].find((s) => s.length <= 40);
+    if (name && channels++ < 49) log.setChannel({ user: HOST }, null, { name }, roster.map((m) => m.id));
+    log.rename({ user: HOST }, c.input);
+  }
+}
+
+/** What each positive shows when its hidden parts are taken out. */
+const shown = (c: Case) => c.hidden.reduce((text, [, h]) => text.split(h).join("\u0001"), c.input);
+/** Text the corpus shows at full, and at the floor, where a positive with nothing for the floor shows whole. */
+const VISIBLE = { full: positives.map(shown), floor: positives.map((c) => (c.floor ? shown(c) : c.input)) };
+/** Which of `originals` `sent` holds, leaving out those that are also ordinary text in the corpus at
+ *  `level` (`abc` is hidden as a token's value and shown in a dashboard's path). */
+const leaked = (sent: string, originals: string[], level: "full" | "floor") =>
+  originals.filter((o) => sent.includes(o) && !VISIBLE[level].some((v) => v.includes(o)));
+const floorHidden = positives.filter((c) => c.floor).flatMap((c) => c.hidden.map(([, h]) => h));
+const allHidden = positives.flatMap((c) => c.hidden.map(([, h]) => h));
+
+/** Every 6-character piece of `s`. */
+const pieces = (s: string) => Array.from({ length: Math.max(0, s.length - 5) }, (_, i) => s.slice(i, i + 6));
+
+it("hides every corpus positive at full, nor sends any six characters of a secret", () =>
+  withLog((log) => {
+    seed(log);
+    const view = new StreamView(log, "s1");
+    const sent = everything(view, ctx("full")) + positives.map((c) => view.project(ctx("full", { project: c.input })).name).join("\u0001");
+    expect(leaked(sent, allHidden, "full")).toEqual([]);
+    const secrets = positives.flatMap((c) => c.hidden.filter(([kind]) => kind === "s").map(([, h]) => h));
+    expect(leaked(sent, secrets.flatMap(pieces), "full")).toEqual([]);
+  }));
+
+it("hides what the floor always hides at the floor, and sends members' text as it is when nothing is hidden", () =>
+  withLog((log) => {
+    seed(log);
+    const floor = everything(new StreamView(log, "s1"), ctx("floor"));
+    expect(leaked(floor, floorHidden, "floor")).toEqual([]);
+    // At the floor a person's name is not hidden.
+    expect(floor).toContain("Dana Example");
+    const view = new StreamView(log, "s2");
+    const none = view.tasks(ctx("none")).tasks;
+    for (const c of positives) {
+      const task = none.find((t) => t.title === c.input);
+      expect(task, c.name).toBeDefined();
+      expect(task!.description).toBe(`Steps:\n\n${c.input}`);
+    }
+    const said = view.messages(ctx("none"), "general", Number.MAX_SAFE_INTEGER).messages.map((m) => m.data.text);
+    expect(said).toEqual(expect.arrayContaining(positives.map((c) => c.input).slice(-99)));
+  }));
+
+it("hides corpus positives in people's names, and leaves out their email and, under Hide, their id and photo", () =>
+  withLog((log) => {
+    people(log);
+    const members: Person[] = [host, ...positives.map((c, i) => ({ id: `user_p${i}`, name: c.input, role: "collaborator", photo: `https://img.clerk.test/p${i}`, email: `p${i}@mail.test` }))];
+    const full = new StreamView(log, "s1").members(ctx("full", { members }));
+    const sent = JSON.stringify(full);
+    expect(leaked(sent, allHidden, "full")).toEqual([]);
+    expect(sent).not.toContain("@mail.test");
+    expect(sent).not.toContain("user_p");
+    expect(sent).not.toContain("img.clerk.test");
+    // The host stays who they are.
+    expect(full.members[0]).toEqual({ id: HOST, name: "Hollis Quent", role: "owner", online: true });
+    const floor = new StreamView(log, "s2").members(ctx("floor", { members }));
+    expect(leaked(JSON.stringify(floor), floorHidden, "floor")).toEqual([]);
+    expect(floor.members[1]).toMatchObject({ id: "user_p0", photo: "https://img.clerk.test/p0" });
+    // A photo is only ever an https address.
+    const odd = new StreamView(log, "s3").members(ctx("floor", { members: [host, { id: "user_x", name: "X", photo: "javascript:alert(1)" }, { id: "user_y", name: "Y", photo: "https://img.clerk.test/\uE000s4\uE001" }] }));
+    expect(odd.members.slice(1)).toEqual([{ id: "user_x", name: "X", role: null }, { id: "user_y", name: "Y", role: null }]);
+    expect(JSON.stringify(floor)).not.toContain("@mail.test");
+  }));
+
+it("keeps the host's and the agents' names in view at full, and hides other people's names and ids", () =>
+  withLog((log) => {
+    people(log);
+    log.post({ user: "user_dana" }, rid(), { text: "Hollis Quent asked maple and otter; Dana Example and Rowan will review.", to: { member: HOST, agent: "maple" } }, () => true);
+    log.post({ user: HOST }, rid(), { text: "Thanks, Zoë Smith." }, () => true);
+    const view = new StreamView(log, "s1");
+    const [, asked, thanks] = view.messages(ctx("full"), "general", Number.MAX_SAFE_INTEGER).messages;
+    expect(asked.data.text).toBe("Hollis Quent asked maple and otter; \uE000n12\uE001 and \uE000n8\uE001 will review.");
+    expect(asked.by).toBeUndefined();
+    expect(asked.data.to).toEqual({ member: HOST, agent: "maple" });
+    expect(thanks).toMatchObject({ by: HOST, data: { text: "Thanks, \uE000n12\uE001." } });
+    // The agent's write is named by its agent; the person whose agent it is isn't.
+    const ready = view.messages(ctx("full"), "general", Number.MAX_SAFE_INTEGER).messages[0];
+    expect(ready).toMatchObject({ by: HOST, agent: "maple", data: { text: "Ready." } });
+    const members = view.members(ctx("full")).members;
+    expect(members.map((m) => m.name)).toEqual(["Hollis Quent", "\uE000n12\uE001", "\uE000n16\uE001", "\uE000n16\uE001", "\uE000n12\uE001"]);
+    expect(members.filter((m) => m.id)).toEqual([expect.objectContaining({ id: HOST })]);
+    const joined = view.since(ctx("full"), 0).events.filter((e) => e.kind === "member");
+    expect(joined.map((e) => [e.ref, e.data.name])).toEqual([[undefined, "\uE000n12\uE001"], [undefined, "\uE000n16\uE001"], [undefined, "\uE000n16\uE001"], [undefined, "\uE000n12\uE001"]]);
+  }));
+
+it("takes agents' names only from the creator's own writes, so a member can't unblur a person by naming an agent after them", () =>
+  withLog((log) => {
+    people(log);
+    log.post({ user: "user_rowan" }, rid(), { text: "Dana Example's phone is new." }, () => true);
+    log.post({ user: "user_rowan", agent: "Dana Example" }, rid(), { text: "Done." }, () => true);
+    log.setChannel({ user: "user_rowan" }, null, { name: "Ops", agents: ["Zoë Smith"] }, roster.map((m) => m.id));
+    log.post({ user: "user_rowan" }, rid(), { text: "Zoë Smith?", to: { member: HOST, agent: "Rowan Fakename" } }, () => true);
+    const said = new StreamView(log, "s1").messages(ctx("full"), "general", Number.MAX_SAFE_INTEGER).messages.map((m) => m.data.text);
+    expect(said).toEqual(["Ready.", "\uE000n12\uE001's phone is new.", "Done.", "\uE000n12\uE001?"]);
+  }));
+
+it("sends whom a message asked only when that is the host, under Hide", () =>
+  withLog((log) => {
+    people(log);
+    log.post({ user: HOST }, rid(), { text: "Over to you", to: { member: "user_dana", agent: "maple" } }, () => true);
+    const asked = (level: Level) => new StreamView(log, `s-${level}`).messages(ctx(level), "general", Number.MAX_SAFE_INTEGER).messages.at(-1)!.data.to;
+    expect(asked("full")).toEqual({ agent: "maple" });
+    expect(asked("floor")).toEqual({ member: "user_dana", agent: "maple" });
+  }));
+
+it("projects the board and the people afresh when the level or the people change", () =>
+  withLog((log) => {
+    people(log);
+    log.createTask({ user: HOST }, { title: "Nova Person reviews dana@example.com" });
+    const view = new StreamView(log, "s1");
+    expect(view.tasks(ctx("none")).tasks[0].title).toBe("Nova Person reviews dana@example.com");
+    expect(view.tasks(ctx("floor")).tasks[0].title).toBe("Nova Person reviews dana@example.com");
+    expect(view.tasks(ctx("full")).tasks[0].title).toBe("Nova Person reviews \uE000e16\uE001");
+    const nova = ctx("full", { members: [...roster, { id: "user_nova", name: "Nova Person", role: "viewer" }] });
+    expect(view.tasks(nova).tasks[0].title).toBe("\uE000n12\uE001 reviews \uE000e16\uE001");
+    // A short text, from the memo of the people before.
+    expect(view.project({ ...nova, project: "Nova Person" }).name).toBe("\uE000n12\uE001");
+    expect(view.members(nova).members.at(-1)?.name).toBe("\uE000n12\uE001");
+  }));
+
+it("hides the name of someone who has left, as the log recorded it", () =>
+  withLog((log) => {
+    people(log);
+    log.member("user_wes", "collaborator", "Wes Former");
+    log.member("user_wes", null, undefined);
+    log.post({ user: HOST }, rid(), { text: "Wes Former handed this over." }, () => true);
+    const said = new StreamView(log, "s1").messages(ctx("full"), "general", Number.MAX_SAFE_INTEGER).messages.at(-1);
+    expect(said?.data.text).toBe("\uE000n12\uE001 handed this over.");
+  }));
+
+it("never sends a private channel, comments, the fields a board keeps to itself, or a request's reason", () =>
+  withLog((log) => {
+    people(log);
+    const { body } = log.setChannel({ user: HOST }, null, { name: "Hush hush", people: ["user_dana"] }, roster.map((m) => m.id));
+    const hush = (body as { id: string }).id;
+    log.post({ user: "user_dana" }, rid(), { channel: hush, text: "whispered words" }, () => true);
+    log.post({ user: "user_dana" }, rid(), { channel: hush, text: "ask quietly", to: { member: HOST, agent: "maple" } }, () => true);
+    const task = (log.createTask({ user: HOST }, {
+      title: "Ship it", close_reason: "reason-words", notes: "notes-words", design: "design-words",
+      acceptance_criteria: "criteria-words", external_ref: "ref-words", metadata: { meta: "meta-words" },
+    }).body as { id: string }).id;
+    log.changeTask({ user: HOST }, task, { notes: "more-notes-words", status: "in_progress" });
+    log.comment({ user: "user_dana" }, task, { text: "comment-words" });
+    log.post({ user: "user_dana" }, rid(), { text: "do it", to: { member: HOST, agent: "maple" } }, () => true);
+    log.stopRequests({ user: HOST }, {});
+    log.remember({ user: HOST }, { key: "memory-key", text: "memory-words" });
+    const view = new StreamView(log, "s1");
+    for (const level of ["none", "floor", "full"] as const) {
+      const sent = everything(view, ctx(level, { members: roster.map((m) => ({ ...m, email: `${m.id}@mail.test` })) }));
+      for (const never of ["Hush hush", "whispered", "ask quietly", "-words", "memory-key", "stopped", "@mail.test", hush]) expect(sent, `${level}: ${never}`).not.toContain(never);
+      expect(view.channels(ctx(level)).channels.map((c) => c.name)).toEqual(["General", "Builds"]);
+      expect(() => view.messages(ctx(level), hush, Number.MAX_SAFE_INTEGER)).toThrow("no_channel");
+      expect(view.tasks(ctx(level)).comments).toEqual({ [task]: 1 });
+      expect(view.taskWithChanges(ctx(level), task).comments).toBe(1);
+      const kinds = view.since(ctx(level), 0).events.map((e) => e.kind);
+      expect(kinds).not.toContain("comment");
+      expect(kinds).not.toContain("memory");
+      expect(kinds).not.toContain("channel_left");
+    }
+    const expired = view.since(ctx("none"), 0).events.find((e) => e.kind === "request");
+    expect(expired?.data).toEqual({ id: expect.any(String), state: "expired" });
+    // A live event in the private channel isn't sent; one in General is.
+    const live = (channel: string) => {
+      let told: Parameters<StreamView["live"]>[1] | undefined;
+      const tell = new ProjectLog((log as unknown as { storage: DurableObjectStorage }).storage, {}, HOST, (e) => (told = e));
+      const id = rid();
+      tell.once({ user: "user_dana" }, id, () => tell.post({ user: "user_dana" }, id, { channel, text: "now" }, () => true));
+      return view.live(ctx("none"), told!);
+    };
+    expect(live(hush)).toBeNull();
+    expect(live("general")).toMatchObject({ kind: "message", ref: "general", data: { text: "now" } });
+  }));
+
+it("leaves out Yoke's markers, attached paths, pictures and placeholder delimiters at every level", () =>
+  withLog((log) => {
+    people(log);
+    const text = "Done <!-- yoke:ticket=abc --> see \uE000e12\uE001 here ![shot](data:image/png;base64,iVBORw0KGgo=) and yoke-image:abc123\n\nAttached:\n- /Users/dana/Desktop/plan.png\n![plan](yoke-image:plan)";
+    log.post({ user: "user_dana" }, rid(), { text }, () => true);
+    log.createTask({ user: "user_dana" }, { title: "Plan \uE000s4\uE001", description: text });
+    for (const level of ["none", "floor", "full"] as const) {
+      const sent = everything(new StreamView(log, `s-${level}`), ctx(level));
+      for (const never of ["yoke:ticket", "\uE000e12\uE001", "\uE000s4\uE001", "iVBORw0KGgo", "image/png", "abc123", "/Users/dana", "plan.png"]) expect(sent, `${level}: ${never}`).not.toContain(never);
+      expect(sent).toContain("[Attachment omitted]");
+      expect(sent).toContain("[Image omitted]");
+    }
+    expect(hidden(text)).toBe("Done  see e12 here [Image omitted] and [Image omitted]\n\n[Attachment omitted]");
+  }));
+
+it("reads the Attached: block as the Mac does", () => {
+  expect(hidden("Attached:\n- /Users/dana/a.png")).toBe("[Attachment omitted]");
+  expect(hidden("Look\r\n\r\nAttached:\r\n- /a\r\n  - /b\r\n\r\n![x](data:image/png;base64,AA)\r\n")).toBe("Look\n\n[Attachment omitted]");
+  // Not a closing block: text after it, no blank line before it, or a blank line inside its top.
+  expect(hidden("Attached:\n- /a\nthen more")).toBe("Attached:\n- /a\nthen more");
+  expect(hidden("Look\nAttached:\n- /a")).toBe("Look\nAttached:\n- /a");
+  expect(hidden("Look\n\nAttached:\n\n- /a")).toBe("Look\n\nAttached:\n\n- /a");
+  expect(hidden("Look\n\nAttached:\n ![x](data:image/png;base64,AA)\n- /a")).toBe("Look\n\nAttached:\n [Image omitted]\n- /a");
+  // Pictures come after every path.
+  expect(hidden("Attached:\n- /a\n![x](data:image/png;base64,AA)\n- /b")).toBe("Attached:\n- /a\n[Image omitted]\n- /b");
+});
+
+it("strips hidden parts in time linear in the text, whatever it holds", () => {
+  for (const text of ["![".repeat(30_000), "- /a ".repeat(12_000) + "\nx", "data:".repeat(12_000), "<!-- ".repeat(12_000), "![a](data:" + "x".repeat(60_000), "\n\nAttached:\n" + "- /a\n".repeat(12_000) + "x"]) {
+    const at = performance.now();
+    hidden(text);
+    expect(performance.now() - at, text.slice(0, 12)).toBeLessThan(250);
+  }
+});
+
+it("rules on every field the log keeps for a task, and a new one fails until it is", () => {
+  const written = [...Object.keys(TASK_FIELDS), ...Object.keys(HISTORY_FIELDS), "id", "seq"];
+  expect(unruled(written)).toEqual([]);
+  expect(unruled([...written, "estimate"])).toEqual(["estimate"]);
+});
+
+it("rules on every kind of event the log writes, and withholds one it hasn't", () =>
+  withLog((log, sql) => {
+    const kinds = [...logSource.matchAll(/this\.append\([^,]+,\s*"(\w+)"/g)].map((m) => m[1]);
+    expect(new Set(kinds)).toEqual(new Set(["message", "request", "channel", "channel_left", "project", "member", "task", "comment", "memory"]));
+    for (const kind of kinds) expect(Object.hasOwn(EVENT_RULES, kind), kind).toBe(true);
+    people(log);
+    sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (1, ?, 'stream', 'x', ?)", HOST, JSON.stringify({ secret: "unruled-words" }));
+    const task = (log.createTask({ user: HOST }, { title: "Ship it" }).body as { id: string }).id;
+    // A field the log doesn't write yet, in its stored task and an event.
+    sql.exec("UPDATE tasks SET task = json_set(task, '$.estimate', 'unruled-estimate') WHERE id = ?", task);
+    sql.exec("INSERT INTO events (at, by, kind, ref, data) VALUES (2, ?, 'task', ?, ?)", HOST, task, JSON.stringify({ estimate: "unruled-estimate", status: "open" }));
+    const view = new StreamView(log, "s1");
+    const sent = everything(view, ctx("none"));
+    expect(sent).not.toContain("unruled");
+    expect(view.since(ctx("none"), 0).events.find((e) => e.kind === "stream")).toEqual({ seq: expect.any(Number), at: 1, kind: "stream", data: {}, withheld: true });
+    expect(view.since(ctx("none"), 0).events.at(-1)).toMatchObject({ kind: "task", data: { status: "open" } });
+  }));
+
+it("withholds an item the redactor can't answer for, or a field too long to give it, never its text", () =>
+  withLog((log, sql) => {
+    people(log);
+    log.post({ user: "user_dana" }, rid(), { text: "Call Dana Example on 415-555-0134" }, () => true);
+    const task = (log.createTask({ user: "user_dana" }, { title: "Email dana@example.com" }).body as { id: string }).id;
+    // An unknown level makes the redactor throw.
+    const broken = new StreamView(log, "s1");
+    const c = ctx("ultra" as Level);
+    const sent = everything(broken, c);
+    for (const never of ["Dana Example", "415-555-0134", "dana@example.com", "Launch"]) expect(sent, never).not.toContain(never);
+    expect(broken.tasks(c).tasks).toEqual([{ id: task, seq: expect.any(Number), title: WITHHELD, withheld: true }]);
+    expect(broken.project(c)).toEqual({ name: WITHHELD });
+    expect(broken.since(c, 0).events.find((e) => e.kind === "message" && e.withheld)).toBeDefined();
+    // Longer than the redactor is given: withheld at every level, the rest of the board as it is.
+    const long = `${"words ".repeat(FIELD_MAX / 6)}dana@example.com`;
+    sql.exec("UPDATE tasks SET task = json_set(task, '$.description', ?) WHERE id = ?", long, task);
+    log.createTask({ user: "user_dana" }, { title: "Fine" });
+    for (const level of ["none", "full"] as const) {
+      const { tasks } = new StreamView(log, `s-${level}`).tasks(ctx(level));
+      expect(tasks.map((t) => t.title)).toEqual([WITHHELD, "Fine"]);
+      expect(JSON.stringify(tasks)).not.toContain("words words");
+    }
+  }));
+
+it("fits the board, open tasks first, and says how many it left out", () =>
+  withLog((log) => {
+    people(log);
+    for (let i = 0; i < 10; i++) log.createTask({ user: HOST }, { title: `Done ${i}`, status: "closed" });
+    for (let i = 0; i < FIT_TASKS; i++) log.createTask({ user: HOST }, { title: `Open ${i}` });
+    const { tasks, omitted } = new StreamView(log, "s1").tasks(ctx("none"));
+    expect(tasks).toHaveLength(FIT_TASKS);
+    expect(omitted).toBe(10);
+    expect(tasks.filter((t) => t.status === "closed")).toEqual([]);
+  }));
+
+// About what a demo project says over a day: people asking agents, agents answering, links and
+// names among them, from a project of 20 people and 6 agents.
+const SAYS = [
+  "@maple can you look at why the login page times out on Safari? Dana Example saw it this morning.",
+  "Found it: the session cookie was set without SameSite, so Safari dropped it on the redirect. Fix is up as a PR, tests pass locally. https://github.com/acme/app/pull/1412",
+  "Thanks! Rowan Fakename, can you review before lunch? The staging build is at https://staging.acme.dev/login and the error log is in the usual place.",
+  "Reviewed, two small comments. Also the env needs API_TIMEOUT=30 in production, ping me if you want me to set it.",
+  "Deployed to staging. Ran the smoke tests: 42 passed, 0 failed. Zoë Smith please check the checkout flow on your phone when you get a minute.",
+];
+
+it("projects a page of 500 events within the budget, and the next read of them from its cache", () =>
+  withLog((log) => {
+    const crowd: Person[] = [host, ...roster.slice(1), ...Array.from({ length: 16 }, (_, i) => ({ id: `user_c${i}`, name: `Casey${i} Lastname${i}`, role: "collaborator" }))];
+    for (const m of crowd.slice(1)) log.member(m.id, m.role!, m.name);
+    const agents = ["maple", "otter", "birch", "wren", "hazel", "moss"];
+    for (let i = 0; i < 500; i++) {
+      // Each one different, so none is answered from the short-text memo.
+      const text = `${SAYS[i % SAYS.length].replace("@maple", `@${agents[i % 6]}`)} (${i})`;
+      log.post(i % 2 ? { user: HOST, agent: agents[i % 6] } : { user: crowd[i % crowd.length].id }, rid(), { text }, () => true);
+    }
+    const view = new StreamView(log, "s1");
+    const c = ctx("full", { members: crowd });
+    const at = performance.now();
+    const first = view.since(c, log.head() - 500);
+    const took = performance.now() - at;
+    console.log(`500 events projected at full in ${took.toFixed(0)} ms`);
+    expect(first.events).toHaveLength(500);
+    // A Durable Object's request may use 30 s of CPU; a page stays far inside it.
+    expect(took).toBeLessThan(5_000);
+    const again = view.since(c, log.head() - 500);
+    again.events.forEach((e, i) => expect(e).toBe(first.events[i]));
+    // Someone new, a level changed, a channel's people changed: each projects afresh.
+    const joined = view.since({ ...c, members: [...crowd, { id: "user_new", name: "Nova Person", role: "viewer" }] }, log.head() - 500);
+    expect(joined.events[0]).not.toBe(first.events[0]);
+    const lower = view.since({ ...c, level: "floor" }, log.head() - 500);
+    expect(lower.events[0]).not.toBe(joined.events[0]);
+    const before = view.since({ ...c, level: "floor" }, log.head() - 500);
+    expect(before.events[0]).toBe(lower.events[0]);
+    log.setChannel({ user: HOST }, null, { name: "Quiet", people: ["user_dana"] }, crowd.map((m) => m.id));
+    expect(view.since({ ...c, level: "floor" }, log.head() - 501).events[0]).not.toBe(lower.events[0]);
+  }));
