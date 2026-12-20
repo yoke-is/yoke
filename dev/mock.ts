@@ -877,8 +877,9 @@ const actions: MockAction[] = [];
 /** Projects whose mock folder has a CLAUDE.md: ?claude-md gives every project one. */
 const claudeMd = new Set<string>();
 const folderName = (f: string) => f.split("/").filter(Boolean).pop() ?? "project";
-/** Whose agents these are: the person signed in to Yoke. */
-const DROdio = { name: "DROdio", this_mac: false };
+/** Whose agents these are: the person signed in to Yoke. Off this Mac the app records an owner by
+ *  their account, so DROdio carries the account id a joined guest's view names as the host (`host_id`). */
+const DROdio = { name: "DROdio", user_id: "host-me", this_mac: false };
 
 const status: KitchenStatus = {
   kitchen_id: "0000000000000000",
