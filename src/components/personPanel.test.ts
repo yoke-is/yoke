@@ -1,0 +1,161 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const app = vi.hoisted(() => ({ render: vi.fn(), setMode: vi.fn(), state: { role: "host", joined: null as unknown, projects: [] as unknown[], mode: { kind: "view" } as { kind: string } } }));
+vi.mock("../app", () => app);
+const room = vi.hoisted(() => ({ members: [{ id: "g1", name: "Mark Ku", admitted: true, role: "collaborator" }] as unknown, shared: true }));
+vi.mock("../room", () => ({ roomMembers: () => room.members, isShared: () => room.shared }));
+const dm = vi.hoisted(() => ({ lists: new Map<string, unknown>(), openDm: vi.fn() }));
+vi.mock("../dm", () => ({ dmLists: dm.lists, openDm: dm.openDm }));
+const role = vi.hoisted(() => ({ guest: false }));
+vi.mock("../role", () => ({ isGuestIn: () => role.guest, featuresIn: () => ({ library: true }) }));
+const chat = vi.hoisted(() => ({ events: [] as unknown[], turns: [] as unknown[] }));
+vi.mock("../chat", () => ({ chat: { threads: { get: () => chat.events } }, threadTurns: () => chat.turns, writableAgents: () => new Set(["ap"]), beadPriority: () => null }));
+const jump = vi.hoisted(() => ({ showInChat: vi.fn(), showAnswerInChat: vi.fn() }));
+vi.mock("./chatView", () => ({ ...jump, knownMentions: () => [{ handle: "Mark", label: "Mark Ku", project: "p", person: { name: "Mark Ku" } }] }));
+const hands = vi.hoisted(() => ({ rows: [] as HTMLElement[] }));
+vi.mock("./hands", () => ({ handsIn: () => hands.rows, handsTaskIds: () => new Set(["t2"]) }));
+const library = vi.hoisted(() => ({ items: [] as unknown, fresh: [] as boolean[] }));
+vi.mock("./libraryView", async () => {
+  const { h } = await import("../dom");
+  return { libraryItemsIn: (_p: unknown, fresh?: boolean) => (library.fresh.push(!!fresh), library.items), libraryTile: (_p: unknown, i: { id: string; title: string }) => h("button", { class: "lib-tile", "data-item": i.id }, i.title) };
+});
+vi.mock("./beadChip", async () => {
+  const { h } = await import("../dom");
+  return { beadChip: (id: string) => h("span", { class: "bead-chip" }, id) };
+});
+vi.mock("./needsYouTasks", () => ({ needsYouTasks: () => ["t1", "t2"] }));
+
+const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
+const mark = { id: "g1", name: "Mark Ku", role: "guest" as const };
+const host = { name: "DROdio", role: "host" as const };
+const sent = (id: string, at: number, author: unknown, text = id) => ({ id, at, text, to: "p", label: "AP", replies: [], answered: false, author });
+
+beforeEach(() => {
+  // A fresh module each test: which sections are open is kept in it.
+  vi.resetModules();
+  role.guest = false;
+  library.fresh = [];
+  chat.events = [];
+  chat.turns = [];
+  library.items = [];
+  hands.rows = [];
+  app.state.mode = { kind: "view" };
+  vi.clearAllMocks();
+});
+
+describe("person panel", () => {
+  it("lists from the top what needs them, what only they can do, their messages, their Library items and Message", async () => {
+    const { personDetails } = await import("./personPanel");
+    chat.turns = [sent("m1", 1, mark, "Can we ship the onboarding?"), sent("m2", 2, host), sent("m3", 3, mark, "Here's the new copy")];
+    library.items = [
+      { id: "i1", title: "Onboarding.png", added_by: "Mark Ku", added_at: 1 },
+      { id: "i2", title: "Not his", added_by: "AD", added_at: 2 },
+    ];
+    const els = personDetails(p as never, mark);
+    expect(els.map((el) => el.className)).toEqual(["person-section person-needs", "person-section person-only", "person-section person-messages", "person-section person-library", "btn primary person-message"]);
+    const [needs, only, messages, items, message] = els as [HTMLDetailsElement, HTMLDetailsElement, HTMLElement, HTMLElement, HTMLButtonElement];
+    expect(needs.tagName).toBe("DETAILS");
+    expect(needs.open).toBe(true);
+    expect(only.open).toBe(false);
+    expect(needs.querySelector("summary")!.textContent).toBe("Needs Mark Ku");
+    expect(only.querySelector("summary")!.textContent).toBe("Only Mark Ku can do");
+    // Newest first; each opens its message in the chat.
+    const rows = [...messages.querySelectorAll<HTMLButtonElement>(".person-row")];
+    expect(rows.map((r) => r.textContent?.replace(/^.*ago/, ""))).toEqual(["Here's the new copy", "Can we ship the onboarding?"]);
+    rows[1].click();
+    expect(jump.showInChat).toHaveBeenCalledWith("p", "m1");
+    expect([...items.querySelectorAll(".lib-tile")].map((t) => t.textContent)).toEqual(["Onboarding.png"]);
+    expect(message.textContent).toBe("Message Mark");
+    message.click();
+    expect(dm.openDm).toHaveBeenCalledWith("p", "g1");
+  });
+
+  it("opens Message's conversation beside the project when it was pressed on their People page", async () => {
+    const { personDetails } = await import("./personPanel");
+    app.state.mode = { kind: "people" };
+    personDetails(p as never, mark).at(-1)!.click();
+    expect(app.setMode).toHaveBeenCalledWith({ kind: "view" });
+    expect(dm.openDm).toHaveBeenCalledWith("p", "g1");
+  });
+
+  it("keeps a section opened or closed by the person across redraws", async () => {
+    const { personDetails } = await import("./personPanel");
+    const [needs, only] = personDetails(p as never, mark) as HTMLDetailsElement[];
+    needs.open = false;
+    needs.dispatchEvent(new Event("toggle"));
+    only.open = true;
+    only.dispatchEvent(new Event("toggle"));
+    const [again, onlyAgain] = personDetails(p as never, mark) as HTMLDetailsElement[];
+    expect(again.open).toBe(false);
+    expect(onlyAgain.open).toBe(true);
+  });
+
+  it("under Needs, lists the questions waiting on their answer, each opening it in the chat", async () => {
+    const { personDetails } = await import("./personPanel");
+    const { NEEDS_ANSWER_MARKER } = await import("../thread");
+    chat.events = [
+      { type: "sent", id: "m1", at: 1, text: "Plan it", to: "p", label: "AP", cook: "ap", author: mark },
+      { type: "reply", id: "m1", at: 2, file: "m1.md", is_final: true, seq: null, text: `Which plan?\n${NEEDS_ANSWER_MARKER}` },
+    ];
+    chat.turns = [sent("m1", 1, mark)];
+    const needs = personDetails(p as never, mark)[0];
+    const row = needs.querySelector<HTMLButtonElement>(".person-row")!;
+    expect(row.textContent).toBe("APWhich plan?");
+    expect(needs.querySelector(".person-count")?.textContent).toBe("1");
+    row.click();
+    expect(jump.showAnswerInChat).toHaveBeenCalledWith(expect.objectContaining({ project: "p", key: "m1", at: 2 }));
+  });
+
+  it("for the person at this Mac, says Needs you and Only you can do, with their needs-you tasks and checklist, and no Message", async () => {
+    const { personDetails } = await import("./personPanel");
+    const { h } = await import("../dom");
+    // A checklist item and an agent's on-screen choice both count.
+    hands.rows = [h("ul", { class: "hands-list" }, h("li", {}, "Sign in to Apple")), h("div", { class: "hands-live" }, h("section", { class: "agent-prompt" }, "Allow fern to run tests?"))];
+    const els = personDetails(p as never, host);
+    const [needs, only] = els;
+    expect(needs.querySelector("summary")!.textContent).toBe("Needs you1");
+    // t2 is a checklist item, so it's listed under Only you can do, not again here.
+    expect([...needs.querySelectorAll(".bead-chip")].map((c) => c.textContent)).toEqual(["t1"]);
+    expect(only.querySelector("summary")!.textContent).toBe("Only you can do2");
+    expect(only.textContent).toContain("Sign in to Apple");
+    expect(els.some((el) => el.classList.contains("person-message"))).toBe(false);
+  });
+
+  it("says plainly when nothing needs them, they wrote nothing, or added nothing", async () => {
+    const { personDetails } = await import("./personPanel");
+    const [needs, only, messages, items] = personDetails(p as never, mark);
+    expect(needs.textContent).toContain("Nothing needs Mark Ku right now.");
+    expect(only.textContent).toContain("Nothing only Mark Ku can do. Yoke keeps that list for the project's owner.");
+    expect(messages.textContent).toContain("Mark Ku hasn't written in this project's chat.");
+    expect(items.textContent).toContain("Mark Ku hasn't added anything to the Library.");
+    library.items = "loading";
+    expect(personDetails(p as never, mark)[3].textContent).toContain("Reading the Library…");
+    // An invited person's Yoke reads the Library only while it is open.
+    library.items = "unread";
+    expect(personDetails(p as never, mark)[3].textContent).toContain("Open the Library to see what Mark Ku added.");
+    // There a list read earlier may be out of date, and says so.
+    role.guest = true;
+    app.state.joined = { member: "me", host: { name: "DROdio" } };
+    library.items = [{ id: "i1", title: "Onboarding.png", added_by: "Mark Ku", added_at: 1 }];
+    expect(personDetails(p as never, mark)[3].textContent).toContain("As of when you last opened the Library.");
+    role.guest = false;
+    app.state.joined = null;
+    library.items = "disk full";
+    expect(personDetails(p as never, mark)[3].textContent).toContain("Couldn't read the Library: disk full");
+  });
+
+  it("opens beside the project from the pill, titled with their name, and closes on its X", async () => {
+    const { personPanel, togglePersonPanel } = await import("./personPanel");
+    expect(personPanel(p as never)).toBeNull();
+    togglePersonPanel(p as never, mark);
+    const panel = personPanel(p as never)!;
+    expect(panel.querySelector(".side-panel-head h3")!.textContent).toBe("Mark Ku");
+    expect(panel.querySelector(".person-head")!.textContent).toContain("Collaborator, invited");
+    // A redraw keeps the same panel, so its scroll stays put; only opening it reads the Library again.
+    expect(personPanel(p as never)).toBe(panel);
+    expect(library.fresh).toEqual([true, false]);
+    panel.querySelector<HTMLButtonElement>(".side-panel-close")!.click();
+    expect(personPanel(p as never)).toBeNull();
+  });
+});

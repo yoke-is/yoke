@@ -35,15 +35,19 @@ export function otherMacs(here: Project): Project[] {
   return state.projects.filter((r) => r.id !== here.id && isRemoteAgent(r));
 }
 
-/** Each other Mac's row, then its lead with its agents nested under it. A folded Mac, or every Mac
- *  when the person's agents are folded (`personFolded`), lists only what a person must act on: the
- *  agents held on something, and a Mac whose connection or agents can't be read, with its row. */
-export function macRows(here: Project, agentRow: AgentRowOf, personFolded = false): HTMLElement[] {
+/** Each other Mac's row, with `counts` of its agents (how many are working and idle), then its lead
+ *  with its agents nested under it. A folded Mac, or every Mac when the person's agents are folded
+ *  (`personFolded`), lists only what a person must act on: the agents held on something, and a Mac
+ *  whose connection or agents can't be read, with its row. */
+export function macRows(here: Project, agentRow: AgentRowOf, counts?: (r: Project) => HTMLElement | null, personFolded = false): HTMLElement[] {
   return otherMacs(here).flatMap((r) => {
     const folded = personFolded || isFolded(macLevel(r.id));
     const st = state.status.get(r.id);
     const trouble = !!remoteProblem(r, st) || (!!st && st !== "loading" && "kind" in st);
-    return [personFolded && !trouble ? null : remoteRow(r, here), remoteCooks(r, agentRow, folded)].filter((x): x is HTMLElement => !!x);
+    const head = personFolded && !trouble ? null : remoteRow(r, here);
+    const badge = head ? counts?.(r) : null;
+    if (head && badge) head.querySelector(":scope > .who")?.append(badge);
+    return [head, remoteCooks(r, agentRow, folded)].filter((x): x is HTMLElement => !!x);
   });
 }
 

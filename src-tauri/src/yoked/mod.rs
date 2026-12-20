@@ -55,6 +55,8 @@ pub struct Shared {
     pub grace: Duration,
     /// The person's Touch ID or password confirm, asked before pairing and raising an agent.
     pub confirm: Arc<dyn confirm::Confirm>,
+    /// Makes and keeps a new node key in place of the old: [`key::NodeKey::replace`].
+    pub new_key: fn() -> Result<key::NodeKey, key::KeyError>,
     /// What a Concierge may still start.
     pub budget: Mutex<budget::Budget>,
 }
@@ -215,7 +217,21 @@ fn node_pairing(
             let pending = shared.lock().pending_pair.take();
             pairing::paired(&key, &dir, pending, params).map(|p| p.node)
         }
-        _ => pairing::unpaired(&dir).map(|()| String::new()),
+        _ => {
+            // The server revoked the old key, and never takes it again: pairing again needs a
+            // new one. It is made first, outside the lock, as the Keychain can be slow: if that
+            // fails, the pairing stays, so Unpair can be pressed again. A signature made with the
+            // old key meanwhile is one the server already refuses. Once the key is swapped, a
+            // server.json left behind is one the new key didn't sign, which counts as none.
+            let new = (shared.new_key)().map_err(|e| e.to_string())?;
+            let mut s = shared.lock();
+            s.set_key(new.public().to_string());
+            s.node_key = server::KeyState::Ready(Arc::new(new));
+            // A confirm given for the old key pairs nothing now.
+            s.pending_pair = None;
+            pairing::unpaired(&dir)?;
+            Ok(String::new())
+        }
     }
 }
 
@@ -451,6 +467,8 @@ impl agents::Tools for NodeTools {
             "folder": by.folder,
             "runtime": by.runtime,
             "prompt": prompt,
+            // At the Concierge's own level, so its agent can do no more than it.
+            "autonomy": by.autonomy,
         });
         let Value::Object(params) = params else {
             unreachable!()
