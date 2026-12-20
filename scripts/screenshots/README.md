@@ -70,3 +70,11 @@ only in the release it was taken for; other releases keep their animated demos. 
 `steps` (two or more) become the cards that walk through the enlarged picture: the script finds each
 step's control and records where it is in the picture, and fails when it isn't there. `--notes` and
 `--out` let you try it against a draft without touching the bundled folder.
+
+A scene that fails only in CI usually fails under load. `scene-repeat.mjs` runs one scene many
+times at once on a slowed CPU, with no retry, and prints how many runs failed and each distinct
+error with the runs it came from:
+
+```sh
+python3 scripts/check-ui.py --timeout 600 -- node scripts/screenshots/scene-repeat.mjs --scene ID --repeat 40 --parallel 4 --throttle 6
+```
