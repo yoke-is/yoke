@@ -5476,6 +5476,7 @@ async fn room_memory(
                 notice: None,
                 key: None,
                 ask_agents: false,
+                ask_transcripts: false,
             }),
             Ok(_) => Err(library_room::OTHER_REPLY.into()),
             Err(e) => Err(library_room::memory_refusal(e)),
