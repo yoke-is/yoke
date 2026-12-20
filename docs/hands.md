@@ -21,6 +21,23 @@ bypass quiet treatment; ordinary human messages retain their existing behavior.
 If review or checklist storage fails, the human request remains visible in Chat.
 This is a quality convenience, not an authorization boundary.
 
+## What notifies the host
+
+A message an agent posts unasked raises a Mac banner, counts on the dock badge and is copied
+to iMessage while Away only when it needs the host:
+
+- it asks them something (`<!-- yoke:needs-answer -->`): a decision, a login, or a failure they
+  must act on;
+- reply review, or Yoke itself, marked it as an urgent warning; or
+- it holds two people's asks that need one reading (`<!-- yoke:one-reading … -->`).
+
+One that @-mentions them also raises a banner and counts on the badge. Any other post is a
+routine update: it shows in Chat and notifies no one. An ask gets its banner even right after
+another. Answers to the host's own messages and other people's messages notify as before
+(`itemsIn` in `src/attention.ts`, `feedback` in `src-tauri/src/presence.rs`).
+
+## When the list opens
+
 The list opens at most once per local calendar day, at the next suitable visible
 host view, while connections run and the person is not typing or already in a
 dialog. The Hands button remains available throughout the day. Presentation is

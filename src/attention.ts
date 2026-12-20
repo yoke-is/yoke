@@ -7,6 +7,7 @@ import { conciergeName } from "./agentLogic";
 import { toast } from "./components/toast";
 import { mentionsAny } from "./peopleMentionLogic";
 import type { Project } from "./logic";
+import { readingMarker } from "./readingLogic";
 import { authorName, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
@@ -29,7 +30,12 @@ export interface Banner {
   message?: string;
 }
 
-/** Another person's message, what the Concierge posted unasked, and each answer to one of the
+/** Whether an agent's message needs the person to see it: it asks them something, warns of
+ *  something urgent, or holds two people's asks that need one reading. */
+const needsPerson = (text: string) => needsAnswer(text) || isUrgent(text) || readingMarker(text) !== undefined;
+
+/** Another person's message, what the Concierge posted unasked when it needs the viewer or
+ *  @-mentions them (its routine updates only show in the chat), and each answer to one of the
  *  viewer's own (not progress notes, not room conversation). `me`: the handles that mention the
  *  viewer. */
 export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concierge", me: readonly string[] = []): Item[] {
@@ -44,7 +50,7 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
     return n < 0 ? t.id : `${t.id}#${n}`;
   };
   const out: Item[] = all
-    .filter((t) => !isMine(t, viewer))
+    .filter((t) => !isMine(t, viewer) && (!t.posted || needsPerson(t.replies[0]?.text ?? "") || mentionsAny(t.replies[0]?.text ?? "", me)))
     .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(t.replies[0]?.text ?? "", `${t.id}#0`) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(t.text, t.id) }));
   for (const e of events) {
     if (e.type === "agent_chat" && (needsAnswer(e.text) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text });
@@ -87,7 +93,8 @@ export class Attention {
   /**
    * Take in a thread's events. The first look at a thread is its history: nothing in it counts.
    * After that, what is new is unread unless the viewer is `looking` at the thread, and gets a
-   * banner unless Yoke is `inFront` or the thread had one in the last `QUIET_MS`. A message that
+   * banner unless Yoke is `inFront` or the thread had one in the last `QUIET_MS`. One that needs
+   * the person gets a banner however recent the last, and is the one it names. A message that
    * @-mentions the viewer (`me`, their handles) gets its own banner, however recent the last, and
    * while Yoke is in front, showing something else, a notice in the window (`inApp`) instead.
    */
@@ -114,9 +121,10 @@ export class Attention {
       this.bannerAt.set(thread, o.now);
       return { thread, title: `${mention.who} mentioned you${others}`, body: firstLine(mention.text), ...opens };
     }
-    if (o.now - (this.bannerAt.get(thread) ?? -Infinity) < QUIET_MS) return null;
+    const ask = fresh.filter((i) => needsPerson(i.text)).at(-1);
+    if (!ask && o.now - (this.bannerAt.get(thread) ?? -Infinity) < QUIET_MS) return null;
     this.bannerAt.set(thread, o.now);
-    const last = fresh[fresh.length - 1];
+    const last = ask ?? fresh[fresh.length - 1];
     const more = fresh.length > 1 ? ` (+${fresh.length - 1} more)` : "";
     return { thread, title: `${last.who}${more}`, body: firstLine(last.text) };
   }

@@ -27,7 +27,7 @@ Run `scripts/instructions-scan.py publish --research RESEARCH --proposals PROPOS
 registered project's Concierge outbox on this host. Keep paths as individually
 quoted argv values. Publishing creates the existing Settings review JSON before
 announcing the numbered list through the outbox. Zero recommendations posts nothing.
-The existing posted-message attention path supplies the notification. Accept/Skip/Undo
+The post is a routine update: it shows in Chat and sends no notification. Accept/Skip/Undo
 remain the person's actions in Settings; never accept on their behalf.
 
 Do not claim publication until the command exits successfully. A failed outbox write

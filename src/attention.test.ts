@@ -10,6 +10,7 @@ import { HOST, ROOM_MARKER, type Author, type ChatEvent } from "./thread";
 const sam: Author = { id: "m-sam", name: "Sam", role: "guest" };
 const sent = (id: string, author: Author = HOST): ChatEvent => ({ type: "sent", id, at: 1, text: `ask ${id}`, to: "Y", label: "AD", author });
 const reply = (id: string, text: string, is_final = true, file = `${id}.md`): ChatEvent => ({ type: "reply", id, at: 2, file, seq: is_final ? null : 1, is_final, text });
+const posted = (id: string, text: string): ChatEvent => ({ type: "posted", id, at: 3, file: `${id}.md`, text });
 const away = { looking: false, inFront: false, now: 100_000 };
 
 describe("itemsIn", () => {
@@ -18,9 +19,15 @@ describe("itemsIn", () => {
     expect(itemsIn(events, HOST).map((i) => i.key)).toEqual(["sent|b", "reply|a|a.md"]);
     expect(itemsIn(events, sam).map((i) => i.key)).toEqual(["sent|a", "sent|c", "reply|b|b.md"]);
   });
-  it("counts what the Concierge posted unasked, under its name", () => {
-    const posted: ChatEvent = { type: "posted", id: "p1", at: 3, file: "review.md", text: "## Review done\nAll green." };
-    expect(itemsIn([posted], HOST, "AD")).toEqual([{ key: "posted|p1", who: "AD", text: "## Review done\nAll green." }]);
+  it("counts what the Concierge posted unasked only when it needs the person, under its name", () => {
+    const keys = (text: string) => itemsIn([posted("p1", text)], HOST, "AD").map((i) => `${i.who} ${i.key}`);
+    expect(keys("## Review done\nAll green.")).toEqual([]);
+    // A marker quoted in code is an example, not an ask.
+    expect(keys("Start an ask with `<!-- yoke:needs-answer -->`.")).toEqual([]);
+    expect(keys("<!-- yoke:needs-answer -->\nMerge it?")).toEqual(["AD posted|p1"]);
+    expect(keys("_Unreviewed: reply review is paused._\n\n<!-- yoke:needs-answer -->\nMerge it?")).toEqual(["AD posted|p1"]);
+    expect(keys("<!-- yoke:urgent -->\nThe deploy failed.")).toEqual(["AD posted|p1"]);
+    expect(keys("<!-- yoke:one-reading bead=task-x a=msg-1 b=msg-2 -->\nI'd keep both.")).toEqual(["AD posted|p1"]);
   });
 });
 
@@ -197,7 +204,7 @@ describe("Attention", () => {
 
   it("tells the viewer a Concierge post or a bot's answer to someone else mentioned them", () => {
     const posted: ChatEvent = { type: "posted", id: "p1", at: 3, file: "p1.md", text: "Review done. @Sam please merge." };
-    expect(itemsIn([posted], HOST, "AD", ["Me"])).toEqual([{ key: "posted|p1", who: "AD", text: posted.text }]);
+    expect(itemsIn([posted], HOST, "AD", ["Me"])).toEqual([]);
     expect(itemsIn([posted], sam, "AD", ["Sam"])).toEqual([{ key: "posted|p1", who: "AD", text: posted.text, mentionsYou: true, message: "p1#0" }]);
     const ask: ChatEvent = { type: "bot", id: "q", at: 1, alias: "jira", role: "me", from: "", text: "status?", author: HOST };
     const said: ChatEvent = { type: "bot", id: "q", at: 2, alias: "jira", role: "bot", from: "Jira", text: "@Sam owns it." };
@@ -211,6 +218,26 @@ describe("Attention", () => {
     // A mention in it names the agent that wrote it.
     const named = { ...reply("a", "@Me look."), from: "Dragon" } as ChatEvent;
     expect(itemsIn([sent("a"), named], HOST, "AD", ["Me"]).at(-1)).toMatchObject({ who: "Dragon", mentionsYou: true });
+  });
+
+  it("sends no notification for the Concierge's routine updates, and one for an ask", () => {
+    const a = new Attention();
+    a.observe("Y", [], HOST, away);
+    const routine = [posted("p1", "Merged the login fix."), posted("p2", "Three agents are on the release.")];
+    expect(a.observe("Y", routine, HOST, away)).toBeNull();
+    expect(a.count()).toBe(0);
+    const asked = [...routine, posted("p3", "<!-- yoke:needs-answer -->\nApprove the release?"), posted("p4", "Tests pass.")];
+    expect(a.observe("Y", asked, HOST, { ...away, now: away.now + 1 })).toEqual({ thread: "Y", title: "Concierge", body: "Approve the release?" });
+    expect(a.count()).toBe(1);
+  });
+
+  it("tells an ask right after another banner, and names it over the news that came with it", () => {
+    const a = new Attention();
+    a.observe("Y", [], HOST, away);
+    const first = [sent("a", sam)];
+    expect(a.observe("Y", first, HOST, away)?.title).toBe("Sam");
+    const then = [...first, posted("p1", "<!-- yoke:needs-answer -->\nApprove the release?"), sent("b", sam)];
+    expect(a.observe("Y", then, HOST, { ...away, now: away.now + 1 })).toEqual({ thread: "Y", title: "Concierge (+1 more)", body: "Approve the release?" });
   });
 
   it("gives a thread one banner per quiet spell, naming how many more came", () => {
