@@ -12,7 +12,11 @@ export function conciergeName(p: Pick<Project, "chief">): string {
 
 /** An agent's shown name: the Concierge for the sous, else its Yoke name or kitchen name. */
 export function agentName(p: Pick<Project, "chief">, a: { name: string; role?: string }, aliases: Record<string, string> | undefined): string {
-  return a.role === "sous" ? conciergeName(p) : displayName(a.name, aliases);
+  if (a.role === "sous") return conciergeName(p);
+  // A researcher the lead hands questions to goes by its number (`researcher-2` is "researcher 2").
+  const n = a.role === "researcher" ? /^researcher[-_](\d+)$/.exec(a.name)?.[1] : undefined;
+  const shown = displayName(a.name, aliases);
+  return n && shown === a.name ? `researcher ${n}` : shown;
 }
 
 /** A few words for an agent's state: "working", "idle", "blocked", "not taking tickets", "stopped" (the global stop suspended its kitchen), else kitchen's own word. */

@@ -950,8 +950,6 @@ fn signin_result(target: &Target, mut check: Check) -> Check {
 }
 
 fn log_action(b: &KitchenBridge, target: &Target, action: Action) -> Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let label = match action {
         Action::Install => "install tools",
         Action::Login => "device sign-in",
@@ -963,13 +961,19 @@ fn log_action(b: &KitchenBridge, target: &Target, action: Action) -> Result<()> 
         Action::Cancel => "cancel setup",
         _ => return Ok(()),
     };
+    log_request(b, &target.host, &target.folder, label)
+}
+
+fn log_request(b: &KitchenBridge, host: &str, folder: &str, label: &str) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
     std::fs::create_dir_all(b.store().dir())?;
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .create(true)
         .mode(0o600)
         .open(b.store().dir().join("worker-actions.jsonl"))?;
-    let event = serde_json::json!({"at":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),"requested":label,"host":target.host,"folder":target.folder});
+    let event = serde_json::json!({"at":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),"requested":label,"host":host,"folder":folder});
     let mut bytes =
         serde_json::to_vec(&event).map_err(|_| failed("Couldn't record worker setup."))?;
     bytes.push(b'\n');
@@ -1005,6 +1009,63 @@ pub fn folders(
         cancel: Arc::new(AtomicBool::new(false)),
     };
     list_folders(&remote, path)
+}
+
+/// The project folder setup uses when the person chooses none: `~/Projects` on the worker.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct DefaultFolder {
+    path: String,
+    /// Yoke made it just now; it wasn't there before.
+    made: bool,
+}
+
+/// `~/Projects` on `host`, made there first when it is missing. Only that one folder is ever made;
+/// anything already at that name is left as it is.
+pub fn default_folder(
+    b: &KitchenBridge,
+    stop: Arc<crate::stop::Stop>,
+    host: &str,
+) -> Result<DefaultFolder> {
+    let target = Target {
+        host: host.into(),
+        folder: "/".into(),
+        name: "default folder".into(),
+        signin_code: None,
+    };
+    target.validate()?;
+    log_request(b, host, "~/Projects", "make ~/Projects if missing")?;
+    let remote = BridgeRemote {
+        bridge: b,
+        host,
+        stop,
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let got = make_default_folder(&remote)?;
+    if got.made {
+        log_request(b, host, &got.path, "made ~/Projects")?;
+    }
+    Ok(got)
+}
+
+fn make_default_folder(remote: &dyn Remote) -> Result<DefaultFolder> {
+    let out = remote.run(
+        include_str!("worker/default-folder.sh"),
+        Duration::from_secs(20),
+    )?;
+    let mut parts = out.stdout.split('\0');
+    let path = parts
+        .next()
+        .filter(|p| {
+            out.success() && p.starts_with('/') && *p != "/" && !p.chars().any(char::is_control)
+        })
+        .ok_or_else(|| {
+            failed("Yoke couldn't make a Projects folder on that Mac. Choose a folder instead.")
+        })?
+        .to_string();
+    Ok(DefaultFolder {
+        path,
+        made: parts.next() == Some("1"),
+    })
 }
 
 fn list_folders(remote: &dyn Remote, path: &str) -> Result<Folders> {
@@ -1702,6 +1763,76 @@ mod tests {
             .folders
             .is_empty());
         assert!(listed(&format!("{real}/missing")).is_err());
+    }
+
+    #[test]
+    fn default_folder_makes_projects_in_home_once_and_leaves_anything_there() {
+        let home = tempfile::tempdir().unwrap();
+        let run = || {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", include_str!("worker/default-folder.sh")])
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            Output {
+                code: out.status.code(),
+                stdout: String::from_utf8(out.stdout).unwrap(),
+                stderr: String::new(),
+            }
+        };
+        let real = home
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("Projects")
+            .display()
+            .to_string();
+        assert_eq!(
+            make_default_folder(&shell(run())).unwrap(),
+            DefaultFolder {
+                path: real.clone(),
+                made: true
+            }
+        );
+        std::fs::write(home.path().join("Projects/keep.txt"), "x").unwrap();
+        assert_eq!(
+            make_default_folder(&shell(run())).unwrap(),
+            DefaultFolder {
+                path: real,
+                made: false
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("Projects/keep.txt")).unwrap(),
+            "x"
+        );
+
+        let file_home = tempfile::tempdir().unwrap();
+        std::fs::write(file_home.path().join("Projects"), "a file").unwrap();
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", include_str!("worker/default-folder.sh")])
+            .env("HOME", file_home.path())
+            .output()
+            .unwrap();
+        let out = Output {
+            code: out.status.code(),
+            stdout: String::from_utf8(out.stdout).unwrap(),
+            stderr: String::new(),
+        };
+        assert!(make_default_folder(&shell(out)).is_err());
+        assert_eq!(
+            std::fs::read_to_string(file_home.path().join("Projects")).unwrap(),
+            "a file"
+        );
+        // A ~/Projects that leads to the top of the disk is never taken as the project folder.
+        assert!(make_default_folder(&shell(out_of("/\u{0}0"))).is_err());
+    }
+    fn out_of(text: &str) -> Output {
+        Output {
+            code: Some(0),
+            stdout: text.into(),
+            stderr: String::new(),
+        }
     }
 
     #[test]
