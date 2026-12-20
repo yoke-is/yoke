@@ -1,11 +1,11 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { gitFixtureEnv } from "./git-fixture-env";
-import { pick, rustFilters } from "./test-affected.mjs";
+import { knownFlakes, pick, rustFilters } from "./test-affected.mjs";
 
 // Put together here, because a test with either of them in its text counts as reading folders, and always runs.
 const READ_FOLDER = `${"readdir"}Sync`, SHELL_TESTS = `${"scripts/tests"}/*.test.sh`;
@@ -258,5 +258,50 @@ describe("on a real checkout", () => {
     const { stderr, status } = list(checkout(), "origin/main");
     expect(status).toBe(2);
     expect(stderr).toContain("pass --base REF");
+  });
+});
+
+describe("a Rust test that fails", () => {
+  // As `cargo test -- --quiet` prints it.
+  const QUIET = [
+    "running 3 tests",
+    "m::flaky --- FAILED",
+    "m::broken --- FAILED",
+    ".",
+    "failures:",
+    "",
+    "---- m::flaky stdout ----",
+    "thread 'm::flaky' panicked at src/m.rs:4:5:",
+    "",
+    "---- m::broken stdout ----",
+    "",
+    "failures:",
+    "    m::flaky",
+    "    m::broken",
+    "",
+    "test result: FAILED. 1 passed; 2 failed",
+  ].join("\n");
+
+  it("is named with its bead when the known-flaky list has it, and not otherwise", () => {
+    const list = "# a comment\n\nm::flaky yoke-abc12\nm::passes yoke-def34\n";
+    expect(knownFlakes(QUIET, list)).toEqual(["m::flaky is a known flake: yoke-abc12 tracks it."]);
+    expect(knownFlakes("test result: ok. 3 passed", list)).toEqual([]);
+  });
+
+  it("is looked up in a list whose every line names a test in src-tauri and a bead", () => {
+    const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+    const lines = readFileSync(join(root, "scripts/known-flaky.txt"), "utf8").split("\n").filter((l) => l.trim() && !l.startsWith("#"));
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) {
+      const [test, bead, ...rest] = line.trim().split(/\s+/);
+      expect(bead, line).toMatch(/^yoke-[a-z0-9]+(\.[0-9]+)*$/);
+      expect(rest, line).toEqual([]);
+      // `a::b::tests::name` is in src/a/b.rs, src/a/b/mod.rs, or its own src/a/b/tests.rs.
+      const parts = test.split("::");
+      const fn = parts.pop()!;
+      const mod = (parts.at(-1) === "tests" ? parts.slice(0, -1) : parts).join("/");
+      const files = [`${mod}.rs`, `${mod}/mod.rs`, `${mod}/tests.rs`].map((f) => join(root, "src-tauri/src", f)).filter((f) => existsSync(f));
+      expect(files.some((f) => readFileSync(f, "utf8").includes(`fn ${fn}(`)), test).toBe(true);
+    }
   });
 });

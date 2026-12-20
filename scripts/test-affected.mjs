@@ -112,6 +112,14 @@ export function rustFilters(modules, read) {
   return [...modules.filter((m) => m !== "lib").map((m) => `${m}::`), ...own.filter((name) => !name.startsWith("tests::every_")), "every_"];
 }
 
+/** For each test that failed in `output` (cargo's: each failure's own header, quiet or not) that `list` (scripts/known-flaky.txt) names:
+ *  a line giving its bead, so a known flake isn't proved again against main. */
+export function knownFlakes(output, list) {
+  const beads = new Map(list.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).map((l) => l.split(/\s+/)));
+  const failed = new Set([...output.matchAll(/^---- (\S+) stdout ----$/gm)].map((m) => m[1]));
+  return [...failed].filter((t) => beads.has(t)).map((t) => `${t} is a known flake: ${beads.get(t)} tracks it.`);
+}
+
 /** The files that differ from where this branch left `base`, including uncommitted and deleted
  *  ones, and every file here. Null when `base` isn't a commit in this checkout. */
 function changedSince(root, base) {
@@ -178,21 +186,27 @@ function main() {
   console.log("The rest is left to CI.");
   if (values.list) return 0;
 
-  const failed = [], advice = [];
+  const failed = [], advice = [], flakes = [];
   const cantRun = (name, text) => { console.log(text); advice.push(text); failed.push(name); };
-  const run = (name, cwd, command, ...args) => {
+  // `keep` takes the command's output, printed when it ends, instead of letting it through as it comes.
+  const run = (name, cwd, command, args, keep) => {
     console.log(`\n$ ${[command, ...args.slice(0, 9), ...(args.length > 9 ? [`… ${args.length - 9} more`] : [])].join(" ")}`);
-    if (spawnSync(command, args, { cwd: join(root, cwd), stdio: "inherit" }).status !== 0) failed.push(name);
+    const r = spawnSync(command, args, { cwd: join(root, cwd), stdio: keep ? ["inherit", "pipe", "inherit"] : "inherit", encoding: "utf8", maxBuffer: 1 << 28 });
+    if (keep) { process.stdout.write(r.stdout ?? ""); keep(r.stdout ?? ""); }
+    if (r.status !== 0) failed.push(name);
   };
-  // Quiet about the tests that pass, of which there can be a thousand. One that fails still says why.
-  const cargo = (name, args, filters = []) => run(name, "src-tauri", "../scripts/cargo-slot.sh", "test", ...args, "--", "--quiet", ...filters);
+  // Quiet about the tests that pass, of which there can be a thousand. One that fails still says why,
+  // and one that scripts/known-flaky.txt names gets its bead beside it. The build's progress (stderr)
+  // still shows as it goes.
+  const cargo = (name, args, filters = []) =>
+    run(name, "src-tauri", "../scripts/cargo-slot.sh", ["test", ...args, "--", "--quiet", ...filters], (out) => flakes.push(...knownFlakes(out, read("scripts/known-flaky.txt"))));
   const usual = ["--features", "dev-tools,update-e2e"];
   if ((ui === "all" || ui.length) && !existsSync(join(root, "node_modules"))) {
     cantRun("UI tests", installAdvice(root));
-  } else if (ui === "all") run("UI tests", "", "npm", "--silent", "test");
-  else if (ui.length) run("UI tests", "", "npm", "--silent", "test", "--", ...ui);
-  for (const f of shell) run(f, "", "bash", f);
-  if (picked.relay && existsSync(join(root, "relay/node_modules"))) run("relay tests", "relay", "../scripts/slot.sh", "--", "npm", "test");
+  } else if (ui === "all") run("UI tests", "", "npm", ["--silent", "test"]);
+  else if (ui.length) run("UI tests", "", "npm", ["--silent", "test", "--", ...ui]);
+  for (const f of shell) run(f, "", "bash", [f]);
+  if (picked.relay && existsSync(join(root, "relay/node_modules"))) run("relay tests", "relay", "../scripts/slot.sh", ["--", "npm", "test"]);
   else if (picked.relay) {
     cantRun("relay tests", installAdvice(root, "relay/"));
   }
@@ -204,7 +218,7 @@ function main() {
   if (picked.voice.length) cargo("voice build's tests", ["--lib", "--features", "voice,dev-tools"], rustFilters(picked.voice, read));
   console.log(failed.length ? `\nFailed: ${failed.join(", ")}` : "\nEverything picked passed.");
   // Said again here: the Rust tests' output may have pushed it out of sight.
-  for (const text of advice) console.log(text);
+  for (const text of [...flakes, ...advice]) console.log(text);
   return failed.length ? 1 : 0;
 }
 
