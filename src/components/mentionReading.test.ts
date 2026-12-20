@@ -98,6 +98,19 @@ describe("a mention counts as read", () => {
     expect(m.open).toHaveBeenCalledTimes(1);
   });
 
+  it("from a blur that keeps Yoke in front, as focus moving into a page frame in the window does", () => {
+    const m = item("p|m1");
+    watchMentionsRead(null, [m], () => true);
+    show(m.el, 1);
+    vi.advanceTimersByTime(READ_MS / 2);
+    // No focus event follows: the window still has focus, inside the frame.
+    window.dispatchEvent(new Event("blur"));
+    vi.advanceTimersByTime(999);
+    expect(m.open).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(m.open).toHaveBeenCalledTimes(1);
+  });
+
   it("each once, when opening one draws the chat again before the next is opened", () => {
     const opened: string[] = [];
     const later = item("p|m2", vi.fn(() => opened.push("m2")));
