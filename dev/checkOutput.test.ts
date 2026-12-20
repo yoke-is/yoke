@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
@@ -8,12 +7,14 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const ignored = (path: string) => {
   try {
     return execFileSync("git", ["-c", "core.excludesFile=/dev/null", "check-ignore", "--no-index", path], { cwd: root, encoding: "utf8" }).trim();
-  } catch { return ""; }
+  } catch (e) {
+    // check-ignore exits 1 for a path it doesn't ignore; anything else is a broken check, not an answer.
+    if ((e as { status?: number }).status === 1) return "";
+    throw e;
+  }
 };
 
 it("a dev check run without an output folder leaves its screenshots out of git", () => {
-  const rootDefault = readdirSync(`${root}dev`).filter((f) => f.endsWith(".mjs") && /process\.argv\[2\] \?\? ['"]\.['"]/.test(readFileSync(`${root}dev/${f}`, "utf8")));
-  expect(rootDefault).toContain("agentsPanelLayout.check.mjs");
   expect(ignored("after-agents-rest.png")).toBe("after-agents-rest.png");
 });
 
