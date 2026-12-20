@@ -24,7 +24,7 @@ const MAX_USERNAME: usize = 64;
 /// Longest key accepted; anything longer is a paste of something else.
 const MAX_KEY: usize = 512;
 
-/// Where the API key is kept. The Keychain in the app; [`tests::Fake`] in tests, so no test
+/// Where the API key is kept. The Keychain in the app; `tests::Fake` in tests, so no test
 /// ever touches the person's Keychain.
 pub trait Keys {
     /// Whether a key is saved, without reading it.
