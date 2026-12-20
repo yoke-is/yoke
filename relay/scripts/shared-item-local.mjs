@@ -70,7 +70,7 @@ async function check(dir) {
   const worker = start(["node_modules/wrangler/bin/wrangler.js", "dev", "--local", "--env=", "-c", join(dir, "wrangler.toml"),
     "--env-file", join(dir, "relay.env"), "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", "0",
     "--persist-to", join(dir, "state"), "--show-interactive-dev-session=false"], ["ignore", "pipe", "pipe"],
-    { WRANGLER_SEND_METRICS: "false", CLOUDFLARE_CF_FETCH_ENABLED: "false", TMPDIR: dir });
+    { WRANGLER_SEND_METRICS: "false", CLOUDFLARE_CF_FETCH_ENABLED: "false", CLOUDFLARE_INCLUDE_PROCESS_ENV: "false", TMPDIR: dir });
   await until("The relay", worker, () => fetch(origin + "/api/health", { signal: AbortSignal.timeout(3000) }).then((r) => r.ok, () => false));
 
   const ended = await start(["../dev/sharedItem.check.mjs", origin, dir], "inherit").ended;
