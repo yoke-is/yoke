@@ -28,6 +28,8 @@ to iMessage while Away only when it needs the host:
 
 - it asks them something (`<!-- yoke:needs-answer -->`): a decision, a login, or a failure they
   must act on;
+- it asks a question outside code, quotes and links, in case its agent left that marker out (a
+  failure stated with neither notifies no one);
 - reply review, or Yoke itself, marked it as an urgent warning; or
 - it holds two people's asks that need one reading (`<!-- yoke:one-reading … -->`).
 

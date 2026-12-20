@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 const { call, showNotice, state, toast } = vi.hoisted(() => ({ call: vi.fn(async () => {}), showNotice: vi.fn(), state: { mode: { kind: "view" }, view: "chat", projects: [] as { id: string; name: string }[], selected: null as string | null, role: "host" }, toast: vi.fn() }));
@@ -19,16 +20,11 @@ describe("itemsIn", () => {
     expect(itemsIn(events, HOST).map((i) => i.key)).toEqual(["sent|b", "reply|a|a.md"]);
     expect(itemsIn(events, sam).map((i) => i.key)).toEqual(["sent|a", "sent|c", "reply|b|b.md"]);
   });
-  it("counts what the Concierge posted unasked only when it needs the person, under its name", () => {
-    const keys = (text: string) => itemsIn([posted("p1", text)], HOST, "AD").map((i) => `${i.who} ${i.key}`);
-    expect(keys("## Review done\nAll green.")).toEqual([]);
-    // A marker quoted in code is an example, not an ask.
-    expect(keys("Start an ask with `<!-- yoke:needs-answer -->`.")).toEqual([]);
-    expect(keys("<!-- yoke:needs-answer -->\nMerge it?")).toEqual(["AD posted|p1"]);
-    expect(keys("_Unreviewed: reply review is paused._\n\n<!-- yoke:needs-answer -->\nMerge it?")).toEqual(["AD posted|p1"]);
-    expect(keys("<!-- yoke:urgent -->\nThe deploy failed.")).toEqual(["AD posted|p1"]);
-    expect(keys("<!-- yoke:one-reading bead=task-x a=msg-1 b=msg-2 -->\nI'd keep both.")).toEqual(["AD posted|p1"]);
-  });
+  // presence.rs reads the same cases, so Away texts exactly the posts this Mac announces.
+  it.each(JSON.parse(readFileSync(new URL("../test-fixtures/unasked-posts.json", import.meta.url), "utf8")) as { name: string; text: string; notifies: boolean }[])(
+    "a post nobody asked for: $name", ({ text, notifies }) => {
+      expect(itemsIn([posted("p1", text)], HOST, "AD")).toEqual(notifies ? [{ key: "posted|p1", who: "AD", text }] : []);
+    });
 });
 
 describe("firstLine", () => {
@@ -238,6 +234,8 @@ describe("Attention", () => {
     expect(a.observe("Y", first, HOST, away)?.title).toBe("Sam");
     const then = [...first, posted("p1", "<!-- yoke:needs-answer -->\nApprove the release?"), sent("b", sam)];
     expect(a.observe("Y", then, HOST, { ...away, now: away.now + 1 })).toEqual({ thread: "Y", title: "Concierge (+1 more)", body: "Approve the release?" });
+    // So does a question whose agent left the marker out.
+    expect(a.observe("Y", [...then, posted("p2", "Should I tag it?")], HOST, { ...away, now: away.now + 2 })?.body).toBe("Should I tag it?");
   });
 
   it("gives a thread one banner per quiet spell, naming how many more came", () => {

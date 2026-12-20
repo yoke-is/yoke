@@ -8,7 +8,7 @@ import { toast } from "./components/toast";
 import { mentionsAny } from "./peopleMentionLogic";
 import type { Project } from "./logic";
 import { readingMarker } from "./readingLogic";
-import { authorName, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
+import { authorName, eventKey, isMine, isRoomConversation, needsAnswer, isQuiet, isUrgent, markerLines, stripMarkers, turns, type Author, type ChatEvent } from "./thread";
 
 export interface Item {
   key: string;
@@ -34,6 +34,14 @@ export interface Banner {
  *  something urgent, or holds two people's asks that need one reading. */
 const needsPerson = (text: string) => needsAnswer(text) || isUrgent(text) || readingMarker(text) !== undefined;
 
+/** Where a question mark asks nothing: a named link, an address, a quotation. */
+const NOT_ASKED = /!?\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/\S*[^\s?!.,;:)]|"[^"\n]*"|“[^”\n]*”/g;
+
+/** Whether an agent's message asks a question outside code, quotes and links, for an ask its agent
+ *  didn't mark. presence.rs decides the same for Away (test-fixtures/unasked-posts.json). */
+const asksUnmarked = (text: string) =>
+  markerLines(text).some((line) => !line.startsWith(">") && /[？؟]|\?(?:$|[^\p{L}\p{N}])/u.test(line.replace(NOT_ASKED, "")));
+
 /** Another person's message, what the Concierge posted unasked when it needs the viewer or
  *  @-mentions them (its routine updates only show in the chat), and each answer to one of the
  *  viewer's own (not progress notes, not room conversation). `me`: the handles that mention the
@@ -50,7 +58,7 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
     return n < 0 ? t.id : `${t.id}#${n}`;
   };
   const out: Item[] = all
-    .filter((t) => !isMine(t, viewer) && (!t.posted || needsPerson(t.replies[0]?.text ?? "") || mentionsAny(t.replies[0]?.text ?? "", me)))
+    .filter((t) => !isMine(t, viewer) && (!t.posted || needsPerson(t.replies[0]?.text ?? "") || asksUnmarked(t.replies[0]?.text ?? "") || mentionsAny(t.replies[0]?.text ?? "", me)))
     .map((t) => (t.posted ? { key: `posted|${t.id}`, who: concierge, text: t.replies[0]?.text ?? "", ...mention(t.replies[0]?.text ?? "", `${t.id}#0`) } : { key: `sent|${t.id}`, who: authorName(t.author), text: t.text, ...mention(t.text, t.id) }));
   for (const e of events) {
     if (e.type === "agent_chat" && (needsAnswer(e.text) || isUrgent(e.text))) out.push({ key: `agent_chat|${e.id}`, who: e.from.name, text: e.text });
@@ -121,7 +129,8 @@ export class Attention {
       this.bannerAt.set(thread, o.now);
       return { thread, title: `${mention.who} mentioned you${others}`, body: firstLine(mention.text), ...opens };
     }
-    const ask = fresh.filter((i) => needsPerson(i.text)).at(-1);
+    // A post is an item only when it needs the person, marked or not.
+    const ask = fresh.filter((i) => i.key.startsWith("posted|") || needsPerson(i.text)).at(-1);
     if (!ask && o.now - (this.bannerAt.get(thread) ?? -Infinity) < QUIET_MS) return null;
     this.bannerAt.set(thread, o.now);
     const last = ask ?? fresh[fresh.length - 1];

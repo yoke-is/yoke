@@ -4,6 +4,7 @@ use crate::bridge::{BridgeError, KitchenBridge, Result};
 use crate::chat::{Event, Role, Threads};
 use crate::presence_media::Media;
 use crate::store;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
@@ -11,7 +12,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -787,6 +788,22 @@ fn needs_one_reading(text: &str) -> bool {
             .is_some_and(|l| !l.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
     })
 }
+/// Whether a message asks a question outside code, quotes and links, for an ask its agent didn't
+/// mark, as `asksUnmarked` in src/attention.ts decides (test-fixtures/unasked-posts.json).
+fn asks_unmarked(text: &str) -> bool {
+    static RE: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [not_asked, question] = RE.get_or_init(|| {
+        [
+            r#"!?\[[^\]\n]*\]\([^)\n]*\)|https?://\S*[^\s?!.,;:)]|"[^"\n]*"|“[^”\n]*”"#,
+            r"[？؟]|\?(?:$|[^\p{L}\p{N}])",
+        ]
+        .map(|p| Regex::new(p).expect("valid"))
+    });
+    prose(text)
+        .lines()
+        .map(str::trim)
+        .any(|line| !line.starts_with('>') && question.is_match(&not_asked.replace_all(line, "")))
+}
 /// What an Away copy says: without the markers for Yoke, which agents write at its start or on
 /// lines of their own (after a review notice, say). A marker quoted in a code block stays.
 fn copy_text(text: &str) -> Cow<'_, str> {
@@ -871,7 +888,7 @@ fn feedback<'a>(project: &str, events: &[Event], e: &'a Event) -> Option<Feedbac
     match e {
         // What an agent posts unasked is copied only when it needs the person, as `itemsIn` in
         // src/attention.ts decides for this Mac's banners.
-        Event::Posted { id, at, text, .. } if urgent || has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) => Some(Feedback { key: format!("post:{id}"), at: *at, text: text.into() }),
+        Event::Posted { id, at, text, .. } if urgent || has_marker(text, NEEDS_ANSWER_MARKER) || needs_one_reading(text) || asks_unmarked(text) => Some(Feedback { key: format!("post:{id}"), at: *at, text: text.into() }),
         Event::AgentChat { id, at, .. } => {
             let text = crate::chat::phone_text(project, events, e)?;
             Some(Feedback { key: format!("{NOTE_KEY}{id}"), at: *at, text: text.into() })
@@ -1644,16 +1661,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
     fn away_texts_a_post_only_when_it_needs_the_person() {
         const MINUTE: u64 = 60_000;
         let s = setup();
-        for (id, text) in [
-            ("r1", "Merged the login fix."),
-            ("r2", "Start an ask with `<!-- yoke:needs-answer -->`."),
-            (
-                "r3",
-                "```\n<!-- yoke:one-reading bead=task-x a=msg-1 b=msg-2 -->\n```",
-            ),
-        ] {
-            post_as_written(&s, id, MINUTE, text);
-        }
+        post_as_written(&s, "r1", MINUTE, "Merged the login fix.");
         // Routine posts wait on no one, so they don't turn Away on either.
         let snap = tick(&s, 20 * MINUTE, true);
         assert_eq!((snap.mode, snap.pending), (Mode::Here, 0));
@@ -1663,14 +1671,7 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
 
         for (i, (text, said)) in [
             ("<!-- yoke:needs-answer -->\nMerge it?", "Merge it?"),
-            (
-                "<!-- yoke:urgent -->\nThe deploy failed.",
-                "The deploy failed.",
-            ),
-            (
-                "<!-- yoke:one-reading bead=task-x a=msg-1 b=msg-2 -->\nI'd keep both.",
-                "I'd keep both.",
-            ),
+            ("Should I publish it?", "Should I publish it?"),
         ]
         .into_iter()
         .enumerate()
@@ -1681,6 +1682,30 @@ echo '{{"message":{{"uid":"msg_'$n'"}}}}'
             let sent = sends(&s.plow);
             assert_eq!(sent.len(), i + 1, "{sent:?}");
             assert_eq!(sent[i].1, format!("Yoke · Yoke\n{said}"));
+        }
+    }
+
+    #[test]
+    fn away_texts_the_same_posts_the_mac_announces() {
+        // src/attention.test.ts reads the same cases through the banner's own rule.
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            text: String,
+            notifies: bool,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../test-fixtures/unasked-posts.json")).unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let post = Event::Posted {
+                id: "p1".into(),
+                at: 1,
+                file: "p1.md".into(),
+                text: case.text,
+            };
+            let copied = feedback("p", &[], &post).is_some();
+            assert_eq!(copied, case.notifies, "{}", case.name);
         }
     }
 
