@@ -2398,9 +2398,9 @@ struct OpenIndex {
     noted: HashSet<String>,
     /// Messages whose pickup is settled: the agent has replied on it, or Yoke's last word stands.
     settled: HashSet<String>,
-    /// Answers to connected sessions (event id, when, session), until one is known to be in its
-    /// inbox.
-    answers: Vec<(String, u64, String)>,
+    /// Answers to connected sessions, and final answers to another project's agents (event id,
+    /// when, recipient, whether it is a session), until one is known to have reached it.
+    answers: Vec<(String, u64, String, bool)>,
 }
 
 struct Asked {
@@ -2422,14 +2422,17 @@ impl OpenIndex {
         if let Event::AgentChat {
             id,
             at,
+            from,
             to,
             reply_to: Some(_),
             file: Some(_),
+            is_final,
             ..
         } = event
         {
-            if to.session {
-                self.answers.push((id.clone(), *at, to.name.clone()));
+            let elsewhere = *is_final && !to.person && to.project != from.project;
+            if to.session || elsewhere {
+                (self.answers).push((id.clone(), *at, to.name.clone(), to.session));
             }
         }
         match event {
@@ -2505,14 +2508,18 @@ impl OpenIndex {
             .collect()
     }
 
-    /// The answers to connected sessions that aren't `known` to be in their inbox, each with its
-    /// session's name.
-    fn unsent(&mut self, now: u64, known: impl Fn(&str) -> bool) -> HashMap<String, String> {
+    /// The answers in `answers` that aren't `known` to have reached their recipient, each with
+    /// its recipient's name and whether that is a session.
+    fn unsent(
+        &mut self,
+        now: u64,
+        known: impl Fn(&str) -> bool,
+    ) -> HashMap<String, (String, bool)> {
         self.answers
-            .retain(|(id, at, _)| now.saturating_sub(*at) < POLL_FOR_MS && !known(id));
+            .retain(|(id, at, ..)| now.saturating_sub(*at) < POLL_FOR_MS && !known(id));
         let unsent = self.answers.iter();
         unsent
-            .map(|(id, _, name)| (id.clone(), name.clone()))
+            .map(|(id, _, name, session)| (id.clone(), (name.clone(), *session)))
             .collect()
     }
 }
@@ -4110,7 +4117,16 @@ exit 5
                 .len(),
             4
         );
-        assert_eq!(rig.calls().iter().filter(|a| a[0] == "ticket").count(), 1);
+        // The request, then its final answer to AD on AD's own swarm, once.
+        let calls = rig.calls();
+        let tickets: Vec<_> = calls.iter().filter(|a| a[0] == "ticket").collect();
+        assert_eq!(tickets.len(), 2, "{tickets:?}");
+        assert_eq!(tickets[1][..5], ["ticket", "--kitchen", "ad", "--", "sous"]);
+        assert!(
+            tickets[1][5].contains("answered: Test passed"),
+            "{}",
+            tickets[1][5]
+        );
     }
 
     #[test]

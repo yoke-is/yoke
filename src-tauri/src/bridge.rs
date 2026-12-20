@@ -1629,6 +1629,21 @@ impl KitchenBridge {
         self.ticket_from_yoke(project, agent, &format!("Yoke, not a person, asks: {text}"))
     }
 
+    /// An answer to `agent`'s own agent-chat request, passed on by Yoke, with the same delivery
+    /// and errors as [`Self::send_notice`].
+    pub(crate) fn send_yoke_answer(
+        &self,
+        project: &Project,
+        agent: &str,
+        text: &str,
+    ) -> Result<Option<String>> {
+        self.ticket_from_yoke(
+            project,
+            agent,
+            &format!("Yoke, not a person, passes on an answer to {text}"),
+        )
+    }
+
     fn ticket_from_yoke(
         &self,
         project: &Project,
