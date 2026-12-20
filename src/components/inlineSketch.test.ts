@@ -66,6 +66,12 @@ it("asks once before discarding a drawing, and Cancel keeps it",async()=>{
  discardX(root).click();dialogButton("Discard sketch").click();await flush();
  expect(inlineSketch("p1")).toBeNull();expect(vi.mocked(r.io.save).mock.calls.at(-1)).toEqual([null]);expect(hasSketchDrafts()).toBe(false);
 });
+it("asks before discarding a saved draft that failed to open",async()=>{
+ const r=rig({scene:scene("saved"),note:""});r.io.load=vi.fn(async()=>{throw Error("unreadable");});const root=await r.open();
+ expect(root.textContent).toContain("Couldn't open the saved sketch.");
+ discardX(root).click();await flush();expect(document.querySelector("dialog.confirm-dialog")).not.toBeNull();
+ expect(inlineSketch("p1")).toBe(root);expect(vi.mocked(r.io.save).mock.calls.some(([draft])=>draft===null)).toBe(false);
+});
 it("asks before discarding a sketch that holds only a note",async()=>{
  const r=rig({scene:JSON.stringify({type:"excalidraw",elements:[],files:{}}),note:"Make it bigger"});const root=await r.open();
  discardX(root).click();expect(document.querySelector("dialog.confirm-dialog")).not.toBeNull();

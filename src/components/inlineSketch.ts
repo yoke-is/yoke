@@ -48,7 +48,7 @@ class Sketch {
     }, "btn");
     const discard: HTMLButtonElement = iconButton(X, "Discard sketch", () => {
       if (this.busy) return;
-      if (this.empty && !this.note.value.trim() && !this.starting) { void this.discard(); return; }
+      if (this.editor && this.empty && !this.note.value.trim()) { void this.discard(); return; }
       confirmDialog({ title: "Discard this sketch?", detail: "Its drawing and note are deleted from this Mac.", yes: "Discard sketch", from: discard, act: () => void this.discard() });
     }, "sketch-discard");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
