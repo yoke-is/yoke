@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { test } from 'node:test';
 import { chromium } from 'playwright-core';
+import { agentRow } from './agentRow.mjs';
 
 const out = process.argv[2] ?? '.';
 const tag = process.env.SHOT_TAG ?? 'after';
@@ -33,7 +34,7 @@ try {
   await page.goto(`${process.env.YOKE_MOCK_URL}?remotecooks&update=none`);
   await page.locator('html[data-mock-ready]').waitFor();
   const panel = page.locator('aside.panel');
-  const agent = (name) => panel.locator('li.agent', { has: page.getByRole('button', { name: `Details for ${name}`, exact: true }) });
+  const agent = (name) => agentRow(page, name);
   const dragon = agent('Dragon');
   const ap = panel.locator('.remote-cook[data-cook="sous"]');
   const local = [agent('app'), agent('mock')];
@@ -41,6 +42,9 @@ try {
   await dragon.waitFor();
   await ap.waitFor();
   await remote[1].waitFor();
+  // Rows swap their name for their task's pill once the task list is read.
+  await local[0].locator('.who > .task-pill').waitFor();
+  await remote[0].locator('.who > .task-pill').waitFor();
   await page.mouse.move(0, 0);
   await page.evaluate(() => document.fonts.ready);
 
@@ -93,9 +97,11 @@ try {
     assert.deepEqual(names.filter(([, weight]) => weight !== '400'), [], 'names with a non-regular weight');
     assert.equal(openWeight, '400', 'expanded name has regular weight too');
     assert.deepEqual(activity, {
-      localWorkingRole: 'working · eng',
-      remoteWorkingRole: 'working · eng',
-      remoteLeadState: 'working',
+      // A closed row on a task shows its pill in place of its name, role and state word.
+      localWorkingRole: '',
+      remoteWorkingRole: '',
+      // The lead's state word is followed by its role, concierge.
+      remoteLeadState: 'working ·',
       localIdleWorking: false,
       remoteIdleWorking: false,
       heldReason: true,

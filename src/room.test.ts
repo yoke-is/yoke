@@ -120,6 +120,25 @@ describe("member avatars in the project header", () => {
     expect(circles.map((c) => [c.textContent, c.getAttribute("title")])).toEqual([["SO", "Sam Ortiz"], ["PN", "Priya Nair"]]);
   });
 
+  it("opens a member's panel from their circle, and marks the open one as pressed", async () => {
+    app.call.mockReset();
+    app.call.mockResolvedValue({ online: true, held: [], members: [
+      { id: "a", name: "Sam Ortiz", admitted: true }, { id: "c", name: "Priya Nair", admitted: true },
+    ] });
+    app.state.relayUp = true;
+    const q = { id: "pick", name: "Site" } as Parameters<typeof memberAvatars>[0];
+    const picked: string[] = [];
+    const pick = { open: (m: { id: string }) => picked.push(m.id), pressed: (m: { id: string }) => m.id === "c" };
+    const row = await vi.waitFor(() => { const el = memberAvatars(q, pick); if (!el) throw new Error("no avatars yet"); return el; });
+    const circles = [...row.querySelectorAll<HTMLButtonElement>("button.member-avatar")];
+    expect(circles.map((c) => [c.textContent, c.getAttribute("aria-label"), c.getAttribute("title"), c.getAttribute("aria-pressed")])).toEqual([
+      ["SO", "Sam Ortiz", "About Sam Ortiz", "false"], ["PN", "Priya Nair", "About Priya Nair", "true"],
+    ]);
+    circles[1].click();
+    expect(picked).toEqual(["c"]);
+    expect(memberAvatars(q)!.querySelector("button")).toBeNull();
+  });
+
   it("shows a member's photo in place of their initials, there and in Invite people, also while they wait to be let in", async () => {
     app.call.mockReset();
     app.call.mockImplementation(async (cmd: string, { photo }: { photo?: string } = {}) => {

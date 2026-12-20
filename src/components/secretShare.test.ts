@@ -353,6 +353,48 @@ it("hands on no address when Stop closes it while it makes the link", async () =
   expect(made.mock.calls).toEqual([[null]]);
 });
 
+it("says why the Mac couldn't make the link, opened to create and from Create link, and keeps Create link to try again", async () => {
+  const actions = service();
+  const why = "Sign in to Yoke again, then try once more.";
+  actions.createLink.mockRejectedValue({ kind: "failed", message: why });
+  const status = (dialog: HTMLDialogElement) => dialog.querySelector('[role="status"]')!.textContent;
+  const made = vi.fn();
+  const dialog = open(item, actions, { create: true, made });
+  await vi.waitFor(() => expect(status(dialog)).toBe(why));
+  expect(made).toHaveBeenCalledExactlyOnceWith(null);
+  const create = button(dialog, "Create link");
+  expect(create.disabled).toBe(false);
+  create.click();
+  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(status(dialog)).toBe(why));
+  expect(dialog.textContent).toContain("No link yet");
+});
+
+it.each([
+  ["a script error", new TypeError("Failed to fetch at app.ts:163")],
+  ["a bare string", "item_share_create failed"],
+  ["no kind", { message: "Sign in again." }],
+  ["an empty reason", { kind: "failed", message: "  " }],
+  ["a reason too long for the status line", { kind: "failed", message: "x".repeat(301) }],
+])("keeps its own words when what failed is %s", async (_case, failure) => {
+  const actions = service();
+  actions.createLink.mockRejectedValue(failure);
+  const dialog = open(item, actions);
+  button(dialog, "Create link").click();
+  await vi.waitFor(() => expect(actions.createLink).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(dialog.querySelector('[role="status"]')!.textContent).toBe("Couldn't create the link."));
+});
+
+it("says why the Mac couldn't revoke a link", async () => {
+  const actions = service();
+  const why = "Yoke can't reach the sharing service. Check your connection, then try again.";
+  actions.revokeLink.mockRejectedValue({ kind: "failed", message: why });
+  const dialog = open({ ...item, link: { url, visibility: "members" } }, actions);
+  button(dialog, "Revoke link").click();
+  button(dialog, "Revoke").click();
+  await vi.waitFor(() => expect(dialog.querySelector('[role="status"]')!.textContent).toBe(why));
+});
+
 it("says so when Create link makes the link but can't copy it", async () => {
   clipboard.mockRejectedValueOnce(new Error("Not allowed"));
   const dialog = open(item, service());

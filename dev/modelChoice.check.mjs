@@ -2,6 +2,7 @@
 // remembered for the project's next agent, and shown in the agent's row.
 //   python3 scripts/check-ui.py -- node dev/modelChoice.check.mjs OUT_DIR
 import { chromium } from 'playwright-core';
+import { agentRow } from './agentRow.mjs';
 import assert from 'node:assert/strict';
 
 const out = process.argv[2] ?? '.';
@@ -13,7 +14,7 @@ try {
   await page.goto(process.env.YOKE_MOCK_URL);
   await page.locator('html[data-mock-ready]').waitFor();
 
-  const appRow = page.locator('.agents .agent:not(.remote-cook)').filter({ has: page.locator('.name', { hasText: /^app$/ }) });
+  const appRow = agentRow(page, 'app', '.agents li.agent:not(.remote-cook, .remote-mac)');
   await appRow.waitFor();
   // A closed row shows only the role; opening it (its caret) adds the model.
   assert.equal(await appRow.locator('.role').textContent(), 'eng');
@@ -24,7 +25,9 @@ try {
 
   const openAdd = async () => {
     await page.locator('.bar-act', { hasText: 'Add agents' }).click();
-    return page.getByRole('dialog', { name: 'Add agents' });
+    const dialog = page.getByRole('dialog', { name: 'Add agents' });
+    await dialog.locator('.where-here').click();
+    return dialog;
   };
   let dialog = await openAdd();
   await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();

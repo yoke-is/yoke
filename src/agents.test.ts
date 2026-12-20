@@ -75,6 +75,28 @@ describe("auto-retire sweep", () => {
     expect(published.at(-1)).toEqual(["b", idle]);
   });
 
+  it("leaves an idle improver past the delay while its project keeps improving, and retires it once that is off", async () => {
+    const { autoRetire, sweepIdle } = await import("./agents");
+    app.state.projects = [{ id: "b", name: "B", kitchen: { host: "local" }, improving: true } as never, { id: "c", name: "C", kitchen: { host: "local" } }];
+    const idle = { agents: [{ name: "improver", role: "eng", state: "idle", active: null }] };
+    // A retired agent leaves its kitchen's list.
+    const gone = new Set<string>();
+    call.mockImplementation(async (cmd: string, args: { id: string }) => {
+      if (cmd === "agent_retire") gone.add(args.id);
+      return cmd === "kitchen_status" ? (gone.has(args.id) ? { agents: [] } : idle) : null;
+    });
+    for (let t = 0; t <= 3 * autoRetire.delayMs; t += 60_000) await sweepIdle(t);
+    // C, without Keep improving, loses its idle improver; B keeps its own.
+    expect(call.mock.calls.filter(([cmd]) => cmd === "agent_retire")).toEqual([["agent_retire", { id: "c", cook: "improver", warned: false }]]);
+    (app.state.projects[0] as { improving?: boolean }).improving = false;
+    // Turned off, it gets the whole delay from then, not at once.
+    const off = 3 * autoRetire.delayMs + 60_000;
+    for (let t = off; t < off + autoRetire.delayMs - 60_000; t += 60_000) await sweepIdle(t);
+    expect(call.mock.calls.filter(([cmd]) => cmd === "agent_retire").length).toBe(1);
+    await sweepIdle(off + autoRetire.delayMs);
+    expect(call.mock.calls.filter(([cmd]) => cmd === "agent_retire").at(-1)).toEqual(["agent_retire", { id: "b", cook: "improver", warned: false }]);
+  });
+
   it("stops for a Keep, a switch-off or a new delay made during the sweep, and waits a whole delay after a failed retire", async () => {
     for (const change of ["keep", "off", "delay"]) {
       vi.resetModules();

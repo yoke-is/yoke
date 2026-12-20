@@ -5,7 +5,7 @@ vi.mock("../app", () => app);
 const live = vi.hoisted(() => ({ open: new Map(), sending: new Map(), note: new Map() }));
 const tellAboutTask = vi.hoisted(() => vi.fn());
 vi.mock("../attention", () => ({ tellAboutTask }));
-vi.mock("../agentPrompts", () => ({ prompts: live }));
+vi.mock("../agentPrompts", () => ({ prompts: live, realPrompts: (id: string) => ((live.open.get(id) ?? []) as { optional?: boolean }[]).filter((x) => !x.optional) }));
 vi.mock("./promptCard", () => ({ promptCards: (_p: unknown, beforeOpen?: () => void) => [Object.assign(document.createElement("button"), { textContent: "Approve once", onclick: beforeOpen })] }));
 const marks = vi.hoisted(() => new Map<string, Map<string, { epic: boolean }>>());
 vi.mock("../chat", () => ({ chat: { beadIds: new Map(), beadMarks: marks } }));
@@ -13,7 +13,7 @@ vi.mock("./beadChip", () => ({ beadChip: vi.fn() }));
 vi.mock("./markdownView", () => ({ markdown: (text: string) => [document.createTextNode(text)] }));
 vi.mock("../stopSignal", () => ({ connectionsRunning: () => true }));
 const item = { id: "one", project: "p", source: "reply", need: { title: "Finish sign-in", steps: ["Open Accounts.", "Finish browser sign-in."] }, done: false, active: true };
-const snap = (items = [{ ...item }]) => ({ items });
+const snap = (items: (typeof item & { settled?: string })[] = [{ ...item }]) => ({ items });
 beforeEach(() => { vi.resetModules(); app.call.mockReset(); app.render.mockReset(); app.select.mockReset(); app.setMode.mockReset(); app.setView.mockReset(); tellAboutTask.mockReset(); app.state.role = "host"; live.open.clear(); live.sending.clear(); live.note.clear(); document.body.replaceChildren(); });
 const draw = (hands: typeof import("./hands")) => {
   const s = hands.handsSection();
@@ -29,6 +29,11 @@ it("lists each human-only item with its steps in the Inbox, and saves Mark handl
   });
   await hands.refreshHands(true); draw(hands);
   expect(document.querySelector("section")!.getAttribute("aria-label")).toBe("Only you can do");
+  // It starts closed, its count still in the heading; the heading opens it.
+  const toggle = document.querySelector<HTMLButtonElement>("section > h2 > .needs-toggle")!;
+  expect([document.querySelector("section")!.classList.contains("collapsed"), toggle.getAttribute("aria-expanded"), toggle.textContent]).toEqual([true, "false", "Only you can do 1"]);
+  toggle.click();
+  expect(document.querySelector("section")!.classList.contains("collapsed")).toBe(false);
   expect(document.body.textContent).toContain("Finish browser sign-in.");
   expect(hands.handsCount()).toBe(1);
   document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
@@ -39,6 +44,23 @@ it("lists each human-only item with its steps in the Inbox, and saves Mark handl
   expect(hands.handsCount()).toBe(0);
   document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
   await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("hands_set_done", { id: "one", done: false }));
+});
+it("says why Yoke marked an item handled, and drops that once Undo puts it back", async () => {
+  const hands = await import("./hands");
+  let snapshot = snap([{ ...item, done: true, settled: "You answered it in the chat (msg-01YES)." }]);
+  app.call.mockImplementation(async (cmd, args) => {
+    if (cmd === "hands_set_done") snapshot = snap([{ ...item, done: args.done }]);
+    return structuredClone(snapshot);
+  });
+  await hands.refreshHands(true); draw(hands);
+  document.querySelector<HTMLButtonElement>("section > h2 > .needs-toggle")!.click();
+  expect(document.querySelector(".hands-settled")!.textContent).toBe("Yoke marked this handled: You answered it in the chat (msg-01YES).");
+  expect(hands.handsCount()).toBe(0);
+  document.querySelector<HTMLButtonElement>("[data-hands-id] button")!.click();
+  await vi.waitFor(() => expect(app.call).toHaveBeenCalledWith("hands_set_done", { id: "one", done: false }));
+  await Promise.resolve(); draw(hands);
+  expect(document.querySelector(".hands-settled")).toBeNull();
+  expect(hands.handsCount()).toBe(1);
 });
 it("does not let an older refresh overwrite a completed choice", async () => {
   const hands = await import("./hands");
@@ -71,9 +93,16 @@ it("lists agents' live on-screen choices in the same section and counts them", a
   app.call.mockResolvedValue(snap([]));
   await hands.refreshHands(true); draw(hands);
   expect(hands.handsCount()).toBe(1);
-  expect(document.querySelector("h2")!.textContent).toBe("Only you can do1");
+  expect(document.querySelector("h2")!.textContent).toBe("Only you can do 1");
   expect(document.body.textContent).toContain("Approve once");
   expect(document.body.textContent).not.toContain("Nothing only you can do right now.");
+});
+it("leaves an agent's optional tip out: nothing waits on it", async () => {
+  live.open.set("p", [{ id: "offer", optional: true }]);
+  const hands = await import("./hands");
+  app.call.mockResolvedValue(snap([]));
+  await hands.refreshHands(true);
+  expect([hands.handsCount(), hands.handsSection()]).toEqual([0, null]);
 });
 it("keeps an agent's live choice under a priority filter: only the project filter hides it", async () => {
   live.open.set("p", [{ id: "prompt" }]);
@@ -180,4 +209,14 @@ it("gives each item its task's priority, lists P0 first and handled last, and ke
   // The count is what the filter shows; with nothing shown, the section is left out, as when empty.
   expect(document.querySelector(".inbox-count")!.textContent).toBe("1");
   expect(hands.handsSection(() => false, priority)).toBeNull();
+});
+
+it("keeps a checklist error in sight while the section is closed, where no count stands for it", async () => {
+  (await import("./needsDisclosure")).resetNeedsDisclosures();
+  const hands = await import("./hands");
+  app.call.mockImplementation(async () => { throw new Error("offline"); });
+  await hands.refreshHands(true); draw(hands);
+  const section = document.querySelector("section")!;
+  expect(section.classList.contains("collapsed")).toBe(true);
+  expect(section.querySelector(":scope > .notice.needs-keep")?.textContent).toBe("Your checklist couldn't be fully checked. Try again shortly.");
 });
