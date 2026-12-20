@@ -440,11 +440,12 @@ pub fn is_help(text: &str) -> bool {
 /// priority, then their epic's place in the Board's order (`boardLogic.epicRankOrder`:
 /// metadata.rank, then unranked epics by priority and age; no epic last), then age. A task
 /// under a bead labelled one-reading, an epic or a task with child tasks (any number of parents
-/// up; 64 only guards a parent loop), is left out, as the label on the task is. The first call
-/// lists every open bead, not only the epics, for that walk.
+/// up; 64 only guards a parent loop), is left out, as the label on the task is. So is a task with
+/// an open child, whatever that child waits on: the work left is in its children, which have
+/// places of their own. The first call lists every open bead, not only the epics, for both.
 /// Both bd calls print `[]` when nothing matches (bd 1.2.2), so fewer than two
 /// JSON values means one of them failed.
-pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); .[1] | map(select(.issue_type != "epic" and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
+pub const WORK_ORDER: &str = r#"{ bd list --limit 0 --json; bd ready --unassigned --exclude-label retro,one-reading --limit 0 --json; } | jq -rs 'if length != 2 then error("a bd command failed: run the two bd commands on their own to see why") else . end | (.[0] | map(select(.issue_type == "epic" and .status != "closed")) | sort_by(.metadata.rank // 1e9, .priority // 9, .created_at // "~") | to_entries | map({key: .value.id, value: .key}) | from_entries) as $at | (.[0] | map({key: .id, value: .}) | from_entries) as $ep | (.[0] | map(select(.status != "closed") | {key: (.parent // ""), value: true}) | from_entries) as $split | def held($id; $n): $n > 0 and $ep[$id] != null and ((($ep[$id].labels // []) | index("one-reading")) != null or held($ep[$id].parent // ""; $n - 1)); .[1] | map(select(.issue_type != "epic" and ($split[.id] | not) and (held(.parent // ""; 64) | not))) | sort_by(.priority // 9, ($at[.parent // ""] // 1e9), .created_at // "~") | .[] | "\(.id)  P\(.priority // "?")  \(.title)"'"#;
 
 /// The labels a cook's own pull never takes: only a person can move those, they wait on one,
 /// (needs-access) they need a credential, dashboard, deploy or release a cook may not have,
@@ -1449,6 +1450,34 @@ mod tests {
             ),
             ["y", "x"]
         );
+    }
+
+    /// What is left of a task split into children is in them, so only they are handed out, each at
+    /// its own place. The parent comes back once they are all closed: `bd list` then names none.
+    #[test]
+    fn work_order_leaves_out_a_task_with_an_open_child() {
+        let open = r#"[
+          {"id":"e","issue_type":"epic","status":"open"},
+          {"id":"split","status":"open","parent":"e"},
+          {"id":"split.1","status":"open","parent":"split"},
+          {"id":"split.2","status":"blocked","parent":"split"},
+          {"id":"held","status":"open"},
+          {"id":"held.1","status":"in_progress","parent":"held"},
+          {"id":"whole","status":"open","parent":"e"},
+          {"id":"loose","status":"open"}
+        ]"#;
+        let ready = r#"[
+          {"id":"e","issue_type":"epic","priority":0},
+          {"id":"split","priority":1,"parent":"e"},
+          {"id":"split.1","priority":3,"parent":"split"},
+          {"id":"held","priority":1},
+          {"id":"whole","priority":2,"parent":"e"},
+          {"id":"loose","priority":2}
+        ]"#;
+        assert_eq!(work_order(open, ready), ["whole", "loose", "split.1"]);
+        let done = r#"[{"id":"e","issue_type":"epic","status":"open"},{"id":"split","status":"open","parent":"e"},{"id":"split.1","status":"closed","parent":"split"}]"#;
+        let ready = r#"[{"id":"split","priority":1,"parent":"e"}]"#;
+        assert_eq!(work_order(done, ready), ["split"]);
     }
 
     /// The hold may sit on a task whose child tasks wait with it, not only on an epic, so the
