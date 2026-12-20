@@ -25,7 +25,7 @@ import { cooksOf } from "./agentLogic";
 import { steerRefusal } from "./steerLogic";
 import { isGuestIn, ownProjects, roleIn, viewerIn } from "./role";
 import { ALL_AGENTS } from "./groupMentionLogic";
-import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, isBotRoute, turns, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
+import { HOST, answeredCook, authoredMentions, mentionKey, eventKey, leadingMention, mergePolled, recipientMentions, saysSomething, takePolled, type Held, type Polled, roomConversationKeys, NO_BOTS, route, routes, routeOf, isBotRoute, turns, type Author, type ChatEvent, type Routes, type SwarmTarget, type Target, type Turn } from "./thread";
 import { forgetList, keepList } from "./beadLists";
 import { decodeReply } from "./replyLogic";
 import { currentChannel, limitedChannel, placeSent, sendingIn } from "./components/channelsPanel";
@@ -361,9 +361,9 @@ function hostTargets(p: Project, text: string, recipientText: string, context: s
   if (only && !toThem) answering = channelAgent(only.agents, projectCooks(p), answering)?.name;
   const targets = routes(recipientText, p, ownProjects(), chat.bots, projectCooks, groups, answering);
   if (!isBotRoute(targets)) return targets;
-  // Plow keeps its leading-alias rule on the actual outgoing message, including attached text.
-  const t = routeIn(p, text);
-  return t.kind === "bot" || t.kind === "setup" ? [t] : [t];
+  // Plow keeps its leading-alias rule on the actual outgoing message, including attached text, so
+  // that message decides between the bot and the swarm.
+  return routeOf(routeIn(p, text));
 }
 
 /** Who an invited person's message goes to, and its words (as `continueHelp` has them when it goes
@@ -413,7 +413,9 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
   if (goesToHelp(p, text, recipientText, groups, true)) return [];
   const targets = hostTargets(p, text, recipientText, context, groups, true);
   if (isBotRoute(targets)) return [];
-  const recipients = hostRecipients(text, targets);
+  const sent = hostRecipients(text, targets);
+  if ("bare" in sent) return [];
+  const recipients = sent.to;
   const [only] = recipients;
   if (recipients.length === 1 && only.kind === "kitchen" && only.project === p.id) return [];
   return recipients.map((t) => t.label);
@@ -421,16 +423,12 @@ export function draftRecipients(p: Project, text: string, context?: string, reci
 
 /** Exactly who of the swarm the host's message to `targets` is delivered to, in mention order:
  *  every Concierge and agent it names, less a front-desk agent whose Concierge is also asked.
- *  Empty for a bare @agent, which is refused. `sendMessage` sends to this list and the composer's
- *  line names it, so a send-side rule added here holds for both. */
-function hostRecipients(text: string, targets: SwarmTarget[]): SwarmTarget[] {
-  return bareAgent(text, targets) ? [] : withoutFrontDesks(targets);
-}
-
-/** The agent a lone @agent with nothing after it names, which reaches no one. */
-function bareAgent(text: string, targets: SwarmTarget[]): string | undefined {
-  const [only] = targets;
-  return targets.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only.cook)) ? only.cook : undefined;
+ *  A bare @agent (`bare`, that agent) is refused, so it reaches no one. `sendMessage` sends to
+ *  this list and the composer's line names it, so a send-side rule added here holds for both. */
+function hostRecipients(text: string, targets: SwarmTarget[]): { to: SwarmTarget[] } | { bare: string } {
+  const to = withoutFrontDesks(targets);
+  const [only] = to;
+  return to.length === 1 && only.kind === "cook" && !saysSomething(bodyFor(text, only.cook)) ? { bare: only.cook } : { to };
 }
 
 /**
@@ -474,15 +472,14 @@ export async function sendMessage(p: Project, text: string, context?: string, he
     render();
     return false;
   }
-  const bare = bareAgent(text, targets);
-  if (bare) {
-    chat.sendError.set(p.id, `Say something after @${bare}.`);
+  const sent = hostRecipients(text, targets);
+  if ("bare" in sent) {
+    chat.sendError.set(p.id, `Say something after @${sent.bare}.`);
     render();
     return false;
   }
-  const recipients = hostRecipients(text, targets);
-  if (recipients.length > 1) return sendGroup(p, recipients, text, context, sketches, inChannel);
-  const [r] = recipients;
+  if (sent.to.length > 1) return sendGroup(p, sent.to, text, context, sketches, inChannel);
+  const [r] = sent.to;
   return send(r.project, text, r.kind === "cook" ? r.cook : undefined, sketches);
 }
 

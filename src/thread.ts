@@ -267,6 +267,11 @@ export function isBotRoute(r: Routes): r is [BotTarget] {
   return r.length === 1 && (r[0].kind === "bot" || r[0].kind === "setup");
 }
 
+/** `t` alone as a route. Both arms build `[t]`: the test narrows `t`, so each arm is typed as its own side of `Routes`. */
+export function routeOf(t: Target): Routes {
+  return t.kind === "bot" || t.kind === "setup" ? [t] : [t];
+}
+
 /** The project's Concierge, as the thread labels it. */
 export function chiefLabel(p: Project): string {
   return conciergeName(p);

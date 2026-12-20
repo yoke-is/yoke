@@ -1,7 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
+import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, routeOf, isBotRoute, type BotTarget, type Routes, type SwarmTarget, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -198,9 +198,13 @@ describe("routes", () => {
     expect(isBotRoute(swarm)).toBe(false);
     if (isBotRoute(swarm)) expectTypeOf(swarm).toEqualTypeOf<[BotTarget]>();
     else expectTypeOf(swarm).toEqualTypeOf<SwarmTarget[]>();
-    // @ts-expect-error a bot alongside a Concierge is not a route
+    const lone: Routes = [{ kind: "bot", alias: "grok", body: "hi" }];
+    const pair: Routes = [{ kind: "kitchen", project: "Y", label: "AD" }, { kind: "cook", project: "Y", cook: "dragon", label: "Dragon", body: "hi" }];
+    // @ts-expect-error each of these is a route alone, but a bot alongside a Concierge is not
     const mixed: Routes = [{ kind: "bot", alias: "grok", body: "hi" }, { kind: "kitchen", project: "Y", label: "AD" }];
-    expect(mixed).toHaveLength(2);
+    expect([lone, pair, mixed].map((r) => r.length)).toEqual([1, 2, 2]);
+    expect(isBotRoute(routeOf({ kind: "setup", alias: "grokky" }))).toBe(true);
+    expect(isBotRoute(routeOf({ kind: "kitchen", project: "Y", label: "AD" }))).toBe(false);
   });
 });
 
