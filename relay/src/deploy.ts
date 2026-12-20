@@ -38,12 +38,17 @@ export const MAX_FILES = 2000;
  * Cloudflare can't confirm or delete them. Past this, new uploads wait for the provider. */
 export const MAX_RETAINED_UPLOADS = 4;
 export const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
-/** The request body a full bundle needs: its bytes as base64 (4/3), plus each file's path and JSON around it. */
 /** A Worker project's built code: at most this many modules, and this many plain-text variables. */
 export const MAX_MODULES = 100;
 export const MAX_VARS = 50;
 const MAX_VAR_CHARS = 1024;
-export const MAX_BODY_BYTES = Math.ceil(MAX_BUNDLE_BYTES / 3) * 4 + MAX_FILES * (512 + 64) + MAX_MODULES * (1024 + 64) + MAX_VARS * (64 + MAX_VAR_CHARS * 6 + 16) + 4096;
+/** The request body a full bundle needs: its bytes as base64 (4/3), plus each file's path and JSON
+ * around it, each module's name, and each variable escaped at worst six characters to one. */
+export const MAX_BODY_BYTES = Math.ceil(MAX_BUNDLE_BYTES / 3) * 4
+  + MAX_FILES * (512 + 64)
+  + MAX_MODULES * (1024 + 64)
+  + MAX_VARS * (64 + MAX_VAR_CHARS * 6 + 16)
+  + 4096;
 const COMPATIBILITY_DATE = "2026-12-01";
 const SCRIPT = /^ydp-[0-9a-f]{20}(?:-v[0-9a-f]{20})?$/;
 type HostedEnv = DeployEnv & { DEPLOY_METERS?: DurableObjectNamespace<DeployMeter> };
@@ -220,6 +225,11 @@ const MODULE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}(?:\/[A-Za-z0-9_-][A-Za-z0-9.
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const HTML_HANDLING = ["auto-trailing-slash", "force-trailing-slash", "drop-trailing-slash", "none"];
 const NOT_FOUND_HANDLING = ["none", "404-page", "single-page-application"];
+/** The compatibility flags a project may ask for: Node.js APIs, which reach no binding. */
+const FLAGS = ["nodejs_compat", "nodejs_compat_v2", "nodejs_als", "no_nodejs_compat_v2"];
+/** A real calendar day, no later than today (UTC). */
+const dayOk = (day: string) => /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(`${day}T00:00:00Z`))
+  && new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) === day && day <= new Date().toISOString().slice(0, 10);
 
 /** `worker` in the bundle, or why it can't be taken. Its modules count toward the bundle's bytes. */
 function parseWorker(raw: unknown, budget: number): { worker: WorkerCode; bytes: number } | { error: string; status: number; path?: string } {
@@ -234,7 +244,8 @@ function parseWorker(raw: unknown, budget: number): { worker: WorkerCode; bytes:
   for (const m of w.modules) {
     const name = (m as { name?: unknown })?.name, data = (m as { data?: unknown })?.data;
     if (typeof name !== "string") return bad;
-    const type = MODULE_TYPES[extension(name)];
+    const ext = extension(name);
+    const type = Object.hasOwn(MODULE_TYPES, ext) ? MODULE_TYPES[ext] : undefined;
     if (!MODULE.test(name) || name === "metadata" || seen.has(name) || !type) return { error: "invalid_module", status: 400, path: name.slice(0, 512) };
     if (typeof data !== "string" || !base64Ok(data)) return { error: "invalid_data", status: 400, path: name };
     bytes += decodedSize(data);
@@ -245,9 +256,9 @@ function parseWorker(raw: unknown, budget: number): { worker: WorkerCode; bytes:
   const main = w.main;
   if (typeof main !== "string" || !seen.has(main) || !/\.m?js$/.test(main)) return bad;
   const date = w.compatibility_date;
-  if (typeof date !== "string" || !/^20\d\d-[01]\d-[0-3]\d$/.test(date)) return bad;
+  if (typeof date !== "string" || !dayOk(date)) return bad;
   const flags = w.compatibility_flags ?? [];
-  if (!Array.isArray(flags) || flags.length > 16 || flags.some(f => typeof f !== "string" || !/^[a-z0-9_]{1,64}$/.test(f))) return bad;
+  if (!Array.isArray(flags) || flags.length > FLAGS.length || flags.some(f => typeof f !== "string" || !FLAGS.includes(f))) return bad;
   const assets = (w.assets ?? {}) as Record<string, unknown>;
   if (typeof assets !== "object" || Array.isArray(assets)) return bad;
   const binding = assets.binding;
@@ -568,7 +579,9 @@ export async function deploys(request: Request, env: Env, path: string, ctx?: Ex
   if (request.method === "GET") {
     try {
       if (action === "/access") { const meter = await meterFor(); return json({ access: await meter.guarded() ? await meter.access() : null }, 200); }
-      return json(await (await meterFor()).status(), 200);
+      // `workers` says whether this relay takes a Worker project's code, so the Mac knows before
+      // building whether to send one or the project's static site.
+      return json({ ...(await (await meterFor()).status()), workers: !!env.DEPLOY_DISPATCH_NAMESPACE && hostingConfigured(env) }, 200);
     } catch (e) {
       console.error("deploy status failed", e instanceof Error ? e.message : e);
       return json({ error: "status_unavailable" }, 502);

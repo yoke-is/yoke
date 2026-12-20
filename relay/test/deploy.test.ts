@@ -5,7 +5,7 @@ import worker, { type Env } from "../src/index";
 import { DEPLOY_CREDITS_PER_MONTH, DEPLOY_PERIOD_MS, RENEW_RETRY_MS } from "../src/deployMeter";
 import { UNITS_PER_CREDIT } from "../src/credits";
 import { previewName } from "../../hosting/src/dispatcher";
-import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, MAX_RETAINED_UPLOADS, REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, takeDownAll, typeOf } from "../src/deploy";
+import { DEPLOYS_PER_DAY, LIVE_PREVIEWS, MAX_RETAINED_UPLOADS, REPORT_URL, MAX_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_FILES, extension, parseBundle, scriptName, takeDownAll, typeOf, upload } from "../src/deploy";
 
 const API = "https://cf.test/client/v4";
 const ACCOUNT = "acct123";
@@ -59,7 +59,7 @@ beforeEach(async () => {
     if (typeof body === "string") body = JSON.parse(body);
     else if (body instanceof FormData) {
       const form = body;
-      if (path.includes("/scripts/")) for (const [key, v] of form.entries()) if (typeof v !== "string") parts.push({ key, type: v.type, text: await v.text() });
+      if (path.includes("/scripts/")) for (const [key, v] of form.entries()) if (key !== "metadata") { const part = v as unknown as Blob; parts.push({ key, type: part.type, text: await part.text() }); }
       body = Object.fromEntries([...form.keys()].map((k) => {
         const v = form.get(k);
         return [k, k === "metadata" ? JSON.parse(String(v)) : path.includes("/workers/assets/upload") ? (v as unknown as Blob).type : k === "index.js" ? v : true];
@@ -517,6 +517,15 @@ describe("namespace hosting", () => {
     expect("assets" in metadata).toBe(false);
   });
 
+  it("says in a preview's status whether this relay hosts Worker projects", async () => {
+    const workers = async () => (await (await call("GET", "w")).json<{ workers: boolean }>()).workers;
+    expect(await workers()).toBe(false);
+    settings.DEPLOY_DISPATCH_NAMESPACE = "projects";
+    expect(await workers()).toBe(false);
+    settings.DEPLOY_CONTENT_DOMAIN = "users.example.test";
+    expect(await workers()).toBe(true);
+  });
+
   it("refuses a Worker project where previews aren't isolated in a namespace, before charging", async () => {
     const account = settings.CREDITS.get(settings.CREDITS.idFromName(subject));
     const before = (await account.account()).balance_units;
@@ -576,6 +585,9 @@ describe("Worker project bundles", () => {
     expect(await refused(named("old.cjs"))).toEqual(["invalid_module", "old.cjs"]);
     expect(await refused(named("worker.js.map"))).toEqual(["invalid_module", "worker.js.map"]);
     expect(await refused(named("worker.js"))).toEqual(["invalid_module", "worker.js"]);
+    expect(await refused(named("a.constructor"))).toEqual(["invalid_module", "a.constructor"]);
+    expect(await refused(named("a.__proto__"))).toEqual(["invalid_module", "a.__proto__"]);
+    expect(await refused(named("a.toString"))).toEqual(["invalid_module", "a.toString"]);
     expect(await refused(workerCode({ modules: [{ name: "worker.js", data: "not base64!" }] }))).toEqual(["invalid_data", "worker.js"]);
   });
   it("refuses a main module that isn't one of its JavaScript modules", async () => {
@@ -592,11 +604,23 @@ describe("Worker project bundles", () => {
   });
   it("refuses bad settings, an assets binding with no assets, and too many modules", async () => {
     expect(await refused(workerCode({ compatibility_date: "tomorrow" }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ compatibility_date: "2026-19-39" }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ compatibility_date: "2026-02-30" }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ compatibility_date: "2099-01-01" }))).toEqual(["invalid_worker", undefined]);
     expect(await refused(workerCode({ compatibility_flags: ["Bad Flag"] }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ compatibility_flags: ["experimental"] }))).toEqual(["invalid_worker", undefined]);
+    expect(await refused(workerCode({ compatibility_flags: ["nodejs_compat_v2", "nodejs_als"] }))).toBe("taken");
     expect(await refused(workerCode({ assets: { not_found_handling: "everything" } }))).toEqual(["invalid_worker", undefined]);
     expect(await refused(workerCode({ assets: { binding: "env.ASSETS" } }))).toEqual(["invalid_worker", undefined]);
     expect(await refused(workerCode(), [])).toEqual(["invalid_worker", undefined]);
     expect(await refused(workerCode({ modules: Array.from({ length: 101 }, (_, i) => ({ name: `m${i}.js`, data: b64("x") })) }))).toEqual(["too_many_modules", undefined]);
+  });
+  it("never uploads a Worker project's code outside the namespace, even when called directly", async () => {
+    const parsed = await parseBundle({ files: [], worker: workerCode({ assets: {} }) });
+    if ("error" in parsed) throw new Error(parsed.error);
+    const legacy = { ...settings, DEPLOY_DISPATCH_NAMESPACE: undefined, DEPLOY_ACCESS_SERVICE: "yoke-relay-staging", DEPLOY_LOGIN_ORIGIN: "https://relay.test" };
+    await expect(upload(legacy, "ydp-0123456789abcdef0123", parsed.files, undefined, { user: subject, project: "p" }, parsed.worker)).rejects.toThrow("a Worker project needs namespace hosting");
+    expect(calls).toHaveLength(0);
   });
   it("counts its modules toward the bundle's 10 MB", async () => {
     const half = "A".repeat(Math.ceil(MAX_BUNDLE_BYTES / 2 / 3) * 4);
@@ -1006,7 +1030,7 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
     const m = await state.storage.get<{ paid_until: number }>("meter");
     await state.storage.put("meter", { ...m, paid_until: Date.now() - 1000 });
   });
-  const status = async (project: string) => (await call("GET", project)).json<{ state: string; paid_until: number | null; price_credits: number }>();
+  const status = async (project: string) => (await call("GET", project)).json<{ state: string; paid_until: number | null; price_credits: number; workers: boolean }>();
   const alarmAt = async (project: string) => runInDurableObject(await meter(project), (_o, state) => state.storage.getAlarm());
   // Credits can't be bought yet, so an entry written straight to the ledger stands in for a top-up.
   const topUp = async (credits = 10) => runInDurableObject(ledger(), async (_o, state) => {
@@ -1016,7 +1040,7 @@ describe("the Deploy pack: 5 credits per live preview per month", () => {
   });
 
   it("shows the price before the first deploy, charges it once per period, and says until when", async () => {
-    expect(await status("p")).toEqual({ state: "none", paid_until: null, price_credits: DEPLOY_CREDITS_PER_MONTH });
+    expect(await status("p")).toEqual({ state: "none", paid_until: null, price_credits: DEPLOY_CREDITS_PER_MONTH, workers: false });
     const before = await balance();
     expect((await call("POST", "p", site())).status).toBe(200);
     const name = await scriptName(subject, "p");

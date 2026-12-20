@@ -790,7 +790,9 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   its code as `wrangler deploy --dry-run` built it, and its `files` are then its static assets (none
   is allowed, and `/index.html` isn't required). Modules are ES modules (`.js`, `.mjs`) or
   `.wasm`, `.txt`, `.html` and `.bin` data, at most 100, with relative names of plain segments, and
-  they count toward the 10 MiB; `main` is one of the JavaScript modules. The only bindings it gets
+  they count toward the 10 MiB; `main` is one of the JavaScript modules. `compatibility_date` is a real
+  day no later than today, and the only `compatibility_flags` taken are `nodejs_compat`,
+  `nodejs_compat_v2`, `no_nodejs_compat_v2` and `nodejs_als`. The only bindings it gets
   are its assets binding and up to 50 plain-text `vars` (1,024 characters each): never a KV,
   service or other binding, which would reach past the outbound policy. Its code is uploaded only
   into the dispatch namespace (`DEPLOY_DISPATCH_NAMESPACE`), where the dispatcher checks access,
@@ -829,8 +831,9 @@ does not enable deploys. See [hosting setup](../hosting/README.md) for the envir
   `deploy-access.jsonl`.
 - `GET /api/deploys/<project>` answers the state of the caller's preview, for anyone signed
   in (before the allowlist, so the price shows before a first deploy and a paused site's owner can
-  read why): 200 `{ state, paid_until, price_credits }`, where `state` is `none`, `live`, `paused`
-  or `down` and `paid_until` is epoch milliseconds (null before the first deploy).
+  read why): 200 `{ state, paid_until, price_credits, workers }`, where `state` is `none`, `live`, `paused`
+  or `down`, `paid_until` is epoch milliseconds (null before the first deploy), and `workers` is
+  true when this relay takes a Worker project's code (namespace hosting is configured).
 - Deploy pack: a live preview costs 5 credits for each 30 days it is up, debited from the person's
   `CreditAccount` as `deploy:<ydp-name>:<period>` (feature `deploy_pack`), so a retried charge
   never debits twice. A deploy outside a paid period charges before anything reaches Cloudflare;
