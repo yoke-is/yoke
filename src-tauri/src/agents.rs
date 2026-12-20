@@ -937,7 +937,13 @@ pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result
                 .answerable(|| backend(agents.get_or_init(|| roster(b, project)), c));
             let ask = asks::prompt_ask(&project.id, c, &p);
             if let Err(e) = keep_prompt_screen(b.store(), &ask, &screen.lines) {
-                eprintln!("yoke: couldn't keep the screen of {c}'s prompt: {e}");
+                // Each read of a prompt still up tries again: say each new failure once.
+                static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+                let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+                if *last != e.to_string() {
+                    *last = e.to_string();
+                    eprintln!("yoke: couldn't keep the screen of {c}'s prompt: {e}");
+                }
             }
             Some(ask)
         })
@@ -947,13 +953,15 @@ pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result
 /// The file in the app's data folder that keeps the screen each prompt card was read from,
 /// one JSON object per line (`id`, `at` in ms, `project`, `agent`, `lines`), oldest first.
 /// A card that showed wrongly can then be replayed through [`asks::prompt`] by its id after
-/// it is gone: `jq -c 'select(.id=="ID") | .lines' prompt-screens.jsonl`.
+/// it is gone: `jq -c 'select(.id=="ID") | .lines' prompt-screens.jsonl`. A hidden secret
+/// replays as its marker, so a card whose own text held one may not come back identical. The
+/// file is the person's alone (0600).
 pub const PROMPT_SCREENS: &str = "prompt-screens.jsonl";
 const PROMPT_SCREENS_KEPT: usize = 50;
 
 /// Add `ask`'s screen `lines`, secrets redacted, to [`PROMPT_SCREENS`] unless a line for that
-/// id is already there (each read of a prompt still on screen finds it again), keeping only the
-/// newest [`PROMPT_SCREENS_KEPT`].
+/// id is already there (each read of a prompt still on screen finds it again, and the same
+/// prompt shown later keeps its first sighting), keeping only the newest [`PROMPT_SCREENS_KEPT`].
 fn keep_prompt_screen(store: &Store, ask: &Ask, lines: &[String]) -> std::io::Result<()> {
     static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _held = WRITING.lock().unwrap_or_else(|e| e.into_inner());
@@ -963,28 +971,66 @@ fn keep_prompt_screen(store: &Store, ask: &Ask, lines: &[String]) -> std::io::Re
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e),
     };
-    let id_of = |l: &str| {
-        serde_json::from_str::<serde_json::Value>(l)
-            .ok()
-            .and_then(|v| v["id"].as_str().map(str::to_string))
-    };
-    let mut kept: Vec<&str> = old.lines().filter(|l| id_of(l).is_some()).collect();
+    let mut kept: Vec<(Option<String>, &str)> = old
+        .lines()
+        .filter_map(|l| {
+            let v = serde_json::from_str::<serde_json::Value>(l).ok()?;
+            Some((v["id"].as_str().map(str::to_string), l))
+        })
+        .collect();
     if kept
         .iter()
-        .any(|l| id_of(l).as_deref() == Some(ask.id.as_str()))
+        .any(|(id, _)| id.as_deref() == Some(ask.id.as_str()))
     {
         return Ok(());
     }
     let line = serde_json::json!({
         "id": ask.id, "at": crate::chat::now_ms(), "project": ask.project, "agent": ask.agent,
-        "lines": lines.iter().map(|l| crate::secrets::redact(l)).collect::<Vec<_>>(),
+        "lines": redact_screen(lines),
     })
     .to_string();
-    kept.push(&line);
+    kept.push((None, &line));
     let newest = &kept[kept.len().saturating_sub(PROMPT_SCREENS_KEPT)..];
-    let tmp = path.with_extension("jsonl.tmp");
-    std::fs::write(&tmp, newest.join("\n") + "\n")?;
+    let text: String = newest.iter().map(|(_, l)| format!("{l}\n")).collect();
+    // Another Yoke on this Mac (a dev build) writes its own temp file, never this one.
+    let tmp = path.with_extension(format!("jsonl.{}.tmp", std::process::id()));
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+    }
     std::fs::rename(&tmp, &path)
+}
+
+/// `lines` with each secret-looking word replaced by [`crate::secrets::MARKER`], a word the
+/// terminal wrapped onto the next line included: words are found in the lines glued end to end,
+/// and a word across a line break is hidden on both lines.
+fn redact_screen(lines: &[String]) -> Vec<String> {
+    let glued = lines.concat();
+    let hidden = crate::secrets::spans(&glued, false);
+    let mut start = 0;
+    lines
+        .iter()
+        .map(|l| {
+            let end = start + l.len();
+            let mut out = String::with_capacity(l.len());
+            let mut at = start;
+            for s in hidden.iter().filter(|s| s.start < end && s.end > start) {
+                out.push_str(&glued[at..s.start.max(at)]);
+                out.push_str(crate::secrets::MARKER);
+                at = s.end.min(end);
+            }
+            out.push_str(&glued[at..end]);
+            start = end;
+            out
+        })
+        .collect()
 }
 
 /// What answering a prompt did.
@@ -1521,6 +1567,22 @@ mod tests {
     }
 
     #[test]
+    fn a_key_the_terminal_wrapped_onto_the_next_line_is_hidden_on_both() {
+        let screen = lines(&[
+            "$ export TOKEN=sk-ant-api03-abcdefghijklmn",
+            "opqrstuvwxyz0123456789ABCD",
+            "  done",
+        ]);
+        // Line by line, the second half doesn't look like a key. A line that starts with a
+        // space (as a prompt's own lines do) is never glued to the one before.
+        assert_eq!(crate::secrets::redact(&screen[1]), screen[1]);
+        assert_eq!(
+            redact_screen(&screen),
+            ["$ export [REDACTED SECRET]", "[REDACTED SECRET]", "  done"]
+        );
+    }
+
+    #[test]
     fn only_the_newest_prompt_screens_are_kept() {
         let rig = Rig::new();
         let p = rig.project("box", "chef", "/work/chef");
@@ -1536,7 +1598,12 @@ mod tests {
                     .clone(),
             );
         }
+        let distinct: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len(), "each screen is its own prompt");
         let file = rig.bridge.store().dir().join(PROMPT_SCREENS);
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         let count = std::fs::read_to_string(file).unwrap().lines().count();
         assert_eq!(count, PROMPT_SCREENS_KEPT);
         assert!(kept_screen(&rig, &ids[2]).is_empty(), "the oldest went");
