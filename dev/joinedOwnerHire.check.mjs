@@ -29,7 +29,7 @@ try {
 
   await open('Launch');
   await page.locator('header.app-bar button[aria-label="Add agents"]').click();
-  const dialog = page.locator('.dialog[aria-label="Add agents"]');
+  const dialog = page.locator('.dialog[aria-label="Add agents to Yoke"]');
   await dialog.locator('button.type-tile', { hasText: 'Codex' }).click();
   await dialog.locator('input[name="cook"]').fill('helper');
   await dialog.locator('button[type="submit"]').click();

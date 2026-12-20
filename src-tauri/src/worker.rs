@@ -328,6 +328,54 @@ fi
     Ok(())
 }
 
+/// A Start that fails other than by one of its own refusals says which step it was on and,
+/// when it can tell, why. Only fixed words reach the screen, never the tool's own output.
+fn at_step(step: &'static str, error: BridgeError) -> BridgeError {
+    let cause = match &error {
+        // Kinds a caller may act on keep their kind.
+        BridgeError::Refused(_) | BridgeError::Unconfirmed(_) | BridgeError::NotDelivered(_) => {
+            return error
+        }
+        BridgeError::Timeout(_) => " That Mac didn't answer in time.",
+        BridgeError::Unreachable(_) => " Yoke couldn't reach that Mac.",
+        BridgeError::MissingTool(_) => " A tool Yoke uses there is missing or has moved.",
+        BridgeError::Failed(detail) if outdated_kitchen(detail) => {
+            " That Mac's kitchen command is an old version Yoke can't use."
+        }
+        _ => "",
+    };
+    // From the hire on, the connection is saved, as the arm's own refusals there say.
+    let after = if matches!(
+        step,
+        "starting the Codex worker" | "confirming the worker is running" | "finishing setup"
+    ) {
+        " Its connection is recorded; retry or disconnect it."
+    } else {
+        ""
+    };
+    BridgeError::Refused(format!("Start stopped while {step}.{cause}{after}"))
+}
+
+/// A kitchen too old for the commands Yoke runs answers them with its usage error.
+/// The detail is the bridge's `kitchen SUB on HOST: MESSAGE` (`kitchen_call_within`).
+fn outdated_kitchen(detail: &str) -> bool {
+    let Some((head, message)) = detail.split_once(": ") else {
+        return false;
+    };
+    let mut words = head.split(' ');
+    let shaped = words.next() == Some("kitchen")
+        && words.next().is_some_and(|sub| !sub.is_empty())
+        && words.next() == Some("on");
+    shaped
+        && [
+            "invalid choice: '",
+            "unrecognized subcommand '",
+            "unexpected argument '",
+        ]
+        .iter()
+        .any(|s| message.contains(s))
+}
+
 /// Worker setup's own refusals are written for the person, so the UI shows them.
 /// Only fixed sentences: a runtime string could carry raw tool output onto the screen.
 fn failed(message: &'static str) -> BridgeError {
@@ -1179,215 +1227,231 @@ pub fn act(
             inspect_with(&remote, &target, &running_engine)
         }
         Action::Start => {
-            let _connection = CONNECTION_LOCK.lock().unwrap();
-            let mut check = inspect_with(&remote, &target, &running_engine)?;
-            if check.phase != "ready" {
-                return Ok(check);
-            }
-            settle_attempts(&b, &target)?;
-            // Distinguish an absent engine from a failed remote read; never open on an error.
-            let kitchens = b.list_kitchens(&target.host)?;
-            let matching = matching_engine(&b, &kitchens, &target, &check.folder)?;
-            let previous = load(&b)?;
-            let engines_owned = owned_engines(&b)?;
-            let owned = matching.is_some_and(|k| {
-                previous.iter().any(|c| {
-                    c.host == target.host
-                        && c.folder == target.folder
-                        && c.kitchen == k.id
-                        && c.created_engine
-                }) || engines_owned
-                    .iter()
-                    .any(|e| e.host == target.host && e.kitchen == k.id)
-            });
-            if matching.is_some_and(|k| !k.running) && !owned {
-                return Err(failed(
-                    "This folder has a stopped swarm. Resume it before connecting a worker.",
-                ));
-            }
-            let needs_open = matching.is_none_or(|k| !k.running);
-            let mut created_engine = matching.is_none() || owned;
-            let mut new_engine = NewEngine {
-                bridge: &b,
-                target: &target,
-                armed: false,
-                id: matching.filter(|_| owned).map(|k| k.id.clone()),
-                canonical: check.folder.clone(),
-                before: kitchens.iter().map(|k| k.id.clone()).collect(),
-                attempt: None,
-            };
-            let engine = if needs_open {
-                if !check.supervisor_signed_in {
-                    return Err(failed("The swarm supervisor for this folder stopped. Check again to sign in to Claude for a new one."));
+            let step = std::cell::Cell::new("checking your worker Mac");
+            let started = (|| -> Result<Check> {
+                let _connection = CONNECTION_LOCK.lock().unwrap();
+                let mut check = inspect_with(&remote, &target, &running_engine)?;
+                if check.phase != "ready" {
+                    return Ok(check);
                 }
-                if !remote
-                    .run(
-                        &script(&target, include_str!("worker/supervisor-ready.sh")),
-                        Duration::from_secs(30),
+                step.set("settling an earlier start");
+                settle_attempts(&b, &target)?;
+                step.set("listing the swarms on that Mac");
+                // Distinguish an absent engine from a failed remote read; never open on an error.
+                let kitchens = b.list_kitchens(&target.host)?;
+                step.set("reading Yoke's worker records");
+                let matching = matching_engine(&b, &kitchens, &target, &check.folder)?;
+                let previous = load(&b)?;
+                let engines_owned = owned_engines(&b)?;
+                let owned = matching.is_some_and(|k| {
+                    previous.iter().any(|c| {
+                        c.host == target.host
+                            && c.folder == target.folder
+                            && c.kitchen == k.id
+                            && c.created_engine
+                    }) || engines_owned
+                        .iter()
+                        .any(|e| e.host == target.host && e.kitchen == k.id)
+                });
+                if matching.is_some_and(|k| !k.running) && !owned {
+                    return Err(failed(
+                        "This folder has a stopped swarm. Resume it before connecting a worker.",
+                    ));
+                }
+                let needs_open = matching.is_none_or(|k| !k.running);
+                let mut created_engine = matching.is_none() || owned;
+                let mut new_engine = NewEngine {
+                    bridge: &b,
+                    target: &target,
+                    armed: false,
+                    id: matching.filter(|_| owned).map(|k| k.id.clone()),
+                    canonical: check.folder.clone(),
+                    before: kitchens.iter().map(|k| k.id.clone()).collect(),
+                    attempt: None,
+                };
+                let engine = if needs_open {
+                    if !check.supervisor_signed_in {
+                        return Err(failed("The swarm supervisor for this folder stopped. Check again to sign in to Claude for a new one."));
+                    }
+                    step.set("preparing the supervisor's profile");
+                    if !remote
+                        .run(
+                            &script(&target, include_str!("worker/supervisor-ready.sh")),
+                            Duration::from_secs(30),
+                        )?
+                        .success()
+                    {
+                        return Err(failed("The supervisor's private project profile couldn't be prepared. Existing profiles were kept."));
+                    }
+                    if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
+                        return Err(failed("Worker setup stopped."));
+                    }
+                    step.set("opening the swarm supervisor");
+                    let attempt = new_attempt_id();
+                    record_attempt(
+                        &b,
+                        Attempt {
+                            host: target.host.clone(),
+                            folder: target.folder.clone(),
+                            attempt: attempt.clone(),
+                            before: new_engine.before.clone(),
+                        },
+                    )?;
+                    new_engine.attempt = Some(attempt.clone());
+                    new_engine.armed = created_engine;
+                    let body = open_with_receipt(&target, &attempt, matching.is_some());
+                    if !remote
+                        .run(&script(&target, &body), Duration::from_secs(90))?
+                        .success()
+                    {
+                        return Err(failed(
+                            "The swarm supervisor couldn't start. Existing swarms were kept.",
+                        ));
+                    }
+                    wait_for_engine(
+                        || b.list_kitchens(&target.host),
+                        &target,
+                        &check.folder,
+                        || stop.is_stopped() || cancel.load(Ordering::SeqCst),
+                        Duration::from_millis(500),
                     )?
-                    .success()
-                {
-                    return Err(failed("The supervisor's private project profile couldn't be prepared. Existing profiles were kept."));
+                } else {
+                    matching.unwrap().clone()
+                };
+                if created_engine && !owned && new_engine.before.contains(&engine.id) {
+                    created_engine = false;
+                    new_engine.armed = false;
                 }
-                if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
-                    return Err(failed("Worker setup stopped."));
+                step.set("recording the swarm supervisor");
+                new_engine.id = Some(engine.id.clone());
+                if created_engine {
+                    remember_engine(&b, &target, &engine.id)?;
                 }
-                let attempt = new_attempt_id();
-                record_attempt(
-                    &b,
-                    Attempt {
+                if let Some(attempt) = &new_engine.attempt {
+                    forget_attempts(&b, |a| &a.attempt != attempt)?;
+                }
+                let mut all = load(&b)?;
+                let owned_before = all
+                    .iter()
+                    .any(|c| c.host == target.host && c.folder == target.folder);
+                let projects = b.store().load_projects()?.unwrap_or_default();
+                all.retain(|c| {
+                    c.host != target.host
+                        || c.folder != target.folder
+                        || projects.iter().any(|p| p.id == c.project)
+                });
+                let existing = all
+                    .iter()
+                    .position(|c| c.host == target.host && c.folder == target.folder);
+                if !owned_before {
+                    step.set("reading the swarm's agents");
+                    let text = b.kitchen_call(&target.host, &engine.id, &["status"])?;
+                    let status: serde_json::Value = serde_json::from_str(&text)
+                        .map_err(|_| failed("Couldn't read existing workers."))?;
+                    if status
+                        .get("agents")
+                        .and_then(|a| a.as_array())
+                        .is_some_and(|a| {
+                            a.iter().any(|a| {
+                                a.get("name").and_then(|n| n.as_str())
+                                    == Some(target.cook().as_str())
+                            })
+                        })
+                    {
+                        return Err(failed(
+                            "That worker name is already in use. Existing agents were kept.",
+                        ));
+                    }
+                }
+                step.set("adding the project to Yoke");
+                let project = if let Some(i) = existing {
+                    b.store().get_project(&all[i].project)?
+                } else {
+                    let projects = b.store().load_projects()?.unwrap_or_default();
+                    let old = projects
+                        .iter()
+                        .find(|p| p.kitchen.host == target.host && p.folder == target.folder);
+                    let created = old.is_none();
+                    let p = if let Some(p) = old {
+                        p.clone()
+                    } else {
+                        // A Mac, not a project: it shows with the person's Macs in every project,
+                        // whatever its folder, and only New project makes a project.
+                        b.store().add_mac(
+                            &target.name,
+                            &target.folder,
+                            KitchenRef {
+                                host: target.host.clone(),
+                                name: engine.id.clone(),
+                            },
+                        )?
+                    };
+                    all.push(Connection {
                         host: target.host.clone(),
                         folder: target.folder.clone(),
-                        attempt: attempt.clone(),
-                        before: new_engine.before.clone(),
-                    },
-                )?;
-                new_engine.attempt = Some(attempt.clone());
-                new_engine.armed = created_engine;
-                let body = open_with_receipt(&target, &attempt, matching.is_some());
-                if !remote
-                    .run(&script(&target, &body), Duration::from_secs(90))?
-                    .success()
-                {
-                    return Err(failed(
-                        "The swarm supervisor couldn't start. Existing swarms were kept.",
-                    ));
-                }
-                wait_for_engine(
-                    || b.list_kitchens(&target.host),
-                    &target,
-                    &check.folder,
-                    || stop.is_stopped() || cancel.load(Ordering::SeqCst),
-                    Duration::from_millis(500),
-                )?
-            } else {
-                matching.unwrap().clone()
-            };
-            if created_engine && !owned && new_engine.before.contains(&engine.id) {
-                created_engine = false;
-                new_engine.armed = false;
-            }
-            new_engine.id = Some(engine.id.clone());
-            if created_engine {
-                remember_engine(&b, &target, &engine.id)?;
-            }
-            if let Some(attempt) = &new_engine.attempt {
-                forget_attempts(&b, |a| &a.attempt != attempt)?;
-            }
-            let mut all = load(&b)?;
-            let owned_before = all
-                .iter()
-                .any(|c| c.host == target.host && c.folder == target.folder);
-            let projects = b.store().load_projects()?.unwrap_or_default();
-            all.retain(|c| {
-                c.host != target.host
-                    || c.folder != target.folder
-                    || projects.iter().any(|p| p.id == c.project)
-            });
-            let existing = all
-                .iter()
-                .position(|c| c.host == target.host && c.folder == target.folder);
-            if !owned_before {
-                let text = b.kitchen_call(&target.host, &engine.id, &["status"])?;
-                let status: serde_json::Value = serde_json::from_str(&text)
-                    .map_err(|_| failed("Couldn't read existing workers."))?;
-                if status
-                    .get("agents")
-                    .and_then(|a| a.as_array())
-                    .is_some_and(|a| {
-                        a.iter().any(|a| {
-                            a.get("name").and_then(|n| n.as_str()) == Some(target.cook().as_str())
-                        })
-                    })
-                {
-                    return Err(failed(
-                        "That worker name is already in use. Existing agents were kept.",
-                    ));
-                }
-            }
-            let project = if let Some(i) = existing {
-                b.store().get_project(&all[i].project)?
-            } else {
-                let projects = b.store().load_projects()?.unwrap_or_default();
-                let old = projects
-                    .iter()
-                    .find(|p| p.kitchen.host == target.host && p.folder == target.folder);
-                let created = old.is_none();
-                let p = if let Some(p) = old {
-                    p.clone()
-                } else {
-                    // A Mac, not a project: it shows with the person's Macs in every project,
-                    // whatever its folder, and only New project makes a project.
-                    b.store().add_mac(
-                        &target.name,
-                        &target.folder,
-                        KitchenRef {
-                            host: target.host.clone(),
-                            name: engine.id.clone(),
-                        },
-                    )?
-                };
-                all.push(Connection {
-                    host: target.host.clone(),
-                    folder: target.folder.clone(),
-                    project: p.id.clone(),
-                    cook: target.cook(),
-                    kitchen: engine.id.clone(),
-                    created_project: created,
-                    created_engine,
-                });
-                if let Err(error) = save(&b, &all) {
-                    if created {
-                        let _ = b.store().remove_project(&p.id);
+                        project: p.id.clone(),
+                        cook: target.cook(),
+                        kitchen: engine.id.clone(),
+                        created_project: created,
+                        created_engine,
+                    });
+                    if let Err(error) = save(&b, &all) {
+                        if created {
+                            let _ = b.store().remove_project(&p.id);
+                        }
+                        return Err(error);
                     }
-                    return Err(error);
+                    p
+                };
+                step.set("starting the Codex worker");
+                let cook = target.cook();
+                let start=format!("cd {} || exit 1\nkitchen --kitchen-id {} hire --backend codex --cwd {} {} </dev/null",sh_quote(&target.folder),sh_quote(&engine.id),sh_quote(&target.folder),sh_quote(&cook));
+                if !b.status(&project)?.agents.iter().any(|a| a.name == cook) {
+                    let out = remote.run(&script(&target, &start), Duration::from_secs(90))?;
+                    if !out.success() {
+                        return Err(failed("Worker couldn't start. Its connection is recorded; retry or disconnect it."));
+                    }
                 }
-                p
-            };
-            let cook = target.cook();
-            let start=format!("cd {} || exit 1\nkitchen --kitchen-id {} hire --backend codex --cwd {} {} </dev/null",sh_quote(&target.folder),sh_quote(&engine.id),sh_quote(&target.folder),sh_quote(&cook));
-            if !b.status(&project)?.agents.iter().any(|a| a.name == cook) {
-                let out = remote.run(&script(&target, &start), Duration::from_secs(90))?;
-                if !out.success() {
-                    return Err(failed("Worker couldn't start. Its connection is recorded; retry or disconnect it."));
+                step.set("confirming the worker is running");
+                let mut confirmed = false;
+                for _ in 0..20 {
+                    if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
+                        return Err(failed("Worker setup stopped."));
+                    }
+                    let status = b.status(&project)?;
+                    if status.agents.iter().any(|a| {
+                        a.name == cook
+                            && a.backend.as_deref() == Some("codex")
+                            && a.blocked.is_none()
+                            && matches!(a.state.as_str(), "idle" | "busy")
+                    }) {
+                        confirmed = true;
+                        break;
+                    }
+                    if status
+                        .agents
+                        .iter()
+                        .any(|a| a.name == cook && (a.blocked.is_some() || a.state == "blocked"))
+                    {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
                 }
-            }
-            let mut confirmed = false;
-            for _ in 0..20 {
+                if !confirmed {
+                    return Err(failed("The worker hasn't confirmed it is running. Check its live screen before continuing."));
+                }
                 if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
                     return Err(failed("Worker setup stopped."));
                 }
-                let status = b.status(&project)?;
-                if status.agents.iter().any(|a| {
-                    a.name == cook
-                        && a.backend.as_deref() == Some("codex")
-                        && a.blocked.is_none()
-                        && matches!(a.state.as_str(), "idle" | "busy")
-                }) {
-                    confirmed = true;
-                    break;
-                }
-                if status
-                    .agents
-                    .iter()
-                    .any(|a| a.name == cook && (a.blocked.is_some() || a.state == "blocked"))
-                {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            if !confirmed {
-                return Err(failed("The worker hasn't confirmed it is running. Check its live screen before continuing."));
-            }
-            if stop.is_stopped() || cancel.load(Ordering::SeqCst) {
-                return Err(failed("Worker setup stopped."));
-            }
-            clear_cleanup(&b, &target)?;
-            new_engine.armed = false;
-            check.phase = "running";
-            check.detail="Worker agent is running on your other Mac. Disconnect stops only this worker; installed tools stay.".into();
-            check.project = Some(project.id);
-            Ok(check)
+                step.set("finishing setup");
+                clear_cleanup(&b, &target)?;
+                new_engine.armed = false;
+                check.phase = "running";
+                check.detail="Worker agent is running on your other Mac. Disconnect stops only this worker; installed tools stay.".into();
+                check.project = Some(project.id);
+                Ok(check)
+            })();
+            started.map_err(|e| at_step(step.get(), e))
         }
         Action::Disconnect => {
             let _connection = CONNECTION_LOCK.lock().unwrap();
@@ -3344,6 +3408,99 @@ esac
         std::fs::write(&kitchen, body).unwrap();
         let check = act(bridge, stop, target, Action::Check).unwrap();
         assert_eq!((check.phase, check.provider), ("signin", "claude"));
+    }
+    #[test]
+    fn a_start_that_an_old_kitchen_refuses_names_the_step_and_why() {
+        let (dir, bridge, stop, target, log) = reuse_rig(&[true]);
+        let kitchen = dir.path().join("kitchen");
+        let body = std::fs::read_to_string(&kitchen).unwrap().replacen(
+            "ls) ",
+            "ls) echo \"kitchen: error: argument command: invalid choice: 'ls'\" >&2; exit 2 ;;\nnever) ",
+            1,
+        );
+        std::fs::write(&kitchen, body).unwrap();
+        let ssh = dir.path().join("ssh");
+        let signed_in = std::fs::read_to_string(&ssh)
+            .unwrap()
+            .replace("supervisor_signed_in=0", "supervisor_signed_in=1");
+        std::fs::write(&ssh, signed_in).unwrap();
+        let error = act(bridge, stop, target, Action::Start).unwrap_err();
+        assert!(matches!(error, BridgeError::Refused(_)), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            "Start stopped while listing the swarms on that Mac. That Mac's kitchen command is an old version Yoke can't use."
+        );
+        let actions = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            !actions.lines().any(|l| l == "open" || l == "hire"),
+            "{actions}"
+        );
+    }
+    #[test]
+    fn start_keeps_its_own_refusals_and_names_the_step_of_any_other_failure() {
+        let worded = at_step(
+            "opening the swarm supervisor",
+            failed("Worker setup stopped."),
+        );
+        assert_eq!(worded.to_string(), "Worker setup stopped.");
+        let timed_out = at_step(
+            "opening the swarm supervisor",
+            BridgeError::Timeout("raw output".into()),
+        );
+        assert_eq!(
+            timed_out.to_string(),
+            "Start stopped while opening the swarm supervisor. That Mac didn't answer in time."
+        );
+        let other = at_step(
+            "adding the project to Yoke",
+            BridgeError::Store("raw".into()),
+        );
+        assert_eq!(
+            other.to_string(),
+            "Start stopped while adding the project to Yoke."
+        );
+        assert!(!outdated_kitchen("kitchen status on box: agent not found"));
+        assert!(!outdated_kitchen("worker said: invalid choice: 'ls'"));
+        let recorded = at_step(
+            "starting the Codex worker",
+            BridgeError::Timeout("raw".into()),
+        );
+        assert_eq!(
+            recorded.to_string(),
+            "Start stopped while starting the Codex worker. That Mac didn't answer in time. Its connection is recorded; retry or disconnect it."
+        );
+        let unconfirmed = at_step(
+            "starting the Codex worker",
+            BridgeError::Unconfirmed("x".into()),
+        );
+        assert!(matches!(unconfirmed, BridgeError::Unconfirmed(_)));
+    }
+    #[test]
+    fn a_supervisor_profile_that_cant_be_prepared_is_named_as_that_step() {
+        let (dir, bridge, stop, target, log) = reuse_rig(&[]);
+        let ssh = dir.path().join("ssh");
+        let rig = std::fs::read_to_string(&ssh)
+            .unwrap()
+            .replace("supervisor_signed_in=0", "supervisor_signed_in=1")
+            .replacen(
+                "case \"$body\" in ",
+                "case \"$body\" in *'Trust only the selected project'*) exit 255 ;; ",
+                1,
+            );
+        std::fs::write(&ssh, rig).unwrap();
+        let error = act(bridge, stop, target, Action::Start).unwrap_err();
+        assert!(matches!(error, BridgeError::Refused(_)), "{error:?}");
+        assert!(
+            error
+                .to_string()
+                .starts_with("Start stopped while preparing the supervisor's profile."),
+            "{error}"
+        );
+        let actions = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            !actions.lines().any(|l| l == "open" || l == "hire"),
+            "{actions}"
+        );
     }
     #[test]
     fn a_saved_project_engine_from_another_folder_is_reused() {
