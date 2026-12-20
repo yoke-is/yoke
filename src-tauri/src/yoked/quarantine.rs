@@ -91,6 +91,12 @@ fn approve_with(
         ));
     };
     let req = requirement(team);
+    let unchecked = |why: &str| {
+        eprintln!("yoked: checking the signature of {file}: {why}");
+        Err(format!(
+            "macOS has quarantined {file}, and its signature couldn't be checked, {waits}."
+        ))
+    };
     match run(codesign, &["--verify", "--strict", "-R", &req, &file]) {
         Ok(o) if o.success() => {}
         // codesign's answers for code that isn't validly signed (1) or doesn't meet the
@@ -101,28 +107,23 @@ fn approve_with(
                  {waits}."
             ))
         }
-        Ok(o) => {
-            return Err(format!(
-            "macOS has quarantined {file}, and its signature couldn't be checked ({}), {waits}.",
-            o.stderr.trim()
-        ))
-        }
-        Err(e) => {
-            return Err(format!(
-                "macOS has quarantined {file}, and its signature couldn't be checked ({e}), \
-                 {waits}."
-            ))
-        }
+        Ok(o) if o.code.is_none() => return unchecked("no answer in time"),
+        Ok(o) => return unchecked(o.stderr.trim()),
+        Err(e) => return unchecked(&e.to_string()),
     }
     match run(xattr, &["-d", ATTR, &file]) {
         Ok(o) if o.success() => Ok(Approved::Cleared(real)),
-        Ok(o) => Err(format!(
-            "couldn't clear macOS's quarantine from {file}: {}",
-            o.stderr.trim()
-        )),
-        Err(e) => Err(format!(
-            "couldn't clear macOS's quarantine from {file}: {e}"
-        )),
+        Ok(o) => {
+            eprintln!(
+                "yoked: clearing the quarantine of {file}: {}",
+                o.stderr.trim()
+            );
+            Err(format!("couldn't clear macOS's quarantine from {file}."))
+        }
+        Err(e) => {
+            eprintln!("yoked: clearing the quarantine of {file}: {e}");
+            Err(format!("couldn't clear macOS's quarantine from {file}."))
+        }
     }
 }
 
@@ -234,6 +235,34 @@ mod tests {
     }
 
     #[test]
+    fn an_unsigned_program_is_refused_as_not_the_publishers() {
+        let d = tempfile::tempdir().unwrap();
+        let (path, real) = installed(d.path(), "codex");
+        let xattr = tool(d.path(), "xattr", "exit 0");
+        let codesign = tool(d.path(), "codesign", "echo 'not signed at all' >&2; exit 1");
+        let e = approve_with("codex", &path, &xattr, &codesign).unwrap_err();
+        assert_eq!(
+            e,
+            format!(
+                "macOS has quarantined {}, and it isn't OpenAI's notarized program, so it can't \
+                 start until someone approves it at this Mac.",
+                real.display()
+            )
+        );
+    }
+
+    #[test]
+    fn every_runtime_the_node_runs_has_a_known_publisher() {
+        for a in crate::adapters::ADAPTERS {
+            assert!(
+                PUBLISHERS.iter().any(|(r, _, _)| *r == a.name()),
+                "{} has no publisher in PUBLISHERS, so a quarantined copy is always refused",
+                a.name()
+            );
+        }
+    }
+
+    #[test]
     fn a_signature_that_couldnt_be_checked_says_so_and_keeps_the_mark() {
         let d = tempfile::tempdir().unwrap();
         let (path, real) = installed(d.path(), "codex");
@@ -247,8 +276,8 @@ mod tests {
         assert_eq!(
             e,
             format!(
-                "macOS has quarantined {}, and its signature couldn't be checked (network \
-                 unreachable), so it can't start until someone approves it at this Mac.",
+                "macOS has quarantined {}, and its signature couldn't be checked, so it can't \
+                 start until someone approves it at this Mac.",
                 real.display()
             )
         );
@@ -286,10 +315,7 @@ mod tests {
         let e = approve_with("codex", &path, &xattr, &codesign).unwrap_err();
         assert_eq!(
             e,
-            format!(
-                "couldn't clear macOS's quarantine from {}: Operation not permitted",
-                real.display()
-            )
+            format!("couldn't clear macOS's quarantine from {}.", real.display())
         );
     }
 
