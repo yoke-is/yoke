@@ -970,8 +970,15 @@ impl Threads {
                 recipient.name
             )
         } else if cause.is_some_and(swarm_closed) {
+            // Opening a swarm restarts its saved agents, which only a person decides: an agent
+            // is told the fact and to wait.
+            let next = if to.person {
+                "open it there"
+            } else {
+                "wait until it's open"
+            };
             format!(
-                "{}'s swarm isn't running on its Mac: open it there",
+                "{}'s swarm isn't running on its Mac: {next}",
                 recipient.name
             )
         } else {
@@ -1436,13 +1443,13 @@ mod tests {
         };
         assert_eq!(
             text,
-            "Agent message was not delivered. AP's swarm isn't running on its Mac: open it there before submitting a new request. It was not resent automatically."
+            "Agent message was not delivered. AP's swarm isn't running on its Mac: wait until it's open before submitting a new request. It was not resent automatically."
         );
         let request = id.trim_start_matches("not-delivered-");
         let told: Vec<String> = tickets(&rig).into_iter().map(|t| t[5].clone()).collect();
         assert_eq!(
             told,
-            [format!("Yoke, not a person, asks: Your agent request msg-{request} to AP was not delivered, and Yoke did not resend it. AP's swarm isn't running on its Mac: open it there before you send it again.")]
+            [format!("Yoke, not a person, asks: Your agent request msg-{request} to AP was not delivered, and Yoke did not resend it. AP's swarm isn't running on its Mac: wait until it's open before you send it again.")]
         );
     }
 
@@ -1505,6 +1512,41 @@ mod tests {
             "<!-- yoke:needs-answer -->\nAgent message was not delivered. Check AP's live screen before submitting a new request. It was not resent automatically."
         );
         assert!(tickets(&rig).is_empty(), "the person isn't ticketed");
+    }
+
+    #[test]
+    fn a_persons_request_to_a_closed_swarm_tells_them_to_open_it() {
+        use crate::agent_transport::{Message, Transport};
+        struct Closed;
+        impl Transport for Closed {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                Err(BridgeError::NotDelivered("command failed: kitchen peek on imac: ERR_KITCHEN supervisor unavailable: kitchen arcanist-pool-house-imac is not open; run kitchen open --resume in ~/Plow/agents/arcanist-pool-house-imac".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let threads = Threads::new(rig.bridge.store().dir());
+        let _ = threads.host_thread_post(
+            &rig.bridge,
+            &source,
+            "DROdio",
+            "@AP hello",
+            &|| true,
+            &Closed,
+            None,
+        );
+        let events = threads.load(&source.id).unwrap();
+        let Some(Event::AgentChat { text, to, .. }) = events
+            .iter()
+            .find(|e| matches!(e, Event::AgentChat { from, .. } if from.name == "Yoke"))
+        else {
+            panic!("expected the not-delivered note: {events:?}")
+        };
+        assert!(to.person, "{to:?}");
+        assert_eq!(
+            text,
+            "<!-- yoke:needs-answer -->\nAgent message was not delivered. AP's swarm isn't running on its Mac: open it there before submitting a new request. It was not resent automatically."
+        );
     }
 
     #[test]
