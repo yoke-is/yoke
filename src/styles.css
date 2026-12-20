@@ -34,6 +34,10 @@ html, body { margin: 0; height: 100%; }
 body { font: 400 13px/1.45 var(--text); color: var(--ink); background: var(--white); -webkit-font-smoothing: antialiased; overflow: hidden; }
 button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: default; }
 input, select { font: inherit; color: inherit; }
+/* An icon (components/icons.ts) keeps its drawn size in a flex row: in a button whose padding
+   leaves less room than the icon needs, a shrinking svg goes to 0 px wide. :where() keeps this at
+   zero specificity, so any rule that sizes an icon still wins. */
+:where(svg.icon) { flex: none; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 6px; }
 
 .window { --bar-h: 52px; --sub-bar-h: 37px; --rail-gap: 4px; position: relative; width: 100vw; height: 100vh; display: grid; grid-template-columns: var(--side-w, 232px) minmax(0, 1fr) var(--panel-w, 264px); grid-template-rows: var(--bar-h) 1fr; overflow: hidden; }
