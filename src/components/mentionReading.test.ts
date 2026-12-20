@@ -65,7 +65,7 @@ describe("a mention counts as read", () => {
     expect(m.open).toHaveBeenCalledTimes(1);
   });
 
-  it("only from when Yoke is back in front, with nothing waking while it is away", () => {
+  it("only from when Yoke is back in front, with no clock running while it is away", () => {
     let front = true;
     const m = item("p|m1");
     watchMentionsRead(null, [m], () => front);
@@ -73,13 +73,42 @@ describe("a mention counts as read", () => {
     front = false;
     vi.advanceTimersByTime(READ_MS * 5);
     expect(m.open).not.toHaveBeenCalled();
-    expect(vi.getTimerCount()).toBe(0);
+    // Only the slow look for Yoke's return is left.
+    expect(vi.getTimerCount()).toBe(1);
     front = true;
     window.dispatchEvent(new Event("focus"));
     vi.advanceTimersByTime(READ_MS - 1);
     expect(m.open).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(m.open).toHaveBeenCalledTimes(1);
+  });
+
+  it("once Yoke is back in front with no event saying so, as with focus still in a page frame", () => {
+    let front = true;
+    const m = item("p|m1");
+    watchMentionsRead(null, [m], () => front);
+    show(m.el, 1);
+    vi.advanceTimersByTime(500);
+    // Away from a page frame: the window hears no blur, and its clock stops when it next looks.
+    front = false;
+    vi.advanceTimersByTime(3000);
+    expect(m.open).not.toHaveBeenCalled();
+    // Back, still in the frame: no focus event either. The next look, at 4000, starts the clock.
+    front = true;
+    vi.advanceTimersByTime(1499);
+    expect(m.open).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(m.open).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops looking for Yoke's return once the chat is gone", () => {
+    const m = item("p|m1");
+    watchMentionsRead(null, [m], () => false);
+    show(m.el, 1);
+    expect(vi.getTimerCount()).toBe(1);
+    watchMentionsRead(null, [], () => false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("counting none of a short look away", () => {
