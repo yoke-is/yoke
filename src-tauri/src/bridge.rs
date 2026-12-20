@@ -2802,7 +2802,7 @@ fn login_script(script: &str) -> String {
 }}
 yoke_bridge_login_path
 for yoke_bridge_dir in "$HOME/.local/bin" /opt/homebrew/bin /usr/local/bin; do
-  case ":$PATH:" in *":$yoke_bridge_dir:"*) ;; *) PATH=$PATH:$yoke_bridge_dir ;; esac
+  case ":$PATH:" in *":$yoke_bridge_dir:"*) ;; *) PATH=${{PATH:+$PATH:}}$yoke_bridge_dir ;; esac
 done
 export PATH
 unset -f yoke_bridge_login_path
