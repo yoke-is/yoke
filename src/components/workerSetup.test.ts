@@ -430,7 +430,9 @@ it('keeps the line above the sign-in step still while it checks in the backgroun
   await poll.next();
   expect(app.call.mock.calls.at(-1)?.[1].action).toBe('status');
   expect(view.querySelector('.worker-error')!.textContent).toBe('');
+  const before=poll.count();
   answer({phase:'signin',free_gb:40,tools:[],detail:'Sign in',code:'FAKE-CODE',url:'https://auth.openai.com/codex/device',provider:'codex'});await flush();
-  expect(view.querySelector('.worker-error')!.textContent).toBe('');expect(poll.count()).toBeGreaterThan(0);
+  // Still waiting: the line stays empty and the next check is on its way.
+  expect(view.querySelector('.worker-error')!.textContent).toBe('');expect(poll.count()).toBe(before+1);
  } finally {poll.stop();}
 });
