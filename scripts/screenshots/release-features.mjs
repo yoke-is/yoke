@@ -3,6 +3,7 @@
 // YOKE_MOCK_URL=… node scripts/screenshots/release-features.mjs --version X.Y.Z [--notes FILE] [--out DIR]
 // With --all --out DIR instead of --version: every scene, to check that they still work.
 // With --scenes ID[,ID] --out DIR: only those scenes, while iterating on them (run --all before review).
+// Each run first clears the .png files in its --out folder.
 import { chromium } from 'playwright-core';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
@@ -133,7 +134,7 @@ async function main() {
   if (values.scenes !== undefined && (!values.out || resolve(values.out) === bundled || values.version || values.notes || values.all)) {
     throw Error('Pass only --out DIR with --scenes, and not the bundled release folder: those captures are a check, not a release');
   }
-  const chosen = values.scenes?.split(',').map((id) => id.trim()).filter(Boolean);
+  const chosen = values.scenes === undefined ? undefined : [...new Set(values.scenes.split(',').map((id) => id.trim()).filter(Boolean))];
   if (chosen) {
     const unknown = chosen.filter((id) => !Object.hasOwn(SCENES, id));
     if (!chosen.length || unknown.length) throw Error(`No scene in scripts/screenshots/release-scenes.mjs for: ${unknown.join(', ') || '(none named)'}`);
