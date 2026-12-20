@@ -158,6 +158,36 @@ describe("agents panel", () => {
     for (const a of app.state.status.get("p").agents) a.owner = dro;
     expect((await panel()).querySelector(".owner-head")).toBeNull();
   });
+  it("puts Add agents beside the viewer's own name only: the host's, and an admitted Owner's row on top before they have agents", async () => {
+    const signin = await import("../signin");
+    const who = vi.spyOn(signin, "signedInPerson").mockReturnValue({ user_id: "user_dro", name: "DROdio", email: "dro@example.com", org: null, org_name: null });
+    const dialogs = await import("./dialogs");
+    const open = vi.spyOn(dialogs, "openDialog").mockImplementation(() => {});
+    const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
+    const mark = { name: "Mark", user_id: "user_mark", this_mac: false };
+    const owners: Record<string, typeof dro> = { sous: dro, app: dro, rev: mark, ops: mark };
+    for (const a of app.state.status.get("p").agents) a.owner = owners[a.name];
+    const heads = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>("ul.agents > .owner-head")]
+      .map((li) => `${li.querySelector(".owner-name")!.textContent} ${li.querySelector("button.owner-add-agent")?.getAttribute("aria-label") ?? "-"}`);
+    try {
+      const host = await panel();
+      expect(heads(host)).toEqual(["DROdio Add agents to Yoke", "Mark -"]);
+      (host.querySelector("button.owner-add-agent") as HTMLButtonElement).click();
+      expect(open).toHaveBeenCalledWith("bots", "p");
+      // Mark joined DROdio's project as an admitted Owner and has no agents in it yet.
+      who.mockReturnValue({ user_id: "user_mark", name: "Mark", email: "mark@example.com", org: null, org_name: null });
+      for (const a of app.state.status.get("p").agents) a.owner = dro;
+      Object.assign(app.state, { role: "guest", joined: { room: "p", access: "owner", admitted: true } });
+      expect(heads(await panel())).toEqual(["Mark Add agents to Yoke", "DROdio -"]);
+      // A Collaborator can't add agents, so gets no row of their own to add them from.
+      Object.assign(app.state, { joined: { room: "p", access: "collaborator", admitted: true } });
+      expect((await panel()).querySelector(".owner-head")).toBeNull();
+    } finally {
+      Object.assign(app.state, { role: "host", joined: null });
+      open.mockRestore();
+      who.mockRestore();
+    }
+  });
   it("closes each agent to its mark, caret and name, or its task's pill in place of the name; the caret opens today's detail and the choice is kept", async () => {
     rows.allOpen = false;
     const saved = new Map<string, string>();

@@ -14,10 +14,10 @@ import { autonomyLine } from "../agentAutonomyLogic";
 import { ownerGroups, rowOwnerLine, ownerTitle, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
-import { isGuestIn, onServer } from "../role";
-import { ChevronRight, Pencil } from "lucide";
+import { featuresIn, isGuestIn, onServer } from "../role";
+import { BotPlus, ChevronRight, Pencil } from "lucide";
 import { isOpen, setOpen } from "../agentOpen";
-import { icon } from "./icons";
+import { icon, iconButton } from "./icons";
 import { kindIcon } from "./kindIcon";
 import { macRows, makeRemoteAgent, otherMacs, thisMacHead } from "./remoteAgents";
 import { addCounts, countMarks, type MarkCounts } from "../agentCountsLogic";
@@ -32,7 +32,8 @@ import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
 import type { LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
-import { openAutonomy, openInstructions, openSessionSetup } from "./dialogs";
+import { openAutonomy, openDialog, openInstructions, openSessionSetup } from "./dialogs";
+import { browserGuest } from "../platform";
 import { agentPreview, previewFailing, previewOf } from "./agentPreview";
 import { AGENT_CHAT_LOG_TITLE, agentChatLogButton } from "./agentChatLogPanel";
 import { leadsList } from "./leadsView";
@@ -95,9 +96,11 @@ export function agentsPanel(p: Project): HTMLElement {
       const groups = ownerGroups(ordered, signedInPerson()?.user_id ?? null, isGuestIn(p.id));
       // Another Mac's agents, and the jobs below, are the project's, never a channel's.
       const macs = only ? [] : otherMacs(p);
-      if (macs.length && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
+      // An Owner who joined has a row of their own on top, to add agents from, before they have any.
+      const ownRow = macs.length > 0 || (isGuestIn(p.id) && canAddAgents(p));
+      if (ownRow && !groups.some((g) => g.you)) groups.unshift({ key: "you", owner: null, you: true, agents: [] });
       for (const g of groups) {
-        const person = groups.length > 1 || macs.length ? personHead(g, isGuestIn(p.id)) : null;
+        const person = groups.length > 1 || macs.length ? personHead(p, g) : null;
         if (person) ul.append(person);
         const onMacs = g.you && macs.length > 0;
         const mac = onMacs && g.agents.length ? thisMacHead(p) : null;
@@ -152,16 +155,24 @@ function serverAgents(p: Project): HTMLElement {
       : h("p", { class: "note" }, "An agent shows here once it has written in the chat."));
 }
 
+/** Whether this window may open Add agents for `p`: the toolbar's Add agents asks the same. */
+function canAddAgents(p: Project): boolean {
+  return featuresIn(p.id).addAgents && !browserGuest;
+}
+
 /** A person's header: their avatar and name. The viewer's own shows their sign-in's name and photo,
- *  whichever names their agents were recorded under. */
-function personHead(g: OwnerGroup<AgentState>, guest: boolean): HTMLElement {
+ *  whichever names their agents were recorded under, and, when they may add agents, a button to the
+ *  right of the name that opens Add agents. */
+function personHead(p: Project, g: OwnerGroup<AgentState>): HTMLElement {
+  const guest = isGuestIn(p.id);
   const me = g.you ? signedInPerson() : null;
   const signedIn = me ? shownName(me) : "";
   // A name recorded as an email shows as the email's local part, as a signed-in name does.
   const recorded = g.owner?.name.trim() ?? "";
   const name = signedIn || (/^[^@\s]+@[^@\s]+$/.test(recorded) ? recorded.split("@")[0] : recorded) || (g.you ? "You" : "Owner unknown");
   const title: Record<string, string> = me ? { title: signedIn ? `Your agents, signed in to Yoke as ${signedIn}` : "Your agents" } : g.owner ? { title: ownerTitle(g.owner, guest) } : {};
-  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, h("span", { class: "owner-name" }, name));
+  const add = g.you && canAddAgents(p) ? iconButton(BotPlus, `Add agents to ${p.name}`, () => openDialog("bots", p.id), "owner-add-agent") : null;
+  return h("li", { class: "owner-head", ...title }, g.owner || g.you ? avatar(name, me ? ownPhoto() : null) : null, h("span", { class: "owner-name" }, name), add);
 }
 
 /** A Front desk an earlier version saved still takes the project's chat first: say so, with the way back
