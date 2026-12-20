@@ -922,22 +922,33 @@ fn roster(b: &KitchenBridge, project: &Project) -> Vec<crate::bridge::AgentState
     b.status(project).map(|s| s.agents).unwrap_or_default()
 }
 
-/// The numbered choice each of `cooks` is stopped at, if any. A cook whose
-/// screen can't be read is left out: the next read tries again.
-pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result<Vec<Ask>> {
+/// What one read of some cooks' screens found.
+#[derive(Debug, Serialize)]
+pub struct PromptRead {
+    pub prompts: Vec<Ask>,
+    /// The cooks whose screens couldn't be read: whether they are at a prompt isn't known.
+    pub unread: Vec<String>,
+}
+
+/// The numbered choice each of `cooks` is stopped at, if any, and whose screen couldn't be read.
+pub fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result<PromptRead> {
     for c in cooks {
         check_cook(c)?;
     }
     let agents = std::cell::OnceCell::new();
-    Ok(cooks
+    let mut unread = Vec::new();
+    let prompts = cooks
         .iter()
         .filter_map(|c| {
-            let screen = peek(b, project, c, false).ok()?;
+            let screen = peek(b, project, c, false)
+                .map_err(|_| unread.push(c.clone()))
+                .ok()?;
             let p = asks::prompt(&screen.lines)?
                 .answerable(|| backend(agents.get_or_init(|| roster(b, project)), c));
             Some(asks::prompt_ask(&project.id, c, &p))
         })
-        .collect())
+        .collect();
+    Ok(PromptRead { prompts, unread })
 }
 
 /// What answering a prompt did.
@@ -1413,6 +1424,22 @@ mod tests {
         "│   3. No                      │",
         "╰──────────────────────────────╯",
     ];
+
+    fn prompts(b: &KitchenBridge, project: &Project, cooks: &[String]) -> Result<Vec<Ask>> {
+        super::prompts(b, project, cooks).map(|r| r.prompts)
+    }
+
+    #[test]
+    fn prompts_names_the_agents_whose_screens_it_could_not_read() {
+        let rig = Rig::new();
+        let p = rig.project("box", "chef", "/work/chef");
+        // eng1's screen reads fine and shows no prompt; failpeek's read fails.
+        let read = super::prompts(&rig.bridge, &p, &["failpeek".into(), "eng1".into()]).unwrap();
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            serde_json::json!({"prompts": [], "unread": ["failpeek"]})
+        );
+    }
 
     #[test]
     fn prompts_reads_each_named_agent_and_keeps_the_ones_at_a_choice() {

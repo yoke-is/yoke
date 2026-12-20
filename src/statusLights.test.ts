@@ -136,7 +136,7 @@ describe("status lights", () => {
         if (++reads === 1) throw { kind: "parse", message: "unexpected status" };
         return recovered;
       }
-      return cmd === "agent_prompts" ? [ask] : [];
+      return cmd === "agent_prompts" ? { prompts: [ask], unread: [] } : [];
     });
     startLights();
     await vi.advanceTimersByTimeAsync(LIGHT_MS);
@@ -162,7 +162,7 @@ describe("status lights", () => {
       if (cmd === "kitchen_status") return { kitchen_id: "k", agents };
       // No board here: only the agents decide the light.
       if (cmd !== "agent_prompts" || !screens) throw { kind: "failed", message: "no answer" };
-      return screens;
+      return { prompts: screens, unread: [] };
     }) as never);
     const shown = () => prompts.open.get("p")?.map((x) => x.id);
     const atTip = { color: "amber", why: "No agent is working; 1 agent is at an optional tip" };
