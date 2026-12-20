@@ -87,6 +87,9 @@ gets declined.
    built from several inputs (an agent's state, what a message shows, where it sits in the
    queue) comes with a grid in the PR: every combination that can occur (say which can't,
    and why), its one true line, and a test per row. Ask for the grid when it's missing.
+   A count that adds two sources first checks whether one is made from the other (a Hands
+   item from a needs-you task, say), with a test feeding the same item to both: mocking
+   each source apart hides that one thing is counted twice.
    It never guesses "no" either: a failed read of a yes/no state (signed in, connected,
    paired, owner) is a third answer, "couldn't check", and logs why with no secret in it.
    Look for `.ok().flatten()`, `unwrap_or_default()` and `.catch(() => null)` on such a

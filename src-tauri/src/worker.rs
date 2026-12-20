@@ -915,15 +915,21 @@ fn suspend_engine(b: &KitchenBridge, target: &Target, id: &str) -> bool {
 }
 /// Resolve this worker's unconfirmed opens from their receipts: an engine one of them made is
 /// remembered as Yoke's and suspended, like a failed start's. Engines listed before the open,
-/// or that no receipt names, are left alone. An open still in progress stays pending.
-fn settle_attempts(b: &KitchenBridge, target: &Target) -> Result<()> {
+/// or that no receipt names, are left alone. An open still in progress stays pending. Returns
+/// the opens that finished without naming an engine: one of those may still have made one.
+fn settle_attempts(b: &KitchenBridge, target: &Target) -> Result<Vec<String>> {
+    let mut unnamed = Vec::new();
     for a in attempts(b)?
         .into_iter()
         .filter(|a| a.host == target.host && a.folder == target.folder)
     {
         let made = match read_receipt(b, target, &a.attempt)? {
             Receipt::Opening => continue,
-            Receipt::None | Receipt::Done(None) => None,
+            Receipt::None => None,
+            Receipt::Done(None) => {
+                unnamed.push(a.attempt.clone());
+                None
+            }
             Receipt::Done(Some(id)) => Some(id).filter(|id| !a.before.contains(id)),
         };
         if let Some(id) = made {
@@ -935,7 +941,7 @@ fn settle_attempts(b: &KitchenBridge, target: &Target) -> Result<()> {
         }
         forget_attempts(b, |other| other.attempt != a.attempt)?;
     }
-    Ok(())
+    Ok(unnamed)
 }
 
 /// Failed setup must not strand a supervisor it just created. Suspending preserves its work.
@@ -951,12 +957,12 @@ struct NewEngine<'a> {
 impl Drop for NewEngine<'_> {
     fn drop(&mut self) {
         if self.armed {
-            if self.id.is_none() && self.attempt.is_some() {
-                let settled = settle_attempts(self.bridge, self.target).is_ok()
-                    && attempts(self.bridge).is_ok_and(|all| {
-                        !all.iter()
-                            .any(|a| Some(&a.attempt) == self.attempt.as_ref())
-                    });
+            if let (None, Some(attempt)) = (&self.id, &self.attempt) {
+                // A receipt that names no engine settles nothing: the folder's engines decide.
+                let settled = settle_attempts(self.bridge, self.target)
+                    .is_ok_and(|unnamed| !unnamed.contains(attempt))
+                    && attempts(self.bridge)
+                        .is_ok_and(|all| !all.iter().any(|a| &a.attempt == attempt));
                 if settled {
                     return;
                 }
@@ -3917,6 +3923,114 @@ esac
                     .any(|l| l.ends_with(" other") || l.ends_with(" late")),
                 "{actions}"
             );
+        }
+    }
+    #[test]
+    fn a_start_cancelled_while_waiting_settles_a_receiptless_open_from_the_folders_engines() {
+        use std::os::unix::fs::PermissionsExt;
+        // `makes`: whether the open made an engine; without one, nothing is suspended and the
+        // folder is left for cleanup to check.
+        for makes in [true, false] {
+            let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
+            let folder = dir.path().join("project");
+            std::fs::create_dir(&folder).unwrap();
+            let target = Target {
+                host: "box".into(),
+                folder: folder.display().to_string(),
+                name: "Receiptless worker".into(),
+                signin_code: None,
+            };
+            let path = |name: &str| sh_quote(&dir.path().join(name).display().to_string());
+            let k = |id: &str, running: bool, cwd: &str| {
+                serde_json::json!({"id":id,"name":id,"cwd":cwd,"running":running}).to_string()
+            };
+            // The open makes engine `new`, which `ls` lists but never as running, so Start waits
+            // for it; `status` always fails, so the start receipt names no engine.
+            let body = format!(
+                r#"#!/bin/sh
+id=''
+if [ "$1" = --kitchen-id ]; then id="$2"; shift 2; fi
+printf '%s %s\n' "$1" "$id" >> {log}
+case "$1" in
+ls) printf '{{"kitchens":[%s' {other}
+   if [ -f {engine} ]; then printf ',%s' {new_off}; fi
+   printf ']}}\n' ;;
+open) {open} ;;
+status) exit 44 ;;
+suspend) [ "$id" = new ] && rm -f {engine} ;;
+esac
+"#,
+                open = if makes {
+                    format!("touch {}", path("engine.started"))
+                } else {
+                    ":".into()
+                },
+                log = path("actions"),
+                engine = path("engine.started"),
+                other = sh_quote(&k("other", true, "/untouched")),
+                new_off = sh_quote(&k("new", false, &target.folder)),
+            );
+            std::fs::write(dir.path().join("kitchen"), body).unwrap();
+            let bin = dir.path().join(".local/bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::os::unix::fs::symlink(dir.path().join("kitchen"), bin.join("kitchen")).unwrap();
+            std::fs::write(bin.join("node"), "#!/bin/sh\ncat >/dev/null\n").unwrap();
+            std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            let ssh = format!(
+                "#!/bin/sh\nbody=$(cat)\ncase \"$body\" in *'Only machine facts'*) printf '%s' {facts} ;; *) printf '%s' \"$body\" | HOME={home} /bin/sh -s ;; esac\n",
+                facts = sh_quote(&facts(true, true)),
+                home = sh_quote(&dir.path().display().to_string())
+            );
+            std::fs::write(dir.path().join("ssh"), ssh).unwrap();
+            std::fs::set_permissions(
+                dir.path().join("ssh"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            let b = Arc::new(bridge);
+            let stop = Arc::new(crate::stop::Stop::load(dir.path()));
+            let start = {
+                let (b, stop, target) = (Arc::clone(&b), Arc::clone(&stop), target.clone());
+                std::thread::spawn(move || act(b, stop, target, Action::Start))
+            };
+            // Cancel once Start is listing engines after its open, inside the wait.
+            let actions = dir.path().join("actions");
+            let waiting = || {
+                std::fs::read_to_string(&actions).is_ok_and(|a| {
+                    a.split_once("open ").is_some_and(|(_, after)| {
+                        after.lines().filter(|l| l.starts_with("ls ")).count() >= 2
+                    })
+                })
+            };
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            while !waiting() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "Start never reached its wait"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            act(
+                Arc::clone(&b),
+                Arc::clone(&stop),
+                target.clone(),
+                Action::Cancel,
+            )
+            .unwrap();
+            assert!(start.join().unwrap().is_err());
+            let actions = std::fs::read_to_string(&actions).unwrap();
+            if makes {
+                assert!(actions.lines().any(|l| l == "suspend new"), "{actions}");
+                assert!(!dir.path().join("engine.started").exists());
+            } else {
+                assert!(
+                    !actions.lines().any(|l| l.starts_with("suspend ")),
+                    "{actions}"
+                );
+                assert!(cleanup_detail(&b, &target).is_some());
+            }
+            assert!(!actions.lines().any(|l| l.ends_with(" other")), "{actions}");
         }
     }
     #[test]
