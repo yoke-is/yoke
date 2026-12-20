@@ -2739,8 +2739,10 @@ class Board {
       const left = everyone.filter((entry) => !selected.includes(entry));
       const labels = names.map((entry, i) => label(selected[i] ?? entry));
       const key = `${which}-pick:${b.id}`;
-      // An open box needs someone left to add: a member who left since the pick can empty it.
-      const open = this.peopleOpen === key && left.length > 0;
+      // An open box needs someone left to add: a list changed elsewhere since the pick can empty it,
+      // and then it stays closed rather than reopening when someone is addable again.
+      if (this.peopleOpen === key && !left.length) this.peopleOpen = null;
+      const open = this.peopleOpen === key;
       const shut = () => {
         this.peopleOpen = null;
         this.render();
