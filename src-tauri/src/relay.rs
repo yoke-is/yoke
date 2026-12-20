@@ -716,6 +716,9 @@ fn stream_error(error: ureq::Error) -> String {
             "A live stream for anyone with the link must hide sensitive data.".into()
         }
         (_, Some("host_only")) => "Only the project's host can manage its live streams.".into(),
+        (_, Some("tasks_not_here")) => {
+            "Only a project on its server can be live streamed. Move this project to the server first.".into()
+        }
         (404, Some("not_found")) => "That live stream has ended.".into(),
         (404 | 405, _) => {
             "Live streams aren't available on this project's server yet. Try again after it is updated.".into()
@@ -730,20 +733,20 @@ impl crate::streams::StreamApi for Api {
         id: &str,
         visibility: crate::item_shares::Visibility,
         hide: bool,
-        level: crate::redact::Level,
-        publish_hash: &str,
-    ) -> Result<(), crate::streams::CreateError> {
+        token_hash: &str,
+    ) -> Result<crate::streams::Created, crate::streams::CreateError> {
         use crate::streams::CreateError;
-        let body = serde_json::json!({
-            "visibility": visibility, "hide": hide, "level": level.as_str(), "publish_hash": publish_hash,
-        });
+        let body =
+            serde_json::json!({ "visibility": visibility, "hide": hide, "token_hash": token_hash });
         let request = self
             .stream_request("PUT", id)
             .map_err(CreateError::Refused)?;
         match request.send_json(body) {
-            Ok(r) if r.status() == 200 || r.status() == 201 => Ok(()),
-            // The relay's own refusals: the stream was never made. A server error, a timeout a proxy
-            // answers (408) or a rate limit may come after it was.
+            Ok(r) if r.status() == 200 || r.status() == 201 => r
+                .into_json::<crate::streams::Created>()
+                .map_err(|_| CreateError::Unsure(SHARING_FAILED.into())),
+            // The server's own refusals: the stream was never made. A server error, a timeout a
+            // proxy answers (408) or a rate limit may come after it was.
             Err(error @ ureq::Error::Status(400 | 401 | 403 | 404 | 405 | 409 | 413, _)) => {
                 Err(CreateError::Refused(stream_error(error)))
             }
@@ -757,27 +760,56 @@ impl crate::streams::StreamApi for Api {
         &self,
         id: &str,
         visibility: crate::item_shares::Visibility,
-        publish_secret: Option<&str>,
     ) -> Result<(), String> {
-        let mut body = serde_json::json!({ "visibility": visibility });
-        if let Some(secret) = publish_secret {
-            body["publish_secret"] = secret.into();
-        }
-        match self.stream_request("PATCH", id)?.send_json(body) {
-            Ok(r) if r.status() == 200 => Ok(()),
-            Ok(_) => Err(SHARING_FAILED.into()),
-            Err(error) => Err(stream_error(error)),
-        }
+        self.patch_stream(id, serde_json::json!({ "visibility": visibility }))
+    }
+
+    fn set_stream_paused(&self, id: &str, paused: bool) -> Result<(), String> {
+        let state = if paused { "paused" } else { "live" };
+        self.patch_stream(id, serde_json::json!({ "state": state }))
     }
 
     fn end_stream(&self, id: &str) -> Result<(), String> {
         match self.stream_request("DELETE", id)?.call() {
             Ok(r) if r.status() == 204 => Ok(()),
-            // Only the relay's own answer counts: a proxy's 404 page says nothing about the stream.
+            // Only the server's own answer counts: a proxy's 404 page says nothing about the stream.
             Err(ureq::Error::Status(404, r)) => match r.into_json::<serde_json::Value>() {
                 Ok(v) if matches!(v["error"].as_str(), Some("not_found" | "no_room")) => Ok(()),
                 _ => Err(SHARING_FAILED.into()),
             },
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(stream_error(error)),
+        }
+    }
+
+    fn list_streams(&self) -> Result<Vec<crate::streams::Listed>, String> {
+        #[derive(serde::Deserialize)]
+        struct Streams {
+            streams: Vec<crate::streams::Listed>,
+        }
+        let auth = bearer(&self.token)?;
+        let read = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .redirects(0)
+            .build()
+            .get(&format!("{}/streams", self.url))
+            .set("Authorization", &auth)
+            .call();
+        match read {
+            Ok(r) if r.status() == 200 => r
+                .into_json::<Streams>()
+                .map(|s| s.streams)
+                .map_err(|_| SHARING_FAILED.into()),
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(stream_error(error)),
+        }
+    }
+}
+
+impl Api {
+    fn patch_stream(&self, id: &str, body: serde_json::Value) -> Result<(), String> {
+        match self.stream_request("PATCH", id)?.send_json(body) {
+            Ok(r) if r.status() == 200 => Ok(()),
             Ok(_) => Err(SHARING_FAILED.into()),
             Err(error) => Err(stream_error(error)),
         }

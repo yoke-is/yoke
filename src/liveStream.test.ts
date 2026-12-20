@@ -13,7 +13,7 @@ vi.mock("./app", () => ({
     if (cmd === "item_share_members_apart") return false;
     if (cmd === "stream_state") return streams.map((s) => ({ ...s }));
     if (cmd === "stream_create") {
-      const s: StreamView = { id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#k=key", visibility: args.visibility as "anyone", hide: true, state: "live" };
+      const s: StreamView = { id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: args.visibility as "anyone", hide: true, state: "live", ends_at: new Date(2026, 11, 27, 15, 4).getTime(), viewers: null };
       streams.push(s);
       return { ...s };
     }
@@ -62,10 +62,12 @@ it("creates a stream from the dialog, and the project's status then says Live wi
   await vi.waitFor(() => expect(status.textContent).toContain("Live"));
   expect(status.hidden).toBe(false);
   expect(buttonIn(status, "Stop")).toBeDefined();
+  // The server ends it by itself 7 days on, and the dialog says when.
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Opens a read-only view of the whole project, live. Ends December 27 at 3:04 PM."));
 });
 
 it("stops from the status, which says Stopping… while the relay hasn't confirmed and clears once it has", async () => {
-  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#k=key", visibility: "anyone", hide: true, state: "live" }];
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", hide: true, state: "live", ends_at: null, viewers: null }];
   stopConfirms = false;
   const { liveStreamStatus, POLL_MS } = await import("./liveStream");
   const { element: status, dispose } = liveStreamStatus("p");
@@ -87,7 +89,7 @@ it("stops from the status, which says Stopping… while the relay hasn't confirm
 });
 
 it("stops reading once disposed", async () => {
-  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping" }];
+  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping", ends_at: null, viewers: null }];
   const { liveStreamStatus, POLL_MS } = await import("./liveStream");
   const { element: status, dispose } = liveStreamStatus("p");
   disposers.push(dispose);
@@ -107,7 +109,7 @@ it("stops reading once disposed", async () => {
 });
 
 it("keeps Stopping… and its poll when a read of the Mac's file fails", async () => {
-  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping" }];
+  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping", ends_at: null, viewers: null }];
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const app = await import("./app");
   const { liveStreamStatus, POLL_MS } = await import("./liveStream");
@@ -128,7 +130,7 @@ it("keeps Stopping… and its poll when a read of the Mac's file fails", async (
 });
 
 it("reads again when its first read fails, and then learns of a stop the Mac is still trying", async () => {
-  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping" }];
+  streams = [{ id: "s1", project: "p", url: null, visibility: "anyone", hide: true, state: "stopping", ends_at: null, viewers: null }];
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const app = await import("./app");
   vi.mocked(app.call).mockRejectedValueOnce(new Error("busy"));

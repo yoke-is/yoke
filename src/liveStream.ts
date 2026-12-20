@@ -8,6 +8,8 @@ import "./liveStream.css";
 const CHANGED = "yoke:live-streams";
 /** How often the status reads the Mac's file again while a stop is unconfirmed. */
 export const POLL_MS = 5000;
+/** How often the status reads again while a stream runs, for how many watch it. */
+export const VIEWERS_MS = 30_000;
 const changed = (project: string) => window.dispatchEvent(new CustomEvent(CHANGED, { detail: project }));
 
 /** Opens the secret-link dialog for a live stream of the whole project: who can watch, Hide
@@ -51,8 +53,8 @@ export async function openLiveStream(project: string, title: string): Promise<HT
   });
 }
 
-/** The project's streaming state for its top bar: "Live" with Stop, or "Stopping…" until the
- *  relay confirms. Empty while the project isn't streaming. Reads only what the Mac keeps. Whoever
+/** The project's streaming state for its top bar: "Live" with how many watch and Stop, "Live
+ *  stream paused" while everything is stopped, or "Stopping…" until the server confirms. Empty while the project isn't streaming. Reads only what the Mac keeps. Whoever
  *  shows it calls `dispose` when it goes. */
 export function liveStreamStatus(project: string): { element: HTMLElement; dispose: () => void } {
   const element = h("div", { class: "live-stream-status", role: "status", "aria-live": "polite" });
@@ -89,12 +91,14 @@ export function liveStreamStatus(project: string): { element: HTMLElement; dispo
     // Failing reads are tried less often each time, up to once a minute.
     const wait = failed ? Math.min(POLL_MS * 2 ** (failures - 1), 60_000) : POLL_MS;
     if (failed || streams.some((s) => s.state === "stopping")) polling = setTimeout(() => void read(), wait);
+    // While one runs, how many watch is read again; the Mac asks its server at most every 30 s.
+    else if (streams.length) polling = setTimeout(() => void read(), VIEWERS_MS);
   };
   const stop = async () => {
     stopping = true;
     render();
     try {
-      for (const s of streams.filter((s) => s.state === "live")) {
+      for (const s of streams.filter((s) => s.state !== "stopping")) {
         await call<StreamView | null>("stream_stop", { id: project, stream: s.id });
       }
     } catch {

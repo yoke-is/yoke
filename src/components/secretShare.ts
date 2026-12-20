@@ -4,6 +4,7 @@ import { connectionPauseReason, connectionsRunning, onStop } from "../stopSignal
 import { LINK_COPIED_MS, writeClipboard } from "./copyButton";
 import { defaultHide, hideSensitiveControl, hideSensitiveShown, rememberHide } from "./hideSensitive";
 import { icon, type Icon } from "./icons";
+import { streamEnds } from "../liveStreamLogic";
 import "./secretShare.css";
 
 export type SecretLinkVisibility = "anyone" | "members";
@@ -16,6 +17,8 @@ export type SecretShareLink = Readonly<{
   pending?: "visibility" | "revoke";
   /** Made for anyone before Hide sensitive data: its page still shows the original text. */
   made_before?: boolean;
+  /** A live stream's end, when its server ends it by itself, in ms since the epoch. */
+  ends_at?: number;
 }>;
 
 /** An item's copy options appear only when given: a message has them, tasks and epics share just the link. */
@@ -154,6 +157,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
   });
   const send = h("button", { type: "submit", class: "btn" }, "Send link");
   const form = h("form", { class: "secret-share-field-row" }, email, send);
+  const opens = h("p", { class: "secret-share-muted" }, item.stream ? "Opens a read-only view of the whole project, live" : "Opens at this section");
   const revoke = button(item.stream ? "Stop live stream" : "Revoke link", () => {
     if (!link || busy || !dialog.open) return;
     confirmation.showModal();
@@ -199,7 +203,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
       h("section", { class: "secret-share-section" },
         h("h3", { class: "secret-share-label" }, icon(Link), item.stream ? "Live stream link" : "Share secret link"),
         h("div", { class: "secret-share-field-row" }, h("div", {}, address, noLink), linkButton),
-        h("p", { class: "secret-share-muted" }, item.stream ? "Opens a read-only view of the whole project, live" : "Opens at this section"),
+        opens,
         item.cardPreview ? h("p", { class: "secret-share-muted" },
           "Pasted, the link shows a card with who sent this and its first 140 characters, sensitive data hidden. Yoke's server keeps those unencrypted, and anyone who sees the link can read them, whatever its visibility.") : null),
       copies,
@@ -271,6 +275,11 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
           : item.stream
             ? "Viewers watch the whole project as it happens and can't change anything. Sensitive data is always hidden."
             : "Viewers see only this item.";
+    // A stream ends by itself 7 days after it starts, so a forgotten link can't show the project for good.
+    if (item.stream) {
+      const ends = link && !pending && link.ends_at !== undefined ? `. ${streamEnds(link.ends_at)}.` : "";
+      opens.textContent = `Opens a read-only view of the whole project, live${ends}`;
+    }
     address.value = pending ? "" : link?.url ?? "";
     address.hidden = !link || !!pending;
     noLink.hidden = !!link;

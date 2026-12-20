@@ -18,11 +18,11 @@ export function streamMock(command: string, raw: unknown, hang = false): StreamV
     case "stream_create": {
       const visibility = args.visibility === "members" ? "members" : "anyone";
       if (visibility === "anyone" && args.hide === false) throw new Error("A live stream anyone with the link can watch always hides sensitive data.");
-      if (list.filter((s) => s.state === "live").length >= 3) throw new Error("This project already has 3 live streams. Stop one to start another.");
+      if (list.filter((s) => s.state !== "stopping").length >= 3) throw new Error("This project already has 3 live streams. Stop one to start another.");
       const id = randomHex();
       const s: StreamView = {
-        id, project: args.id, url: `https://app.yoke.is/live/${randomHex()}/${id}#k=${randomHex()}`,
-        visibility, hide: visibility === "anyone", state: "live",
+        id, project: args.id, url: `https://app.yoke.is/live/${randomHex()}/${id}#t=${randomHex()}${randomHex()}`,
+        visibility, hide: visibility === "anyone", state: "live", ends_at: Date.now() + 7 * 24 * 3600_000, viewers: 0,
       };
       streams.set(args.id, [...list, s]);
       return { ...s };

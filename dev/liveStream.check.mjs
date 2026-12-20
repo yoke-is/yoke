@@ -57,8 +57,10 @@ try {
   await visibility.selectOption('anyone');
   await dialog.getByRole('button', { name: 'Create link', exact: true }).click();
   const bar = page.locator('.live-stream-status');
-  await bar.getByText('Live', { exact: true }).waitFor();
+  await bar.getByText('Live · 0 watching', { exact: true }).waitFor();
   await dialog.getByRole('textbox', { name: 'Secret link' }).waitFor();
+  // The server ends a stream by itself 7 days after it starts, and the dialog says when.
+  await dialog.getByText(/^Opens a read-only view of the whole project, live\. Ends [A-Z][a-z]+ \d+ at \d+:\d\d [AP]M\.$/).waitFor();
   await shot('live-stream-created.png');
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await bar.getByRole('button', { name: 'Stop', exact: true }).waitFor();
@@ -76,7 +78,7 @@ try {
   await open({ streamstops: 'hang' });
   await dialogOpen();
   await dialog.getByRole('button', { name: 'Create link', exact: true }).click();
-  await bar.getByText('Live', { exact: true }).waitFor();
+  await bar.getByText('Live · 0 watching', { exact: true }).waitFor();
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await bar.getByRole('button', { name: 'Stop', exact: true }).click();
   await bar.getByText('Stopping…').waitFor();

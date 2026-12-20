@@ -1,12 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { liveStatus, openingStream, streamLink, type StreamView } from "./liveStreamLogic";
+import { liveStatus, openingStream, streamEnds, streamLink, type StreamView } from "./liveStreamLogic";
 
-const stream = (id: string, state: StreamView["state"] = "live"): StreamView => ({
-  id, project: "p", url: state === "live" ? `https://app.yoke.is/live/r/${id}#k=key` : null,
-  visibility: "anyone", hide: true, state,
+const stream = (id: string, state: StreamView["state"] = "live", viewers: number | null = null): StreamView => ({
+  id, project: "p", url: state !== "stopping" ? `https://app.yoke.is/live/r/${id}#t=token` : null,
+  visibility: "anyone", hide: true, state, ends_at: null, viewers,
 });
 
 describe("liveStatus", () => {
+  it("says how many watch once the server has said, and that a stream is paused, never live", () => {
+    expect(liveStatus([stream("a", "live", 0)])).toEqual({ kind: "live", label: "Live · 0 watching", stop: "Stop", stopping: 0 });
+    expect(liveStatus([stream("a", "live", 3)])).toEqual({ kind: "live", label: "Live · 3 watching", stop: "Stop", stopping: 0 });
+    expect(liveStatus([stream("a", "paused", 3)])).toEqual({ kind: "live", label: "Live stream paused", stop: "Stop", stopping: 0 });
+    expect(liveStatus([stream("a", "paused"), stream("b", "paused")])).toEqual({ kind: "live", label: "2 live streams paused", stop: "Stop all", stopping: 0 });
+    expect(liveStatus([stream("a"), stream("b", "paused")])).toEqual({ kind: "live", label: "Live · 2 streams, 1 paused", stop: "Stop all", stopping: 0 });
+  });
+
+  it("says when a stream ends by itself", () => {
+    expect(streamEnds(new Date(2026, 11, 27, 15, 4).getTime())).toBe("Ends December 27 at 3:04 PM");
+  });
+
+
   it("says nothing for a project that isn't streaming", () => {
     expect(liveStatus([])).toEqual({ kind: "none" });
   });
@@ -26,10 +39,12 @@ describe("the dialog's stream", () => {
   it("opens with the newest live stream, never one that is stopping", () => {
     expect(openingStream([stream("a"), stream("b"), stream("c", "stopping")])?.id).toBe("b");
     expect(openingStream([stream("c", "stopping")])).toBeUndefined();
+    expect(openingStream([stream("a"), stream("p", "paused")])?.id).toBe("p");
   });
 
   it("shows a stopping stream as a link whose end is unconfirmed, with no address", () => {
-    expect(streamLink(stream("a"))).toEqual({ url: "https://app.yoke.is/live/r/a#k=key", visibility: "anyone", hide: true });
+    expect(streamLink(stream("a"))).toEqual({ url: "https://app.yoke.is/live/r/a#t=token", visibility: "anyone", hide: true });
+    expect(streamLink({ ...stream("b"), ends_at: 1_766_793_600_000 })).toEqual({ url: "https://app.yoke.is/live/r/b#t=token", visibility: "anyone", hide: true, ends_at: 1_766_793_600_000 });
     expect(streamLink(stream("c", "stopping"))).toEqual({ url: "", visibility: "anyone", hide: true, pending: "revoke" });
   });
 });

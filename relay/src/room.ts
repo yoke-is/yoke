@@ -9,7 +9,7 @@ import type { NodeHub } from "./nodes";
 import { cleanName, hostsName, personName } from "./text";
 import { invitedAt } from "./projects";
 import { webAppForRelay } from "./join";
-import { changeStream, createStream, endAllStreams, endStream, type StreamAnswer } from "./streams";
+import { changeStream, createStream, endAllStreams, endStream, listStreams, type StreamAnswer } from "./streams";
 export { cleanName };
 import {
   LINK_ORIGINS,
@@ -720,33 +720,43 @@ export class Room extends DurableObject<RoomEnv> {
     return json({ status: "requested" }, asked ? 200 : 201);
   }
 
-  /** The host's live streams of this project: make one, change who can open it, or end it. */
-  private async stream(request: Request, id: string): Promise<Response> {
+  /** The project creator's live streams: list them, make one, change who can watch it, pause or
+   *  resume it, or end it. Each change is a `stream` event in the project's log, so its members see it. */
+  private async stream(request: Request, id: string | null): Promise<Response> {
     const method = request.method;
-    if (method !== "PUT" && method !== "PATCH" && method !== "DELETE") return error("method_not_allowed", 405);
+    const allowed = id ? ["PUT", "PATCH", "DELETE"] : ["GET"];
+    if (!allowed.includes(method)) return error("method_not_allowed", 405);
     if (this.meta("kind") !== "project") return error("not_found", 404);
     if (method !== "DELETE" && await this.ownerDeleted()) return error("not_found", 404);
     const actor = await this.shareActor(request, false);
     if (actor instanceof Response) return actor;
-    const read = method === "DELETE" ? null : await jsonWithin<Record<string, unknown>>(request, MAX_BODY);
+    const read = method === "PUT" || method === "PATCH" ? await jsonWithin<Record<string, unknown>>(request, MAX_BODY) : null;
     if (read instanceof Response) return read;
     // Nothing awaited from here until the write: a stop can't be undone by a late create.
     if (this.meta("kind") !== "project" || this.meta("owner") !== actor.user) return error("not_found", 404);
-    if (method === "DELETE") return streamResponse(endStream(this.sql, id, Date.now()));
+    const now = Date.now();
+    if (!id) return streamResponse(listStreams(this.sql, now));
+    const author = { user: actor.user };
+    // A room erased with its creator's account has no log, and its streams ended with it.
+    const logged = (run: () => StreamAnswer) =>
+      this.meta("tasks_on_server") && !this.meta("shares_closed") ? this.log.streamChange(author, run) : run();
+    if (method === "DELETE") return streamResponse(logged(() => endStream(this.sql, id, now)));
     const body = read?.body;
     if (!body || typeof body !== "object" || Array.isArray(body)) return error("bad_stream", 400);
     if (method === "PUT") {
       if (this.meta("shares_closed")) return error("not_found", 404);
-      return streamResponse(createStream(this.sql, id, body, Date.now()));
+      // A stream is a view the server serves from the project's log: one that hasn't moved has none.
+      if (!this.meta("tasks_on_server")) return error("tasks_not_here", 409);
+      return streamResponse(logged(() => createStream(this.sql, id, body, now)));
     }
-    return streamResponse(await changeStream(this.sql, id, body));
+    return streamResponse(logged(() => changeStream(this.sql, id, body, now)));
   }
 
   async fetch(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
     const streamPath = /^\/streams\/([0-9a-f]{32})$/.exec(pathname);
     if (streamPath || pathname === "/streams" || pathname.startsWith("/streams/")) {
-      const response = streamPath ? await this.stream(request, streamPath[1]) : error("not_found", 404);
+      const response = streamPath || pathname === "/streams" ? await this.stream(request, streamPath?.[1] ?? null) : error("not_found", 404);
       response.headers.set("cache-control", "no-store");
       return response;
     }

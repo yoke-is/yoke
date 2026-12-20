@@ -6389,9 +6389,10 @@ fn next_stream_retry(wait: u64, new_work: bool) -> u64 {
     }
 }
 
-/// Ends every stream whose stop the relay hasn't confirmed, and any a create left unsure, until
-/// each is confirmed. New work is tried within a second, then after 30 s, then less often. It
-/// waits while everything is stopped.
+/// Ends every stream whose stop the server hasn't confirmed, and any a create left unsure, until
+/// each is confirmed, and pauses or resumes each stream as everything being stopped asks. New work
+/// is tried within a second, then after 30 s, then less often. Ends wait while everything is
+/// stopped; pauses don't.
 fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
     use std::sync::atomic::Ordering;
     STREAM_RETRY_NOW.store(true, Ordering::SeqCst);
@@ -6409,13 +6410,17 @@ fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
                 }
             }
             wait = next_stream_retry(wait, STREAM_RETRY_NOW.swap(false, Ordering::SeqCst));
-            if stop.is_stopped() {
+            // A pause the server hadn't confirmed is asked again, even while everything is stopped.
+            let stopped = stop.is_stopped();
+            let pausing =
+                streams.sync_paused(stopped, |project, id| stream_api(&streams, project, id));
+            if stopped {
                 continue;
             }
             let Ok(left) = streams.unfinished() else {
                 continue;
             };
-            if left.is_empty() {
+            if left.is_empty() && !pausing {
                 STREAM_RETRIES.store(false, Ordering::SeqCst);
                 // Work that came while it was finishing starts it again.
                 if STREAM_RETRY_NOW.load(Ordering::SeqCst)
@@ -6458,15 +6463,30 @@ async fn stream_set_visibility(
     .await
 }
 
-/// Project `id`'s live streams, from this Mac's file alone: nothing goes to the network.
+/// Project `id`'s live streams, from this Mac's file, with how many watch each. The server is
+/// asked that at most every 30 s while a stream runs, never while everything is stopped; a read
+/// that fails keeps the last count.
 #[tauri::command]
 async fn stream_state(
     r: RoomsState<'_>,
     streams: StreamsState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
     id: String,
 ) -> R<Vec<streams::StreamView>> {
     let streams = Arc::clone(streams.inner());
-    on_rooms(r, move |_| streams.list(&id)).await
+    let stop = Arc::clone(s.inner());
+    on_rooms(r, move |_| {
+        let now = std::time::Instant::now();
+        if let Some((project, stream)) = streams.due(&id, now).filter(|_| !stop.is_stopped()) {
+            let read = stream_api(&streams, &project, &stream)
+                .and_then(|api| streams.read_viewers(&id, &api, now));
+            if let Err(e) = read {
+                eprintln!("yoke: reading live stream viewers: {e}");
+            }
+        }
+        streams.list(&id)
+    })
+    .await
 }
 
 /// What the window sends to seal an item for a link: a message's own words and sender, and the
@@ -7903,9 +7923,26 @@ pub fn run() {
     storage::watch_stop(&stop);
     let item_shares = Arc::new(item_shares::Shares::new(store_dir.clone()));
     let live_streams = Arc::new(streams::Streams::new(store_dir.clone()));
-    // A stop the relay never confirmed before Yoke quit, or a start a crash left half made, ends now.
-    if live_streams.unfinished().is_ok_and(|left| !left.is_empty()) {
+    // A stop the server never confirmed before Yoke quit, or a start a crash left half made, ends
+    // now; a pause owed by a Stop made while offline goes too.
+    if live_streams.unfinished().is_ok_and(|left| !left.is_empty())
+        || live_streams.pause_pending(stop.is_stopped())
+    {
         retry_stream_stops(Arc::clone(&live_streams), Arc::clone(&stop));
+    }
+    {
+        // The global Stop pauses every live stream on its server, and Resume sets them live: a
+        // stream is served without this Mac, so nothing else would hold it.
+        let (streams, resumed) = (Arc::clone(&live_streams), Arc::clone(&stop));
+        stop.subscribe(move |stopped| {
+            let (streams, stop) = (Arc::clone(&streams), Arc::clone(&resumed));
+            // one-shot: one try at each stream's pause or resume
+            std::thread::spawn(move || {
+                if streams.sync_paused(stopped, |project, id| stream_api(&streams, project, id)) {
+                    retry_stream_stops(streams, stop);
+                }
+            });
+        });
     }
     let (forgetting, forgetting_store) = (Arc::clone(&item_shares), Arc::clone(&bridge));
     let forgetting_stop = Arc::clone(&stop);
