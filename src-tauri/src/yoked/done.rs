@@ -91,6 +91,11 @@ impl Done {
         self.by_id.get(id)
     }
 
+    /// Whether any request is still being run.
+    pub fn any_running(&self) -> bool {
+        self.by_id.values().any(|e| e.state == State::Running)
+    }
+
     /// Take `id`: `None` when it is new and is now `running` on disk, else what it already is.
     pub fn begin(&mut self, id: &str) -> io::Result<Option<Entry>> {
         if let Some(e) = self.by_id.get(id) {

@@ -5,10 +5,12 @@ export const TOAST_MS = 4000;
 
 let current: HTMLElement | null = null;
 
-/** `silent` keeps the toast from screen readers, for text the caller announces another way. */
-export function toast(text: string, { silent = false } = {}) {
+/** `silent` keeps the toast from screen readers, for text the caller announces another way; `lines`
+ *  keeps its line breaks. */
+export function toast(text: string, { silent = false, lines = false } = {}) {
   current?.remove();
-  const el = h("div", silent ? { class: "toast", "aria-hidden": "true" } : { class: "toast", role: "status" }, text);
+  const cls = lines ? "toast toast-lines" : "toast";
+  const el = h("div", silent ? { class: cls, "aria-hidden": "true" } : { class: cls, role: "status" }, text);
   current = el;
   document.body.append(el);
   setTimeout(() => {

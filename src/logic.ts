@@ -22,6 +22,8 @@ export interface Project {
   remote_agent?: boolean;
   /** Keep improving: tickets end with a retro, and an improver works its lessons. */
   improving?: boolean;
+  /** In the web app: listed from the server but still kept on its creator's Mac, so it can't open here yet. */
+  on_mac?: true;
 }
 
 export interface AgentState {
@@ -111,10 +113,11 @@ export function projectLabel(p: Project, all: readonly Project[]): string {
   return all.some((o) => o.id !== p.id && o.name === p.name) ? `${p.name} · ${kitchenLabel(p)}` : p.name;
 }
 
-/** Sous first, then busy agents, then the rest; alphabetical within each. */
+/** The lead first, then its researchers (busy or idle, so each keeps its place under the lead),
+ *  then busy agents, then the rest; by name within each, numbers in a name compared as numbers. */
 export function orderAgents(agents: AgentState[]): AgentState[] {
-  const rank = (a: AgentState) => (a.role === "sous" ? 0 : a.state === "busy" ? 1 : 2);
-  return [...agents].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  const rank = (a: AgentState) => (a.role === "sous" ? 0 : a.role === "researcher" ? 1 : a.state === "busy" ? 2 : 3);
+  return [...agents].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { numeric: true }));
 }
 
 export interface AgentRow {
@@ -129,8 +132,8 @@ export function agentRow(a: AgentState): AgentRow {
   const busy = a.state === "busy";
   return {
     name: a.name,
-    // The sous is named the Concierge; it carries no role label.
-    role: a.role === "sous" ? "" : a.role,
+    // The sous is the project lead, named and labelled the Concierge.
+    role: a.role === "sous" ? "concierge" : a.role,
     busy,
     line: busy ? (a.active ? `Working on ${a.active}` : "Working") : "",
   };
