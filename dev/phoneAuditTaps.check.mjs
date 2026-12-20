@@ -23,7 +23,7 @@ const cases = `
 const url = `data:text/html,${encodeURIComponent(`<!doctype html><meta name="viewport" content="width=device-width"><style>
   body { margin: 0; display: flex; flex-wrap: wrap; gap: 8px } div { position: relative; width: 110px; height: 60px }
   button, input { width: 44px; height: 44px; margin: 0; padding: 0; border: 0 } p { margin: 0; background: #ddd }
-  .col { display: flex; flex-direction: column } .grown { box-sizing: content-box; height: 20px; border: 12px solid transparent; margin: -12px 0 }
+  .col { display: flex; flex-direction: column } .grown { box-sizing: content-box; height: 19.8px; border: 12px solid transparent; margin: -12px 0 }
   #badge { position: relative; width: 20px; height: 20px } #badge::after { content: ""; position: absolute; inset: -12px }
 </style>${cases}`)}`;
 const out = mkdtempSync(join(tmpdir(), 'phone-audit-'));

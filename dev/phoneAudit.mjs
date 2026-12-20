@@ -15,9 +15,10 @@
 // it in Chromium and sits off centre in WebKit: to keep a small, centred tick, redraw it with
 // appearance: none, and check it in forced colors.
 // A box of 44px can still lose taps: a neighbour drawn over its edge takes them, which a negative margin
-// makes easy. So each control that passes is hit tested at its centre and 21px out on each side, and
-// listed as covered when something else is there. Not tested: the rest of a bigger control, and anything
-// below the first screen. Not listed: what a dialog, or a bar that stays put on scroll, lies over.
+// makes easy. So each control that is 44px to the nearest pixel is hit tested at its centre and 21px out
+// on each side, and listed as covered when something else is there. Not tested: the rest of a bigger
+// control, and anything below the first screen. Not listed: what a dialog, or a bar that stays put on
+// scroll, lies over.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
 
@@ -88,7 +89,7 @@ const measure = () => {
   };
   const coveredTaps = controls.filter((el) => !inlineLink(el) && !el.matches(':disabled, [aria-disabled=true], [inert] *') && el.checkVisibility({ opacityProperty: true }) && getComputedStyle(el).pointerEvents !== 'none').flatMap((el) => {
     const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
-    if (r.width < 44 || r.height < 44) return [];
+    if (Math.round(r.width) < 44 || Math.round(r.height) < 44) return [];
     const taken = Object.entries({ centre: [0, 0], top: [0, -21], right: [21, 0], bottom: [0, 21], left: [-21, 0] })
       .map(([side, [dx, dy]]) => [side, taker(el, x + dx, y + dy)]).filter(([, hit]) => hit);
     return taken.length ? [`${name(el)}: ${taken.map(([side, hit]) => `${side} taken by ${name(hit)}`).join(', ')}`] : [];
