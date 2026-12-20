@@ -404,6 +404,78 @@ fn computer_name() -> String {
         .unwrap_or_default()
 }
 
+/// `text` as it goes to the phone: secret-looking words hidden, wrapped ones included
+/// (`secrets::redact_lines`), except on a line the chat draws as an image, whose base64 would
+/// otherwise read as a key.
+fn phone_text(text: &str) -> String {
+    let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
+    let words: Vec<usize> = (0..lines.len())
+        .filter(|i| crate::chat::image_line(&lines[*i]).is_none())
+        .collect();
+    let shown: Vec<&str> = words.iter().map(|i| lines[*i].as_str()).collect();
+    for (i, line) in words.iter().zip(crate::secrets::redact_lines(&shown)) {
+        lines[*i] = line;
+    }
+    lines.join("\n")
+}
+
+/// A thread event as it goes to the phone: the words of a message, reply or post can quote an
+/// agent's screen, so each is passed through `phone_text`. Ids, names and files go as they are.
+fn phone_event(e: &Event) -> Event {
+    let mut e = e.clone();
+    match &mut e {
+        Event::Sent { text, context, .. } => {
+            *text = phone_text(text);
+            if let Some(c) = context {
+                *c = phone_text(c);
+            }
+        }
+        Event::AgentChat { text, .. }
+        | Event::Reply { text, .. }
+        | Event::Posted { text, .. }
+        | Event::Bot { text, .. }
+        | Event::Steered { text, .. } => *text = phone_text(text),
+        Event::Interrupted { .. } | Event::Cancelled { .. } | Event::Reaction { .. } => {}
+    }
+    e
+}
+
+/// Kitchen's `blocked` value as it goes to the phone: each text in it through `phone_text`, since
+/// a reason can carry a failed command's output. Its `id` stays, for matching.
+fn phone_blocked(v: &serde_json::Value) -> serde_json::Value {
+    match v {
+        serde_json::Value::String(s) => phone_text(s).into(),
+        serde_json::Value::Array(a) => a.iter().map(phone_blocked).collect(),
+        serde_json::Value::Object(o) => o
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    if k == "id" {
+                        v.clone()
+                    } else {
+                        phone_blocked(v)
+                    },
+                )
+            })
+            .collect(),
+        v => v.clone(),
+    }
+}
+
+/// The agents as the roster sends them to the phone: kitchen's `blocked` and `paused` reasons,
+/// the two texts it fills from what went wrong, with keys hidden.
+fn phone_agents(agents: &[AgentState]) -> Vec<AgentState> {
+    agents
+        .iter()
+        .map(|a| AgentState {
+            blocked: a.blocked.as_ref().map(phone_blocked),
+            paused: a.paused.as_deref().map(phone_text),
+            ..a.clone()
+        })
+        .collect()
+}
+
 fn fresh_id() -> String {
     ulid::Ulid::new().to_string()
 }
@@ -908,7 +980,7 @@ impl Control {
             roster.push(serde_json::json!({
                 "id": p.id,
                 "name": p.name,
-                "agents": p.agents.as_ref().ok(),
+                "agents": p.agents.as_ref().ok().map(|a| phone_agents(a)),
                 "error": p.agents.as_ref().err(),
             }));
             found.extend(p.prompts);
@@ -971,7 +1043,7 @@ impl Control {
             out.push(self.out(
                 "event",
                 &fresh_id(),
-                &serde_json::json!({"project": project, "event": e}),
+                &serde_json::json!({"project": project, "event": phone_event(e)}),
             ));
             if first || me.is_empty() {
                 continue;
@@ -3630,6 +3702,93 @@ mod tests {
         let events: Vec<_> = out.iter().filter(|f| f.kind == "event").collect();
         assert_eq!(events.len(), 1, "the message goes, the reaction doesn't");
         assert_eq!(open(&c, events[0])["event"]["type"], "sent");
+    }
+
+    /// A key split over two lines the way a terminal wraps it. Built here so no raw text in the
+    /// file matches a provider's key pattern.
+    fn wrapped_key() -> (String, &'static str) {
+        (format!("sk{}ant", '-'), "-api03-Q7xZ9kLm")
+    }
+
+    #[test]
+    fn a_key_in_a_thread_event_is_hidden_from_the_phone_even_wrapped_over_two_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let (head, tail) = wrapped_key();
+        let image = "![chart](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==)";
+        let screen = format!(
+            "I ran it:\n  curl -H 'x-api-key: {head}\n  {tail}' https://api.example.com\n{image}"
+        );
+        let mut with_context = sent("m2", &screen, Author::default());
+        if let Event::Sent { context, .. } = &mut with_context {
+            *context = Some(screen.clone());
+        }
+        h.thread.borrow_mut().extend([
+            serde_json::from_value(serde_json::json!({
+                "type": "reply", "id": "m1", "at": 2, "file": "r1.md", "seq": null,
+                "is_final": true, "text": screen
+            }))
+            .unwrap(),
+            serde_json::from_value(serde_json::json!({
+                "type": "posted", "id": "p1", "at": 3, "file": "o1.md", "text": screen
+            }))
+            .unwrap(),
+            with_context,
+        ]);
+        let out = c.tick(&h);
+        let events: Vec<_> = out
+            .iter()
+            .filter(|f| f.kind == "event")
+            .map(|f| open(&c, f)["event"].clone())
+            .collect();
+        assert_eq!(events.len(), 3);
+        let texts = events
+            .iter()
+            .flat_map(|e| [&e["text"], &e["context"]])
+            .filter_map(|t| t.as_str());
+        for text in texts {
+            assert!(!text.contains(&head), "{text}");
+            assert!(!text.contains("Q7xZ9kLm"), "{text}");
+            assert!(text.contains(crate::secrets::MARKER), "{text}");
+            assert!(text.contains("https://api.example.com"), "{text}");
+            assert!(text.contains(image), "an image still shows: {text}");
+        }
+        // Only the phone's copy is hidden: the thread keeps the text as written.
+        assert!(h
+            .thread
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, Event::Reply { text, .. } if *text == screen)));
+    }
+
+    #[test]
+    fn a_key_in_kitchens_blocked_or_paused_reason_is_hidden_from_the_phone() {
+        let d = tempfile::tempdir().unwrap();
+        let (mut c, h) = (control(d.path()), Fake::new());
+        let (head, tail) = wrapped_key();
+        let reason = format!("restart failed: curl -H 'x-api-key: {head}\n{tail}' exited 1");
+        *h.agents.borrow_mut() = serde_json::json!([
+            {"name": "eng1", "state": "busy", "blocked": {"id": "startup", "reason": reason, "since": 5}},
+            {"name": "eng2", "state": "paused", "paused": reason},
+        ]);
+        let out = c.tick(&h);
+        let f = out.iter().find(|f| f.kind == "agents").expect("a roster");
+        let agents = open(&c, f)["projects"][0]["agents"].clone();
+        let text = agents.to_string();
+        assert!(!text.contains(&head), "{text}");
+        assert!(!text.contains("Q7xZ9kLm"), "{text}");
+        assert_eq!(agents[0]["blocked"]["id"], "startup");
+        assert_eq!(agents[0]["blocked"]["since"], 5);
+        let shown = agents[0]["blocked"]["reason"].as_str().unwrap();
+        assert!(
+            shown.starts_with("restart failed: curl") && shown.ends_with("exited 1"),
+            "{shown}"
+        );
+        assert!(shown.contains(crate::secrets::MARKER), "{shown}");
+        let paused = agents[1]["paused"].as_str().unwrap();
+        assert!(paused.contains(crate::secrets::MARKER), "{paused}");
+        // The prompt card still comes from the screen: the agent stays blocked.
+        assert!(agents[0]["blocked"].is_object());
     }
 
     #[test]

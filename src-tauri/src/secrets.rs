@@ -201,6 +201,54 @@ pub fn redact(text: &str) -> String {
     out
 }
 
+/// `lines` with each secret-looking word replaced by [`MARKER`], a word a terminal wrapped onto
+/// the next line included. A word is hidden when it looks like a secret in its own line or in the
+/// lines' text glued end to end (each line trimmed of its spaces first, the way a wrap pads it),
+/// and a glued word is hidden on each line it crosses. Gluing can also join two unrelated words at
+/// a break and hide both: hiding too much is the safe side.
+pub fn redact_lines(lines: &[&str]) -> Vec<String> {
+    // Each line's trimmed text, as a range of the line, and where it starts in `glued`.
+    let mut glued = String::new();
+    let cores: Vec<(Range<usize>, usize)> = lines
+        .iter()
+        .map(|l| {
+            let start = l.len() - l.trim_start().len();
+            let core = l.trim();
+            let at = glued.len();
+            glued.push_str(core);
+            (start..start + core.len(), at)
+        })
+        .collect();
+    let across = spans(&glued, false);
+    lines
+        .iter()
+        .zip(&cores)
+        .map(|(l, (core, at))| {
+            let end = at + core.len();
+            let mut hide = spans(l, false);
+            hide.extend(
+                across
+                    .iter()
+                    .filter(|s| s.start < end && s.end > *at)
+                    .map(|s| core.start + s.start.max(*at) - at..core.start + s.end.min(end) - at),
+            );
+            hide.sort_by_key(|r| r.start);
+            let mut out = String::with_capacity(l.len());
+            let mut done = 0;
+            for r in hide {
+                if r.end <= done {
+                    continue;
+                }
+                out.push_str(&l[done..r.start.max(done)]);
+                out.push_str(MARKER);
+                done = r.end;
+            }
+            out.push_str(&l[done..]);
+            out
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
