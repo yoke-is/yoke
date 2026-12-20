@@ -50,3 +50,29 @@ it("acknowledges a staged sketch when Stop wins before draft cleanup",async()=>{
  expect(r.io.attach).toHaveBeenCalledTimes(1);expect(root.textContent).toContain("Sketch attached");expect(root.textContent).toContain("Stopped");
  running=true;root.querySelector<HTMLButtonElement>(".primary")!.click();await flush();expect(r.io.attach).toHaveBeenCalledTimes(1);
 });
+
+const discardX=(root:HTMLElement)=>root.querySelector<HTMLButtonElement>('button.sketch-discard[aria-label="Discard sketch"]')!;
+const dialogButton=(label:string)=>[...document.querySelectorAll<HTMLButtonElement>("dialog.confirm-dialog button")].find(b=>b.textContent===label)!;
+it("closes an untouched sketch from the header X without asking, and deletes its draft",async()=>{
+ const r=rig();const root=await r.open();discardX(root).click();await flush();
+ expect(document.querySelector("dialog.confirm-dialog")).toBeNull();
+ expect(inlineSketch("p1")).toBeNull();expect(r.destroy).toHaveBeenCalled();expect(vi.mocked(r.io.save).mock.calls.at(-1)).toEqual([null]);expect(hasSketchDrafts()).toBe(false);
+});
+it("asks once before discarding a drawing, and Cancel keeps it",async()=>{
+ const r=rig();const root=await r.open();r.edit("stroke");discardX(root).click();
+ expect(document.querySelector("dialog.confirm-dialog h2")!.textContent).toBe("Discard this sketch?");
+ dialogButton("Cancel").click();await flush();
+ expect(inlineSketch("p1")).toBe(root);expect(vi.mocked(r.io.save).mock.calls.some(([draft])=>draft===null)).toBe(false);
+ discardX(root).click();dialogButton("Discard sketch").click();await flush();
+ expect(inlineSketch("p1")).toBeNull();expect(vi.mocked(r.io.save).mock.calls.at(-1)).toEqual([null]);expect(hasSketchDrafts()).toBe(false);
+});
+it("asks before discarding a sketch that holds only a note",async()=>{
+ const r=rig({scene:JSON.stringify({type:"excalidraw",elements:[],files:{}}),note:"Make it bigger"});const root=await r.open();
+ discardX(root).click();expect(document.querySelector("dialog.confirm-dialog")).not.toBeNull();
+});
+it("keeps the sketch open and says so when its saved draft can't be deleted",async()=>{
+ const r=rig();r.io.save=vi.fn(async draft=>{if(draft===null)throw Error("disk busy");});const root=await r.open();r.edit("stroke");
+ discardX(root).click();dialogButton("Discard sketch").click();await flush();
+ expect(inlineSketch("p1")).toBe(root);expect(r.destroy).not.toHaveBeenCalled();
+ expect(root.textContent).toContain("Couldn't delete this sketch's saved draft. It is still here; try again.");
+});

@@ -6,4 +6,5 @@
 .inline-sketch > footer { margin-top: 8px; flex-wrap: wrap; }
 .inline-sketch [role="status"] { margin: 0; font-size: 12px; color: #605d54; }
 .inline-sketch .btn { white-space: nowrap; }
+.inline-sketch-actions { display: flex; align-items: center; gap: 6px; }
 @media (max-width: 700px) { .inline-sketch > footer { flex-wrap: wrap; } }

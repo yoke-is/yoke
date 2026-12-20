@@ -1,6 +1,9 @@
 import type { CanvasAdapter, CanvasEditor } from "../canvas/adapter";
 import { connectionPauseReason } from "../stopSignal";
+import { X } from "lucide";
 import { button, h } from "../dom";
+import { confirmDialog } from "./confirmDialog";
+import { iconButton } from "./icons";
 import "./inlineSketch.css";
 
 export interface SketchDraft { scene: string; note: string }
@@ -40,8 +43,13 @@ class Sketch {
       if (this.editor) this.persist(true);
       io.changed();
     }, "btn");
+    const discard: HTMLButtonElement = iconButton(X, "Discard sketch", () => {
+      if (this.busy) return;
+      if (this.empty && !this.note.value.trim() && !this.starting) { void this.discard(); return; }
+      confirmDialog({ title: "Discard this sketch?", detail: "Its drawing and note are deleted from this Mac.", yes: "Discard sketch", from: discard, act: () => void this.discard() });
+    }, "sketch-discard");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
-      h("header", {}, h("strong", {}, "Sketch a change"), keep), this.host,
+      h("header", {}, h("strong", {}, "Sketch a change"), h("span", { class: "inline-sketch-actions" }, keep, discard)), this.host,
       h("label", {}, "Note ", this.note), h("footer", {}, this.status, this.attach));
     this.attach.disabled = this.note.disabled = true;
     this.note.addEventListener("input", () => { this.revision++; this.persist(); });
@@ -133,6 +141,29 @@ class Sketch {
     } finally {
       this.busy = false;
       this.attach.disabled = this.empty;
+    }
+  }
+
+  /** Delete the saved draft, after any write already queued, then close the sketch. When the
+   *  delete fails the sketch stays open, so it never looks gone while its draft is still kept. */
+  private async discard() {
+    if (this.busy || this.disposed) return;
+    clearTimeout(this.timer);
+    this.busy = true;
+    this.attach.disabled = true;
+    this.status.textContent = "Discarding this sketch…";
+    try {
+      this.queue = this.queue.catch(() => {}).then(async () => { await this.io.save(null); });
+      await this.queue;
+      this.destroy();
+      sketches.delete(this.id);
+      this.io.changed();
+    } catch {
+      this.queue = this.queue.catch(() => {});
+      this.status.textContent = "Couldn't delete this sketch's saved draft. It is still here; try again.";
+    } finally {
+      this.busy = false;
+      if (!this.disposed) this.attach.disabled = this.empty;
     }
   }
 
