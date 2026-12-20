@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { refusalWords } from "./boardLogic";
+import { refusalWords } from "./logic";
 
 describe("what a refused task change says", () => {
   it("names a locked task list in plain words, with no bd text", () => {
