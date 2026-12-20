@@ -244,10 +244,10 @@ fn login_status(mut command: Command, timeout: Duration) -> Result<(), String> {
     let mut stdout = Vec::new();
     output.rewind().map_err(|e| e.to_string())?;
     output.read_to_end(&mut stdout).map_err(|e| e.to_string())?;
-    // Nothing written: it was killed or gave up before answering, which says nothing about the
-    // sign-in, so it isn't reported as an answer Yoke couldn't read.
+    // Nothing written (killed, or exited with at most an error on stderr): no answer about the
+    // sign-in at all, so it isn't reported as an answer Yoke couldn't read.
     if stdout.iter().all(u8::is_ascii_whitespace) {
-        return Err("Claude Code's sign-in check stopped before it answered.".into());
+        return Err("Claude Code's sign-in check ended without an answer.".into());
     }
     let v: Value = serde_json::from_slice(&stdout)
         .map_err(|_| "Can't read Claude Code's sign-in status.".to_string())?;
@@ -354,8 +354,11 @@ mod tests {
     #[test]
     fn a_sign_in_check_that_ends_without_answering_says_so() {
         let d = tempfile::tempdir().unwrap();
+        let n = std::cell::Cell::new(0);
+        // A new file each time, so no write overlaps a fork that would run it.
         let fake = |body: &str| {
-            let p = d.path().join("claude");
+            n.set(n.get() + 1);
+            let p = d.path().join(format!("claude-{}", n.get()));
             std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -363,13 +366,21 @@ mod tests {
             c.env("PATH", "/usr/bin:/bin");
             c
         };
-        let stopped = "Claude Code's sign-in check stopped before it answered.";
+        let none = "Claude Code's sign-in check ended without an answer.";
         // Killed partway, as a check another process ends, or one whose shell can't fork, does.
         let e = login_status(fake("kill -9 $$"), Duration::from_secs(5));
-        assert_eq!(e.unwrap_err(), stopped);
-        // Exited with nothing written.
+        assert_eq!(e.unwrap_err(), none);
+        // Exited with nothing written, cleanly or with an error only on stderr.
         let e = login_status(fake("exit 0"), Duration::from_secs(5));
-        assert_eq!(e.unwrap_err(), stopped);
+        assert_eq!(e.unwrap_err(), none);
+        let e = login_status(fake("echo broken >&2; exit 1"), Duration::from_secs(5));
+        assert_eq!(e.unwrap_err(), none);
+        // Signed out, said with a failing exit, is still an answer.
+        let e = login_status(
+            fake(r#"echo '{"loggedIn": false}'; exit 1"#),
+            Duration::from_secs(5),
+        );
+        assert_eq!(e.unwrap_err(), "Claude Code isn't signed in on this Mac.");
         // An answer that isn't Claude Code's JSON is still a different failure.
         let e = login_status(fake("echo not json"), Duration::from_secs(5));
         assert_eq!(e.unwrap_err(), "Can't read Claude Code's sign-in status.");
