@@ -99,20 +99,24 @@ pub(super) fn researcher_of(b: &KitchenBridge, id: &str) -> Option<String> {
 /// show it idle before its ticket reaches its queue.
 const JUST_GIVEN: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Researchers given a message in the last [`JUST_GIVEN`].
+/// Researchers given a message sent in the last [`JUST_GIVEN`].
 fn recently_given(b: &KitchenBridge) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(b.store().dir().join("front-desk")) else {
         return Vec::new();
     };
     entries
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".route.json"))
         .filter(|e| {
-            e.metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age < JUST_GIVEN)
+            // A route is named for its message, whose id says when it was sent.
+            let name = e.file_name();
+            let sent = name
+                .to_string_lossy()
+                .strip_suffix(".route.json")
+                .and_then(|id| id.parse::<ulid::Ulid>().ok())
+                .map(|id| id.timestamp_ms());
+            sent.is_some_and(|sent| {
+                crate::chat::now_ms().saturating_sub(sent) < JUST_GIVEN.as_millis() as u64
+            })
         })
         .filter_map(|e| read_json::<Route>(&e.path()).ok().flatten())
         .filter(|route| route.researcher)
@@ -1198,6 +1202,23 @@ mod tests {
         // With both just given one, a third waits for the lead.
         t.send(&r.bridge, &p.id, &p, "Is CI green?").unwrap();
         assert_eq!(ticketed(&r)[2].0, "sous");
+    }
+
+    #[test]
+    fn a_researcher_given_a_message_over_a_minute_ago_is_picked_again() {
+        let r = researcher_rig(
+            r#"{"name":"sous","role":"sous","state":"busy","active":"ops","queued":40}"#,
+        );
+        let p = r.project("box", "chef", "/work/chef");
+        let old = ulid::Ulid::from_parts(crate::chat::now_ms() - 61_000, 7).to_string();
+        let recent = ulid::Ulid::from_parts(crate::chat::now_ms() - 59_000, 7).to_string();
+        record_route(&r.bridge, "t", &p, "researcher-1", &old, true).unwrap();
+        assert_eq!(
+            idle_researcher(&r.bridge, &p).as_deref(),
+            Some("researcher-1")
+        );
+        record_route(&r.bridge, "t", &p, "researcher-1", &recent, true).unwrap();
+        assert_eq!(idle_researcher(&r.bridge, &p), None);
     }
 
     #[test]
