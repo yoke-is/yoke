@@ -30,7 +30,7 @@ pub struct Estimate {
 }
 
 /// The probe's four numbers: logical cores, memory bytes, free memory % and idle CPU %.
-fn sample(text: &str) -> Option<[f64; 4]> {
+pub(crate) fn sample(text: &str) -> Option<[f64; 4]> {
     let values: Vec<f64> = text
         .split_whitespace()
         .map(str::parse)

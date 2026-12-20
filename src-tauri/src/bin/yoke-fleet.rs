@@ -20,7 +20,7 @@ fn main() {
         fail("Everything is stopped: Resume in Yoke before reading the fleet.");
     }
     let bridge = KitchenBridge::open(store);
-    let macs = fleet::read(&fleet::Live(&bridge));
+    let macs = fleet::read(&fleet::Live(&bridge)).unwrap_or_else(|e| fail(&e));
     if json {
         println!(
             "{}",

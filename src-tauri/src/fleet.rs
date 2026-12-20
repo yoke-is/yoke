@@ -2,15 +2,19 @@
 //! more right now, the tickets queued behind its agents and the tasks they hold, so the lead
 //! can send work to the Mac with room. Read-only: it probes each Mac over the connection the
 //! app already uses for it (this Mac's shell, SSH for the others) and starts or changes nothing.
+//! Whatever can't be read shows as unknown, with why, never as zero or as a missing Mac.
 
 use crate::bridge::{AgentState, KitchenBridge, KitchenStatus};
 use crate::store::LOCAL;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// How long one Mac's probe may take before the Mac reads as not answering.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// All of one Mac's reads (load, swarms, tasks) share this budget, so a Mac that hangs holds
+/// up the fleet read by at most this long and then shows as unknown.
+const PER_MAC: Duration = Duration::from_secs(60);
+/// The load probe's share of it.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How many of a Mac's agents are in each state, in the words and colours the agents panel
 /// uses (`agentTone` in `src/agentLogic.ts`), so the counts match what the window shows.
@@ -19,7 +23,7 @@ pub struct Counts {
     pub working: usize,
     pub idle: usize,
     pub blocked: usize,
-    /// Anything else kitchen reports: paused, starting, gone, not taking tickets.
+    /// Anything else kitchen reports: paused, starting, exited, not taking tickets.
     pub other: usize,
 }
 
@@ -30,6 +34,9 @@ pub struct Claim {
     pub id: String,
     pub title: String,
 }
+
+/// A task in progress as the tracker lists it: its id, title and assignee.
+pub type Task = (String, String, String);
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Mac {
@@ -49,19 +56,23 @@ pub struct Mac {
     pub capacity: Option<u32>,
     pub free_memory_percent: Option<f64>,
     pub idle_cpu_percent: Option<f64>,
-    pub claimed: Vec<Claim>,
+    /// `None` when the tasks couldn't be read (`claims_problem` says why) or the agents weren't.
+    pub claimed: Option<Vec<Claim>>,
+    pub claims_problem: Option<String>,
 }
 
 /// What the fleet read needs from each Mac. The app's bridge is one; tests use mock Macs.
+/// Each read gives up by `by`.
 pub trait Reach: Sync {
     /// Every Mac to read: this one and each host a project runs on.
-    fn hosts(&self) -> Vec<String>;
+    fn hosts(&self) -> Result<Vec<String>, String>;
     /// The capacity probe's output (`capacity::PROBE`), or `None` when it failed.
-    fn load(&self, host: &str) -> Option<String>;
-    /// The roster of each running kitchen on the Mac.
-    fn rosters(&self, host: &str) -> Result<Vec<KitchenStatus>, String>;
+    fn load(&self, host: &str, by: Instant) -> Option<String>;
+    /// The roster of each running kitchen on the Mac. One that can't be read makes the whole
+    /// Mac's agents unknown: counts missing a swarm would read as complete.
+    fn rosters(&self, host: &str, by: Instant) -> Result<Vec<KitchenStatus>, String>;
     /// The in-progress tasks of the projects on the Mac (any assignee).
-    fn in_progress(&self, host: &str) -> Vec<(String, String, String)>;
+    fn in_progress(&self, host: &str, by: Instant) -> Result<Vec<Task>, String>;
 }
 
 /// The tone the agents panel gives an agent, as `agentTone` decides it.
@@ -77,40 +88,30 @@ fn tally(c: &mut Counts, a: &AgentState) {
     }
 }
 
-/// The capacity probe's free memory % and idle CPU % (its third and fourth numbers).
-fn load_parts(text: &str) -> (Option<f64>, Option<f64>) {
-    let v: Vec<Option<f64>> = text
-        .split_whitespace()
-        .map(|s| s.parse().ok().filter(|x: &f64| x.is_finite()))
-        .collect();
-    let pct = |i: usize| {
-        v.get(i)
-            .copied()
-            .flatten()
-            .filter(|x| (0.0..=100.0).contains(x))
-    };
-    if v.len() != 4 {
-        return (pct(2), None);
-    }
-    (pct(2), pct(3))
+/// Whether an agent takes one of the Mac's places: all do but one whose process has exited,
+/// whichever count it falls in.
+fn holds_a_place(a: &AgentState) -> bool {
+    a.state != "exited"
 }
 
 fn read_mac(r: &dyn Reach, host: String) -> Mac {
-    let load = r.load(&host);
+    let by = Instant::now() + PER_MAC;
+    let load = r.load(&host, by);
     let text = load.as_deref().unwrap_or("");
-    let (free_memory_percent, idle_cpu_percent) = load_parts(text);
+    let sample = crate::capacity::sample(text);
     let mut mac = Mac {
         problem: None,
         agents: None,
         queued: None,
         room: crate::capacity::estimate(text),
         capacity: crate::capacity::capacity(text),
-        free_memory_percent,
-        idle_cpu_percent,
-        claimed: Vec::new(),
+        free_memory_percent: sample.map(|s| s[2]),
+        idle_cpu_percent: sample.map(|s| s[3]),
+        claimed: None,
+        claims_problem: None,
         host,
     };
-    let rosters = match r.rosters(&mac.host) {
+    let rosters = match r.rosters(&mac.host, by) {
         Ok(rosters) => rosters,
         Err(problem) => {
             mac.problem = Some(problem);
@@ -119,39 +120,45 @@ fn read_mac(r: &dyn Reach, host: String) -> Mac {
     };
     let (mut counts, mut queued) = (Counts::default(), 0);
     let mut names = BTreeSet::new();
-    let mut running = 0u32;
+    let mut places = 0u32;
     for a in rosters.iter().flat_map(|k| &k.agents) {
         tally(&mut counts, a);
         queued += a.queued.unwrap_or(0);
         names.insert(a.name.as_str());
-        running += u32::from(a.state != "exited");
+        places += u32::from(holds_a_place(a));
     }
     (mac.agents, mac.queued) = (Some(counts), Some(queued));
     if let (Some(room), Some(cap)) = (mac.room, mac.capacity) {
-        mac.room = Some(room.min(cap.saturating_sub(running)));
+        mac.room = Some(room.min(cap.saturating_sub(places)));
     }
-    let mut seen = BTreeSet::new();
-    for (id, title, agent) in r.in_progress(&mac.host) {
-        if names.contains(agent.as_str()) && seen.insert(id.clone()) {
-            mac.claimed.push(Claim { agent, id, title });
+    match r.in_progress(&mac.host, by) {
+        Ok(tasks) => {
+            let mut seen = BTreeSet::new();
+            let mut claimed: Vec<Claim> = tasks
+                .into_iter()
+                .filter(|(id, _, agent)| names.contains(agent.as_str()) && seen.insert(id.clone()))
+                .map(|(id, title, agent)| Claim { agent, id, title })
+                .collect();
+            claimed.sort_by(|a, b| (&a.agent, &a.id).cmp(&(&b.agent, &b.id)));
+            mac.claimed = Some(claimed);
         }
+        Err(problem) => mac.claims_problem = Some(problem),
     }
-    mac.claimed
-        .sort_by(|a, b| (&a.agent, &a.id).cmp(&(&b.agent, &b.id)));
     mac
 }
 
-/// Every Mac's state, read at once, this Mac first.
-pub fn read(r: &dyn Reach) -> Vec<Mac> {
+/// Every Mac's state, read at once, this Mac first. Fails only when the list of Macs itself
+/// can't be read, since a fleet missing Macs would look complete.
+pub fn read(r: &dyn Reach) -> Result<Vec<Mac>, String> {
     let mut hosts: Vec<String> = r
-        .hosts()
+        .hosts()?
         .into_iter()
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
     hosts.sort_by_key(|h| h != LOCAL);
     // one-shot: one bounded read-only probe per Mac
-    std::thread::scope(|scope| {
+    Ok(std::thread::scope(|scope| {
         let jobs: Vec<_> = hosts
             .into_iter()
             .map(|host| scope.spawn(move || read_mac(r, host)))
@@ -159,7 +166,7 @@ pub fn read(r: &dyn Reach) -> Vec<Mac> {
         jobs.into_iter()
             .map(|job| job.join().expect("fleet probe thread"))
             .collect()
-    })
+    }))
 }
 
 fn plural(n: usize, one: &str) -> String {
@@ -180,7 +187,6 @@ pub fn text(macs: &[Mac]) -> String {
         };
         let load = match (m.free_memory_percent, m.idle_cpu_percent) {
             (Some(mem), Some(cpu)) => format!(", memory {mem:.0}% free, CPU {cpu:.0}% idle"),
-            (Some(mem), None) => format!(", memory {mem:.0}% free"),
             _ => String::new(),
         };
         out.push_str(&format!("  {room}{load}\n"));
@@ -201,78 +207,100 @@ pub fn text(macs: &[Mac]) -> String {
             parts.join(", "),
             plural(m.queued.unwrap_or(0) as usize, "ticket")
         ));
-        if m.claimed.is_empty() {
-            out.push_str("  tasks claimed: none\n");
-        } else {
-            out.push_str(&format!("  tasks claimed: {}\n", m.claimed.len()));
-            for c in &m.claimed {
-                out.push_str(&format!("    {} {}: {}\n", c.agent, c.id, c.title));
+        match &m.claimed {
+            None => {
+                let problem = m.claims_problem.as_deref().unwrap_or("not read");
+                out.push_str(&format!("  tasks claimed: unknown: {problem}\n"));
+            }
+            Some(claimed) if claimed.is_empty() => out.push_str("  tasks claimed: none\n"),
+            Some(claimed) => {
+                out.push_str(&format!("  tasks claimed: {}\n", claimed.len()));
+                for c in claimed {
+                    out.push_str(&format!("    {} {}: {}\n", c.agent, c.id, c.title));
+                }
             }
         }
     }
     out
 }
 
+/// The time left until `by`, or an error naming the Mac once it has run out.
+fn left(host: &str, by: Instant) -> Result<Duration, String> {
+    let left = by.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(format!(
+            "{host} didn't answer within {} s",
+            PER_MAC.as_secs()
+        ));
+    }
+    Ok(left)
+}
+
 /// The app's own connections to each Mac.
 pub struct Live<'a>(pub &'a KitchenBridge);
 
+impl Live<'_> {
+    fn projects(&self) -> Result<Vec<crate::store::Project>, String> {
+        self.0
+            .store()
+            .load_projects()
+            .map(Option::unwrap_or_default)
+            .map_err(|e| format!("couldn't read Yoke's projects: {e}"))
+    }
+}
+
 impl Reach for Live<'_> {
-    fn hosts(&self) -> Vec<String> {
+    fn hosts(&self) -> Result<Vec<String>, String> {
         let mut hosts = vec![LOCAL.to_string()];
-        hosts.extend(
-            self.0
-                .store()
-                .load_projects()
-                .ok()
-                .flatten()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| p.kitchen.host),
-        );
-        hosts
+        hosts.extend(self.projects()?.into_iter().map(|p| p.kitchen.host));
+        Ok(hosts)
     }
 
-    fn load(&self, host: &str) -> Option<String> {
+    fn load(&self, host: &str, by: Instant) -> Option<String> {
         let argv = ["/bin/sh".into(), "-c".into(), crate::capacity::PROBE.into()];
-        let out = self.0.run(host, None, &argv, PROBE_TIMEOUT).ok()?;
+        let timeout = left(host, by).ok()?.min(LOAD_TIMEOUT);
+        let out = self.0.run(host, None, &argv, timeout).ok()?;
         out.success().then_some(out.stdout)
     }
 
-    fn rosters(&self, host: &str) -> Result<Vec<KitchenStatus>, String> {
-        let kitchens = self.0.list_kitchens(host).map_err(|e| e.to_string())?;
-        kitchens
-            .into_iter()
-            .filter(|k| k.running)
-            .map(|k| {
-                let text = self
-                    .0
-                    .kitchen_call(host, &k.id, &["status"])
-                    .map_err(|e| e.to_string())?;
-                crate::bridge::parse_status(&text).map_err(|e| e.to_string())
-            })
-            .collect()
+    fn rosters(&self, host: &str, by: Instant) -> Result<Vec<KitchenStatus>, String> {
+        let kitchens = self
+            .0
+            .list_kitchens_by(host, left(host, by)?)
+            .map_err(|e| e.to_string())?;
+        let mut rosters = Vec::new();
+        for k in kitchens.into_iter().filter(|k| k.running) {
+            let text = self
+                .0
+                .kitchen_call_within(host, &k.id, &["status"], left(host, by)?)
+                .map_err(|e| e.to_string())?;
+            rosters.push(crate::bridge::parse_status(&text).map_err(|e| e.to_string())?);
+        }
+        Ok(rosters)
     }
 
-    fn in_progress(&self, host: &str) -> Vec<(String, String, String)> {
-        let projects = self
-            .0
-            .store()
-            .load_projects()
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+    fn in_progress(&self, host: &str, by: Instant) -> Result<Vec<Task>, String> {
         // Projects on one Mac often share a tracker: one read per folder is enough.
         let mut folders = BTreeMap::new();
-        for p in projects.into_iter().filter(|p| p.kitchen.host == host) {
+        for p in self
+            .projects()?
+            .into_iter()
+            .filter(|p| p.kitchen.host == host)
+        {
             folders.entry(p.folder.clone()).or_insert(p);
         }
-        folders
-            .values()
-            .filter_map(|p| crate::beads::list(self.0, p).ok())
-            .flatten()
-            .filter(|b| b.status == "in_progress")
-            .filter_map(|b| Some((b.id, b.title, b.assignee?)))
-            .collect()
+        let mut tasks = Vec::new();
+        for p in folders.values() {
+            let beads = crate::beads::list_within(self.0, p, left(host, by)?)
+                .map_err(|e| format!("couldn't read {}'s tasks: {e}", p.name))?;
+            tasks.extend(
+                beads
+                    .into_iter()
+                    .filter(|b| b.status == "in_progress")
+                    .filter_map(|b| Some((b.id, b.title, b.assignee?))),
+            );
+        }
+        Ok(tasks)
     }
 }
 
@@ -293,22 +321,22 @@ mod tests {
     struct MockMac {
         load: Option<String>,
         rosters: Result<Vec<Vec<AgentState>>, String>,
-        tasks: Vec<(&'static str, &'static str, &'static str)>,
+        tasks: Result<Vec<(&'static str, &'static str, &'static str)>, &'static str>,
     }
 
     struct Mock(BTreeMap<&'static str, MockMac>);
 
     impl Reach for Mock {
-        fn hosts(&self) -> Vec<String> {
+        fn hosts(&self) -> Result<Vec<String>, String> {
             // Out of order and repeated, as projects list them.
             let mut h: Vec<String> = self.0.keys().rev().map(|s| s.to_string()).collect();
             h.extend(h.clone());
-            h
+            Ok(h)
         }
-        fn load(&self, host: &str) -> Option<String> {
+        fn load(&self, host: &str, _: Instant) -> Option<String> {
             self.0[host].load.clone()
         }
-        fn rosters(&self, host: &str) -> Result<Vec<KitchenStatus>, String> {
+        fn rosters(&self, host: &str, _: Instant) -> Result<Vec<KitchenStatus>, String> {
             self.0[host].rosters.clone().map(|ks| {
                 ks.into_iter()
                     .map(|agents| KitchenStatus {
@@ -318,12 +346,12 @@ mod tests {
                     .collect()
             })
         }
-        fn in_progress(&self, host: &str) -> Vec<(String, String, String)> {
-            self.0[host]
-                .tasks
+        fn in_progress(&self, host: &str, _: Instant) -> Result<Vec<Task>, String> {
+            let tasks = self.0[host].tasks.clone().map_err(str::to_string)?;
+            Ok(tasks
                 .iter()
                 .map(|(i, t, a)| (i.to_string(), t.to_string(), a.to_string()))
-                .collect()
+                .collect())
         }
     }
 
@@ -349,21 +377,27 @@ mod tests {
                             agent("vale", "stopped", 0, false),
                         ],
                     ]),
-                    tasks: vec![
+                    tasks: Ok(vec![
                         ("yoke-2", "Fleet view", "ember"),
                         ("yoke-1", "Counts", "ember"),
                         ("yoke-1", "Counts", "ember"),
                         // Held by an agent on another Mac: not this Mac's claim.
                         ("yoke-3", "Elsewhere", "ph-1"),
-                    ],
+                    ]),
                 },
             ),
             (
                 "imac",
                 MockMac {
                     load: load(8, 32, 75, 90),
-                    rosters: Ok(vec![vec![agent("ph-1", "idle", 0, false)]]),
-                    tasks: vec![("yoke-3", "Elsewhere", "ph-1")],
+                    rosters: Ok(vec![vec![
+                        agent("ph-1", "idle", 0, false),
+                        // Gone, but kitchen still lists it: it counts, and frees no place.
+                        agent("ph-2", "gone", 0, false),
+                        // Its process ended: it counts as the panel shows it, holding no place.
+                        agent("ph-3", "exited", 0, false),
+                    ]]),
+                    tasks: Ok(vec![("yoke-3", "Elsewhere", "ph-1")]),
                 },
             ),
             (
@@ -371,7 +405,15 @@ mod tests {
                 MockMac {
                     load: None,
                     rosters: Err("Connection timed out".into()),
-                    tasks: vec![],
+                    tasks: Ok(vec![]),
+                },
+            ),
+            (
+                "studio",
+                MockMac {
+                    load: load(8, 32, 75, 90),
+                    rosters: Ok(vec![vec![agent("st-1", "busy", 0, false)]]),
+                    tasks: Err("couldn't read yoke's tasks: bd timed out"),
                 },
             ),
         ]))
@@ -379,14 +421,37 @@ mod tests {
 
     #[test]
     fn reads_every_mac_once_this_mac_first() {
-        let macs = read(&fleet());
+        let macs = read(&fleet()).unwrap();
         let hosts: Vec<&str> = macs.iter().map(|m| m.host.as_str()).collect();
-        assert_eq!(hosts, [LOCAL, "imac", "mini"]);
+        assert_eq!(hosts, [LOCAL, "imac", "mini", "studio"]);
+    }
+
+    #[test]
+    fn a_list_of_macs_that_cant_be_read_fails_the_read() {
+        struct NoProjects;
+        impl Reach for NoProjects {
+            fn hosts(&self) -> Result<Vec<String>, String> {
+                Err("couldn't read Yoke's projects: denied".into())
+            }
+            fn load(&self, _: &str, _: Instant) -> Option<String> {
+                unreachable!()
+            }
+            fn rosters(&self, _: &str, _: Instant) -> Result<Vec<KitchenStatus>, String> {
+                unreachable!()
+            }
+            fn in_progress(&self, _: &str, _: Instant) -> Result<Vec<Task>, String> {
+                unreachable!()
+            }
+        }
+        assert_eq!(
+            read(&NoProjects),
+            Err("couldn't read Yoke's projects: denied".into())
+        );
     }
 
     #[test]
     fn counts_agents_as_the_agents_panel_colours_them() {
-        let macs = read(&fleet());
+        let macs = read(&fleet()).unwrap();
         assert_eq!(
             macs[0].agents.clone().unwrap(),
             Counts {
@@ -397,58 +462,95 @@ mod tests {
             }
         );
         assert_eq!(macs[0].queued, Some(3));
-        assert_eq!(macs[1].agents.as_ref().unwrap().idle, 1);
+        assert_eq!(
+            macs[1].agents.clone().unwrap(),
+            Counts {
+                working: 0,
+                idle: 1,
+                blocked: 0,
+                other: 2
+            }
+        );
     }
 
     #[test]
     fn room_comes_from_each_macs_own_load() {
-        let macs = read(&fleet());
+        let macs = read(&fleet()).unwrap();
         assert_eq!(macs[0].capacity, Some(18));
         assert_eq!(macs[0].free_memory_percent, Some(60.0));
         assert_eq!(macs[0].idle_cpu_percent, Some(50.0));
-        // Headroom says 8, but the Mac runs about 6 and already has 1.
-        assert_eq!(macs[1].room, Some(5));
         assert_eq!(macs[0].room, Some(12));
+        // Headroom says 8, but the Mac runs about 6 and two of its agents hold places.
         assert_eq!(macs[1].capacity, Some(6));
+        assert_eq!(macs[1].room, Some(4));
+    }
+
+    #[test]
+    fn a_load_that_doesnt_parse_reads_as_unknown_throughout() {
+        let mut f = fleet();
+        f.0.get_mut("imac").unwrap().load = Some(format!("8 {} 40", 32 * GIB));
+        let imac = &read(&f).unwrap()[1];
+        assert_eq!(
+            (imac.room, imac.free_memory_percent, imac.idle_cpu_percent),
+            (None, None, None)
+        );
+        assert_eq!(imac.capacity, Some(6));
     }
 
     #[test]
     fn claims_are_the_macs_own_agents_tasks_once_each() {
-        let macs = read(&fleet());
+        let macs = read(&fleet()).unwrap();
         let ids: Vec<(&str, &str)> = macs[0]
             .claimed
             .iter()
+            .flatten()
             .map(|c| (c.agent.as_str(), c.id.as_str()))
             .collect();
         assert_eq!(ids, [("ember", "yoke-1"), ("ember", "yoke-2")]);
-        assert_eq!(macs[1].claimed.len(), 1);
+        assert_eq!(macs[1].claimed.as_ref().map(Vec::len), Some(1));
     }
 
     #[test]
     fn a_mac_that_doesnt_answer_is_unknown_not_empty() {
-        let macs = read(&fleet());
+        let macs = read(&fleet()).unwrap();
         let mini = &macs[2];
         assert_eq!(mini.problem.as_deref(), Some("Connection timed out"));
         assert_eq!((mini.room, mini.capacity), (None, None));
-        assert_eq!((&mini.agents, mini.queued), (&None, None));
+        assert_eq!(
+            (&mini.agents, mini.queued, &mini.claimed),
+            (&None, None, &None)
+        );
         let shown = text(&macs);
         assert!(shown.contains("mini\n  room unknown (its load couldn't be read)\n  agents unknown: Connection timed out\n"), "{shown}");
-        assert!(!shown.contains("mini\n  room unknown (its load couldn't be read)\n  agents: 0"));
+    }
+
+    #[test]
+    fn tasks_that_cant_be_read_are_unknown_not_none() {
+        let macs = read(&fleet()).unwrap();
+        let studio = &macs[3];
+        assert_eq!(studio.claimed, None);
+        let shown = text(&macs);
+        assert!(shown.contains("studio\n  room for about 5 more (runs about 6), memory 75% free, CPU 90% idle\n  agents: 1 working, 0 idle; 0 tickets queued\n  tasks claimed: unknown: couldn't read yoke's tasks: bd timed out\n"), "{shown}");
     }
 
     #[test]
     fn text_lists_each_macs_state() {
-        let shown = text(&read(&fleet()));
-        assert!(shown.starts_with("This Mac\n  room for about "), "{shown}");
+        let shown = text(&read(&fleet()).unwrap());
+        assert!(
+            shown.starts_with("This Mac\n  room for about 12 more (runs about 18), "),
+            "{shown}"
+        );
         assert!(shown.contains("memory 60% free, CPU 50% idle\n  agents: 2 working, 2 idle, 1 blocked, 1 paused or other; 3 tickets queued\n  tasks claimed: 2\n    ember yoke-1: Counts\n    ember yoke-2: Fleet view\n"), "{shown}");
-        assert!(shown.contains("imac\n  room for about 5 more (runs about 6), memory 75% free, CPU 90% idle\n  agents: 0 working, 1 idle; 0 tickets queued\n  tasks claimed: 1\n"), "{shown}");
+        assert!(shown.contains("imac\n  room for about 4 more (runs about 6), memory 75% free, CPU 90% idle\n  agents: 0 working, 1 idle, 2 paused or other; 0 tickets queued\n  tasks claimed: 1\n    ph-1 yoke-3: Elsewhere\n"), "{shown}");
     }
 
     #[test]
-    fn a_load_missing_its_cpu_sample_keeps_memory_and_capacity() {
-        let (mem, cpu) = load_parts(&format!("18 {} 40", 128 * GIB));
-        assert_eq!((mem, cpu), (Some(40.0), None));
-        assert_eq!(load_parts(""), (None, None));
-        assert_eq!(load_parts("8 1 150 20"), (None, Some(20.0)));
+    fn a_mac_out_of_time_says_so() {
+        let past = Instant::now() - Duration::from_secs(1);
+        assert_eq!(
+            left("imac", past),
+            Err("imac didn't answer within 60 s".into())
+        );
+        assert!(left("imac", Instant::now() + Duration::from_secs(5)).is_ok());
     }
 }
