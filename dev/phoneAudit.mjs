@@ -152,7 +152,15 @@ const audit = async (browser, engineName, p, viewport) => {
       await page.locator(c).first().click({ timeout: 10000 }).catch((e) => errors.push('click ' + c + ': ' + e.message.split('\n')[0]));
       await page.waitForTimeout(800);
     }
-    Object.assign(result, await page.evaluate(measure));
+    // A view draws after the switch to it: measure until the count of controls has held for a second.
+    let held = 0;
+    for (let n = 0; n < 40 && held < 4; n++) {
+      if (n) await page.waitForTimeout(250);
+      const before = result.controlCount;
+      Object.assign(result, await page.evaluate(measure));
+      held = result.controlCount === before ? held + 1 : 0;
+    }
+    if (held < 4) result.failed = 'the page was still adding or removing controls after 10 s';
     // A page too tall for one capture (Chromium's limit) gets its first 8000px.
     await page.screenshot({ path: `${out}/${tag}.png`, fullPage: true })
       .catch(() => page.screenshot({ path: `${out}/${tag}.png`, clip: { x: 0, y: 0, width: viewport.width, height: Math.min(result.scrollHeight, 8000) } }))
