@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { Person } from "../signin";
 
 const p = { id: "p", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" } };
@@ -14,6 +14,12 @@ async function logPanel() {
   log.openAgentChatLog("p");
   return (project: unknown) => log.agentChatLogPanel(project as never)!;
 }
+
+// The chat view's first import takes seconds on a loaded Mac. Loaded here, under its own limit,
+// it can't time out a test, or leave the next one a half-loaded module.
+beforeAll(async () => {
+  await import("./chatView");
+}, 60_000);
 
 beforeEach(() => {
   const saved = new Map<string, string>();
