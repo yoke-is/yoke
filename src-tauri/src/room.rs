@@ -1324,6 +1324,8 @@ pub struct HostRoom {
     host_keys: Option<std::sync::Arc<HostKeys>>,
     /// Why the host can't act in this room, from its room number (chunk 1a).
     halt: Option<crate::device::numbers::Halt>,
+    /// Why a key change couldn't start, the last time it was tried. Never kept.
+    key_failed: Option<String>,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -1410,6 +1412,7 @@ impl HostRoom {
             hiring: Vec::new(),
             host_keys: None,
             halt: None,
+            key_failed: None,
         })
     }
 
@@ -1616,9 +1619,9 @@ impl HostRoom {
                 }
                 return Vec::new();
             }
-            // At migration epoch 0 proves nothing, so the room acts on no frame until its key
-            // has changed (§8). The seq doesn't move: the relay sends these again after.
-            _ if self.migrating() => return Vec::new(),
+            // At migration epoch 0 proves nothing (§8), and see `frozen` for the rest. The seq
+            // doesn't move: the relay sends these again after.
+            _ if self.frozen() => return Vec::new(),
             // Never stored, so nothing to persist; only a guest's is ours to read.
             "presence" => {
                 let from = f.from.as_deref().unwrap_or_default();
@@ -4666,9 +4669,9 @@ impl HostRoom {
     /// locked (from `apply`), which holds up the relay connection: keep it fast, and do slow work
     /// in `Gathered::shrink`.
     pub fn broadcast(&mut self, events: &[Event]) -> Vec<Frame> {
-        // Nothing seals under epoch 0 while the migration's key change runs; what was held goes
-        // once it is done, as `shown` hasn't moved.
-        if self.migrating() {
+        // Nothing seals while the room is frozen (`frozen`); what was held goes once it isn't,
+        // as `shown` hasn't moved.
+        if self.frozen() {
             return Vec::new();
         }
         // Read after `events`: a message sent in a channel is recorded there before it is
@@ -5028,7 +5031,7 @@ impl HostRoom {
 
     /// One round of the room's own polling, as `gather` then `apply`.
     pub fn tick(&mut self, sous: &dyn Sous, snapshots: bool) -> Vec<Frame> {
-        if self.migrating() {
+        if self.frozen() {
             return Vec::new();
         }
         let found = gather(sous, snapshots, &|beads| self.due(beads));

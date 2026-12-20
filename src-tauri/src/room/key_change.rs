@@ -114,16 +114,34 @@ impl HostRoom {
         self.host_keys = Some(keys);
     }
 
-    /// At migration, the room waits for its key change: it acts on no frame and seals nothing.
+    /// At migration, the room waits for its key change.
     pub fn migrating(&self) -> bool {
         self.host_keys.is_some() && !self.room.migrated
+    }
+
+    /// The room acts on no frame and seals nothing: at migration; between a change's
+    /// announcement, whose cutoff is the last seq accepted, and the switch to its key, so nothing
+    /// is accepted past that cutoff under the old key; and while it is out of step with this
+    /// Mac's Keychain or the Keychain can't be read (K2a: such a room acts on nothing until the
+    /// host stops sharing it or unlocks the Keychain). A frame meanwhile keeps its seq, so the
+    /// relay sends it again after; one under the old key is then dropped and its sender told the
+    /// new epoch, so a device that holds the new key sends it again (K6a).
+    pub fn frozen(&self) -> bool {
+        let announcing = self
+            .room
+            .key_change
+            .as_ref()
+            .is_some_and(|c| c.announcement.is_some() && !c.announced);
+        self.host_keys.is_some() && (!self.room.migrated || announcing || self.halt.is_some())
     }
 
     pub fn key_state(&self) -> KeyState {
         let change = self.room.key_change.as_ref();
         KeyState {
             changing: change.is_some() || self.migrating(),
-            failed: change.and_then(|c| c.failed.clone()),
+            failed: change
+                .and_then(|c| c.failed.clone())
+                .or_else(|| self.key_failed.clone()),
             missed: self.room.key_missed.clone(),
             without_device: self.without_device(),
             halt: self.halt.as_ref().map(Halt::message),
@@ -168,7 +186,11 @@ impl HostRoom {
                     }
                     (true, false) => return Ok(()),
                 };
-                self.start_key_change(why, now)?;
+                if let Err(e) = self.start_key_change(why, now) {
+                    self.key_failed = Some(e.clone());
+                    return Err(e);
+                }
+                self.key_failed = None;
             }
             let done = self.key_change_steps(members);
             if let Err(e) = &done {
@@ -296,8 +318,10 @@ impl HostRoom {
             });
             self.room.announcement = Some(a);
             self.room.key_change = Some(c.clone());
-            self.save().map_err(|e| e.to_string())?;
+            // Before the save, so a save that fails leaves the room sealing with the key its
+            // record holds; the next start reads the file again, which redoes the switch.
             self.key = key;
+            self.save().map_err(|e| e.to_string())?;
         }
         while let Some((old, role)) = c.links.first().cloned() {
             // A link already made again in an earlier try isn't made twice.

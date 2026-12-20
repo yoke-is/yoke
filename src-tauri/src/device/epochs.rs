@@ -105,20 +105,47 @@ impl KeyRow {
         serde_json::to_vec(b).expect("a key row serializes")
     }
 
-    /// As the relay keeps it (`room_keys`): the body's fields, the signer's Ed25519 key and the
-    /// signature. `host` is the host's key, the signer of a row the host wrote.
+    /// As the relay keeps it (`room_keys`): the body's fields, who signed it and the signature.
+    /// The signer is `host`, the host's Ed25519 key, for a row the host wrote, and the signing
+    /// device's id for a K3 hand-over, which a reader looks up in the member's chain. The relay
+    /// takes only base64url, so the wrap goes without its `devwrap.d1.` prefix.
     pub fn wire(&self, host: &str) -> serde_json::Value {
         let signer = match &self.signer {
             Signer::Host => host.to_string(),
             Signer::Device(id) => id.clone(),
         };
+        let wrapped = (self.body.wrapped)
+            .strip_prefix(crate::keywrap::DEVICE_WRAP)
+            .unwrap_or(&self.body.wrapped);
         serde_json::json!({
             "epoch": self.body.epoch,
             "member": self.body.member,
             "device": self.body.device,
-            "wrapped": self.body.wrapped,
+            "wrapped": wrapped,
             "signer": signer,
             "signature": self.sig,
+        })
+    }
+
+    /// A row the relay kept, for `room`, read back: `host` is the pinned host key, which names a
+    /// row the host signed. The signature is still the device's to check ([`DeviceKeys::take_row`]).
+    pub fn from_wire(v: &serde_json::Value, room: &str, host: &str) -> Option<KeyRow> {
+        let text = |k: &str| v[k].as_str().map(str::to_string);
+        let signer = text("signer")?;
+        Some(KeyRow {
+            body: RowBody {
+                room: room.into(),
+                epoch: v["epoch"].as_u64()?,
+                member: text("member")?,
+                device: text("device")?,
+                wrapped: format!("{}{}", crate::keywrap::DEVICE_WRAP, text("wrapped")?),
+            },
+            signer: if signer == host {
+                Signer::Host
+            } else {
+                Signer::Device(signer)
+            },
+            sig: text("signature")?,
         })
     }
 

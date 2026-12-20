@@ -331,6 +331,152 @@ fn a_room_out_of_step_with_the_keychain_starts_no_key_change() {
     assert!(relay.epochs.borrow().is_empty());
     assert_eq!(h.key.epoch(), 0);
     assert!(h.room.key_change.is_none());
+    assert_eq!(h.key_state().failed.as_deref(), Some(OUT_OF_STEP));
+    // Such a room acts on nothing (K2a), whether or not it was migrated.
+    h.room.migrated = true;
+    let f = send(&h, 4, ANN, "m1", serde_json::json!({"text": "hi"}));
+    assert!(h.on_frame(f, &sous, &relay).is_empty());
+    assert!(sous.sent.borrow().is_empty() && sous.to_cook.borrow().is_empty());
+    assert_eq!(h.room.last_seq, 0);
+}
+
+#[test]
+fn after_a_remove_nothing_is_accepted_under_the_old_key_past_the_announced_cutoff() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let sous = FakeSous::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let mut h = room(d.path(), &relay);
+    h.use_device_keys(keys(&dev, &kc), 1);
+    h.on_frame(hello(), &sous, &relay);
+    assert_eq!(h.key.epoch(), 1);
+    let epoch_one = h.key.clone();
+    h.room.last_seq = 10;
+    relay.no_epoch.set(true);
+    h.revoke(BO, &relay).unwrap();
+    // The announcement is made, with cutoff 10, but not stored: the old key still seals.
+    let cutoff = h
+        .room
+        .key_change
+        .as_ref()
+        .unwrap()
+        .announcement
+        .clone()
+        .unwrap();
+    assert_eq!(cutoff.body.last_seq, 10);
+    assert_eq!(h.key.epoch(), 1);
+    // A message under it now isn't acted on, and its seq stays at the cutoff.
+    let f = send(&h, 11, ANN, "m1", serde_json::json!({"text": "hi"}));
+    assert!(h.on_frame(f.clone(), &sous, &relay).is_empty());
+    assert!(sous.sent.borrow().is_empty() && sous.to_cook.borrow().is_empty());
+    assert_eq!(h.room.last_seq, 10);
+    relay.no_epoch.set(false);
+    h.on_frame(hello(), &sous, &relay);
+    assert_eq!(h.key.epoch(), 2);
+    // Sent again by the relay after the switch, it is dropped, and Ann is told the new epoch.
+    let out = h.on_frame(f, &sous, &relay);
+    assert!(sous.sent.borrow().is_empty() && sous.to_cook.borrow().is_empty());
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].kind, crate::room::EPOCH);
+    assert_ne!(fingerprint(&h.key), fingerprint(&epoch_one));
+}
+
+#[test]
+fn a_removal_during_a_change_gets_another_change_without_the_removed_member() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let sous = FakeSous::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let host = DeviceKey::load_or_make(&dev).unwrap();
+    let (ann, bo) = (DeviceKey::random(), DeviceKey::random());
+    let mut h = room(d.path(), &relay);
+    let mut chains = crate::device::HostChains::new("r1");
+    chains
+        .admit_device(&host, ANN, ann.public(), "Ann's MacBook", 1)
+        .unwrap();
+    chains
+        .admit_device(&host, BO, bo.public(), "Bo's Mac", 2)
+        .unwrap();
+    h.room.chains = Some(chains);
+    h.persist();
+    relay.no_epoch.set(true);
+    h.use_device_keys(keys(&dev, &kc), 1);
+    // The migration's rows wrap epoch 1 to Bo too; then the host removes him mid-change.
+    h.on_frame(hello(), &sous, &relay);
+    h.revoke(BO, &relay).unwrap();
+    assert!(h.room.rekey);
+    relay.rows.borrow_mut().clear();
+    relay.no_epoch.set(false);
+    h.on_frame(hello(), &sous, &relay);
+    assert_eq!(h.key.epoch(), 2, "a second change follows the first");
+    let epochs: Vec<u64> = relay.epochs.borrow().iter().map(|(e, _)| *e).collect();
+    assert_eq!(epochs, vec![1, 2]);
+    let rows = relay.rows.borrow();
+    let two: Vec<_> = rows.iter().filter(|(r, _)| r.body.epoch == 2).collect();
+    assert_eq!(two.len(), 1);
+    assert_eq!(two[0].0.body.device, ann.id());
+    assert!(!h.room.rekey && h.room.key_change.is_none());
+}
+
+#[test]
+fn rows_and_announcements_go_to_the_relay_in_the_shape_it_takes() {
+    let d = tempfile::tempdir().unwrap();
+    let relay = Relay::default();
+    let sous = FakeSous::default();
+    let (dev, kc) = (Kc::default(), Kc::default());
+    let host = DeviceKey::load_or_make(&dev).unwrap();
+    let ann = DeviceKey::random();
+    let mut h = room(d.path(), &relay);
+    let mut chains = crate::device::HostChains::new("r1");
+    chains
+        .admit_device(&host, ANN, ann.public(), "Ann's MacBook", 1)
+        .unwrap();
+    h.room.chains = Some(chains);
+    h.persist();
+    h.use_device_keys(keys(&dev, &kc), 1);
+    h.on_frame(hello(), &sous, &relay);
+    let (row, signer) = relay.rows.borrow()[0].clone();
+    let wire = row.wire(&signer);
+    let mut fields: Vec<&str> = wire
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|k| k.as_str())
+        .collect();
+    fields.sort();
+    // relay/src/roomKeys.ts `keyRows`: exactly these six.
+    assert_eq!(
+        fields,
+        vec![
+            "device",
+            "epoch",
+            "member",
+            "signature",
+            "signer",
+            "wrapped"
+        ]
+    );
+    assert_eq!(wire["epoch"], 1);
+    assert_eq!(wire["member"], ANN);
+    assert_eq!(wire["device"], ann.id());
+    assert_eq!(wire["signer"], host.public().sign);
+    let b64 = |v: &serde_json::Value| {
+        let s = v.as_str().unwrap();
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    assert!(b64(&wire["wrapped"]) && b64(&wire["signature"]) && b64(&wire["signer"]));
+    assert_eq!(wire["device"].as_str().unwrap().len(), 22);
+    assert!(wire["wrapped"].as_str().unwrap().len() <= 1024);
+    // Read back from the relay, the row is the one signed, and Ann's Mac opens it.
+    let back = KeyRow::from_wire(&wire, "r1", &host.public().sign).unwrap();
+    assert_eq!(back, row);
+    // An announcement travels as one base64url string, and reads back as the one signed.
+    let (_, a) = relay.epochs.borrow()[0].clone();
+    let text = a.wire();
+    assert!(b64(&serde_json::Value::String(text.clone())) && text.len() <= 4096);
+    assert_eq!(Announcement::from_wire(&text), Some(a));
 }
 
 #[test]
