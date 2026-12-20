@@ -662,3 +662,16 @@ describe("tellConcierge", () => {
     }
   });
 });
+
+describe("a host's message to its own project's lead", () => {
+  it("reads the swarm again once it is sent, so the waiting line can say where it waits", async () => {
+    const { sendToLead } = await import("./chat");
+    const p = { id: "own", name: "Own", kitchen: { host: "local", name: "k" } };
+    app.call.mockReset();
+    app.refreshProject.mockReset();
+    app.call.mockImplementation(async (cmd: string) => (cmd === "chat_send" ? { type: "sent", id: "m1", at: Date.now(), text: "hi", to: "own", label: "Concierge" } : null));
+    expect(await sendToLead(p as never, "Is the relay up?")).toBe(true);
+    expect(app.call).toHaveBeenCalledWith("chat_send", expect.objectContaining({ id: "own", to: "own" }));
+    expect(app.refreshProject).toHaveBeenCalledWith("own");
+  });
+});
