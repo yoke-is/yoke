@@ -193,6 +193,22 @@ it("the sidebar's Search is a magnifier with its ⌘K hint, and opens the palett
   b.click();
   expect(input()).not.toBeNull();
 });
+it("heads each kind once, even when its matches rank apart, and keeps the best match first", async () => {
+  app.call.mockImplementation(async (_cmd, { id }) => id === "local"
+    ? [{ id: "yoke-a1", title: "a", issue_type: "task", status: "open" }, { id: "yoke-a2", title: "Agents tidy", issue_type: "task", status: "open" }, { id: "yoke-a3", title: "Tidy the readme", issue_type: "task", status: "open" }]
+    : []);
+  openCommandPalette(); await vi.waitFor(() => expect(document.body.textContent).toContain("Tidy the readme"));
+  search("a");
+  const headings = [...document.querySelectorAll('[role="listbox"] h2, #command-results h2')].map((x) => x.textContent);
+  expect(headings.length).toBeGreaterThan(1);
+  expect(new Set(headings).size).toBe(headings.length);
+  expect(headings[0]).toBe("Tasks");
+  // The rows run in the order shown, so the arrows and Enter follow it.
+  const rows = [...document.querySelectorAll<HTMLElement>(".command-option")];
+  expect(rows.map((r) => r.id)).toEqual(rows.map((_, i) => `command-result-${i}`));
+  expect(rows[0].querySelector(".command-option-label")!.textContent).toBe("a");
+});
+
 it("draws each result as the @ menu does: an icon, the name, and its detail on a line below", () => {
   openCommandPalette(); search("pool house");
   const row = document.querySelector<HTMLElement>('[aria-label="Projects"] .command-option')!;
