@@ -153,7 +153,7 @@ it("shows each role's link with Copy, Revoke and who joined, and Revoke brings b
   await vi.waitFor(() => expect(card("Owner").classList.contains("has-link")).toBe(true));
   // Closed, a card with a link shows who joined; its link, copy and Revoke wait until it opens.
   expect(inCard("Owner", "Revoke")).toBeUndefined();
-  expect([...document.querySelectorAll(".share-role-can")].map((e) => e.textContent)).toEqual(["Full access", "Can add and invite, not as Owner", "Can add, can't delete", "Can only view"]);
+  expect([...document.querySelectorAll(".share-role-can")].map((e) => e.textContent)).toEqual(["Full access", "Can add, like a Collaborator for now", "Can add, can't delete", "Can only view"]);
   expect(card("Owner").querySelector(".share-joined")!.textContent).toBe("2 joined");
   expect(card("Viewer").querySelector(".share-joined")).toBeNull();
   expect(inCard("Collaborator", "Create secret link")).toBeDefined();

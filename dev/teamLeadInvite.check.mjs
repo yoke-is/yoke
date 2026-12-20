@@ -27,7 +27,7 @@ try {
   await cards.nth(3).waitFor();
   assert.deepEqual(await dialog.locator('.share-role-name').allInnerTexts(), ['Owner', 'Team lead', 'Collaborator', 'Viewer']);
   const lead = cards.filter({ hasText: 'Team lead' });
-  assert.equal(await lead.locator('.share-role-can').innerText(), 'Can add and invite, not as Owner');
+  assert.equal(await lead.locator('.share-role-can').innerText(), 'Can add, like a Collaborator for now');
   // Two by two, nothing wider than the dialog, at the window's default and its narrowest.
   for (const width of [1280, 760]) {
     await page.setViewportSize({ width, height: 900 });
