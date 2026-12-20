@@ -76,3 +76,16 @@ it("keeps the sketch open and says so when its saved draft can't be deleted",asy
  expect(inlineSketch("p1")).toBe(root);expect(r.destroy).not.toHaveBeenCalled();
  expect(root.textContent).toContain("Couldn't delete this sketch's saved draft. It is still here; try again.");
 });
+it("lets no stroke made while it discards bring the draft back",async()=>{
+ const r=rig();let finish:()=>void=()=>{};r.io.save=vi.fn(draft=>draft===null?new Promise<void>(resolve=>{finish=resolve;}):Promise.resolve());
+ const root=await r.open();discardX(root).click();await flush();
+ r.edit("late stroke");root.querySelector<HTMLInputElement>("input")!.dispatchEvent(new Event("input"));
+ [...root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="Keep draft")!.click();
+ await new Promise(resolve=>setTimeout(resolve,250));finish();await flush();
+ expect(vi.mocked(r.io.save).mock.calls.at(-1)).toEqual([null]);expect(inlineSketch("p1")).toBeNull();
+});
+it("asks before discarding a sketch whose saved draft is still being read",async()=>{
+ const r=rig();let release:(d:SketchDraft|null)=>void=()=>{};r.io.load=vi.fn(()=>new Promise<SketchDraft|null>(resolve=>{release=resolve;}));
+ openInlineSketch("p1",r.io);await flush();const root=inlineSketch("p1")!;document.body.replaceChildren(root);
+ discardX(root).click();expect(document.querySelector("dialog.confirm-dialog")).not.toBeNull();release(null);
+});

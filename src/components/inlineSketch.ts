@@ -144,12 +144,14 @@ class Sketch {
     }
   }
 
-  /** Delete the saved draft, after any write already queued, then close the sketch. When the
-   *  delete fails the sketch stays open, so it never looks gone while its draft is still kept. */
+  /** Delete the saved draft, after any write already queued, then close the sketch. A write
+   *  queued behind the delete finds the sketch disposed and skips itself. When the delete fails
+   *  the sketch stays open, so it never looks gone while its draft is still kept. */
   private async discard() {
     if (this.busy || this.disposed) return;
     clearTimeout(this.timer);
     this.busy = true;
+    const attachWas = this.attach.disabled;
     this.attach.disabled = true;
     this.status.textContent = "Discarding this sketch…";
     try {
@@ -163,7 +165,7 @@ class Sketch {
       this.status.textContent = "Couldn't delete this sketch's saved draft. It is still here; try again.";
     } finally {
       this.busy = false;
-      if (!this.disposed) this.attach.disabled = this.empty;
+      if (!this.disposed) this.attach.disabled = attachWas;
     }
   }
 
