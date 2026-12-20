@@ -14,7 +14,7 @@ try {
   await page.goto(process.env.YOKE_MOCK_URL);
   await page.locator('html[data-mock-ready]').waitFor();
 
-  const appRow = agentRow(page, 'app', '.agents li.agent:not(.remote-cook)');
+  const appRow = agentRow(page, 'app', '.agents li.agent:not(.remote-cook, .remote-mac)');
   await appRow.waitFor();
   // A closed row shows only the role; opening it (its caret) adds the model.
   assert.equal(await appRow.locator('.role').textContent(), 'eng');
