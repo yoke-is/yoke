@@ -20,6 +20,8 @@ try {
   const consulted = drawer.locator('.arci-consulted');
   const input = drawer.getByRole('combobox', { name: 'Consulted', exact: true });
   for (const name of ['Sam Ortiz', 'Priya Nair']) {
+    // Once someone is listed, + opens the box for the next.
+    if (!(await input.count())) await consulted.locator('.task-people-add').click();
     await input.click();
     await drawer.getByRole('listbox', { name: 'Consulted suggestions' }).getByRole('option', { name, exact: true }).click();
     await page.getByText(`${name} is Consulted now.`).waitFor();
@@ -38,7 +40,7 @@ try {
   assert.deepEqual([await opacity(0), await opacity(1)], ['0', '0'], 'no x shows until the pointer is over a pill');
   await pills.nth(1).hover();
   assert.deepEqual([await opacity(0), await opacity(1)], ['0', '1'], 'the hovered pill shows its x');
-  const rows = drawer.locator('dl:has(.arci-consulted)');
+  const rows = drawer.locator('.arci-rows');
   await (await rows.count() ? rows.first() : consulted).screenshot({ path: `${out}/people-pills-hover.png` });
 
   await x(1).click();

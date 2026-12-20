@@ -28,6 +28,7 @@ mod front_desk;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::phone_text;
+mod memory;
 mod reaction;
 pub use reaction::EMOJI as REACTIONS;
 mod review_queue;
@@ -2075,6 +2076,29 @@ impl Threads {
             let mut files = Vec::new();
             let mut ordinary = Vec::new();
             for post in posts {
+                if post.text.starts_with(memory::MARKER) {
+                    // It writes to the project server, so it waits for Resume like a request.
+                    if !deliver() {
+                        continue;
+                    }
+                    let known = |name: &str| match agent::member(bridge, project, name) {
+                        Ok(m) => Ok(matches!(m, agent::Member::Agent | agent::Member::Session)),
+                        Err(e) => Err(io::Error::other(e.to_string())),
+                    };
+                    let save = |id: &str, agent: &str, key: &str, text: Option<&str>| {
+                        let brief = crate::storage::brief(bridge.store(), project)
+                            .map_err(|e| e.to_string())?;
+                        let server = memory::server_of(bridge.store().dir(), &project.id, &brief)?;
+                        crate::project_tasks::remember(&server, id, agent, key, text)
+                    };
+                    match self.agent_memory(thread, &project.id, &post, &known, &save) {
+                        Ok(()) => files.push(post.file),
+                        Err(error) => {
+                            failed.get_or_insert(error);
+                        }
+                    }
+                    continue;
+                }
                 if post.text.starts_with(reaction::MARKER) {
                     // Checking its sender can read the roster on another Mac, so it waits for
                     // Resume, unnoted: it only shows on its message once read.
