@@ -9,9 +9,11 @@ import type { ChatEvent } from "./thread";
 import type { TextBox } from "./voice/textBox";
 
 /** vi.waitFor with room for a loaded Mac: its 1 s default gave up under heavy load while the
- *  window was still switching projects. 3 s stays under vitest's 5 s test timeout, so a check
- *  that never passes still fails with its own assertion. */
-const waitFor = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: 3000 });
+ *  window was still switching projects. */
+const waitFor = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: 5000 });
+/** Each test chains several waits, so it gets room for many slow ones: a check that never
+ *  passes then fails with its own assertion, not with the test's timeout. */
+const TESTS = { timeout: 30_000 };
 const invoke = vi.hoisted(() => vi.fn());
 const listeners = vi.hoisted(() => new Map<string, (e: { payload: unknown }) => void>());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -214,7 +216,7 @@ it("keeps the Claude account picker attached and focused through a roster refres
   }
 });
 
-describe("a Mac that hosts a project, invited to someone else's", () => {
+describe("a Mac that hosts a project, invited to someone else's", TESTS, () => {
   it("opens the invite on its Add project screen and joins only on the person's click", async () => {
     await openLink(LINK);
     await waitFor(() => expect(document.querySelector(".toast")?.textContent ?? texts("main h2")[0]).toBe("Join with a link"));
@@ -394,7 +396,7 @@ describe("a Mac that hosts a project, invited to someone else's", () => {
   });
 });
 
-describe("a Mac that hosts a project, joined to someone else's as a Viewer", () => {
+describe("a Mac that hosts a project, joined to someone else's as a Viewer", TESTS, () => {
   beforeAll(async () => {
     Object.assign(room, { access: "viewer" });
     joined = true;
@@ -445,7 +447,7 @@ describe("a Mac that hosts a project, joined to someone else's as a Viewer", () 
   });
 });
 
-describe("a Mac that hosts a project, removed from someone else's", () => {
+describe("a Mac that hosts a project, removed from someone else's", TESTS, () => {
   beforeAll(async () => {
     Object.assign(room, { removed: true });
     joined = true;
