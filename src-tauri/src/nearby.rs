@@ -1,12 +1,18 @@
-//! The person's other Macs on this network that accept SSH, found through Bonjour.
+//! The person's other Macs that accept SSH: on this network through Bonjour, and on their
+//! tailnet through Tailscale.
 //!
 //! A Mac with Remote Login turned on advertises `_ssh._tcp` under its own name
 //! ("Pool House iMac"), so the person picks a name instead of typing an address.
 //! macOS's own `dns-sd` does the browsing; it never exits on its own, so each
 //! call reads for a bounded time and then stops it. Browsing sends multicast
 //! DNS queries on the local network; it connects to no Mac.
+//!
+//! When Tailscale runs here, its own `status --json` names the person's other Macs on the
+//! tailnet. That asks this Mac's Tailscale, which already knows its peers; it connects to no
+//! Mac either, so it can't tell whether Remote Login is on: first contact says so if it isn't.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -17,6 +23,15 @@ use std::time::{Duration, Instant};
 pub struct NearbyMac {
     pub name: String,
     pub host: String,
+    pub via: Via,
+}
+
+/// How Yoke found the Mac, so the picker can say "over Tailscale".
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Via {
+    Network,
+    Tailscale,
 }
 
 const DNS_SD: &str = "/usr/bin/dns-sd";
@@ -24,6 +39,14 @@ const SERVICE: &str = "_ssh._tcp";
 const BROWSE: Duration = Duration::from_millis(2500);
 const RESOLVE: Duration = Duration::from_secs(2);
 const REACHED: &str = " can be reached at ";
+/// Where Tailscale's command line lives: inside the Mac app (App Store or standalone), or a
+/// Homebrew install of the open-source client.
+const TAILSCALE: [&str; 3] = [
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    "/opt/homebrew/bin/tailscale",
+    "/usr/local/bin/tailscale",
+];
+const STATUS: Duration = Duration::from_secs(3);
 
 /// Macs that answered within a few seconds, by name, without this Mac.
 pub fn find() -> Vec<NearbyMac> {
@@ -33,7 +56,130 @@ pub fn find() -> Vec<NearbyMac> {
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
-    find_with(Path::new(DNS_SD), &own, BROWSE, RESOLVE)
+    let clis: Vec<&Path> = TAILSCALE.iter().map(Path::new).collect();
+    // one-shot: the tailnet is read while Bonjour browses, and joined before returning.
+    std::thread::scope(|s| {
+        let tailnet = s.spawn(|| tailnet_with(&clis, STATUS));
+        let local = find_with(Path::new(DNS_SD), &own, BROWSE, RESOLVE);
+        merge(local, tailnet.join().unwrap_or_default())
+    })
+}
+
+/// Bonjour's Macs, then the tailnet's that Bonjour didn't already find: a Mac on both is
+/// listed once, by its address on this network.
+pub(crate) fn merge(local: Vec<NearbyMac>, tailnet: Vec<NearbyMac>) -> Vec<NearbyMac> {
+    let label = |host: &str| host.split('.').next().unwrap_or("").to_ascii_lowercase();
+    let same = |a: &NearbyMac, b: &NearbyMac| {
+        a.name.eq_ignore_ascii_case(&b.name) || label(&a.host) == label(&b.host)
+    };
+    let extra: Vec<NearbyMac> = tailnet
+        .into_iter()
+        .filter(|t| !local.iter().any(|l| same(l, t)))
+        .collect();
+    let mut all: Vec<NearbyMac> = local.into_iter().chain(extra).collect();
+    all.sort_by_key(|m| m.name.to_lowercase());
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|m| seen.insert(m.host.to_ascii_lowercase()));
+    all
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct TailnetStatus {
+    backend_state: String,
+    #[serde(rename = "Self")]
+    me: Option<TailnetNode>,
+    #[serde(deserialize_with = "null_default")]
+    peer: HashMap<String, TailnetNode>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase", default)]
+struct TailnetNode {
+    host_name: String,
+    #[serde(rename = "DNSName")]
+    dns_name: String,
+    #[serde(rename = "OS")]
+    os: String,
+    online: bool,
+    #[serde(rename = "UserID")]
+    user_id: u64,
+    #[serde(rename = "TailscaleIPs", deserialize_with = "null_default")]
+    tailscale_ips: Vec<String>,
+    sharee_node: bool,
+}
+
+/// Tailscale is written in Go, whose JSON writes an empty list or map as `null`, which
+/// `#[serde(default)]` alone doesn't accept.
+fn null_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+/// The person's own Macs on the tailnet that are online now, by the first Tailscale command
+/// line found. Nothing when Tailscale isn't installed, isn't running or doesn't answer in time.
+pub(crate) fn tailnet_with(clis: &[&Path], wait: Duration) -> Vec<NearbyMac> {
+    let Some(cli) = clis.iter().find(|p| p.is_file()) else {
+        return vec![];
+    };
+    let out = listen(cli, &["status", "--json"], wait, |_| false).join("\n");
+    serde_json::from_str::<TailnetStatus>(&out)
+        .map(|s| tailnet_macs(&s))
+        .unwrap_or_default()
+}
+
+/// A device shared in from someone else's tailnet, or signed in as another user, is not one
+/// of the person's Macs, so it isn't offered.
+fn tailnet_macs(status: &TailnetStatus) -> Vec<NearbyMac> {
+    let Some(me) = status.me.as_ref() else {
+        return vec![];
+    };
+    if status.backend_state != "Running" {
+        return vec![];
+    }
+    let mut found: Vec<NearbyMac> = status
+        .peer
+        .values()
+        .filter(|p| p.os == "macOS" && p.online && !p.sharee_node && p.user_id == me.user_id)
+        .filter_map(|p| {
+            let dns = p.dns_name.trim_end_matches('.');
+            let host = if dns.is_empty() {
+                p.tailscale_ips
+                    .iter()
+                    .find(|ip| ip.parse::<std::net::Ipv4Addr>().is_ok())?
+                    .clone()
+            } else {
+                dns.to_string()
+            };
+            if !plain_host(&host) {
+                return None;
+            }
+            let name = p.host_name.trim();
+            let name = if name.is_empty() || name.chars().any(char::is_control) {
+                host.split('.').next().unwrap_or(&host).to_string()
+            } else {
+                name.to_string()
+            };
+            Some(NearbyMac {
+                name,
+                host,
+                via: Via::Tailscale,
+            })
+        })
+        .collect();
+    found.sort_by_key(|m| m.name.to_lowercase());
+    found
+}
+
+/// A host name or address ssh can't mistake for an option or a second argument.
+fn plain_host(host: &str) -> bool {
+    host.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
 }
 
 pub(crate) fn find_with(
@@ -54,10 +200,11 @@ pub(crate) fn find_with(
                     let lines = listen(dns_sd, &["-L", &name, SERVICE, "local."], resolve, |l| {
                         l.contains(REACHED)
                     });
-                    lines
-                        .iter()
-                        .find_map(|l| reached(l))
-                        .map(|host| NearbyMac { name, host })
+                    lines.iter().find_map(|l| reached(l)).map(|host| NearbyMac {
+                        name,
+                        host,
+                        via: Via::Network,
+                    })
                 })
             })
             .collect();
@@ -141,11 +288,7 @@ fn reached(line: &str) -> Option<String> {
     let rest = &line[line.find(REACHED)? + REACHED.len()..];
     let (host, port) = rest.split_whitespace().next()?.rsplit_once(':')?;
     let host = host.trim_end_matches('.');
-    let plain = host
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
-    (port == "22" && plain && host.starts_with(|c: char| c.is_ascii_alphanumeric()))
-        .then(|| host.to_string())
+    (port == "22" && plain_host(host)).then(|| host.to_string())
 }
 
 #[cfg(test)]
@@ -209,11 +352,13 @@ exec sleep 30
             vec![
                 NearbyMac {
                     name: "Pool House iMac".into(),
-                    host: "Pool-House-iMac.local".into()
+                    host: "Pool-House-iMac.local".into(),
+                    via: Via::Network,
                 },
                 NearbyMac {
                     name: "Studio Mac mini".into(),
-                    host: "Studio-Mac-mini.local".into()
+                    host: "Studio-Mac-mini.local".into(),
+                    via: Via::Network,
                 },
             ]
         );
@@ -243,6 +388,117 @@ exec sleep 30
             "{:?}",
             started.elapsed()
         );
+    }
+
+    /// Shaped like `tailscale status --json` on a Mac (only the fields Yoke reads, plus a few
+    /// it ignores). The person is user 7; user 9 is someone else signed in to the same tailnet.
+    const STATUS_OUT: &str = r#"{
+  "Version": "1.90.0",
+  "BackendState": "Running",
+  "Self": {"HostName": "This MacBook", "DNSName": "this-macbook.tail1234.ts.net.", "OS": "macOS", "Online": true, "UserID": 7, "TailscaleIPs": ["100.64.0.1"]},
+  "MagicDNSSuffix": "tail1234.ts.net",
+  "Peer": {
+    "nodekey:a": {"HostName": "Office iMac", "DNSName": "office-imac.tail1234.ts.net.", "OS": "macOS", "Online": true, "UserID": 7, "TailscaleIPs": ["100.64.0.2", "fd7a:115c:a1e0::2"], "Relay": "sfo"},
+    "nodekey:b": {"HostName": "Asleep Mac", "DNSName": "asleep-mac.tail1234.ts.net.", "OS": "macOS", "Online": false, "UserID": 7, "TailscaleIPs": ["100.64.0.3"]},
+    "nodekey:c": {"HostName": "Phone", "DNSName": "phone.tail1234.ts.net.", "OS": "iOS", "Online": true, "UserID": 7, "TailscaleIPs": ["100.64.0.4"]},
+    "nodekey:d": {"HostName": "Their Mac", "DNSName": "their-mac.tail1234.ts.net.", "OS": "macOS", "Online": true, "UserID": 9, "TailscaleIPs": ["100.64.0.5"]},
+    "nodekey:e": {"HostName": "Shared Mac", "DNSName": "shared-mac.other.ts.net.", "OS": "macOS", "Online": true, "UserID": 7, "ShareeNode": true, "TailscaleIPs": ["100.64.0.6"]},
+    "nodekey:f": {"HostName": "No DNS Mac", "DNSName": "", "OS": "macOS", "Online": true, "UserID": 7, "TailscaleIPs": ["fd7a:115c:a1e0::7", "100.64.0.7"]},
+    "nodekey:g": {"HostName": "Sneaky", "DNSName": "-oProxyCommand=x.tail1234.ts.net.", "OS": "macOS", "Online": true, "UserID": 7, "TailscaleIPs": ["100.64.0.8"]},
+    "nodekey:h": {"HostName": "Pool House iMac", "DNSName": "pool-house-imac.tail1234.ts.net.", "OS": "macOS", "Online": true, "UserID": 7, "TailscaleIPs": ["100.64.0.9"]}
+  }
+}"#;
+
+    fn fake_tailscale(dir: &Path, body: &str) -> std::path::PathBuf {
+        let path = dir.join("tailscale");
+        let script = format!("#!/bin/sh\n[ \"$1 $2\" = 'status --json' ] || exit 2\n{body}\n");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn tailnet(name: &str, host: &str) -> NearbyMac {
+        NearbyMac {
+            name: name.into(),
+            host: host.into(),
+            via: Via::Tailscale,
+        }
+    }
+
+    #[test]
+    fn lists_the_persons_own_online_macs_on_the_tailnet() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = fake_tailscale(dir.path(), &format!("cat <<'OUT'\n{STATUS_OUT}\nOUT"));
+        let missing = dir.path().join("not-installed");
+        let found = tailnet_with(&[&missing, &cli], Duration::from_secs(60));
+        assert_eq!(
+            found,
+            vec![
+                tailnet("No DNS Mac", "100.64.0.7"),
+                tailnet("Office iMac", "office-imac.tail1234.ts.net"),
+                tailnet("Pool House iMac", "pool-house-imac.tail1234.ts.net"),
+            ]
+        );
+    }
+
+    #[test]
+    fn lists_nothing_when_tailscale_is_stopped_missing_or_stuck() {
+        let dir = tempfile::tempdir().unwrap();
+        let stopped = STATUS_OUT.replace("\"Running\"", "\"Stopped\"");
+        let cli = fake_tailscale(dir.path(), &format!("cat <<'OUT'\n{stopped}\nOUT"));
+        assert!(tailnet_with(&[&cli], Duration::from_secs(60)).is_empty());
+        assert!(tailnet_with(&[Path::new("/nonexistent/tailscale")], STATUS).is_empty());
+        let stuck = fake_tailscale(dir.path(), "echo '{'\nexec sleep 30");
+        let started = Instant::now();
+        assert!(tailnet_with(&[&stuck], Duration::from_millis(200)).is_empty());
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn reads_a_status_where_go_wrote_an_empty_list_as_null() {
+        let dir = tempfile::tempdir().unwrap();
+        let nulls = STATUS_OUT.replace(
+            "\"TailscaleIPs\": [\"100.64.0.3\"]",
+            "\"TailscaleIPs\": null",
+        );
+        let cli = fake_tailscale(dir.path(), &format!("cat <<'OUT'\n{nulls}\nOUT"));
+        assert_eq!(tailnet_with(&[&cli], Duration::from_secs(60)).len(), 3);
+    }
+
+    #[test]
+    fn a_mac_on_both_the_network_and_the_tailnet_is_listed_once_by_its_network_address() {
+        let local = vec![NearbyMac {
+            name: "Pool House iMac".into(),
+            host: "Pool-House-iMac.local".into(),
+            via: Via::Network,
+        }];
+        let merged = merge(
+            local.clone(),
+            vec![
+                tailnet("Pool House iMac", "pool-house-imac.tail1234.ts.net"),
+                // Renamed in Tailscale's admin console, but the same Mac by its host label.
+                tailnet("pool-house", "pool-house-imac.tail1234.ts.net"),
+                tailnet("Office iMac", "office-imac.tail1234.ts.net"),
+            ],
+        );
+        assert_eq!(
+            merged,
+            vec![
+                tailnet("Office iMac", "office-imac.tail1234.ts.net"),
+                local[0].clone(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_picker_reads_how_each_mac_was_found() {
+        let json =
+            serde_json::to_value(tailnet("Office iMac", "office-imac.tail1234.ts.net")).unwrap();
+        assert_eq!(json["via"], "tailscale");
     }
 
     #[test]

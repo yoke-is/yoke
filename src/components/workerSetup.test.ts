@@ -130,6 +130,14 @@ it('lists the Macs on this network by name and checks the one picked, named afte
  app.call.mockResolvedValueOnce({phase:'missing',free_gb:42,tools:[],detail:'Missing tools'});click(view,'Check this Mac');await flush();
  expect(app.call.mock.calls.at(-1)).toEqual(['worker_setup',{target:{host:'Studio-Mac-mini.local',folder:'/Users/fake/project',name:'Studio Mac mini'},action:'check'}]);
 });
+it('says which Macs were found over Tailscale and sets one up by its tailnet name',async()=>{
+ const view=await opened([{name:'Office iMac',host:'office-imac.tail1234.ts.net',via:'tailscale'},{name:'Pool House iMac',host:'Pool-House-iMac.local',via:'network'}]);
+ expect([...view.querySelectorAll('.worker-mac small')].map(s=>s.textContent)).toEqual(['office-imac.tail1234.ts.net, over Tailscale','Pool-House-iMac.local']);
+ view.querySelectorAll<HTMLInputElement>('.worker-mac input')[0].click();
+ view.querySelectorAll('input')[3].value='/Users/fake/project';
+ app.call.mockResolvedValueOnce({phase:'missing',free_gb:42,tools:[],detail:'Missing tools'});click(view,'Check this Mac');await flush();
+ expect(app.call.mock.calls.at(-1)).toEqual(['worker_setup',{target:{host:'office-imac.tail1234.ts.net',folder:'/Users/fake/project',name:'Office iMac'},action:'check'}]);
+});
 it('picks the only Mac found and looks only once, when setup is first opened',async()=>{
  const view=await opened([{name:'Pool House iMac',host:'Pool-House-iMac.local'}]);
  const {workerSetupShown}=await import('./workerSetup');workerSetupShown();await flush();
@@ -481,4 +489,10 @@ describe('a check with no folder chosen',()=>{
   folderInput.value='/Users/studio/apps';radios()[0].click();
   expect(folderInput.value).toBe('/Users/studio/apps');
  });
+});
+it("says a tool setup installed for Yoke is Yoke's, with its folder on hover, and leaves the Mac's own tools plain",async()=>{
+ const view=await form();app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[{id:'Codex',ready:true,for_yoke:true},{id:'Rust',ready:true},{id:'Swarm engine',ready:false,for_yoke:true}],detail:'Ready'});click(view,'Check this Mac');await flush();
+ const rows=[...view.querySelectorAll('.worker-tools li')];
+ expect(rows.map(r=>r.textContent)).toEqual(['ReadyCodex · installed for Yoke','ReadyRust','NeededSwarm engine']);
+ expect(rows[0].querySelector<HTMLElement>('.worker-private')!.title).toBe('~/.local/share/yoke-worker');
 });
