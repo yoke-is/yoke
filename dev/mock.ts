@@ -29,6 +29,7 @@
 //   calm                HIDES every blocked agent from status, so a blocked agent looks gone
 //                       and can't be routed to or listed in @-menus
 //   capacity-unavailable  no Mac's agent capacity could be read
+//   bdcopy              the first project moved to its server, and its bd copy put a task back
 //   blogs               one blog is connected for Share's Draft on
 //   chats=empty|noplow|signedout|error  Add agents → Plow chat list
 //   checks=failing|pending  the Deploy tab's checks for the checked-out commit
@@ -365,6 +366,10 @@ const hiredCooks: { name: string; backend: string; swarm: string; model?: string
 /** This Mac's node agents, as node_agents lists them: each one Add starts. */
 const mockNodeAgents: { id: string; name: string; project: string; life: string; runtime: string; at: number }[] = [];
 const mockModels = new Map<string, { model?: string; effort?: string }>();
+/** The first project's bd copy of its project server (`bdcopy`), or none: it hasn't moved. */
+const mockCopy = params.has("bdcopy")
+  ? { seq: 12, matched: Date.now(), put_back: ["yoke-a1"], only_in_bd: ["yoke-b2", "yoke-b3"], comments_only_in_bd: [], status_bd_lacks: [], not_taken: [] }
+  : null;
 for (const cook of hiredCooks) registerMockAgent("01SEEDLOCAL", cook.name, cook.backend);
 // Add agents → account sign-in: `?signin=fail` ends in an error, `?signin=noemail` asks for a
 // name; the link stays up until a code is sent or a few polls pass. `?accounts` seeds saved ones.
@@ -3106,6 +3111,12 @@ mockIPC(async (cmd, args) => {
     }
     case "node_agents":
       return mockNodeAgents.filter((n) => n.project === a.id);
+    // A project moved to its server: its bd copy, as the app's last pass left it.
+    case "bd_mirror_now":
+      return mockCopy && a.id === "01SEEDLOCAL" ? { ...mockCopy } : null;
+    case "bd_mirror_seen":
+      if (mockCopy) mockCopy.put_back = mockCopy.put_back.filter((id) => !(a.ids as unknown as string[]).includes(id));
+      return { ...mockCopy };
     case "agent_hire": {
       await new Promise((r) => setTimeout(r, 800));
       if (hireMode === "error") throw { kind: "failed", message: "command failed: kitchen hire on local: no running kitchen" };

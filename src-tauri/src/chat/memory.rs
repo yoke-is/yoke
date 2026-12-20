@@ -96,25 +96,7 @@ pub(super) fn server_of(
     if !brief.server_memory {
         return Err("This project's memories aren't on its server.".into());
     }
-    #[derive(Deserialize)]
-    struct Saved {
-        relay: String,
-        room: String,
-    }
-    let saved = crate::store::read_json::<Saved>(&crate::room::path(dir, project))
-        .ok()
-        .flatten()
-        .ok_or("This Mac doesn't keep the project's room, so Yoke can't reach its server.")?;
-    if !crate::relay::trusted(&saved.relay, &crate::relay::base()) {
-        return Err(crate::rooms::UNTRUSTED.into());
-    }
-    let token: crate::relay::Token =
-        std::sync::Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()));
-    Ok(crate::project_tasks::Project::new(
-        &saved.relay,
-        &saved.room,
-        token,
-    ))
+    crate::project_tasks::server_for(dir, project)
 }
 
 #[cfg(test)]

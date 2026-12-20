@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 
 /// The project server's rules for an import, its log and its tasks, in memory.
 #[derive(Default)]
-struct Fake {
+pub(crate) struct Fake {
     staged: RefCell<Vec<Value>>,
     staged_memories: RefCell<Vec<Value>>,
     /// The id of the import the batches started, which its finish must name.
@@ -22,7 +22,7 @@ struct Fake {
 }
 
 impl Fake {
-    fn change(&self, id: &str, fields: Value) {
+    pub(crate) fn change(&self, id: &str, fields: Value) {
         let mut tasks = self.tasks.borrow_mut();
         let seq = self.events.borrow().len() as u64 + 1;
         let at = match tasks.iter().position(|t| t["id"] == id) {
@@ -206,7 +206,21 @@ impl Server for Fake {
     }
 }
 
+impl Server for std::rc::Rc<Fake> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        self.as_ref().ask(method, path, body)
+    }
+}
+
 impl Bd {
+    /// The title bd holds for task `id`.
+    pub(crate) fn title(&self, id: &str) -> String {
+        self.tasks().unwrap()[id].fields["title"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
     fn tasks(&self) -> Result<BTreeMap<String, Task>, String> {
         Ok(self.export()?.0)
     }
@@ -337,7 +351,7 @@ fn a_time_reads_as_bd_writes_it() {
 
 /// A tracker of its own in a temporary folder, or none on a machine without bd. CI installs bd
 /// and sets `CI`, so there a missing bd fails the test rather than skipping what it checks.
-fn tracker() -> Option<(tempfile::TempDir, Bd)> {
+pub(crate) fn tracker() -> Option<(tempfile::TempDir, Bd)> {
     tracker_with(&[
         &["create", "Epic", "--id", "tt-1", "-t", "epic"],
         &[
@@ -1037,4 +1051,52 @@ fn a_comment_held_by_another_task_gets_an_id_of_its_own() {
         task("tt-23", vec![c("moved")]),
     ]);
     assert!(twice[0].is_some() && twice[0] != once[0]);
+}
+
+#[test]
+fn a_mirror_told_to_stop_writes_nothing_to_bd() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    server.change(
+        "tt-3",
+        json!({ "title": "Renamed", "updated_at": "2026-12-04T00:00:00Z" }),
+    );
+    let before = bd.tasks().unwrap();
+    let stopped = mirror_while(&bd, &server, moved.seq, &|| false).unwrap_err();
+    assert_eq!(stopped, STOPPED);
+    assert_eq!(bd.tasks().unwrap(), before);
+    // Going on, the change reaches bd.
+    mirror_while(&bd, &server, moved.seq, &|| true).unwrap();
+    assert_eq!(bd.title("tt-3"), "Renamed");
+}
+
+#[test]
+fn a_mirror_stopped_after_reading_its_tasks_writes_nothing_to_bd() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    // A label taken off on the server: bd's copy has its own label to remove before the import.
+    server.change(
+        "tt-2",
+        json!({ "title": "Renamed", "labels": ["b"], "updated_at": "2026-12-04T00:00:00Z" }),
+    );
+    let before = bd.tasks().unwrap();
+    // Going on through all three tasks and the memories, then told to stop before any write.
+    let asked = Cell::new(0);
+    let go_on = || {
+        asked.set(asked.get() + 1);
+        asked.get() <= 4
+    };
+    let stopped = mirror_while(&bd, &server, moved.seq, &go_on).unwrap_err();
+    assert_eq!((stopped.as_str(), asked.get()), (STOPPED, 5));
+    assert_eq!(
+        bd.tasks().unwrap()["tt-2"].labels(),
+        before["tt-2"].labels()
+    );
+    assert_eq!(bd.tasks().unwrap(), before);
+    // The next pass finds nothing anyone changed in bd.
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    assert!(done.put_back.is_empty(), "{done:?}");
+    assert_eq!(bd.title("tt-2"), "Renamed");
 }
