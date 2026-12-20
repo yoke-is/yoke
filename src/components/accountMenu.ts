@@ -35,15 +35,15 @@ function setOpen(on: boolean, byPointer = false) {
     let pressedOutside = false;
     document.addEventListener("pointerdown", (e) => {
       if (e.target instanceof Element && e.target.closest(".account")) return void (pressedOutside = false);
-      // Only the main button clicks; another (a right-click's context menu) has no click to lose.
-      if (e.button > 0) return setOpen(false, true);
+      // Only the main button clicks; another, or Ctrl on the Mac (a context menu), has no click to lose.
+      if (e.button > 0 || e.ctrlKey) return setOpen(false, true);
       pressedOutside = true;
     }, listen);
     document.addEventListener("pointercancel", () => (pressedOutside = false), listen);
     document.addEventListener("click", (e) => {
       const pressed = pressedOutside;
       pressedOutside = false;
-      // A click from Enter or Space (detail 0) isn't the press that started outside.
+      // A click with detail 0 (Enter or Space, a script's or assistive technology's) isn't that press.
       if (!pressed || e.detail === 0) return;
       setTimeout(() => {
         if (open && outside === ctl) setOpen(false, true);

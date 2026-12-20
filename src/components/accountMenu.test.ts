@@ -228,7 +228,7 @@ describe("account menu", () => {
     } finally { app.render.mockReset(); }
   });
 
-  it("a press outside that ends without a click, or a key's click after it, leaves the menu open; a right-click outside closes it", async () => {
+  it("a press outside that ends without a click, or a key's click after it, leaves the menu open; a right-click or Ctrl-click outside closes it", async () => {
     draw().querySelector<HTMLButtonElement>(".account-more")!.click();
     const outside = document.createElement("main");
     document.body.append(outside);
@@ -245,6 +245,10 @@ describe("account menu", () => {
     expect(draw().querySelector(".account-menu")).not.toBeNull();
     document.body.append(outside);
     outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 2 }));
+    expect(draw().querySelector(".account-menu")).toBeNull();
+    draw().querySelector<HTMLButtonElement>(".account-more")!.click();
+    document.body.append(outside);
+    outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, ctrlKey: true }));
     expect(draw().querySelector(".account-menu")).toBeNull();
   });
   it("a click outside that closed the menu doesn't close it again once it is reopened", async () => {
