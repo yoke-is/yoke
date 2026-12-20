@@ -15,21 +15,22 @@ import type { Project, UiError } from "../logic";
 import { accessIn, isGuestIn, onServer, roleIn } from "../role";
 import { beadMentions } from "../thread";
 import { taskMedia } from "../taskMediaLogic";
-import { showInChat } from "./chatView";
-import { focusMemory } from "./memoryView";
+import { memoryChip, showInChat } from "./chatView";
+import { focusMemory, savedMemory } from "./memoryView";
 import { referTo } from "./composer";
 import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
-import { copyLines, type BdCopy } from "../bdCopyLogic";
+import { beadChip } from "./beadChip";
+import { copyAnswers, copyLines, refKind, type BdCopy, type CopyRef } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
  *  and Chat's pills and work lines when Chat is showing beside a task (a change made in its
- *  drawer, such as an assignment, is read here first). */
+ *  drawer, such as an assignment, is read here first), and the task pills in the bd copy's note. */
 export function onBeads(id: string, beads: Bead[], read?: number) {
   const changed = lightFactsChange(id, lightCounts(beads));
   const news = noteBeads(id, beads, read);
-  if (changed || (news && state.view === "chat")) render();
+  if (changed || (news && (state.view === "chat" || copyLines(copies.get(id) ?? null).length))) render();
 }
 
 /** Bead id → the agents on it, as the agents panel's task pills map them. */
@@ -133,8 +134,14 @@ export function syncButton(p: Project) {
 const copies = new Map<string, BdCopy | null>();
 const copyHeard = new Map<string, number>();
 const copyAsking = new Set<string>();
-/** When the host last pressed Got it: an answer asked for before that would list again what it cleared. */
-const copySeen = new Map<string, number>();
+const answers = copyAnswers();
+
+/** A task, epic or memory the note names, as its pill; its id alone while this Mac can't tell which it is. */
+function copyRef(p: Project, ref: CopyRef): HTMLElement | string {
+  const isMemory = !!ref.either && savedMemory(p.id, ref.id)?.key === ref.id;
+  const kind = refKind(ref, !!chat.beadMarks.get(p.id)?.has(ref.id), isMemory);
+  return kind === "task" ? beadChip(ref.id, p.id) : kind === "memory" ? memoryChip(ref.id, p.id) : ref.id;
+}
 
 /** What the host should know about this Mac's bd copy of a moved project. Opening the Board brings
  *  the copy up to date first, then again 30 seconds after each answer, one ask at a time. */
@@ -142,10 +149,10 @@ function copyNote(p: Project): HTMLElement | null {
   if (isGuestIn(p.id)) return null;
   if (!copyAsking.has(p.id) && Date.now() - (copyHeard.get(p.id) ?? 0) > 30_000) {
     copyAsking.add(p.id);
-    const asked = Date.now();
+    const current = answers.asked(p.id);
     call<BdCopy | null>("bd_mirror_now", { id: p.id })
       .then((c) => {
-        if (asked < (copySeen.get(p.id) ?? 0)) return;
+        if (!current()) return;
         copies.set(p.id, c);
         if (state.selected === p.id) render();
       })
@@ -160,16 +167,15 @@ function copyNote(p: Project): HTMLElement | null {
   const shown = copy?.put_back ?? [];
   const seen = shown.length
     ? button("Got it", async () => {
-        copySeen.set(p.id, Date.now());
         try {
-          copies.set(p.id, await call<BdCopy>("bd_mirror_seen", { id: p.id, ids: shown }));
+          copies.set(p.id, await answers.seen(p.id, call<BdCopy>("bd_mirror_seen", { id: p.id, ids: shown })));
         } catch (e) {
           showNotice((e as UiError).message);
         }
         render();
       }, "btn bd-copy-seen")
     : null;
-  return h("div", { class: "notice bd-copy" }, ...lines.map((l) => h("p", {}, l)), seen);
+  return h("div", { class: "notice bd-copy" }, ...lines.map((l) => h("p", {}, ...l.map((part) => (typeof part === "string" ? part : copyRef(p, part))))), seen);
 }
 
 /** Mockup C's board (epic strip, four lanes, card drawer) under the shared toolbar. */
