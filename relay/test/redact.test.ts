@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import corpus from "../../test-fixtures/stream-redaction.json";
 import golden from "../../test-fixtures/redaction-golden.json";
-import { type Level, type People, letter, parseIpv6, placeholder, redact, spans } from "../src/redact";
+import { type Level, type People, letter, placeholder, redact, spans } from "../src/redact";
 
 // The same people the Mac's corpus test uses (src-tauri/src/redact.rs).
 const people: People = {
@@ -104,24 +104,67 @@ describe("redact", () => {
     );
   });
 
+  it("gives spans in UTF-16 offsets, as JavaScript indexes a string", () => {
+    expect(spans("\u{1F600} dana@example.com", "full", people)).toEqual([{ start: 3, end: 19, kind: "email" }]);
+  });
+
   it("changes nothing at none", () => {
     const text = "Mail dana@example.com with ghp_ABCDEFGHIJKLMNOPQRSTUVWX";
     expect(redact(text, "none", people)).toBe(text);
   });
 });
 
-describe("parseIpv6", () => {
-  it("reads addresses as Rust's Ipv6Addr does", () => {
-    expect(parseIpv6("::1")).toEqual([0, 0, 0, 0, 0, 0, 0, 1]);
-    expect(parseIpv6("fe80::1ff:fe23:4567:890a")).toEqual([0xfe80, 0, 0, 0, 0x1ff, 0xfe23, 0x4567, 0x890a]);
-    expect(parseIpv6("::ffff:10.1.2.3")).toEqual([0, 0, 0, 0, 0, 0xffff, 0x0a01, 0x0203]);
-    expect(parseIpv6("1:2:3:4:5:6:7::")).toEqual([1, 2, 3, 4, 5, 6, 7, 0]);
-    expect(parseIpv6("1:2:3:4:5:6:7:8")).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+describe("hostile text", () => {
+  // Each of these took the earlier TypeScript port of the regexes minutes or seconds at 16 KB
+  // ("key" repeated: 575 s), because a backtracking engine retried every start. Rust's engine is
+  // linear, so 64 KB of any of them takes milliseconds.
+  const shapes: [string, string][] = [
+    ["key", "key"],
+    ["token_", "token_"],
+    ["letters", "a"],
+    ["a.", "a."],
+    ["a-", "a-"],
+    ["a+", "a+"],
+    ["digits", "1"],
+    ["1-", "1-"],
+    ["1.", "1."],
+    ["A_", "A_"],
+    ["1.2.", "1.2."],
+    ["sk-", "sk-"],
+    ["eyJ.", "eyJ."],
+    ["ghp_", "ghp_"],
+    ["AKIA", "AKIA"],
+    ["0x", "0x"],
+  ];
+
+  it.each(shapes)("redacts 64 KB of %s in linear time", (_name, unit) => {
+    const text = unit.repeat(Math.ceil(65_536 / unit.length));
+    const started = performance.now();
+    redact(text, "full", people);
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 
-  it("refuses what Rust's Ipv6Addr refuses", () => {
-    for (const bad of ["1.2.3.4::", "1:2:3:4:5:6:7:8::", "12345::", "::ffff:01.2.3.4", ":::", "1::2::3", "", "::g"]) {
-      expect(parseIpv6(bad), bad).toBeNull();
-    }
+  it("redacts 64 KB of upper-case letters ending in = in linear time", () => {
+    const started = performance.now();
+    redact("A".repeat(65_536) + "=", "full", people);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+});
+
+describe("people", () => {
+  it("hides names from a list of 8,000 people without throwing", () => {
+    const names = Array.from({ length: 8_000 }, (_, i) => `Person${i} Surname${i}`);
+    expect(redact("ask Person42 Surname42 and Person7999 Surname7999 today", "full", { host: null, names, agents: [] })).toBe(
+      "ask \uE000n20\uE001 and \uE000n24\uE001 today",
+    );
+  });
+
+  it("reads a null host as no host", () => {
+    expect(redact("ask Dana Example", "full", { host: null, names: ["Dana Example"], agents: [] })).toBe("ask \uE000n12\uE001");
+  });
+
+  it("throws on a level it doesn't know, and works again after", () => {
+    expect(() => redact("x", "most" as Level, people)).toThrow(/unknown level/);
+    expect(redact("Mail dana@example.com", "full", people)).toBe("Mail \uE000e16\uE001");
   });
 });

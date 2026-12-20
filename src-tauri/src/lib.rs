@@ -63,6 +63,7 @@ mod local_web;
 pub mod machines;
 mod memory_credits;
 pub mod memory_store;
+mod mention;
 pub mod moment_noise;
 pub mod nearby;
 pub mod node_local;

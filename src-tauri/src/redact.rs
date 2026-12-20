@@ -604,7 +604,7 @@ fn name_forms(people: &People) -> Vec<String> {
             forms.push(first.to_string());
         }
         // How the thread writes them as an @mention: "Zoë Smith" is `zoe-smith` and `zoe`.
-        forms.extend(crate::control::handles(name));
+        forms.extend(crate::mention::handles(name));
     }
     forms.retain(|f| {
         f.chars().any(char::is_alphanumeric) && !people.is_agent(f) && !people.is_host(f)
@@ -808,8 +808,8 @@ mod tests {
         "not addresses: 999.1.2.3, 300.0.0.1 and http://256.1.1.1/x",
     ];
 
-    /// Each sample the server's redactor (`relay/src/redact.ts`) must answer
-    /// exactly as this one does, with its level.
+    /// Each sample the server's redactor (this module built to WebAssembly,
+    /// `relay/redact-wasm`) must answer exactly as it does here, with its level.
     fn golden_samples() -> Vec<(String, Level)> {
         let corpus: Value =
             serde_json::from_str(include_str!("../../test-fixtures/stream-redaction.json"))
@@ -872,9 +872,10 @@ mod tests {
         .replace('_', "\\u005f")
     }
 
-    /// The server redacts streams with its own port of this module, held to it
-    /// by this file. Run with `YOKE_WRITE_GOLDEN=1` to write it after changing
-    /// the rules here; the relay's tests then fail until `redact.ts` matches.
+    /// The server redacts streams with this module built to WebAssembly; the
+    /// relay's tests check that build against this file, so a difference
+    /// between the native and WebAssembly builds fails them. Run with
+    /// `YOKE_WRITE_GOLDEN=1` to write it after changing the rules here.
     #[test]
     fn golden_file_is_current() {
         let path = concat!(
@@ -889,7 +890,7 @@ mod tests {
         assert!(
             have == want,
             "test-fixtures/redaction-golden.json is stale: run this test with YOKE_WRITE_GOLDEN=1 \
-             and make relay/src/redact.ts match"
+             (the relay's tests check its WebAssembly build against it)"
         );
         // The file parses back to what was written, escapes and all.
         let parsed: Value = serde_json::from_str(&have).unwrap();

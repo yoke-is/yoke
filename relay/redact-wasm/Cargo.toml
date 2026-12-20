@@ -1,0 +1,30 @@
+# The Mac's redactor (src-tauri/src/redact.rs), built to WebAssembly for the relay's Worker, so a
+# live stream is redacted on the server by the same code, with the same linear-time regex engine.
+# `npm run build:redact` in relay/ builds it to relay/src/redact.wasm.
+[package]
+name = "yoke-redact-wasm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# The versions src-tauri/Cargo.lock has, so both sides run the same matcher.
+regex = "=1.13.2"
+regex-syntax = "=0.8.12"
+unicode-normalization = "=0.1.26"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Not part of any workspace above it.
+[workspace]

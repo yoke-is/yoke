@@ -70,7 +70,7 @@ const server :Workerd.Worker = (
   compatibilityDate = "2026-12-01",
   modules = [
     (name = "index.js", esModule = embed "bundle/index.js"),
-    ${files.map((f) => `(name = ${text(`./${f}`)}, text = embed ${text(`bundle/${f}`)}),`).join("\n    ")}
+    ${files.map((f) => `(name = ${text(`./${f}`)}, ${f.endsWith(".wasm") ? "wasm" : "text"} = embed ${text(`bundle/${f}`)}),`).join("\n    ")}
   ],
   bindings = [
     ${Object.entries(classes).map(([name, c]) => `(name = "${name}", durableObjectNamespace = "${c}"),`).join("\n    ")}

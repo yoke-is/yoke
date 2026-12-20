@@ -45,3 +45,6 @@ src-tauri-ios/gen/
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# The relay's redactor, built from src-tauri/src/redact.rs (relay/redact-wasm)
+relay/src/redact.wasm
