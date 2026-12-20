@@ -674,7 +674,7 @@ const RECEIPTS: &str = "receipts=\"$root/receipts\"";
 /// `.opening` marker first, then `kitchen status` from the folder once the open returns.
 fn open_with_receipt(target: &Target, attempt: &str, resume: bool) -> String {
     format!(
-        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nnowait=\nkitchen open --help 2>/dev/null | grep -q -- --no-wait && nowait=--no-wait\nkitchen open --detach $nowait {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nexit $opened",
+        "trap '' HUP\n{RECEIPTS}\nr=\"$receipts/\"{a}\nmkdir -p \"$receipts\" || exit 1\nfind \"$receipts\" -type f -mtime +30 -exec rm -f {{}} + 2>/dev/null\n: > \"$r.opening\" || exit 1\ncd {f} || exit 1\nnowait=\nkitchen open --help </dev/null 2>/dev/null | grep -q -- --no-wait && nowait=--no-wait\nkitchen open --detach $nowait {resume} </dev/null\nopened=$?\nkitchen status </dev/null > \"$r.tmp\" 2>/dev/null || : > \"$r.tmp\"\nmv -f \"$r.tmp\" \"$r\"\nexit $opened",
         a = sh_quote(attempt),
         f = sh_quote(&target.folder),
         resume = if resume { "--resume" } else { "" }
@@ -860,10 +860,17 @@ fn wait_for_engine(
     Err(failed("The new supervisor hasn't confirmed it is running."))
 }
 
-/// How many times, a second apart, setup reads whether a new supervisor takes tickets: long
-/// enough for Claude Code to update itself on its first launch on a Mac, which can outlast the
-/// half minute the swarm engine itself would wait.
-const SUPERVISOR_TRIES: usize = 180;
+/// How long setup waits for a new supervisor to take tickets: long enough for Claude Code to
+/// update itself on its first launch on a Mac, which can outlast the half minute the swarm engine
+/// itself would wait.
+const SUPERVISOR_WAIT: Duration = Duration::from_secs(180);
+fn supervisor_wait() -> Duration {
+    if cfg!(test) {
+        Duration::from_secs(3)
+    } else {
+        SUPERVISOR_WAIT
+    }
+}
 
 /// Waits until the folder's supervisor (the swarm's `sous`) is ready to take tickets. A read that
 /// fails counts as not ready yet. A kitchen too old to say whether its sous is ready also opened
@@ -872,9 +879,10 @@ fn wait_for_supervisor(
     mut status: impl FnMut() -> Result<String>,
     cancelled: impl Fn() -> bool,
     pause: Duration,
-    tries: usize,
+    wait: Duration,
 ) -> Result<()> {
-    for _ in 0..tries {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
         if cancelled() {
             return Err(failed("Worker setup stopped."));
         }
@@ -887,6 +895,12 @@ fn wait_for_supervisor(
         });
         if ready == Some(true) {
             return Ok(());
+        }
+        if cancelled() {
+            return Err(failed("Worker setup stopped."));
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
         }
         std::thread::sleep(pause);
     }
@@ -1292,11 +1306,12 @@ pub fn act(
                     || stop.is_stopped() || cancel.load(Ordering::SeqCst),
                     Duration::from_millis(500),
                 )?;
+                let cancelled = || stop.is_stopped() || cancel.load(Ordering::SeqCst);
                 wait_for_supervisor(
-                    || b.kitchen_call(&target.host, &engine.id, &["status"]),
-                    || stop.is_stopped() || cancel.load(Ordering::SeqCst),
+                    || b.kitchen_call_until(&target.host, &engine.id, &["status"], &cancelled),
+                    cancelled,
                     Duration::from_secs(1),
-                    SUPERVISOR_TRIES,
+                    supervisor_wait(),
                 )?;
                 engine
             } else {
@@ -1750,12 +1765,18 @@ mod tests {
         let body = open_with_receipt(&target(), "attempt-1", false);
         assert!(body.contains("grep -q -- --no-wait && nowait=--no-wait"));
         assert!(body.contains("kitchen open --detach $nowait  </dev/null"));
-        const { assert!(SUPERVISOR_TRIES >= 120) };
+        const { assert!(SUPERVISOR_WAIT.as_secs() >= 120) };
     }
     #[test]
     fn a_kitchen_that_doesnt_say_whether_its_sous_is_ready_counts_it_ready() {
         let old = r#"{"agents":[{"name":"sous","role":"sous","state":"idle"}]}"#;
-        wait_for_supervisor(|| Ok(old.to_string()), || false, Duration::ZERO, 1).unwrap();
+        wait_for_supervisor(
+            || Ok(old.to_string()),
+            || false,
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .unwrap();
     }
     #[test]
     fn setup_waits_through_a_slow_first_launch_until_the_supervisor_is_ready() {
@@ -1775,14 +1796,20 @@ mod tests {
             },
             || false,
             Duration::ZERO,
-            10,
+            Duration::from_secs(5),
         )
         .unwrap();
         assert_eq!(reads, 5);
     }
     #[test]
     fn a_supervisor_that_never_gets_ready_fails_start() {
-        let err = wait_for_supervisor(|| sous(false), || false, Duration::ZERO, 3).unwrap_err();
+        let err = wait_for_supervisor(
+            || sous(false),
+            || false,
+            Duration::from_millis(1),
+            Duration::from_millis(30),
+        )
+        .unwrap_err();
         assert!(err
             .to_string()
             .contains("The swarm supervisor couldn't start"));
@@ -1797,7 +1824,7 @@ mod tests {
             },
             || true,
             Duration::ZERO,
-            3,
+            Duration::from_secs(5),
         )
         .unwrap_err();
         assert!(err.to_string().contains("Worker setup stopped."));
@@ -3010,8 +3037,15 @@ printf '%s\n' "$!" > "$1/helper""#,
     #[test]
     fn fake_mac_starts_its_own_supervisor_and_undo_or_failed_start_suspends_only_that_engine() {
         use std::os::unix::fs::PermissionsExt;
-        for mode in ["ready", "blocked", "blocked_disconnect", "stopped"] {
+        for mode in [
+            "ready",
+            "blocked",
+            "blocked_disconnect",
+            "stopped",
+            "never_ready",
+        ] {
             let blocked = mode.starts_with("blocked");
+            let sous_ready = mode != "never_ready";
             let crate::bridge::tests::Rig { dir, bridge } = crate::bridge::tests::Rig::new();
             let folder = dir.path().join("project");
             std::fs::create_dir(&folder).unwrap();
@@ -3029,8 +3063,8 @@ printf '%s\n' "$!" > "$1/helper""#,
             let suspended = kitchens.replace("\"running\":true", "\"running\":false");
             let other = serde_json::json!({"kitchens":[{"id":"other","name":"other","cwd":"/untouched","running":true}]}).to_string();
             let state = if blocked { "blocked" } else { "idle" };
-            let status = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude"},{"name":target.cook(),"role":"eng","state":state,"backend":"codex"}]}).to_string();
-            let empty = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","backend":"claude"}]}).to_string();
+            let status = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","ready":sous_ready,"backend":"claude"},{"name":target.cook(),"role":"eng","state":state,"backend":"codex"}]}).to_string();
+            let empty = serde_json::json!({"kitchen_id":"new","agents":[{"name":"sous","role":"sous","state":"idle","ready":sous_ready,"backend":"claude"}]}).to_string();
             let body = format!(
                 r#"#!/bin/sh
 id=''
@@ -3039,7 +3073,7 @@ printf '%s %s\n' "$1" "$id" >> {log}
 [ "$id" != other ] || exit 99
 case "$1" in
 ls) if [ -f {engine} ]; then printf '%s\n' {kitchens}; elif [ -f {registered} ]; then printf '%s\n' {suspended}; else printf '%s\n' {other}; fi ;;
-open) touch {registered} {engine}; {open_pause} ;;
+open) [ "$2" != --help ] || {{ echo '      --no-wait  return once the sous starts'; exit 0; }}; printf 'open-args %s\n' "$*" >> {log}; touch {registered} {engine}; {open_pause} ;;
 status) [ -f {engine} ] || exit 44; if [ -f {cook} ]; then printf '%s\n' {status}; else printf '%s\n' {empty}; fi ;;
 hire) touch {cook} ;;
 clock-out) rm -f {cook} ;;
@@ -3113,8 +3147,15 @@ esac
                     "Stop was pressed before the fake engine started"
                 );
             }
-            if blocked || mode == "stopped" {
+            if blocked || mode == "stopped" || mode == "never_ready" {
                 assert!(result.is_err());
+                if mode == "never_ready" {
+                    assert!(result
+                        .as_ref()
+                        .unwrap_err()
+                        .to_string()
+                        .contains("The swarm supervisor couldn't start"));
+                }
                 assert!(
                     !engine.exists(),
                     "failed setup must suspend its newly created supervisor"
@@ -3178,6 +3219,11 @@ esac
                 }
             } else {
                 assert_eq!(result.unwrap().phase, "running");
+                let actions = std::fs::read_to_string(&log).unwrap();
+                assert!(
+                    actions.contains("open-args open --detach --no-wait"),
+                    "{actions}"
+                );
                 assert!(engine.exists());
                 assert!(load(&b).unwrap()[0].created_engine);
                 act(Arc::clone(&b), stop, target, Action::Disconnect).unwrap();
