@@ -4,7 +4,7 @@ import { remoteProblem } from "../remoteStatus";
 import { remoteProblemNote } from "./remoteProblem";
 import { agents, autoRetire, clearFrontDesk, ensureBrief, keepAgent, renameAgent, renameConcierge, retireAgent } from "../agents";
 import { clockKey, retireText, retiresIn } from "../autoRetire";
-import { agentName, agentTone, guestWorkingLine, hasWork, heldDetails, heldLine, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
+import { agentName, guestWorkingLine, hasWork, heldDetails, heldLine, heldTone, kindOf, leadingBead, retireQuestion, rowTask, stateWord, taskBead, workingLine } from "../agentLogic";
 import { beadTitle, chat, ensureBeadIds, loadBeadIds } from "../chat";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
@@ -30,6 +30,7 @@ import { nodeAgents } from "./nodeAgents";
 import { liveCook, openLive } from "./liveView";
 import { trashButton } from "./trash";
 import { markColor } from "./agentColor";
+import { atTip } from "../agentPrompts";
 import type { LightColor } from "../agentLogic";
 import { limitedChannel } from "./channelsPanel";
 import { openAutonomy, openInstructions, openSessionSetup } from "./dialogs";
@@ -248,11 +249,12 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const selectMac = () => { if (remote && state.selected !== p.id) select(p.id); };
   const preview = !watchable || !opened ? null : agentPreview(p.id, a.name);
   const previewing = !!preview && previewOf(p.id, a.name).length > 0;
-  const held = heldLine(a);
+  const tip = atTip(p, a.name);
+  const held = heldLine(a, tip);
   const line = held || (previewing ? "" : doing);
   const open = liveCook();
   const watching = open?.project === p.id && open.cook === a.name;
-  const details = heldDetails(a);
+  const details = heldDetails(a, tip);
   const now = line ? h("span", { class: "now", ...(details ? { title: details } : {}) }, line) : null;
   // Nothing else to show: a quiet hint keeps the live view one click away.
   const hint = preview && !now && !previewing ? h("span", { class: "hint" }, previewFailing(p.id, a.name) ? "Can't read the screen" : "Show the live screen") : null;
@@ -269,7 +271,7 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, guest);
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
   const autonomy = opened && a.autonomy ? h("span", { class: "agent-autonomy" }, autonomyLine(a.autonomy)) : null;
-  const tone = agentTone(a);
+  const tone = heldTone(a, tip);
   // A closed researcher's name already says its role.
   const roleLine = (opened ? [r.role, model] : closedPill || keepsName ? [] : [r.role]).filter(Boolean).join(" · ");
   // A closed row on a task is its mark, arrow and pill alone: the mark's colour says its state.

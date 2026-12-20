@@ -61,6 +61,20 @@ it("keeps the live view one press away for the host", async () => {
   expect(openLive).toHaveBeenCalledWith(project, "Atlas");
 });
 
+it("says an agent held only at an optional tip is at a tip, as the Agents panel does, not that it needs you", async () => {
+  await setUp();
+  app.state.status.set("p", { kitchen_id: "k", agents: [{ ...atlas, blocked: { reason: "Claude blocked, needs approval: Bash" } }] });
+  const { prompts } = await import("../agentPrompts");
+  prompts.open.set("p", [{ id: "t1", project: "p", agent: "Atlas", optional: true } as never]);
+  const { agentPanel, openAgentPanel } = await import("./agentPanel");
+  openAgentPanel(project as never, "Atlas");
+  try {
+    expect(agentPanel(project as never)!.querySelector(".agent-panel-held")?.textContent).toBe("At an optional tip");
+  } finally {
+    prompts.open.delete("p");
+  }
+});
+
 it("says so when the agent has left the roster", async () => {
   await setUp();
   const { agentPanel, openAgentPanel } = await import("./agentPanel");
