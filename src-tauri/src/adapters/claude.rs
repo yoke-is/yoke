@@ -244,6 +244,11 @@ fn login_status(mut command: Command, timeout: Duration) -> Result<(), String> {
     let mut stdout = Vec::new();
     output.rewind().map_err(|e| e.to_string())?;
     output.read_to_end(&mut stdout).map_err(|e| e.to_string())?;
+    // Nothing written: it was killed or gave up before answering, which says nothing about the
+    // sign-in, so it isn't reported as an answer Yoke couldn't read.
+    if stdout.iter().all(u8::is_ascii_whitespace) {
+        return Err("Claude Code's sign-in check stopped before it answered.".into());
+    }
     let v: Value = serde_json::from_slice(&stdout)
         .map_err(|_| "Can't read Claude Code's sign-in status.".to_string())?;
     if !status.success() || v["loggedIn"] != true {
@@ -344,6 +349,30 @@ mod tests {
         assert!(login_status(fake(r#"{"loggedIn": true}"#), Duration::from_secs(5)).is_ok());
         let e = login_status(fake(r#"{"loggedIn": false}"#), Duration::from_secs(5));
         assert_eq!(e.unwrap_err(), "Claude Code isn't signed in on this Mac.");
+    }
+
+    #[test]
+    fn a_sign_in_check_that_ends_without_answering_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let fake = |body: &str| {
+            let p = d.path().join("claude");
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut c = Command::new(&p);
+            c.env("PATH", "/usr/bin:/bin");
+            c
+        };
+        let stopped = "Claude Code's sign-in check stopped before it answered.";
+        // Killed partway, as a check another process ends, or one whose shell can't fork, does.
+        let e = login_status(fake("kill -9 $$"), Duration::from_secs(5));
+        assert_eq!(e.unwrap_err(), stopped);
+        // Exited with nothing written.
+        let e = login_status(fake("exit 0"), Duration::from_secs(5));
+        assert_eq!(e.unwrap_err(), stopped);
+        // An answer that isn't Claude Code's JSON is still a different failure.
+        let e = login_status(fake("echo not json"), Duration::from_secs(5));
+        assert_eq!(e.unwrap_err(), "Can't read Claude Code's sign-in status.");
     }
 
     /// Run with `cargo-slot.sh test --lib -- --ignored the_agent_runs_in`.
