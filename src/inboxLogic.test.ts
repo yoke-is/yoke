@@ -100,6 +100,23 @@ describe("inboxOf", () => {
     expect(inbox.answer.map((i) => [i.key, i.text, i.fresh ?? false])).toEqual([["t", ask("Prod or staging?"), true]]);
   });
 
+  it("a reviewer's follow-up to a reply is listed as that reply when it asks, and not at all when it drops the question", () => {
+    const shown: ChatEvent = { type: "reply", id: "m", at: 2, file: "m.md", seq: null, is_final: true, text: ask("_Shown before review._\n\nWhich account should I bill?") };
+    const followUp = (text: string): ChatEvent => ({ type: "reply", id: "m", at: 3, file: "m.2.md", seq: null, is_final: true, text });
+    const sent: ChatEvent = { type: "sent", id: "m", at: 1, text: "Bill it", to: "p", label: "AD" };
+    const reworded = [sent, shown, followUp(ask("_Reviewer edit: names the plan_\n\nWhich plan should I bill?\n\n<!-- yoke:reviews m.md -->"))];
+    const listed = inboxOf([project("p")], new Map([["p", reworded]]), HOST, ["DROdio"], { p: { k: "", n: 0 } });
+    expect(listed.answer.map((i) => [i.key, i.text])).toEqual([["m", ask("Which plan should I bill?")]]);
+    const dropped = [sent, shown, followUp("_Reviewer edit: no question_\n\nBilled the team.\n\n<!-- yoke:reviews m.md -->")];
+    expect(inboxOf([project("p")], new Map([["p", dropped]]), HOST, ["DROdio"], { p: { k: "", n: 0 } }).answer).toEqual([]);
+  });
+
+  it("a question seen before stays seen when a second copy of its reply file comes after the cursor", () => {
+    const question: ChatEvent = { type: "posted", id: "q", at: 1, file: "q.md", text: ask("Prod or staging?") };
+    const inbox = inboxOf([project("p")], new Map([["p", [question, { ...question, at: 2 }]]]), HOST, ["DROdio"], { p: { k: "gone", n: 1 } });
+    expect(inbox.answer.map((i) => [i.key, i.fresh ?? false])).toEqual([["q", false]]);
+  });
+
   it("an answered question leaves; your own messages never count as mentions", () => {
     const answered: ChatEvent[] = [...events, { type: "sent", id: "s4", at: 60, text: "Yes, deploy. @DROdio note to self", to: "p", label: "AD" }];
     const inbox = inboxOf([project("p")], new Map([["p", answered]]), HOST, ["DROdio"], after(0));

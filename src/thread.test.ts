@@ -900,6 +900,10 @@ describe("messages that wait on the person's answer", () => {
     const early = [deploying, post("r", 2, "<!-- yoke:resolved msg-t -->\nWent with staging."), { ...correction, at: 3 }];
     expect(settledAsks(early)).toEqual(new Map([["posted|t", "r"]]));
     expect(waiting(early)).toEqual([]);
+    // A correction that asks after the person wrote still waits: they haven't answered it.
+    expect(waiting([deploying, { type: "sent", id: "x", at: 2, text: "thanks", to: "p", label: "Concierge" }, { ...correction, at: 3 }])).toEqual([["posted|t", `${NEEDS_ANSWER_MARKER}\nProd or staging?`]]);
+    // A follow-up recorded ahead of the reply it corrects still waits as that reply.
+    expect(waiting([sent("m", 1), { ...stillAsks, at: 2 }, { ...shownAsk, at: 3 }])).toEqual([["reply|m|m.md", `${NEEDS_ANSWER_MARKER}\nWhich plan should I bill?`]]);
   });
 
   it("marks a question in the second of two bot lines sent the same moment", () => {

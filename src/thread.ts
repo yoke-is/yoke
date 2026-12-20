@@ -716,22 +716,29 @@ export function pickupDoubted(events: ChatEvent[], id: string): boolean {
  * up, or the viewer writes to its agent again. An agent's question also closes once that agent's
  * later final word marks it settled with `<!-- yoke:resolved msg-<id> -->`. A reviewer's edit waits
  * as the reply it corrects, where the chat draws it, and asks as the edit reads: one question, given
- * back as a copy with the corrected words, that a mark naming either one settles.
+ * back as a copy with the corrected words, that a mark naming either one settles. It is open when
+ * the viewer hasn't written since the reply or since the edit.
  */
 export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): ChatEvent[] {
-  const asks: ChatEvent[] = [];
+  return waitingAsksAt(events, viewer, reachable).map((w) => w.ask);
+}
+
+/** `waitingAsks`, each with the index in `events` of the event the chat draws it as. */
+export function waitingAsksAt(events: ChatEvent[], viewer: Author, reachable: ReadonlySet<string>): { ask: ChatEvent; at: number }[] {
+  const asks: { ask: ChatEvent; at: number }[] = [];
   const answeredAgents = new Set<string>();
   const movedOn = new Set<string>();
   const resolved = new Set<string>();
   const recipients = recipientsOf(events);
   const drawn = drawnReplies(events);
-  // Where each drawn reply first stands: a reviewer's edit and a second copy of a reply file are
-  // drawn there, so only that event can wait, and the ids of the others can settle it.
-  const drawnAt = new Map<string, number>();
-  drawn.forEach((d, i) => {
-    if (d && !drawnAt.has(d.key)) drawnAt.set(d.key, i);
-  });
+  const places = drawnPlaces(events);
+  // Only the event a reply is drawn at can wait; the ids of the edits and copies drawn with it can
+  // settle it too.
   const foldedIds = new Map<string, Set<string>>();
+  places.forEach((d, i) => {
+    if (d.place !== i) foldedIds.set(d.key, (foldedIds.get(d.key) ?? new Set()).add(events[i].id));
+  });
+  const openEdits = new Set<string>();
   let wrote = false;
   let wroteToNoAgent = false;
   for (let i = events.length - 1; i >= 0; i--) {
@@ -753,13 +760,13 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
     const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
     const asker = finalWordBy(recipients, e);
     const at = drawn[i];
-    const folded = at !== undefined && drawnAt.get(at.key) !== i;
-    if (folded) foldedIds.set(at.key, (foldedIds.get(at.key) ?? new Set()).add(e.id));
+    const { key, place, edit } = places[i];
+    if (place !== i && edit && open) openEdits.add(key);
     // Asks as the chat draws it, after any reviewer's edit; settled as settledAsks reads it.
-    const asked = !folded && "text" in e && needsAnswer(at?.text ?? e.text);
-    const ids = [at?.id ?? e.id, ...(at ? (foldedIds.get(at.key) ?? []) : [])];
-    if (open && asked && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
-      asks.push(at && "text" in e && at.text !== e.text ? { ...e, text: at.text } : e);
+    const asked = place === i && "text" in e && needsAnswer(at?.text ?? e.text);
+    const ids = [at?.id ?? e.id, ...(foldedIds.get(key) ?? [])];
+    if ((open || openEdits.has(key)) && asked && !moot() && !(asker !== undefined && ids.some((id) => resolved.has(`${asker}\0${id}`)))) {
+      asks.push({ ask: at && "text" in e && at.text !== e.text ? { ...e, text: at.text } : e, at: i });
     }
     if (asker !== undefined && "text" in e) {
       for (const line of markerLines(e.text)) {
@@ -856,11 +863,21 @@ function drawnReplies(events: ChatEvent[]): (Drawn | undefined)[] {
   return drawn;
 }
 
-/** For each event, the key of the reply the chat draws it as (a reviewer's edit as the reply it
- *  corrects), else its own `eventKey`. */
-export function drawnKeys(events: ChatEvent[]): string[] {
+/** For each event, the key of the reply the chat draws it as, else its own `eventKey`; `place`, the
+ *  index of the event drawn there (the reply's own first copy, else the first event with the key);
+ *  and `edit`, that it is a reviewer's edit drawn in place of another reply. */
+export function drawnPlaces(events: ChatEvent[]): { key: string; place: number; edit: boolean }[] {
   const drawn = drawnReplies(events);
-  return events.map((e, i) => drawn[i]?.key ?? eventKey(e));
+  const keys = events.map((e, i) => drawn[i]?.key ?? eventKey(e));
+  const edits = events.map((e, i) => keys[i] !== eventKey(e));
+  const place = new Map<string, number>();
+  keys.forEach((k, i) => {
+    if (!edits[i] && !place.has(k)) place.set(k, i);
+  });
+  keys.forEach((k, i) => {
+    if (!place.has(k)) place.set(k, i);
+  });
+  return keys.map((k, i) => ({ key: k, place: place.get(k)!, edit: edits[i] && place.get(k) !== i }));
 }
 
 /** Who said `e`, when it is an agent's or bot's final word to people: a final answer (to a message

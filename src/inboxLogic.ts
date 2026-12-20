@@ -3,7 +3,7 @@
  *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
  *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
-import { drawnKeys, eventKey, isQuiet, isRoomConversation, waitingAsks, type Author, type ChatEvent } from "./thread";
+import { drawnPlaces, eventKey, isQuiet, isRoomConversation, waitingAsksAt, type Author, type ChatEvent } from "./thread";
 
 export interface InboxItem {
   project: string;
@@ -169,18 +169,14 @@ export function inboxOf(
     const asker = (e: ChatEvent): string | undefined =>
       e.type === "agent_chat" ? e.from.name : e.type === "reply" ? cookOf.get(e.id) : e.type === "bot" ? e.alias : undefined;
     const from = p.id in read ? firstNew(events, read[p.id]) : events.length;
-    // By the reply as drawn: a question a reviewer's edit asks is new once the edit is.
-    const drawn = drawnKeys(events);
-    const unseen = new Set(drawn.slice(from));
-    // A question a reviewer's edit rewords comes back as a copy, with the words the chat draws.
-    const indexOf = (e: ChatEvent) => {
-      const i = events.indexOf(e);
-      return i >= 0 ? i : events.findIndex((x) => eventKey(x) === eventKey(e));
-    };
-    for (const e of waitingAsks(events, viewer, p.reachable)) {
+    // By the reply the chat draws: a reviewer's edit after the cursor makes it new, a second copy
+    // of a reply file doesn't.
+    const places = drawnPlaces(events);
+    const unseen = new Set(places.flatMap((d, i) => (i >= from && (d.place === i || d.edit) ? [d.key] : [])));
+    for (const { ask: e, at } of waitingAsksAt(events, viewer, p.reachable)) {
       if (!("text" in e)) continue;
       const by = asker(e);
-      add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(drawn[indexOf(e)]) ? { fresh: true as const } : {}) });
+      add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(places[at].key) ? { fresh: true as const } : {}) });
     }
     if (!(p.id in read)) continue;
     // Newest first, so of several answers to one message the latest is the one listed.
