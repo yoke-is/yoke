@@ -1,4 +1,5 @@
 import { agentRequestControls } from "./agentRequestControls";
+import { heldAgo } from "../heldLogic";
 import { readingCard, readingMarker, type BeadFacts } from "../readingLogic";
 import { readingAnswers, readingCard as readingCardView } from "./readingCard";
 import { answersIn, readingsVersion } from "../readings";
@@ -1295,6 +1296,9 @@ function sendProblem(p: Project): HTMLElement | null {
 export function tickClocks() {
   for (const el of document.querySelectorAll<HTMLElement>("[data-since]")) {
     el.textContent = elapsed(Date.now() - Number(el.dataset.since));
+  }
+  for (const el of document.querySelectorAll<HTMLElement>("[data-held-at]")) {
+    el.textContent = heldAgo(Number(el.dataset.heldAt));
   }
   for (const el of document.querySelectorAll<HTMLElement>("[data-retires-at]")) {
     const left = Math.max(0, Number(el.dataset.retiresAt) - Date.now());
