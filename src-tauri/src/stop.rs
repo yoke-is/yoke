@@ -1056,6 +1056,7 @@ impl Stop {
 /// "Everything is stopped. Resume to …". Every command is in this list or in
 /// `SAFE_WHILE_STOPPED`, so a new one can't slip past the stop unclassified.
 pub const REFUSED: &[(&str, &str)] = &[
+    ("bd_mirror_now", "bring the task copy up to date"),
     ("blog_connect", "connect a blog"),
     ("blog_draft", "save a blog draft"),
     ("blog_undo", "delete a blog draft"),
@@ -1239,6 +1240,8 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "node_agent_stop",
     // Reads the node's list of its agents; it starts nothing, not even the node.
     "node_agents",
+    // Clears this Mac's list of tasks the bd copy put back; it reads and sends nothing.
+    "bd_mirror_seen",
     "site_deploy_state",
     // Reads deploys.jsonl and the thumbnails beside it.
     "product_thumbnail",

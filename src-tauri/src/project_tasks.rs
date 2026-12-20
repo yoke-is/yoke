@@ -918,6 +918,25 @@ pub fn moved(folder: &Path) -> bool {
         .is_ok_and(|c| c.lines().any(|l| l.trim_end() == LOCK))
 }
 
+/// The server of `project`, whose room this Mac keeps, asked with the signed-in person's token.
+pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
+    #[derive(serde::Deserialize)]
+    struct Saved {
+        relay: String,
+        room: String,
+    }
+    let saved = crate::store::read_json::<Saved>(&crate::room::path(dir, project))
+        .ok()
+        .flatten()
+        .ok_or("This Mac doesn't keep the project's room, so Yoke can't reach its server.")?;
+    if !crate::relay::trusted(&saved.relay, &crate::relay::base()) {
+        return Err(crate::rooms::UNTRUSTED.into());
+    }
+    let token: crate::relay::Token =
+        std::sync::Arc::new(|| crate::auth::access_token().map_err(|e| e.to_string()));
+    Ok(Project::new(&saved.relay, &saved.room, token))
+}
+
 /// Saves `text` under `key` on the project server for `agent`, or forgets the memory under `key`
 /// when `text` is none. `id` names the write, so the same request sent again is run once.
 pub fn remember(
@@ -941,4 +960,4 @@ pub fn remember(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

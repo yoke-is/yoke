@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 
 /// The project server's rules for an import, its log and its tasks, in memory.
 #[derive(Default)]
-struct Fake {
+pub(crate) struct Fake {
     staged: RefCell<Vec<Value>>,
     staged_memories: RefCell<Vec<Value>>,
     /// The id of the import the batches started, which its finish must name.
@@ -22,7 +22,7 @@ struct Fake {
 }
 
 impl Fake {
-    fn change(&self, id: &str, fields: Value) {
+    pub(crate) fn change(&self, id: &str, fields: Value) {
         let mut tasks = self.tasks.borrow_mut();
         let seq = self.events.borrow().len() as u64 + 1;
         let at = match tasks.iter().position(|t| t["id"] == id) {
@@ -206,7 +206,21 @@ impl Server for Fake {
     }
 }
 
+impl Server for std::rc::Rc<Fake> {
+    fn ask(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Refusal> {
+        self.as_ref().ask(method, path, body)
+    }
+}
+
 impl Bd {
+    /// The title bd holds for task `id`.
+    pub(crate) fn title(&self, id: &str) -> String {
+        self.tasks().unwrap()[id].fields["title"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    }
+
     fn tasks(&self) -> Result<BTreeMap<String, Task>, String> {
         Ok(self.export()?.0)
     }
@@ -337,7 +351,7 @@ fn a_time_reads_as_bd_writes_it() {
 
 /// A tracker of its own in a temporary folder, or none on a machine without bd. CI installs bd
 /// and sets `CI`, so there a missing bd fails the test rather than skipping what it checks.
-fn tracker() -> Option<(tempfile::TempDir, Bd)> {
+pub(crate) fn tracker() -> Option<(tempfile::TempDir, Bd)> {
     tracker_with(&[
         &["create", "Epic", "--id", "tt-1", "-t", "epic"],
         &[

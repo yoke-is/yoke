@@ -20,6 +20,7 @@ import { focusMemory } from "./memoryView";
 import { referTo } from "./composer";
 import { noticeLine, reviewLine, unreachableBanner, unreachableProblem } from "./status";
 import { pageDeployAccess } from "./pageDeploy";
+import { copyLines, type BdCopy } from "../bdCopyLogic";
 import { secretLinkButton } from "./secretLinkButton";
 
 /** The board's own poll keeps the toolbar's blocked badge and the sidebar's status square current,
@@ -127,6 +128,38 @@ export function syncButton(p: Project) {
   return b;
 }
 
+/** This Mac's bd copy of each moved project, as its last pass left it, and when the Board last asked. */
+const copies = new Map<string, BdCopy | null>();
+const copyAsked = new Map<string, number>();
+
+/** What the host should know about this Mac's bd copy of a moved project. Opening the Board brings
+ *  the copy up to date first, at most every 30 seconds. */
+function copyNote(p: Project): HTMLElement | null {
+  if (isGuestIn(p.id)) return null;
+  if (Date.now() - (copyAsked.get(p.id) ?? 0) > 30_000) {
+    copyAsked.set(p.id, Date.now());
+    call<BdCopy | null>("bd_mirror_now", { id: p.id })
+      .then((c) => { copies.set(p.id, c); if (state.selected === p.id) render(); })
+      // Refused while everything is stopped, or the project's server is out of reach: what the
+      // last pass found still shows.
+      .catch(() => {});
+  }
+  const copy = copies.get(p.id) ?? null;
+  const lines = copyLines(copy);
+  if (!lines.length) return null;
+  const seen = copy?.put_back.length
+    ? button("Got it", async () => {
+        try {
+          copies.set(p.id, await call<BdCopy>("bd_mirror_seen", { id: p.id }));
+        } catch (e) {
+          showNotice((e as UiError).message);
+        }
+        render();
+      }, "btn bd-copy-seen")
+    : null;
+  return h("div", { class: "notice bd-copy" }, ...lines.map((l) => h("p", {}, l)), seen);
+}
+
 /** Mockup C's board (epic strip, four lanes, card drawer) under the shared toolbar. */
 export function boardView(p: Project): HTMLElement {
   const problem = unreachableProblem(p);
@@ -136,5 +169,5 @@ export function boardView(p: Project): HTMLElement {
   const tracker = isGuestIn(p.id) ? null :
     h("div", { class: "board-tracker" }, linear ? "Tasks in Linear" : p.task_tracker === "postgres" ? "Tasks in Postgres" : "Tasks in Beads",
       p.task_tracker === "postgres" ? null : button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"), syncButton(p));
-  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), reviewLine(), note, tracker, content(p));
+  return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), reviewLine(), note, copyNote(p), tracker, content(p));
 }
