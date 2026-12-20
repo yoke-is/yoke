@@ -2300,6 +2300,115 @@ fn stop_closes_the_servers_connection_and_only_resume_opens_it_again() {
     up.join().unwrap();
 }
 
+/// Pairing as the app does it, with the node asked over its socket in this process.
+struct RelayAndNode<'a> {
+    relay: crate::node_server::Live<'a>,
+    node: Mutex<Client>,
+}
+
+impl crate::node_server::Ends for RelayAndNode<'_> {
+    fn challenge(&self) -> Result<String, String> {
+        self.relay.challenge()
+    }
+    fn sign(&self, user: &str, nonce: &str) -> Result<Value, String> {
+        let params = json!({"server": self.relay.base, "user": user, "nonce": nonce});
+        let r = body(&self.node.lock().unwrap().ask("pair", "node.pair", params));
+        Ok(serde_json::from_str(r["result"].as_str().unwrap()).unwrap())
+    }
+    fn register(&self, signed: &Value, nonce: &str) -> Result<String, String> {
+        self.relay.register(signed, nonce)
+    }
+    fn saved(&self, user: &str, node: &str) -> Result<(), String> {
+        let params = json!({"server": self.relay.base, "user": user, "node": node});
+        let r = body(
+            &self
+                .node
+                .lock()
+                .unwrap()
+                .ask("paired", "node.paired", params),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        Ok(())
+    }
+}
+
+#[test]
+#[ignore = "needs the relay running on this Mac: `npm run test:node` in relay/ starts it and runs this"]
+fn the_node_works_with_the_real_relay() {
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k}: run test:node in relay/"));
+    let (base, token, room) = (
+        env("YOKE_NODE_RELAY"),
+        env("YOKE_NODE_TOKEN"),
+        env("YOKE_NODE_ROOM"),
+    );
+    assert!(base.starts_with("http://127.0.0.1:"), "only a local relay");
+    let home = tempfile::tempdir().unwrap();
+    let n = node(home.path(), Arc::default(), Timing::default());
+    n.shared.lock().node_key = super::server::KeyState::Ready(Arc::new(super::key::for_test()));
+    let ends = RelayAndNode {
+        relay: crate::node_server::Live {
+            base: &base,
+            token: &token,
+            home: home.path(),
+        },
+        node: Mutex::new(Client::connected(&n)),
+    };
+    // The host in relay/scripts/fake-clerk.mjs.
+    let id = crate::node_server::pair(&ends, "user_host").unwrap();
+    let ask = |id: &str, method: &str, params: Value| {
+        let r = body(&ends.node.lock().unwrap().ask(id, method, params));
+        assert_eq!(r["ok"], true, "{method}: {r}");
+    };
+    let online = || {
+        let macs = crate::node_server::macs(&base, &token, Some(&id)).unwrap();
+        assert_eq!(macs.len(), 1, "{macs:?}");
+        assert!(macs[0].this_mac, "{macs:?}");
+        macs[0].online
+    };
+    let say = |text: &str| {
+        ureq::post(&format!("{base}/api/projects/{room}/messages"))
+            .set("Authorization", &format!("Bearer {token}"))
+            .send_json(json!({"id": ulid::Ulid::new().to_string(), "text": text}))
+            .unwrap();
+    };
+    let kept = || -> Vec<String> {
+        fs::read_to_string(n.dir.join("projects").join(format!("{room}.jsonl")))
+            .unwrap_or_default()
+            .lines()
+            // The node may still be writing the last line.
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|e| e["kind"] == "message")
+            .map(|e| e["data"]["text"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(!online(), "paired, not yet connected");
+
+    ask("f1", "node.follow", json!({"projects": [room]}));
+    let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let up = std::thread::spawn(move || super::uplink::uplink_loop(&s, &q));
+    wait_for("the relay to list the node online", &online);
+    say("before Stop");
+    wait_for("the message", &|| kept() == ["before Stop"]);
+
+    ask("x1", "stop", json!({}));
+    wait_for("the relay to list the node offline", &|| !online());
+    say("while stopped");
+    // Longer than an idle node waits to look again.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!online(), "a stopped node stays away");
+    assert_eq!(kept(), ["before Stop"]);
+
+    ask("x2", "resume", json!({}));
+    wait_for("the relay to list the node online again", &online);
+    wait_for("what it missed", &|| {
+        kept() == ["before Stop", "while stopped"]
+    });
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
 #[test]
 fn a_server_written_into_the_pairing_file_is_never_connected_to() {
     let home = tempfile::tempdir().unwrap();

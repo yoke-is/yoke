@@ -5,7 +5,7 @@
 //
 //   node scripts/workerd-local.mjs
 //
-// fake-clerk.mjs stands in for Clerk. Nothing leaves this machine.
+// fake-clerk.mjs stands in for Clerk. Nothing leaves this machine. node-local.mjs uses the same server.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -13,6 +13,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const dir = await mkdtemp(join(tmpdir(), "yoke-workerd-"));
 const children = new Set();
@@ -41,7 +42,9 @@ async function until(what, check) {
   throw new Error(`timed out waiting for ${what}\n${log}`);
 }
 
-try {
+/** Builds the Worker and answers its address, two signed-in people, `start`, which starts it and answers
+ *  its process, and `call`, a request as one of them. Call `end` after it, even when it fails. */
+export async function localServer() {
   const bundle = spawnSync(process.execPath, [resolve("node_modules/wrangler/bin/wrangler.js"), "deploy", "--dry-run", "--env=", "--outdir", join(dir, "bundle")], { encoding: "utf8", env: { ...process.env, WRANGLER_SEND_METRICS: "false" } });
   assert.equal(bundle.status, 0, bundle.stdout + bundle.stderr);
 
@@ -92,6 +95,18 @@ const server :Workerd.Worker = (
     assert(res.ok, `${method} ${path}: ${res.status} ${answer}\n${log}`);
     return answer && JSON.parse(answer);
   };
+  return { base, host, guest, start, call };
+}
+
+/** Ends everything `localServer` started and deletes its data. */
+export async function end() {
+  for (const child of children) child.kill("SIGKILL");
+  await Promise.all([...children].map((c) => c.gone));
+  await rm(dir, { recursive: true, force: true });
+}
+
+async function check() {
+  const { base, host, guest, start, call } = await localServer();
   const attach = async (who, room, since) => {
     const ws = new WebSocket(`${base.replace("http", "ws")}/api/projects/${room}/ws`);
     const got = [];
@@ -136,8 +151,6 @@ const server :Workerd.Worker = (
   assert.deepEqual(members.map((m) => [m.name, m.role]), [["Hana Host", "owner"], ["Vera Visitor", "collaborator"]]);
   after.ws.close();
   console.log("PASS workerd: two people share one project's tasks, chat and mailbox, and one who was away across a server restart is sent exactly what they missed.");
-} finally {
-  for (const child of children) child.kill("SIGKILL");
-  await Promise.all([...children].map((c) => c.gone));
-  await rm(dir, { recursive: true, force: true });
 }
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) await check().finally(end);
