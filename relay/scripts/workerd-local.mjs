@@ -11,17 +11,21 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const dir = await mkdtemp(join(tmpdir(), "yoke-workerd-"));
+/** This run's own folder, deleted when it ends. */
+export const dir = await mkdtemp(join(tmpdir(), "yoke-workerd-"));
 const children = new Set();
 let log = "";
-const run = (command, args, env = {}) => {
-  const child = spawn(command, args, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+let ending = false;
+/** Starts a process in a group of its own, so what it starts ends with it. */
+export const run = (command, args, env = {}, options = {}) => {
+  assert(!ending, "stopped");
+  const child = spawn(command, args, { env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"], detached: true, ...options });
   child.stdout.on("data", (c) => (log += c));
-  child.stderr.on("data", (c) => (log += c));
+  child.stderr?.on("data", (c) => (log += c));
   child.gone = new Promise((r) => child.once("exit", r));
   children.add(child);
   return child;
@@ -43,7 +47,7 @@ async function until(what, check) {
 }
 
 /** Builds the Worker and answers its address, two signed-in people, `start`, which starts it and answers
- *  its process, and `call`, a request as one of them. Call `end` after it, even when it fails. */
+ *  its process, and `call`, a request as one of them. Only inside `endAfter`. */
 export async function localServer() {
   const bundle = spawnSync(process.execPath, [resolve("node_modules/wrangler/bin/wrangler.js"), "deploy", "--dry-run", "--env=", "--outdir", join(dir, "bundle")], { encoding: "utf8", env: { ...process.env, WRANGLER_SEND_METRICS: "false" } });
   assert.equal(bundle.status, 0, bundle.stdout + bundle.stderr);
@@ -98,11 +102,37 @@ const server :Workerd.Worker = (
   return { base, host, guest, start, call };
 }
 
-/** Ends everything `localServer` started and deletes its data. */
-export async function end() {
-  for (const child of children) child.kill("SIGKILL");
-  await Promise.all([...children].map((c) => c.gone));
-  await rm(dir, { recursive: true, force: true });
+async function stop({ pid }) {
+  // Signal 0 only asks whether anything is left in the group.
+  const send = (signal) => { try { return process.kill(-pid, signal); } catch (e) { return e.code !== "ESRCH"; } };
+  if (!pid || !send("SIGTERM")) return;
+  for (let i = 0; i < 100; i++) {
+    await new Promise((r) => setTimeout(r, 50));
+    if (!send(0)) return;
+  }
+  send("SIGKILL");
+}
+
+/** Runs `work`, then ends everything `run` started and deletes `dir`, also when a signal stops it. */
+export async function endAfter(work) {
+  // Listening for the signals keeps Node from quitting before the cleanup below.
+  const interrupted = new Promise((_, no) => {
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => {
+      process.exitCode = 128 + constants.signals[signal];
+      no(new Error(`stopped by ${signal}`));
+    });
+  });
+  try {
+    await Promise.race([work(), interrupted]);
+  } catch (e) {
+    console.error(e);
+    process.exitCode ||= 1;
+  } finally {
+    ending = true;
+    await Promise.all([...children].map(stop));
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+  process.exit();
 }
 
 async function check() {
@@ -153,4 +183,4 @@ async function check() {
   console.log("PASS workerd: two people share one project's tasks, chat and mailbox, and one who was away across a server restart is sent exactly what they missed.");
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) await check().finally(end);
+if (import.meta.url === pathToFileURL(process.argv[1]).href) await endAfter(check);

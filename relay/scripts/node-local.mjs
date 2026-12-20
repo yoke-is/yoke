@@ -7,20 +7,18 @@
 // Needs a Mac with Rust. The node's key and the person's confirm are stand-ins: no Keychain, no Touch ID.
 // Nothing leaves this machine.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { end, localServer } from "./workerd-local.mjs";
+import { dir, endAfter, localServer, run } from "./workerd-local.mjs";
 
 const TEST = "yoked::tests::the_node_works_with_the_real_relay";
 
-try {
+await endAfter(async () => {
   const { base, host, start, call } = await localServer();
   await start();
   const { room } = await call(host, "POST", "/api/rooms", { org: host.org, guest_scope: "project" });
-  const cargo = spawn("../scripts/cargo-slot.sh", ["test", "--features", "dev-tools,update-e2e", "--lib", "--", "--ignored", "--exact", TEST], {
-    cwd: "../src-tauri",
-    env: { ...process.env, YOKE_NODE_RELAY: base, YOKE_NODE_TOKEN: host.token, YOKE_NODE_ROOM: room },
-    stdio: ["ignore", "pipe", "inherit"],
-  });
+  const cargo = run("../scripts/cargo-slot.sh", ["test", "--features", "dev-tools,update-e2e", "--lib", "--", "--ignored", "--exact", TEST],
+    // A test stopped midway leaves its temp folder, so that goes in the one deleted here.
+    { YOKE_NODE_RELAY: base, YOKE_NODE_TOKEN: host.token, YOKE_NODE_ROOM: room, TMPDIR: dir },
+    { cwd: "../src-tauri", stdio: ["ignore", "pipe", "inherit"] });
   let out = "";
   cargo.stdout.on("data", (c) => {
     out += c;
@@ -31,6 +29,4 @@ try {
   // cargo also succeeds when the name matches no test.
   assert.match(out, /test result: ok\. 1 passed/, `${TEST} didn't run`);
   console.log("PASS node: the real node paired with the real relay, and Stop and Resume closed and reopened its connection without losing a message.");
-} finally {
-  await end();
-}
+});
