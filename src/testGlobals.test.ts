@@ -1,7 +1,8 @@
 // Vitest's describe, it, test and expect are imported under their own names in every test file.
 // A test file that renames one, or imports another module's function by one of those names,
 // lets a block written the usual way call the wrong function: it runs no test and the file
-// still reports green.
+// still reports green. Vitest runs every file this reads, so another runner's `test` (Playwright's,
+// node:test's) would never run in one either. Only imports are read, not local declarations.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,15 +21,18 @@ function testFiles(dir: string): string[] {
   });
 }
 
-/** Each import in `source` that renames one of Vitest's names, or takes one from another module. */
-function shadowed(source: string): string[] {
-  const file = ts.createSourceFile("t.ts", source, ts.ScriptTarget.Latest);
+/** Each import in `source` that renames one of Vitest's names, or takes one from another module.
+ *  `name` is the file's, so a .tsx file is parsed as one. */
+function shadowed(source: string, name = "t.ts"): string[] {
+  const file = ts.createSourceFile(name, source, ts.ScriptTarget.Latest);
   const found: string[] = [];
   for (const s of file.statements) {
     if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier)) continue;
+    const from = s.moduleSpecifier.text;
+    const own = s.importClause?.name?.text;
+    if (own && NAMES.has(own)) found.push(`default as ${own} from "${from}"`);
     const named = s.importClause?.namedBindings;
     if (!named || !ts.isNamedImports(named)) continue;
-    const from = s.moduleSpecifier.text;
     for (const e of named.elements) {
       const imported = (e.propertyName ?? e.name).text;
       const local = e.name.text;
@@ -42,13 +46,14 @@ describe("test files", () => {
   it("tells a renamed or borrowed describe, it, test or expect", () => {
     expect(shadowed('import { describe as group, expect } from "vitest";')).toEqual(['describe as group from "vitest"']);
     expect(shadowed('import { describe } from "./selection";')).toEqual(['describe as describe from "./selection"']);
+    expect(shadowed('import it from "./helper";')).toEqual(['default as it from "./helper"']);
     expect(shadowed('import { describe as describeSelection } from "./selection";\nimport { describe, it } from "vitest";')).toEqual([]);
   });
 
   it("use Vitest's describe, it, test and expect under their own names", () => {
     const files = ["src", "dev", "scripts"].flatMap((d) => testFiles(join(ROOT, d)));
-    expect(files.length).toBeGreaterThan(100);
-    const bad = files.flatMap((f) => shadowed(readFileSync(f, "utf8")).map((x) => `${relative(ROOT, f)}: ${x}`));
+    expect(files.map((f) => relative(ROOT, f))).toContain(join("src", "drag", "selection.test.ts"));
+    const bad = files.flatMap((f) => shadowed(readFileSync(f, "utf8"), f).map((x) => `${relative(ROOT, f)}: ${x}`));
     expect(bad).toEqual([]);
   });
 });
