@@ -17,6 +17,9 @@ const KEEP_UNSENT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub struct Draft {
     pub scene: String,
     pub note: String,
+    /// What the person called the sketch; drafts kept before sketches had names have none.
+    #[serde(default)]
+    pub name: String,
 }
 
 fn validate(scene: &str) -> Result<()> {
@@ -65,6 +68,11 @@ pub fn draft(
         if value.note.len() > 4000 {
             return Err(BridgeError::Invalid(
                 "Keep the sketch note under 4,000 bytes.".into(),
+            ));
+        }
+        if value.name.len() > 400 {
+            return Err(BridgeError::Invalid(
+                "Keep the sketch name under 400 bytes.".into(),
             ));
         }
         crate::store::write_json(&path, &value)?;
@@ -268,6 +276,7 @@ mod tests {
         let value = Draft {
             scene: SCENE.into(),
             note: "Move the heading".into(),
+            name: "Wider header".into(),
         };
         draft(root.path(), "project-a", Some(value.clone()), false).unwrap();
         assert_eq!(
@@ -280,6 +289,37 @@ mod tests {
             .unwrap()
             .is_some());
         draft(root.path(), "project-a", None, true).unwrap();
+        assert_eq!(draft(root.path(), "project-a", None, false).unwrap(), None);
+    }
+
+    #[test]
+    fn a_draft_kept_before_sketches_had_names_opens_unnamed() {
+        let root = tempfile::tempdir().unwrap();
+        let path = directory(root.path()).unwrap().join(format!(
+            "draft-{}.json",
+            crate::canvas::scene_sha("project-a")
+        ));
+        fs::write(
+            &path,
+            serde_json::json!({"scene": SCENE, "note": "Move the heading"}).to_string(),
+        )
+        .unwrap();
+        let opened = draft(root.path(), "project-a", None, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(opened.name, "");
+        assert_eq!(opened.note, "Move the heading");
+    }
+
+    #[test]
+    fn a_sketch_name_over_400_bytes_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let value = Draft {
+            scene: SCENE.into(),
+            note: String::new(),
+            name: "x".repeat(401),
+        };
+        assert!(draft(root.path(), "project-a", Some(value), false).is_err());
         assert_eq!(draft(root.path(), "project-a", None, false).unwrap(), None);
     }
 

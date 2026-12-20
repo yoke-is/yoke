@@ -3,7 +3,8 @@ import { connectionPauseReason } from "../stopSignal";
 import { button, h } from "../dom";
 import "./inlineSketch.css";
 
-export interface SketchDraft { scene: string; note: string }
+/** `name` is what the person called the sketch; drafts kept before sketches had names have none. */
+export interface SketchDraft { scene: string; note: string; name?: string }
 export interface SketchIO {
   load(): Promise<SketchDraft | null>;
   save(draft: SketchDraft | null): Promise<unknown>;
@@ -19,6 +20,8 @@ class Sketch {
   readonly host = h("div", { class: "inline-sketch-editor canvas-host" });
   readonly status = h("p", { role: "status" });
   readonly note = h("input", { "aria-label": "Sketch note", placeholder: "What should change?", maxlength: "1000" });
+  /** The panel's title: the sketch's name, edited in place (100 characters stay under the 400 bytes a draft keeps). */
+  readonly name = h("input", { class: "inline-sketch-name", "aria-label": "Sketch name", placeholder: "Sketch a change", maxlength: "100", title: "Rename this sketch" });
   readonly attach = button("Attach sketch", () => void this.publish(), "btn primary") as HTMLButtonElement;
   readonly root: HTMLElement;
   open = true;
@@ -33,19 +36,43 @@ class Sketch {
   private attached: SketchDraft | null = null;
   private queue = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** Save as draft was pressed on an unnamed sketch: Enter in the name finishes saving. */
+  private naming = false;
 
   constructor(readonly id: string, readonly io: SketchIO) {
-    const keep = button("Keep draft", () => {
-      this.open = false;
-      if (this.editor) this.persist(true);
-      io.changed();
-    }, "btn");
+    const keep = button("Save as draft", () => this.saveAsDraft(), "btn inline-sketch-save");
     this.root = h("section", { class: "inline-sketch", "aria-label": "Sketch feedback", "data-draft": "" },
-      h("header", {}, h("strong", {}, "Sketch a change"), keep), this.host,
+      h("header", {}, this.name, keep), this.host,
       h("label", {}, "Note ", this.note), h("footer", {}, this.status, this.attach));
-    this.attach.disabled = this.note.disabled = true;
+    this.attach.disabled = this.note.disabled = this.name.disabled = true;
     this.note.addEventListener("input", () => { this.revision++; this.persist(); });
+    this.name.addEventListener("input", () => {
+      this.root.classList.toggle("naming", this.naming && !this.name.value.trim());
+      this.revision++;
+      this.persist();
+    });
+    this.name.addEventListener("keydown", e => {
+      if (e.key !== "Enter" || e.isComposing) return;
+      e.preventDefault();
+      if (this.naming) this.saveAsDraft(); else this.name.blur();
+    });
     void this.start();
+  }
+
+  /** Saving a draft takes a name: an unnamed sketch asks for one in its title first. */
+  private saveAsDraft() {
+    if (!this.name.value.trim()) {
+      this.naming = true;
+      this.root.classList.add("naming");
+      this.status.textContent = "Name this sketch to save it as a draft.";
+      this.name.focus();
+      return;
+    }
+    this.naming = false;
+    this.root.classList.remove("naming");
+    this.open = false;
+    if (this.editor) this.persist(true);
+    this.io.changed();
   }
 
   private async start() {
@@ -56,6 +83,7 @@ class Sketch {
       this.adapter = await this.io.adapter();
       if (this.disposed) return;
       this.note.value = saved?.note ?? "";
+      this.name.value = saved?.name ?? "";
       this.editor = this.adapter.mount(this.host, saved?.scene ?? null, scene => {
         this.empty = scene.empty;
         this.revision++;
@@ -63,7 +91,7 @@ class Sketch {
         this.persist();
       });
       this.empty = !hasDrawing(saved);
-      this.note.disabled = false;
+      this.note.disabled = this.name.disabled = false;
       this.attach.disabled = this.empty;
       this.status.textContent = saved && !this.io.seeded ? "Draft reopened from this Mac." : "Draft · not attached. Undo and Clear are in the canvas tools.";
     } catch {
@@ -74,7 +102,12 @@ class Sketch {
     }
   }
 
-  private draft(): SketchDraft { return { scene: this.editor!.toScene(), note: this.note.value }; }
+  private draft(): SketchDraft { return { scene: this.editor!.toScene(), note: this.note.value, name: this.name.value }; }
+
+  /** Whether `draft` is the revision already attached, its name included. */
+  private isAttached(draft: SketchDraft) {
+    return this.attached?.scene === draft.scene && this.attached.note === draft.note && this.attached.name === draft.name;
+  }
 
   private persist(immediate = false) {
     clearTimeout(this.timer);
@@ -107,7 +140,7 @@ class Sketch {
     this.status.textContent = "Attaching this revision…";
     try {
       // Export the frozen scene, so later strokes cannot change just one half of the attachment.
-      if (this.attached?.scene !== draft.scene || this.attached.note !== draft.note) {
+      if (!this.isAttached(draft)) {
         const png = await this.adapter.preview(draft.scene);
         if (this.disposed || !this.io.running()) throw new Error("stopped");
         await this.io.attach(draft, png);
@@ -127,7 +160,7 @@ class Sketch {
       this.status.textContent = "Attached the revision you chose. Your later edits remain a draft.";
     } catch {
       this.queue = this.queue.catch(() => {});
-      this.status.textContent = !this.io.running() ? (this.attached?.scene === draft.scene && this.attached.note === draft.note ? "Stopped. Sketch attached. Its saved draft remains here; Resume to finish." : connectionPauseReason("attaching")) : this.attached?.scene === draft.scene && this.attached.note === draft.note
+      this.status.textContent = !this.io.running() ? (this.isAttached(draft) ? "Stopped. Sketch attached. Its saved draft remains here; Resume to finish." : connectionPauseReason("attaching")) : this.isAttached(draft)
         ? "Sketch attached. Couldn't clear its saved draft; retry to finish."
         : "Couldn't finish attaching. Your sketch remains here to retry.";
     } finally {
@@ -150,16 +183,16 @@ export function hasDrawing(draft: SketchDraft | null): boolean {
 }
 
 const sketches = new Map<string, Sketch>();
-/** Whether a saved draft holds work to keep: strokes or a note. */
+/** Whether a saved draft holds work to keep: strokes, a note or a name. */
 export function draftInProgress(draft: SketchDraft | null): boolean {
-  return hasDrawing(draft) || !!draft?.note?.trim();
+  return hasDrawing(draft) || !!draft?.note?.trim() || !!draft?.name?.trim();
 }
 
-/** Whether `id`'s sketch holds work to keep: strokes, a note, an attach under way, or a canvas
+/** Whether `id`'s sketch holds work to keep: strokes, a note, a name, an attach under way, or a canvas
  *  still opening, whose saved draft it hasn't read yet. */
 export function sketchInProgress(id: string): boolean {
   const sketch = sketches.get(id);
-  return !!sketch && (sketch.busy || sketch.starting || !sketch.empty || !!sketch.note.value.trim());
+  return !!sketch && (sketch.busy || sketch.starting || !sketch.empty || !!sketch.note.value.trim() || !!sketch.name.value.trim());
 }
 
 /** Close and forget `id`'s sketch, so the next one can start from something else. */
@@ -174,5 +207,5 @@ export function openInlineSketch(id: string, io: SketchIO) {
   io.changed();
 }
 export function inlineSketch(id: string): HTMLElement | null { const sketch = sketches.get(id); return sketch?.open ? sketch.root : null; }
-export function hasSketchDrafts(): boolean { return [...sketches.values()].some(sketch => sketch.open || sketch.busy || !sketch.empty || !!sketch.note.value); }
+export function hasSketchDrafts(): boolean { return [...sketches.values()].some(sketch => sketch.open || sketch.busy || !sketch.empty || !!sketch.note.value || !!sketch.name.value); }
 export function dropSketches(keep: Set<string>) { for (const [id, sketch] of sketches) if (!keep.has(id)) { sketch.destroy(); sketches.delete(id); } }

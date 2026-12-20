@@ -174,7 +174,7 @@ it("stages a fresh sketch revision when only its note changes during an attachme
  const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
  try{
   document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
-  const note=document.querySelector<HTMLInputElement>('.inline-sketch input')!;note.value="First note";note.dispatchEvent(new Event("input"));
+  const note=document.querySelector<HTMLInputElement>('.inline-sketch input[aria-label="Sketch note"]')!;note.value="First note";note.dispatchEvent(new Event("input"));
   document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();expect(held).toBe(true);
   note.value="Revised note";note.dispatchEvent(new Event("input"));release({path:"/tmp/Sketch-1.excalidraw",name:"Sketch-1.excalidraw"});await flush();
   document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
@@ -279,7 +279,7 @@ it("keeps a saved draft that has only a note rather than annotating over it",asy
  try{
   expect(await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}))).toBe(false);await flush();
   expect(initial).toEqual([blank]);
-  expect(document.querySelector<HTMLInputElement>('.inline-sketch input')!.value).toBe("Move the logo left");
+  expect(document.querySelector<HTMLInputElement>('.inline-sketch input[aria-label="Sketch note"]')!.value).toBe("Move the logo left");
  }finally{at.resetAttachments();}
 });
 
@@ -322,4 +322,38 @@ it("sends a sketch's id with the message, also when Help takes a message with no
   expect(String(sent[0].text)).toMatch(/^@help Attached:/);
   expect(sent[0].sketches).toEqual([id]);
  }finally{at.resetAttachments();chat.threads.delete("p");}
+});
+
+it("names an attached sketch for the name in its title, before its note",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});let change:(value:{text:string;empty:boolean})=>void=()=>{};
+ at.useCanvasAdapter(async()=>({mount:(_host,_initial,onChange)=>{change=onChange;return{destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return "/tmp/Sketch-1.png";
+  if(cmd==="sketch_draft")return null;
+  if(cmd==="chat_attach"){const path=String(args?.path);return{path,name:path.split("/").pop(),...(path.endsWith(".png")?{image:"data:image/png;base64,YQ=="}:{})};}
+  return null;
+ });
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  document.querySelector<HTMLButtonElement>('[aria-label="Draw on a canvas"]')!.click();await flush();change({text:scene,empty:false});
+  const field=(label:string)=>document.querySelector<HTMLInputElement>(`.inline-sketch input[aria-label="${label}"]`)!;
+  field("Sketch note").value="Move the heading";field("Sketch note").dispatchEvent(new Event("input"));
+  field("Sketch name").value="Wider header";field("Sketch name").dispatchEvent(new Event("input"));
+  document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();
+  expect(at.messageFor(p.id,"").message).toContain("![Wider header]");
+ }finally{at.resetAttachments();}
+});
+
+it("keeps a saved draft that has only a name rather than annotating over it",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const blank=JSON.stringify({type:"excalidraw",elements:[],files:{}});const initial:(string|null)[]=[];
+ at.useCanvasAdapter(async()=>({mount:(_host,first)=>{initial.push(first);return{destroy:vi.fn(),toScene:()=>first??blank,toPng:async()=>new Blob(["picture"])};},preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string)=>cmd==="sketch_draft"?{scene:blank,note:"",name:"Wider header"}:null);
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  expect(await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}))).toBe(false);await flush();
+  expect(initial).toEqual([blank]);
+  expect(document.querySelector<HTMLInputElement>('.inline-sketch input[aria-label="Sketch name"]')!.value).toBe("Wider header");
+ }finally{at.resetAttachments();}
 });
