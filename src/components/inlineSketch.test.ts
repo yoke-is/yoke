@@ -86,11 +86,24 @@ it("starts no draft write while it discards, so a stroke then can't bring the dr
  expect(vi.mocked(r.io.save).mock.calls).toEqual([[null]]);expect(r.destroy).toHaveBeenCalled();expect(root.isConnected).toBe(false);
 });
 it("offers Attach again after a failed delete when the draft finished opening meanwhile",async()=>{
- let release:(d:SketchDraft|null)=>void=()=>{};const r=rig();r.io.load=vi.fn(()=>new Promise<SketchDraft|null>(resolve=>{release=resolve;}));
- r.io.save=vi.fn(async draft=>{if(draft===null)throw Error("disk busy");});
+ let release:(d:SketchDraft|null)=>void=()=>{};let fail:()=>void=()=>{};const r=rig();
+ r.io.load=vi.fn(()=>new Promise<SketchDraft|null>(resolve=>{release=resolve;}));
+ r.io.save=vi.fn(draft=>draft===null?new Promise<void>((_resolve,reject)=>{fail=()=>reject(Error("disk busy"));}):Promise.resolve());
  openInlineSketch("p1",r.io);await flush();const root=inlineSketch("p1")!;document.body.replaceChildren(root);
- discardX(root).click();expect(document.querySelector("dialog.confirm-dialog")).not.toBeNull();
- release({scene:scene("saved"),note:""});dialogButton("Discard sketch").click();await flush();
+ discardX(root).click();dialogButton("Discard sketch").click();await flush();
+ release({scene:scene("saved"),note:""});await flush();
+ const attach=root.querySelector<HTMLButtonElement>(".primary")!;
+ expect(attach.disabled).toBe(true);expect(root.textContent).toContain("Discarding this sketch…");
+ fail();await flush();
+ expect(root.textContent).toContain("Couldn't delete this sketch's saved draft.");expect(attach.disabled).toBe(false);
+});
+it("keeps a stroke made while a delete that then fails was under way",async()=>{
+ let fail:()=>void=()=>{};const r=rig();
+ r.io.save=vi.fn(draft=>draft===null?new Promise<void>((_resolve,reject)=>{fail=()=>reject(Error("disk busy"));}):Promise.resolve());
+ const root=await r.open();discardX(root).click();await flush();
+ r.edit("during");[...root.querySelectorAll<HTMLButtonElement>("button")].find(b=>b.textContent==="Keep draft")!.click();
+ expect(inlineSketch("p1")).toBe(root);expect(vi.mocked(r.io.save).mock.calls).toEqual([[null]]);
+ fail();await flush();
+ expect(vi.mocked(r.io.save).mock.calls.at(-1)).toEqual([{scene:scene("during"),note:""}]);
  expect(root.textContent).toContain("Couldn't delete this sketch's saved draft.");
- expect(root.querySelector<HTMLButtonElement>(".primary")!.disabled).toBe(false);
 });

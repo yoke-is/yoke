@@ -41,6 +41,7 @@ class Sketch {
 
   constructor(readonly id: string, readonly io: SketchIO) {
     const keep = button("Keep draft", () => {
+      if (this.discarding) return;
       this.open = false;
       if (this.editor) this.persist(true);
       io.changed();
@@ -74,6 +75,8 @@ class Sketch {
       });
       this.empty = !hasDrawing(saved);
       this.note.disabled = false;
+      // A discard under way owns Attach and the status until it ends.
+      if (this.discarding) return;
       this.attach.disabled = this.empty;
       this.status.textContent = saved && !this.io.seeded ? "Draft reopened from this Mac." : "Draft · not attached. Undo and Clear are in the canvas tools.";
     } catch {
@@ -152,6 +155,7 @@ class Sketch {
     if (this.busy || this.disposed) return;
     clearTimeout(this.timer);
     this.busy = this.discarding = true;
+    const at = this.revision;
     this.attach.disabled = true;
     this.status.textContent = "Discarding this sketch…";
     try {
@@ -165,8 +169,16 @@ class Sketch {
       this.status.textContent = "Couldn't delete this sketch's saved draft. It is still here; try again.";
     } finally {
       this.busy = this.discarding = false;
-      // From the sketch as it is now: its draft may have finished opening meanwhile.
-      if (!this.disposed) this.attach.disabled = !this.editor || this.empty;
+      if (!this.disposed) {
+        // From the sketch as it is now: its draft may have finished opening meanwhile.
+        this.attach.disabled = !this.editor || this.empty;
+        // Keep what was drawn or typed while the delete ran, now that the draft stays.
+        if (this.revision !== at) {
+          const said = this.status.textContent;
+          this.persist(true);
+          this.status.textContent = said;
+        }
+      }
     }
   }
 
