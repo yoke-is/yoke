@@ -64,7 +64,9 @@ let spoken = 0;
 for (let i = 0; i < clips.length; i += 2) {
   const [audio, words] = [clips[i], clips[i + 1]];
   ok(audio.type === "audio" && words.type === "words" && words.words.length > 0, `clip ${i / 2 + 1} has audio and its words`);
-  const ms = mp3DurationMs(Buffer.from(audio.mp3_b64, "base64"));
+  let ms;
+  try { ms = mp3DurationMs(Buffer.from(audio.mp3_b64, "base64")); }
+  catch (e) { throw new Error(`FAIL: clip ${i / 2 + 1} is a readable MP3 (${e.message})`); }
   const end = words.words.at(-1).end_ms;
   ok(Math.abs(ms - end) <= 1, `clip ${i / 2 + 1} is a ${ms} ms MP3 and its last word ends at ${end} ms`);
   spoken += words.words.length;

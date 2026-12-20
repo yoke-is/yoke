@@ -79,6 +79,13 @@ test("an audio clip without its words fails the run", async () => {
   expect(run.stderr).toContain("FAIL: audio and words come in pairs (0.5 clip(s))");
 }, 20_000);
 
+test("a clip that isn't an MP3 fails the run with its clip named", async () => {
+  const garbled = stream().replace(silence.audioContent, Buffer.from("not an mp3").toString("base64"));
+  const run = await smoke(relay([200, garbled, "application/x-ndjson"]));
+  expect(run.code).not.toBe(0);
+  expect(run.stderr).toContain("FAIL: clip 1 is a readable MP3 (invalid_mp3)");
+}, 20_000);
+
 test("a refused read names the relay's answer", async () => {
   const run = await smoke(relay([402, JSON.stringify({ error: "insufficient_credits" })]));
   expect(run.code).not.toBe(0);
