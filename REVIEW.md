@@ -131,12 +131,14 @@ gets declined.
    Letting a Team lead ask for the project's links without filtering them, for example, would
    hand it the Owner link's secret (`link_views` in `src-tauri/src/room.rs`), and with it
    the Owner role.
-12. **A new ssh line carries `ssh_args`' safety options.** Any ssh command Yoke runs or
-   hands out (a session's, an attach line) sets `BatchMode=yes`, `StrictHostKeyChecking=yes`,
-   `ConnectTimeout` and `ServerAliveInterval` as `ssh_args` in `src-tauri/src/bridge.rs` does,
-   whatever other helper it was modelled on. Without `StrictHostKeyChecking=yes`, a Mac reached by
-   its own address falls back to the person's `~/.ssh/config`, which may accept a new or changed
-   host key. Its test asserts each option for a route with no `HostKeyAlias`.
+12. **A new ssh line copies `ssh_args`' safety options.** Every ssh command Yoke runs or hands
+   out sets `StrictHostKeyChecking=yes`, as `ssh_args` in `src-tauri/src/bridge.rs` does, whatever
+   other helper it was modelled on: without it, a Mac reached by its own address falls back to the
+   person's `~/.ssh/config`, which may accept a new or changed host key. One that runs with nobody
+   at a prompt (Yoke's own calls, a connected session's helper) also sets `BatchMode=yes`,
+   `ConnectTimeout` and `ServerAliveInterval`; a line a person runs in their own terminal leaves
+   out `BatchMode`, which would refuse their key's passphrase. Its test asserts each option for a
+   route with no `HostKeyAlias`.
 
 ## Checks
 
