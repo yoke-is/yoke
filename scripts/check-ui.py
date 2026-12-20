@@ -160,8 +160,8 @@ def compare(repo, command, base, **options):
     if mock:
         # The before run serves the base's mock, so a case that needs this checkout's mock
         # behaves there as it always did, and can pass on the base without testing anything.
-        print(f"{', '.join(mock)} here differ from {base}'s, which the before run uses: a case that needs "
-              "this checkout's mock can't go red there. Mutation-check it instead (undo the fix, keep the mock), "
+        print(f"This checkout's mock differs from {base}'s ({', '.join(mock)}), and the before run uses {base}'s: "
+              "a case that needs this checkout's mock can't go red there. Mutation-check it instead (undo the fix, keep the mock), "
               "and make the check fail when its premise didn't hold.", flush=True)
     after = check(repo, command, env={"SHOT_TAG": "after"}, **options)
     with tempfile.TemporaryDirectory(prefix="check-ui-base-") as folder:
