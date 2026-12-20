@@ -15,6 +15,9 @@ pub const LENGTHS: &[u32] = &[15, 30, 60];
 /// What avconvert gets past the clip's own length to write the MP4.
 const EXPORT_TIME: Duration = Duration::from_secs(120);
 
+/// How long a clip stays in the private folder; each recording first deletes older ones.
+const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// A rectangle on screen, in points, as screencapture's `-R` takes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -62,8 +65,8 @@ fn record_args(rect: Rect, seconds: u32, out: &Path) -> Vec<String> {
     ]
 }
 
-/// avconvert's arguments: H.264 at up to 1080 by 1920 (the preset keeps the clip's shape), as
-/// an MP4. Its metadata filter stays on, so the file carries nothing of the Mac but the video.
+/// avconvert's arguments: H.264 as an MP4. The preset caps the long side at 1920 and keeps the
+/// clip's shape and size below that (a 1012 by 1800 recording comes out 1012 by 1800). Its metadata filter stays on, so the file carries nothing of the Mac but the video.
 fn export_args(src: &Path, out: &Path) -> Vec<String> {
     vec![
         "--preset".into(),
@@ -99,6 +102,7 @@ pub fn record_with(
             "A short is 15, 30 or 60 seconds long.".into(),
         ));
     }
+    prune(dir, KEEP);
     let id = ulid::Ulid::new();
     let raw = dir.join(format!("Recording-{id}.mov"));
     let mp4 = dir.join(format!("Yoke-short-{id}.mp4"));
@@ -135,6 +139,8 @@ pub fn record_with(
             return Err(e);
         }
     };
+    // A recording the person ended early from the menu bar is shorter, not broken: any movie
+    // screencapture left is kept, whatever its exit code.
     if !fs::metadata(&raw).is_ok_and(|m| m.len() > 0) {
         return Err(BridgeError::Failed(format!(
             "screencapture made no recording: {}",
@@ -162,6 +168,27 @@ pub fn record_with(
         Err(e) => {
             gone(&mp4);
             Err(e)
+        }
+    }
+}
+
+/// Deletes the clips and recordings in `dir` last changed more than `age` ago: what they show of
+/// the screen shouldn't outlast the day they were made for.
+fn prune(dir: &Path, age: Duration) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let ours = (name.starts_with("Yoke-short-") && name.ends_with(".mp4"))
+            || (name.starts_with("Recording-") && name.ends_with(".mov"));
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|d| d > age));
+        if ours && old {
+            let _ = fs::remove_file(e.path());
         }
     }
 }
@@ -376,6 +403,35 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_first_deletes_clips_older_than_a_day_and_nothing_else() {
+        let d = tempfile::tempdir().unwrap();
+        for name in [
+            "Yoke-short-old.mp4",
+            "Recording-old.mov",
+            "notes-old.mp4",
+            "Yoke-short-new.mp4",
+        ] {
+            fs::write(d.path().join(name), "x").unwrap();
+        }
+        let old = std::time::SystemTime::now() - Duration::from_secs(25 * 60 * 60);
+        for name in ["Yoke-short-old.mp4", "Recording-old.mov", "notes-old.mp4"] {
+            fs::File::options()
+                .write(true)
+                .open(d.path().join(name))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        prune(d.path(), KEEP);
+        let mut left: Vec<String> = fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["Yoke-short-new.mp4", "notes-old.mp4"]);
+    }
+
+    #[test]
     fn stop_ends_the_recording_and_keeps_nothing() {
         let d = tempfile::tempdir().unwrap();
         // Writes its file at once, then records on until it is killed.
@@ -383,7 +439,7 @@ mod tests {
             d.path(),
             "screencapture",
             None,
-            "echo movie > \"$out\"; sleep 30",
+            "echo movie > \"$out\"; exec sleep 30",
         );
         let av = tool(
             d.path(),

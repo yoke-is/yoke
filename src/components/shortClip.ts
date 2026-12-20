@@ -29,6 +29,8 @@ async function record() {
   s.recording = true;
   s.end = null;
   render();
+  // The dialog has to be off screen before the first frame: wait for the redraw to paint.
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 250))));
   try {
     s.end = clipEnd(await call<string | null>("short_clip_record", { seconds: s.length }));
   } catch (e) {
@@ -45,7 +47,7 @@ function lengthPicker(s: State): HTMLElement {
     o.selected = n === s.length;
     select.append(o);
   }
-  select.addEventListener("change", () => (s.length = Number(select.value) as ClipLength));
+  select.addEventListener("change", () => ((s.length = Number(select.value) as ClipLength), render()));
   return h("label", { class: "field" }, "Length", select);
 }
 
@@ -83,7 +85,7 @@ export function shortClipModal(): HTMLElement | null {
       h(
         "p",
         { class: "help" },
-        "Yoke records the middle of this window in the tall shape YouTube Shorts and TikTok use. This dialog steps aside while it records and comes back with the video, which stays on this Mac.",
+        `Yoke records the part of your screen in the middle of this window, in the tall shape YouTube Shorts and TikTok use, so keep Yoke in front: anything over it is recorded too. This dialog steps aside for the ${s.length} seconds it records (Stop ends it early) and comes back with the video, which stays on this Mac.`,
       ),
       lengthPicker(s),
       ...(s.end ? result(s.end) : []),

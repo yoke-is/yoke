@@ -22,15 +22,22 @@ try {
   await dialog.locator('select.short-clip-length').selectOption('30');
   await dialog.screenshot({ path: `${out}/short-clip-1-open.png` });
 
-  // The mock answers at once; the dialog must be back with the clip and its share buttons.
+  assert.match(await dialog.locator('p.help').textContent(), /steps aside for the 30 seconds it records/);
+  // While it records the dialog is off screen; it comes back with the clip and its share buttons.
+  await page.evaluate(() => { window.__clipHold = new Promise((done) => (window.__clipDone = done)); });
   await dialog.locator('button.short-clip-record').click();
+  await dialog.waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('dialog').count(), 0, 'nothing of the dialog is on screen while it records');
+  await page.screenshot({ path: `${out}/short-clip-2-recording.png` });
+  await page.evaluate(() => window.__clipDone());
+  await dialog.waitFor();
   await dialog.getByRole('status').waitFor();
   const status = await dialog.getByRole('status').textContent();
   assert.match(status, /^Your short is ready: Yoke-short-\d+\.mp4\. .*Yoke doesn't sign in to them or post for you\.$/);
   assert.equal(await dialog.locator('select.short-clip-length').inputValue(), '30', 'the length picked stays picked');
   const share = dialog.locator('.short-clip-share button');
   assert.deepEqual(await share.allTextContents(), ['Show in Finder', 'Open YouTube upload', 'Open TikTok upload']);
-  await dialog.screenshot({ path: `${out}/short-clip-2-ready.png` });
+  await dialog.screenshot({ path: `${out}/short-clip-3-ready.png` });
 
   await dialog.getByRole('button', { name: 'Open YouTube upload' }).click();
   await dialog.getByRole('button', { name: 'Open TikTok upload' }).click();

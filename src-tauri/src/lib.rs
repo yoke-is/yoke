@@ -7723,6 +7723,13 @@ async fn short_clip_record(
         });
     }
     let failed = |e: tauri::Error| BridgeError::Failed(format!("window: {e}"));
+    // It records that part of the screen, so Yoke has to be showing there.
+    if window.is_minimized().map_err(failed)? || !window.is_visible().map_err(failed)? {
+        return Err(BridgeError::Invalid(
+            "Bring Yoke's window back on screen to record a short.".into(),
+        )
+        .into());
+    }
     let scale = window.scale_factor().map_err(failed)?;
     let at = window
         .inner_position()
