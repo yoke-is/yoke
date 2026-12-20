@@ -116,6 +116,15 @@ it("changes a member's role by a new invite, in their open connection too", asyn
   expect((await p.api(ada, "POST", "/messages", { text: "hi" })).status).toBe(201);
 });
 
+it("lists a project still on a Mac by the name its creator's app gave it, which only the creator sets", async () => {
+  const unmoved = await project({ moved: false });
+  const ada = await unmoved.member("ada", "collaborator");
+  expect((await unmoved.api(ada, "PATCH", "/name", { name: "Not hers" })).body).toEqual({ error: "owner_only" });
+  expect((await unmoved.api(unmoved.host, "PATCH", "/name", { name: "Launch plan" })).status).toBe(200);
+  expect((await list(unmoved.host)).projects).toEqual([{ project: unmoved.room, name: "Launch plan", role: "owner", admitted: true, host: unmoved.host.user.slice(5), onServer: false }]);
+  expect((await list(ada)).projects).toEqual([{ project: unmoved.room, name: "Launch plan", role: "collaborator", admitted: true, host: unmoved.host.user.slice(5), onServer: false }]);
+});
+
 it("lists what the creator made and each project someone is in, however they joined, and no others", async () => {
   const [p, other, unmoved] = [await project(), await project(), await project({ moved: false })];
   const ada = await p.member("ada", "viewer");
