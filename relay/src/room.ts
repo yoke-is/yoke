@@ -50,13 +50,15 @@ const REMOTE_TYPES: ReadonlySet<string> = new Set(["control", "presence"]);
 // What only the owner's own devices may see.
 const OWNER_TYPES: ReadonlySet<string> = new Set(["send", "member", "control", "ask", "notify", SHARE_REPLY]);
 
-/** What a guest may do in a project room: Owner everything, Collaborator add but not delete, Viewer only look. */
-export const ROOM_ROLES = ["owner", "collaborator", "viewer"] as const;
+/** What a guest may do in a project room: Owner everything, Team lead (`lead`) a part of that which the
+ *  host's app decides, Collaborator add but not delete, Viewer only look. Here a Team lead writes as a
+ *  Collaborator does: the Owner-only routes stay the Owner's. */
+export const ROOM_ROLES = ["owner", "lead", "collaborator", "viewer"] as const;
 export type RoomRole = (typeof ROOM_ROLES)[number];
 /** The role of an invite made without one, and of every guest admitted before roles existed. */
 export const DEFAULT_ROLE: RoomRole = "collaborator";
 
-/** Owner 3, Collaborator 2, Viewer 1; a role this relay doesn't know is below them all. */
+/** Owner 4, Team lead 3, Collaborator 2, Viewer 1; a role this relay doesn't know is below them all. */
 function power(role: string): number {
   const i = ROOM_ROLES.indexOf(role as RoomRole);
   return i < 0 ? 0 : ROOM_ROLES.length - i;
@@ -1066,6 +1068,7 @@ export class Room extends DurableObject<RoomEnv> {
       return { status: 200, body: this.log.readImport(seq("after", 0)) };
     }
     if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), comments: this.log.commentCounts(), seq: this.log.head() } };
+    if (path === "/memories") return { status: 200, body: { memories: this.log.memories(), seq: this.log.head() } };
     const task = /^\/tasks\/([\w.-]+)$/.exec(path);
     if (task) return { status: 200, body: this.log.task(task[1]) };
     throw new Refused("not_found", 404);
@@ -1077,7 +1080,7 @@ export class Room extends DurableObject<RoomEnv> {
     const route = `${method} ${path}`;
     if (route === "POST /import") {
       this.mayImport(user);
-      return this.log.once(author, id, () => this.log.stageImport(fields.tasks, fields.first));
+      return this.log.once(author, id, () => this.log.stageImport(fields));
     }
     if (route === "POST /import/finish") return this.finishImport(author, id, fields);
     if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields, (member) => (this.access(member) ?? "viewer") !== "viewer"));
@@ -1100,9 +1103,9 @@ export class Room extends DurableObject<RoomEnv> {
       return this.log.once(author, id, () => this.log.setChannel(author, channel[1] ?? null, fields, members));
     }
     const task = /^(POST|PATCH) \/tasks(?:\/([\w.-]+?)(\/comments)?)?$/.exec(route);
-    if (!task) throw new Refused("not_found", 404);
-    const [, verb, ref, comments] = task;
-    const run = verb === "POST" && !ref ? () => this.log.createTask(author, fields)
+    const [, verb, ref, comments] = task ?? [];
+    const run = route === "POST /memories" ? () => this.log.remember(author, fields)
+      : verb === "POST" && !ref ? () => this.log.createTask(author, fields)
       : verb === "POST" && comments ? () => this.log.comment(author, ref, fields)
       : verb === "PATCH" && ref && !comments ? () => this.log.changeTask(author, ref, fields)
       : null;

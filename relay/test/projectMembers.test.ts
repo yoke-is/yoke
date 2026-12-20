@@ -24,6 +24,11 @@ it("lists who is in the project, with emails and who is waiting for Owners alone
     expect(members.map((m: Msg) => [m.id, m.admitted, m.email])).toEqual([p.host, vic, olive, wim].map((x) => [x.user, x !== wim, `${x.user}@example.com`]));
   }
   for (const who of [wim, await person("eve")]) expect((await p.api(who, "GET", "/members")).body).toEqual({ error: "not_member" });
+  // A Team lead sees what a Viewer or Collaborator sees: no emails, nobody waiting.
+  const lee = await p.member("lee", "lead");
+  const led = await people(lee);
+  expect(led.members.map((m: Msg) => m.role)).toEqual(["owner", "viewer", "owner", "lead"]);
+  expect(JSON.stringify(led)).not.toMatch(/@|wim/);
 });
 
 it("never gives anyone an email address for a name, even someone Clerk has no name for", async () => {

@@ -178,7 +178,8 @@ function main() {
   console.log("The rest is left to CI.");
   if (values.list) return 0;
 
-  const failed = [];
+  const failed = [], advice = [];
+  const cantRun = (name, text) => { console.log(text); advice.push(text); failed.push(name); };
   const run = (name, cwd, command, ...args) => {
     console.log(`\n$ ${[command, ...args.slice(0, 9), ...(args.length > 9 ? [`… ${args.length - 9} more`] : [])].join(" ")}`);
     if (spawnSync(command, args, { cwd: join(root, cwd), stdio: "inherit" }).status !== 0) failed.push(name);
@@ -187,15 +188,13 @@ function main() {
   const cargo = (name, args, filters = []) => run(name, "src-tauri", "../scripts/cargo-slot.sh", "test", ...args, "--", "--quiet", ...filters);
   const usual = ["--features", "dev-tools,update-e2e"];
   if ((ui === "all" || ui.length) && !existsSync(join(root, "node_modules"))) {
-    console.log(installAdvice(root));
-    failed.push("UI tests");
+    cantRun("UI tests", installAdvice(root));
   } else if (ui === "all") run("UI tests", "", "npm", "--silent", "test");
   else if (ui.length) run("UI tests", "", "npm", "--silent", "test", "--", ...ui);
   for (const f of shell) run(f, "", "bash", f);
   if (picked.relay && existsSync(join(root, "relay/node_modules"))) run("relay tests", "relay", "../scripts/slot.sh", "--", "npm", "test");
   else if (picked.relay) {
-    console.log(installAdvice(root, "relay/"));
-    failed.push("relay tests");
+    cantRun("relay tests", installAdvice(root, "relay/"));
   }
   if (picked.rust === "all") cargo("Rust tests", usual);
   else {
@@ -204,6 +203,8 @@ function main() {
   }
   if (picked.voice.length) cargo("voice build's tests", ["--lib", "--features", "voice,dev-tools"], rustFilters(picked.voice, read));
   console.log(failed.length ? `\nFailed: ${failed.join(", ")}` : "\nEverything picked passed.");
+  // Said again here: the Rust tests' output may have pushed it out of sight.
+  for (const text of advice) console.log(text);
   return failed.length ? 1 : 0;
 }
 
