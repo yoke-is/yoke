@@ -321,16 +321,18 @@ fn install(
         });
     staged.map_err(give_up)?;
     // Asked again now, so starts stay refused from here through bootout however long the copy
-    // took, and a start that came meanwhile keeps the old node, as does one that doesn't answer.
-    // One not running has nothing to keep.
-    let go = !replacing
-        || match ask(&dir, "node.replace", json!({})) {
-            Ok(b) => b.get("replacing") == Some(&Value::Bool(true)),
-            Err(e) => e == NOT_RUNNING || doesnt_know(&e, "node.replace"),
-        };
-    if !go {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(BUSY_NOW.into());
+    // took, and a start that came meanwhile keeps the old node. One not running has nothing to
+    // keep; one that doesn't answer isn't replaced, and gets its starts back.
+    if replacing {
+        match ask(&dir, "node.replace", json!({})) {
+            Ok(b) if b.get("replacing") == Some(&Value::Bool(true)) => {}
+            Ok(_) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(BUSY_NOW.into());
+            }
+            Err(e) if e == NOT_RUNNING || doesnt_know(&e, "node.replace") => {}
+            Err(e) => return Err(give_up(e)),
+        }
     }
     let agents = home.join("Library/LaunchAgents");
     let plist = agents.join(format!("{}.plist", contract::LAUNCHD_LABEL));
@@ -1062,6 +1064,18 @@ mod tests {
         assert!(left.is_empty(), "the copy is cleaned up: {left:?}");
         mac.set_replace(json!([{"replacing": true}, {"replacing": false}]));
         mac.ensure().unwrap();
+        assert_eq!(mac.did(), (String::new(), false));
+
+        // One that refuses the second ask isn't said to be busy: it's an error, and the node
+        // gets its starts back.
+        let mac = Mac::running("0.1.2", json!([]));
+        mac.set_replace(json!([{"replacing": true}, "This Mac's Yoke node is busy."]));
+        let e = mac.ensure().unwrap_err();
+        assert_eq!(
+            e,
+            "This Mac's Yoke node refused: This Mac's Yoke node is busy."
+        );
+        assert_eq!(mac.asked(), "replace\nreplace\ncancel\n");
         assert_eq!(mac.did(), (String::new(), false));
     }
 
