@@ -851,6 +851,30 @@ impl crate::room::Links for Api {
     }
 }
 
+impl crate::room::KeyRelay for Api {
+    fn put_rows(&self, rows: &[crate::device::epochs::KeyRow], signer: &str) -> Result<(), String> {
+        let rows: Vec<_> = rows.iter().map(|r| r.wire(signer)).collect();
+        agent()
+            .put(&format!("{}/keys", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "rows": rows }))
+            .map_err(identity)
+            .map(drop)
+    }
+    fn put_epoch(
+        &self,
+        epoch: u64,
+        announcement: &crate::device::epochs::Announcement,
+    ) -> Result<(), String> {
+        agent()
+            .put(&format!("{}/epochs/{epoch}", self.url))
+            .set("Authorization", &bearer(&self.token)?)
+            .send_json(serde_json::json!({ "announcement": announcement.wire() }))
+            .map_err(identity)
+            .map(drop)
+    }
+}
+
 impl Members for Api {
     fn list(&self) -> Result<Vec<Member>, String> {
         #[derive(serde::Deserialize)]
@@ -893,6 +917,9 @@ impl Members for Api {
         Api::drop_invite(self, invite)
     }
     fn links(&self) -> Option<&dyn crate::room::Links> {
+        Some(self)
+    }
+    fn keys(&self) -> Option<&dyn crate::room::KeyRelay> {
         Some(self)
     }
     fn invite(&self, role: crate::room::RoomRole) -> Result<(String, String), String> {

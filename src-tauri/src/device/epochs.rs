@@ -68,6 +68,16 @@ impl Announcement {
     pub fn signed_by(&self, pin: &str) -> bool {
         self.body.host == pin && host_key(pin).verify(ANNOUNCE, &Self::bytes(&self.body), &self.sig)
     }
+
+    /// As the relay keeps it: one base64url string of the whole signed announcement.
+    pub fn wire(&self) -> String {
+        B64.encode(serde_json::to_vec(self).expect("an announcement serializes"))
+    }
+
+    /// One the relay kept, read back; a device still checks it with [`Announcement::signed_by`].
+    pub fn from_wire(s: &str) -> Option<Announcement> {
+        serde_json::from_slice(&B64.decode(s).ok()?).ok()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +103,23 @@ pub struct KeyRow {
 impl KeyRow {
     fn bytes(b: &RowBody) -> Vec<u8> {
         serde_json::to_vec(b).expect("a key row serializes")
+    }
+
+    /// As the relay keeps it (`room_keys`): the body's fields, the signer's Ed25519 key and the
+    /// signature. `host` is the host's key, the signer of a row the host wrote.
+    pub fn wire(&self, host: &str) -> serde_json::Value {
+        let signer = match &self.signer {
+            Signer::Host => host.to_string(),
+            Signer::Device(id) => id.clone(),
+        };
+        serde_json::json!({
+            "epoch": self.body.epoch,
+            "member": self.body.member,
+            "device": self.body.device,
+            "wrapped": self.body.wrapped,
+            "signer": signer,
+            "signature": self.sig,
+        })
     }
 
     fn make(

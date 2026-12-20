@@ -16,6 +16,9 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
+
+mod key_change;
+pub use key_change::{HostKeys, KeyChange, KeyRelay, KeyState, Why, CHANGING};
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -427,6 +430,24 @@ pub struct Room {
     /// The newest epoch each member was told about, so each hears of it once.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     epoch_told: BTreeMap<String, u64>,
+    /// Every member's device chain in this room (K2), once the host's app keeps them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chains: Option<crate::device::HostChains>,
+    /// A key change under way (K7), until its last step is done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_change: Option<KeyChange>,
+    /// The room's key was changed once on a version with epochs (§8): epoch 0 seals nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub migrated: bool,
+    /// Devices the last key change couldn't wrap its key to, by member and device id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    key_missed: Vec<(String, String)>,
+    /// The host removed someone since the last key change began: another one is due.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    rekey: bool,
+    /// Links a key change replaced that the relay hasn't retired yet: tried again until it does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    retire_links: Vec<String>,
     /// The room this one replaced when the host moved the project to another relay: its members
     /// are sent here from there (`Rooms::move_room`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -898,6 +919,10 @@ pub trait Members {
     fn links(&self) -> Option<&dyn Links> {
         None
     }
+    /// The same relay's key-row and epoch routes, where it has them.
+    fn keys(&self) -> Option<&dyn KeyRelay> {
+        None
+    }
 }
 
 /// What a guest may put in a `send` body. `to`, `role` and `author` are read
@@ -1294,6 +1319,11 @@ pub struct HostRoom {
     answers: u64,
     /// Owners' new agents still starting. Never kept: one unanswered when Yoke quits stays so.
     hiring: Vec<Hiring>,
+    /// The host's device keys, once the app hands them over: only then does the room change its
+    /// key (`key_change`).
+    host_keys: Option<std::sync::Arc<HostKeys>>,
+    /// Why the host can't act in this room, from its room number (chunk 1a).
+    halt: Option<crate::device::numbers::Halt>,
 }
 
 /// How long the window has to answer a guest's Send to agents before it is offered again.
@@ -1317,6 +1347,26 @@ pub type CanvasNotify = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 pub fn path(app_dir: &Path, project: &str) -> PathBuf {
     app_dir.join("rooms").join(format!("{project}.json"))
+}
+
+/// Write `room` to `path` in one step: a temp file (0600), then a rename over the old one.
+fn write_room(path: &Path, room: &Room) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)?;
+    io::Write::write_all(
+        &mut f,
+        serde_json::to_string(room)
+            .map_err(io::Error::other)?
+            .as_bytes(),
+    )?;
+    std::fs::rename(tmp, path)
 }
 
 impl HostRoom {
@@ -1358,6 +1408,8 @@ impl HostRoom {
             requests: Vec::new(),
             answers: 0,
             hiring: Vec::new(),
+            host_keys: None,
+            halt: None,
         })
     }
 
@@ -1390,25 +1442,10 @@ impl HostRoom {
     }
 
     fn save(&self) -> io::Result<()> {
-        use std::os::unix::fs::OpenOptionsExt;
         if self.closed {
             return Ok(());
         }
-        std::fs::create_dir_all(self.path.parent().unwrap())?;
-        let tmp = self.path.with_extension("tmp");
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        io::Write::write_all(
-            &mut f,
-            serde_json::to_string(&self.room)
-                .map_err(io::Error::other)?
-                .as_bytes(),
-        )?;
-        std::fs::rename(tmp, &self.path)
+        write_room(&self.path, &self.room)
     }
 
     /// Stop handling anything and saving, and keep the record: another room now writes it.
@@ -1573,8 +1610,15 @@ impl HostRoom {
                 self.dm_relay = f.dm == Some(true);
                 self.channel_relay = f.channels == Some(true);
                 self.me = f.member.clone().filter(|m| !m.is_empty());
+                // Each connect tries the room's key change again, from where it stopped.
+                if let Err(e) = self.drive_key_change(members, crate::chat::now_ms() / 1000) {
+                    eprintln!("yoke: changing the room's key: {e}");
+                }
                 return Vec::new();
             }
+            // At migration epoch 0 proves nothing, so the room acts on no frame until its key
+            // has changed (§8). The seq doesn't move: the relay sends these again after.
+            _ if self.migrating() => return Vec::new(),
             // Never stored, so nothing to persist; only a guest's is ours to read.
             "presence" => {
                 let from = f.from.as_deref().unwrap_or_default();
@@ -4538,7 +4582,13 @@ impl HostRoom {
         self.room.held.retain(|h| h.member != member);
         self.room.asking.retain(|h| h.member != member);
         self.room.key_asks.remove(member);
+        // In the removal's own write, so a key change follows it even after a crash.
+        self.room.rekey = self.host_keys.is_some();
         self.persist();
+        // A key change that fails here starts again at the next connect.
+        if let Err(e) = self.drive_key_change(members, crate::chat::now_ms() / 1000) {
+            eprintln!("yoke: changing the room's key after a removal: {e}");
+        }
         Ok(())
     }
 
@@ -4616,6 +4666,11 @@ impl HostRoom {
     /// locked (from `apply`), which holds up the relay connection: keep it fast, and do slow work
     /// in `Gathered::shrink`.
     pub fn broadcast(&mut self, events: &[Event]) -> Vec<Frame> {
+        // Nothing seals under epoch 0 while the migration's key change runs; what was held goes
+        // once it is done, as `shown` hasn't moved.
+        if self.migrating() {
+            return Vec::new();
+        }
         // Read after `events`: a message sent in a channel is recorded there before it is
         // written to the thread (`chat_send`), so each of `events` is placed by now.
         // Without knowing which messages are private, none is shared; the next round tries again.
@@ -4973,6 +5028,9 @@ impl HostRoom {
 
     /// One round of the room's own polling, as `gather` then `apply`.
     pub fn tick(&mut self, sous: &dyn Sous, snapshots: bool) -> Vec<Frame> {
+        if self.migrating() {
+            return Vec::new();
+        }
         let found = gather(sous, snapshots, &|beads| self.due(beads));
         self.apply(found)
     }
@@ -5722,6 +5780,14 @@ pub fn new_room(project: &str, relay: &str, room: &str, org: &str, shown: usize)
         keys: Vec::new(),
         announcement: None,
         epoch_told: BTreeMap::new(),
+        chains: None,
+        key_change: None,
+        // A room made today still hands out its first key in role links (`#k=`), so it is
+        // migrated like any other once key changes start.
+        migrated: false,
+        key_missed: Vec::new(),
+        rekey: false,
+        retire_links: Vec::new(),
         moved_from: None,
         channel_keys: BTreeMap::new(),
         channel_told: BTreeMap::new(),
