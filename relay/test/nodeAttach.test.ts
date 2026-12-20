@@ -301,3 +301,37 @@ it("refuses a moved project whose room has already erased its log", async () => 
   expect(titles(conn.events(p.room))).toEqual([]);
   expect(await logTables(p)).toEqual([]);
 });
+
+it("tells the other Mac of a round when one Mac's read fails, and answers an attach whose first read fails", async () => {
+  const p = await project();
+  const [one, two] = [await (await mac(p.host)).open(), await (await mac(p.host)).open()];
+  await one.attach(p.room);
+  await two.attach(p.room);
+  const real = Room.prototype.nodeSince;
+  // The round's first read fails: that Mac is told, and the other still gets the task.
+  vi.spyOn(Room.prototype, "nodeSince").mockRejectedValueOnce(new Error("read failed"));
+  await task(p, p.host, "for both");
+  const told = (c: typeof one) => c.got.some((m) => m.type === "detached" && m.project === p.room && m.reason === "unread");
+  await vi.waitFor(() => expect([one, two].map((c) => told(c) || titles(c.events(p.room)).includes("for both")).every(Boolean)).toBe(true), { timeout: 3000 });
+  expect([one, two].filter(told)).toHaveLength(1);
+  const [failed] = [one, two].filter(told);
+  // A Mac that attaches and can't be read at all is told, not left waiting for the next change.
+  const late = await (await mac(p.host)).open();
+  // An attach reads every Mac in the round; only the new one reads from the start.
+  let failed0 = false;
+  vi.mocked(Room.prototype.nodeSince).mockImplementation(function (this: Room, ...args: Parameters<Room["nodeSince"]>) {
+    if (args[1] === 0 && !failed0) {
+      failed0 = true;
+      return Promise.reject(new Error("read failed"));
+    }
+    return real.apply(this, args);
+  });
+  late.send({ type: "attach", project: p.room, since: 0 });
+  expect(await late.until("detached", (d) => d.project === p.room)).toEqual({ type: "detached", project: p.room, reason: "unread" });
+  vi.mocked(Room.prototype.nodeSince).mockRestore();
+  // Both attach again and catch up on what they missed.
+  for (const c of [failed, late]) {
+    await c.attach(p.room);
+    await vi.waitFor(() => expect(titles(c.events(p.room))).toContain("for both"), { timeout: 3000 });
+  }
+});
