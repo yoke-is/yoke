@@ -204,6 +204,9 @@ fn refused(status: u16, code: Option<&str>) -> &'static str {
         (502, Some("previews_takedown_failed")) => {
             "Your Memory was deleted, but your preview sites couldn't all be taken down, so your account was kept. Try again."
         }
+        (502, Some("joined_projects_failed")) => {
+            "Your Memory and preview sites were deleted, but you couldn't be taken out of every project you joined, so your account was kept. Try again."
+        }
         (502, Some("item_shares_revoke_failed")) => {
             "Your Memory and preview sites were deleted, but your links to shared messages and tasks couldn't all be turned off, so your account was kept. Try again."
         }
@@ -302,6 +305,11 @@ mod tests {
                 "502 Bad Gateway",
                 r#"{"error":"previews_takedown_failed"}"#,
                 "preview sites couldn't all be taken down",
+            ),
+            (
+                "502 Bad Gateway",
+                r#"{"error":"joined_projects_failed"}"#,
+                "couldn't be taken out of every project you joined",
             ),
             (
                 "502 Bad Gateway",
