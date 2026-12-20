@@ -32,6 +32,7 @@ function shadowed(source: string, name = "t.ts"): string[] {
     const own = s.importClause?.name?.text;
     if (own && NAMES.has(own)) found.push(`default as ${own} from "${from}"`);
     const named = s.importClause?.namedBindings;
+    if (named && ts.isNamespaceImport(named) && NAMES.has(named.name.text)) found.push(`* as ${named.name.text} from "${from}"`);
     if (!named || !ts.isNamedImports(named)) continue;
     for (const e of named.elements) {
       const imported = (e.propertyName ?? e.name).text;
@@ -47,12 +48,14 @@ describe("test files", () => {
     expect(shadowed('import { describe as group, expect } from "vitest";')).toEqual(['describe as group from "vitest"']);
     expect(shadowed('import { describe } from "./selection";')).toEqual(['describe as describe from "./selection"']);
     expect(shadowed('import it from "./helper";')).toEqual(['default as it from "./helper"']);
+    expect(shadowed('import * as expect from "./helper";')).toEqual(['* as expect from "./helper"']);
     expect(shadowed('import { describe as describeSelection } from "./selection";\nimport { describe, it } from "vitest";')).toEqual([]);
   });
 
   it("use Vitest's describe, it, test and expect under their own names", () => {
     const files = ["src", "dev", "scripts"].flatMap((d) => testFiles(join(ROOT, d)));
-    expect(files.map((f) => relative(ROOT, f))).toContain(join("src", "drag", "selection.test.ts"));
+    // A check on the scan's roots and pattern: it finds this file.
+    expect(files.map((f) => relative(ROOT, f))).toContain(join("src", "testGlobals.test.ts"));
     const bad = files.flatMap((f) => shadowed(readFileSync(f, "utf8"), f).map((x) => `${relative(ROOT, f)}: ${x}`));
     expect(bad).toEqual([]);
   });
