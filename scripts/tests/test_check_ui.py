@@ -391,6 +391,7 @@ server.serve_forever()
                 "and make the check fail when its premise didn't hold.\n")
         self.assertIn(note, said)
         self.assertLess(said.index(note), said.index("Dev mock ready"), "said before either run starts")
+        self.assert_server_gone()
 
     def test_base_keeps_each_sides_output_in_its_own_file(self):
         git = lambda *a: subprocess.run(["git", "-C", str(self.repo), *a], check=True, capture_output=True)
