@@ -2044,9 +2044,11 @@ fn an_agent_from_an_earlier_boot_is_still_told_and_stopped_by_its_tag() {
     a["tag"] = json!("t-earlier-boot-tagged.t2");
     saved = json!({"t-earlier-boot-tagged": a});
     fs::write(&file, saved.to_string()).unwrap();
-    // Something that left its session, started with `tag`.
+    // Something that left its session, started with `tag`. Both run one copy: copying and signing
+    // it again over a running one makes the kernel kill that one (SIGKILL, code signature invalid).
+    let sleep = own_sleep(home.path());
     let spawn_tagged = |tag: &str| {
-        let mut cmd = std::process::Command::new(own_sleep(home.path()));
+        let mut cmd = std::process::Command::new(&sleep);
         cmd.arg("60").env(super::tree::AGENT_VAR, tag);
         // SAFETY: setsid is async-signal-safe.
         unsafe {
