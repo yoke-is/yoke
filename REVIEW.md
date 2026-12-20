@@ -23,7 +23,7 @@ command per block; flag such a step where an in-app button would do.
   the swarm runtime. Beads holds the work graph, and the lead agent does the thinking. Code outside
   the node that starts running, nudging or reviving agents itself, or that calls a model API, is in
   the wrong place. The exceptions are the worker-setup
-  flow, the automatic unblocking review, which tickets the existing Concierge (`docs/automatic-unblocking.md`),
+  flow, the automatic unblocking review, which tickets a reviewer agent already in the project, never the Concierge (`docs/automatic-unblocking.md`),
   Informed-agent notices, which ticket only the agents the host put on a task's Informed list, one line when it becomes blocked or done (`src-tauri/src/task_informed.rs`),
   Unblock corrections, which ticket the author of a task's latest Unblock (else the Concierge) one line asking it to post the correction the task's review offered, once per review (`src-tauri/src/unblock_replacement.rs`),
   automatic swarm separation, which opens a project's own swarm with an Undo (`docs/project-swarms.md`),
