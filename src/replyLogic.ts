@@ -1,5 +1,5 @@
 // Reply context travels with the existing persisted message context, not as agent instructions.
-import { parseMarkdown, type Inline } from "./markdown";
+import { parseMarkdown, type Block, type Inline } from "./markdown";
 import { stripMarkers } from "./thread";
 
 export interface ReplyReference {
@@ -47,11 +47,13 @@ export function quoteText(text: string): string {
     if (part.kind !== "link" || label === part.href || `https://${label}` === part.href) return label;
     return `${label} (${part.href})`;
   }).join("");
-  return parseMarkdown(stripMarkers(text)).map((block) => {
+  const blockText = (block: Block): string => {
     if (block.kind === "image") return `[Image: ${block.alt || "image"}]`;
+    if (block.kind === "quote") return block.blocks.map(blockText).join("\n\n").split("\n").map((line) => line ? `> ${line}` : ">").join("\n");
     if (block.kind === "code") return block.text;
     if (block.kind === "p") return inline(block.inline);
     if (block.kind === "table") return [block.header, ...block.rows].map((row) => row.map(inline).join(" | ")).join("\n");
     return block.items.map((item, i) => `${block.kind === "ol" ? `${block.start + i}.` : "-"} ${inline(item)}`).join("\n");
-  }).join("\n\n");
+  };
+  return parseMarkdown(stripMarkers(text)).map(blockText).join("\n\n");
 }

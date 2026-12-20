@@ -148,6 +148,13 @@ about its tests. When the diff touches `src-tauri/`, and above all when it adds
 adding the `--features voice,dev-tools` pair when the diff touches voice code. A Rust
 change doesn't pass review while they fail.
 
+A diff that adds or changes a command in docs, a comment or a help text passes only when
+the PR body shows that command run as written and the output line proving it did what the
+text says, or, for a command that changes state (merge, push, deploy, release, send), a dry
+run, a throwaway target or the reason it wasn't run (see `AGENTS.md`). A missing line is
+reported as a finding. A reviewer may run such a command only when it just reads or tests;
+never run one that changes state to check it.
+
 Before merging, rebase on the latest `origin/main` and rerun the affected checks.
 For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
 if the branch passed its earlier checks: main may have added a formatting gate
