@@ -685,8 +685,9 @@ fn the_node_pings_and_drops_a_silent_client() {
 /// inherited in `leaked.txt`; then waits for ever.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 [ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
-printf '%s\n' "$@" > args.txt
+printf '%s\n' "$@" > args.tmp && mv args.tmp args.txt
 ask() { printf '%s\n' "$1" >&3; read -r line <&3; printf '%s\n' "$line" >> answers.txt; }
+# fake_claude_args_are_never_read_half_written relies on this branch ending when the socket isn't there.
 if [ -f sock.txt ]; then
   perl -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1;
     print $s qq({"request":"c0","method":"connect","versions":[1,1]}\n{"request":"r1","method":"node.status"}\n);
@@ -740,6 +741,49 @@ impl Drop for EndAgents {
     }
 }
 
+#[test]
+fn fake_claude_args_are_never_read_half_written() {
+    // A shell's printf writes each line on its own, so a reader that waits only for a final
+    // newline could take the first lines of args.txt for all of it.
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("claude");
+    fs::write(&script, FAKE_CLAUDE).unwrap();
+    // A socket that isn't there sends the fake down its shortest branch, which exits.
+    fs::write(
+        dir.path().join("sock.txt"),
+        dir.path().join("none").to_str().unwrap(),
+    )
+    .unwrap();
+    let args: Vec<String> = (0..60).map(|i| format!("--arg{i}")).collect();
+    for _ in 0..20 {
+        let _ = fs::remove_file(dir.path().join("args.txt"));
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg(&script)
+            .args(&args)
+            .current_dir(dir.path())
+            .spawn()
+            .unwrap();
+        let mut seen = Vec::new();
+        let until = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > until {
+                child.kill().unwrap();
+                panic!("the fake claude didn't exit");
+            }
+            if let Ok(s) = fs::read_to_string(dir.path().join("args.txt")) {
+                if s.ends_with('\n') {
+                    seen.push(s);
+                }
+            }
+            std::thread::yield_now();
+        }
+        let all = fs::read_to_string(dir.path().join("args.txt")).unwrap();
+        assert_eq!(all.lines().count(), args.len());
+        let half = seen.iter().filter(|s| **s != all).count();
+        assert_eq!(half, 0, "reads of a half-written args.txt");
+    }
+}
+
 /// A node whose `claude` is [`FAKE_CLAUDE`].
 fn agent_node(home: &Path) -> Node {
     agent_node_with(home, Arc::new(StandInKitchen::default()))
@@ -755,7 +799,26 @@ fn agent_node_with(home: &Path, kitchen: Arc<StandInKitchen>) -> Node {
 }
 
 fn file_when_written(f: &Path) -> String {
-    let until = Instant::now() + Duration::from_secs(10);
+    file_written_within(f, Duration::from_secs(10))
+}
+
+#[test]
+fn a_file_that_never_comes_names_what_the_folder_holds() {
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("sock-answer.txt"), "").unwrap();
+    fs::write(d.path().join("sock-done.txt"), "half").unwrap();
+    let err = std::panic::catch_unwind(|| {
+        file_written_within(&d.path().join("sock-done.txt"), Duration::from_millis(50))
+    })
+    .unwrap_err();
+    let msg = err.downcast_ref::<String>().unwrap();
+    assert!(msg.contains("sock-done.txt never came"), "{msg}");
+    assert!(msg.contains("sock-answer.txt (0 bytes)"), "{msg}");
+    assert!(msg.contains("so far: \"half\""), "{msg}");
+}
+
+fn file_written_within(f: &Path, wait: Duration) -> String {
+    let until = Instant::now() + wait;
     while Instant::now() < until {
         if let Ok(s) = fs::read_to_string(f) {
             if s.ends_with('\n') {
@@ -764,7 +827,27 @@ fn file_when_written(f: &Path) -> String {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    panic!("{} never came", f.display());
+    // What the folder holds tells a test that stalled from one whose writer died: an
+    // empty answer file found yoke-hzbph's SIGPIPE where 'never came' alone hid it.
+    let dir = f.parent().unwrap_or(Path::new("."));
+    let mut held: Vec<String> = fs::read_dir(dir)
+        .map(|r| {
+            r.flatten()
+                .map(|e| {
+                    let len = e.metadata().map(|m| m.len()).unwrap_or(0);
+                    format!("{} ({len} bytes)", e.file_name().to_string_lossy())
+                })
+                .collect()
+        })
+        .unwrap_or_else(|e| vec![format!("unreadable: {e}")]);
+    held.sort();
+    let partial = fs::read_to_string(f).map_or(String::new(), |s| format!("; so far: {s:?}"));
+    panic!(
+        "{} never came{partial}; {} holds: {}",
+        f.display(),
+        dir.display(),
+        held.join(", ")
+    );
 }
 
 fn pid_in(f: &Path) -> i32 {
