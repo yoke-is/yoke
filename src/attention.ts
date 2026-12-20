@@ -66,8 +66,9 @@ export function itemsIn(events: ChatEvent[], viewer: Author, concierge = "Concie
   return out;
 }
 
-/** The "re: <id>" a message about a task opens with, when its words start on the very next line. */
-const REF_LINE = /^\s*(?:@\S+ )?re: \S+-\S+(?: re: \S+-\S+)*\n(?=.*\S)/;
+/** The "re: <id>" a message about a task opens with, when its words start on the very next line,
+ *  with any Yoke markers ahead of it. */
+export const REF_LINE = /^(?:\s*<!--\s*yoke:.*?-->)*\s*(?:@\S+ )?re: \S+-\S+(?: re: \S+-\S+)*\n(?=.*\S)/;
 
 /** A message's first line or heading, as plain text short enough for a banner. */
 export function firstLine(text: string, max = 140): string {
