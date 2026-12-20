@@ -235,7 +235,7 @@ export async function draw(p: Project, start?: string, from?: { sketch: string; 
       // Asked again after the read: the open sketch may have been drawn on meanwhile.
       const kept = sketchInProgress(p.id) || await load().then(draftInProgress).catch(() => true) || sketchInProgress(p.id);
       if (!kept) discardSketch(p.id);
-      if (kept) notes.set(p.id, { kind: "error", text: `Attach or clear the sketch you started first, then ${from ? "edit this one" : "annotate the image"}.` });
+      if (kept) notes.set(p.id, { kind: "error", text: `Attach the sketch you started first, or clear it and its note, then ${from ? "edit this one" : "annotate the image"}.` });
       else seed = { scene: start, note: from?.note ?? "" };
     }
     openInlineSketch(p.id, {
@@ -256,8 +256,10 @@ export async function draw(p: Project, start?: string, from?: { sketch: string; 
         const editable = await call<Attachment>("chat_attach", { id: p.id, path: frozen.path.replace(/\.png$/, ".excalidraw") });
         image.name = sketchName(draft);
         image.sketch = /Sketch-([^/]+)\.png$/.exec(frozen.path)?.[1];
-        const kept = attached(p.id).filter((f) => !from || !f.path?.includes(`Sketch-${from.sketch}.`));
-        files.set(p.id, adding(adding(kept, image), editable));
+        const old = (f: { path?: string }) => !!from && !!f.path?.includes(`Sketch-${from.sketch}.`);
+        const at = attached(p.id).findIndex(old);
+        const kept = attached(p.id).filter((f) => !old(f));
+        files.set(p.id, at < 0 ? adding(adding(kept, image), editable) : [...kept.slice(0, at), image, editable, ...kept.slice(at)]);
         notes.delete(p.id);
         render();
       },

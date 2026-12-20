@@ -266,7 +266,7 @@ it("keeps a sketch already in progress instead of replacing it with a picture to
  try{
   await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}));await flush();
   expect(initial).toEqual([saved]);
-  expect(at.attachmentNote(p as never)?.textContent).toContain("Attach or clear the sketch you started first");
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Attach the sketch you started first, or clear it and its note");
  }finally{at.resetAttachments();}
 });
 
@@ -279,7 +279,7 @@ it("keeps a saved sketch it couldn't read rather than annotating over it",async(
  try{
   expect(await at.draw(p as never,JSON.stringify({type:"excalidraw",elements:[{id:"picture"}],files:{}}))).toBe(false);await flush();
   expect(initial).toEqual([]);
-  expect(at.attachmentNote(p as never)?.textContent).toContain("Attach or clear the sketch you started first");
+  expect(at.attachmentNote(p as never)?.textContent).toContain("Attach the sketch you started first, or clear it and its note");
  }finally{at.resetAttachments();}
 });
 
@@ -379,6 +379,42 @@ it("opens an attached sketch again with its drawing and note, and attaches the n
   drawn=scene("second");change({text:drawn,empty:false});await attach();
   expect(paths()).toEqual([`Sketch-${ids[1]}.png`,`Sketch-${ids[1]}.excalidraw`]);
  }finally{at.resetAttachments();document.querySelector(".image-scrim")?.remove();}
+});
+
+it("keeps an edited sketch's place before a later screenshot",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const scene=JSON.stringify({type:"excalidraw",elements:[{id:"stroke"}],files:{}});const ids=["01JF0000000000000000000001","01JF0000000000000000000002"];let saves=0;
+ at.useCanvasAdapter(async()=>({mount:()=>({destroy:vi.fn(),toScene:()=>scene,toPng:async()=>new Blob(["picture"])}),preview:async()=>new Blob(["picture"])}));
+ call.mockImplementation(async(cmd:string,args?:Record<string,unknown>)=>{
+  if(cmd==="drawing_save")return `/store/sketches/Sketch-${ids[saves++]}.png`;
+  if(cmd==="sketch_scene")return scene;
+  if(cmd==="screenshot_take")return"/tmp/Shot-1.png";
+  if(cmd==="chat_attach")return{path:args?.path,name:String(args?.path).split("/").pop()};
+  return null;
+ });
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ const attach=async()=>{document.querySelector<HTMLButtonElement>('.inline-sketch .primary')!.click();await flush();};
+ const names=()=>at.messageFor("p","").sent.map(f=>f.path!.split("/").pop());
+ try{
+  await at.draw(p as never,scene);await flush();await attach();
+  await at.screenshot(p as never);await flush();
+  expect(names()).toEqual([`Sketch-${ids[0]}.png`,`Sketch-${ids[0]}.excalidraw`,"Shot-1.png"]);
+  await at.editSketch(p as never,ids[0],"Sketch feedback");await flush();await attach();
+  expect(names()).toEqual([`Sketch-${ids[1]}.png`,`Sketch-${ids[1]}.excalidraw`,"Shot-1.png"]);
+ }finally{at.resetAttachments();}
+});
+
+it("asks to attach the sketch under way, or clear it and its note, before editing another",async()=>{
+ const {composer}=await import("./composer");const at=await import("./attachments");const {observeStop}=await import("../stopSignal");observeStop(false);
+ const blank=JSON.stringify({type:"excalidraw",elements:[],files:{}});
+ at.useCanvasAdapter(async()=>({mount:()=>({destroy:vi.fn(),toScene:()=>blank,toPng:async()=>new Blob(["picture"])}),preview:async()=>new Blob(["picture"])}));
+ // Cleared, but its note is still there.
+ call.mockImplementation(async(cmd:string)=>cmd==="sketch_draft"?{scene:blank,note:"half done"}:cmd==="sketch_scene"?blank:null);
+ const draw=()=>document.body.replaceChildren(composer(p as never));app.render.mockImplementation(draw);draw();
+ try{
+  await at.editSketch(p as never,"01JF0000000000000000000001","Sketch feedback");await flush();
+  expect(at.attachmentNote(p as never)?.textContent).toBe("Attach the sketch you started first, or clear it and its note, then edit this one.");
+ }finally{at.resetAttachments();}
 });
 
 it("says why an attached sketch can't be opened",async()=>{
