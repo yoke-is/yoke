@@ -387,7 +387,8 @@ const tasks = (n: number, one: string, many: string) => (n === 1 ? `1 task ${one
  * A project's light, red > amber > green > gray. Red: a person must act: something waits on
  * them (an agent at a prompt only they can answer, said first; a bead labelled needs-you; an
  * agent's question), its kitchen can't be reached, or an agent in its kitchen is blocked.
- * Amber: its board has tasks blocked on something else, such as another task.
+ * Amber: its board has tasks blocked on something else, such as another task, or an agent is held
+ * at an optional tip of its tool.
  * Green: the project has tasks in progress. Gray: it has none. Before its beads are read (or
  * when it has none to read), green and gray follow its kitchen's agents instead. Null until
  * its kitchen has answered, unless something is already red or amber.
@@ -415,13 +416,18 @@ export function statusLight(agents: (Pick<AgentState, "state" | "blocked"> & { n
   // A kitchen shared by several projects: say whose agents these are.
   const where = facts.sharedWith?.length ? ` in the ${facts.kitchen} swarm, which this project shares with ${andList(facts.sharedWith)}` : "";
   const count = (n: number, what: string) => `${n === 1 ? "1 agent is" : `${n} agents are`} ${what}${where}`;
-  const held = new Set([...(facts.waitingAgents ?? []), ...(facts.tipAgents ?? [])]);
-  const blocked = agents.filter((a) => agentTone(a) === "blocked" && !held.has(a.name ?? "")).length;
+  const held = new Set(facts.waitingAgents ?? []);
+  const tipSet = new Set(facts.tipAgents ?? []);
+  const stuck = agents.filter((a) => agentTone(a) === "blocked" && !held.has(a.name ?? ""));
+  // An agent held only at an optional tip isn't blocked on the person, but it isn't working either.
+  const tips = stuck.filter((a) => tipSet.has(a.name ?? "")).length;
+  const blocked = stuck.length - tips;
   const working = agents.filter((a) => agentTone(a) === "ok").length;
-  const line = blocked ? count(blocked, "blocked") : working ? count(working, "working") : `No agent is working${where}`;
+  const main = blocked ? count(blocked, "blocked") : working ? count(working, "working") : `No agent is working${where}`;
+  const line = tips ? `${main}; ${tips === 1 ? "1 agent is" : `${tips} agents are`} at an optional tip` : main;
   const agentColor = toneColor(blocked ? "blocked" : working ? "ok" : "idle");
-  // A person's part or a blocked agent is red; otherwise the beads decide.
-  const color = needsYou || blocked ? "red" : (beadColor ?? agentColor);
+  // A person's part or a blocked agent is red, an agent at a tip amber; otherwise the beads decide.
+  const color = needsYou || blocked ? "red" : tips ? "amber" : (beadColor ?? agentColor);
   return light(color, lead ? `${lead}; ${line[0].toLowerCase()}${line.slice(1)}` : line, !!blockedLead || blocked > 0);
 }
 

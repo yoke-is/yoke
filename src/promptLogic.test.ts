@@ -49,7 +49,8 @@ describe("agent prompts", () => {
 
   it("doesn't count an agent whose only prompt is an optional tip as blocked", () => {
     const tip = [a("sous", "sous", "busy"), a("eng1", "eng", "busy", { reason: "Claude blocked, needs approval: Bash" })];
-    expect(statusLight(tip, null, { tipAgents: ["eng1"] })).toEqual({ color: "green", why: "1 agent is working" });
+    expect(statusLight(tip, null, { tipAgents: ["eng1"] })).toEqual({ color: "amber", why: "1 agent is working; 1 agent is at an optional tip" });
+    expect(statusLight(tip, null, { tipAgents: ["eng1"], needsYou: 1 })).toEqual({ color: "red", why: "1 item needs you; 1 agent is working; 1 agent is at an optional tip" });
     expect(statusLight(tip, null, {})).toEqual({ color: "red", why: "1 agent is blocked" });
   });
 });

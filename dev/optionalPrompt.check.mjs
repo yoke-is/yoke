@@ -33,6 +33,7 @@ try {
     const light = await page.locator('nav.side .project-switch .mono').getAttribute('aria-label');
     assert.ok(light?.startsWith('Status '), `the project's light is read: ${light}`);
     assert.ok(!/agents? (is|are) blocked/.test(light), `the light doesn't count the agent at a tip as blocked: ${light}`);
+    assert.ok(light.endsWith('; 1 agent is at an optional tip'), `the light says where the agent is held: ${light}`);
     await page.locator('.agent-offer button.offer-dismiss', { hasText: 'Not now' }).click();
     await page.locator('.agent-offer').waitFor({ state: 'detached' });
   }
