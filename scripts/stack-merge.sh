@@ -5,9 +5,11 @@
 #
 # A plain `git merge MAIN` uses the old fork point as its merge base, so every line the base PR
 # added and your branch then edited conflicts with the squashed copy of the same lines. This
-# merges MAIN, then re-merges each conflicted file with the base PR's last head (BASE_HEAD,
-# e.g. `gh pr view N --json headRefOid -q .headRefOid`) as the base, which leaves only your own
-# edits on top of main. A file that still conflicts is left with markers for you to resolve.
+# merges MAIN, then re-merges each conflicted file, and each file your branch changed, with the base
+# PR's last head (BASE_HEAD, e.g. `gh pr view N --json headRefOid -q .headRefOid`) as the base,
+# which leaves only your own edits on top of main. A file git merged with no conflict can still
+# hold the base PR's lines twice, when the old fork point lets git read them as two inserts. A
+# file that still conflicts is left with markers for you to resolve.
 #
 # On success it commits the merge and checks that your changes against MAIN are exactly your
 # changes against BASE_HEAD. Exit: 0 merged and checked; 1 conflicts left, or the check failed;
@@ -25,11 +27,13 @@ cd "$(git rev-parse --show-toplevel)"
 keep="grep -v -e '^index ' -e '^@@'"
 changes() { git diff -U0 "$1" "$2" | eval "$keep"; }
 compare() { echo "diff <(git diff -U0 $main_sha HEAD | $keep) <(git diff -U0 $base $1 | $keep)"; }
+# Git merges text, not code: a hunk that merged cleanly can still call what the other side changed.
+build="before you push, build and test the merged tree (npm run test:affected, and scripts/cargo-slot.sh clippy --all-targets for Rust): a hunk that merged with no conflict can still call code that main or the base PR changed"
 
 # Returns 1 for conflicts left to resolve; any other failure stops here with git's own words.
 merge() {
   local out
-  if out=$(git merge -q --no-edit "$1" 2>&1); then return 0; fi
+  if out=$(git merge -q --no-edit "${@:2}" "$1" 2>&1); then return 0; fi
   if git rev-parse -q --verify MERGE_HEAD >/dev/null && [ -n "$(git diff --name-only --diff-filter=U)" ]; then return 1; fi
   printf '%s\n' "$out"
   echo "stack-merge: merging $1 failed for a reason other than conflicts (above)"
@@ -43,32 +47,54 @@ if ! git merge-base --is-ancestor "$base" HEAD; then
 fi
 mine=$(git rev-parse HEAD)
 
-if merge "$main"; then
+conflicted=0
+if git merge-base --is-ancestor "$mine" "$main_sha"; then
+  merge "$main"
   echo "stack-merge: $main merged with no conflicts"
-else
+elif ! merge "$main" --no-commit; then
+  conflicted=1
+fi
+if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
   left=()
+  # Each file git left conflicted, then each file your branch changed that git merged on its own.
   while IFS= read -r -d '' f; do
+    clash=0; [ -n "$(git --literal-pathspecs ls-files -u -- "$f")" ] && clash=1
+    # Only a plain file is re-merged: a symlink's blob is its target, and writing the result
+    # would write through the link.
+    if [ -L "$f" ] || ! git --literal-pathspecs ls-tree "$mine" -- "$f" | grep -qE '^100(644|755) blob'; then
+      [ "$clash" -eq 0 ] || left+=("$f (not a plain file: left as git left it)")
+      continue
+    fi
     ours=$(mktemp); theirs=$(mktemp); old=$(mktemp)
-    if git show ":2:$f" >"$ours" 2>/dev/null && git show ":3:$f" >"$theirs" 2>/dev/null && git show "$base:$f" >"$old" 2>/dev/null; then
+    if git show "$mine:$f" >"$ours" 2>/dev/null && git show "$main_sha:$f" >"$theirs" 2>/dev/null && git show "$base:$f" >"$old" 2>/dev/null; then
       status=0; git merge-file -L mine -L "$base" -L "$main" "$ours" "$old" "$theirs" || status=$?
       if [ "$status" -eq 0 ]; then
-        cat "$ours" >"$f"; git add -- "$f"; echo "resolved against the base PR's head: $f"
+        if [ "$clash" -eq 1 ]; then
+          echo "resolved against the base PR's head: $f"
+        elif ! cmp -s "$ours" "$f"; then
+          echo "re-merged against the base PR's head: $f"
+        fi
+        cat "$ours" >"$f"; git add -- "$f"
+      elif [ "$clash" -eq 0 ]; then
+        echo "kept git's own merge (it doesn't re-merge against the base PR's head): $f"
       elif [ "$status" -le 127 ]; then
         # Markers now show only what clashes against the base PR's head.
         cat "$ours" >"$f"; left+=("$f (markers against the base PR's head)")
       else
         left+=("$f (left as git left it: merge-file can't merge it)")
       fi
-    else
+    elif [ "$clash" -eq 1 ]; then
       left+=("$f (added or deleted on one side: left as git left it)")
     fi
     rm -f "$ours" "$theirs" "$old"
-  done < <(git diff -z --name-only --diff-filter=U)
+  done < <({ git diff -z --name-only --diff-filter=U; git diff -z --name-only "$base" "$mine"; } | sort -zu)
+  [ "$conflicted" -eq 1 ] || echo "stack-merge: $main merged with no conflicts"
   if [ ${#left[@]} -gt 0 ]; then
     echo "stack-merge: still conflicted; resolve these by hand, git add them and commit:"
     printf '  %s\n' "${left[@]}"
     echo "then compare with your own changes; only the lines you resolved should differ:"
     echo "  $(compare "$mine")"
+    echo "$build"
     exit 1
   fi
   git commit -q --no-edit
@@ -77,8 +103,11 @@ fi
 # Your work is what you changed on top of the base PR; after the merge, main plus that same work.
 if [ "$(changes "$main_sha" HEAD)" = "$(changes "$base" "$mine")" ]; then
   echo "stack-merge: checked, the diff against $main equals the diff against the base PR's head"
+  echo "$build"
 else
   echo "stack-merge: the diff against $main differs from the diff against the base PR's head; compare:"
   echo "  $(compare "$mine")"
+  echo "a line that differs can be one the merge needed, such as a field main's code now requires: read each one"
+  echo "$build"
   exit 1
 fi

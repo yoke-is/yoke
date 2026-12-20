@@ -1,6 +1,7 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
+import { scrollToShow } from "./settingsNavLogic";
 import { capacitySection } from "./capacity";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
@@ -29,6 +30,7 @@ import { momentNoise } from "./momentNoise";
 import { otherMemory } from "./otherMemory";
 import { orphanPreviews } from "./orphanPreviews";
 import { stopNote } from "./stopLogic";
+import { withHelpAsk } from "./components/helpAsk";
 import { keepImprovingSection } from "./components/keepImproving";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
@@ -162,6 +164,13 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       if (button.textContent === label) button.setAttribute("aria-current", "location");
       else button.removeAttribute("aria-current");
     }
+    // A window too short for every section scrolls the list: keep the current one in it.
+    const current = nav.querySelector<HTMLElement>('[aria-current="location"]');
+    if (!current || nav.scrollHeight <= nav.clientHeight) return;
+    const row = current.getBoundingClientRect();
+    const offset = row.top - nav.getBoundingClientRect().top + nav.scrollTop;
+    const to = scrollToShow(offset, offset + row.height, nav.scrollTop, nav.clientHeight);
+    if (to !== null) nav.scrollTop = to;
   };
   const search = settingsSearch(nav, () => sections, highlight);
   focusSearch = search.focus;
@@ -364,8 +373,11 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     docsNote.textContent = "";
     void call("open_url", { url: AUTONOMY_DOCS_URL }).catch(() => (docsNote.textContent = ` Couldn't open it: ${AUTONOMY_DOCS_URL.replace("https://", "")}`));
   }, "link");
+  // Not a label: a click on the field's name would press its ? rather than reach the slider.
+  const autonomyName = h("span", { class: "field-name" }, "Autonomy level");
+  const autonomyField = withHelpAsk(h("div", { class: "field" }, autonomyName, autonomyTitle, track), autonomyName, "the autonomy level");
   const autonomySection = h("section", { class: "autonomy" },
-    h("h2", {}, "Autonomy"), h("label", { class: "field" }, "Autonomy level", autonomyTitle, track),
+    h("h2", {}, "Autonomy"), autonomyField,
     h("div", { class: "autonomy-levels", "aria-hidden": "true" }, ...AUTONOMY_LEVELS.map(p => h("span", {}, p.name))),
     autonomyDescription, overrides,
     h("label", { class: "field autonomy-instructions" }, levelInstructionsLabel, levelInstructions),
