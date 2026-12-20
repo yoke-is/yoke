@@ -3,14 +3,20 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({
   call: vi.fn(async (..._args: unknown[]): Promise<unknown> => null), render: vi.fn(), select: vi.fn(), setView: vi.fn(), setMode: vi.fn(), loadProjects: vi.fn(), removeProject: vi.fn(), forgetMac: vi.fn(), showNotice: vi.fn(), refreshProject: vi.fn(), selectedProject: vi.fn(),
-  state: { role: "host", selected: "local", projects: [] as unknown[], status: new Map<string, unknown>(), mode: { kind: "view" }, view: "chat", beads: new Map(), rooms: new Map() },
+  state: { role: "host", selected: "local", projects: [] as unknown[], status: new Map<string, unknown>(), mode: { kind: "view" }, view: "chat", beads: new Map(), rooms: new Map(), joined: null as { room: string } | null },
 }));
-const board = vi.hoisted(() => ({ openBead: vi.fn() }));
+const board = vi.hoisted(() => ({ openBead: vi.fn(), filterBoardLabel: vi.fn() }));
+const details = vi.hoisted(() => ({ showLabel: null as ((label: string) => void) | null }));
 vi.mock("../app", () => app);
 vi.mock("../board", () => board);
 vi.mock("./sidebar", () => ({ renameForm: vi.fn() }));
+vi.mock("./boardView", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./boardView")>()),
+  taskDetailsView: (_p: unknown, _close: () => void, showLabel: (label: string) => void) => { details.showLabel = showLabel; return document.createElement("section"); },
+}));
 
 const local = { id: "local", name: "Yoke", folder: "/local", kitchen: { host: "local", name: "yoke" } };
+const other = { id: "other", name: "Site", folder: "/site", kitchen: { host: "local", name: "site" } };
 const remote = { id: "remote", name: "Pool House iMac", folder: "/Users/me/Plow/agents/pool-house", kitchen: { host: "imac", name: "pool-house" }, chief: "AP" };
 const cooks = [
   { name: "sous", role: "sous", state: "busy", active: null, backend: "claude" },
@@ -26,7 +32,7 @@ beforeEach(() => {
   vi.resetModules(); vi.clearAllMocks();
   const saved = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
-  app.state.role = "host"; app.state.selected = "local"; app.state.projects = [local, remote];
+  app.state.role = "host"; app.state.selected = "local"; app.state.projects = [local, other, remote]; app.state.joined = null; app.state.view = "chat";
   app.state.status = new Map([["remote", { kitchen_id: "r", agents: structuredClone(cooks) }]]);
   app.select.mockImplementation((id: string) => { app.state.selected = id; });
   app.selectedProject.mockImplementation(() => app.state.projects.find((p) => (p as { id: string }).id === app.state.selected));
@@ -73,6 +79,33 @@ it("a remote cook's task pill opens the task over the chat on screen, which stay
   // Going back to this project names no task of the other Mac's.
   expect(chatTask("local")).toBeNull();
   clearChatTask();
+});
+
+it("another Mac's task stays over the project it was opened over only", async () => {
+  const { chatTaskPanel, chatTaskRequest, openProjectTask } = await import("./chatTaskPanel");
+  const open = () => { app.state.selected = "local"; app.state.projects = [local, other, remote]; app.state.joined = null; openProjectTask("remote", "yoke-ph1", null); };
+  open();
+  expect(chatTaskPanel(local as never)).not.toBeNull();
+  // Another project of this Mac's.
+  app.state.selected = "other";
+  expect(chatTaskRequest("other")).toBeNull();
+  open();
+  // A project the person joined, on screen.
+  app.state.joined = { room: "local" };
+  expect(chatTaskRequest("local")).toBeNull();
+  open();
+  // The Mac forgotten.
+  app.state.projects = [local, other];
+  expect(chatTaskPanel(local as never)).toBeNull();
+  expect(chatTaskRequest("local")).toBeNull();
+});
+
+it("a label in another Mac's task filters that Mac's Board", async () => {
+  const { chatTaskPanel, openProjectTask } = await import("./chatTaskPanel");
+  openProjectTask("remote", "yoke-ph1", null);
+  chatTaskPanel(local as never);
+  details.showLabel!("frontend");
+  expect([app.state.selected, app.setView.mock.calls, board.filterBoardLabel.mock.calls]).toEqual(["remote", [["board"]], [["frontend"]]]);
 });
 
 it("a remote cook is closed by default like a local one: its mark and its task's pill, and the caret opens it", async () => {
@@ -150,11 +183,26 @@ it.each([
   const item = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent === label)!;
   item.click();
   expect([app.state.selected, app.select.mock.calls.length]).toEqual(["local", 0]);
-  const { closeDialog, dialogOverlay } = await import("./dialogs");
+  const { dialogOverlay } = await import("./dialogs");
   const dialog = dialogOverlay();
   expect(dialog?.querySelector('[role="dialog"]')?.getAttribute("aria-label")).toBe(title);
-  closeDialog();
+  // It doesn't follow the window to another project, and stays closed on the way back.
+  app.state.selected = "other";
+  expect(dialogOverlay()).toBeNull();
+  app.state.selected = "local";
+  expect(dialogOverlay()).toBeNull();
   (await import("./agentPreview")).stopPreviews();
+});
+
+it.each([
+  ["a project the person joined is on screen", () => { app.state.joined = { room: "local" }; }],
+  ["the Mac is forgotten", () => { app.state.projects = [local, other]; }],
+])("another Mac's agent dialog closes when %s", async (_case, change) => {
+  const { dialogOverlay, openInstructions } = await import("./dialogs");
+  openInstructions("remote", "ph-1", "ph-1", false);
+  expect(dialogOverlay()).not.toBeNull();
+  change();
+  expect(dialogOverlay()).toBeNull();
 });
 
 it("lists no remote cooks in someone else's project: they aren't its agents", async () => {

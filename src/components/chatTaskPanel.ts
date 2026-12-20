@@ -5,20 +5,22 @@ import type { Project } from "../logic";
 import { taskDetailsView } from "./boardView";
 import { macOverChat } from "./macOverChat";
 
-interface Request { project: string; view: typeof state.view; id: string; back: HTMLElement | null; msg: string | undefined }
+/** `over`: the project on screen when it was opened, which another Mac's task stays over. */
+interface Request { project: string; view: typeof state.view; id: string; back: HTMLElement | null; msg: string | undefined; over: string | null }
 let requested: Request | null = null;
 let mounted: Request | null = null;
 /** The Board element the open task was shown in; a new one has no task open yet. */
 let mountedEl: HTMLElement | null = null;
 
 export function openChatTask(project: string, id: string, back: HTMLElement | null) {
-  requested = { project, view: state.view, id, back, msg: back?.closest<HTMLElement>("[data-msg]")?.dataset.msg };
+  requested = { project, view: state.view, id, back, msg: back?.closest<HTMLElement>("[data-msg]")?.dataset.msg, over: state.selected };
   render();
 }
 
 /** Tasks in the current project open where the person is, as do another Mac's over the chat. Other
  *  projects open their own Board. */
 export function openProjectTask(project: string, id: string, back: HTMLElement | null, beforeOpen?: () => void) {
+  // A caller's beforeOpen moves the window on purpose (the Inbox goes to the task's project).
   if (!beforeOpen && state.selected !== project && state.mode.kind === "view" && state.view === "chat" && macOverChat(project)) {
     openChatTask(project, id, back);
     return;
@@ -39,9 +41,9 @@ function requestInView(project: string): Request | null {
   return requested?.project === project && requested.view === state.view ? requested : null;
 }
 
-/** Another Mac's task open over `project`'s chat. */
+/** Another Mac's task open over `project`'s chat, the one it was opened over. */
 function macRequest(project: string): Request | null {
-  return requested && requested.project !== project && state.selected === project && state.view === "chat" && requested.view === "chat" && macOverChat(requested.project) ? requested : null;
+  return requested && requested.project !== project && requested.over === project && state.selected === project && state.view === "chat" && requested.view === "chat" && macOverChat(requested.project) ? requested : null;
 }
 
 /** A new request lets the task take precedence over an older agent chat log. */

@@ -101,7 +101,7 @@ try {
   await page.waitForTimeout(600);
   await page.screenshot({ path: `${out}/agents-by-mac-task-${tag}.png` });
   assert.deepEqual(await where(), before, 'its task stays in Yoke');
-  assert.match(await task.textContent(), /ph1|ph-1/i, 'the task is ph-1\'s');
+  assert.equal((await task.locator('.pill-id').first().textContent()).trim(), 'task-ph1', 'the task is ph-1\'s');
   await page.keyboard.press('Escape');
   await task.waitFor({ state: 'detached' });
 
