@@ -320,7 +320,7 @@ it("has no Open, Check for guests, Close room or Hold setting: every room asks b
 it("does not offer a sharing Retry for an identity refusal", async () => {
   answers.mockImplementation(async (cmd: string) => {
     if (cmd === "room_view") return null;
-    if (cmd === "room_create") throw { kind: "failed", message: "Sign out and sign in again." };
+    if (cmd === "room_create") throw { kind: "failed", message: "Sign out and log in again." };
     return null;
   });
   mount(project("sharing-identity-refused"));
