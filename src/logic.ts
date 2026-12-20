@@ -190,8 +190,8 @@ export interface Refusal {
 export function refusalWords(e: UiError, { from = "the task list", failed = `${from} didn't take it.`, unconfirmed = "The Agents panel in Chat shows how to fix that." }: Refusal = {}): string {
   if (e.kind === "timeout") return `${from} didn't answer in time. Try again in a moment.`;
   if (e.kind === "unreachable" && e.message.includes("couldn't confirm that the Mac answering")) return `Yoke couldn't confirm it's the right Mac. ${unconfirmed}`;
-  if (e.kind === "unreachable" && SSH_KEY_PROBLEM.test(e.message)) return "this Mac's SSH key couldn't be used. Check the SSH key this Mac uses to reach the project's Mac, then try again.";
-  if (e.kind === "unreachable" && SSH_LOGIN_REFUSED.test(e.message)) return "the project's Mac refused the login. On that Mac, check that System Settings → General → Sharing → Remote Login is on and allows your account, then try again.";
+  if (e.kind === "unreachable" && SSH_KEY_PROBLEM.test(e.message)) return "this Mac's SSH key or settings couldn't be used. Check the files in ~/.ssh, then try again.";
+  if (e.kind === "unreachable" && SSH_LOGIN_REFUSED.test(e.message)) return "the project's Mac refused the login. Check the account name, that this Mac's SSH key is authorized there, and that Remote Login allows that account (System Settings → General → Sharing), then try again.";
   if (e.kind === "unreachable") return `couldn't reach ${from}. Try again once it's reachable.`;
   const own = ownWords(e);
   if (own !== null) return own;

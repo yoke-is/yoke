@@ -61,7 +61,7 @@ it("opens the project only while this form is on screen", async () => {
 
 it.each([
   [{ kind: "failed", message: "command failed: kitchen open: exit status 1" }, "Yoke couldn't set it up. Try again, and use Report a problem if it keeps happening."],
-  [{ kind: "unreachable", message: "can't reach mini: me@mini: Permission denied (publickey).; the remote project was not added" }, "The project's Mac refused the login. On that Mac, check that System Settings → General → Sharing → Remote Login is on and allows your account, then try again."],
+  [{ kind: "unreachable", message: "can't reach mini: me@mini: Permission denied (publickey).; the remote project was not added" }, "The project's Mac refused the login. Check the account name, that this Mac's SSH key is authorized there, and that Remote Login allows that account (System Settings → General → Sharing), then try again."],
   // The command to run is in the error alone, so the form keeps it.
   [{ kind: "unreachable", message: "can't reach mini: Yoke couldn't confirm that the Mac answering is the one this Mac knows as mini. If it is, connect once in Terminal with `ssh mini` and accept its key, then try again.; the remote project was not added" }, "Yoke couldn't confirm it's the right Mac. If it is, connect once in Terminal with `ssh mini` and accept its key, then try again."],
 ])("says why a project wasn't added in plain words: %o", async (error, words) => {
