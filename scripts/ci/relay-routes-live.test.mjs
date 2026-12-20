@@ -48,7 +48,7 @@ describe("check", () => {
   it("can't tell when the live commit's wrangler.toml lists no yoke.is routes", () => {
     const r = check({ commit: SHA }, at({ [SHA]: 'name = "yoke-relay"\n' }), toml("/a"));
     expect(r.code).toBe(2);
-    expect(r.lines[1]).toBe("Its routes can't be read: relay/wrangler.toml: no yoke.is routes in the format this gate reads");
+    expect(r.lines[1]).toBe("The routes at that commit can't be read: relay/wrangler.toml: no yoke.is routes in the format this gate reads");
   });
 
   it("can't tell when the live relay names no commit, or one this clone lacks", () => {

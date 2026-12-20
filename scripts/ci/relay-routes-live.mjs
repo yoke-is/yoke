@@ -32,17 +32,18 @@ export function check(health, showAt, mainToml) {
   if (!stamp) return { code: 2, lines: [`${HEALTH_URL} names no commit, so the live relay's routes can't be told. Deploy it with \`npm run deploy:production\` in relay/, which stamps the commit.`] };
   const sha = stamp.replace(/-dirty$/, "");
   if (!/^[0-9a-f]{40}$/.test(sha)) return { code: 2, lines: [`${HEALTH_URL} names "${stamp}", not a commit.`] };
+  if (stamp !== sha) return { code: 2, lines: [`The live relay was deployed from ${sha} with uncommitted changes, so its routes can't be told from that commit.`] };
   const liveToml = showAt(sha);
   if (liveToml == null) return { code: 2, lines: [`The live relay was deployed from ${sha}, which isn't in this clone's history (fetch it, or it was never pushed).`] };
-  if (stamp !== sha) return { code: 2, lines: [`The live relay was deployed from ${sha} with uncommitted changes, so its routes can't be told from that commit.`] };
   const lines = [`The live relay was deployed from ${sha}.`];
-  let drift;
+  // An older wrangler.toml at the live commit may predate the format relayRoutes reads; main's must
+  // match it (the release gate reads it too), so a throw on main's is left to fail loudly.
   try {
-    drift = routeDrift(liveToml, mainToml);
+    relayRoutes(liveToml);
   } catch (e) {
-    return { code: 2, lines: [...lines, `Its routes can't be read: ${e.message}`] };
+    return { code: 2, lines: [...lines, `The routes at that commit can't be read: ${e.message}`] };
   }
-  const { added, removed } = drift;
+  const { added, removed } = routeDrift(liveToml, mainToml);
   if (!added.length && !removed.length) return { code: 0, lines: [...lines, "Its yoke.is routes match relay/wrangler.toml."] };
   if (added.length) lines.push(`Listed in relay/wrangler.toml but not live yet: ${added.join(", ")}`);
   if (removed.length) lines.push(`Removed from relay/wrangler.toml but still live: ${removed.join(", ")}`);
