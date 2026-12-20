@@ -2,7 +2,7 @@
 // the project's room.
 
 import { listen } from "@tauri-apps/api/event";
-import { approveTip, denyTip, heldTo } from "./heldLogic";
+import { approveTip, denyTip, heldTo, heldSince } from "./heldLogic";
 import { call, render, state } from "./app";
 import { replaceThread } from "./chat";
 import { controlContext, withContext } from "./context";
@@ -48,6 +48,8 @@ export interface Held {
   cook?: string;
   /** An Owner's ask to add an agent, held for the host's Approve in place of a message. */
   hire?: { name: string; backend: string };
+  /** When the host's app held it (ms); absent for one an older Yoke held. */
+  held_at?: number;
 }
 
 /** Someone signed in who asked, from one of the project's shared items, to join it. */
@@ -832,6 +834,7 @@ export function roomFacts(p: Project, bead?: string, canvas?: string): HTMLEleme
         // The host approves the destination and the accompanying context.
         x.context ? h("pre", { class: "room-context" }, x.context) : null,
         " ",
+        ...heldSinceParts(x),
         admitted(x.member) ? tag(button("Approve", () => act(p, "approve", { member: x.member, msg: x.id }), "link"), approveTip(x)) : "waiting for Admit",
         " · ",
         tag(button("Deny", () => act(p, "discard", { member: x.member, msg: x.id }), "link"), denyTip(x, nameOf(x.member))),
@@ -945,6 +948,12 @@ export interface HeldRequest {
   who: string;
   /** Approve can go: they're let in. Until then it also waits for Admit. */
   admitted: boolean;
+}
+
+/** How long a held message has waited, then a separator; nothing for one an older Yoke held. */
+function heldSinceParts(x: Held): (HTMLElement | string)[] {
+  const since = heldSince(x);
+  return since === null ? [] : [h("span", { class: "room-held-since", "data-held-at": String(x.held_at) }, since), " · "];
 }
 
 /** Every message waiting for the host's Approve in `projects`, the host's own. */
