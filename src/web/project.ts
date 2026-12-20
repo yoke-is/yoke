@@ -9,8 +9,9 @@ import type { RoomRole } from '../room';
 import type { ServerPerson as Person } from '../serverProjectLogic';
 import type { GuestEnv } from './guest';
 
-export interface Listed { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string }
-export type Invited = Omit<Listed, 'admitted'>;
+/** `onServer: false`: still kept on its creator's Mac, so it can't open in the browser yet. */
+export interface Listed { project: string; name: string | null; role: RoomRole; admitted: boolean; host: string; onServer?: false }
+export type Invited = Omit<Listed, 'admitted' | 'onServer'>;
 /** `incomplete`: a project couldn't be asked about itself just now, so one may be missing. */
 export interface MyProjects { projects: Listed[]; invites: Invited[]; incomplete?: boolean }
 
@@ -20,6 +21,9 @@ type Task = Bead & { seq: number };
 interface Sending { id: string; text: string; at: number; channel: string; cook?: string; error?: string; posted?: boolean }
 
 export const UNNAMED = 'Untitled project';
+export const OPENS_LATER = "Opens fully here once it moves to Yoke's server";
+/** Where a project still kept on a Mac is: its creator's name, when the server knows it. */
+export const onMacOf = (host: string) => host ? `${host}'s Mac` : 'a Mac';
 const REFUSED: Record<string, string> = {
   not_member: 'This project no longer lets your Yoke account in.', no_room: 'This project was deleted.',
   viewer: 'Viewers can read this project but not change it.', host_only: 'Only the person who made this project can do that.',

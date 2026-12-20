@@ -127,7 +127,7 @@ export function joinPage(w: JoinWindow, webRelay = "", webApp = "", parsePath = 
   // This hint describes the invitation; the relay still enforces the stored role.
   var legacyRole = (frag.match(/(?:^|&)r=([^&]*)/) || [])[1];
   var role = legacyRole || invite?.role;
-  var action = role === "viewer" ? "view" : role === "owner" || role === "collaborator" ? "collaborate on" : "join";
+  var action = role === "viewer" ? "view" : role === "owner" || role === "lead" || role === "collaborator" ? "collaborate on" : "join";
   d.getElementById("invitation")!.textContent = "You're invited to " + action;
   // The apps accept the original path and read display hints from its fragment.
   if (legacyRole === undefined && role) frag += "&r=" + role;

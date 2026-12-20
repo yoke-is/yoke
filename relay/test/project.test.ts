@@ -1,6 +1,6 @@
 import { SELF, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PAGE_EVENTS, days } from "../src/projectLog";
+import { PAGE_CHARS, PAGE_EVENTS, days } from "../src/projectLog";
 import { BASE, call, clerk, gone, mockClerk, person, project, requestId, socket, type Msg } from "./projectFixture";
 
 beforeEach(mockClerk);
@@ -208,6 +208,41 @@ describe("tasks on the server", () => {
     expect(first.tasks.map((t: any) => t.id)).toEqual(["a", "b"]);
     const rest = (await p.api(p.host, "GET", `/import?after=${first.next}`)).body;
     expect([rest.tasks.map((t: any) => t.id), rest.next]).toEqual([["c"], null]);
+  });
+
+  it("reads memories back in pages of the same size as tasks, after the tasks", async () => {
+    const p = await project({ moved: false });
+    const task = { id: "a", title: "A", notes: "x".repeat(60_000), comments: [] };
+    // 40 memories of 30,000 characters: about 1.2 MB, more than one page holds.
+    const memories = Array.from({ length: 40 }, (_, i) => ({ key: `m-${String(i).padStart(2, "0")}`, text: `${i}`.padEnd(30_000, "y") }));
+    await p.api(p.host, "POST", "/import", { tasks: [task], memories: memories.slice(0, 20), first: true });
+    await p.api(p.host, "POST", "/import", { memories: memories.slice(20) });
+    type Page = { tasks: Msg[]; memories?: Msg[]; next: number | null };
+    const pages: Page[] = [];
+    for (let after = 0; ; ) {
+      const page = (await p.api(p.host, "GET", `/import?after=${after}`)).body as unknown as Page;
+      pages.push(page);
+      if (page.next === null) break;
+      expect(page.next).toBeGreaterThan(after);
+      after = page.next;
+    }
+    expect(pages.length).toBeGreaterThan(1);
+    const size = (page: Page) => JSON.stringify(page.tasks).length + (page.memories ?? []).reduce((n, m) => n + String(m.key).length + String(m.text).length, 0);
+    // A page stops once it holds PAGE_CHARS, so none passes it by more than its last item.
+    for (const page of pages) expect(size(page)).toBeLessThan(PAGE_CHARS + 31_000);
+    expect(pages.flatMap((page) => page.tasks)).toEqual([task]);
+    expect(pages.flatMap((page) => page.memories ?? [])).toEqual(memories);
+  });
+
+  it("refuses a memory key with a control character, and takes every other key bd can forget", async () => {
+    const p = await project({ moved: false });
+    const remember = async (key: string) => (await p.api(p.host, "POST", "/import", { memories: [{ key, text: "x" }] })).body;
+    // DEL and a C1 control are \p{Cc} too.
+    for (const key of ["a\u007fb", "a\u0085b", "a\nb"]) expect(await remember(key), JSON.stringify(key)).toEqual({ error: "bad_memories" });
+    // bd 1.2.2 imports, lists and forgets each of these exactly (checked with bd import, bd memories --json, bd forget --).
+    for (const key of ["café-日本", "a\u2028b", "a\u2029b", "a\u200bb", "a\u202eb", "a\ufeffb"]) expect(await remember(key), JSON.stringify(key)).toMatchObject({ memories: expect.any(Number) });
+    const kept = (await p.api(p.host, "GET", "/import")).body.memories.map((m: Msg) => m.key);
+    expect(kept.sort()).toEqual(["café-日本", "a\u2028b", "a\u2029b", "a\u200bb", "a\u202eb", "a\ufeffb"].sort());
   });
 
   it("sends a client that is already live the tasks an import brought", async () => {

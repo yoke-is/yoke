@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { ASKED_AGAIN_CHECK, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, ROLE_CARDS, waitingTitle, type InviteView } from "./shareLogic";
+import { ASKED_AGAIN_CHECK, inviteMade, inviteState, inviteTitle, joinedText, linkFor, linkOn, personOutcome, revokedAllNote, ROLE_CARDS, waitingTitle, type InviteView } from "./shareLogic";
 
 describe("share logic", () => {
-  it("offers the three roles, most access first", () => {
-    expect(ROLE_CARDS.map((c) => c.role)).toEqual(["owner", "collaborator", "viewer"]);
+  it("offers the four roles, most access first, and says what a Team lead can do", () => {
+    expect(ROLE_CARDS.map((c) => c.role)).toEqual(["owner", "lead", "collaborator", "viewer"]);
+    expect(ROLE_CARDS[1]).toEqual({ role: "lead", label: "Team lead", can: "Can add, like a Collaborator for now" });
   });
   it("finds a role's link, and none before the list is read", () => {
     const l = { id: "a", role: "viewer" as const, url: "u", created: 0, joined: 0 };
@@ -16,6 +17,13 @@ describe("share logic", () => {
     expect(linkOn("https://yoke.is/join/r#k=K&i=S", "yoke-1.2")).toBe("https://yoke.is/join/r#k=K&i=S&b=yoke-1.2");
     expect(linkOn("https://yoke.is/join/r#k=K&i=S", "yoke-1.2", "c2")).toBe("https://yoke.is/join/r#k=K&i=S&b=yoke-1.2&c=c2");
   });
+  it("says how many links and invites Revoke all links closed, and that the people in stay", () => {
+    const stay = " People already in the project stay until you remove them.";
+    expect(revokedAllNote({ links: 0, invites: 0 })).toBe("Nothing was open, so nothing was revoked.");
+    expect(revokedAllNote({ links: 1, invites: 0 })).toBe(`1 secret link revoked. No one else can join with it.${stay}`);
+    expect(revokedAllNote({ links: 0, invites: 1 })).toBe(`1 invite withdrawn. No one else can join with it.${stay}`);
+    expect(revokedAllNote({ links: 3, invites: 2 })).toBe(`3 secret links revoked and 2 invites withdrawn. No one else can join with them.${stay}`);
+  });
   it("says who joined, and nothing when the relay couldn't count", () => {
     expect([joinedText(0), joinedText(1), joinedText(4), joinedText(null)]).toEqual(["No one yet", "1 joined", "4 joined", ""]);
   });
@@ -27,6 +35,7 @@ describe("share logic", () => {
     it("names the kind of invite and its role", () => {
       expect(inviteTitle(base)).toBe("Viewer secret link");
       expect(inviteTitle({ ...base, role: "owner", reusable: false })).toBe("Owner single-use invite");
+      expect(inviteTitle({ ...base, role: "lead", reusable: false })).toBe("Team lead single-use invite");
     });
     it("says who made it, and when, claiming no one when it isn't known", () => {
       expect(inviteMade({ ...base, by: "host" }, nameOf)).toBe("Made by you · Dec 14");
