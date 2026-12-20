@@ -61,7 +61,7 @@ gets declined.
 
 ## Rules a change must keep
 
-1. **Nothing on screen that isn't true.** Every status, count and light states something
+- **Nothing on screen that isn't true.** Every status, count and light states something
    measured. When the app can't tell, it says so; it never guesses "fine". A status line
    built from several inputs (an agent's state, what a message shows, where it sits in the
    queue) comes with a grid in the PR: every combination that can occur (say which can't,
@@ -71,41 +71,49 @@ gets declined.
    Look for `.ok().flatten()`, `unwrap_or_default()` and `.catch(() => null)` on such a
    read: each turns an offline start, a server outage or a Keychain refusal into
    "signed out".
-2. **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
+
+- **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
    it scrolls. One exception, which the host asked for (msg-01MA7JK653A2HHBR1F91VBD7MV):
    Needs you and Only you can do collapse from their heading, and Only you can do starts
    closed; the heading keeps the section's count, and an error notice in it stays shown.
-3. **An acknowledgement that only queues says so.** "Sent" means the other side has it.
+
+- **An acknowledgement that only queues says so.** "Sent" means the other side has it.
    If a call only queued the work, its result and its UI say "queued", and there is a
    way to see whether it landed.
-4. **Text is readable.** Text colours meet WCAG 4.5:1 on their surfaces
+
+- **Text is readable.** Text colours meet WCAG 4.5:1 on their surfaces
    (`src/contrast.test.ts`). Amber is for marks and fills, never for text.
-5. **A precheck that can't tell doesn't block.** An optional check before an action (is the
+
+- **A precheck that can't tell doesn't block.** An optional check before an action (is the
    person signed in, is a tool installed) stops the action only on clear evidence of the
    problem. When the status is unknown, unreadable, or the check itself fails, the real
    action runs and its own error is what the person sees. Test the signed-in, signed-out,
    unreadable and failing-check cases with stub commands, never the person's machine.
    A check that guards access or safety still fails closed.
-6. **Trace the calls behind a removed control.** List the functions its setup and handlers
+
+- **Trace the calls behind a removed control.** List the functions its setup and handlers
    called and find their remaining callers. When the last caller goes away, name what does
    the work now or explain why it can be retired. The old Read aloud menu, for example,
    loaded saved voice and speed and refreshed the Mac voice list.
-7. **A click's action runs for that click only.** When a press starts something that
+
+- **A click's action runs for that click only.** When a press starts something that
    publishes, sends or spends and a sign-in can interrupt it, the sign-in's continuation
    may finish minutes later. Gate the side effect itself, not only its last step (a
    clipboard copy), on that press's own attempt still being current, so finishing a
    sign-in never acts without a fresh press. Test it with the continuation run later:
    capture the callback the sign-in stub receives and call it after the test has moved
    on. A stub that calls it at once hides the bug.
-8. **A route is tested with its real caller's credential.** A relay route accepts only
+
+- **A route is tested with its real caller's credential.** A relay route accepts only
    the credentials it verifies: the desktop app's OAuth token (`verifyToken`), a web page's
    Clerk session for the sign-in origin (`verifyPreviewSession`), a link's own secret. Its
    tests call it the way the client that will use it signs in, not with whatever token
    the test helpers make by default. When a route is built ahead of its client (a later
    change adds the web page that calls it), the change names that client's credential and
    tests it, or a green suite can hide a route every real call is refused by.
-9. **A guest of an older host sees nothing it can't back up.** A host on an older Yoke
+
+- **A guest of an older host sees nothing it can't back up.** A host on an older Yoke
    sends a room frame without a field a newer change adds. For any change to what a room
    frame carries, ask what a guest shows when that field is missing: nothing it can't
    back up, never a fallback that looks real (an age worked out from a missing time).
@@ -118,14 +126,16 @@ gets declined.
    (`#[serde(default, deserialize_with = "…")]`, with `Option::deserialize(d).map(Some)`),
    so missing is `None` and `null` is `Some(None)`. Without `default`, an older host's frame
    fails to parse.
-10. **A new node request says what an older node does with it.** The app and the Yoke node
+
+- **A new node request says what an older node does with it.** The app and the Yoke node
    update at different times, so the app can send a method the running node has never heard
    of. The node answers with an error ("doesn't take"), which is not "busy": a caller that
    retries it as busy waits for good. A change that adds a method says what the caller does
    with that answer and tests it. It also decides whether the method belongs in
    `WHILE_STOPPED` (`src-tauri/src/yoked/server.rs`): a stopped node refuses any method not
    listed there, before it looks at whether it knows it.
-11. **A role that gains an ask gets only its role's share of the answer.** Guarding what
+
+- **A role that gains an ask gets only its role's share of the answer.** Guarding what
    the ask does is half of it: also list what its answer carries (secret links, room keys,
    member ids, addresses) and filter that by the asker's role, with a test from that role.
    Letting a Team lead ask for the project's links without filtering them, for example, would
