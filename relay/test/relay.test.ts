@@ -6,7 +6,7 @@ import worker, { type Env } from "../src/index";
 import { ALERT, EXPIRY_S, JWT_MIN_MS, JWT_TTL_MS, providerToken, pushAll } from "../src/push";
 import { ROOM_QUOTA, ROOM_QUOTA_MESSAGE } from "../src/quota";
 import {
-  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, JOIN_REQUESTS_MAX, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX, BOARDS_BACKLOG_MAX,
+  AUTH_TIMEOUT_MS, BACKLOG_MAX, BACKLOG_MS, CLEANUP_SLACK_MS, DEVICES_MAX, HELD_MAX, INVITE_KEEP_MS, JOIN_REQUESTS_MAX, LINK_LASTS_MS, MEMBER_TTL_MS, Room, YJS_BACKLOG_MAX, DM_BACKLOG_MAX, BOARDS_BACKLOG_MAX,
   deliverable,
 } from "../src/room";
 import { MEMBERS_ROWS_MAX, MEMBER_ROWS_MAX, ROOM_ROWS_MAX, ROWS_PER_WRITE } from "../src/roomKeys";
@@ -337,7 +337,7 @@ describe("health", () => {
   it("names the service and its room protocol, without sign-in", async () => {
     const res = await SELF.fetch(`${BASE}/api/health`);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ service: "yoke-relay", protocol: 2 });
+    expect(await res.json()).toEqual({ service: "yoke-relay", protocol: 2, commit: null });
     expect((await SELF.fetch(`${BASE}/api/health`, { method: "POST" })).status).toBe(405);
   });
 });
@@ -670,14 +670,16 @@ describe("invites", () => {
     const plain = await made();
     const viewer = await made({ role: "viewer" });
     const owner = await made({ role: "owner" });
-    expect([plain.role, viewer.role, owner.role]).toEqual(["collaborator", "viewer", "owner"]);
-    const [ada, bob, cy] = [seat(r.org, "Ada"), seat(r.org, "Bob"), seat(r.org, "Cy")];
+    const lead = await made({ role: "lead" });
+    expect([plain.role, viewer.role, owner.role, lead.role]).toEqual(["collaborator", "viewer", "owner", "lead"]);
+    const [ada, bob, cy, dee] = [seat(r.org, "Ada"), seat(r.org, "Bob"), seat(r.org, "Cy"), seat(r.org, "Dee")];
     expect((await redeem(r.room, plain.secret, await token(ada))).status).toBe(201);
     expect((await redeem(r.room, viewer.secret, await token(bob))).status).toBe(201);
     // A redeemer can't pick their own role.
     expect((await redeem(r.room, owner.secret, await token(cy), { role: "viewer" })).status).toBe(201);
+    expect((await redeem(r.room, lead.secret, await token(dee), { role: "owner" })).status).toBe(201);
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
-    expect(Object.fromEntries(members.map((m: Msg) => [m.id, m.role]))).toEqual({ [ada]: "collaborator", [bob]: "viewer", [cy]: "owner" });
+    expect(Object.fromEntries(members.map((m: Msg) => [m.id, m.role]))).toEqual({ [ada]: "collaborator", [bob]: "viewer", [cy]: "owner", [dee]: "lead" });
   });
 
   it("a member who redeems a second invite takes its role, and the host is told which invite they came through", async () => {
@@ -747,6 +749,13 @@ describe("invites", () => {
     expect(await (await redeem(r.room, await make("collaborator", false), tok)).json()).toMatchObject({ role: "collaborator", admitted: false });
     const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
     expect(members.map((m: Msg) => [m.role, m.admitted])).toEqual([["collaborator", false]]);
+    // Team lead sits between Collaborator and Owner: up from Collaborator waits, down to it doesn't.
+    const bo = await token(seat(r.org, "Bo"));
+    expect(await (await redeem(r.room, await make("collaborator", true), bo)).json()).toMatchObject({ role: "collaborator", admitted: true });
+    expect(await (await redeem(r.room, await make("lead", false), bo)).json()).toMatchObject({ role: "lead", admitted: false });
+    const cy = await token(seat(r.org, "Cy"));
+    expect(await (await redeem(r.room, await make("owner", true), cy)).json()).toMatchObject({ role: "owner", admitted: true });
+    expect(await (await redeem(r.room, await make("lead", false), cy)).json()).toMatchObject({ role: "lead", admitted: true });
   });
 
   it("someone the host removed comes back through a reusable link they hold, marked returning until the host's app admits them", async () => {
@@ -885,7 +894,7 @@ describe("invites", () => {
     expect(await host.next()).toMatchObject({ type: "member", member: g.member, role: "collaborator", admitted: true });
   });
 
-  it("a reusable link never expires and is never swept", async () => {
+  it("a reusable link is never swept, even long after it ran out, so the host can renew it", async () => {
     const r = await createRoom();
     const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true } })).json()) as Msg;
     await runInDurableObject(stub(r.room), async (relay: Room, state) => {
@@ -895,7 +904,91 @@ describe("invites", () => {
       expect(state.storage.sql.exec("SELECT id FROM invites").toArray()).toHaveLength(1);
       expect(await state.storage.getAlarm()).toBeNull();
     });
-    expect((await redeem(r.room, link.secret, await token(seat(r.org)))).status).toBe(201);
+    const ada = await token(seat(r.org, "Ada"));
+    expect((await redeem(r.room, link.secret, ada)).status).toBe(410);
+    // Still listed, as run out, so the host has its id to renew it.
+    const { invites } = (await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(invites).toHaveLength(1);
+    expect(invites[0]).toMatchObject({ id: link.id, reusable: true });
+    expect(invites[0].expires).toBeLessThan(Date.now());
+    const renewed = await call(`/api/rooms/${r.room}/invites/${link.id}`, { method: "PATCH", token: r.hostToken, body: { lasts: null } });
+    expect(await renewed.json()).toEqual({ id: link.id, expires: null });
+    expect((await redeem(r.room, link.secret, ada)).status).toBe(201);
+  });
+
+  it("a reusable link lasts as long as the host chose, then is refused as expired", async () => {
+    const r = await createRoom();
+    const before = Date.now();
+    const res = await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { role: "viewer", reusable: true, lasts: 60_000 } });
+    expect(res.status).toBe(201);
+    const link = (await res.json()) as Msg;
+    expect(link.expires).toBeGreaterThanOrEqual(before + 60_000);
+    expect(link.expires).toBeLessThanOrEqual(Date.now() + 60_000);
+    const listed = async () => ((await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg).invites;
+    expect((await listed())[0]).toMatchObject({ id: link.id, reusable: true, expires: link.expires });
+    expect((await redeem(r.room, link.secret, await token(seat(r.org, "Ada")))).status).toBe(201);
+    await runInDurableObject(stub(r.room), async (_relay: Room, state) => {
+      state.storage.sql.exec("UPDATE invites SET expires = ?", Date.now() - 1);
+    });
+    const late = await redeem(r.room, link.secret, await token(seat(r.org, "Bob")));
+    expect(late.status).toBe(410);
+    expect(await late.json()).toEqual({ error: "invite_expired" });
+    const { members } = (await (await call(`/api/rooms/${r.room}/members`, { method: "GET", token: r.hostToken })).json()) as Msg;
+    expect(members).toHaveLength(1);
+  });
+
+  it("the host changes how long a reusable link lasts, from now, and only a reusable one", async () => {
+    const r = await createRoom();
+    const make = async (body: Msg) => (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body })).json()) as Msg;
+    const link = await make({ reusable: true });
+    expect(link.expires).toBeNull();
+    const patch = (id: string, body: unknown, t = r.hostToken) => call(`/api/rooms/${r.room}/invites/${id}`, { method: "PATCH", token: t, body });
+    const before = Date.now();
+    const day = (await (await patch(link.id, { lasts: 86_400_000 })).json()) as Msg;
+    expect(day.expires).toBeGreaterThanOrEqual(before + 86_400_000);
+    expect(day.expires).toBeLessThanOrEqual(Date.now() + 86_400_000);
+    const listed = async () => ((await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg).invites;
+    expect((await listed())[0].expires).toBe(day.expires);
+    expect(await (await patch(link.id, { lasts: null })).json()).toEqual({ id: link.id, expires: null });
+    expect((await listed())[0].expires).toBeNull();
+    for (const lasts of [undefined, 5, "day", -60_000, 2 * 365 * 86_400_000]) {
+      const res = await patch(link.id, lasts === undefined ? {} : { lasts });
+      expect(res.status, String(lasts)).toBe(400);
+      expect(await res.json()).toEqual({ error: "bad_lasts" });
+    }
+    const once = await make({ role: "viewer" });
+    expect((await patch(once.id, { lasts: 60_000 })).status).toBe(409);
+    expect((await patch("0123456789abcdef", { lasts: 60_000 })).status).toBe(404);
+    // The host's alone.
+    const ada = seat(r.org, "Ada");
+    expect((await redeem(r.room, link.secret, await token(ada))).status).toBe(201);
+    expect((await patch(link.id, { lasts: 60_000 }, await token(ada))).status).toBe(403);
+    expect((await listed())[0].expires).toBeNull();
+  });
+
+  it("every offered length, and until revoked, reads back as chosen when made and when changed", async () => {
+    const r = await createRoom();
+    const listed = async (id: string) => ((await (await call(`/api/rooms/${r.room}/invites`, { method: "GET", token: r.hostToken })).json()) as Msg).invites.find((i: Msg) => i.id === id);
+    const near = (got: number | null, lasts: number | null, from: number) => lasts === null ? got === null : got !== null && got >= from + lasts && got <= Date.now() + lasts;
+    for (const lasts of [...LINK_LASTS_MS, null]) {
+      let from = Date.now();
+      const link = (await (await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body: { reusable: true, lasts } })).json()) as Msg;
+      expect([lasts, near(link.expires, lasts, from), near((await listed(link.id)).expires, lasts, from)]).toEqual([lasts, true, true]);
+      for (const next of [...LINK_LASTS_MS, null]) {
+        from = Date.now();
+        const changed = (await (await call(`/api/rooms/${r.room}/invites/${link.id}`, { method: "PATCH", token: r.hostToken, body: { lasts: next } })).json()) as Msg;
+        expect([lasts, next, near(changed.expires, next, from), near((await listed(link.id)).expires, next, from)]).toEqual([lasts, next, true, true]);
+      }
+    }
+  });
+
+  it("refuses a length on a single-use invite, or one that isn't offered", async () => {
+    const r = await createRoom();
+    for (const body of [{ lasts: 60_000 }, { reusable: true, lasts: 1234 }, { reusable: true, lasts: "week" }]) {
+      const res = await call(`/api/rooms/${r.room}/invites`, { token: r.hostToken, body });
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(await res.json()).toEqual({ error: "bad_lasts" });
+    }
   });
 
   it("refuses a reusable that isn't true or false", async () => {

@@ -4,7 +4,7 @@
 
 /** A refusal a client is told: its code and HTTP status. */
 export class Refused extends Error {
-  /** `task`: which of the tasks sent was refused. */
+  /** `task`: which of the tasks sent was refused, or the key of which memory. */
   constructor(readonly code: string, readonly status: number, readonly task?: string) {
     super(code);
   }
@@ -19,7 +19,7 @@ export interface Event {
   by: string;
   agent?: string;
   kind: string;
-  /** What the event is about: a task's id, or the channel's for what happens in one. */
+  /** What the event is about: a task's id, a memory's key, or the channel's for what happens in one. */
   ref: string;
   data: Record<string, unknown>;
 }
@@ -48,6 +48,8 @@ export const REQUEST_DAYS = 7;
 export const PAGE_EVENTS = 500;
 export const PAGE_CHARS = 1024 * 1024;
 export const IMPORT_MAX = 200;
+/** Where an import's read-back cursor moves from its tasks' rows on to its memories': past any task's row. */
+const MEMORY_PAGES = 2 ** 40;
 export const TEXT_MAX = 64 * 1024;
 export const CHANNELS_MAX = 50;
 export const MESSAGES_PAGE = 100;
@@ -131,6 +133,11 @@ const CHANNEL_FIELDS: typeof TASK_FIELDS = {
   agents: orNull(list(50, NAME)),
   people: orNull(list(200, MEMBER)),
 };
+/** What agents are to remember about the project. The limits are within bd's own, whose copy must take every one. */
+const MEMORY_FIELDS: typeof TASK_FIELDS = {
+  key: (v) => text(200, 1)(v) && !/\p{Cc}/u.test(v as string),
+  text: (v) => text(TEXT_MAX, 1)(v) && new TextEncoder().encode(v as string).length < TEXT_MAX,
+};
 /** Events that belong to a channel, named in `ref`: only its readers see them. */
 const IN_CHANNEL = new Set(["channel", "message", "request"]);
 const NEW_TASK = { description: "", status: "open", issue_type: "task", priority: 2, assignee: null, labels: [], parent: null, dependencies: [], closed_at: null };
@@ -151,6 +158,8 @@ export const LOG_SCHEMA = `
     CREATE INDEX IF NOT EXISTS request_ids_by_time ON request_ids (at);
     CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, task TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS import_tasks (id TEXT PRIMARY KEY, task TEXT NOT NULL, comments INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS memories (key TEXT PRIMARY KEY, seq INTEGER NOT NULL, text TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS import_memories (key TEXT PRIMARY KEY, text TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS import_run (id TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS channels (id TEXT PRIMARY KEY, name TEXT NOT NULL, agents TEXT, people TEXT);
     CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, channel TEXT NOT NULL, by TEXT NOT NULL, member TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', reason TEXT, taken INTEGER);
@@ -474,13 +483,35 @@ export class ProjectLog {
     return { status: 201, body: { id: task, seq: this.append(author, "comment", task, data) } };
   }
 
-  /** Holds a batch of the tasks a project kept in bd, out of sight until `finishImport`. `first`
-   *  starts over, so an import that failed part way can be run again. Each import gets a random id
+  memories(): { key: string; seq: number; text: string }[] {
+    return this.sql.exec<{ key: string; seq: number; text: string }>("SELECT key, seq, text FROM memories ORDER BY key").toArray();
+  }
+
+  /** Saves a memory, in place of the one its key had. A null text forgets it. */
+  remember(author: Author, body: Fields): Answer {
+    const { key, text } = checked(body, { ...MEMORY_FIELDS, text: orNull(MEMORY_FIELDS.text) }) as { key?: string; text?: string | null };
+    if (key === undefined) throw new Refused("bad_key", 400);
+    if (text === undefined) throw new Refused("bad_text", 400);
+    if (text === null && !this.sql.exec("DELETE FROM memories WHERE key = ? RETURNING key", key).toArray().length) throw new Refused("no_memory", 404);
+    const seq = this.append(author, "memory", key, { text });
+    if (text !== null) this.sql.exec("INSERT INTO memories (key, seq, text) VALUES (?1, ?2, ?3) ON CONFLICT (key) DO UPDATE SET seq = ?2, text = ?3", key, seq, text);
+    return { status: 200, body: { key, seq } };
+  }
+
+  /** Holds a batch of the tasks and memories a project kept in bd, out of sight until `finishImport`.
+   *  `first` starts over, so an import that failed part way can be run again. Each import gets a random id
    *  at its first batch, which its finish must name: a finish from no import, or an older one, moves nothing. */
-  stageImport(tasks: unknown, first: unknown): Answer {
+  stageImport({ tasks = [], memories = [], first }: Fields): Answer {
     if (!Array.isArray(tasks) || tasks.length > IMPORT_MAX || (first !== undefined && first !== true)) throw new Refused("bad_tasks", 400);
-    if (first) this.sql.exec("DELETE FROM import_tasks; DELETE FROM import_run");
+    if (!Array.isArray(memories) || memories.length > IMPORT_MAX) throw new Refused("bad_memories", 400);
+    if (first) this.dropStaged();
     if (!this.importRun()) this.sql.exec("INSERT INTO import_run (id) VALUES (?)", crypto.randomUUID());
+    for (const m of memories) {
+      if (!m || typeof m !== "object" || !MEMORY_FIELDS.key(m.key)) throw new Refused("bad_memories", 400);
+      if (Object.keys(m).length !== 2 || !MEMORY_FIELDS.text(m.text)) throw new Refused("bad_text", 400, m.key);
+      if (this.sql.exec("SELECT 1 FROM import_memories WHERE key = ?", m.key).toArray().length) throw new Refused("memory_twice", 409, m.key);
+      this.sql.exec("INSERT INTO import_memories (key, text) VALUES (?, ?)", m.key, m.text);
+    }
     for (const t of tasks) {
       if (!t || typeof t !== "object" || !TASK_ID(t.id)) throw new Refused("bad_tasks", 400);
       const { id, comments = [], ...fields } = t as Fields & { id: string };
@@ -500,31 +531,47 @@ export class ProjectLog {
     return this.sql.exec<{ id: string }>("SELECT id FROM import_run").toArray()[0]?.id ?? null;
   }
 
-  private staged(): { tasks: number; comments: number } {
-    return this.sql.exec<{ tasks: number; comments: number }>("SELECT count(*) AS tasks, coalesce(sum(comments), 0) AS comments FROM import_tasks").one();
+  private staged(): { tasks: number; comments: number; memories: number } {
+    return this.sql.exec<{ tasks: number; comments: number; memories: number }>("SELECT count(*) AS tasks, coalesce(sum(comments), 0) AS comments, (SELECT count(*) FROM import_memories) AS memories FROM import_tasks").one();
   }
 
-  /** What an import holds, exactly as it would be kept, for whoever sent it to compare with bd. */
-  readImport(after: number): { tasks: Fields[]; next: number | null } {
+  private dropStaged() {
+    this.sql.exec("DELETE FROM import_tasks; DELETE FROM import_memories; DELETE FROM import_run");
+  }
+
+  /** What an import holds, exactly as it would be kept, for whoever sent it to compare with bd. Pages
+   *  hold about PAGE_CHARS each, the tasks first and then the memories: `next` names a task's row, or
+   *  past MEMORY_PAGES a memory's, so it only grows. */
+  readImport(after: number): { tasks: Fields[]; memories?: Fields[]; next: number | null } {
     const tasks: Fields[] = [];
     let chars = 0, next = after;
-    for (const row of this.sql.exec<{ n: number; task: string }>("SELECT rowid AS n, task FROM import_tasks WHERE rowid > ? ORDER BY rowid", after)) {
-      if (chars >= PAGE_CHARS) return { tasks, next };
-      chars += row.task.length;
-      next = row.n;
-      tasks.push(JSON.parse(row.task));
+    if (after < MEMORY_PAGES) {
+      for (const row of this.sql.exec<{ n: number; task: string }>("SELECT rowid AS n, task FROM import_tasks WHERE rowid > ? ORDER BY rowid", after)) {
+        if (chars >= PAGE_CHARS) return { tasks, next };
+        chars += row.task.length;
+        next = row.n;
+        tasks.push(JSON.parse(row.task));
+      }
     }
-    return { tasks, next: null };
+    const memories: Fields[] = [];
+    const from = Math.max(after - MEMORY_PAGES, 0);
+    for (const { n, key, text } of this.sql.exec<{ n: number; key: string; text: string }>("SELECT rowid AS n, key, text FROM import_memories WHERE rowid > ? ORDER BY rowid", from)) {
+      if (chars >= PAGE_CHARS) return { tasks, memories, next };
+      chars += key.length + text.length;
+      next = MEMORY_PAGES + n;
+      memories.push({ key, text });
+    }
+    return { tasks, memories, next: null };
   }
 
-  /** Makes a compared import the project's tasks. It names the import its batches started, and the counts
-   *  are what the sender compared: were a batch lost or added since, nothing moves. Its
+  /** Makes a compared import the project's tasks and memories. It names the import its batches started,
+   *  and the counts are what the sender compared: were a batch lost or added since, nothing moves. Its
    *  events aren't told one by one: clients page through them. */
   finishImport(author: Author, body: Fields): Answer {
     const run = this.importRun();
     if (!run || body.import !== run) throw new Refused("import_unknown", 409);
     const held = this.staged();
-    if (body.tasks !== held.tasks || body.comments !== held.comments) throw new Refused("import_differs", 409);
+    if (body.tasks !== held.tasks || body.comments !== held.comments || body.memories !== held.memories) throw new Refused("import_differs", 409);
     for (let at = 0; ;) {
       const row = this.sql.exec<{ n: number; task: string }>("SELECT rowid AS n, task FROM import_tasks WHERE rowid > ? ORDER BY rowid LIMIT 1", at).toArray()[0];
       if (!row) break;
@@ -536,7 +583,9 @@ export class ProjectLog {
       for (const c of comments) this.append(author, "comment", fields.id, { ...c, imported: true });
       this.fresh = [];
     }
-    this.sql.exec("DELETE FROM import_tasks; DELETE FROM import_run");
+    for (const { key, text } of this.sql.exec<{ key: string; text: string }>("SELECT key, text FROM import_memories ORDER BY key").toArray()) this.remember(author, { key, text });
+    this.fresh = [];
+    this.dropStaged();
     return { status: 200, body: { ...held, seq: this.head() } };
   }
 }

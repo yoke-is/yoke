@@ -14,7 +14,10 @@ vi.mock("./components/reportProblem", () => ({ openReport: routes.openReport }))
 vi.mock("./settings", () => ({ focusSettingsSection: routes.focusSettingsSection }));
 const chat = vi.hoisted(() => ({ threads: new Map<string, any[]>() }));
 vi.mock("./chat", () => ({ chat }));
-vi.mock("./components/chatView", () => ({ showInChat: routes.showInChat }));
+const channels = vi.hoisted(() => ({ choose: vi.fn(), list: [{ id: "general", name: "General", at: 0 }, { id: "c2", name: "Design review", at: 0 }] }));
+vi.mock("./components/channelsPanel", () => ({ hasChannels: () => true, channelsOf: () => ({ channels: channels.list, placed: {} }), choose: channels.choose }));
+const people = vi.hoisted(() => ({ known: [] as any[] }));
+vi.mock("./components/chatView", () => ({ showInChat: routes.showInChat, knownMentions: () => people.known }));
 const talk = vi.hoisted(() => ({ projects: new Set<string>(), unread: 0, open: vi.fn() }));
 const inbox = vi.hoisted(() => ({ search: vi.fn() }));
 vi.mock("./components/inboxView", () => ({ hasAgentTalk: (id: string) => talk.projects.has(id), unreadCount: () => talk.unread, searchInbox: inbox.search }));
@@ -32,13 +35,13 @@ beforeEach(() => {
   vi.clearAllMocks(); document.body.replaceChildren();
   app.state.role = "host"; app.state.setup = false; app.state.projects = [local, remote]; app.state.selected = "local"; app.state.view = "chat";
   chat.threads = new Map();
-  talk.projects = new Set(); talk.unread = 0;
+  talk.projects = new Set(); talk.unread = 0; people.known = [];
   app.state.status = new Map([["remote", { agents: [{ name: "sous", role: "sous", state: "busy" }] }]]);
   app.selectedProject.mockImplementation(() => app.state.projects.find(p => p.id === app.state.selected));
   app.select.mockImplementation((id: string) => { app.state.selected = id; });
   app.call.mockImplementation(async (_cmd, { id }) => [{ id: "yoke-abc", title: id === "remote" ? "Remote repair" : "Local repair", issue_type: "task", status: "open" }]);
 });
-afterEach(() => { closeCommandPalette(false); clearChatTask(); });
+afterEach(() => { closeCommandPalette(false); clearChatTask(); delete (app.state as any).joined; });
 it("opens from an editor with Cmd-K, supports arrows, traps Tab, and restores focus on Escape", async () => {
   const editor = document.createElement("textarea"); document.body.append(editor); editor.focus();
   key("k", { metaKey: true }); expect(document.activeElement).toBe(input());
@@ -206,3 +209,33 @@ it("heads each kind once, even when its matches rank apart, and keeps the best m
   expect(rows[0].querySelector(".command-option-label")!.textContent).toBe("a");
 });
 
+it("draws each result as the @ menu does: an icon, the name, and its detail on a line below", () => {
+  openCommandPalette(); search("pool house");
+  const row = document.querySelector<HTMLElement>('[aria-label="Projects"] .command-option')!;
+  expect(row.firstElementChild!.matches("svg.icon")).toBe(true);
+  const text = row.querySelector(".command-option-text")!;
+  expect([text.querySelector(".command-option-label")!.textContent, text.querySelector(".command-option-detail")!.textContent]).toEqual(["Pool House iMac", "Project · imac"]);
+  expect(document.querySelector('[aria-label="Projects"]')!.classList.contains("command-group")).toBe(true);
+  expect(row.title).toBe("Pool House iMac\nProject · imac");
+});
+it("offers the open project's people and chats, and opens a person's page or the chat", async () => {
+  people.known = [
+    { handle: "Mark", label: "Mark Ku", project: "local", person: { id: "u1", name: "Mark Ku", self: false } },
+    { handle: "Mark", label: "Mark Ku", project: "local", person: { id: "u1", name: "Mark Ku", self: false } },
+    { handle: "AP", label: "AP", project: "local", cook: true },
+  ];
+  openCommandPalette(); search("mark");
+  const group = document.querySelector('[aria-label="People"]')!;
+  expect([...group.querySelectorAll(".command-option")].map((r) => r.textContent)).toEqual(["Mark KuYoke"]);
+  key("Enter"); expect(app.setMode).toHaveBeenCalledWith({ kind: "people", person: expect.stringContaining("u1") });
+
+  openCommandPalette(); search("design");
+  expect(document.querySelector('[aria-label="Chats"] .command-option-label')!.textContent).toBe("#Design-review");
+  key("Enter"); expect(app.select).toHaveBeenCalledWith("local"); expect(app.setView).toHaveBeenCalledWith("chat"); expect(channels.choose).toHaveBeenCalledWith("local", "c2");
+});
+it("leaves people out of a project this Mac joined", () => {
+  app.state.selected = "remote"; (app.state as any).joined = { room: "remote" };
+  people.known = [{ handle: "Mark", label: "Mark Ku", project: "remote", person: { id: "u1", name: "Mark Ku" } }];
+  openCommandPalette(); search("mark");
+  expect(document.querySelector('[aria-label="People"]')).toBeNull();
+});

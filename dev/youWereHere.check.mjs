@@ -1,6 +1,7 @@
-// Headless check of the mark a send leaves on the rail: sending while scrolled up still goes to
-// the end, and a gray dot marks the message that was at the reading position. It stays, then
-// fades out; pressing it puts the reader back exactly where they were; a newer send replaces it.
+// Headless check of the mark New messages leaves on the rail: sending while scrolled up leaves the
+// reader where they are, with a New messages pill; pressing it goes to the end, and a gray dot marks
+// the message that was at the reading position. It stays, then fades out; pressing it puts the
+// reader back exactly where they were; a newer press replaces it.
 //   python3 scripts/check-ui.py --timeout 300 -- node dev/youWereHere.check.mjs [OUT_DIR]
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
@@ -39,14 +40,26 @@ try {
     await page.clock.runFor(200);
   };
   const dot = page.locator('.rail .rail-back');
+  const pill = page.locator('.chat-new-messages');
+  /** Send from up the thread: the view stays put until New messages is pressed. */
+  const sendAndGo = async (text) => {
+    const before = await place();
+    await send(text);
+    const after = await place();
+    assert.equal(after.msg, before.msg, `sending leaves the reader where they are (${JSON.stringify(before)} -> ${JSON.stringify(after)})`);
+    assert.ok(Math.abs(after.offset - before.offset) <= 1, 'at the same offset');
+    await pill.click();
+    await page.clock.runFor(200);
+  };
 
   // Read part-way up, then send.
   await scrollUp(2400);
   const reading = await place();
-  await send('A question from up here');
+  await sendAndGo('A question from up here');
   const after = await place();
-  console.log(`reading ${JSON.stringify(reading)}; after sending ${JSON.stringify(after)}`);
-  assert.ok(after.fromEnd <= 1, `sending from higher up still goes to the end (left ${after.fromEnd}px above it)`);
+  console.log(`reading ${JSON.stringify(reading)}; after New messages ${JSON.stringify(after)}`);
+  assert.ok(after.fromEnd <= 1, `New messages goes to the end (left ${after.fromEnd}px above it)`);
+  assert.equal(await pill.isVisible(), false, 'the pill goes once at the end');
   await dot.waitFor();
   const look = await dot.evaluate((d) => {
     const s = getComputedStyle(d, '::before');
@@ -65,7 +78,7 @@ try {
   assert.ok(Math.abs(look.y - expectY) <= 2, `the dot is at the message that was being read (${look.y} vs ${expectY})`);
   if (out) await page.locator('.thread-box').screenshot({ path: `${out}/you-were-here${tag}.png` });
 
-  // Shown in full for 30 seconds from the send, then fading out over 4. CSS animations run on the
+  // Shown in full for 30 seconds from the press, then fading out over 4. CSS animations run on the
   // real clock, so read the fade's timing and seek it rather than wait.
   const fade = await dot.evaluate((d) => {
     const a = d.getAnimations()[0];
@@ -76,7 +89,7 @@ try {
     return r;
   });
   console.log(`fade: ${JSON.stringify(fade)}`);
-  assert.ok(fade.delay > 29_000 && fade.delay <= 30_000, 'starts fading 30 seconds after the send');
+  assert.ok(fade.delay > 29_000 && fade.delay <= 30_000, 'starts fading 30 seconds after the press');
   assert.equal(fade.duration, 4_000, 'fades slowly');
   assert.equal(fade.before, 1);
   assert.ok(fade.mid > 0 && fade.mid < 1);
@@ -89,18 +102,18 @@ try {
   // Pressing it goes back to exactly that spot.
   await scrollUp(1800);
   const second = await place();
-  await send('Another question');
+  await sendAndGo('Another question');
   await dot.waitFor();
-  // A newer send replaces the mark: one dot, at the newer place.
+  // A newer press replaces the mark: one dot, at the newer place.
   await scrollUp(3200);
   const third = await place();
-  await send('A third question');
+  await sendAndGo('A third question');
   assert.equal(await dot.count(), 1, 'one mark at a time');
   await dot.click();
   await page.clock.runFor(200);
   const back = await place();
   console.log(`second ${JSON.stringify(second)}; third ${JSON.stringify(third)}; back ${JSON.stringify(back)}`);
-  assert.equal(back.msg, third.msg, 'back at the message that was being read at the newest send');
+  assert.equal(back.msg, third.msg, 'back at the message that was being read at the newest press');
   assert.ok(Math.abs(back.offset - third.offset) <= 1, `at the same offset (${back.offset} vs ${third.offset})`);
   assert.equal(await dot.count(), 0, 'the mark has done its job');
   // The reader stays there as the thread polls.
@@ -109,9 +122,11 @@ try {
   assert.equal(stays.msg, third.msg);
   assert.ok(Math.abs(stays.offset - third.offset) <= 1, 'kept there');
 
-  // Sending from the end leaves no mark.
+  // Sending from the end follows the end, with no pill and no mark.
   await scrollUp(0);
   await send('From the end');
+  assert.ok((await place()).fromEnd <= 1, 'still at the end');
+  assert.equal(await pill.isVisible(), false, 'no pill at the end');
   assert.equal(await dot.count(), 0, 'no mark when the reader was already at the end');
   assert.deepEqual(errors, []);
 } finally {
