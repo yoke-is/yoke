@@ -12,6 +12,14 @@ If Yoke can't parse its own setup history (which workers it connected, which eng
 
 The current bootstrap supports Apple silicon and Intel Macs. Rust installs with the minimal rustup profile; native builds may separately require Apple's developer tools. A build whose bundled tmux lacks the worker’s architecture reports that an updated Yoke build is needed; it never sends a binary for the wrong Mac.
 
+## Macs on your tailnet
+
+When Tailscale is running on this Mac, **Add a Mac** also lists your Macs on your tailnet that are online, marked **over Tailscale** and reached by their tailnet name, through the same steps as a Mac on this network. Yoke reads the tailnet from this Mac's own Tailscale (`tailscale status --json`, from the Tailscale app or a Homebrew install). That asks the Tailscale already running here, which knows its peers; it connects to no Mac, so it works while Yoke is stopped and adds no traffic. It lists a peer only when it runs macOS, is online now, and is signed in to Tailscale as the same user as this Mac. A device someone shared with you from their own tailnet, and a Mac signed in as another person on the same tailnet, are left out. A Mac found both on this network and on the tailnet is listed once, by its address on this network. If Tailscale isn't installed, isn't running, or doesn't answer within three seconds, the list has only this network's Macs. A tailnet Mac is reached by its MagicDNS name, so on a Mac where Tailscale's DNS is turned off (`--accept-dns=false`) that name doesn't resolve: type its Tailscale address (100.x.y.z) instead.
+
+What the tailnet vouches for: the name `office-imac.tailXXXX.ts.net` resolves, through Tailscale's MagicDNS, to an address that only that node's Tailscale key can answer, and the connection is encrypted between the two nodes' keys. So a Mac picked from the list is the device Tailscale knows by that name, and the path to it can't be intercepted by anyone on the networks in between. Tailscale's coordination server says which user each node belongs to, which is how Yoke keeps other people's devices out.
+
+What it doesn't vouch for: Tailscale doesn't say whether Remote Login is on, which account to sign in as, or what SSH host key the Mac will show. Yoke learns those at first contact, exactly as for a Mac on this network or a typed address: Yoke's SSH runs with strict host-key checking, so the Mac's key must already be in `known_hosts`, and a Mac whose key isn't known yet stops at first contact until you trust it. Yoke doesn't skip that check on the strength of the tailnet: the tailnet's admin, or whoever controls an account on it, can add or rename nodes, and Tailscale's node key isn't the Mac's SSH key. Tailscale SSH is not used; Yoke connects with ordinary SSH over the tailnet.
+
 ## Installer sources
 
 - Node.js uses the official macOS archive for v26.15.0 and checks its SHA-256 against the release's SHASUMS256.txt: https://nodejs.org/en/download
@@ -24,4 +32,4 @@ The current bootstrap supports Apple silicon and Intel Macs. Rust installs with 
 
 ## Development verification
 
-Use `/dev/mock.html` for the setup/sign-in/start flow; it explicitly labels the worker as a browser preview and contacts no Mac. Mac discovery in the mock lists two pretend Macs (`?worker-one-mac` for one, `?worker-no-macs` for none) and a pretend folder tree; its Rust tests use a fake `dns-sd`. Rust worker tests use a scripted fake remote and the bridge's fake SSH rig. Do not run development checks against a person's real worker Mac.
+Use `/dev/mock.html` for the setup/sign-in/start flow; it explicitly labels the worker as a browser preview and contacts no Mac. Mac discovery in the mock lists two pretend Macs (`?worker-one-mac` for one, `?worker-no-macs` for none, `?worker-tailnet-mac` adds one over Tailscale) and a pretend folder tree; its Rust tests use a fake `dns-sd` and a fake `tailscale`. Rust worker tests use a scripted fake remote and the bridge's fake SSH rig. Do not run development checks against a person's real worker Mac.

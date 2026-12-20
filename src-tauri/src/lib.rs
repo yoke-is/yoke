@@ -2468,7 +2468,7 @@ async fn worker_folders(
     })?
 }
 
-/// The person's other Macs on this network that accept SSH, for the worker picker.
+/// The person's other Macs on this network that accept SSH, and on their tailnet, for the worker picker.
 #[tauri::command]
 async fn nearby_macs(b: State<'_, Bridge>) -> R<Vec<nearby::NearbyMac>> {
     blocking(&b, |_| Ok(nearby::find())).await
