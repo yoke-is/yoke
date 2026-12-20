@@ -6205,7 +6205,14 @@ pub(crate) mod tests {
             std::fs::read_to_string(file).unwrap()
         };
 
-        let crate::bridge::tests::Rig { dir: tools, bridge } = crate::bridge::tests::Rig::new();
+        let rig = crate::bridge::tests::Rig::new();
+        // Its agents answer each ticket in the file the ticket names.
+        rig.kitchen_cases(&format!(
+            r#"  ticket) id=$(printf '%s' "$*" | sed -n 's|.*~/.yoke/replies/\([0-9A-Za-z]*\)\.md.*|\1|p' | head -n 1)
+    mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/.yoke/replies/$id.md"
+    exit 99 ;;"#
+        ));
+        let crate::bridge::tests::Rig { dir: tools, bridge } = rig;
         let bridge = Arc::new(bridge);
         let folder = tools.path().join("work");
         std::fs::create_dir(&folder).unwrap();
@@ -6231,16 +6238,6 @@ pub(crate) mod tests {
             )
             .unwrap();
         tell("registry", &serde_json::to_string(&registry).unwrap());
-        // Its agents answer each ticket in the file the ticket names.
-        std::fs::write(
-            tools.path().join("ticket-hook"),
-            format!(
-                r#"id=$(printf '%s' "$*" | sed -n 's|.*~/.yoke/replies/\([0-9A-Za-z]*\)\.md.*|\1|p' | head -n 1)
-mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/.yoke/replies/$id.md"
-"#
-            ),
-        )
-        .unwrap();
         std::fs::write(
             tools.path().join("list.json"),
             format!(
