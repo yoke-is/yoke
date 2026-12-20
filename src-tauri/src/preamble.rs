@@ -2782,6 +2782,49 @@ kitchen() { printf '<%s>' \"$@\"; echo; }";
         }
     }
 
+    /// Every ticket carries the preamble and the model reads all of it, so its size is a
+    /// budget: a long command or list belongs in a file Yoke writes, named in one short line.
+    /// A first draft of #1889 put a 50 KB command here. Raise a budget only after measuring
+    /// what the new text adds (`wc -c`) and finding it can't be a file.
+    #[test]
+    fn the_preamble_stays_within_its_size_budget() {
+        const PLAIN: usize = 32 * 1024;
+        const LOADED: usize = 36 * 1024;
+        let head = |t: String| t.split_once("[End of Yoke preamble").unwrap().0.len();
+        let mut s = scope("P");
+        let plain = head(render_with("01J", &s, &host("Pat"), "", "hi", 0));
+        s.improving = true;
+        s.peers = vec![
+            Peer {
+                name: "Site".into(),
+                kitchen: "site".into(),
+                folder: "/p/site".into(),
+            },
+            Peer {
+                name: "Docs".into(),
+                kitchen: "docs".into(),
+                folder: "/p/docs".into(),
+            },
+        ];
+        s.plow = Some(PlowAgents {
+            command: "plow".into(),
+            agents: vec![("ap".into(), "u1".into()), ("dragon".into(), "u2".into())],
+        });
+        s.share = Some(Share {
+            percent: 40,
+            total: 10,
+            lent: 10,
+        });
+        s.jobs = jobs_brief(&marketing(true), "concierge");
+        s.asked = vec!["- Pat asked for yoke-1; Sam is Accountable.".into()];
+        let loaded = head(render_with("01J", &s, &host("Pat"), "Be brief.", "hi", 0));
+        assert!(
+            plain <= PLAIN && loaded <= LOADED,
+            "the preamble grew to {plain} bytes (budget {PLAIN}) / {loaded} with every section on \
+             (budget {LOADED}). Put long text in a file Yoke writes and name the file instead."
+        );
+    }
+
     fn marketing(on: bool) -> BTreeMap<String, crate::jobs::Job> {
         use crate::jobs::{Check, Job, Rule};
         let job = Job {
