@@ -33,6 +33,7 @@ A task is not done until you have run the checks for what you touched and pasted
 - Anything calling `kitchen`, `bd` or `ssh`: run `target/debug/yoke-roundtrip --isolated` (built with `--features dev-tools`). It runs the app's scripts in a throwaway home with stand-ins for `ssh` and `kitchen`, for a ticket and its reply, an agent request and its answer, and a request to a connected session and its answer, and never touches `~/.yoke` or a live agent. Against a local swarm too, if you have one, run it without `--isolated`
 - A bug fix comes with a test that fails without the fix
 - A test writes its expected values out (the numbers, the copy as a person reads it, or the recorded fact such as a name), never computed with the code under test: a mutation of that code moves the expectation with it, and the test still passes. Mutation-check each assert you rely on, not only the suite
+- Raising a wait's timeout (`vi.waitFor`, a polling loop): size it against what encloses it on CI, where vitest keeps its defaults of 5 s per test and 10 s per hook (`vite.config.ts` stretches them only for a loaded local Mac). A wait as long as its test's timeout, or a chain of waits that adds up past it, fails there and not on your Mac. Raise the `it()`'s or hook's own timeout to cover it, and in the same commit cover every `it()` and `beforeAll`/`beforeEach` in the file that waits the same way
 
 ## How we work
 - Brainstorm, plan, test first, implement, review.
