@@ -231,11 +231,16 @@ pub fn look(link: &dyn Link, host: &str) -> Result<Contact> {
     Ok(contact)
 }
 
+/// The undos to offer, newest step only: taking back this Mac's key there needs the trusted
+/// host key, so Forget comes only once that key is gone.
 fn undoable(link: &dyn Link, host: &str) -> Vec<&'static str> {
-    ["trust", "authorize"]
-        .into_iter()
-        .filter(|a| active(link, host, a).is_some())
-        .collect()
+    if active(link, host, "authorize").is_some() {
+        vec!["authorize"]
+    } else if active(link, host, "trust").is_some() {
+        vec!["trust"]
+    } else {
+        vec![]
+    }
 }
 
 /// Save the Mac's host key, only if it is still the one with `fingerprint` and none is saved.
@@ -329,6 +334,11 @@ pub fn undo(link: &dyn Link, host: &str, what: &str) -> Result<Contact> {
         "authorize" => "authorize",
         _ => return Err(refused("Nothing like that to undo.")),
     };
+    if !undoable(link, host).contains(&action) {
+        return Err(refused(
+            "Remove this Mac's key there first; it needs the key Yoke trusts for that Mac.",
+        ));
+    }
     let line =
         active(link, host, action).ok_or_else(|| refused("Nothing to undo for that Mac."))?;
     if action == "trust" {

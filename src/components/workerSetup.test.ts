@@ -400,7 +400,7 @@ describe('a Mac Yoke has never reached', () => {
   expect(view.textContent).toContain('Type the password');
   expect(app.contact.mock.calls.filter(c=>c[0]==='worker_authorize')).toEqual([]);
   const field=view.querySelector<HTMLInputElement>('.worker-password')!;field.value='pw';
-  app.contact.mockResolvedValueOnce({...ready,undo:['trust','authorize']});
+  app.contact.mockResolvedValueOnce({...ready,undo:['authorize']});
   app.call.mockResolvedValueOnce({phase:'missing',free_gb:42,tools:[{id:'Codex',ready:false}],detail:'Missing tools'});
   click(view,'Connect');await flush();
   expect(app.contact.mock.calls.filter(c=>c[0]==='worker_authorize')).toEqual([['worker_authorize',{host:'fake-worker.local',password:'pw'}]]);
@@ -463,7 +463,7 @@ describe('a Mac Yoke has never reached', () => {
  });
  it("offers neither undo while that Mac's workers run", async () => {
   const view=await form();
-  app.contact.mockResolvedValue({...ready,undo:['trust','authorize']});
+  app.contact.mockResolvedValue({...ready,undo:['authorize']});
   app.call.mockResolvedValueOnce({phase:'running',free_gb:40,tools:[],detail:'Workers running'});
   click(view,'Check this Mac');await flush();
   expect(buttons(view)).not.toContain("Forget this Mac's key");
@@ -471,7 +471,7 @@ describe('a Mac Yoke has never reached', () => {
  });
  it('clears a check made before an undo', async () => {
   const view=await form();
-  app.contact.mockResolvedValue({...ready,undo:['trust','authorize']});
+  app.contact.mockResolvedValue({...ready,undo:['authorize']});
   app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});
   click(view,'Check this Mac');await flush();
   expect(view.textContent).toContain('Ready');

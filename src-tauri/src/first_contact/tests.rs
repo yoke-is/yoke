@@ -638,3 +638,22 @@ fn a_mac_that_takes_no_password_is_not_probed_either() {
     );
     assert_eq!(f.0.batches.get(), 0);
 }
+
+#[test]
+fn undo_goes_newest_first_so_the_key_there_can_still_be_removed() {
+    let f = Fake::new(ReachStep::HostKey);
+    trust(&f, "Mini.local", "SHA256:abc").unwrap();
+    f.step.set(ReachStep::Login);
+    let c = authorize(&f, "Mini.local", "hunter2").unwrap();
+    assert_eq!(c.undo, vec!["authorize"]);
+    assert!(undo(&f, "Mini.local", "trust").is_err());
+    assert_ne!(
+        f.hosts(),
+        "",
+        "the trusted key stays while the key there is Yoke's"
+    );
+    let c = undo(&f, "Mini.local", "authorize").unwrap();
+    assert_eq!(c.undo, vec!["trust"]);
+    undo(&f, "Mini.local", "trust").unwrap();
+    assert_eq!(f.hosts(), "");
+}
