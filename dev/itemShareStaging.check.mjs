@@ -32,7 +32,7 @@ try {
   const article = page.locator('article');
   await article.waitFor();
   assert.equal(await article.innerText(), text);
-  assert.equal(await page.getByRole('link', { name: 'Sign in to Yoke', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('link', { name: 'Sign up or log in', exact: true }).count(), 0);
   await page.screenshot({ path: screenshot });
   console.log('PASS signed-out Chromium opened the synthetic message published to staging by the Mac publisher.');
 } finally {
