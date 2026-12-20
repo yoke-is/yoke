@@ -190,6 +190,14 @@ pub struct Reply {
     pub text: String,
 }
 
+/// What a note Yoke leaves beside an outbox post says: that Yoke holds it for now, or that it
+/// was not sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutboxNote {
+    Held,
+    Refused,
+}
+
 /// A message the Concierge left in `~/.yoke/outbox/<project id>/` to post unprompted.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Outgoing {
@@ -2054,6 +2062,41 @@ impl KitchenBridge {
             .collect())
     }
 
+    /// Leave the sender of outbox file `file` a note beside it saying why Yoke holds it or didn't
+    /// send it: a sender that reads neither the chat nor a session's inbox, such as the project's
+    /// chief, otherwise sees only its file sit in `claimed/`. Nothing is written once the file has
+    /// left `claimed/`.
+    pub fn note_outbox(
+        &self,
+        project: &Project,
+        file: &str,
+        note: OutboxNote,
+        text: &str,
+    ) -> Result<()> {
+        check_id(&project.id)?;
+        if !outbox_name(file) {
+            return Err(BridgeError::Invalid(format!("not an outbox file: {file}")));
+        }
+        let kind = match note {
+            OutboxNote::Held => "held",
+            OutboxNote::Refused => "why",
+        };
+        let script = format!(
+            "set -- {} {} {kind} {}\n{OUTBOX_NOTE_SCRIPT}",
+            sh_quote(&project.id),
+            sh_quote(file),
+            sh_quote(text)
+        );
+        let out = self.run_script(&project.kitchen.host, &script)?;
+        if !out.success() {
+            return Err(BridgeError::Failed(format!(
+                "leaving an outbox note: {}",
+                out.stderr.trim()
+            )));
+        }
+        Ok(())
+    }
+
     /// Move posted outbox files into its `sent/` folder.
     pub fn ack_outbox(&self, project: &Project, files: &[String]) -> Result<()> {
         self.ack_outbox_noting(project, files, &[])
@@ -2704,6 +2747,17 @@ t=$(mktemp "$d/presence.json.XXXXXXXX") || exit 1
 printf '%s\n' "$1" > "$t" && mv -f "$t" "$d/presence.json" || { rm -f "$t"; exit 1; }
 "#;
 
+/// `set -- PROJECT FILE KIND TEXT`: leaves TEXT in `claimed/FILE.KIND` while FILE is still claimed
+/// there, replaced whole so its sender never reads half of it. The ack removes a `held` note and
+/// moves a `why` note into `sent/` with its file.
+const OUTBOX_NOTE_SCRIPT: &str = r#"c="$HOME/.yoke/outbox/$1/claimed"
+[ -e "$c/$2" ] || exit 0
+t=$(mktemp "$c/.note.XXXXXXXX") || exit 1
+printf '%s\n' "$4" > "$t" && mv -f "$t" "$c/$2.$3" || { rm -f "$t"; exit 1; }
+# An ack that moved the file meanwhile left nothing to clear this note.
+[ -e "$c/$2" ] || rm -f "$c/$2.$3"
+"#;
+
 /// After the files, `--` and then (file, message id) pairs: each sent file named there gets a
 /// `<file>.msg` beside it holding `msg-<id>`. A moved file loses any older note of its name.
 const OUTBOX_ACK_SCRIPT: &str = r#"d="$HOME/.yoke/outbox/$1"; shift
@@ -2712,7 +2766,11 @@ while [ $# -gt 0 ] && [ "$1" != -- ]; do
   n=$1; shift
   [ -e "$d/claimed/$n" ] || continue
   mv -f "$d/claimed/$n" "$d/sent/$n" || exit 1
-  rm -f "$d/sent/$n.msg"
+  rm -f "$d/sent/$n.msg" "$d/sent/$n.why" "$d/claimed/$n.held"
+  # A note is only advice: one that won't move is dropped, never a reason to stop the ack.
+  if [ -e "$d/claimed/$n.why" ]; then
+    mv -f "$d/claimed/$n.why" "$d/sent/$n.why" 2>/dev/null || rm -f "$d/claimed/$n.why"
+  fi
 done
 [ $# -gt 0 ] && shift
 while [ $# -gt 1 ]; do
@@ -3441,6 +3499,75 @@ pub(crate) mod tests {
         sh(format!("set -- {ID} a.md\n{OUTBOX_ACK_SCRIPT}"));
         assert_eq!(fs::read_to_string(d.join("sent/a.md")).unwrap(), "old");
         assert_eq!(parse_files(&poll()), [("a.md".into(), "new".into())]);
+    }
+
+    #[test]
+    fn outbox_notes_sit_beside_a_claimed_file_and_go_with_it() {
+        let home = tempfile::tempdir().unwrap();
+        let d = home.path().join(".yoke/outbox").join(ID);
+        fs::create_dir_all(d.join("sent")).unwrap();
+        let sh = |script: String| {
+            let out = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .env_clear()
+                .env("HOME", home.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let poll = || parse_files(&sh(format!("set -- {ID}\n{OUTBOX_POLL_SCRIPT}")));
+        let note = |file: &str, kind: &str, text: &str| {
+            sh(format!(
+                "set -- {ID} {file} {kind} {}\n{OUTBOX_NOTE_SCRIPT}",
+                sh_quote(text)
+            ))
+        };
+        let ack = |file: &str| sh(format!("set -- {ID} {file}\n{OUTBOX_ACK_SCRIPT}"));
+        fs::write(d.join("a.md"), "post").unwrap();
+        fs::write(d.join("sent/c.md.why"), "an older c.md's reason").unwrap();
+        fs::write(d.join("c.md"), "again").unwrap();
+        assert_eq!(poll().len(), 2);
+        // A file that isn't claimed gets no note.
+        note("b.md", "why", "nobody wrote this");
+        assert!(!d.join("claimed/b.md.why").exists());
+        note("a.md", "held", "held for now");
+        note("a.md", "why", "not sent");
+        assert_eq!(
+            fs::read_to_string(d.join("claimed/a.md.held")).unwrap(),
+            "held for now\n"
+        );
+        // A note is never read as a post.
+        assert_eq!(
+            poll(),
+            [
+                ("a.md".into(), "post".into()),
+                ("c.md".into(), "again".into())
+            ]
+        );
+        ack("a.md");
+        assert!(!d.join("claimed/a.md.held").exists(), "a hold ends with it");
+        assert_eq!(
+            fs::read_to_string(d.join("sent/a.md.why")).unwrap(),
+            "not sent\n"
+        );
+        ack("c.md");
+        assert!(!d.join("sent/c.md.why").exists(), "an older reason goes");
+        // A note that can't be moved is dropped, and the ack still succeeds.
+        fs::write(d.join("e.md"), "last").unwrap();
+        poll();
+        note("e.md", "why", "not sent");
+        // A folder in the way, with one of the same name inside, makes the move fail.
+        fs::create_dir_all(d.join("sent/e.md.why/e.md.why/x")).unwrap();
+        ack("e.md");
+        assert!(d.join("sent/e.md").exists());
+        assert!(!d.join("claimed/e.md.why").exists());
+        let left: Vec<_> = fs::read_dir(d.join("claimed"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]
