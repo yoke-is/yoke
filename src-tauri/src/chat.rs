@@ -3,7 +3,7 @@
 //! staff (its own, or another one by @-mention); replies are appended as they
 //! are polled, then their files are moved aside on the sous's machine.
 
-use crate::bridge::{BridgeError, KitchenBridge, Outgoing, Reply, Result};
+use crate::bridge::{BridgeError, KitchenBridge, OutboxNote, Outgoing, Reply, Result};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -707,6 +707,8 @@ pub struct Threads {
     /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
     /// held is checked against the file once per run, not on every poll.
     held_notes: Mutex<HashSet<String>>,
+    /// Held outbox posts whose sender has its note beside the file (project/file/run of posts).
+    outbox_notes: Mutex<HashSet<String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
     remote_activity: Mutex<HashMap<String, std::time::Instant>>,
     /// When each thread's ended front-desk messages were last swept for reply files left behind.
@@ -732,6 +734,7 @@ impl Threads {
             open: Mutex::new(HashMap::new()),
             looks: Mutex::new(HashMap::new()),
             held_notes: Mutex::new(HashSet::new()),
+            outbox_notes: Mutex::new(HashSet::new()),
             remote_activity: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
