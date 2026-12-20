@@ -285,12 +285,15 @@ fn researcher_number(name: &str) -> usize {
 /// Keeps one idle researcher warm in a project whose lead is running, whether or not automatic
 /// staffing is on: the next one is hired when none is idle or starting and the Mac has room by the
 /// rule every hire goes by, and one Yoke added is retired after `IDLE` while another stays idle.
-fn researcher_change(state: &State, h: &Host, p: &Pool, now: i64) -> Option<Change> {
-    if !p
-        .agents
-        .iter()
-        .any(|a| a.name == crate::bridge::CHIEF_OF_STAFF && a.state != "exited")
-    {
+/// No hire while `builds_wait`: ready build work on that Mac takes the room first.
+fn researcher_change(
+    state: &State,
+    h: &Host,
+    p: &Pool,
+    now: i64,
+    builds_wait: bool,
+) -> Option<Change> {
+    if !lead_running(&p.agents) {
         return None;
     }
     let live: Vec<_> = p
@@ -325,11 +328,8 @@ fn researcher_change(state: &State, h: &Host, p: &Pool, now: i64) -> Option<Chan
             at: now,
         });
     }
-    let starting = live
-        .iter()
-        .any(|a| a.state == "starting" && a.queued == Some(0));
-    if idle > 0
-        || starting
+    if builds_wait
+        || live.iter().any(|a| researcher_slot(a))
         || live.len() >= MAX_RESEARCHERS
         || p.available.is_empty()
         || h.count >= h.capacity
@@ -346,14 +346,20 @@ fn researcher_change(state: &State, h: &Host, p: &Pool, now: i64) -> Option<Chan
     })
 }
 
-/// Whether `agents` is a running lead's swarm with no researcher free or on its way.
-fn needs_researcher(agents: &[AgentState]) -> bool {
+fn lead_running(agents: &[AgentState]) -> bool {
     agents
         .iter()
         .any(|a| a.name == crate::bridge::CHIEF_OF_STAFF && a.state != "exited")
-        && !agents
-            .iter()
-            .any(|a| researcher_ready(a) || (a.role == RESEARCHER && a.state == "starting"))
+}
+
+/// A researcher free now or on its way: while there is one, no other is hired.
+fn researcher_slot(a: &AgentState) -> bool {
+    researcher_ready(a) || (a.role == RESEARCHER && a.state == "starting")
+}
+
+/// Whether `agents` is a running lead's swarm with no researcher free or on its way.
+fn needs_researcher(agents: &[AgentState]) -> bool {
+    lead_running(agents) && !agents.iter().any(researcher_slot)
 }
 
 fn keeps_backend_coverage(agents: &[AgentState], leaving: &AgentState) -> bool {
@@ -562,10 +568,11 @@ fn pick_in(state: &mut State, hosts: &[Host], now: i64, all: bool) -> Option<Cha
         {
             continue;
         }
+        let builds_wait = all && h.pools.iter().any(Pool::needs_builder);
         if let Some(c) = h
             .pools
             .iter()
-            .find_map(|p| researcher_change(state, h, p, now))
+            .find_map(|p| researcher_change(state, h, p, now, builds_wait))
         {
             return Some(c);
         }
@@ -2758,6 +2765,8 @@ mod tests {
         assert_eq!(second.name, "researcher-2");
         let mut starting = researcher("researcher-2", "codex");
         starting.state = "starting".into();
+        // A runtime that doesn't report the queue of an agent still starting.
+        starting.queued = None;
         hired(&mut state, &mut h, &second, 42, starting);
         assert!(researchers(&mut state, &h, 2 * COOLDOWN).is_none());
 
@@ -2838,7 +2847,13 @@ mod tests {
         };
         let mut h = host();
         h.pools[0].agents.push(lead());
+        // Three ready tasks with staffing on: the room goes to a build agent before a researcher.
+        let build = pick(&mut state, &[h.clone_for_test()], 0).unwrap();
+        assert!(build.hire && !build.work && !build.researcher && !build.reviewer);
+        assert_eq!(build.name, "Atlas");
+        h.pools[0].ready = 0;
         let first = pick(&mut state, &[h.clone_for_test()], 0).unwrap();
+        assert!(first.hire && first.researcher);
         hired(
             &mut state,
             &mut h,
@@ -2846,9 +2861,10 @@ mod tests {
             41,
             researcher("researcher-1", "codex"),
         );
-        // Three ready tasks and an idle researcher Yoke added: a build agent is added for them.
+        // Ready work and an idle researcher Yoke added: the researcher gets no ticket for it.
+        h.pools[0].ready = 3;
         let build = pick(&mut state, &[h.clone_for_test()], COOLDOWN).unwrap();
-        assert!(build.hire && !build.work && !build.researcher && !build.reviewer);
+        assert!(build.hire && !build.work && !build.researcher);
         assert_eq!(build.name, "Atlas");
         // No ready work and a long idle spell: the lone researcher stays.
         h.pools[0].ready = 0;
