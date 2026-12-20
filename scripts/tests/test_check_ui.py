@@ -354,9 +354,13 @@ server.serve_forever()
         (self.repo / "dev/other.check.mjs").write_text("new")
         self.assertNotIn("before run uses", run(), "a change outside the mock says nothing")
         (self.repo / "dev/mock.ts").write_text("new")
-        self.assertIn("This checkout changes dev/mock.ts, and the before run uses HEAD's copy: a case that needs "
-                      "that change can't go red there. Mutation-check it instead (undo the fix, keep the mock), "
-                      "and make the check fail when its premise didn't hold.\n", run())
+        (self.repo / "dev/mockFlags.ts").write_text("untracked")
+        said = run()
+        note = ("dev/mock.ts, dev/mockFlags.ts here differ from HEAD's, which the before run uses: a case that needs "
+                "this checkout's mock can't go red there. Mutation-check it instead (undo the fix, keep the mock), "
+                "and make the check fail when its premise didn't hold.\n")
+        self.assertIn(note, said)
+        self.assertLess(said.index(note), said.index("Dev mock ready"), "said before either run starts")
         self.assert_server_gone()
 
     def test_an_unknown_base_runs_nothing(self):
