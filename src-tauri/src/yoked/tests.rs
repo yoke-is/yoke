@@ -1180,9 +1180,41 @@ fn a_start_is_refused_while_the_node_is_replaced_and_taken_after() {
     assert_eq!(body(&r)["ok"], true, "{r:?}");
 
     // Never replaced after all: the first node takes starts again once its time is up.
-    n.shared.lock().replacing = Some(Instant::now());
+    n.shared.lock().replacing = Instant::now().checked_sub(Duration::from_secs(1));
     let r = start(&mut c, "a2", &work);
     assert_eq!(body(&r)["ok"], true, "{r:?}");
+}
+
+#[test]
+fn an_install_given_up_on_takes_starts_again_at_once() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    let r = c.ask("u1", "node.replace", json!({}));
+    assert_eq!(body(&r)["replacing"], true, "{r:?}");
+    let r = c.ask("u2", "node.replace", json!({"cancel": true}));
+    assert_eq!(body(&r)["replacing"], false, "{r:?}");
+    let r = start(&mut Client::connected(&n), "a1", &work);
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+}
+
+#[test]
+fn a_request_a_crashed_node_left_running_doesnt_keep_it_from_being_replaced() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("yoked");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("done.jsonl"),
+        "{\"id\":\"a0\",\"state\":\"running\",\"at\":1}\n",
+    )
+    .unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let r = Client::connected(&n).ask("u1", "node.replace", json!({}));
+    assert_eq!(body(&r)["replacing"], true, "{r:?}");
 }
 
 #[test]

@@ -481,6 +481,11 @@ impl Server {
                 reply(Message::ok(id, b))
             }
             // Decided with the server held, so no start can come between this and the refusals.
+            // The app gave up on the install it asked for: starts are taken again at once.
+            "node.replace" if params.get("cancel") == Some(&Value::Bool(true)) => {
+                self.replacing = None;
+                reply(Message::ok(id, json!({"replacing": false})))
+            }
             "node.replace" => {
                 let idle = !self.done.any_running() && {
                     let procs = super::tree::snapshot();
@@ -532,10 +537,7 @@ impl Server {
                     params: params.clone(),
                 })
             }
-            other => reply(Message::error(
-                id,
-                &format!("This Mac's Yoke node doesn't take {other:?}."),
-            )),
+            other => reply(Message::error(id, &contract::not_taken(other))),
         }
     }
 

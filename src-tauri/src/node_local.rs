@@ -184,13 +184,30 @@ fn find(dir: &Path, bundled: &Path) -> Result<Found, String> {
         });
     // The node has the last word, as a start from another Mac may have just come; it refuses
     // them from here on. One too old to know `node.replace` goes by its list.
-    let idle = idle
-        && match ask(dir, "node.replace", json!({})) {
-            Ok(b) => b.get("replacing") == Some(&Value::Bool(true)),
-            Err(e) => e.starts_with(REFUSED),
-        };
-    Ok(if idle { Found::Older } else { Found::OlderBusy })
+    Ok(if idle && replaceable(dir) {
+        Found::Older
+    } else {
+        Found::OlderBusy
+    })
 }
+
+/// Whether the node says it can be replaced now, which also has it refuse starts for a while. A
+/// node too old to know the question goes by its list; any other refusal, or no answer, counts
+/// as busy.
+fn replaceable(dir: &Path) -> bool {
+    match ask(dir, "node.replace", json!({})) {
+        Ok(b) => b.get("replacing") == Some(&Value::Bool(true)),
+        Err(e) => doesnt_know(&e, "node.replace"),
+    }
+}
+
+fn doesnt_know(e: &str, method: &str) -> bool {
+    e.strip_prefix(REFUSED) == Some(contract::not_taken(method).as_str())
+}
+
+/// An agent started on the older node while the new one was being copied: it stays, and is
+/// replaced once no agent runs on it.
+const BUSY_NOW: &str = "an agent started on this Mac's node meanwhile";
 
 /// The `yoked` built beside the app.
 fn bundled() -> Result<PathBuf, String> {
@@ -208,7 +225,10 @@ fn ensure_from(
 ) -> Result<(), String> {
     match find(&contract::dir(home), bundled)? {
         Found::Current | Found::OlderBusy => Ok(()),
-        Found::Missing | Found::Older => install(home, bundled, launchctl, wait),
+        Found::Missing | Found::Older => match install(home, bundled, launchctl, wait) {
+            Err(e) if e == BUSY_NOW => Ok(()),
+            done => done,
+        },
     }
 }
 
@@ -241,11 +261,14 @@ fn update_from(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) ->
         }
         Err(_) => false,
         Ok(Found::Older) => {
-            let done =
-                install(home, bundled, launchctl, wait).and_then(|()| match find(&dir, bundled)? {
-                    Found::Current => Ok(()),
-                    _ => Err("the older one still answers".into()),
-                });
+            let done = install(home, bundled, launchctl, wait);
+            if done.as_ref().is_err_and(|e| e == BUSY_NOW) {
+                return false;
+            }
+            let done = done.and_then(|()| match find(&dir, bundled)? {
+                Found::Current => Ok(()),
+                _ => Err("the older one still answers".into()),
+            });
             crate::applog::write(&match done {
                 Ok(()) => format!("this Mac's node updated to {VERSION}"),
                 Err(e) => format!("this Mac's node wasn't updated to {VERSION}: {e}"),
@@ -267,18 +290,41 @@ fn install(home: &Path, bundled: &Path, launchctl: &Path, wait: Duration) -> Res
     std::fs::create_dir_all(bin.parent().expect("in a folder"))
         .map_err(|e| fail("make the node's folder", e))?;
     let tmp = bin.with_extension(format!("new-{}", std::process::id()));
-    std::fs::copy(bundled, &tmp).map_err(|e| fail("copy the node", e))?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| fail("make the node runnable", e))?;
+    // Until the old node is taken down, a step that fails gives its starts back at once.
+    let give_up = |e: String| {
+        let _ = std::fs::remove_file(&tmp);
+        let _ = ask(&dir, "node.replace", json!({"cancel": true}));
+        e
+    };
+    let staged = std::fs::copy(bundled, &tmp)
+        .map_err(|e| fail("copy the node", e))
+        .and_then(|_| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| fail("make the node runnable", e))
+        });
+    staged.map_err(give_up)?;
+    // Asked again now, so starts stay refused from here through bootout however long the copy
+    // took, and a start that came meanwhile keeps the old node. One not running has nothing to
+    // keep.
+    let go = match ask(&dir, "node.replace", json!({})) {
+        Ok(b) => b.get("replacing") == Some(&Value::Bool(true)),
+        Err(e) => e == NOT_RUNNING || doesnt_know(&e, "node.replace"),
+    };
+    if !go {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(BUSY_NOW.into());
     }
-    std::fs::rename(&tmp, &bin).map_err(|e| fail("install the node", e))?;
     let agents = home.join("Library/LaunchAgents");
-    std::fs::create_dir_all(&agents).map_err(|e| fail("make LaunchAgents", e))?;
     let plist = agents.join(format!("{}.plist", contract::LAUNCHD_LABEL));
-    std::fs::write(&plist, contract::launchd_plist(home))
-        .map_err(|e| fail("write the node's launchd agent", e))?;
+    std::fs::rename(&tmp, &bin)
+        .map_err(|e| fail("install the node", e))
+        .and_then(|()| std::fs::create_dir_all(&agents).map_err(|e| fail("make LaunchAgents", e)))
+        .and_then(|()| {
+            std::fs::write(&plist, contract::launchd_plist(home))
+                .map_err(|e| fail("write the node's launchd agent", e))
+        })
+        .map_err(give_up)?;
     // SAFETY: getuid has no preconditions.
     let domain = format!("gui/{}", unsafe { libc::getuid() });
     let launchctl = |args: &[&str]| {
@@ -856,7 +902,8 @@ mod tests {
                 for c in l.incoming().flatten() {
                     let mut out = c.try_clone().unwrap();
                     for line in BufReader::new(c).lines().map_while(Result::ok) {
-                        let Ok(Message::Request { id, method, .. }) = Message::parse(&line) else {
+                        let Ok(Message::Request { id, method, params }) = Message::parse(&line)
+                        else {
                             continue;
                         };
                         let read = |f: &str| std::fs::read_to_string(h.join(f)).unwrap();
@@ -865,13 +912,31 @@ mod tests {
                             "agent.list" => {
                                 json!({"agents": serde_json::from_str::<Value>(&read("agents")).unwrap()})
                             }
-                            "node.replace" => serde_json::from_str(&read("replace")).unwrap(),
+                            "node.replace" if params.get("cancel").is_some() => {
+                                Mac::note(&h, "cancel");
+                                json!({"replacing": false})
+                            }
+                            "node.replace" => {
+                                Mac::note(&h, "replace");
+                                let mut answers: Value =
+                                    serde_json::from_str(&read("replace")).unwrap();
+                                match answers.as_array_mut() {
+                                    Some(next) if next.len() > 1 => {
+                                        let first = next.remove(0);
+                                        std::fs::write(h.join("replace"), answers.to_string())
+                                            .unwrap();
+                                        first
+                                    }
+                                    Some(next) => next[0].clone(),
+                                    None => answers,
+                                }
+                            }
                             _ => json!({}),
                         };
-                        let m = if body.is_null() {
-                            Message::error(&id, "This Mac's Yoke node doesn't take that.")
-                        } else {
-                            Message::ok(&id, body)
+                        let m = match body {
+                            Value::Null => Message::error(&id, &contract::not_taken(&method)),
+                            Value::String(why) => Message::error(&id, &why),
+                            body => Message::ok(&id, body),
                         };
                         let _ = writeln!(out, "{}", m.to_line());
                     }
@@ -884,7 +949,24 @@ mod tests {
             std::fs::write(self.home.path().join("agents"), agents.to_string()).unwrap();
         }
 
-        /// What the node answers `node.replace`; null for one that doesn't know it.
+        /// Note one `node.replace` the node was asked: `replace` or `cancel`.
+        fn note(h: &Path, what: &str) {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(h.join("asked"))
+                .unwrap();
+            writeln!(f, "{what}").unwrap();
+        }
+
+        /// Each `node.replace` the node was asked, in order.
+        fn asked(&self) -> String {
+            std::fs::read_to_string(self.home.path().join("asked")).unwrap_or_default()
+        }
+
+        /// What the node answers `node.replace`: a body, a string it refuses with, null for one
+        /// that doesn't know it, or a list of those to answer in turn, the last for good.
         fn set_replace(&self, answer: Value) {
             std::fs::write(self.home.path().join("replace"), answer.to_string()).unwrap();
         }
@@ -935,9 +1017,46 @@ mod tests {
         assert!(!mac.update());
         mac.ensure().unwrap();
         assert_eq!(mac.did(), (String::new(), false));
+        // A refusal for any other reason isn't a node too old to ask.
+        mac.set_replace(json!("This Mac's Yoke node is busy."));
+        assert!(!mac.update());
+        mac.ensure().unwrap();
+        assert_eq!(mac.did(), (String::new(), false));
         mac.set_replace(Value::Null);
         assert!(mac.update());
         assert_eq!(mac.did(), (REPLACED.into(), true));
+    }
+
+    #[test]
+    fn the_older_node_is_asked_again_just_before_it_is_taken_down() {
+        let mac = Mac::running("0.1.2", json!([]));
+        assert!(mac.update());
+        assert_eq!(mac.asked(), "replace\nreplace\n");
+        assert_eq!(mac.did(), (REPLACED.into(), true));
+
+        // An agent started on it while the new node was copied: it stays, and is tried again.
+        let mac = Mac::running("0.1.2", json!([]));
+        mac.set_replace(json!([{"replacing": true}, {"replacing": false}]));
+        assert!(!mac.update());
+        assert_eq!(mac.did(), (String::new(), false));
+        let left: Vec<_> = std::fs::read_dir(contract::binary(mac.home.path()).parent().unwrap())
+            .unwrap()
+            .collect();
+        assert!(left.is_empty(), "the copy is cleaned up: {left:?}");
+        mac.set_replace(json!([{"replacing": true}, {"replacing": false}]));
+        mac.ensure().unwrap();
+        assert_eq!(mac.did(), (String::new(), false));
+    }
+
+    #[test]
+    fn an_install_that_stops_short_gives_the_older_node_its_starts_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let mac = Mac::running("0.1.2", json!([]));
+        std::fs::set_permissions(&mac.bundled, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let e = mac.ensure().unwrap_err();
+        assert!(e.starts_with("couldn't copy the node"), "{e}");
+        assert_eq!(mac.asked(), "replace\ncancel\n");
+        assert_eq!(mac.did(), (String::new(), false));
     }
 
     #[test]
