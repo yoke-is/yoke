@@ -1362,12 +1362,12 @@ impl Threads {
         // While the lead is busy, the host's message that names no agent goes to an idle
         // researcher, so they aren't left waiting behind the lead's queue. An invited person's
         // message was admitted by the lead's autonomy, so it stays with the lead.
-        let desk = if intake && cook.is_none() && author.role == Role::Host {
+        let researcher = if intake && cook.is_none() && author.role == Role::Host {
             front_desk::idle_researcher(bridge, to)
         } else {
             None
         };
-        let label = if let Some(researcher) = desk.as_deref() {
+        let label = if let Some(researcher) = researcher.as_deref() {
             crate::agents::cook_label(bridge, to, researcher).unwrap_or_else(|_| researcher.into())
         } else if let Some(cook) = cook {
             crate::agents::check_cook(cook)?;
@@ -1388,7 +1388,7 @@ impl Threads {
         } else {
             to.chief.clone()
         };
-        let cook = desk.as_deref().or(cook);
+        let cook = researcher.as_deref().or(cook);
         let context = context.map(str::trim).filter(|c| !c.is_empty());
         let id = id.unwrap_or_else(crate::store::new_id);
         let mut e = Event::Sent {
@@ -1407,13 +1407,13 @@ impl Threads {
             group_id: group_id.clone(),
             unwatched,
         };
-        let sent = if let Some(desk) = desk.as_deref() {
+        let sent = if let Some(researcher) = researcher.as_deref() {
             if text.trim().is_empty() {
                 return Err(BridgeError::Invalid("empty message".into()));
             }
-            front_desk::record_route(bridge, thread, to, desk, &id)?;
+            front_desk::record_route(bridge, thread, to, researcher, &id)?;
             front_desk::desk_prompt(bridge, thread, to, &e)
-                .and_then(|prompt| bridge.send_desk_prompt(to, desk, &id, &prompt))
+                .and_then(|prompt| bridge.send_desk_prompt(to, researcher, &id, &prompt))
         } else {
             bridge.send_ticket_in_thread(
                 to,
@@ -1442,7 +1442,7 @@ impl Threads {
                     text: unconfirmed_note(&label),
                 })
             }
-            Err(e) if desk.is_some() && crate::bridge::unknown_cook(&e) => {
+            Err(e) if researcher.is_some() && crate::bridge::unknown_cook(&e) => {
                 // The researcher left the swarm; nothing was queued, so the lead takes it.
                 front_desk::forget_route(bridge, &id);
                 // Under the same id, which its channel may already be recorded under.
@@ -1462,7 +1462,7 @@ impl Threads {
                 );
             }
             Err(e) => {
-                if desk.is_some() {
+                if researcher.is_some() {
                     front_desk::forget_route(bridge, &id);
                 }
                 return Err(e);

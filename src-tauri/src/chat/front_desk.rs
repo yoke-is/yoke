@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::{display_name, new_replies, now_ms, Author, Event, Role, Threads};
 use crate::agents::cook_label;
 use crate::bridge::{BridgeError, KitchenBridge, Reply, Result};
-use crate::preamble::{self, Scope, GUEST};
+use crate::preamble::{self, Scope};
 use crate::store::{read_json, write_json, Project};
 
 pub(super) const HANDOFF: &str = "<!-- yoke:front-desk-handoff -->";
@@ -63,7 +63,7 @@ enum Outcome {
 fn record_path(b: &KitchenBridge, id: &str, extension: &str) -> Result<PathBuf> {
     let id = id
         .parse::<ulid::Ulid>()
-        .map_err(|_| BridgeError::Invalid("Invalid front desk message id.".into()))?;
+        .map_err(|_| BridgeError::Invalid("Invalid message id.".into()))?;
     Ok(b.store()
         .dir()
         .join("front-desk")
@@ -231,22 +231,16 @@ pub(super) fn desk_prompt(
     };
     let name = display_name(&author.name);
     let scope = display_name(&project.name);
-    let guest = if author.role == Role::Guest {
-        GUEST
-    } else {
-        ""
-    };
     let help = if preamble::is_help(text) {
         preamble::HELP
     } else {
         ""
     };
     let text = crate::bridge::with_library(b.store().dir(), project, thread, author, text);
-    let text = b.guest_images_for(project, author, &text)?;
     // As a rendered ticket does: the bytes stay out of the shell argument, the files are listed.
     let text = crate::chat::text_only(&preamble::with_context(context.as_deref(), &text));
     Ok(format!(
-            "[Yoke researcher · message {id}]\n{name} wrote about {scope}. {guest}{help}\nThe project lead is busy, so Yoke gave this message to you, one of its researchers. Answer it yourself. Within your first 30 seconds, write one line saying what you are looking into to ~/.yoke/replies/{id}.1.md using a temporary file and atomic rename. Then write your answer in Markdown to ~/.yoke/replies/{id}.md the same way. Yoke shows it in the thread and tells the lead who answered. Leave staffing, reviews and merges to the lead.\n\n[End Yoke researcher]\n{text}"
+        "[Yoke researcher · message {id}]\n{name} wrote about {scope}. {help}\nThe project lead is busy, so Yoke gave this message to you, one of its researchers. Answer it yourself. Within your first 30 seconds, write one line saying what you are looking into to ~/.yoke/replies/{id}.1.md using a temporary file and atomic rename. Then write your answer in Markdown to ~/.yoke/replies/{id}.md the same way. Yoke shows it in the thread and tells the lead who answered. Leave staffing, reviews and merges to the lead.\n\n[End Yoke researcher]\n{text}"
     ))
 }
 
@@ -254,7 +248,7 @@ impl Dispatch {
     fn receipt(&self) -> String {
         match self.outcome {
             Outcome::Queued { .. } => format!("Queued with @{}.", self.label),
-            Outcome::Refused => format!("Couldn't hand this off to @{}. Ask the front desk to choose another helper.", self.label),
+            Outcome::Refused => format!("Couldn't hand this off to @{}. Ask for another helper.", self.label),
             Outcome::InFlight | Outcome::Unconfirmed => format!(
                 "Couldn't confirm the handoff to @{}. Check the agent's queue before sending again.",
                 self.label
@@ -277,8 +271,7 @@ impl Threads {
         let Ok(_active) = self.agent_enter(thread, id) else {
             return Ok(None);
         };
-        let invalid =
-            || Some("Couldn't verify this front desk handoff. Your request is still open.".into());
+        let invalid = || Some("Couldn't verify this handoff. Your request is still open.".into());
         let Ok(path) = record_path(b, id, "route") else {
             return Ok(invalid());
         };
