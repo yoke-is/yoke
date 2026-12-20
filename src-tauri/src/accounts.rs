@@ -75,6 +75,41 @@ struct Accounts {
     /// it ends when `claude auth status` says signed in, not when the email appears.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     relogin: bool,
+    /// Per Claude account id: the Claude account its login was last seen signed in to, and when
+    /// Yoke first saw it there.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    seen: std::collections::BTreeMap<String, SeenLogin>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct SeenLogin {
+    account: String,
+    /// Unix seconds; 0 when it was already signed in there the first time Yoke looked.
+    since: i64,
+}
+
+/// Since when (Unix seconds) the login of account `id` has been signed in to the Claude account
+/// `now_in`, recording a switch at `now`: a reading written earlier may be another account's. A
+/// switch is dated to when Yoke first sees it, so a reading the new account wrote before that is
+/// dropped too, until the next one. When the account can't be read (signed out, or the file
+/// mid-rewrite), the last switch still holds.
+fn signed_in_since(
+    seen: &mut std::collections::BTreeMap<String, SeenLogin>,
+    id: &str,
+    now_in: Option<String>,
+    now: i64,
+) -> i64 {
+    let Some(account) = now_in else {
+        return seen.get(id).map_or(0, |s| s.since);
+    };
+    match seen.get(id) {
+        Some(s) if s.account == account => s.since,
+        last => {
+            let since = if last.is_some() { now } else { 0 };
+            seen.insert(id.to_string(), SeenLogin { account, since });
+            since
+        }
+    }
 }
 
 impl Accounts {
@@ -263,6 +298,14 @@ fn duplicate_of(ids: &[Option<(String, Option<String>)>], i: usize) -> Option<us
             .as_ref()
             .is_some_and(|(e, o)| e == email && (org.is_none() || o.is_none() || o == org))
     })
+}
+
+/// The Claude account a login is signed in to (`oauthAccount.accountUuid`), if recorded.
+pub fn claude_account_id(a: &Account) -> Option<String> {
+    let v: Value = read_json(&claude_json(a)).ok()??;
+    v["oauthAccount"]["accountUuid"]
+        .as_str()
+        .map(str::to_string)
 }
 
 fn claude_email(a: &Account) -> Option<String> {
@@ -690,6 +733,8 @@ fn list_with(
     let _g = store.lock();
     let mut a = load(store)?;
     a.expire_pending();
+    let ids: Vec<String> = a.accounts.iter().map(|x| x.id.clone()).collect();
+    a.seen.retain(|id, _| ids.contains(id));
     let mut views = Vec::new();
     for acc in a.accounts.iter_mut() {
         let dir = cli_dir(acc);
@@ -714,17 +759,16 @@ fn list_with(
                 } else {
                     e.is_some()
                 },
-                kitchen_meter(
-                    readings,
-                    read_json::<Value>(&dir.join(USAGE))
-                        .ok()
-                        .flatten()
-                        .as_ref()
-                        .map(|t| &t["rate_limits"]),
-                    acc,
-                    now,
-                )
-                .or_else(|| claude_meter(&dir.join(USAGE))),
+                {
+                    let usage = dir.join(USAGE);
+                    // The tap's file is the login's, whoever it was signed in to when it was written.
+                    let since = signed_in_since(&mut a.seen, &acc.id, claude_account_id(acc), now);
+                    let tap = (mtime(&usage) >= since)
+                        .then(|| read_json::<Value>(&usage).ok().flatten())
+                        .flatten();
+                    kitchen_meter(readings, tap.as_ref().map(|t| &t["rate_limits"]), acc, now)
+                        .or_else(|| claude_meter(&usage).filter(|m| m.as_of >= since))
+                },
                 tap_installed(&dir),
             )
         } else {
@@ -1742,6 +1786,62 @@ mod tests {
             ..Default::default()
         };
         write_json(&s.dir().join(FILE), &a).unwrap();
+    }
+
+    #[test]
+    fn a_tap_reading_from_before_the_login_switched_accounts_is_dropped() {
+        let (_d, s) = store();
+        logins(&s, &[("work", "me@x.com", Some("org1"))]);
+        let dir = s.dir().join("work");
+        let signs_in = |account: &str| {
+            let mut v: Value = read_json(&dir.join(".claude.json")).unwrap().unwrap();
+            v["oauthAccount"]["accountUuid"] = account.into();
+            write_json(&dir.join(".claude.json"), &v).unwrap();
+        };
+        let tap = |used: f64, resets: i64, at: u64| {
+            let p = dir.join(USAGE);
+            let rl =
+                serde_json::json!({"five_hour": {"used_percentage": used, "resets_at": resets}});
+            write_json(&p, &serde_json::json!({ "rate_limits": rl })).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(at))
+                .unwrap();
+        };
+        let five_hour = |readings: &[(Option<String>, Value)], now: i64| {
+            let views = list_with(&s, readings, |_| None, now).unwrap();
+            let v = views.iter().find(|v| v.account.id == "work").unwrap();
+            v.meter.as_ref().map(|m| m.windows[0].used_percent)
+        };
+        signs_in("acct-old");
+        tap(10.0, 9_000, 1_000_000);
+        assert_eq!(five_hour(&[], 1_000_100), Some(10.0));
+
+        // The login signs in to another account. The old one's tap has a later reset and lower
+        // use than the new account's reading, so it would win the window.
+        signs_in("acct-new");
+        let now = [(
+            Some("work".to_string()),
+            serde_json::json!({"five_hour": {"used_percentage": 80.0, "resets_at": 5_000}}),
+        )];
+        assert_eq!(five_hour(&now, 1_000_200), Some(80.0));
+        assert_eq!(
+            five_hour(&[], 1_000_210),
+            None,
+            "not shown as this account's"
+        );
+        // Signed out for a moment: the old account's tap still isn't shown.
+        let mut v: Value = read_json(&dir.join(".claude.json")).unwrap().unwrap();
+        v["oauthAccount"] = Value::Null;
+        write_json(&dir.join(".claude.json"), &v).unwrap();
+        assert_eq!(five_hour(&[], 1_000_220), None);
+        signs_in("acct-new");
+
+        // A tap the new account wrote counts, and the switch isn't moved by later lists.
+        tap(12.0, 9_500, 1_000_250);
+        assert_eq!(five_hour(&[], 1_000_400), Some(12.0));
     }
 
     /// Whether account folder `acc`'s Claude config trusts `folder`.

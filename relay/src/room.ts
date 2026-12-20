@@ -50,13 +50,15 @@ const REMOTE_TYPES: ReadonlySet<string> = new Set(["control", "presence"]);
 // What only the owner's own devices may see.
 const OWNER_TYPES: ReadonlySet<string> = new Set(["send", "member", "control", "ask", "notify", SHARE_REPLY]);
 
-/** What a guest may do in a project room: Owner everything, Collaborator add but not delete, Viewer only look. */
-export const ROOM_ROLES = ["owner", "collaborator", "viewer"] as const;
+/** What a guest may do in a project room: Owner everything, Team lead (`lead`) a part of that which the
+ *  host's app decides, Collaborator add but not delete, Viewer only look. Here a Team lead writes as a
+ *  Collaborator does: the Owner-only routes stay the Owner's. */
+export const ROOM_ROLES = ["owner", "lead", "collaborator", "viewer"] as const;
 export type RoomRole = (typeof ROOM_ROLES)[number];
 /** The role of an invite made without one, and of every guest admitted before roles existed. */
 export const DEFAULT_ROLE: RoomRole = "collaborator";
 
-/** Owner 3, Collaborator 2, Viewer 1; a role this relay doesn't know is below them all. */
+/** Owner 4, Team lead 3, Collaborator 2, Viewer 1; a role this relay doesn't know is below them all. */
 function power(role: string): number {
   const i = ROOM_ROLES.indexOf(role as RoomRole);
   return i < 0 ? 0 : ROOM_ROLES.length - i;
@@ -479,15 +481,15 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Every file
    *  of a Permissioned preview is checked here, too often to ask each time. Cached per Clerk instance,
-   *  whose user ids are its own. Throws ClerkUnavailable. */
-  private async person(user: string, issuer: string | undefined): Promise<Person | null> {
+   *  whose user ids are its own. `fresh` asks Clerk whatever the cache holds. Throws ClerkUnavailable. */
+  private async person(user: string, issuer: string | undefined, fresh = false): Promise<Person | null> {
     const guest = user !== this.meta("owner") && this.meta("guest_scope") === "project";
     const gone = () => guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length;
     if (gone()) return null;
     const row = this.sql
       .exec<{ role: string; name: string; email: string; photo: string | null; checked: number; issuer: string }>("SELECT role, name, email, photo, checked, issuer FROM people WHERE id = ?", user)
       .toArray()[0];
-    if (row?.role && row.issuer === askedOf(this.env, issuer) && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
+    if (!fresh && row?.role && row.issuer === askedOf(this.env, issuer) && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
     // Read again: a guest who left or was removed while Clerk answered must not be written back.
     if (gone()) return null;
@@ -782,6 +784,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/redeem" && method === "POST") return this.redeem(request);
     if (pathname === "/leave" && method === "POST") return this.leave(request);
+    if (pathname === "/profile-changed" && method === "POST") return this.profileChanged(request);
     if (pathname === "/keys" || pathname === "/epochs" || pathname.startsWith("/epochs/")) return this.keys(request, pathname);
 
     // Everything below is the host's alone: the room's creator, not any org admin.
@@ -991,9 +994,15 @@ export class Room extends DurableObject<RoomEnv> {
     // The header could be anyone's; only this room's own name gives its id.
     if (room && !this.meta("listed") && !this.meta("shares_closed") && this.access(caller.user) && this.env.ROOMS.idFromName(room).equals(this.ctx.id)) {
       // Its creator is told what deleting their account erases from their list of rooms, which a
-      // room older than that list isn't in. Nothing is written if it can't be listed.
-      await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(this.meta("owner")!)).noteRoom(room, this.meta("org")!);
-      this.setMeta("listed", "1");
+      // room older than that list isn't in. Nothing is written if it can't be listed; a read still
+      // goes ahead, unlisted, and the next call tries the list again.
+      try {
+        await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName(this.meta("owner")!)).noteRoom(room, this.meta("org")!);
+        this.setMeta("listed", "1");
+      } catch (e) {
+        if (method !== "GET") throw e;
+        console.error("listing a room failed; its read went ahead unlisted:", e);
+      }
     }
     // No await from here on, so a Remove, a new role or the creator's account deletion that landed meanwhile counts.
     if (this.meta("shares_closed")) return error("not_found", 404);
@@ -1577,6 +1586,19 @@ export class Room extends DurableObject<RoomEnv> {
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
     await this.schedule();
     return new Response(null, { status: 204 });
+  }
+
+  /** The caller changed their own name or photo: ask Clerk now instead of when the cache runs out,
+   *  so the host hears of it before anything the caller sends after this answers. */
+  private async profileChanged(request: Request): Promise<Response> {
+    const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
+    if (!token) return error("unauthorized", 401);
+    try {
+      return (await this.person(token.user, token.issuer, true)) ? new Response(null, { status: 204 }) : error("not_member", 403);
+    } catch (e) {
+      if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
+      throw e;
+    }
   }
 
   /** The owner's push devices: register (or re-register) an APNs token, list them, remove one. */

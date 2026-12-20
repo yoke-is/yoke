@@ -76,6 +76,7 @@
 //   madebefore          a message link and a task link for anyone were made before Hide sensitive data
 //   media               a reply carries pictures
 //   reactions           an agent reacted to a message and a reply, and you to the reply
+//   replymentions       with members=N: an agent's reply @-mentions two people (one by name with a space) and an agent
 //   members=N           the first room is open with N admitted people and one waiting; the Share
 //                       dialog also needs relay=up
 //   memory=own|error|undefined  Memory reads with the person's own key, fails, or finds nothing
@@ -110,6 +111,8 @@
 //   pause-app-mode      app_mode waits until the page dispatches release-mock-app-mode
 //   pdf=fail            a dropped PDF isn't on this Mac
 //   people              the People page as a host sees it, with two guests in the first room
+//   personpanel         with people and dms: AP asks Priya a question that waits on her answer, and
+//                       the first project's Library holds two things she added and a picture the host added
 //   mentioned           with people, relay=up and signedin: Priya @-mentions the host, Ana, twice in the first chat
 //   phonestaging        Settings → Your phone: the phones are paired through the test server
 //   photos              every other room member has a photo
@@ -122,6 +125,7 @@
 //   prompt[=cut]        the Concierge waits at a prompt (cut: its options are missing)
 //   prompts=N           the local thread starts with N answered prompts
 //   prs[=unavailable]   PR references in chat and tasks, in all three states (or unreadable)
+//   bareprs             an agent's reply names pull requests by bare number, in bold and in list items
 //   quota=full          sharing a project fails: 50 are shared already
 //   realthread          the local thread is read from dev/thread.local.jsonl
 //   relay=up            the relay answers, so Share and Invite people show
@@ -136,6 +140,7 @@
 //                       under this Mac's account, plus two of Mark's; the remote project shows AP and four agents
 //   requests            with members=N: two people asked to join from shared items, one already invited
 //   reopenfails         yesterday's run couldn't reopen an agent on another Mac
+//   settled             a Concierge question its later post marks settled
 //   shared              a second local project, DROdio's
 //   shipped=none|slow   the Deploy tab's shipped list is empty, or takes 3 s
 //   shipping=error|unknown  how the project ships can't be read, or isn't known
@@ -192,7 +197,7 @@ import { isMemoryPdfFile, isMemorySource, isMemoryText, type LibraryItem } from 
 import { HOOLI_BEADS, SAVED_MEMORIES, hooliMoments, hooliThread } from "./memoryFixture";
 import type { Moment, SavedMemory } from "../src/memoryLogic";
 import type { KitchenStatus, Project } from "../src/logic";
-import type { ChatEvent } from "../src/thread";
+import { NEEDS_ANSWER_MARKER, type ChatEvent } from "../src/thread";
 import { REACTIONS } from "../src/reactionLogic";
 import type { AgentRequestState } from "../src/agentRequestLogic";
 import { JOIN_ERRORS } from "./mockJoinErrors";
@@ -882,6 +887,14 @@ const record = (id: string, e: ChatEvent) => {
   if (held) held.push(e);
   else localStorage.setItem(threadKey(id), JSON.stringify([...thread(id), e]));
 };
+// window.__agentMentions(project, text): Sam asks something and the agent Dragon answers with
+// `text`, which can @-mention the host, as a check of mention banners needs.
+(window as unknown as { __agentMentions?: (project: string, text: string) => string }).__agentMentions = (project, text) => {
+  const id = `01MENTION${Date.now()}`;
+  record(project, { type: "sent", id, at: Date.now(), text: "Who should check the launch copy?", to: project, label: "Dragon", cook: "Dragon", author: { id: "user_sam", name: "Sam", role: "guest" } });
+  record(project, { type: "reply", id, at: Date.now() + 1, file: `${id}.md`, seq: null, is_final: true, from: "Dragon", text });
+  return id;
+};
 // ?dms: Priya's line in the chat, so her name is a pill whose card offers Message.
 // Launch is everyone's, Design is for Sam and Bo, and Hiring for Bo alone, so Sam isn't told of it.
 if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) {
@@ -904,6 +917,11 @@ if (params.has("demochannels") && !mockChannels("01SEEDLOCAL").channels.length) 
 }
 if (params.has("dms") && !thread("01SEEDLOCAL").some((e) => e.id === "01MSGDMPRIYA"))
   record("01SEEDLOCAL", { type: "sent", id: "01MSGDMPRIYA", at: Date.now() - 30 * 60_000, text: "I'll take the onboarding copy pass this afternoon.", to: "AP", label: "AP", author: { id: "m0", name: "Priya Nair", role: "guest" } } as ChatEvent);
+if (params.has("personpanel") && !thread("01SEEDLOCAL").some((e) => e.id === "01MSGPANEL1")) {
+  const priya = { id: "m0", name: "Priya Nair", role: "guest" as const };
+  record("01SEEDLOCAL", { type: "sent", id: "01MSGPANEL1", at: Date.now() - 20 * 60_000, text: "Draft the welcome email for new teams.", to: "AP", label: "AP", author: priya } as ChatEvent);
+  record("01SEEDLOCAL", { type: "reply", id: "01MSGPANEL1", at: Date.now() - 15 * 60_000, file: "01MSGPANEL1.md", seq: null, is_final: true, text: `Should it go out from your address or the team's?\n${NEEDS_ANSWER_MARKER}` } as ChatEvent);
+}
 /** `value` as it arrives over Tauri's IPC, as JSON, so its size costs what it would; each
  *  answer's size is kept in `window.__chatBytes` for benchmarks. */
 function wire<T>(cmd: string, value: T): T {
@@ -1127,6 +1145,17 @@ if (params.has("asks") && !thread(asker).some((e) => e.id === "01ASKS")) {
   record(asker, { type: "posted", id: "01ASKS", at: Date.now(), file: "relay-retention.md", text });
 }
 
+// `?settled`: the Concierge asks a question, then a later post of its own marks it settled.
+if (params.has("settled") && !thread(seed[0].id).some((e) => e.id === "01MA7K4A30SQ542A3WYBX82W3A")) {
+  const now = Date.now();
+  record(seed[0].id, { type: "posted", id: "01MA7K4A30SQ542A3WYBX82W3A", at: now - 120_000, file: "settled-ask.md", text: "<!-- yoke:needs-answer -->\nWhich should go first?\n\nA. The relay retention change\nB. The invite email copy\nC. The board paging" });
+  record(seed[0].id, { type: "posted", id: "01MA7K4A30SQ542A3WYBX82W3B", at: now - 60_000, file: "settled-ask-done.md", text: "<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3A -->\nWithdrawn: the relay change already landed, so B and C go in that order." });
+  // The same in the agents' own thread: AP asks AD, then settles it itself.
+  const ap = { name: "AP", project: seed[0].id }, ad = { name: "AD", project: seed[0].id };
+  record(seed[0].id, { type: "agent_chat", id: "01MA7K4A30SQ542A3WYBX82W3C", at: now - 90_000, from: ap, to: ad, text: "<!-- yoke:needs-answer -->\nShould I rebase the relay branch before review?" });
+  record(seed[0].id, { type: "agent_chat", id: "01MA7K4A30SQ542A3WYBX82W3D", at: now - 30_000, from: ap, to: ad, text: "<!-- yoke:resolved msg-01MA7K4A30SQ542A3WYBX82W3C -->\nNo need: it merged cleanly." });
+}
+
 // `?filed`: an ask a bead cites though its reply names other beads only (two pills inline, a "Filed as" pill
 // under it), then one nothing cites. With `?hooli=1`, one ask, which Hooli's srch-43 cites.
 const FILED_ASK = hooli ? HOOLI_ASK : "01M9MAJBPEPKKS6V7RJBGMYF46";
@@ -1169,6 +1198,20 @@ if (params.has("prs") && !thread(seed[0].id).some(e => e.id === "01PRS")) {
   const at = Date.now() - 60_000;
   record(seed[0].id, { type: "sent", id: "01PRS", at, text: "Review PR #326, yoke-site#58 and yoke-is/yoke#327.", to: seed[0].id, label: "AD" });
   record(seed[0].id, { type: "reply", id: "01PRS", at: at + 1000, file: "prs.md", seq: null, is_final: true, text: "PR #326 is ready. Also PRs #327 and #328, [review](https://github.com/yoke-is/yoke/pull/329). Code stays literal: `PR #330`." });
+}
+
+// `?bareprs`: an agent's reply that names pull requests by number alone, as agents write them.
+if (params.has("bareprs") && !thread(seed[0].id).some(e => e.id === "01BAREPRS")) {
+  const at = Date.now() - 60_000;
+  record(seed[0].id, { type: "sent", id: "01BAREPRS", at, text: "What's left on Mark's two PRs?", to: seed[0].id, label: "AD" });
+  record(seed[0].id, { type: "reply", id: "01BAREPRS", at: at + 1000, file: "bareprs.md", seq: null, is_final: true, text: "Both need a merge with main:\n\n- **#1062** Someone who stopped waiting to join no longer shows as waiting\n- **#1247** waits on review\n\nStep #12 of the plan stays text." });
+}
+
+// `?replymentions` (with `members=N`): an agent writes people's names as it reads them.
+if (params.has("replymentions") && !thread(seed[0].id).some((e) => e.id === "01REPLYMENTIONS")) {
+  const at = Date.now() - 60_000;
+  record(seed[0].id, { type: "sent", id: "01REPLYMENTIONS", at, text: "Who can check the launch copy?", to: seed[0].id, label: "AD" });
+  record(seed[0].id, { type: "reply", id: "01REPLYMENTIONS", at: at + 1000, file: "replymentions.md", seq: null, is_final: true, text: "@Sam Ortiz can check the copy, and @Priya has the screenshots. I asked @reviewer to run the tests." });
 }
 
 // `?arci`: a reply that addresses people with all four ARCI letters.
@@ -1448,7 +1491,7 @@ mockIPC(async (cmd, args) => {
   if (cmd.startsWith("terminal_")) return terminalMock(cmd, args as Record<string, unknown>);
   if (cmd.startsWith("library_")) {
     const guest = guestIn(a.id) ? { name: "Sam", access: guestView().access } : null;
-    const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest };
+    const opts = { demo: params.get("library") === "demo", picture: () => mockThumb(320), pdfPage: () => mockPdfPage(0, 640), guest, priya: params.has("personpanel") };
     const available = () => !guest && sparkle().projects.includes(a.id) && localStorage.getItem("yoke-mock-ai") !== "off";
     if (cmd === "library_memory_available") return available();
     if (cmd === "library_make_memories") {
@@ -1511,7 +1554,7 @@ mockIPC(async (cmd, args) => {
       ] : [];
     case "auth_project_read":
       await new Promise((r) => setTimeout(r, 200));
-      return { events: [], seq: 0, more: false, tasks: [], channels: [], members: [] };
+      return { events: [], seq: 0, more: false, tasks: [], channels: [], members: [], memories: [] };
     case "auth_save_export":
       return `${a.name}.json`;
     case "auth_photo":
@@ -2036,7 +2079,7 @@ mockIPC(async (cmd, args) => {
     case "notify": {
       const w = window as unknown as { __banners?: unknown[]; __clickBanner?: (i: number) => void };
       (w.__banners ??= []).push(args);
-      w.__clickBanner = (i) => void emit("attention://open", { thread: (w.__banners![i] as { thread: string }).thread });
+      w.__clickBanner = (i) => { const b = w.__banners![i] as { thread: string; message?: string }; void emit("attention://open", { thread: b.thread, message: b.message ?? null }); };
       return null;
     }
     case "beads_list": {
@@ -2477,6 +2520,11 @@ mockIPC(async (cmd, args) => {
     case "room_link_revoke":
       mockLinks.set(a.id, (mockLinks.get(a.id) ?? []).filter((l) => l.id !== a.link));
       return false;
+    case "room_links_revoke_all": {
+      const n = (mockLinks.get(a.id) ?? []).length;
+      mockLinks.delete(a.id);
+      return { links: n, invites: 0 };
+    }
     // The mock room has no guests: what the host draws goes nowhere, and nothing comes in.
     case "room_canvas_send":
     case "room_canvas_cursor":

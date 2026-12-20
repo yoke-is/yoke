@@ -32,9 +32,15 @@ export function otherMacs(here: Project): Project[] {
   return state.projects.filter((r) => r.id !== here.id && isRemoteAgent(r));
 }
 
-/** Each other Mac's row, then its lead with its agents nested under it. */
-export function macRows(here: Project, agentRow: AgentRowOf): HTMLElement[] {
-  return otherMacs(here).flatMap((r) => [remoteRow(r, here), remoteCooks(r, agentRow)].filter((x): x is HTMLElement => !!x));
+/** Each other Mac's row, with `counts` of its agents (how many are working and idle), then its lead
+ *  with its agents nested under it. */
+export function macRows(here: Project, agentRow: AgentRowOf, counts?: (r: Project) => HTMLElement | null): HTMLElement[] {
+  return otherMacs(here).flatMap((r) => {
+    const head = remoteRow(r, here);
+    const badge = counts?.(r);
+    if (badge) head.querySelector(":scope > .who")?.append(badge);
+    return [head, remoteCooks(r, agentRow)].filter((x): x is HTMLElement => !!x);
+  });
 }
 
 /** The heading over this Mac's own agents, when the person has other Macs too. */

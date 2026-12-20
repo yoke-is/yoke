@@ -1,7 +1,7 @@
 //! The agents this node runs itself, each through its runtime's adapter ([`crate::adapters`]).
-//! Each starts as the leader of a session of its own, its stdin and stdout held by the node, which
-//! keeps its stderr in `agents/<id>/output.log`, and one end of a socket pair on fd 3: its per-agent
-//! connection. That socket has no path, so no other process can open it; the node's end is
+//! Each starts as the leader of a session of its own, its stdin, stdout and stderr held by the
+//! node, which keeps the start of its stderr in `agents/<id>/output.log`, and one end of a socket
+//! pair on fd 3: its per-agent connection. That socket has no path, so no other process can open it; the node's end is
 //! close-on-exec, so no agent started later inherits it. What arrives on it is that agent's
 //! alone: the connection says who it is, and nothing an agent sends can name another.
 //!
@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -32,6 +32,15 @@ pub const AGENT_FD: i32 = 3;
 pub const AGENT_TOOLS: &[&str] = &["whoami", "report"];
 /// What a Concierge may ask besides: starting an agent in its own project, within its autonomy.
 pub const CONCIERGE_TOOLS: &[&str] = &["start_agent"];
+/// The most of an agent's stderr kept in its `output.log`; the rest is read and dropped.
+pub const OUTPUT_MAX: u64 = 8 * 1024 * 1024;
+/// The most text one report carries into the node's log.
+pub const REPORT_MAX: usize = 16 * 1024;
+/// The most one agent's reports add to the node's log, all together: each one's text and
+/// [`REPORT_OVERHEAD`].
+pub const REPORTS_MAX: usize = 1024 * 1024;
+/// What a report adds to the node's log besides its text, as [`REPORTS_MAX`] counts it.
+pub const REPORT_OVERHEAD: usize = 256;
 
 /// An agent's place in its project.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +54,18 @@ pub enum Role {
 /// How risky starting an agent is, against an autonomy level's action threshold: it spends the
 /// person's model usage on work no person asked for.
 pub const START_RISK: Level = Level::Medium;
+
+/// What an agent at `level` may do without asking: nobody is there to answer, so Intern and
+/// Apprentice (and an agent given no level) only read and propose, Teammate and Senior may also
+/// edit files in their folder, and YOLO runs with every permission prompt bypassed. It comes from
+/// the level the agent was started at, never from the person's own runtime settings.
+pub fn access(level: Option<Autonomy>) -> adapters::Access {
+    match level {
+        None | Some(Autonomy::Intern | Autonomy::Apprentice) => adapters::Access::Ask,
+        Some(Autonomy::Teammate | Autonomy::Senior) => adapters::Access::Edit,
+        Some(Autonomy::Yolo) => adapters::Access::Bypass,
+    }
+}
 
 /// Whether a Concierge at `autonomy` may start an agent without the person: only when its level
 /// asks before acting at a risk above [`START_RISK`]. With no level set it may not.
@@ -72,16 +93,26 @@ pub struct Agent {
     pub runtime: String,
     #[serde(default)]
     pub role: Role,
-    /// A Concierge's autonomy, as the person set it when it started; it never changes after.
+    /// The autonomy it was started at, which chose its [`access`]; a Concierge's also says
+    /// whether it may start agents. It never changes after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<Autonomy>,
     pub life: Life,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<i32>,
+    /// This spawn's own `YOKE_AGENT` value: the id and a random token, so no other node's agent
+    /// and no earlier agent with this id carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
     /// When the process `pid` names started, read when the pid was saved, so a later process
     /// given the same pid isn't taken for it. One saved before this was kept has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<u64>,
+    /// The machine's boot id when the pid was saved: after a reboot a new session can have the same
+    /// pid, so nothing under another boot is taken for this agent. One saved before this was kept
+    /// has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
     pub at: u64,
@@ -155,8 +186,14 @@ impl Start {
                 self.runtime
             ));
         }
-        if self.role == Role::Concierge && self.autonomy.is_none() {
-            return Err("a Concierge starts with the autonomy its person chose".into());
+        // Its level chooses what it may do without asking, so a start that names none is
+        // refused rather than given one nobody chose.
+        if self.autonomy.is_none() {
+            return Err(match self.role {
+                Role::Concierge => "a Concierge starts with the autonomy its person chose",
+                Role::Agent => "an agent starts with the autonomy level of its project",
+            }
+            .into());
         }
         Ok(())
     }
@@ -170,6 +207,7 @@ impl Start {
             model: self.model.as_deref(),
             effort: self.effort.as_deref(),
             resume: None,
+            access: access(self.autonomy),
         }
     }
 }
@@ -184,8 +222,26 @@ impl Agents {
     pub fn open(dir: &Path) -> io::Result<Agents> {
         let dir = dir.join("agents");
         fs::create_dir_all(&dir)?;
-        let mut by_id: BTreeMap<String, Agent> = match fs::read(dir.join("agents.json")) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+        let file = dir.join("agents.json");
+        let mut by_id: BTreeMap<String, Agent> = match fs::read(&file) {
+            Ok(b) => match serde_json::from_slice(&b) {
+                Ok(by_id) => by_id,
+                // Kept aside, so the agents it names can still be found and ended by hand.
+                Err(e) => {
+                    let at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_nanos());
+                    let aside = dir.join(format!("agents.json.bad-{at}"));
+                    // A roster that can't be kept aside isn't saved over: the node doesn't start.
+                    fs::rename(&file, &aside)?;
+                    eprintln!(
+                        "yoked: {} didn't read ({e}); kept as {}",
+                        file.display(),
+                        aside.display()
+                    );
+                    BTreeMap::new()
+                }
+            },
             Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
             Err(e) => return Err(e),
         };
@@ -193,7 +249,7 @@ impl Agents {
         for a in by_id.values_mut() {
             match a.life {
                 Life::Starting => a.life = Life::Unconfirmed,
-                Life::Running if !a.session_runs(&procs) => a.life = Life::Exited,
+                Life::Running if !a.runs(&procs) => a.life = Life::Exited,
                 _ => {}
             }
         }
@@ -214,7 +270,7 @@ impl Agents {
         self.by_id.get(id)
     }
 
-    /// Every agent, one `running` shown as `exited` once nothing in its session runs. One still
+    /// Every agent, one `running` shown as `exited` once nothing of it runs. One still
     /// running from before the node restarted stays `running`, with Stop, until it ends: the node
     /// can't talk to it, but global Stop and the socket's agent check still count it.
     pub fn list(&self) -> Vec<Agent> {
@@ -224,7 +280,7 @@ impl Agents {
             .values()
             .cloned()
             .map(|mut a| {
-                if a.life == Life::Running && !a.session_runs(&procs) {
+                if a.life == Life::Running && !a.runs(&procs) {
                     a.life = Life::Exited;
                 }
                 a
@@ -252,8 +308,13 @@ impl Agents {
         self.dir.join(id).join("output.log")
     }
 
-    /// Record `id` as `starting`, flushed, before anything is spawned.
-    pub fn begin(&mut self, id: &str, s: &Start) -> io::Result<()> {
+    /// Record `id` as `starting`, flushed, before anything is spawned, with the tag its spawn
+    /// is started with, which this returns.
+    pub fn begin(&mut self, id: &str, s: &Start) -> io::Result<String> {
+        let mut b = [0u8; 16];
+        getrandom::getrandom(&mut b).map_err(io::Error::other)?;
+        let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
+        let tag = format!("{id}.{token}");
         self.by_id.insert(
             id.into(),
             Agent {
@@ -266,12 +327,15 @@ impl Agents {
                 autonomy: s.autonomy,
                 life: Life::Starting,
                 pid: None,
+                tag: Some(tag.clone()),
                 started: None,
+                boot: None,
                 code: None,
                 at: now_secs(),
             },
         );
-        self.save()
+        self.save()?;
+        Ok(tag)
     }
 
     pub fn set(
@@ -290,6 +354,7 @@ impl Agents {
                 if let Some(p) = pid {
                     a.pid = Some(p);
                     a.started = tree::started(p);
+                    a.boot = tree::boot_id().map(str::to_owned);
                 }
                 a.code = code;
             }
@@ -300,16 +365,40 @@ impl Agents {
 }
 
 impl Agent {
-    /// Whether anything in the session its pid leads still runs, in `procs`.
+    /// Whether anything in the session its pid leads, or started for it, still runs, in `procs`.
+    /// A process started for it carries its tag, so the boot it was saved under doesn't matter:
+    /// nothing tagged survives a reboot.
+    fn runs(&self, procs: &[tree::Proc]) -> bool {
+        self.pid.is_some() && (self.session_runs(procs) || tree::tagged_runs(procs, self.tag()))
+    }
+
+    /// Whether anything in the session its pid leads still runs, in `procs`. After a reboot a
+    /// new session can have that pid, so none saved under an earlier boot does.
     fn session_runs(&self, procs: &[tree::Proc]) -> bool {
-        self.pid
-            .is_some_and(|p| tree::session_runs(procs, p, self.started))
+        !self.earlier_boot()
+            && self
+                .pid
+                .is_some_and(|p| tree::session_runs(procs, p, self.started))
+    }
+
+    /// The `YOKE_AGENT` its spawn was started with. Only an agent saved before each spawn had a
+    /// token of its own has none, and it was started with its bare id, which another node's agent
+    /// of that era with the same id shares; that mix-up ends with those agents.
+    pub fn tag(&self) -> &str {
+        self.tag.as_deref().unwrap_or(&self.id)
     }
 
     /// Whether its own process still runs and leads its session, as one this node started does.
     fn leads(&self, procs: &[tree::Proc]) -> bool {
-        self.pid
-            .is_some_and(|p| tree::leads(procs, p, self.started))
+        !self.earlier_boot()
+            && self
+                .pid
+                .is_some_and(|p| tree::leads(procs, p, self.started))
+    }
+
+    /// Whether its pid was saved before the machine last started, so nothing of it can run.
+    fn earlier_boot(&self) -> bool {
+        tree::earlier_boot(self.boot.as_deref(), tree::boot_id())
     }
 }
 
@@ -349,14 +438,14 @@ impl Write for Stdin {
 }
 
 /// Start `launch` in `folder` as the leader of a new session, with its stdin and stdout piped to
-/// the node, its stderr appended to `output`, its per-agent connection
-/// on fd 3, and `path` as its PATH.
+/// the node, the first [`OUTPUT_MAX`] of its stderr appended to `output`, its per-agent connection
+/// on fd 3, `path` as its PATH, and `tag` as its `YOKE_AGENT`.
 pub fn spawn(
     launch: &Launch,
     folder: &Path,
     output: &Path,
     path: &str,
-    agent: &str,
+    tag: &str,
 ) -> io::Result<Spawned> {
     fs::create_dir_all(output.parent().expect("output is in a folder"))?;
     let out = fs::OpenOptions::new()
@@ -378,20 +467,17 @@ pub fn spawn(
         .current_dir(folder)
         .env("PATH", path)
         .env("YOKE_NODE_FD", AGENT_FD.to_string())
-        .env("YOKE_AGENT", agent)
+        .env(tree::AGENT_VAR, tag)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(out);
+        .stderr(Stdio::piped());
     // SAFETY: only async-signal-safe calls (setsid, dup2, close) run between fork and exec.
     unsafe {
         cmd.pre_exec(move || {
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
-            // dup2 clears close-on-exec on the copy.
-            if libc::dup2(raw, AGENT_FD) < 0 {
-                return Err(io::Error::last_os_error());
-            }
+            onto(raw, AGENT_FD)?;
             // Nothing else the node holds reaches the agent, whether or not it was opened
             // close-on-exec (the folder watch's are not).
             for fd in AGENT_FD + 1..libc::getdtablesize().min(65_536) {
@@ -404,12 +490,42 @@ pub fn spawn(
     drop(agent_end);
     let stdin = child.stdin.take().expect("stdin is piped");
     let from = child.stdout.take().expect("stdout is piped");
+    let mut err = child.stderr.take().expect("stderr is piped");
+    // one-shot: copies one agent's stderr until its last process closes it.
+    std::thread::spawn(move || keep_output(&mut err, out, OUTPUT_MAX));
+
     Ok(Spawned {
         child,
         conn: node_end,
         stdin: Stdin(Arc::new(Mutex::new(Some(stdin)))),
         stdout: BufReader::new(from),
     })
+}
+
+/// `fd` as a copy of `raw` that survives exec. Async-signal-safe, for `pre_exec`.
+pub(super) fn onto(raw: i32, fd: i32) -> io::Result<()> {
+    // dup2 clears close-on-exec on a new copy, but onto itself it makes none and clears nothing.
+    let r = if raw == fd {
+        // SAFETY: fcntl on a descriptor the caller holds.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }
+    } else {
+        // SAFETY: dup2 on a descriptor the caller holds.
+        unsafe { libc::dup2(raw, fd) }
+    };
+    if r < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Copy `from` into `to` up to `max` bytes, then read the rest and drop it, so the agent never
+/// blocks on a full pipe.
+pub(super) fn keep_output(from: &mut impl io::Read, mut to: impl Write, max: u64) {
+    let kept = io::copy(&mut from.take(max), &mut to).unwrap_or(0);
+    if kept == max && from.read(&mut [0]).is_ok_and(|n| n > 0) {
+        let _ = writeln!(to, "\n[yoked: output past {max} bytes isn't kept]");
+    }
+    let _ = io::copy(from, &mut io::sink());
 }
 
 /// What an agent's tools do in the node.
@@ -443,6 +559,12 @@ pub fn answer(
         return Message::error(id, "An agent's connection speaks only for itself.");
     }
     let text = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("");
+    if method == "report" && text("text").len() > REPORT_MAX {
+        return Message::error(
+            id,
+            &format!("A report is at most {} KiB.", REPORT_MAX / 1024),
+        );
+    }
     match method {
         "whoami" => Message::ok(
             id,
@@ -491,11 +613,17 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: Arc<dyn Tools + Send +
     let agent = Arc::new(agent);
     let mut reader = BufReader::new(conn);
     let mut line = String::new();
+    let mut reported = 0;
     loop {
         line.clear();
-        match reader.read_line(&mut line) {
+        // A line over the limit is never read whole: the connection ends at its first byte past.
+        match (&mut reader)
+            .take(contract::MAX_LINE as u64 + 2)
+            .read_line(&mut line)
+        {
             Ok(0) | Err(_) => return,
-            Ok(_) if line.len() > contract::MAX_LINE => return,
+            // The newline doesn't count, as on the app's socket.
+            Ok(_) if line.trim_end_matches('\n').len() > contract::MAX_LINE => return,
             Ok(_) => {}
         }
         let reply = match Message::parse(line.trim()) {
@@ -522,7 +650,20 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: Arc<dyn Tools + Send +
                 }
             }
             Ok(Message::Request { id, method, params }) => {
-                answer(&agent, &id, &method, &params, tools.as_ref())
+                let text = params
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map_or(0, str::len)
+                    + REPORT_OVERHEAD;
+                if method == "report" && reported + text > REPORTS_MAX {
+                    Message::error(&id, "This agent has reported all the node keeps of it.")
+                } else {
+                    let reply = answer(&agent, &id, &method, &params, tools.as_ref());
+                    if method == "report" && matches!(reply, Message::Response { ok: true, .. }) {
+                        reported += text;
+                    }
+                    reply
+                }
             }
             Ok(_) => continue,
             Err(e) => Message::error("-", &e),
@@ -564,10 +705,21 @@ pub fn stop(a: Option<&Agent>, grace: Duration) -> (Outcome, bool) {
     };
     let procs = tree::snapshot();
     if a.life == Life::Running && a.leads(&procs) {
-        return (Outcome::Cancelled, tree::end(pid, grace));
+        return (Outcome::Cancelled, tree::end(pid, Some(a.tag()), grace));
     }
     // The kernel never gives out a pid still in use as a session's id, so while anything of
     // the session runs it is still this agent's; a pid given out since is told by its start.
-    let ended = !a.session_runs(&procs) || tree::end(pid, grace);
+    // Once it isn't, what was started for the agent is ended from one of those processes, never
+    // from the old pid, whose process and session are someone else's now.
+    let ended = if a.session_runs(&procs) {
+        tree::end(pid, Some(a.tag()), grace)
+    } else if let Some(p) = procs
+        .iter()
+        .find(|p| p.tag() == Some(a.tag()) && !tree::zombie(p.pid))
+    {
+        tree::end(p.pid, Some(a.tag()), grace)
+    } else {
+        true
+    };
     (Outcome::AlreadyFinished, ended)
 }
