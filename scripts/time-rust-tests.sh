@@ -3,7 +3,11 @@
 # shows up even when the module's other tests share the wait.
 # Usage (from src-tauri): ../scripts/time-rust-tests.sh FILTER [CARGO TEST ARGS...]
 #   e.g. ../scripts/time-rust-tests.sh node_local:: --features dev-tools
-# Prints "SECONDS  ok|FAILED  NAME" per test. Exits 1 when any test failed.
+# Prints "SECONDS  ok|FAILED|not-run  NAME" per test, then the output of each failed run. A time
+# covers the whole cargo call (cargo's freshness check, starting each test binary, any wait for a
+# cargo slot), so compare tests with each other rather than reading one as the test's own time.
+# not-run: the run executed no test by that name (an #[ignore] test, for one).
+# Exits 1 when a test failed, 3 when none match, 4 when cargo itself failed (the build, a slot refusal).
 # YOKE_TIME_CARGO overrides the cargo command (default: scripts/cargo-slot.sh beside this script).
 set -euo pipefail
 
@@ -16,22 +20,47 @@ shift
 cargo=${YOKE_TIME_CARGO:-"$(cd "$(dirname "$0")" && pwd)/cargo-slot.sh"}
 now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
 
-# One list read; a name listed by two test binaries is timed once (--exact runs it in both).
-names=$("$cargo" test "$@" -- "$filter" --list --format terse 2>/dev/null | sed -n 's/: test$//p' | sort -u)
+work=$(mktemp -d "${TMPDIR:-/tmp}/time-rust-tests.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+# One list read, which also builds; a name listed by two test binaries is timed once (--exact runs it in both).
+if ! "$cargo" test "$@" -- "$filter" --list --format terse >"$work/list" 2>"$work/list.err"; then
+  printf 'Listing the tests failed:\n' >&2
+  tail -n 40 "$work/list.err" >&2
+  exit 4
+fi
+names=$(sed -n 's/: test$//p' "$work/list" | sort -u)
 if [ -z "$names" ]; then
   printf 'No tests match %s\n' "$filter" >&2
   exit 3
 fi
 
-results=$(mktemp "${TMPDIR:-/tmp}/time-rust-tests.XXXXXX")
-trap 'rm -f "$results"' EXIT
 failed=0
+n=0
 while IFS= read -r name; do
+  n=$((n + 1))
+  out="$work/run.$n"
   start=$(now)
-  if "$cargo" test "$@" -- --exact "$name" --test-threads=1 -q </dev/null >/dev/null 2>&1; then status=ok; else status=FAILED; failed=1; fi
+  if "$cargo" test "$@" -- --exact "$name" --test-threads=1 </dev/null >"$out" 2>&1; then code=0; else code=$?; fi
   end=$(now)
-  printf '%s\t%s\t%s\n' "$(perl -e 'printf "%.2f", $ARGV[1] - $ARGV[0]' "$start" "$end")" "$status" "$name" >> "$results"
+  if [ "$code" -eq 0 ]; then
+    if grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$out"; then status=ok; else status=not-run; fi
+  elif grep -Eq '^test result: FAILED\.' "$out"; then
+    status=FAILED
+    failed=1
+    cp "$out" "$work/failed.$n"
+  else
+    printf 'cargo exited %s on %s without running it:\n' "$code" "$name" >&2
+    tail -n 40 "$out" >&2
+    exit 4
+  fi
+  printf '%s\t%s\t%s\t%s\n' "$(perl -e 'printf "%.2f", $ARGV[1] - $ARGV[0]' "$start" "$end")" "$status" "$name" "$n" >> "$work/results"
 done <<< "$names"
 
-sort -t "$(printf '\t')" -k1,1 -rn "$results" | awk -F '\t' '{ printf "%8ss  %-6s  %s\n", $1, $2, $3 }'
+sort -t "$(printf '\t')" -k1,1 -rn "$work/results" | awk -F '\t' '{ printf "%8ss  %-7s  %s\n", $1, $2, $3 }'
+for f in "$work"/failed.*; do
+  [ -e "$f" ] || continue
+  printf '\n--- %s ---\n' "$(awk -F '\t' -v n="${f##*.}" '$4 == n { print $3 }' "$work/results")"
+  tail -n 30 "$f"
+done
 exit "$failed"
