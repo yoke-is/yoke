@@ -321,6 +321,10 @@ pub struct KitchenBridge {
     /// Each local project's latest bead list, under the key of the bd store it was read from
     /// (`beads::store_key`).
     pub(crate) bead_lists: Mutex<crate::beads::ListCache>,
+    /// In tests, the HOME this Mac's own scripts run with, so a fixture never reads or writes
+    /// the real ~/.yoke.
+    #[cfg(test)]
+    local_home: Option<PathBuf>,
 }
 
 /// How long a bead read may say a project is idle before its share stops being lent.
@@ -377,6 +381,8 @@ impl KitchenBridge {
             recovery_locks: Mutex::new(HashMap::new()),
             idle: Mutex::new(HashMap::new()),
             bead_lists: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            local_home: None,
         }
     }
 
@@ -2121,6 +2127,14 @@ impl KitchenBridge {
     pub(crate) fn run_script(&self, host: &str, script: &str) -> Result<Output> {
         if host == LOCAL {
             let args = vec!["-s".to_string()];
+            #[cfg(test)]
+            let script = &match &self.local_home {
+                Some(home) => format!(
+                    "HOME={}; export HOME\n{script}",
+                    sh_quote(&home.to_string_lossy())
+                ),
+                None => script.to_string(),
+            };
             return exec::run(Spec {
                 program: "/bin/sh",
                 args: &args,
@@ -3444,6 +3458,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_rig_runs_this_macs_own_scripts_in_its_fake_home() {
+        let rig = Rig::new();
+        // First, so on a bridge without the fake HOME this fails before anything reads ~/.yoke.
+        let home = rig.bridge.run_script(LOCAL, "printf %s \"$HOME\"").unwrap();
+        assert_eq!(home.stdout, rig.dir.path().to_str().unwrap());
+        let d = rig.dir.path().join(".yoke/outbox/p1");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("a.md"), "from the rig").unwrap();
+        let out = rig
+            .bridge
+            .run_script(LOCAL, &format!("set -- p1\n{OUTBOX_POLL_SCRIPT}"))
+            .unwrap();
+        assert_eq!(out.code, Some(0), "{}", out.stderr);
+        assert_eq!(
+            parse_files(&out.stdout),
+            [("a.md".into(), "from the rig".into())]
+        );
+    }
+
+    #[test]
     fn presence_for_agents_replaces_the_whole_file_and_leaves_no_temporary_one() {
         let home = tempfile::tempdir().unwrap();
         let write = |json: &str| {
@@ -4101,8 +4135,9 @@ HOME={root} ZDOTDIR={root} SHELL=/bin/sh exec /bin/sh -s
     }
 
     /// A bridge whose `kitchen` and `ssh` are stub scripts in a temp dir. The
-    /// stub ssh runs the script locally with HOME set to the temp dir; host
-    /// "down" fails like an unreachable host.
+    /// stub ssh runs the script locally with HOME set to the temp dir, and this
+    /// Mac's own scripts (`run_script` on LOCAL) get that HOME too; host "down"
+    /// fails like an unreachable host.
     pub(crate) struct Rig {
         pub(crate) dir: tempfile::TempDir,
         pub(crate) bridge: KitchenBridge,
@@ -4247,7 +4282,9 @@ HOME={home} ZDOTDIR={home} SHELL=/bin/sh exec /bin/sh -c "$1"
             };
             config.remote_tools.insert("box".into(), tools);
             let store = Store::new(d.join("support"));
-            let bridge = KitchenBridge::with_config(store, config, d.join("control"));
+            let mut bridge = KitchenBridge::with_config(store, config, d.join("control"));
+            // This Mac's own scripts get the same fake HOME as the fake remote host.
+            bridge.local_home = Some(d.to_path_buf());
             Rig { dir, bridge }
         }
 
