@@ -4035,6 +4035,8 @@ struct SettingsView {
     backlog_sweep: bool,
     /// Whether the Shipped chart counts this Mac's Claude Code and Codex sessions.
     agent_sessions: bool,
+    /// Whether this Mac's token use goes to the Builder Index (Settings → Integrations).
+    builder_index: bool,
     guidelines: String,
     risk_levels: risk::Definitions,
     risk_levels_error: Option<String>,
@@ -4151,6 +4153,7 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             move_paused: c.move_paused,
             backlog_sweep: c.backlog_sweep,
             agent_sessions: !c.no_agent_sessions,
+            builder_index: c.builder_index,
             guidelines: b.store().guidelines_or_empty(),
             risk_levels,
             risk_levels_error,

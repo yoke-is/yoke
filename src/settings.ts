@@ -59,6 +59,8 @@ interface SettingsData {
   backlog_sweep: boolean;
   /** Whether the Shipped chart counts this Mac's Claude Code and Codex sessions, the host's own and their agents'. */
   agent_sessions?: boolean;
+  /** Whether this Mac's Claude Code and Codex token use goes to the Builder Index; off unless turned on. */
+  builder_index?: boolean;
   guidelines: string;
   risk_levels_error?: string | null;
   risk_levels?: RiskSettings;
@@ -206,8 +208,6 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
   let status = "";
   let pendingSweep: boolean | null = null;
   let pendingSessions: boolean | null = null;
-  /** The Builder Index switch as Rust has it saved; null until read, or when it can't be. */
-  let builderIndex: boolean | null = null;
   const tryLog = h("ul", { class: "try-log", "aria-live": "polite" });
 
   const load = async (beforeDraw?: () => void) => {
@@ -216,8 +216,6 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     } catch (e) {
       status = `Can't load settings: ${msg(e)}`;
     }
-    const saved = await call<boolean>("builder_index_status").catch(() => null);
-    builderIndex = typeof saved === "boolean" ? saved : null;
     settingsLoaded = true;
     beforeDraw?.();
     draw();
@@ -573,8 +571,8 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     });
 
     const builderBox = h("input", { type: "checkbox", name: "builder_index" });
-    builderBox.checked = builderIndex ?? false;
-    builderBox.disabled = builderIndex === null;
+    builderBox.checked = d?.builder_index ?? false;
+    builderBox.disabled = typeof d?.builder_index !== "boolean";
     builderBox.addEventListener("change", () => {
       const on = builderBox.checked;
       builderBox.disabled = true;
