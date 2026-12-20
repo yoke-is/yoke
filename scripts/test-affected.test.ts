@@ -123,6 +123,12 @@ it("picks the shell tests that read the folder, or name a changed script from th
   expect(picked("src-tauri/src/lib.rs").shell).toEqual(["scripts/tests/ci.test.sh"]);
 });
 
+it("picks a changed integration test by itself, but not a file in a folder beside it", () => {
+  expect(picked("src-tauri/tests/node.rs", "src-tauri/tests/common/mod.rs", "src-tauri/tests/fixtures/sums")).toMatchObject({
+    rust: [], integration: ["src-tauri/tests/node.rs"], untested: ["src-tauri/tests/common/mod.rs", "src-tauri/tests/fixtures/sums"],
+  });
+});
+
 it("tells apart the relay, the binaries and the phone", () => {
   expect(picked("relay/src/room.ts")).toMatchObject({ ui: ["src/colors.test.ts"], rust: [], relay: true, binaries: false, phone: false });
   expect(picked("hosting/gate.ts")).toMatchObject({ relay: true, untested: [] });
@@ -212,6 +218,39 @@ describe("on a real checkout", () => {
     expect(bad.stdout).toContain("run `npm ci` in relay/");
     expect(bad.stdout).toContain("\nFailed: scripts/tests/notary.test.sh, relay tests, Rust tests, voice build's tests\n");
     expect(bad.status).toBe(1);
+  }, 60_000);
+
+  it("names this repository's integration tests with the features each needs, those that share a build together", () => {
+    const dir = checkout({ "src-tauri/Cargo.toml": readFileSync(fileURLToPath(new URL("../src-tauri/Cargo.toml", import.meta.url)), "utf8") });
+    const named = (...tests: string[]) => {
+      write(dir, Object.fromEntries(tests.map((t) => [`src-tauri/tests/${t}.rs`, ""])));
+      const { stdout } = list(dir);
+      rmSync(join(dir, "src-tauri/tests"), { recursive: true });
+      return stdout.match(/(?<=^Rust integration tests: ).*/gm);
+    };
+    expect(named("node_e2e")).toEqual(["--features dev-tools,update-e2e --test node_e2e"]);
+    expect(named("speech_render")).toEqual(["--features voice,dev-tools --test speech_render"]);
+    expect(named("yoke_session")).toEqual(["--features dev-tools,update-e2e --test yoke_session"]);
+    expect(named("node_e2e", "speech_render", "yoke_session")).toEqual(["--features dev-tools,update-e2e --test node_e2e --test yoke_session", "--features voice,dev-tools --test speech_render"]);
+  });
+
+  it("runs a changed or new integration test but not a deleted one, and says at the end what it found no test for", () => {
+    const manifest = '[[test]]\nname = "talk"\nharness = false\nrequired-features = ["voice"]\n\n[[bin]]\nname = "probe"\n';
+    const dir = checkout({ "scripts/cargo-slot.sh": '#!/bin/sh\necho "cargo: $*"\n', "src/colors.test.ts": "", "src-tauri/Cargo.toml": manifest, "src-tauri/tests/node.rs": "", "src-tauri/tests/old.rs": "" });
+    const run = () => spawnSync("node", [script, "--base", "main"], { cwd: dir, encoding: "utf8", env: gitFixtureEnv() });
+    write(dir, { "src-tauri/tests/node.rs": "// new", "src-tauri/tests/talk.rs": "" });
+    git(dir, "rm", "-q", "src-tauri/tests/old.rs");
+    const node = "--features dev-tools,update-e2e --test node", talk = "--features voice,dev-tools --test talk";
+    expect(list(dir).stdout).toContain(`\nRust integration tests: ${node}\nRust integration tests: ${talk}\n`);
+    const { stdout } = run();
+    expect(stdout.match(/^cargo: .*/gm)).toEqual([`cargo: test ${node} -- --quiet`, `cargo: test ${talk} -- --quiet`]);
+    expect(stdout).toContain("\nEverything picked passed.\n");
+    // All of the usual build's tests include node, but not the one that needs the voice build.
+    write(dir, { "src-tauri/Cargo.toml": `${manifest}\n`, "README.md": "# Shop" });
+    const all = run();
+    expect(all.stdout.match(/^cargo: .*/gm)).toEqual(["cargo: test --features dev-tools,update-e2e -- --quiet", `cargo: test ${talk} -- --quiet`]);
+    expect(all.stdout).toContain("\nEverything picked passed, but no test was found for: README.md\n");
+    expect(all.status).toBe(0);
   }, 60_000);
 
   it("says to link a twin worktree's relay packages, by the folder a link there leads to", () => {

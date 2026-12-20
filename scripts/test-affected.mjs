@@ -19,6 +19,8 @@ import { parseArgs } from "node:util";
 /** How many uses away from the change a test may be. */
 const STEPS = 2;
 const RUST = "src-tauri/src/";
+/** The features CI's Rust tests are built with, except in the voice build. */
+const USUAL = ["dev-tools", "update-e2e"];
 
 const isUiTest = (f) => /\.test\.(ts|tsx|mjs|js)$/.test(f) && !f.startsWith("relay/");
 const isShellTest = (f) => /^scripts\/tests\/[^/]+\.test\.sh$/.test(f);
@@ -28,6 +30,9 @@ const isPhone = (f) => f.startsWith("src-tauri-ios/");
 const readsFolders = (text) => /readdirSync|import\.meta\.glob|ls-files|grep -r.* src-tauri |scripts\/tests\/\*/.test(text);
 const runsAllUi = (f) => /^(package(-lock)?\.json|\.nvmrc|tsconfig[^/]*\.json|vite[^/]*\.config\.ts|scripts\/vitest-slot\.mjs)$/.test(f);
 const runsAllRust = (f) => /^(src-tauri\/(Cargo\.(toml|lock)|build\.rs|tauri[^/]*\.json|capabilities\/.+)|\.cargo\/.+|rust-toolchain(\.toml)?)$/.test(f);
+
+/** The name cargo gives a file of integration tests. One in a folder under tests/ isn't a test by itself. */
+const integrationTest = (f) => f.match(/^src-tauri\/tests\/([^/]+)\.rs$/)?.[1];
 
 /** A Rust file's top-level module, which its tests' names start with. */
 const moduleOf = (f) => (f.startsWith(RUST) && f.endsWith(".rs") && !isBinary(f) ? `rust:${f.slice(RUST.length).split("/")[0].replace(/\.rs$/, "")}` : undefined);
@@ -90,18 +95,34 @@ export function pick(files, read, changed) {
   // These are compiled only into the voice build, so the usual one would pass without testing them.
   const voice = new Set([...read(`${RUST}lib.rs`).matchAll(/#\[cfg\(feature = "voice"\)\]\s*(?:pub )?mod (\w+);/g)].map((m) => m[1]));
   const changedHere = new Set(changed.map(moduleOf));
-  const isTested = (f) => [...reach([f])].some((u) => isUiTest(u) || isShellTest(u) || isRelay(u) || u.startsWith("rust:"));
+  const isTested = (f) => [...reach([f])].some((u) => isUiTest(u) || isShellTest(u) || isRelay(u) || integrationTest(u) || u.startsWith("rust:"));
   return {
     ui: changed.some(runsAllUi) ? "all" : tests(isUiTest),
     shell: tests(isShellTest),
     rust: changed.some(runsAllRust) ? "all" : rust.filter((m) => !voice.has(m)),
     voice: rust.filter((m) => voice.has(m) && changedHere.has(`rust:${m}`)),
     voiceLeftToCi: rust.filter((m) => voice.has(m) && !changedHere.has(`rust:${m}`)),
+    integration: changed.filter(integrationTest),
     binaries: changed.some(isBinary),
     relay: [...reached].some(isRelay),
     phone: changed.some(isPhone),
     untested: changed.filter((f) => ![runsAllUi, runsAllRust, isBinary, isRelay, isPhone, isTested].some((is) => is(f))),
   };
+}
+
+/** The cargo arguments that run the integration tests in `files`, one list for each build they need: the
+ *  usual one, or one with the features a test's entry in Cargo.toml requires. The usual features are
+ *  always on, since a file can switch itself off without them and would then pass with no tests run. */
+function integrationArgs(files, read) {
+  const entries = read("src-tauri/Cargo.toml").split(/^(?=\[)/m).filter((t) => t.startsWith("[[test]]"));
+  const builds = new Map();
+  for (const name of files.map(integrationTest)) {
+    const entry = entries.find((t) => t.match(/^name\s*=\s*"([^"]+)"/m)?.[1] === name) ?? "";
+    const needs = [...(entry.match(/^required-features\s*=\s*\[([^\]]*)\]/m)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    const features = needs.every((n) => USUAL.includes(n)) ? USUAL : [...new Set([...needs, "dev-tools"])];
+    builds.set(features.join(), [...(builds.get(features.join()) ?? []), "--test", name]);
+  }
+  return [...builds].map(([features, tests]) => ["--features", features, ...tests]);
 }
 
 /** The filters that make cargo run the tests of `modules`: it runs each test whose name contains
@@ -176,7 +197,7 @@ function main() {
   const picked = pick(files, read, changed);
   // A deleted file counts as changed, but there is nothing left of it to run.
   const here = (tests) => (tests === "all" ? tests : tests.filter((f) => existsSync(join(root, f))));
-  const ui = here(picked.ui), shell = here(picked.shell);
+  const ui = here(picked.ui), shell = here(picked.shell), integration = integrationArgs(here(picked.integration), read);
 
   const say = (name, tests, total) => console.log(`${name}: ${tests === "all" ? `all ${total}` : `${tests.length} of ${total}${values.list && tests.length ? `: ${tests.join(" ")}` : ""}`}`);
   console.log(`${changed.length} ${changed.length === 1 ? "file" : "files"} changed since ${values.base} (${from.slice(0, 8)}). Tests that use ${changed.length === 1 ? "it" : "them"}, directly or through one other file:`);
@@ -184,6 +205,7 @@ function main() {
   say("Rust modules", picked.rust, new Set(files.map(moduleOf).filter(Boolean)).size);
   say("Script tests", shell, here(files.filter(isShellTest)).length);
   if (picked.voice.length) console.log(`Rust modules in the voice build: ${picked.voice.join(" ")}`);
+  for (const args of integration) console.log(`Rust integration tests: ${args.join(" ")}`);
   if (picked.relay) console.log("Relay: all of its tests");
   const left = [...picked.voiceLeftToCi.map((m) => `${m} (needs the voice build)`), ...(picked.phone ? ["src-tauri-ios (needs the phone page built)"] : [])];
   if (left.length) console.log(`Also use ${changed.length === 1 ? "it" : "them"}, but left to CI: ${left.join(", ")}`);
@@ -205,7 +227,7 @@ function main() {
   // still shows as it goes; the tests' own output, kept to read the failures, prints when they end.
   const cargo = (name, args, filters = []) =>
     run(name, "src-tauri", "../scripts/cargo-slot.sh", ["test", ...args, "--", "--quiet", ...filters], (out) => flakes.push(...knownFlakes(out, read("scripts/known-flaky.txt"))));
-  const usual = ["--features", "dev-tools,update-e2e"];
+  const usual = ["--features", USUAL.join()];
   if ((ui === "all" || ui.length) && !existsSync(join(root, "node_modules"))) {
     cantRun("UI tests", installAdvice(root));
   } else if (ui === "all") run("UI tests", "", "npm", ["--silent", "test"]);
@@ -220,8 +242,10 @@ function main() {
     if (picked.rust.length) cargo("Rust tests", ["--lib", ...usual], rustFilters(picked.rust, read));
     if (picked.binaries) cargo("Rust binaries' tests", ["--bins", ...usual]);
   }
+  // Every Rust test in the usual build includes its integration tests.
+  for (const args of integration) if (picked.rust !== "all" || args[1] !== usual[1]) cargo("Rust integration tests", args);
   if (picked.voice.length) cargo("voice build's tests", ["--lib", "--features", "voice,dev-tools"], rustFilters(picked.voice, read));
-  console.log(failed.length ? `\nFailed: ${failed.join(", ")}` : "\nEverything picked passed.");
+  console.log(failed.length ? `\nFailed: ${failed.join(", ")}` : `\nEverything picked passed${picked.untested.length ? `, but no test was found for: ${picked.untested.join(" ")}` : "."}`);
   // Said again here: the Rust tests' output may have pushed it out of sight.
   for (const text of [...new Set(flakes), ...advice]) console.log(text);
   return failed.length ? 1 : 0;
