@@ -116,3 +116,19 @@ it("takes the column from the agents' log and a conversation, and gives it to ei
   closeDm();
   expect(drawn()).toBeNull();
 });
+
+it("takes the column from a person's panel, and gives it to one opened later for good", async () => {
+  await setUp();
+  const { agentPanel, keepAgentPanelFor, openAgentPanel } = await import("./agentPanel");
+  const { closePersonPanel, personPanelShown, togglePersonPanel } = await import("./personPanel");
+  // What main.ts's draw does: settle the agent panel, then a person's panel wins over it.
+  const drawn = () => { keepAgentPanelFor("p"); return personPanelShown("p") ? "person" : agentPanel(project as never) ? "agent" : null; };
+  const mark = { id: "m1", name: "Mark", role: "guest" } as const;
+  togglePersonPanel(project as never, mark);
+  openAgentPanel(project as never, "Atlas");
+  expect(drawn()).toBe("agent");
+  togglePersonPanel(project as never, mark);
+  expect(drawn()).toBe("person");
+  closePersonPanel();
+  expect(drawn()).toBeNull();
+});

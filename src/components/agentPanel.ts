@@ -10,6 +10,7 @@ import { recentActivity } from "../agentPanelLogic";
 import { firstLine } from "../attention";
 import { chat } from "../chat";
 import { closeDm, dmOpen } from "../dm";
+import { closePersonPanel, personPanelShown } from "./personPanel";
 import { button, h } from "../dom";
 import type { AgentState, Project } from "../logic";
 import { modelText } from "../addAgent";
@@ -26,8 +27,8 @@ const ACTIVITY_SHOWN = 8;
 /** The agent whose panel is open: `cook` of `project`, opened while `view` was the selected project. */
 let openFor: { view: string; project: string; cook: string } | null = null;
 
-/** Opens `cook`'s panel beside the project on screen, in place of the agents' log or a conversation
- *  open there; pressing the same agent's pill again closes it. */
+/** Opens `cook`'s panel beside the project on screen, in place of the agents' log, a conversation or
+ *  a person's panel open there; pressing the same agent's pill again closes it. */
 export function openAgentPanel(p: Project, cook: string): void {
   const view = state.selected ?? p.id;
   const same = openFor?.view === view && openFor.project === p.id && openFor.cook === cook;
@@ -35,17 +36,18 @@ export function openAgentPanel(p: Project, cook: string): void {
   if (openFor) {
     hideAgentChatLog();
     if (dmOpen(view)) closeDm();
+    if (personPanelShown(view)) closePersonPanel();
   }
   render();
 }
 
 /** Closes the panel when `selected` isn't the project it opened beside, so coming back to that
- *  project doesn't reopen a panel left behind, and when the agents' log or a conversation is open
- *  there: opening the panel closed both, so one open now came later and takes its place. Every draw
+ *  project doesn't reopen a panel left behind, and when the agents' log, a conversation or a person's
+ *  panel is open there: opening the panel closed them, so one open now came later and takes its place. Every draw
  *  calls this before choosing a panel, whichever one shows. */
 export function keepAgentPanelFor(selected: string): void {
   if (!openFor) return;
-  if (openFor.view !== selected || agentChatLogOpen(openFor.view) || dmOpen(openFor.view)) openFor = null;
+  if (openFor.view !== selected || agentChatLogOpen(openFor.view) || dmOpen(openFor.view) || personPanelShown(openFor.view)) openFor = null;
 }
 
 /** The agent whose panel is open beside `view`, if any. */
@@ -76,7 +78,7 @@ export function agentPanel(view: Project): HTMLElement | null {
 }
 
 function details(p: Project, a: AgentState, shown: string, view: string): HTMLElement[] {
-  const { bead, beadProject, first, named, doing } = agentWork(p, a, p.id === view ? null : view);
+  const { bead, beadProject, first, named, doing } = agentWork(p, a, p.id !== view, view);
   const held = heldLine(a);
   const why = heldDetails(a);
   const facts = [stateWord(a), a.role, modelText(a.model, a.effort)].filter(Boolean).join(" · ");

@@ -479,15 +479,15 @@ export class Room extends DurableObject<RoomEnv> {
 
   /** The user's membership of the room's org: cached for MEMBER_TTL_MS, else asked of Clerk. Every file
    *  of a Permissioned preview is checked here, too often to ask each time. Cached per Clerk instance,
-   *  whose user ids are its own. Throws ClerkUnavailable. */
-  private async person(user: string, issuer: string | undefined): Promise<Person | null> {
+   *  whose user ids are its own. `fresh` asks Clerk whatever the cache holds. Throws ClerkUnavailable. */
+  private async person(user: string, issuer: string | undefined, fresh = false): Promise<Person | null> {
     const guest = user !== this.meta("owner") && this.meta("guest_scope") === "project";
     const gone = () => guest && !this.sql.exec("SELECT id FROM members WHERE id = ?", user).toArray().length;
     if (gone()) return null;
     const row = this.sql
       .exec<{ role: string; name: string; email: string; photo: string | null; checked: number; issuer: string }>("SELECT role, name, email, photo, checked, issuer FROM people WHERE id = ?", user)
       .toArray()[0];
-    if (row?.role && row.issuer === askedOf(this.env, issuer) && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
+    if (!fresh && row?.role && row.issuer === askedOf(this.env, issuer) && row.checked > Date.now() - MEMBER_TTL_MS) return { ...row, name: personName(row.name) };
     const p = guest ? await profile(this.env, user, issuer) : await membership(this.env, this.meta("org")!, user, issuer);
     // Read again: a guest who left or was removed while Clerk answered must not be written back.
     if (gone()) return null;
@@ -782,6 +782,7 @@ export class Room extends DurableObject<RoomEnv> {
     }
     if (pathname === "/redeem" && method === "POST") return this.redeem(request);
     if (pathname === "/leave" && method === "POST") return this.leave(request);
+    if (pathname === "/profile-changed" && method === "POST") return this.profileChanged(request);
     if (pathname === "/keys" || pathname === "/epochs" || pathname.startsWith("/epochs/")) return this.keys(request, pathname);
 
     // Everything below is the host's alone: the room's creator, not any org admin.
@@ -1065,6 +1066,7 @@ export class Room extends DurableObject<RoomEnv> {
       return { status: 200, body: this.log.readImport(seq("after", 0)) };
     }
     if (path === "/tasks") return { status: 200, body: { tasks: this.log.tasks(), comments: this.log.commentCounts(), seq: this.log.head() } };
+    if (path === "/memories") return { status: 200, body: { memories: this.log.memories(), seq: this.log.head() } };
     const task = /^\/tasks\/([\w.-]+)$/.exec(path);
     if (task) return { status: 200, body: this.log.task(task[1]) };
     throw new Refused("not_found", 404);
@@ -1076,7 +1078,7 @@ export class Room extends DurableObject<RoomEnv> {
     const route = `${method} ${path}`;
     if (route === "POST /import") {
       this.mayImport(user);
-      return this.log.once(author, id, () => this.log.stageImport(fields.tasks, fields.first));
+      return this.log.once(author, id, () => this.log.stageImport(fields));
     }
     if (route === "POST /import/finish") return this.finishImport(author, id, fields);
     if (route === "POST /messages") return this.log.once(author, id, () => this.log.post(author, id as string, fields, (member) => (this.access(member) ?? "viewer") !== "viewer"));
@@ -1099,9 +1101,9 @@ export class Room extends DurableObject<RoomEnv> {
       return this.log.once(author, id, () => this.log.setChannel(author, channel[1] ?? null, fields, members));
     }
     const task = /^(POST|PATCH) \/tasks(?:\/([\w.-]+?)(\/comments)?)?$/.exec(route);
-    if (!task) throw new Refused("not_found", 404);
-    const [, verb, ref, comments] = task;
-    const run = verb === "POST" && !ref ? () => this.log.createTask(author, fields)
+    const [, verb, ref, comments] = task ?? [];
+    const run = route === "POST /memories" ? () => this.log.remember(author, fields)
+      : verb === "POST" && !ref ? () => this.log.createTask(author, fields)
       : verb === "POST" && comments ? () => this.log.comment(author, ref, fields)
       : verb === "PATCH" && ref && !comments ? () => this.log.changeTask(author, ref, fields)
       : null;
@@ -1582,6 +1584,19 @@ export class Room extends DurableObject<RoomEnv> {
     this.forward({ v: 1, from: RELAY, type: "member", body: "", member, left: true });
     await this.schedule();
     return new Response(null, { status: 204 });
+  }
+
+  /** The caller changed their own name or photo: ask Clerk now instead of when the cache runs out,
+   *  so the host hears of it before anything the caller sends after this answers. */
+  private async profileChanged(request: Request): Promise<Response> {
+    const token = await verifyToken(request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1], this.env);
+    if (!token) return error("unauthorized", 401);
+    try {
+      return (await this.person(token.user, token.issuer, true)) ? new Response(null, { status: 204 }) : error("not_member", 403);
+    } catch (e) {
+      if (e instanceof ClerkUnavailable) return error("identity_unavailable", 503);
+      throw e;
+    }
   }
 
   /** The owner's push devices: register (or re-register) an APNs token, list them, remove one. */

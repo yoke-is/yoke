@@ -28,6 +28,13 @@ const base: VoiceView = {
 };
 
 describe("barState", () => {
+  it("in Push to talk names the key to draw as a pill, except over a notice", () => {
+    expect(barState({ ...base, mode: "ptt", listening: false })).toMatchObject({ caption: "Fn to talk", captionKey: "Fn" });
+    const notice = barState({ ...base, mode: "ptt", listening: false, notice: "Switched to Push to talk" });
+    expect(notice.caption).toBe("Switched to Push to talk");
+    expect(notice.captionKey).toBeUndefined();
+  });
+
   it("is hidden in Send mode and when voice is unavailable", () => {
     expect(barState({ ...base, mode: "send", listening: false }).visible).toBe(false);
     expect(barState({ ...base, available: false }).visible).toBe(false);
