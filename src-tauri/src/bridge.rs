@@ -329,6 +329,8 @@ pub struct KitchenBridge {
     /// Each local project's latest bead list, under the key of the bd store it was read from
     /// (`beads::store_key`).
     pub(crate) bead_lists: Mutex<crate::beads::ListCache>,
+    /// Each project's `bd list` now running, which other reads of it wait on.
+    pub(crate) bead_list_runs: Mutex<crate::beads::ListRuns>,
 }
 
 /// How long a bead read may say a project is idle before its share stops being lent.
@@ -385,6 +387,7 @@ impl KitchenBridge {
             recovery_locks: Mutex::new(HashMap::new()),
             idle: Mutex::new(HashMap::new()),
             bead_lists: Mutex::new(HashMap::new()),
+            bead_list_runs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -876,21 +879,11 @@ impl KitchenBridge {
         let (first, rest) = argv
             .split_first()
             .ok_or_else(|| BridgeError::Invalid("empty command".into()))?;
-        let program = self.tool(host, first)?;
         let cwd = cwd.unwrap_or("/");
-        if host == LOCAL {
-            let tools = self.tools(LOCAL)?;
-            let path = local_path(&tools);
-            return exec::run(Spec {
-                program: &program,
-                args: rest,
-                cwd: Path::new(cwd),
-                path: &path,
-                stdin: None,
-                timeout,
-            })
-            .map_err(|e| exec_error(&program, e));
+        if let Some(run) = self.detached(host, cwd, argv)? {
+            return run(timeout);
         }
+        let program = self.tool(host, first)?;
         let mut full = vec![program.clone()];
         full.extend(rest.iter().cloned());
         let script = if first == "kitchen" && rest.first().map(String::as_str) == Some("open") {
@@ -917,6 +910,37 @@ impl KitchenBridge {
             return Err(BridgeError::MissingTool(format!("{program} on {host}")));
         }
         Ok(out)
+    }
+
+    /// What [`run`](Self::run) runs on this Mac, as a command a thread can own and run after this
+    /// call returns. `None` for another host, whose commands go over this bridge's ssh.
+    pub(crate) fn detached(
+        &self,
+        host: &str,
+        cwd: &str,
+        argv: &[String],
+    ) -> Result<Option<impl FnOnce(Duration) -> Result<Output> + Send + 'static>> {
+        if host != LOCAL {
+            return Ok(None);
+        }
+        self.no_guest()?;
+        let (first, rest) = argv
+            .split_first()
+            .ok_or_else(|| BridgeError::Invalid("empty command".into()))?;
+        let program = self.tool(host, first)?;
+        let path = local_path(&self.tools(LOCAL)?);
+        let (rest, cwd) = (rest.to_vec(), PathBuf::from(cwd));
+        Ok(Some(move |timeout| {
+            exec::run(Spec {
+                program: &program,
+                args: &rest,
+                cwd: &cwd,
+                path: &path,
+                stdin: None,
+                timeout,
+            })
+            .map_err(|e| exec_error(&program, e))
+        }))
     }
 
     /// Run `script` with `/bin/sh -s` and the remote login PATH, over shared ssh.
@@ -6691,6 +6715,57 @@ esac
         assert!(started.elapsed() >= Duration::from_secs(45));
         assert!(started.elapsed() > CALL_TIMEOUT);
         assert_eq!(beads[0].title, "Remote bead");
+    }
+
+    #[test]
+    fn callers_of_one_project_share_one_running_bead_list() {
+        let rig = Rig::new();
+        let folder = rig.dir.path().join("proj");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(rig.dir.path().join("list-delay"), "3").unwrap();
+        let p = rig.project(LOCAL, "chef", folder.to_str().unwrap());
+        let started = Instant::now();
+        // The 1 s read starts the run; the three that wait up to `READ_TIMEOUT` come after it.
+        let (beads, short) = std::thread::scope(|s| {
+            let short = s.spawn(|| {
+                let answer = crate::beads::list_within(&rig.bridge, &p, Duration::from_secs(1));
+                (answer, started.elapsed())
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            let readers: Vec<_> = (0..3)
+                .map(|_| s.spawn(|| crate::beads::list(&rig.bridge, &p)))
+                .collect();
+            let beads: Vec<_> = readers.into_iter().map(|r| r.join().unwrap()).collect();
+            (beads, short.join().unwrap())
+        });
+        assert!(
+            matches!(short.0, Err(BridgeError::Timeout(_))),
+            "{:?}",
+            short.0
+        );
+        assert!(
+            short.1 < Duration::from_secs(3),
+            "the 1 s caller didn't wait for the 3 s run: {:?}",
+            short.1
+        );
+        for b in &beads {
+            assert_eq!(b.as_ref().unwrap()[0].title, "Remote bead");
+        }
+        let lists = rig
+            .calls()
+            .iter()
+            .filter(|c| c.first().is_some_and(|a| a == "list"))
+            .count();
+        assert_eq!(lists, 1, "four callers, one bd list");
+        crate::beads::list(&rig.bridge, &p).unwrap();
+        assert_eq!(
+            rig.calls()
+                .iter()
+                .filter(|c| c.first().is_some_and(|a| a == "list"))
+                .count(),
+            2,
+            "a read after the shared run finished runs bd again"
+        );
     }
 
     #[test]

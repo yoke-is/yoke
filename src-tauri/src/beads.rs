@@ -317,12 +317,7 @@ fn list_since_within(
             return Ok((version, beads));
         }
     }
-    let out = bd_within(
-        b,
-        project,
-        &["list", "--json", "--all", "--limit", "0"],
-        timeout,
-    )?;
+    let out = shared_list(b, project, timeout)?;
     let beads = parse_list(&out)?;
     let version = version_of(&out);
     b.note_idle(&project.id, is_idle(&beads));
@@ -333,6 +328,84 @@ fn list_since_within(
     };
     let held = known == Some(version.as_str());
     Ok((version, (!held).then_some(beads)))
+}
+
+/// A `bd list` of one project that every read of it arriving while it runs waits on.
+#[derive(Default)]
+pub(crate) struct ListRun {
+    answer: std::sync::Mutex<Option<Result<String>>>,
+    done: std::sync::Condvar,
+}
+
+/// Each project's latest `bd list` run, by project id; a finished one is replaced by the next read.
+pub(crate) type ListRuns = std::collections::HashMap<String, std::sync::Arc<ListRun>>;
+
+impl ListRun {
+    fn finished(&self) -> bool {
+        self.answer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    fn finish(&self, answer: Result<String>) {
+        *self.answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
+        self.done.notify_all();
+    }
+
+    /// Its answer, or a timeout once `timeout` passes first; giving up leaves the run going.
+    fn wait(&self, timeout: Duration) -> Result<String> {
+        let answer = self.answer.lock().unwrap_or_else(|e| e.into_inner());
+        let (answer, _) = self
+            .done
+            .wait_timeout_while(answer, timeout, |a| a.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        answer.clone().unwrap_or_else(|| {
+            Err(BridgeError::Timeout(format!(
+                "bd list: still running after {} s",
+                timeout.as_secs()
+            )))
+        })
+    }
+}
+
+/// bd's answer to `list --json --all --limit 0`, the heaviest read bd serves: one run per project
+/// at a time, whose answer every read that comes while it runs shares, instead of each read
+/// queueing its own run on the store's lock. On this Mac the run has a thread of its own with
+/// `READ_TIMEOUT`, so a read with a shorter timeout gives up without ending it for the others.
+/// For a project on another Mac the read that starts the run waits on it inline, at its own timeout.
+fn shared_list(b: &KitchenBridge, project: &Project, timeout: Duration) -> Result<String> {
+    const ARGS: [&str; 5] = ["list", "--json", "--all", "--limit", "0"];
+    let (run, starts) = {
+        let mut runs = b.bead_list_runs.lock().unwrap_or_else(|e| e.into_inner());
+        match runs.get(&project.id) {
+            Some(run) if !run.finished() => (run.clone(), false),
+            _ => {
+                let run = std::sync::Arc::new(ListRun::default());
+                runs.insert(project.id.clone(), run.clone());
+                (run, true)
+            }
+        }
+    };
+    if starts {
+        let detached = bd_argv(project, &ARGS)
+            .and_then(|argv| b.detached(&project.kitchen.host, &project.folder, &argv));
+        match detached {
+            Ok(Some(command)) => {
+                let shared = run.clone();
+                // one-shot: it ends with the bd run, by `READ_TIMEOUT` at the latest.
+                std::thread::Builder::new()
+                    .name("yoke-bd-list".into())
+                    .spawn(move || {
+                        shared.finish(command(READ_TIMEOUT).and_then(|o| answer(ARGS[0], o)))
+                    })
+                    .map_err(|e| BridgeError::Failed(format!("bd list: {e}")))?;
+            }
+            Ok(None) => run.finish(bd_within(b, project, &ARGS, timeout)),
+            Err(e) => run.finish(Err(e)),
+        }
+    }
+    run.wait(timeout)
 }
 
 /// A version for one answer of `bd list`. Only compared within this run of the app.
@@ -1530,12 +1603,25 @@ fn bd_within(
     args: &[&str],
     timeout: Duration,
 ) -> Result<String> {
+    let argv = bd_argv(project, args)?;
+    answer(
+        args[0],
+        b.run(&project.kitchen.host, Some(&project.folder), &argv, timeout)?,
+    )
+}
+
+fn bd_argv(project: &Project, args: &[&str]) -> Result<Vec<String>> {
     if project.folder.is_empty() {
         return Err(BridgeError::Invalid("project has no folder yet".into()));
     }
-    let mut argv = vec!["bd".to_string()];
-    argv.extend(args.iter().map(|s| s.to_string()));
-    let out = b.run(&project.kitchen.host, Some(&project.folder), &argv, timeout)?;
+    Ok(std::iter::once("bd")
+        .chain(args.iter().copied())
+        .map(String::from)
+        .collect())
+}
+
+/// bd's stdout, or its first line of complaint when it failed.
+fn answer(command: &str, out: crate::exec::Output) -> Result<String> {
     if !out.success() {
         let msg = if out.stderr.trim().is_empty() {
             out.stdout.trim()
@@ -1543,7 +1629,7 @@ fn bd_within(
             out.stderr.trim()
         };
         let first = msg.lines().next().unwrap_or("");
-        return Err(BridgeError::Failed(format!("bd {}: {first}", args[0])));
+        return Err(BridgeError::Failed(format!("bd {command}: {first}")));
     }
     Ok(out.stdout)
 }
