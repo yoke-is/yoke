@@ -597,6 +597,26 @@ input, select { font: inherit; color: inherit; }
 .msg.them .bubble { display: inline-block; border-radius: 14px 14px 14px 4px; }
 .bubble > :last-child, .bubble > :has(+ .copy) { margin-bottom: 0; }
 .msg.other { padding-left: 14px; }
+/* Other people speak loudest: a 34 px face, their name in bold and their words a size up. */
+.thread .msg.them > .who { align-items: center; gap: 10px; }
+.thread .msg.them > .who .member-avatar { width: 34px; height: 34px; font-size: 13px; }
+.thread .msg.them > .who .person-pill b { font-weight: 700; }
+.thread .msg.them .bubble { font-size: 15px; }
+.thread .msg.me { flex-wrap: wrap; }
+.thread .msg.me > .who.mine { flex-basis: 100%; justify-content: flex-end; }
+/* What agents do for an ask sits under it. */
+.thread .msg.under-ask, .thread .chat-fold { margin-left: 20px; }
+.thread .chat-fold .msg.under-ask { margin-left: 0; }
+.msg .who .answer-role { padding: 0 5px; border: 1px solid var(--rule); border-radius: var(--radius-chip); color: var(--muted); font-size: 11px; line-height: 16px; }
+.chat-fold { margin-bottom: 16px; }
+.chat-fold-line { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; border-radius: 6px; color: var(--muted); font-size: 12.5px; cursor: pointer; list-style: none; }
+.chat-fold-line::-webkit-details-marker { display: none; }
+.chat-fold-line::before { content: "›"; display: inline-block; width: 8px; transition: transform 0.12s; }
+.chat-fold[open] > .chat-fold-line::before { transform: rotate(90deg); }
+.chat-fold-line:hover { color: var(--ink); background: var(--side); }
+.chat-fold-line .kind { display: inline-grid; width: 14px; height: 14px; }
+.chat-fold-line .kind > svg { width: 14px; height: 14px; }
+.chat-fold-body { padding-top: 8px; }
 /* A line of the agent chat log: one short row in the log's own type (see .agent-chat-log). */
 .agent-chat > summary { position: relative; display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 12px 0 18px; list-style: none; white-space: nowrap; cursor: pointer; }
 .agent-chat > summary:hover { background: rgba(21, 20, 15, 0.03); }
