@@ -293,10 +293,15 @@ fn load(store: &Store) -> io::Result<Accounts> {
 
 /// The CLI's own folder for an account: its `dir`, else the CLI's default.
 fn cli_dir(a: &Account) -> PathBuf {
+    cli_dir_in(a, &home())
+}
+
+/// [`cli_dir`] with this Mac's home folder passed in.
+fn cli_dir_in(a: &Account, home: &Path) -> PathBuf {
     match (a.dir.is_empty(), a.provider.as_str()) {
         (false, _) => PathBuf::from(&a.dir),
-        (true, "claude") => home().join(".claude"),
-        (true, _) => home().join(".codex"),
+        (true, "claude") => home.join(".claude"),
+        (true, _) => home.join(".codex"),
     }
 }
 
@@ -355,7 +360,12 @@ fn duplicate_of(ids: &[Option<Identity>], i: usize) -> Option<usize> {
 
 /// The Claude account a login is signed in to (`oauthAccount.accountUuid`), if recorded.
 pub fn claude_account_id(a: &Account) -> Option<String> {
-    let v: Value = read_json(&claude_json(a)).ok()??;
+    claude_account_id_in(a, &home())
+}
+
+/// [`claude_account_id`] with this Mac's home folder passed in.
+fn claude_account_id_in(a: &Account, home: &Path) -> Option<String> {
+    let v: Value = read_json(&claude_json_in(a, home)).ok()??;
     v["oauthAccount"]["accountUuid"]
         .as_str()
         .map(str::to_string)
@@ -798,7 +808,7 @@ fn list_with(
     a.seen.retain(|id, _| ids.contains(id));
     let mut views = Vec::new();
     for acc in a.accounts.iter_mut() {
-        let dir = cli_dir(acc);
+        let dir = cli_dir_in(acc, home);
         let filed = (acc.provider == "claude" && acc.keychain)
             .then(|| token_filed(&acc.id))
             .flatten();
@@ -823,7 +833,8 @@ fn list_with(
                 {
                     let usage = dir.join(USAGE);
                     // The tap's file is the login's, whoever it was signed in to when it was written.
-                    let since = signed_in_since(&mut a.seen, &acc.id, claude_account_id(acc), now);
+                    let since =
+                        signed_in_since(&mut a.seen, &acc.id, claude_account_id_in(acc, home), now);
                     let tap = (mtime(&usage) >= since)
                         .then(|| read_json::<Value>(&usage).ok().flatten())
                         .flatten();
@@ -2562,6 +2573,58 @@ mod tests {
             .map(|w| (w.used_percent, w.resets_at))
             .collect();
         assert_eq!(windows, vec![(3.0, 2000018000), (30.0, 2000500000)]);
+    }
+
+    #[test]
+    fn this_macs_login_switching_accounts_under_the_home_it_is_given_drops_its_old_tap() {
+        let (d, s) = store();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        let usage = home.join(".claude").join(USAGE);
+        write_json(
+            &usage,
+            &serde_json::json!({"rate_limits": {"five_hour": {"used_percentage": 37.0, "resets_at": 9_000}}}),
+        )
+        .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&usage)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+            .unwrap();
+        let five_hour = |now: i64| {
+            let views = list_with(&s, &[], |_| None, now, &home).unwrap();
+            mac_view(&views)
+                .meter
+                .as_ref()
+                .map(|m| m.windows[0].used_percent)
+        };
+        mac_signs_in(&home, "me@x.com", "acct-old", "org1");
+        assert_eq!(five_hour(1_000_100), Some(37.0));
+        mac_signs_in(&home, "me@x.com", "acct-new", "org1");
+        assert_eq!(five_hour(1_000_200), None, "the old account's tap");
+    }
+
+    #[test]
+    fn this_macs_login_reads_its_usage_under_the_home_it_is_given() {
+        let (d, s) = store();
+        let home = d.path().join("home");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(
+            home.join(".claude").join(USAGE),
+            r#"{"rate_limits":{"five_hour":{"used_percentage":37.0,"resets_at":2000018000}}}"#,
+        )
+        .unwrap();
+        let views = list_with(&s, &[], |_| None, 100, &home).unwrap();
+        let used: Vec<f64> = mac_view(&views)
+            .meter
+            .as_ref()
+            .expect("the status line's reading in this home")
+            .windows
+            .iter()
+            .map(|w| w.used_percent)
+            .collect();
+        assert_eq!(used, vec![37.0]);
     }
 
     #[test]
