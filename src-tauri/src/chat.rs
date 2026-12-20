@@ -2331,9 +2331,8 @@ impl Threads {
         {
             let shown = crate::agents::cook_label(bridge, &project, &researcher)
                 .unwrap_or_else(|_| researcher.clone());
-            let note = format!(
-                "While you were busy, {shown} answered msg-{id} in the project chat. Nothing is needed from you unless you want to add to it."
-            );
+            let note =
+                format!("While you were busy, {shown} answered msg-{id} in the project chat.");
             if let Err(error) = bridge.send_notice(&project, crate::bridge::CHIEF_OF_STAFF, &note) {
                 eprintln!("yoke: couldn't tell the lead that {researcher} answered {id}: {error}");
             }
