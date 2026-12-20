@@ -9747,6 +9747,7 @@ mod tests {
             "chat_agent_action",
             "library_make_memories",
             "bd_init",
+            "sketch_scene",
         ] {
             assert_eq!(refused(&g, cmd, json!({ "id": "mine" })), None, "{cmd}");
             assert_eq!(refused(&g, cmd, json!({ "id": room })), no, "{cmd}");
