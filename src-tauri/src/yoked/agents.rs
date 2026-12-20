@@ -692,7 +692,7 @@ impl Served {
                     let _under_way = UnderWay(starting);
                     answer(&agent, &id, &method, &params, tools.as_ref())
                 }))
-                .unwrap_or_else(|_| Message::error(&id, "The agent couldn't be started."));
+                .unwrap_or_else(|_| Message::error(&id, "Starting the agent failed partway. Check the agent list before trying again."));
                 later(reply);
             });
             return None;

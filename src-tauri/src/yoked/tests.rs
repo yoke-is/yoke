@@ -3709,7 +3709,10 @@ fn a_start_that_breaks_is_still_answered() {
         .is_none());
     assert_eq!(
         answers.recv_timeout(Duration::from_secs(5)).unwrap(),
-        Message::error("s1", "The agent couldn't be started.")
+        Message::error(
+            "s1",
+            "Starting the agent failed partway. Check the agent list before trying again."
+        )
     );
 }
 
