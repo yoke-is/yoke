@@ -59,6 +59,12 @@ Frame scope findings as questions that name the cost ("this adds a branch for a 
 nobody has hit; drop it?"). A finding that says "add X" without naming what breaks today
 gets declined.
 
+A bug finding names the failing state exactly ("a finish with nothing sent", not "a
+zero-count finish") and what must still pass (an empty project still moves), so the fix
+doesn't refuse a case that has to work. A race finding names both sides and shows they run
+on different threads, or a test drives them in that order through the real caller: a read
+and the frame that would undo it, handled later on the same socket loop, can't race.
+
 ## Rules a change must keep
 
 1. **Nothing on screen that isn't true.** Every status, count and light states something
@@ -131,6 +137,18 @@ gets declined.
    Letting a Team lead ask for the project's links without filtering them, for example, would
    hand it the Owner link's secret (`link_views` in `src-tauri/src/room.rs`), and with it
    the Owner role.
+12. **A redaction is tested against everything it hides.** Any cleanup that can join two
+   spans (stripping control, format or private-use characters) runs before the pattern
+   match, not after: a key split by U+0001 passes the redactor and is joined back on the
+   card (`unseen` in `src-tauri/src/item_share_preview.rs` runs first for that reason). The
+   test starts from the data's own fields, not the ones the fix traced: put the hidden value
+   in every field that can hold it (every task field the board writes, every event kind) and
+   assert the whole output is free of it.
+13. **Moving when shared state shows checks both ends.** A fix that defers publishing state
+   (an Undo, a status) to the end of an operation closes the early-visibility race and can
+   open its mirror: the previous state lingers and stays pressable while the operation runs.
+   Check what appears too early and what stays too long; hiding the control while the
+   operation is in flight closes both.
 
 ## Checks
 
