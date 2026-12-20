@@ -16,10 +16,12 @@ pub mod attention;
 pub mod audit;
 pub mod auth;
 mod autoscale;
+pub mod bd_mirror;
 pub mod beads;
 mod blog_share;
 pub mod bots;
 pub mod bridge;
+pub mod builder_index;
 pub mod canvas;
 pub mod canvas_room;
 pub mod capacity;
@@ -37,6 +39,7 @@ pub mod envbackup;
 pub mod envfiles;
 pub mod envrestore;
 pub mod exec;
+pub mod first_contact;
 pub mod fleet;
 pub mod guest;
 pub mod hands;
@@ -162,6 +165,8 @@ const HOST_ONLY: &[&str] = &[
     "autoscale_set",
     "autoscale_state",
     "autoscale_undo",
+    "bd_mirror_now",
+    "bd_mirror_seen",
     "bead_field_changes",
     "capacity_estimate",
     "channel_add",
@@ -173,6 +178,7 @@ const HOST_ONLY: &[&str] = &[
     "deploy_merged_count",
     "deploy_note_read",
     "deploy_note_save",
+    "fleet_read",
     "hands_list",
     "hands_refresh",
     "hands_set_done",
@@ -225,8 +231,12 @@ const HOST_ONLY: &[&str] = &[
     "stream_set_visibility",
     "stream_state",
     "stream_stop",
+    "worker_contact",
+    "worker_contact_undo",
+    "worker_default_folder",
     "worker_folders",
     "worker_setup",
+    "worker_trust",
     // The host's own project kitchens.
     "stop_retry_reopen",
     "stop_suspended_kitchens",
@@ -399,6 +409,11 @@ const HOST_ONLY: &[&str] = &[
     // Reads a file the host attached, on the host's Mac.
     "library_add_attachment",
     "library_download",
+    // Whether this Mac's token use goes to the Builder Index is the host's choice.
+    "builder_index_status",
+    "forget_builder_index",
+    "set_builder_index",
+    "set_builder_index_account",
     // Sending chat or Library content to Sparkle is the host's choice.
     "ai_status",
     "allow_memory_agents",
@@ -1039,10 +1054,36 @@ async fn on_auth<T: Send + 'static>(
         .map_err(UiError::from)
 }
 
-/// Who is signed in to Clerk; a missing or unreadable session is signed out.
+/// What the window says when this Mac couldn't check its saved sign-in (offline, Clerk down,
+/// the Keychain refusing the read); the reason goes only to the log.
+const SIGN_IN_UNCHECKED: &str = "Couldn't reach sign-in.";
+
+/// Who is signed in to Clerk: `None` only when there is no session (or no sign-in in this build).
+/// A session that couldn't be checked is an `unchecked` error, so the window doesn't call a
+/// person signed out who still is.
 #[tauri::command]
-async fn auth_person() -> Option<auth::Person> {
-    on_auth(auth::person).await.ok().flatten()
+async fn auth_person() -> R<Option<auth::Person>> {
+    // one-shot: one sign-in read
+    match tauri::async_runtime::spawn_blocking(auth::person).await {
+        Ok(r) => person_answer(r),
+        // A read that never finished couldn't check anything either: it isn't a sign-out.
+        Err(e) => person_answer(Err(auth::AuthError::Failed(e.to_string()))),
+    }
+}
+
+fn person_answer(r: Result<Option<auth::Person>, auth::AuthError>) -> R<Option<auth::Person>> {
+    match r {
+        Ok(p) => Ok(p),
+        Err(auth::AuthError::SignedOut | auth::AuthError::NotConfigured(_)) => Ok(None),
+        // AuthError's words carry no token: Clerk's error code, an HTTP status or a Keychain code.
+        Err(e) => {
+            eprintln!("yoke: couldn't check the saved sign-in: {e}");
+            Err(UiError {
+                kind: "unchecked".into(),
+                message: SIGN_IN_UNCHECKED.into(),
+            })
+        }
+    }
 }
 
 /// Whether signing in can work in this build (false when Clerk isn't set up).
@@ -2329,6 +2370,23 @@ async fn orphan_previews(
     .await
 }
 
+/// Every Mac's agents, room, queue and claimed tasks, read once when the person asks
+/// (`fleet::read`). Read-only, over the connections the app already has to each Mac.
+#[tauri::command]
+async fn fleet_read(b: State<'_, Bridge>, s: State<'_, Arc<stop::Stop>>) -> R<Vec<fleet::Mac>> {
+    let stop = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        if let Some(err) = stopped_refusal(stop.is_stopped(), "fleet_read") {
+            return Err(err);
+        }
+        fleet::read(&fleet::Live(b)).map_err(|message| UiError {
+            kind: "failed".into(),
+            message,
+        })
+    })
+    .await
+}
+
 /// Take down preview `id` of a project no longer in Yoke, logged in `deploys.jsonl`. A project
 /// still in Yoke takes its previews down from its Deploy tab.
 #[tauri::command]
@@ -2465,6 +2523,82 @@ async fn worker_folders(
     .map_err(|_| UiError {
         kind: "failed".into(),
         message: "Yoke couldn't list that Mac's folders.".into(),
+    })?
+}
+
+/// Runs one first-contact step for a worker Mac off the window's thread.
+async fn contact<F>(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    step: F,
+) -> R<first_contact::Contact>
+where
+    F: FnOnce(&first_contact::live::Live) -> bridge::Result<first_contact::Contact>
+        + Send
+        + 'static,
+{
+    let link = first_contact::live::Live {
+        bridge: Arc::clone(b.inner()),
+        stop: Arc::clone(s.inner()),
+    };
+    // one-shot: one bounded first-contact step; its ssh child observes Stop.
+    tauri::async_runtime::spawn_blocking(move || step(&link).map_err(UiError::from))
+        .await
+        .map_err(|_| UiError {
+            kind: "failed".into(),
+            message: "Yoke couldn't finish that step.".into(),
+        })?
+}
+
+/// Whether Yoke can reach a worker Mac yet, and the key it offers when it waits to be trusted.
+#[tauri::command]
+async fn worker_contact(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+) -> R<first_contact::Contact> {
+    contact(b, s, move |l| first_contact::look(l, &host)).await
+}
+
+/// Save a worker Mac's host key, at the person's press, if it is still the one they were shown.
+#[tauri::command]
+async fn worker_trust(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+    fingerprint: String,
+) -> R<first_contact::Contact> {
+    contact(b, s, move |l| first_contact::trust(l, &host, &fingerprint)).await
+}
+
+/// Take back the last first-contact step Yoke did for a worker Mac.
+#[tauri::command]
+async fn worker_contact_undo(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+    what: String,
+) -> R<first_contact::Contact> {
+    contact(b, s, move |l| first_contact::undo(l, &host, &what)).await
+}
+
+/// `~/Projects` on a worker Mac, made first when it is missing, for setup with no folder chosen.
+#[tauri::command]
+async fn worker_default_folder(
+    b: State<'_, Bridge>,
+    s: State<'_, Arc<stop::Stop>>,
+    host: String,
+) -> R<worker::DefaultFolder> {
+    let bridge = Arc::clone(b.inner());
+    let stop = Arc::clone(s.inner());
+    // one-shot: one bounded SSH command; the bridge's child observes Stop.
+    tauri::async_runtime::spawn_blocking(move || {
+        worker::default_folder(&bridge, stop, &host).map_err(UiError::from)
+    })
+    .await
+    .map_err(|_| UiError {
+        kind: "failed".into(),
+        message: "Yoke couldn't make a Projects folder on that Mac.".into(),
     })?
 }
 
@@ -4032,6 +4166,14 @@ struct SettingsView {
     backlog_sweep: bool,
     /// Whether the Shipped chart counts this Mac's Claude Code and Codex sessions.
     agent_sessions: bool,
+    /// Whether this Mac's token use goes to the Builder Index (Settings → Integrations).
+    builder_index: bool,
+    /// The Builder Index username; the key itself never comes to the page.
+    builder_index_username: Option<String>,
+    /// Whether a Builder Index key is saved in the Keychain.
+    builder_index_has_key: bool,
+    /// While the switch is on, what still keeps reporting from starting.
+    builder_index_waiting: Option<&'static str>,
     guidelines: String,
     risk_levels: risk::Definitions,
     risk_levels_error: Option<String>,
@@ -4133,6 +4275,8 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
     blocking(&b, |b| {
         let c = b.config();
         let switch_at = c.switch_at().unwrap_or(0);
+        let (builder_index_username, builder_index_has_key, builder_index_waiting) =
+            builder_index::view(&c, &builder_index::Keychain);
         let (table, moved) = replacements::load_or_move_aside(b.store().dir())?;
         let (risk_levels, risk_levels_error) = risk::for_settings(b.store().dir());
         let (autonomy_instructions, autonomy_instructions_error) =
@@ -4148,6 +4292,10 @@ async fn get_settings(b: State<'_, Bridge>) -> R<SettingsView> {
             move_paused: c.move_paused,
             backlog_sweep: c.backlog_sweep,
             agent_sessions: !c.no_agent_sessions,
+            builder_index: c.builder_index,
+            builder_index_username,
+            builder_index_has_key,
+            builder_index_waiting,
             guidelines: b.store().guidelines_or_empty(),
             risk_levels,
             risk_levels_error,
@@ -4412,6 +4560,53 @@ async fn set_ai_enabled(b: State<'_, Bridge>, on: bool) -> R<bool> {
             "AI Enabled turned off in Settings"
         });
         Ok(enabled)
+    })
+    .await
+}
+
+/// Whether the person turned on the Builder Index report in Settings → Integrations.
+#[tauri::command]
+async fn builder_index_status(b: State<'_, Bridge>) -> R<bool> {
+    blocking(&b, |b| Ok(b.config().builder_index)).await
+}
+
+#[tauri::command]
+async fn set_builder_index(b: State<'_, Bridge>, on: bool) -> R<bool> {
+    blocking(&b, move |b| {
+        let on = b.set_builder_index(on, &builder_index::Keychain)?;
+        applog::write(if on {
+            "Builder Index report turned on in Settings"
+        } else {
+            "Builder Index report turned off in Settings"
+        });
+        Ok(on)
+    })
+    .await
+}
+
+/// Save the Builder Index username, and the API key into the Keychain when one is typed.
+#[tauri::command]
+async fn set_builder_index_account(b: State<'_, Bridge>, username: String, key: String) -> R<()> {
+    blocking(&b, move |b| {
+        let with_key = !key.trim().is_empty();
+        b.set_builder_index_account(&username, &key, &builder_index::Keychain)?;
+        applog::write(if with_key {
+            "Builder Index username and API key saved in Settings"
+        } else {
+            "Builder Index username saved in Settings"
+        });
+        Ok(())
+    })
+    .await
+}
+
+/// Turn the Builder Index report off, delete its key from the Keychain and forget the username.
+#[tauri::command]
+async fn forget_builder_index(b: State<'_, Bridge>) -> R<()> {
+    blocking(&b, |b| {
+        b.forget_builder_index(&builder_index::Keychain)?;
+        applog::write("Builder Index turned off and its account forgotten in Settings");
+        Ok(())
     })
     .await
 }
@@ -6673,12 +6868,9 @@ async fn item_share_revoke(
 pub(crate) fn invite_role(role: Option<&str>) -> Result<room::RoomRole, UiError> {
     match role {
         None => Ok(room::RoomRole::default()),
-        // A Team lead isn't offered yet: the relay that grants it comes first.
-        Some(r) => room::RoomRole::parse(r)
-            .filter(|r| r.offered())
-            .ok_or_else(|| {
-                BridgeError::Invalid("pick Owner, Collaborator or Viewer".into()).into()
-            }),
+        Some(r) => room::RoomRole::parse(r).ok_or_else(|| {
+            BridgeError::Invalid("pick Owner, Team lead, Collaborator or Viewer".into()).into()
+        }),
     }
 }
 
@@ -7286,6 +7478,49 @@ async fn node_macs(b: State<'_, Bridge>) -> R<Vec<node_server::Mac>> {
 async fn node_agents(b: State<'_, Bridge>, id: String) -> R<Vec<serde_json::Value>> {
     blocking(&b, move |_| {
         node_local::list_agents(&store::home(), &id).map_err(|e| BridgeError::Failed(e).into())
+    })
+    .await
+}
+
+/// Brings a moved project's bd copy up to date from its server now, as the Board opens, and says
+/// what that found. None for a project whose bd isn't a copy of a server this Mac keeps. While a
+/// pass is already under way, or everything is stopped, the copy is as the last pass left it.
+#[tauri::command]
+async fn bd_mirror_now(
+    b: State<'_, Bridge>,
+    g: GuestState<'_>,
+    s: State<'_, Arc<stop::Stop>>,
+    id: String,
+) -> R<Option<bd_mirror::Copy>> {
+    if !g.hosts(&id) {
+        return Ok(None);
+    }
+    let s = Arc::clone(s.inner());
+    blocking(&b, move |b| {
+        let project = b.store().get_project(&id).map_err(BridgeError::from)?;
+        if !bd_mirror::kept_here(&project) {
+            return Ok(None);
+        }
+        let dir = b.store().dir();
+        let path = b.local_search_path()?;
+        let running = || !s.is_stopped();
+        Ok(Some(bd_mirror::mirror_project(
+            dir,
+            &project,
+            path,
+            &bd_mirror::server_of(dir),
+            &running,
+            false,
+        )?))
+    })
+    .await
+}
+
+/// The host has seen that `ids` were put back to what the server says.
+#[tauri::command]
+async fn bd_mirror_seen(b: State<'_, Bridge>, id: String, ids: Vec<String>) -> R<bd_mirror::Copy> {
+    blocking(&b, move |b| {
+        Ok(bd_mirror::seen(b.store().dir(), &id, &ids)?)
     })
     .await
 }
@@ -8033,6 +8268,20 @@ pub fn run() {
             }
         })
     };
+    // Keeps the bd copy of each moved project current from its project server.
+    let bd_mirror_loop = {
+        let b = Arc::clone(&bridge);
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(bd_mirror::EVERY, move || {
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = bd_mirror::tick(&b, &|id| g.hosts(id), &running) {
+                applog::write(&format!("bd copies: {e}"));
+            }
+        })
+    };
     let presence_loop = {
         let (b, t, p) = (
             Arc::clone(&bridge),
@@ -8201,6 +8450,8 @@ pub fn run() {
             presence_for_agents.start();
             stop.govern(Arc::clone(&informed_loop) as Arc<dyn stop::Halt>);
             informed_loop.start();
+            stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
+            bd_mirror_loop.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
             let split = Arc::clone(app.state::<Bridge>().inner());
             stop.govern(
@@ -8311,6 +8562,7 @@ pub fn run() {
             site_take_down,
             orphan_previews,
             orphan_take_down,
+            fleet_read,
             site_roll_back,
             products,
             product_thumbnail,
@@ -8372,8 +8624,12 @@ pub fn run() {
             machine_unpair,
             machine_update,
             worker_setup,
+            worker_contact,
+            worker_trust,
+            worker_contact_undo,
             nearby_macs,
             worker_folders,
+            worker_default_folder,
             team_offer,
             give_own_team,
             claude_pointer_offer,
@@ -8454,6 +8710,10 @@ pub fn run() {
             set_allocation,
             ai_status,
             set_ai_enabled,
+            builder_index_status,
+            forget_builder_index,
+            set_builder_index,
+            set_builder_index_account,
             voices_get,
             voices_set,
             set_guidelines,
@@ -8560,6 +8820,8 @@ pub fn run() {
             node_unpair,
             node_agent_stop,
             node_agents,
+            bd_mirror_now,
+            bd_mirror_seen,
             agent_models,
             agent_move_paused,
             agent_last_move,
@@ -8781,7 +9043,7 @@ mod tests {
     }
 
     #[test]
-    fn an_invite_role_from_the_window_is_one_of_three_or_refused() {
+    fn an_invite_role_from_the_window_is_one_of_four_or_refused() {
         use crate::room::RoomRole;
         assert_eq!(super::invite_role(None).unwrap(), RoomRole::Collaborator);
         assert_eq!(
@@ -8789,7 +9051,8 @@ mod tests {
             RoomRole::Viewer
         );
         assert_eq!(super::invite_role(Some("owner")).unwrap(), RoomRole::Owner);
-        for bad in ["admin", "Viewer", ""] {
+        assert_eq!(super::invite_role(Some("lead")).unwrap(), RoomRole::Lead);
+        for bad in ["admin", "Viewer", "Team lead", ""] {
             assert!(super::invite_role(Some(bad)).is_err(), "{bad}");
         }
     }
@@ -9054,6 +9317,30 @@ mod tests {
         }
         let other = super::from_room::<()>(Err("the relay answered 500 ".into())).unwrap_err();
         assert_eq!(other.kind, "failed");
+    }
+
+    #[test]
+    fn a_sign_in_that_couldnt_be_checked_is_not_signed_out() {
+        let answer = |e: crate::auth::AuthError| super::person_answer(Err(e));
+        assert!(matches!(
+            answer(crate::auth::AuthError::SignedOut),
+            Ok(None)
+        ));
+        assert!(matches!(
+            answer(crate::auth::AuthError::NotConfigured("x".into())),
+            Ok(None)
+        ));
+        for e in [
+            crate::auth::AuthError::Failed("couldn't reach Clerk (Network Error)".into()),
+            crate::auth::AuthError::Failed("Keychain read failed (-25308)".into()),
+            crate::auth::AuthError::Refused("temporarily_unavailable".into()),
+        ] {
+            let got = answer(e).unwrap_err();
+            assert_eq!(
+                (got.kind.as_str(), got.message.as_str()),
+                ("unchecked", "Couldn't reach sign-in.")
+            );
+        }
     }
 
     #[test]
@@ -9422,6 +9709,15 @@ mod tests {
         assert!(super::stopped_refusal(false, "chat_send").is_none());
         assert!(super::stopped_refusal(true, "chat_history").is_none());
         assert!(super::stopped_refusal(true, "resume_all").is_none());
+    }
+
+    #[test]
+    fn while_stopped_the_fleet_is_not_read() {
+        assert_eq!(
+            super::stopped_refusal(true, "fleet_read").unwrap().message,
+            "Everything is stopped. Resume to read your Macs' agents."
+        );
+        assert!(super::stopped_refusal(false, "fleet_read").is_none());
     }
 
     #[test]

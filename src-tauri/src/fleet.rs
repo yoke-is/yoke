@@ -300,7 +300,8 @@ impl Reach for Live<'_> {
             tasks.extend(
                 beads
                     .into_iter()
-                    .filter(|b| b.status == "in_progress")
+                    // An epic in progress isn't a task an agent holds.
+                    .filter(|b| b.status == "in_progress" && b.issue_type != "epic")
                     .filter_map(|b| Some((b.id, b.title, b.assignee?))),
             );
         }

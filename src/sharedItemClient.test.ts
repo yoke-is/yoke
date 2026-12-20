@@ -1026,6 +1026,28 @@ it.each(["floor", "full"])("draws what the host's Mac hid as blurs when the item
   expect(document.querySelector("h1")!.textContent).toBe(`Rotate ${"\u2007".repeat(24)} today`);
 });
 
+it.each([
+  ["light", "rgba(33, 32, 28, .25)", ""],
+  // The text's own colour, so it shows on the dark page and on the risk pill, which stays white.
+  ["dark", "currentcolor", ".3"],
+])("draws a blur that shows in %s mode", async (scheme, background, opacity) => {
+  snapshot = { ...item, level: "full", text: `Mail ${E0}e12${E1}` };
+  await open();
+  await vi.waitFor(() => expect(document.querySelector("article .redacted")).not.toBeNull());
+  const device = (window as unknown as { happyDOM: { settings: { device: { prefersColorScheme: string } } } }).happyDOM.settings.device;
+  const style = document.createElement("style");
+  style.textContent = /<style[^>]*>([\s\S]*?)<\/style>/.exec(served)![1];
+  document.head.append(style);
+  device.prefersColorScheme = scheme;
+  try {
+    const blur = getComputedStyle(document.querySelector("article .redacted")!);
+    expect([blur.backgroundColor.toLowerCase(), blur.opacity]).toEqual([background, opacity]);
+  } finally {
+    device.prefersColorScheme = "light";
+    style.remove();
+  }
+});
+
 it("shows placeholder characters as they are in an item that hides nothing, so no one can forge a blur", async () => {
   snapshot = { ...item, text: `Not hidden: ${E0}e12${E1}` };
   await open();

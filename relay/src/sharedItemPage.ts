@@ -28,6 +28,7 @@ article pre code{padding:0;background:none}
 article .md-quote{margin:0 0 .75rem;padding:1px 0 1px .75rem;border-left:3px solid #ffb200;color:#55534b}
 article .md-quote>:last-child{margin-bottom:0}
 article hr{margin:1rem 0;border:0;border-top:1px solid #e1ded6}
+@media (prefers-color-scheme:dark){.redacted{background:currentColor;opacity:.3}}
 article .markdown-table{max-width:100%;margin:0 0 .75rem;overflow-x:auto}
 article .markdown-table table{border-collapse:collapse;width:max-content;min-width:100%}
 article .markdown-table th,article .markdown-table td{padding:6px 10px;border:1px solid #e1ded6;text-align:left;vertical-align:top;max-width:36em;overflow-wrap:anywhere}
