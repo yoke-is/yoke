@@ -26,7 +26,7 @@ CI (`.github/workflows/ci.yml`) is the source of truth for the checks; if this l
 ## Definition of done
 A task is not done until you have run the checks for what you touched and pasted the command and its result into your report. "Tests pass" without output is not evidence. If you could not run a check, say so and why.
 - Rust change: `npm run test:affected`, fmt and clippy, as above
-- UI logic change: `npm run build` and `npm run test:affected`
+- UI logic change: `npm run build`, `npm run build:web` and `npm run test:affected`. Only `build:web` runs `scripts/check-web-build.mjs`, which CI's `web` job runs too: it refuses an absolute URL in the web bundle that its `references` set doesn't list, such as a source URL in a new `src/assets/` file
 - UI visual change: open it in the mock page in a headless browser, take a screenshot, and describe what you saw
 - UI change that adds, removes or reorders cards or rows (Board cards, list items, panel rows): run every release scene before asking for review, `python3 scripts/check-ui.py --timeout 900 -- node scripts/screenshots/release-features.mjs --all --out "$(mktemp -d)"`. On a PR the scenes run only in the non-blocking `App screenshots` workflow, so a scene your change broke otherwise first fails in the merge queue. A scene or check that means one kind of row says so (`.card:not(.epic-card)`), not the first `.card`
 - UI change to scrolling, or to a redraw of a scrolled view: a check that sets `scrollTop` and waits for it to settle passes while a real scroll still breaks. Start a smooth scroll (`scrollBy({behavior: 'smooth'})`, or Playwright wheel steps), trigger the redraw while it is still moving, record every frame, and assert the scroll runs its full length, in both Chromium and WebKit
