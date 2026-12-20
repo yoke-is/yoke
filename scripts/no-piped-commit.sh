@@ -6,15 +6,18 @@
 # text and heredoc bodies are dropped first, so a | in a commit message is no pipe, and an
 # escaped quote can confuse it.
 set -uo pipefail
-command -v jq >/dev/null || { echo "no-piped-commit: jq not found, so commits are not checked" >&2; exit 0; }
+for tool in jq perl; do
+  command -v $tool >/dev/null || { echo "no-piped-commit: $tool not found, so commits are not checked" >&2; exit 0; }
+done
 cmd=$(jq -r '.tool_input.command // empty' 2>/dev/null) || exit 0
 
-# Heredoc bodies out (not a <<< here-string), then quoted text across lines, then backslash
-# line continuations joined. What is left is the shell's own words.
+# Heredoc bodies out (not a <<< here-string), then quoted text and comments in one pass from the
+# left, so a quote inside the other kind or inside a comment opens nothing, then backslash line
+# continuations joined. What is left is the shell's own words.
 text=$(awk '
   end != "" { t = $0; sub(/^\t+/, "", t); if (t == end) end = ""; next }
   { print; if (match($0, /(^|[^<])<<-?[ \t]*["\047]?[A-Za-z_][A-Za-z0-9_]*/)) { end = substr($0, RSTART, RLENGTH); sub(/^[^<]?<<-?[ \t]*["\047]?/, "", end) } }
-' <<<"$cmd" | perl -0pe "s/'[^']*'//g; s/\"[^\"]*\"//g; s/\\\\\n//g")
+' <<<"$cmd" | perl -0pe "s/'[^']*'|\"(?:[^\"\\\\]|\\\\.)*\"|(?:^|(?<=\s))#[^\n]*//gm; s/\\\\\n//g")
 status_kept='set[[:space:]]+-[a-z]*o[[:space:]]+pipefail|PIPESTATUS'
 [[ $text =~ $status_kept ]] && exit 0
 
@@ -25,6 +28,8 @@ armed= carry=
 # One list per line or `;`, each starting unarmed, unless the line before ended in && (the list
 # goes on) or | (the pipeline goes on, so this line's first command is piped).
 while IFS= read -r list; do
+  # A blank line (a comment, once stripped) leaves the list as it was.
+  [[ $list == *[![:space:]]* ]] || continue
   case $carry in '&&') ;; '|') armed= list="|$list" ;; *) armed= ;; esac
   trimmed=${list%"${list##*[![:space:]]}"}
   case $trimmed in *'&&') carry='&&' ;; *'||') carry= ;; *'|') carry='|' ;; *) carry= ;; esac

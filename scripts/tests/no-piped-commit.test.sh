@@ -68,5 +68,15 @@ expect allow "set -eo pipefail; npm test | tail && git commit -qm x"
 expect allow "git diff | head && git stash push -m wip"
 expect block "npm test | tail -1 && git -C src-tauri -c user.name=x commit -qm y"
 
+# An apostrophe in a comment or a double-quoted message is no quote; blank and comment lines
+# don't end a list that a trailing && carries on.
+expect block "# don't forget
+npm test | tail -3 && git commit -m \"can't\""
+expect block "npm test | tail -3 &&
+
+  # then
+  git commit -qm x"
+expect allow "git commit -m \"it's # not a comment | x\" && git push"
+
 if [ "$failures" -gt 0 ]; then echo "$failures failure(s)"; exit 1; fi
 echo "all passed"
