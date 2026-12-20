@@ -283,11 +283,15 @@ pub fn events(dir: &Path, project: &str) -> Vec<Event> {
                 name: c.cook,
                 project: project.to_string(),
                 mac: None,
+                session: false,
+                person: false,
             },
             to: AgentPeer {
                 name: String::new(),
                 project: project.to_string(),
                 mac: None,
+                session: false,
+                person: false,
             },
             text: format!("(terminal session)\n{}", c.lines.join("\n")),
             file: None,
@@ -297,6 +301,7 @@ pub fn events(dir: &Path, project: &str) -> Vec<Event> {
             activity: None,
             observed: None,
             resend_of: None,
+            thread: None,
         })
         .collect()
 }

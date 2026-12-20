@@ -295,7 +295,10 @@ impl Event {
             | Event::Reply { at, .. }
             | Event::Posted { at, .. }
             | Event::Bot { at, .. }
-            | Event::Cancelled { at, .. } => *at,
+            | Event::Steered { at, .. }
+            | Event::Interrupted { at, .. }
+            | Event::Cancelled { at, .. }
+            | Event::Reaction { at, .. } => *at,
         }
     }
 }

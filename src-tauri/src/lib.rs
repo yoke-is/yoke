@@ -9227,6 +9227,9 @@ mod tests {
             cook: None,
             context: None,
             author: Default::default(),
+            ticket: None,
+            group_id: None,
+            unwatched: false,
         }];
         let read = std::cell::Cell::new(false);
         let events = super::memory_events(config, "p1", chat, dir, now, &|change| change(), || {
