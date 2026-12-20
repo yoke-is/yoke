@@ -1753,9 +1753,12 @@ mockIPC(async (cmd, args) => {
     }
     case "add_project": {
       if (slow) await new Promise((r) => setTimeout(r, 4000));
-      // On this Mac the project gets its own kitchen, named after its folder.
-      const kitchen = a.folder.split("/").filter(Boolean).pop() ?? "project";
-      const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder: a.folder, kitchen: { host: a.host, name: kitchen } };
+      // On this Mac the project gets its own kitchen, named after its folder; a name alone gets a
+      // new folder under ~/Projects. A simplified copy of setup::folder_for_new for dev pages:
+      // it doesn't give a taken name a -2.
+      const folder = a.folder.trim() || `/Users/me/Projects/${a.name.trim().replace(/\s+/g, "-").replace(/[^\p{L}\p{N}._-]/gu, "").replace(/^\.+/, "") || "Project"}`;
+      const kitchen = folder.split("/").filter(Boolean).pop() ?? "project";
+      const p: Project = { id: `01MOCK${Date.now()}`, name: a.name, folder, kitchen: { host: a.host, name: kitchen } };
       if (a.storage) {
         const { environment, tasks, memories, chat } = a.storage as unknown as NonNullable<Project["storage"]>;
         p.storage = { environment, tasks, memories, chat };

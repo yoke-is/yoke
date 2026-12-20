@@ -1558,10 +1558,11 @@ async fn add_project(
         } else {
             b.reachable_host(&host)?
         };
-        Ok(setup::open_with_storage(
+        Ok(setup::add_project(
             b,
+            &store::home(),
             &host,
-            folder.trim(),
+            &folder,
             &name,
             storage.unwrap_or_default(),
         )?)
