@@ -18,9 +18,13 @@ async function openDrawer(page) {
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const drawer = await openDrawer(page);
-  const accountable = drawer.getByLabel('Accountable', { exact: true });
+  const accountable = drawer.getByRole('combobox', { name: 'Accountable', exact: true });
+  // Accountable always names someone: its box shows once the x on who it is opens it.
+  await drawer.locator('.accountable-label .arci-chip').waitFor();
+  assert.equal(await accountable.count(), 0, 'no box beside who is Accountable');
+  await drawer.locator('.accountable-label .arci-remove').click();
   await accountable.waitFor();
-  assert.equal(await accountable.evaluate(el => el.tagName), 'INPUT', 'Accountable can be typed into');
+  assert.equal(await accountable.evaluate(el => el === document.activeElement), true, 'the box opened takes focus');
   const responsible = drawer.getByRole('combobox', { name: 'Responsible' });
   const consulted = drawer.getByRole('combobox', { name: 'Consulted' });
   const option = (field, name) => drawer.getByRole('listbox', { name: `${field} suggestions` }).getByRole('option', { name, exact: true });
@@ -36,13 +40,16 @@ try {
   await accountable.press('ArrowDown');
   await accountable.press('Enter');
   await toast('Priya Nair is Accountable now.');
+  assert.equal(await accountable.count(), 0, 'the box goes once someone is picked');
   await remove('Priya Nair', 'Accountable').click();
-  await toast('Accountable is back to the default.');
   assert.equal(await accountable.evaluate(el => el === document.activeElement), true);
   await accountable.fill('pri');
   await page.evaluate(async () => (await import('/src/app.ts')).render());
   assert.equal(await accountable.getAttribute('aria-expanded'), 'true', 'redrawing the window preserves the match list');
-  await option('Accountable', 'Priya Nair').click();
+  // A hand-picked person can go back to the default, listed first.
+  await accountable.fill('');
+  await drawer.getByRole('listbox', { name: 'Accountable suggestions' }).getByRole('option').first().click();
+  await toast('Accountable is back to the default.');
 
   await responsible.fill('sam');
   assert.equal(await option('Responsible', 'Sam Ortiz').getAttribute('aria-selected'), 'true');
@@ -54,12 +61,17 @@ try {
   await pick(responsible, 'bo', 'Bo Chen');
   await toast('Assigned to Bo Chen.');
 
+  const more = drawer.locator('.arci-consulted .task-people-add');
   await pick(consulted, 'sam', 'Sam Ortiz');
   await toast('Sam Ortiz is Consulted now.');
+  // Someone is listed: + opens the box for the next.
+  await more.click();
   await pick(consulted, 'bo', 'Bo Chen');
   await toast('Bo Chen is Consulted now.');
   await remove('Bo Chen', 'Consulted').click();
   await toast('Removed from Consulted.');
+  assert.equal(await more.evaluate(el => el === document.activeElement), true, 'focus goes to + while Sam is still listed');
+  await more.click();
   assert.equal(await consulted.evaluate(el => el === document.activeElement), true);
   await consulted.fill('sam');
   assert.equal(await option('Consulted', 'Sam Ortiz').count(), 0);
@@ -77,6 +89,7 @@ try {
   await narrow.addInitScript(() => localStorage.setItem('yoke.task-panel-width.main', '280'));
   const narrowDrawer = await openDrawer(narrow);
   const narrowAccountable = narrowDrawer.getByRole('combobox', { name: 'Accountable' });
+  await narrowDrawer.locator('.accountable-label .arci-remove').click();
   await narrowAccountable.fill('pri');
   const suggestions = narrowDrawer.getByRole('listbox', { name: 'Accountable suggestions' });
   await suggestions.getByRole('option', { name: 'Priya Nair' }).waitFor();

@@ -1237,6 +1237,18 @@ mod tests {
     }
 
     #[test]
+    fn taking_back_one_item_of_a_lettered_ask_settles_it_and_asks_the_rest_again() {
+        let t = render("01J", "P", &host("Pat"), "x");
+        // A withdrawal posted as a new note leaves the original waiting, and the person still
+        // answers the item that was taken back.
+        assert!(t.contains("withdraw or change one item of a lettered ask"));
+        // The items still standing are a new ask, so the project waits on the person again.
+        assert!(t.contains("<!-- yoke:needs-answer --> and, on the next line,"));
+        assert!(t.contains("<!-- yoke:resolved msg-<id> --> for the original"));
+        assert!(t.contains("stand again as a new lettered ask"));
+    }
+
+    #[test]
     fn a_request_to_the_person_is_labelled_and_the_label_goes_when_work_resumes() {
         let t = render("01J", "P", &host("Pat"), "x");
         // The Board reads needs-you as "waiting on the person", whatever the status says.

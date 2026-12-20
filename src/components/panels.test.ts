@@ -73,7 +73,8 @@ describe("agents panel", () => {
       call.mockImplementation(async () => null);
     }
   });
-  const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name)!;
+  // A closed row on a task shows its task's pill, not its name; its caret still names it.
+  const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name || r.querySelector(".caret")?.getAttribute("aria-label") === `Details for ${name}`)!;
   it("groups two people's agents under a header per person, for the host and for a guest", async () => {
     const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
     const mark = { name: "Mark", user_id: "user_mark", this_mac: false };
@@ -93,12 +94,12 @@ describe("agents panel", () => {
     for (const a of app.state.status.get("p").agents) a.owner = dro;
     expect((await panel()).querySelector(".owner-head")).toBeNull();
   });
-  it("closes each agent to its mark, caret and name; the caret opens today's detail and the choice is kept", async () => {
+  it("closes each agent to its mark, caret and name, or its task's pill in place of the name; the caret opens today's detail and the choice is kept", async () => {
     rows.allOpen = false;
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
     try {
-      // app works on a task, so open it would show the task's pill.
+      // app works on a task: closed, its row shows that task's pill in place of its name.
       const { agents } = await import("../agents");
       agents.briefs.set("p", { tickets: { t1: "yoke-131: Build the panel" }, last_reports: {} });
       const { chat } = await import("../chat");
@@ -108,14 +109,36 @@ describe("agents panel", () => {
       const caret = app1.querySelector<HTMLElement>(".who .caret")!;
       expect(caret.getAttribute("aria-expanded")).toBe("false");
       expect(caret.getAttribute("aria-label")).toBe("Details for app");
-      // Closed, the mark, the arrow and the name are one pill that opens it: nothing in it renames.
-      expect(caret.classList).toContain("agent-pill");
-      expect([caret.querySelector(".kind") !== null, caret.querySelector(".name")?.textContent]).toEqual([true, "app"]);
-      expect(app1.querySelector("button.name, .pencil")).toBeNull();
-      // Closed: nothing below the name, and only the role beside it, without the model...
-      expect(app1.querySelector(".task-pill, .now, .peek, .preview, .owner, .voice-line")).toBeNull();
-      expect(app1.querySelector(".who .role")!.textContent).toBe("eng");
+      // Closed on a task: the mark and arrow open the row, and the task's pill follows them, no name.
+      expect(caret.querySelector(".kind")).not.toBeNull();
+      expect(caret.querySelector(".name, .task-pill")).toBeNull();
+      expect(app1.querySelector(".name")).toBeNull();
+      expect(caret.nextElementSibling?.classList).toContain("task-pill");
+      // On hover, its caret says whose row it is, its role and its state.
+      expect(caret.title).toBe("app · eng · working");
+      expect(app1.querySelector(".who > .task-pill .pill-id")!.textContent).toContain("131");
+      expect(app1.querySelectorAll(".task-pill")).toHaveLength(1);
+      // Its name, role and state word are the open row's (the mark's colour says its state); nothing below the pill.
+      expect(app1.querySelector(".role, .agent-state")).toBeNull();
+      expect(app1.querySelector(".now, .peek, .preview, .owner, .voice-line, button.name, .pencil")).toBeNull();
+      // With no task, the mark, the arrow and the name are one pill that opens it: nothing in it renames.
+      const rev = row(el, "rev").querySelector<HTMLElement>(".who .caret")!;
+      expect(rev.classList).toContain("agent-pill");
+      expect([rev.querySelector(".kind") !== null, rev.querySelector(".name")?.textContent]).toEqual([true, "rev"]);
+      expect(row(el, "rev").querySelector(".task-pill, button.name")).toBeNull();
+      // ...and only the role beside it, without the model.
+      expect(row(el, "rev").querySelector(".who .role")!.textContent).toBe("reviewer");
       expect(row(el, "Concierge").querySelector(".role")).toBeNull();
+      // The Concierge keeps its name closed.
+      expect(row(el, "Concierge").querySelector(".caret .name")?.textContent).toBe("Concierge");
+      expect(row(el, "Concierge").querySelector(".task-pill")).toBeNull();
+      // The pill follows the agent's work: a new ticket's bead replaces it on the next render.
+      agents.briefs.set("p", { tickets: { t1: "yoke-9rp: Fix the sidebar" }, last_reports: {} });
+      chat.beadIds.set("p", new Set(["yoke-131", "yoke-9rp"]));
+      el = await panel();
+      expect(row(el, "app").querySelector(".who > .task-pill .pill-id")!.textContent).toContain("9rp");
+      agents.briefs.set("p", { tickets: { t1: "yoke-131: Build the panel" }, last_reports: {} });
+      el = await panel();
       // ...except why an agent is held, which a person may have to act on.
       expect(row(el, "ops").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("false");
       expect(row(el, "ops").querySelector(".now")!.textContent).toBe("Blocked: login");
@@ -129,9 +152,11 @@ describe("agents panel", () => {
       const pill = row(el, "app").querySelector(".who .agent-pill")!;
       expect(pill.tagName).toBe("SPAN");
       expect([pill.querySelector(".caret .kind") !== null, pill.querySelector("button.name")?.getAttribute("title")]).toEqual([true, "Rename"]);
-      // Open, the role and the model kitchen started it with sit beside the name.
+      // Open, the name, the role and the model kitchen started it with sit together, the task pill below.
+      expect(row(el, "app").querySelector(".who button.name .label")!.textContent).toBe("app");
       expect(row(el, "app").querySelector(".role")!.textContent).toBe("eng · Opus, high effort");
-      expect(row(el, "app").querySelector(".task-pill .pill-id")!.textContent).toContain("131");
+      expect(row(el, "app").querySelector(".who .task-pill")).toBeNull();
+      expect(row(el, "app").querySelector(":scope > .task-pill .pill-id")!.textContent).toContain("131");
       expect(row(el, "app").querySelector(".peek")).not.toBeNull();
       // Only that agent opened; a new module (as after a restart) reads it back.
       expect(row(el, "rev").querySelector(".caret")!.getAttribute("aria-expanded")).toBe("false");
@@ -545,6 +570,19 @@ describe("agents panel", () => {
     await vi.waitFor(() => expect(call).toHaveBeenCalledWith("agent_retire", { id: "p", cook: "app", warned: true }));
   });
 
+  it("shows no retire countdown on the improver of a project that keeps improving", async () => {
+    const { agentsPanel } = await import("./agentsPanel");
+    const { autoRetire } = await import("../agents");
+    const list = (app.state.status.get("p") as { agents: unknown[] }).agents;
+    list.push({ name: "improver", role: "eng", state: "idle", active: null });
+    const since = { since: Date.now() - (autoRetire.delayMs - 5.5 * 60_000), seen: Date.now() };
+    autoRetire.idleSince.set("p:improver", { ...since });
+    expect(row(agentsPanel(p as never), "improver").querySelector(".retire-line [data-retires-at]")!.textContent).toBe("5 min until retired");
+    autoRetire.idleSince.set("p:improver", { ...since });
+    const improving = agentsPanel({ ...p, improving: true } as never);
+    expect(row(improving, "improver").querySelector(".ring, .retire-line, [data-retires-at]")).toBeNull();
+  });
+
   it("shows the time left in the ⋯ menu and, on hover, as a number in a gray ring over the mark; Keep pins the agent", async () => {
     const saved = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (k: string) => saved.get(k) ?? null, setItem: (k: string, v: string) => saved.set(k, v) });
@@ -785,6 +823,37 @@ describe("remote agents", () => {
     Object.assign(app.state, { joined: { room: "p" } });
     expect(agentsPanel(p as never).querySelector(".remote-mac")).toBeNull();
     Object.assign(app.state, { joined: null });
+  });
+
+  it("counts working and idle agents on each Mac's row, and all of them on the person's row, as their rows are drawn", async () => {
+    app.state.status.set("p", { kitchen_id: "k", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null, owner: { name: "DROdio", this_mac: true } },
+      { name: "eng1", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
+      { name: "eng2", role: "eng", state: "idle", active: null, owner: { name: "DROdio", this_mac: true } },
+    ] } as never);
+    app.state.status.set("ph", { kitchen_id: "k2", agents: [
+      { name: "sous", role: "sous", state: "busy", active: null },
+      { name: "ph-1", role: "eng", state: "busy", active: null },
+    ] } as never);
+    const { agentsPanel } = await import("./agentsPanel");
+    const counts = (el: Element | null) => [...(el?.querySelectorAll(".agent-counts > .agent-count") ?? [])].map((c) => `${c.className.replace("agent-count count-", "")} ${c.textContent}`);
+    const panel = agentsPanel(p as never);
+    const here = [...panel.querySelectorAll(".mac-head:not(.agent)")].find((x) => x.textContent?.startsWith("This Mac"))!;
+    expect(counts(here)).toEqual(["green 1", "gray 2"]);
+    expect(counts(panel.querySelector(".remote-mac"))).toEqual(["green 2", "gray 0"]);
+    expect(counts(panel.querySelector(".owner-head"))).toEqual(["green 3", "gray 2"]);
+    expect(panel.querySelector(".owner-head .agent-counts")!.getAttribute("aria-label")).toBe("3 working, 2 idle");
+    // The counts are the rows' own squares: as many as the rows drawn in each colour.
+    const marked = (color: string) => panel.querySelectorAll(`li.agent.mark-${color}:not(.remote-mac)`).length;
+    expect([marked("green"), marked("gray")]).toEqual([3, 2]);
+    // A blocked agent shows red and is counted as needing the person, never as working.
+    app.state.status.get("ph")!.agents[1].blocked = "Waiting for you";
+    const again = agentsPanel(p as never);
+    expect(counts(again.querySelector(".remote-mac"))).toEqual(["green 1", "gray 0", "red 1"]);
+    expect(counts(again.querySelector(".owner-head"))).toEqual(["green 2", "gray 2", "red 1"]);
+    // After a Stop every agent is gray, and the counts say stopped, not idle.
+    for (const id of ["p", "ph"]) for (const a of app.state.status.get(id)!.agents) Object.assign(a, { state: "stopped", blocked: null });
+    expect(agentsPanel(p as never).querySelector(".owner-head .agent-counts")!.getAttribute("aria-label")).toBe("0 working, 5 stopped");
   });
 
   it("puts a speech-bubbles icon for the agent-to-agent chat log by the Agents heading, and on each of the person's other Macs that has one", async () => {
