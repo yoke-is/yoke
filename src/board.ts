@@ -591,7 +591,7 @@ class Board {
     else {
       const people = sent.people.filter((n): n is string => typeof n === "string");
       const choices = sentChoices(sent.choices, people);
-      this.roomAccountable = { host: sent.host, people, choices, canChange: access === "owner" || access === "collaborator", defaults: sentDefaults(sent.defaults) };
+      this.roomAccountable = { host: sent.host, people, choices, canChange: access === "owner" || access === "lead" || access === "collaborator", defaults: sentDefaults(sent.defaults) };
       if (gen === this.accountableGen && !this.accounting.size) {
         const picks = sentPicks(sent.chosen, sent.chosen_ids);
         // The project's own Accountable person, whom a task with no other default falls back to.
