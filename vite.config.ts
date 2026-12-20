@@ -88,6 +88,10 @@ function checkoutRoot(): Plugin {
 // Tauri expects a fixed dev port and serves the built files from dist/.
 export default defineConfig({
   clearScreen: false,
+  // Each checkout keeps its own pre-bundle cache. node_modules is often a link to one copy many
+  // worktrees share, and in its default place (node_modules/.vite) another checkout's run
+  // re-optimizes it mid-check, so this one's dev server answers 504 Outdated Optimize Dep.
+  cacheDir: ".vite",
   server: { port: 1420, strictPort: true },
   build: { target: "safari16", outDir: "dist" },
   plugins: [canvasFonts(), checkoutRoot()],

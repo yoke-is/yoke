@@ -8,6 +8,7 @@
 
 # Dependencies and builds
 node_modules
+.vite/
 dist/
 dist-web/
 build/
