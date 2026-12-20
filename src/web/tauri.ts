@@ -10,7 +10,9 @@ const LIST_FRESH = 30_000;
 const LIST_WAIT = 3_000;
 import { readableEvents } from './channels';
 import { showBanner, type WebBanner } from './attention';
-/** The transport boundary; the shell injects sign-in and confirmation UI. */
+/** The transport boundary; the shell injects sign-in and confirmation UI. A command reaches it last:
+ *  the shell's invoke in `src/web/main.ts` answers some first (`set_badge`, `open_url`), then the
+ *  client in `src/web/client.ts` (`auth_*`), so wire and test a command in the layer that answers it. */
 export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () => string, relay: string, trusted: string[],
   channel = typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('yoke-room-forgotten') : undefined) {
   let room: GuestRoom | null = null;
@@ -196,7 +198,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       if (snapshot === undefined) throw { kind: 'not_ready', message: `This project hasn't sent its ${kind} to this browser yet.` };
       return snapshot;
     };
-    const global = ['app_mode', 'guest_join', 'guest_open', 'list_projects', 'web_invites', 'web_accept_invite', 'relay_up', 'stop_state', 'agent_aliases', 'log_ui', 'notify', 'set_badge'];
+    const global = ['app_mode', 'guest_join', 'guest_open', 'list_projects', 'web_invites', 'web_accept_invite', 'relay_up', 'stop_state', 'agent_aliases', 'log_ui', 'notify'];
     if (server && !global.includes(cmd) && (args.id == null || args.id === server.id)) return await onServer(server, cmd, args) as T;
     switch (cmd) {
       case 'app_mode': {
@@ -324,7 +326,7 @@ export function createGuestBridge(store: BrowserStore, env: GuestEnv, sub: () =>
       }
       case 'stop_state': result = { stopped: false, running: [], kitchens: [], settled: true }; break;
       case 'agent_aliases': result = []; break;
-      case 'log_ui': case 'set_badge': break;
+      case 'log_ui': break;
       case 'notify': if (typeof window !== 'undefined') showBanner(args as WebBanner, payload => emit('attention://open', payload)); break;
       default: throw { kind: 'not_in_browser', message: 'This is not available in the browser. Use Yoke for Mac.' };
     }
