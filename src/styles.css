@@ -629,6 +629,7 @@ input, select { font: inherit; color: inherit; }
 .msg.one-reading:focus { outline: none; }
 .msg.agent-needs-you { color: var(--ink); margin-top: 20px; padding: 8px 12px; border-radius: 6px; background: var(--side); }
 .agent-needs-label { color: var(--danger); }
+.agent-needs-card { border: 1px solid var(--rule); border-radius: var(--radius-control); background: var(--paper); padding: 1px 8px; font-size: 12.5px; cursor: pointer; }
 .agent-needs-you .agent-chat-direction span { color: var(--ink); }
 .agent-needs-you .agent-chat-direction { max-width: 65%; }
 .msg.progress p { color: var(--muted); font-size: 13px; }

@@ -603,6 +603,9 @@ export const isUrgent = (text: string) => leadingMarkers(text).markers.includes(
 export const isQuiet = (text: string) => { const markers = leadingMarkers(text).markers; return markers.includes(QUIET_MARKER) && !markers.includes(URGENT_MARKER) && !markers.includes(NEEDS_ANSWER_MARKER); };
 export const NEEDS_ANSWER_MARKER = "<!-- yoke:needs-answer -->";
 export const needsAnswer = (text: string) => hasMarker(text, NEEDS_ANSWER_MARKER);
+/** Whether `e` waits on the person's answer. Yoke's note that an agent's own request wasn't
+ *  delivered never does: its sender handles it, also for a note saved marked before that changed. */
+export const asksPerson = (e: ChatEvent) => "text" in e && needsAnswer(e.text) && !(e.type === "agent_chat" && e.id.startsWith("not-delivered-") && !e.to.person);
 // Protocol examples are not instructions; hex backticks keep uiKitchenWords' literal scan intact.
 /** The text's lines outside code, trimmed: a marker counts only on a line of its own there. */
 export const markerLines = (text: string) => text.replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g, "code")
@@ -703,7 +706,7 @@ function movedPast(all: Turn[], id: string): boolean {
 /** Whether the last word on message `id` is Yoke's, that its agent isn't known to be on it. */
 export function pickupDoubted(events: ChatEvent[], id: string): boolean {
   const last = events.filter((e) => (e.type === "reply" && e.id === id) || (e.type === "agent_chat" && e.reply_to === id)).at(-1);
-  return last?.type === "agent_chat" && !last.file && needsAnswer(last.text);
+  return last?.type === "agent_chat" && !last.file && asksPerson(last);
 }
 
 /**
@@ -743,7 +746,7 @@ export function waitingAsks(events: ChatEvent[], viewer: Author, reachable: Read
     const about = yokeLineOn(e);
     const moot = () => about !== undefined && (movedOn.has(about) || answeredAgents.has(recipients.get(about) ?? CONCIERGE));
     const asker = finalWordBy(recipients, e);
-    const asked = "text" in e && needsAnswer(e.text);
+    const asked = asksPerson(e);
     // Settled as settledAsks reads it: by the reply as drawn, a reviewer's edit as what it corrects.
     const at = drawn[i];
     if (open && asked && !moot() && !(asker !== undefined && resolved.has(`${asker}\0${at?.id ?? e.id}`))) asks.push(e);

@@ -366,7 +366,8 @@ impl Threads {
                 .any(|event| matches!(event, Event::AgentChat { id, .. } if id == &result_id))
             {
                 self.not_delivered_note(
-                    &source.id,
+                    bridge,
+                    source,
                     id,
                     crate::remote_recovery::running(bridge).is_ok(),
                 )?;
@@ -685,7 +686,7 @@ impl Threads {
             Err(error) => {
                 eprintln!("yoke: agent request {id}: {error}");
                 if matches!(error, BridgeError::NotDelivered(_)) {
-                    self.not_delivered_note(&source.id, &id, deliver())?;
+                    self.not_delivered_note(bridge, source, &id, deliver())?;
                     if message.from.session {
                         let why = format!("Agent message was not delivered to {}. It was not resent automatically; check before submitting it again.", message.to.name);
                         // A host's resend names the file the session wrote for the original.
@@ -902,7 +903,18 @@ impl Threads {
         self.dir.join("agent-dispatches").join(format!("{id}.json"))
     }
 
-    fn not_delivered_note(&self, thread: &str, request: &str, attention: bool) -> Result<()> {
+    /// Records once that agent request `request` wasn't delivered. The note waits on the person
+    /// only when the person sent the request; an agent's own is its sender's to handle, so while
+    /// Yoke may `tell`, that agent is ticketed one line saying so (a session hears through its
+    /// inbox, where its sending code tells it).
+    fn not_delivered_note(
+        &self,
+        bridge: &KitchenBridge,
+        source: &Project,
+        request: &str,
+        tell: bool,
+    ) -> Result<()> {
+        let thread = source.id.as_str();
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let events = self.load(thread)?;
         let id = format!("not-delivered-{request}");
@@ -919,7 +931,7 @@ impl Threads {
                 to,
                 reply_to: None,
                 ..
-            } if id == request => Some((from.clone(), to)),
+            } if id == request => Some((from.clone(), to.clone())),
             _ => None,
         }) else {
             return Err(invalid("missing agent request"));
@@ -932,11 +944,32 @@ impl Threads {
         } else {
             format!("Check {}'s live screen", recipient.name)
         };
+        let ask = if tell && to.person {
+            "<!-- yoke:needs-answer -->\n"
+        } else {
+            ""
+        };
+        let sender = (!to.person && !to.session).then(|| {
+            if to.name == chief(source) {
+                crate::bridge::CHIEF_OF_STAFF
+            } else {
+                to.name.as_str()
+            }
+            .to_string()
+        });
         self.append(thread, &[Event::AgentChat {
             id, at: now_ms(), from: AgentPeer { name: "Yoke".into(), project: thread.into(), mac: None, session: false, person: false }, to,
-            text: format!("{}Agent message was not delivered. {check} before submitting a new request. It was not resent automatically.", if attention { "<!-- yoke:needs-answer -->\n" } else { "" }),
+            text: format!("{ask}Agent message was not delivered. {check} before submitting a new request. It was not resent automatically."),
             file: None, reply_to: Some(request.into()), is_final: true, request_hash: None, activity: None, observed: None, resend_of: None, thread: None,
         }])?;
+        if let Some(cook) = sender.filter(|_| tell) {
+            let line = format!("Your agent request msg-{request} to {} was not delivered, and Yoke did not resend it. {check} before you send it again.", recipient.name);
+            if let Err(error) = bridge.send_yoke_ask(source, &cook, &line) {
+                crate::report::record(&format!(
+                    "couldn't tell {cook} its agent request wasn't delivered: {error}"
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -1285,6 +1318,89 @@ mod tests {
             matches!(&events[..], [Event::AgentChat { id, .. }, Event::Posted { text, .. }] if !threads.dispatch_confirmed(id) && text.contains("could not confirm delivery"))
         );
         assert!(!rig.calls().iter().any(|call| call[0] == "ticket"));
+    }
+
+    #[test]
+    fn an_undelivered_agent_request_tells_its_sender_and_never_asks_the_person() {
+        use crate::agent_transport::{Message, Transport};
+        struct Refused;
+        impl Transport for Refused {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                Err(BridgeError::NotDelivered("no kitchen".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let threads = Threads::new(rig.bridge.store().dir());
+        let post = Outgoing {
+            file: "refused.md".into(),
+            text: format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}"),
+        };
+        for _ in 0..2 {
+            assert!(threads
+                .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &Refused)
+                .unwrap());
+        }
+        let events = threads.load(&source.id).unwrap();
+        let Some(Event::AgentChat { id, text, .. }) = events
+            .iter()
+            .find(|e| matches!(e, Event::AgentChat { from, .. } if from.name == "Yoke"))
+        else {
+            panic!("expected the not-delivered note: {events:?}")
+        };
+        assert_eq!(
+            text,
+            "Agent message was not delivered. Check AP's live screen before submitting a new request. It was not resent automatically."
+        );
+        // The sender, the Concierge (`sous` in its swarm), is told once, as Yoke.
+        let request = id.trim_start_matches("not-delivered-");
+        let notices: Vec<_> = rig
+            .calls()
+            .into_iter()
+            .filter(|c| c[0] == "ticket")
+            .collect();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(notices[0][4], "sous");
+        assert_eq!(
+            notices[0][5],
+            format!("Yoke, not a person, asks: Your agent request msg-{request} to AP was not delivered, and Yoke did not resend it. Check AP's live screen before you send it again.")
+        );
+    }
+
+    #[test]
+    fn the_hosts_own_undelivered_post_waits_on_the_host_and_tickets_no_agent() {
+        use crate::agent_transport::{Message, Transport};
+        struct Refused;
+        impl Transport for Refused {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                Err(BridgeError::NotDelivered("no kitchen".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let threads = Threads::new(rig.bridge.store().dir());
+        let _ = threads.host_thread_post(
+            &rig.bridge,
+            &source,
+            "DROdio",
+            "@AP hello",
+            &|| true,
+            &Refused,
+            None,
+        );
+        let events = threads.load(&source.id).unwrap();
+        let Some(Event::AgentChat { text, to, .. }) = events
+            .iter()
+            .find(|e| matches!(e, Event::AgentChat { from, .. } if from.name == "Yoke"))
+        else {
+            panic!("expected the not-delivered note: {events:?}")
+        };
+        assert!(to.person, "{to:?}");
+        assert_eq!(
+            text,
+            "<!-- yoke:needs-answer -->\nAgent message was not delivered. Check AP's live screen before submitting a new request. It was not resent automatically."
+        );
+        assert!(tickets(&rig).is_empty(), "the person isn't ticketed");
     }
 
     #[test]
@@ -2641,7 +2757,9 @@ mod tests {
                 if text.contains("was not delivered. Yoke couldn't write to Dragon's inbox.")),
             "{events:?}"
         );
-        assert!(tickets(&rig).is_empty());
+        // Only its sender, the Concierge, hears of it.
+        let told: Vec<String> = tickets(&rig).into_iter().map(|t| t[4].clone()).collect();
+        assert_eq!(told, ["sous"]);
     }
 
     #[test]
