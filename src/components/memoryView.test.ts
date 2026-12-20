@@ -231,7 +231,7 @@ describe("the Memory view", () => {
     try {
       const el = await drawn();
       const ask = el.querySelector<HTMLElement>('[aria-label="Agent conversations"]')!;
-      expect(ask.textContent).toContain("and their terminal sessions");
+      expect(ask.textContent).toContain("and their terminal sessions, with words that look like keys or tokens hidden first.");
       expect(ask.textContent).toContain("Until you allow it, Memory sends this project's chat as before, without those.");
       allowFails = true;
       [...ask.querySelectorAll("button")].find((b) => b.textContent === "Send agent conversations too")!.click();
@@ -251,7 +251,7 @@ describe("the Memory view", () => {
     memory = { state: "ready", moments: [], ask_transcripts: true };
     const el = await drawn();
     const ask = el.querySelector<HTMLElement>('[aria-label="Agent conversations"]')!;
-    expect(ask.textContent).toContain("terminal sessions");
+    expect(ask.textContent).toContain("terminal sessions to Sparkle, with words that look like keys or tokens hidden first.");
     expect(ask.textContent).toContain("Until you allow it, Memory sends this project's chat and agent conversations as before, without those.");
     [...ask.querySelectorAll("button")].find((b) => b.textContent === "Send terminal sessions too")!.click();
     await flush();

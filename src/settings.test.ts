@@ -406,6 +406,7 @@ describe("Settings: Memory", () => {
       expect(box.getAttribute("aria-label")).toBe("Search: chat + agents + sessions. Send Search's chat, agent conversations and their terminal sessions to Sparkle");
       expect(el.textContent).toContain("including your agents' conversations, tickets and reports, and their terminal sessions");
       expect(el.textContent).toContain("and their terminal sessions, only when someone opens Memory.");
+      expect(el.textContent).toContain("Words that look like keys or tokens are hidden before any of it is kept or sent.");
       box.checked = true;
       box.dispatchEvent(new Event("change"));
       await flush();

@@ -498,8 +498,8 @@ function agentsAsk(p: Project, m: MemoryState | "loading"): HTMLElement | null {
   if (m === "loading" || m.state !== "ready" || !(m.ask_agents || m.ask_transcripts)) return null;
   const failed = allowErrors.get(p.id);
   const [words, label] = m.ask_agents
-    ? ["Memory can now also send the conversations your agents have with each other to Sparkle: their requests, final replies, tickets and reports, and their terminal sessions. Until you allow it, Memory sends this project's chat as before, without those.", "Send agent conversations too"]
-    : ["Memory can now also send your agents' terminal sessions to Sparkle. Until you allow it, Memory sends this project's chat and agent conversations as before, without those.", "Send terminal sessions too"];
+    ? ["Memory can now also send the conversations your agents have with each other to Sparkle: their requests, final replies, tickets and reports, and their terminal sessions, with words that look like keys or tokens hidden first. Until you allow it, Memory sends this project's chat as before, without those.", "Send agent conversations too"]
+    : ["Memory can now also send your agents' terminal sessions to Sparkle, with words that look like keys or tokens hidden first. Until you allow it, Memory sends this project's chat and agent conversations as before, without those.", "Send terminal sessions too"];
   return h("div", { class: "mem-notice", role: "group", "aria-label": "Agent conversations" },
     h("span", {}, words),
     failed ? h("span", { role: "alert" }, failed) : null,
