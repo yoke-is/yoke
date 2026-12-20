@@ -158,24 +158,18 @@ pub fn due(dir: &Path, project: &str, now: u64) -> bool {
     }
 }
 
-/// A line at least this long that is the screen's widest may be one the terminal wrapped.
-const MIN_WRAP: usize = 40;
 /// After a line that already ends in a key, the next line's first word is taken as the rest of
 /// it only from this long.
 const MIN_REST: usize = 8;
 
-/// Each line redacted, and a key the terminal wrapped onto the next line too: where a line that
-/// fills the screen's width ends in a word that, with the next line's first word, looks like a
-/// secret, both parts go.
+/// Each line redacted, and a key the terminal wrapped onto the next line too: where a line ends
+/// in a word that, with the next line's first word, looks like a secret, both parts go. Which
+/// lines the terminal wrapped can't be told once indents are trimmed, so every pair is tried.
 fn redacted(lines: Vec<String>) -> Vec<String> {
     let word = |c: char| c.is_ascii_alphanumeric() || "_+/=-".contains(c);
-    let width = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
     let mut out: Vec<String> = lines.iter().map(|l| crate::secrets::redact(l)).collect();
     for i in 1..lines.len() {
         let (a, b) = (&lines[i - 1], &lines[i]);
-        if width < MIN_WRAP || a.chars().count() < width {
-            continue;
-        }
         let tail = &a[a.trim_end_matches(word).len()..];
         let head = &b[..b.len() - b.trim_start_matches(word).len()];
         if tail.is_empty() || head.is_empty() {
@@ -429,22 +423,21 @@ mod tests {
                 m.to_string()
             ]
         );
-        // A line that doesn't fill the screen wasn't wrapped: the next line's word stays.
+        // After a line that is a key on its own, the next line's short word stays.
         let out = redacted(lines(&[
             "a line that is wider than the others on this screen",
             "ghp_abcdefghijklmnopqrstuvwxyz",
             "ok",
         ]));
         assert_eq!(out[2], "ok");
-        // The widest line ends in a key: the next line's short word is left.
+        // A line that ends in a key: the next line's short word is left.
         let out = redacted(lines(&[
             "the deploy key here is ghp_abcdefghijklmnopqrstuvwxyz",
             "ok",
         ]));
         assert_eq!(out[1], "ok");
-        // A full-width one-word line that is a key only with each neighbour: the earlier pair
-        // already rewrote it, and the later one leaves it alone instead of cutting at a stale
-        // offset.
+        // A one-word line that is a key only with each neighbour: the earlier pair already
+        // rewrote it, and the later one leaves it alone instead of cutting at a stale offset.
         let out = redacted(vec![
             format!("{}ghp_ab", "x ".repeat(19)),
             "abcd".repeat(11),
@@ -456,12 +449,36 @@ mod tests {
             "{out:?}"
         );
         assert_eq!(out[1], crate::secrets::MARKER);
-        // A full-width line that is one word, between two others: no offset goes wrong.
+        // A line that is one word, between two others: no offset goes wrong.
         let long = "ghp_".to_string() + &"a1".repeat(30);
         let out = redacted(vec![long.clone(), long.clone(), "tail".into()]);
         assert!(out.iter().all(|l| !l.contains("a1a1")), "{out:?}");
         // Ordinary words split across lines are left alone.
         assert_eq!(redacted(lines(&["cargo", "test"])), ["cargo", "test"]);
+    }
+
+    #[test]
+    fn a_key_wrapped_inside_indented_output_is_redacted_beside_a_wider_line() {
+        let d = tempfile::tempdir().unwrap();
+        let key = ["b4Rk9TqZ2wLmX7vNcP3s", "YhG8jD5fKa1eU6oVi0Bz"].concat();
+        assert_eq!(key.len(), 40);
+        assert_ne!(crate::secrets::redact(&key), key, "the whole key is one");
+        let (first, rest) = key.split_at(20);
+        let screen = vec![(
+            "eng1".to_string(),
+            vec![
+                format!("● {}", "y".repeat(78)),
+                format!("  ⎿  aws_secret_access_key = {first}"),
+                format!("     {rest}"),
+                "● done".to_string(),
+            ],
+        )];
+        capture(d.path(), "P", screen, 1).unwrap();
+        let raw = std::fs::read_to_string(path(d.path(), "P")).unwrap();
+        assert!(
+            !raw.contains(first) && !raw.contains(rest),
+            "neither half is kept: {raw}"
+        );
     }
 
     #[test]
@@ -542,9 +559,10 @@ mod tests {
         assert_eq!(
             texts,
             [
+                // `KEY=` with the next line's key looks like one key, so it is hidden too.
                 format!(
-                    "(terminal session)\n{wide}\n$ export KEY=\n{}\nok",
-                    crate::secrets::MARKER
+                    "(terminal session)\n{wide}\n$ export {m}\n{m}\nok",
+                    m = crate::secrets::MARKER
                 ),
                 "(terminal session)\n$ cargo test\npassed".to_string()
             ]

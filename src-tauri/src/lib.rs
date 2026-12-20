@@ -5528,7 +5528,8 @@ async fn memory_read(
             auth::while_user(&who, change).map_err(|e| e.to_string())
         };
         let now = chat::now_ms();
-        let events = memory_events(&config, &id, events, &dir, now, &hold, || {
+        let allowed = || b.config().sparkle_transcripts_allowed(&id);
+        let events = memory_events(&id, events, &dir, now, &hold, &allowed, || {
             screens_of(b, &p, now, &|| stop.is_stopped())
         });
         let ask_transcripts = config.sparkle_transcripts_pending(&id);
@@ -5586,19 +5587,20 @@ async fn memory_read(
 }
 
 /// The events Memory reads for `id`: `events`, plus the agents' terminal sessions only when its
-/// host allowed them (`sparkle_transcripts_allowed`). Only then, and at most once a minute
-/// (`transcripts::due`), are the screens read (`screens`) and taken into the transcript log,
-/// while `hold` keeps the signed-in person steady; the log's chunks are added in time order.
+/// host allowed them (`allowed`, read from the live config as `sparkle_transcripts_allowed`).
+/// Only then, and at most once a minute (`transcripts::due`), are the screens read (`screens`)
+/// and taken into the transcript log, while `hold` keeps the signed-in person steady and only if
+/// `allowed` still says so then; the log's chunks are added in time order.
 fn memory_events(
-    config: &store::Config,
     id: &str,
     mut events: Vec<chat::Event>,
     dir: &std::path::Path,
     now: u64,
     hold: sparkle::Holder,
+    allowed: &dyn Fn() -> bool,
     screens: impl FnOnce() -> Result<Vec<(String, Vec<String>)>, String>,
 ) -> Vec<chat::Event> {
-    if !config.sparkle_transcripts_allowed(id) {
+    if !allowed() {
         return events;
     }
     if transcripts::due(dir, id, now) {
@@ -5610,6 +5612,10 @@ fn memory_events(
         let mut read = Some(read);
         let kept = hold(&mut || {
             let screens = read.take().unwrap_or_default();
+            // An untick during the read already deleted the log; it isn't written again.
+            if !allowed() {
+                return Ok(());
+            }
             transcripts::capture(dir, id, screens, now).map_err(|e| e.to_string())
         });
         if let Some(e) = failed.or(kept.err()) {
@@ -9232,10 +9238,18 @@ mod tests {
             unwatched: false,
         }];
         let read = std::cell::Cell::new(false);
-        let events = super::memory_events(config, "p1", chat, dir, now, &|change| change(), || {
-            read.set(true);
-            Ok(vec![("eng1".into(), screen.to_vec())])
-        });
+        let events = super::memory_events(
+            "p1",
+            chat,
+            dir,
+            now,
+            &|change| change(),
+            &|| config.sparkle_transcripts_allowed("p1"),
+            || {
+                read.set(true);
+                Ok(vec![("eng1".into(), screen.to_vec())])
+            },
+        );
         let api = RecordingSparkle::default();
         super::memory_read_in(
             &api,
@@ -9270,10 +9284,18 @@ mod tests {
         config.set_sparkle("p1", true);
         let tries = std::cell::Cell::new(0);
         let read = |now| {
-            super::memory_events(&config, "p1", Vec::new(), d.path(), now, &|c| c(), || {
-                tries.set(tries.get() + 1);
-                Err("ssh: timed out".into())
-            })
+            super::memory_events(
+                "p1",
+                Vec::new(),
+                d.path(),
+                now,
+                &|c| c(),
+                &|| config.sparkle_transcripts_allowed("p1"),
+                || {
+                    tries.set(tries.get() + 1);
+                    Err("ssh: timed out".into())
+                },
+            )
         };
         read(1_000);
         read(30_000);
@@ -9283,16 +9305,43 @@ mod tests {
     }
 
     #[test]
+    fn a_project_unticked_while_its_screens_are_read_keeps_no_session_log() {
+        let d = tempfile::tempdir().unwrap();
+        let ticked = std::cell::Cell::new(true);
+        let still = || ticked.get();
+        let events =
+            super::memory_events("p1", Vec::new(), d.path(), 1_000, &|c| c(), &still, || {
+                // The host unticks the project, which deletes the log, mid-read.
+                ticked.set(false);
+                crate::transcripts::forget(d.path(), "p1");
+                Ok(vec![("eng1".into(), vec!["$ cargo test".into()])])
+            });
+        assert!(events.is_empty(), "{events:?}");
+        assert!(
+            !d.path().join("memory/transcripts-p1.json").exists(),
+            "the deleted log isn't written again"
+        );
+    }
+
+    #[test]
     fn no_screen_is_read_while_the_session_log_cant_be_read() {
         let d = tempfile::tempdir().unwrap();
         let mut config = crate::store::Config::default();
         config.set_sparkle("p1", true);
         std::fs::create_dir_all(d.path().join("memory/transcripts-p1.json")).unwrap();
         let read = std::cell::Cell::new(false);
-        super::memory_events(&config, "p1", Vec::new(), d.path(), 1_000, &|c| c(), || {
-            read.set(true);
-            Ok(Vec::new())
-        });
+        super::memory_events(
+            "p1",
+            Vec::new(),
+            d.path(),
+            1_000,
+            &|c| c(),
+            &|| config.sparkle_transcripts_allowed("p1"),
+            || {
+                read.set(true);
+                Ok(Vec::new())
+            },
+        );
         assert!(
             !read.get(),
             "no kitchen status or peek while the log can't be kept"
