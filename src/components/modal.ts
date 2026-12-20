@@ -1,7 +1,8 @@
 // What every full-window overlay needs to be modal: the dialog role, aria-modal (which the
 // command palette and shortcuts check before opening over it), Tab and Shift-Tab kept inside,
 // Escape, and focus given back on close. Only the overlay on top answers keys, so a native
-// <dialog> opened above it (a confirm) keeps its own Tab and Escape.
+// <dialog> opened above it (a confirm) keeps its own Tab and Escape. 'On top' is the last modal
+// overlay in the page, so an overlay is appended to the end of <body> when it opens.
 
 const FOCUSABLE = 'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
 
@@ -25,7 +26,7 @@ export function modal(el: HTMLElement, o: { escape?: () => void; from?: HTMLElem
       o.escape();
     } else if (e.key === "Tab") {
       const stops = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-        (s) => !(s as HTMLButtonElement).disabled && !s.closest("[hidden], [inert]"),
+        (s) => s.tabIndex >= 0 && !s.matches(":disabled") && !s.closest("[hidden], [inert], fieldset[disabled]"),
       );
       if (!stops.length) return;
       e.preventDefault();
@@ -41,6 +42,7 @@ export function modal(el: HTMLElement, o: { escape?: () => void; from?: HTMLElem
     released = true;
     document.removeEventListener("keydown", key, true);
     el.removeAttribute("aria-modal");
+    el.removeAttribute("role");
     if (refocus && o.from?.isConnected) o.from.focus();
   };
 }

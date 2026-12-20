@@ -10,7 +10,8 @@ const tab = (shiftKey = false) => {
 
 function overlay() {
   const el = document.createElement("div");
-  el.innerHTML = '<button id="a">A</button><button id="b" disabled>B</button><div hidden><button id="c">C</button></div><div tabindex="0" id="d"></div>';
+  el.innerHTML = '<button id="a">A</button><button id="b" disabled>B</button><div hidden><button id="c">C</button></div>' +
+    '<button id="e" tabindex="-1">E</button><fieldset disabled><button id="f">F</button></fieldset><div tabindex="0" id="d"></div>';
   document.body.append(el);
   return el;
 }
@@ -18,7 +19,7 @@ function overlay() {
 afterEach(() => document.body.replaceChildren());
 
 describe("modal", () => {
-  it("marks the overlay modal and keeps Tab and Shift-Tab inside it, past disabled and hidden controls", () => {
+  it("marks the overlay modal and keeps Tab and Shift-Tab inside it, past disabled, hidden and untabbable controls", () => {
     const el = overlay();
     const release = modal(el);
     expect(el.getAttribute("role")).toBe("dialog");
@@ -32,6 +33,7 @@ describe("modal", () => {
     expect(document.activeElement?.id).toBe("d");
     release();
     expect(el.hasAttribute("aria-modal")).toBe(false);
+    expect(el.hasAttribute("role")).toBe(false);
     expect(tab().defaultPrevented).toBe(false);
   });
 
