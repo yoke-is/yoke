@@ -22,6 +22,7 @@ base=$(git rev-parse "$base^{commit}"); main_sha=$(git rev-parse "$main^{commit}
 # Git names conflicted files from the top of the checkout, so work from there.
 cd "$(git rev-parse --show-toplevel)"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "stack-merge: commit or set aside your changes first"; exit 2; }
+start=$(git rev-parse HEAD)
 # Changed lines only: blob ids and line numbers differ between the two diffs even when the work is the same.
 keep="grep -v -e '^index ' -e '^@@'"
 changes() { git diff -U0 "$1" "$2" | eval "$keep"; }
@@ -76,18 +77,22 @@ else
     exit 1
   fi
   git commit -q --no-edit
+  hooked=1
+fi
+
+# A merge commit made by git merge itself ran no post-commit hook, so roborev has no job for it.
+if [ "$(git rev-parse HEAD)" != "$start" ] && [ -z "${hooked:-}" ] && git rev-parse -q --verify HEAD^2 >/dev/null; then
+  if out=$("$roborev" review --quiet HEAD 2>&1); then
+    echo "stack-merge: asked roborev to review the merge commit $(git rev-parse --short HEAD)"
+  else
+    echo "stack-merge: couldn't ask roborev to review the merge commit ($(printf '%s\n' "$out" | tail -1)); run roborev review --quiet HEAD before asking for a review"
+  fi
 fi
 
 # Your work is what you changed on top of the base PR; after the merge, main plus that same work.
 if [ "$(changes "$main_sha" HEAD)" = "$(changes "$base" "$mine")" ]; then
   echo "stack-merge: checked, the diff against $main equals the diff against the base PR's head"
   echo "$build"
-  # git merge runs no post-commit hook, so roborev never hears of a merge commit unless asked.
-  if "$roborev" review --quiet HEAD >/dev/null 2>&1; then
-    echo "stack-merge: asked roborev to review the merge commit $(git rev-parse --short HEAD)"
-  else
-    echo "stack-merge: couldn't ask roborev to review the merge commit; run roborev review --quiet HEAD before asking for a review"
-  fi
 else
   echo "stack-merge: the diff against $main differs from the diff against the base PR's head; compare:"
   echo "  $(compare "$mine")"
