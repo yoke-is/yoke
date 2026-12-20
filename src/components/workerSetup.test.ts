@@ -456,6 +456,14 @@ describe('a Mac Yoke has never reached', () => {
   expect(app.call.mock.calls[1][1].target.folder).toBe('/Users/fake/Projects');
   expect(app.contact.mock.calls.filter(c=>c[0]==='worker_contact').length).toBe(1);
  });
+ it("refuses a Mac whose key changed before making ~/Projects there", async () => {
+  const view=await form();
+  view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value='';
+  app.contact.mockResolvedValueOnce({...ready,step:'changed'});
+  click(view,'Check this Mac');await flush();
+  expect(view.textContent).toContain("won't connect until you check why");
+  expect(app.call).not.toHaveBeenCalled();
+ });
  it('asks an unreachable Mac again on the next check', async () => {
   const view=await form();
   app.contact.mockResolvedValueOnce({...ready,step:'unreachable'});
