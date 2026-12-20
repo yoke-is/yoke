@@ -296,6 +296,53 @@ describe("accountsSection", () => {
     await vi.waitFor(() => expect(el.querySelector(".notice")?.textContent).toBe("Kept Personal Max."));
   });
 
+  it("lists this Mac's login once when it is signed in to a saved account", async () => {
+    const list: AccountView[] = [
+      { ...base, same_login_as: "Personal" },
+      { ...base, id: "p", label: "Personal", dir: "/a/p", mac_login: true },
+      { ...base, id: "w", label: "Work", dir: "/a/w", email: "w@x.com" },
+    ];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(2));
+    expect([...el.querySelectorAll<HTMLElement>(".account")].map((a) => a.dataset.id)).toEqual(["p", "w"]);
+    expect(el.querySelector('.account[data-id="p"] .mac-login')?.textContent).toBe("This Mac's own Claude login is signed in to this account too.");
+    expect(el.querySelector('.account[data-id="w"] .mac-login')).toBeNull();
+  });
+
+  it("keeps this Mac's working login on its own card beside a saved account that reads signed out", async () => {
+    const list: AccountView[] = [
+      { ...base, same_login_as: "Personal", sign_in: "in" },
+      { ...base, id: "p", label: "Personal", dir: "/a/p", mac_login: true, sign_in: "out", logged_in: false },
+    ];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(2));
+    expect(el.querySelector(".mac-login")).toBeNull();
+  });
+
+  it("names a renamed Mac login on the card it is folded into", async () => {
+    const list: AccountView[] = [
+      { ...base, label: "Studio", same_login_as: "Personal" },
+      { ...base, id: "p", label: "Personal", dir: "/a/p", mac_login: true },
+    ];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(1));
+    expect(el.querySelector(".mac-login")?.textContent).toBe("This Mac's own Claude login (Studio) is signed in to this account too.");
+  });
+
+  it("keeps this Mac's login on its own card while its sign-in reads signed out", async () => {
+    const list: AccountView[] = [
+      { ...base, same_login_as: "Personal", sign_in: "out", logged_in: false },
+      { ...base, id: "p", label: "Personal", dir: "/a/p", mac_login: true },
+    ];
+    const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;
+    const el = accountsSection(call, () => 1_000_000);
+    await vi.waitFor(() => expect(el.querySelectorAll(".account").length).toBe(2));
+    expect(el.querySelector(".mac-login"), "no claim that the signed-out login is on Personal").toBeNull();
+  });
+
   it("draws an empty meter, not a sentence, for an account with no reading yet", async () => {
     const list: AccountView[] = [{ ...base, id: "codex-default", provider: "codex", label: "This Mac's Codex login", meter: null }];
     const call = vi.fn(async (cmd: string) => (cmd === "accounts_list" ? list : undefined)) as never;

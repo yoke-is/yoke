@@ -2265,6 +2265,30 @@ fn survivor(home: &Path, script: &str) -> i32 {
 }
 
 #[test]
+fn an_agent_saved_under_an_earlier_boot_is_ended_and_its_stop_ends_nothing() {
+    use super::agents::{self, Agents, Life, Outcome};
+    assert!(
+        super::tree::boot_id().is_some(),
+        "this machine's boot id can't be read"
+    );
+    let home = tempfile::tempdir().unwrap();
+    // After a reboot, a new session that got the agent's pid, whose leader is still there.
+    let pid = survivor(home.path(), "sleep 60\n");
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    saved["a1"]["boot"] = json!("an-earlier-boot");
+    fs::write(&file, saved.to_string()).unwrap();
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    assert_eq!(after.list()[0].life, Life::Exited);
+    assert!(after.running().is_empty());
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    assert_eq!((outcome, ended), (Outcome::AlreadyFinished, true));
+    let alive = super::tree::running(pid);
+    unsafe { libc::kill(-pid, libc::SIGKILL) };
+    assert!(alive, "Stop ended a session from another boot");
+}
+
+#[test]
 fn an_agent_from_before_a_restart_is_running_until_it_ends() {
     use super::agents::{self, Agents, Life, Outcome};
     let home = tempfile::tempdir().unwrap();
@@ -2391,6 +2415,76 @@ fn stop_ends_what_was_started_for_an_agent_but_not_the_process_given_its_pid_sin
 }
 
 #[test]
+fn an_agent_from_an_earlier_boot_is_still_told_and_stopped_by_its_tag() {
+    use super::agents::{self, Agents, Life};
+    use std::os::unix::process::CommandExt;
+    assert!(
+        super::tree::boot_id().is_some(),
+        "this machine's boot id can't be read"
+    );
+    let home = tempfile::tempdir().unwrap();
+    // The pid and its start match: only the boot says the session isn't the agent's.
+    let pid = survivor(home.path(), "sleep 60\n");
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let mut a = saved["a1"].take();
+    a["boot"] = json!("an-earlier-boot");
+    a["id"] = json!("t-earlier-boot-tagged");
+    // A tag of its own spawn, not the bare id.
+    a["tag"] = json!("t-earlier-boot-tagged.t2");
+    saved = json!({"t-earlier-boot-tagged": a});
+    fs::write(&file, saved.to_string()).unwrap();
+    // Something that left its session, started with `tag`.
+    let spawn_tagged = |tag: &str| {
+        let mut cmd = std::process::Command::new(own_sleep(home.path()));
+        cmd.arg("60").env(super::tree::AGENT_VAR, tag);
+        // SAFETY: setsid is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            })
+        };
+        let child = cmd.spawn().unwrap();
+        let p = child.id() as i32;
+        let until = Instant::now() + Duration::from_secs(10);
+        while super::tree::tag_of(p).is_none() {
+            assert!(
+                Instant::now() < until,
+                "the tagged sleep never showed its YOKE_AGENT"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (child, p)
+    };
+    // Another spawn of an agent with the same id, here or on another node.
+    let (mut bare, bare_pid) = spawn_tagged("t-earlier-boot-tagged");
+    let (mut tagged, theirs) = spawn_tagged("t-earlier-boot-tagged.t2");
+
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    let life = after.list()[0].life.clone();
+    let (_, ended) = agents::stop(
+        after.get("t-earlier-boot-tagged"),
+        Duration::from_millis(500),
+    );
+    let (other, started_for_it, bare_left) = (
+        super::tree::running(pid),
+        super::tree::running(theirs),
+        super::tree::running(bare_pid),
+    );
+    super::tree::end(pid, None, Duration::ZERO);
+    for c in [&mut tagged, &mut bare] {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    assert_eq!(life, Life::Running, "a tagged process still counts");
+    assert!(ended);
+    assert!(!started_for_it, "Stop left a process started for the agent");
+    assert!(bare_left, "Stop ended a process with only the bare id");
+    assert!(other, "Stop ended a session from another boot");
+}
+
+#[test]
 fn an_agent_stopped_while_it_starts_is_ended_once_spawned() {
     let home = tempfile::tempdir().unwrap();
     let n = agent_node(home.path());
@@ -2506,6 +2600,7 @@ fn an_agent(id: &str) -> Agent {
         pid: None,
         tag: None,
         started: None,
+        boot: None,
         code: None,
         at: 0,
     }
@@ -2617,4 +2712,17 @@ fn a_roster_that_doesnt_read_is_kept_aside_not_saved_over() {
         .collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(fs::read_to_string(dir.join(&kept[0])).unwrap(), "{not json");
+}
+
+#[test]
+fn an_agent_whose_escaped_process_still_runs_may_still_run() {
+    let agent: super::agents::Agent = serde_json::from_value(json!({
+        "id": "a-escaped", "name": "n", "project": "p", "folder": "/f", "runtime": "claude",
+        "life": "running", "pid": 999_990, "at": 0,
+    }))
+    .unwrap();
+    // Its session is gone; one process started for it, in a session of its own, still runs.
+    let escaped = super::tree::Proc::tagged(999_991, 1, 999_991, 0, Some("a-escaped"));
+    assert!(agent.may_run(std::slice::from_ref(&escaped)));
+    assert!(!agent.may_run(&[]));
 }
