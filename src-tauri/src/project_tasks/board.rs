@@ -82,15 +82,17 @@ pub fn label(server: &dyn Server, id: &str, label: &str, on: bool) -> Result<(),
 /// `from`; says whether it did. A task the server no longer has isn't handed over.
 pub fn hand_over(server: &dyn Server, id: &str, from: &str, to: &str) -> Result<bool, String> {
     let handed = std::cell::Cell::new(false);
-    let changed = change(server, id, |task| {
+    let changed = change_or_refusal(server, id, |task| {
         handed.set(
             task["assignee"] == from && task["status"] != "closed" && task["issue_type"] != "epic",
         );
         handed.get().then(|| json!({ "assignee": to }))
     });
     match changed {
-        Err(e) if e == NO_TASK => Ok(false),
-        done => done.map(|()| handed.get()),
+        Err(Some(r)) if r.code.as_deref() == Some("no_task") => Ok(false),
+        Err(Some(r)) => Err(words(r)),
+        Err(None) => Err(KEPT_CHANGING.into()),
+        Ok(()) => Ok(handed.get()),
     }
 }
 
@@ -131,18 +133,30 @@ fn change(
     id: &str,
     next: impl Fn(&Value) -> Option<Value>,
 ) -> Result<(), String> {
+    change_or_refusal(server, id, next).map_err(|r| r.map_or(KEPT_CHANGING.into(), words))
+}
+
+const KEPT_CHANGING: &str =
+    "Someone else kept changing this task at the same time. Try again in a moment.";
+
+/// [`change`], failing with the server's refusal, or none when someone else kept changing the task.
+fn change_or_refusal(
+    server: &dyn Server,
+    id: &str,
+    next: impl Fn(&Value) -> Option<Value>,
+) -> Result<(), Option<Refusal>> {
     for _ in 0..TRIES {
-        let task = server.ask("GET", &path(id), None).map_err(words)?["task"].take();
+        let task = server.ask("GET", &path(id), None).map_err(Some)?["task"].take();
         let Some(mut body) = next(&task) else {
             return Ok(());
         };
         body["if_seq"] = task["seq"].clone();
         match server.ask("PATCH", &path(id), Some(body)) {
             Err(r) if r.code.as_deref() == Some("changed") => continue,
-            done => return done.map(drop).map_err(words),
+            done => return done.map(drop).map_err(Some),
         }
     }
-    Err("Someone else kept changing this task at the same time. Try again in a moment.".into())
+    Err(None)
 }
 
 fn labels(task: &Value) -> Vec<String> {
@@ -154,8 +168,6 @@ fn labels(task: &Value) -> Vec<String> {
         .collect()
 }
 
-const NO_TASK: &str = "The project server has no such task.";
-
 /// What to tell the person about a write the server didn't take. A refusal that names no code is
 /// Yoke's own words (the server couldn't be reached, or there was no sign-in to send); a code is
 /// the relay's, so each one gets words here and none reaches the person as it is.
@@ -166,7 +178,7 @@ pub(crate) fn words(r: Refusal) -> String {
     match code {
         "tasks_not_here" => "This project's tasks aren't on its server yet.",
         "viewer" => "Viewers can't change this project's tasks.",
-        "no_task" => NO_TASK,
+        "no_task" => "The project server has no such task.",
         "unauthorized" => "Yoke's sign-in has ended. Sign in again, then try once more.",
         "not_member" => "You're no longer in this project on its server.",
         "host_only" | "owner_only" => "Only the project's owner can change that.",
