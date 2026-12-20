@@ -18,12 +18,6 @@ pub struct Live {
     pub stop: Arc<Stop>,
 }
 
-fn home() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
-}
-
 fn failed(message: &str) -> BridgeError {
     BridgeError::Refused(message.to_string())
 }
@@ -98,12 +92,13 @@ impl Link for Live {
             .ok_or_else(|| failed("Yoke couldn't read that Mac's SSH key."))
     }
 
-    fn known(&self, name: &str) -> Result<bool> {
-        known_in(&self.known_hosts(), name)
-    }
-
-    fn known_hosts(&self) -> PathBuf {
-        home().join(".ssh/known_hosts")
+    fn known(&self, name: &str, files: &[PathBuf]) -> Result<bool> {
+        for file in files {
+            if known_in(file, name)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn log(&self) -> PathBuf {
@@ -133,13 +128,22 @@ fn known_in(file: &Path, name: &str) -> Result<bool> {
     Ok(out.success() && !out.stdout.trim().is_empty())
 }
 
-/// Host name, port and host key alias from `ssh -G` output.
+/// Host name, port, host key alias and known_hosts files from `ssh -G` output, which prints
+/// those paths with `~` already expanded.
 fn parse_target(config: &str) -> Option<Target> {
     let value = |key: &str| {
         config.lines().find_map(|l| {
             let (k, v) = l.split_once(' ')?;
             (k == key).then(|| v.trim().to_string())
         })
+    };
+    let files = |key: &str| -> Vec<PathBuf> {
+        value(key)
+            .unwrap_or_default()
+            .split_whitespace()
+            .filter(|f| *f != "none")
+            .map(PathBuf::from)
+            .collect()
     };
     let host = value("hostname").filter(|h| !h.is_empty() && !h.starts_with('-'))?;
     Some(Target {
@@ -149,6 +153,8 @@ fn parse_target(config: &str) -> Option<Target> {
         proxied: ["proxyjump", "proxycommand"]
             .iter()
             .any(|k| value(k).is_some_and(|v| v != "none")),
+        user_files: files("userknownhostsfile"),
+        global_files: files("globalknownhostsfile"),
     })
 }
 
@@ -205,6 +211,16 @@ mod tests {
         assert_eq!(parse_target("hostname -oProxyCommand=x\n"), None);
         let t = parse_target("hostname mini.local\n").unwrap();
         assert_eq!((t.port, t.alias, t.proxied), (22, None, false));
+        let t = parse_target(
+            "hostname m\nuserknownhostsfile /u/a /u/b\nglobalknownhostsfile /etc/ssh/k\n",
+        )
+        .unwrap();
+        assert_eq!(t.user_files, [PathBuf::from("/u/a"), PathBuf::from("/u/b")]);
+        assert_eq!(t.global_files, [PathBuf::from("/etc/ssh/k")]);
+        assert!(parse_target("hostname m\nuserknownhostsfile none\n")
+            .unwrap()
+            .user_files
+            .is_empty());
         assert!(
             parse_target("hostname mini.local\nproxyjump gate\n")
                 .unwrap()
