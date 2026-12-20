@@ -438,12 +438,13 @@ pub(crate) const PULL_SKIPS: &str =
 /// work order. It needs jq, as the work order itself does.
 /// A claim is atomic only in this Mac's tracker, so it pulls the tracker just before choosing
 /// and pushes the claim before queuing it. When another Mac claimed the same task in between,
-/// the push is refused and the pull after it conflicts on the task's row. The cook then reverts
-/// its own claim commit (only that one, found by bd's commit message in what this Mac hasn't
-/// pushed, so other agents' writes here stay), pulls, and when the task now names someone else
-/// takes the next one. Once its claim is reverted it never queues that task or claims it
-/// again, whoever the tracker now names: a free one is left to the next claim. Without `dolt`,
-/// or a commit to revert, it queues the task as before and says the claim isn't sent yet.
+/// the push is refused and the pull after it conflicts on the task's row. The cook then reads
+/// the task's owner on the shared tracker itself (a fetch and a read `AS OF 'origin/main'`,
+/// which changes nothing here). Only when that names someone else does it give the task up:
+/// it reverts its own claim commit (only that one, found by bd's commit message in what this
+/// Mac hasn't pushed, so other agents' writes here stay), syncs, and takes the next task.
+/// Anything else (no `dolt`, no answer from the remote, nobody else named) queues the task as
+/// before and says the claim isn't sent yet.
 /// Pushing before queuing means a command cut off between the two leaves a task claimed with no
 /// ticket until someone releases it; queuing first left two cooks on one task, which nothing
 /// noticed.
@@ -484,10 +485,11 @@ case $r in 0|137|143) ;; *) sleep 2; [ \"$1\" = pull ] || tracker_sync pull >/de
 case $r in 137|143) why=\"no answer in ${{t}}s\";; *) why=$(awk 'NF && !/^hint:/ {{ l = $0 }} END {{ print l }}' \"${{f:-/dev/null}}\");; esac; why=${{why:-exit $r}}; return 1; }}; \
 gave_up() {{ command -v dolt >/dev/null 2>&1 || return 1; b=$(bd where 2>/dev/null | head -n 1); \
 db=\"$b/embeddeddolt/$(jq -r '.dolt_database // empty' \"$b/metadata.json\" 2>/dev/null)\"; [ -d \"$db\" ] || return 1; \
+who=$(cd \"$db\" && dolt fetch origin >/dev/null 2>&1 && dolt sql -r csv -q \"SELECT assignee FROM issues AS OF 'origin/main' WHERE id = '$1'\" 2>/dev/null | sed -n 2p); \
+[ -n \"$who\" ] && [ \"$who\" != \"$me\" ] || return 1; \
 c=$(cd \"$db\" && dolt log --oneline origin/main..main 2>/dev/null | awk -v m=\"bd: update (auto-commit) by $me [$1]\" '{{ gsub(/\\033\\[[0-9;]*m/, \"\") }} substr($0, index($0, \" \") + 1) == m {{ print $1; exit }}'); \
-[ -n \"$c\" ] || return 1; (cd \"$db\" && dolt revert \"$c\" >/dev/null 2>&1) || return 1; \
-sync_or_why pull >/dev/null 2>&1; who=$(bd show \"$1\" --json 2>/dev/null | jq -r 'if type == \"array\" then .[0] else . end | .assignee // empty' 2>/dev/null); \
-sync_or_why push >/dev/null 2>&1; return 0; }}; \
+if [ -n \"$c\" ] && (cd \"$db\" && dolt revert \"$c\" >/dev/null 2>&1) && sync_or_why pull && sync_or_why push; then :; \
+else printf 'This Mac\\047s copy of the tracker still shows the claim on %s: run bd show %s, and release it if it still names %s.\\n' \"$1\" \"$1\" \"$me\" >&2; fi; return 0; }}; \
 sync_or_why pull || printf 'Could not pull the tracker first (%s); claiming from the copy on this Mac.\\n' \"$why\" >&2; \
 order=$({order}) || exit 2; \
 for id in $(printf '%s\\n' \"$order\" | awk '{{print $1}}'); do \
@@ -498,7 +500,7 @@ who=$(printf '%s' \"$j\" | jq -r 'if type == \"array\" then .[0] else . end | .a
 printf '%s\\n' \"$out\" >&2; exit 2; fi; \
 line=$(printf '%s\\n' \"$order\" | awk -v id=\"$id\" '$1 == id {{ sub(/^[^ ]+  P[^ ]*  /, \"\"); print id \": \" $0; exit }}'); \
 if ! sync_or_why push; then \
-if gave_up \"$id\"; then if [ -n \"$who\" ] && [ \"$who\" != \"$me\" ]; then echo \"$id went to $who first, so this takes the next task.\" >&2; else echo \"$id: another Mac changed it first, so this gave its claim back, leaves it to the next claim and takes the next task.\" >&2; fi; continue; fi; \
+if gave_up \"$id\"; then echo \"$id went to $who first, so this takes the next task.\" >&2; continue; fi; \
 printf 'Could not send the claim on yet (%s); the next tracker sync will. Another Mac may claim it until then: run bd show %s again before you open a pull request.\\n' \"$why\" \"$id\" >&2; fi; \
 if kitchen ticket \"$me\" \"$line (claimed from the work order)\"; then echo \"Claimed $id\"; exit 0; fi; \
 if bd --actor \"$me\" update \"$id\" --assignee '' --status open >&2; \
