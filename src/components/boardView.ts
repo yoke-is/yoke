@@ -9,7 +9,7 @@ import { workersOf } from "../ownerLogic";
 import { lightCounts, type Bead } from "../boardLogic";
 import { boardView as beadsBoard, stopBoard, type DetailPresentation } from "../board";
 import { openLinear } from "./dialogs";
-import { button, h } from "../dom";
+import { button, focusKeyed, h } from "../dom";
 import { taskStartReason } from "../taskStartLogic";
 import type { Project, UiError } from "../logic";
 import { accessIn, isGuestIn, onServer, roleIn } from "../role";
@@ -124,7 +124,7 @@ export function syncButton(p: Project) {
     document.body.append(dialog);
     dialog.showModal();
   };
-  const b = button(syncing.has(p.id) ? "Syncing…" : label, start, "btn");
+  const b = focusKeyed(button(syncing.has(p.id) ? "Syncing…" : label, start, "btn"), `board-sync:${p.id}`);
   b.disabled = syncing.has(p.id);
   return b;
 }
@@ -140,7 +140,10 @@ const answers = copyAnswers();
 function copyRef(p: Project, ref: CopyRef): HTMLElement | string {
   const isMemory = !!ref.either && savedMemory(p.id, ref.id)?.key === ref.id;
   const kind = refKind(ref, !!chat.beadMarks.get(p.id)?.has(ref.id), isMemory);
-  return kind === "task" ? beadChip(ref.id, p.id) : kind === "memory" ? memoryChip(ref.id, p.id) : ref.id;
+  if (kind === "unknown") return ref.id;
+  const pill = kind === "task" ? beadChip(ref.id, p.id) : memoryChip(ref.id, p.id);
+  focusKeyed(pill.querySelector<HTMLElement>(".pill-open") ?? pill, `bd-copy:${p.id}:${ref.id}`);
+  return pill;
 }
 
 /** What the host should know about this Mac's bd copy of a moved project. Opening the Board brings
@@ -166,14 +169,14 @@ function copyNote(p: Project): HTMLElement | null {
   if (!lines.length) return null;
   const shown = copy?.put_back ?? [];
   const seen = shown.length
-    ? button("Got it", async () => {
+    ? focusKeyed(button("Got it", async () => {
         try {
           copies.set(p.id, await answers.seen(p.id, call<BdCopy>("bd_mirror_seen", { id: p.id, ids: shown })));
         } catch (e) {
           showNotice((e as UiError).message);
         }
         render();
-      }, "btn bd-copy-seen")
+      }, "btn bd-copy-seen"), `bd-copy-seen:${p.id}`)
     : null;
   return h("div", { class: "notice bd-copy" }, ...lines.map((l) => h("p", {}, ...l.map((part) => (typeof part === "string" ? part : copyRef(p, part))))), seen);
 }
@@ -186,6 +189,6 @@ export function boardView(p: Project): HTMLElement {
   const linear = p.task_tracker === "linear";
   const tracker = isGuestIn(p.id) ? null :
     h("div", { class: "board-tracker" }, linear ? "Tasks in Linear" : p.task_tracker === "postgres" ? "Tasks in Postgres" : "Tasks in Beads",
-      p.task_tracker === "postgres" ? null : button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"), syncButton(p));
+      p.task_tracker === "postgres" ? null : focusKeyed(button(linear ? "Manage Linear" : "Connect Linear", () => openLinear(p.id), "link"), `board-linear:${p.id}`), syncButton(p));
   return h("main", { class: "board" }, problem ? unreachableBanner(p, problem) : null, noticeLine(), reviewLine(), note, copyNote(p), tracker, content(p));
 }
