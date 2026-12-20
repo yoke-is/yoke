@@ -2447,7 +2447,7 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     let r = c.ask(
         "a1",
         "agent.start",
-        json!({"name": "a1", "project": project, "folder": work, "prompt": "work"}),
+        json!({"name": "a1", "project": project, "folder": work, "prompt": "work", "autonomy": "teammate"}),
     );
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     let pids: Vec<i32> = ["root.pid", "bg.pid"]
@@ -2466,7 +2466,7 @@ fn agent_output_goes_on_the_data_connection_and_a_transfer_there_holds_up_no_sto
     fs::create_dir_all(local.parent().unwrap()).unwrap();
     fs::write(&local, "local only\n").unwrap();
     let start: super::agents::Start = serde_json::from_value(
-        json!({"name": "l1", "project": "p1", "folder": work, "prompt": "work"}),
+        json!({"name": "l1", "project": "p1", "folder": work, "prompt": "work", "autonomy": "teammate"}),
     )
     .unwrap();
     n.shared.lock().agents.begin("l1", &start).unwrap();
