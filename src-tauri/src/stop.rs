@@ -1067,10 +1067,6 @@ pub const REFUSED: &[(&str, &str)] = &[
         "pull_request_stage",
         "read where a pull request has shipped",
     ),
-    (
-        "set_front_desk",
-        "Choose a front desk after resuming the swarm.",
-    ),
     // Read in the background as people are drawn; until Resume they show as their initials.
     ("agent_answer", "send to an agent"),
     ("agent_hire", "hire an agent"),
@@ -1281,7 +1277,6 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "auth_set_name",
     "auth_set_photo",
     "claude_pointer_offer",
-    "front_desks",
     "has_beads",
     "kitchen_status",
     "kitchens_overview",

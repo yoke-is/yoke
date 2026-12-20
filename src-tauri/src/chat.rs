@@ -1067,7 +1067,7 @@ impl Threads {
     /// The host's message from the composer, to `cook` or the Concierge: one recipient's ticket
     /// of a message to several agents when `group_id` is given. Once it is sent, the Library keeps
     /// the sketches `sketches` names, the composer's own list of what it attached. With `intake`,
-    /// a project with a front desk routes it there unless it names another agent. `id`: the
+    /// a message naming no agent may go to an idle researcher while the lead is busy. `id`: the
     /// message's id, chosen beforehand (a new one when `None`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn send_from_host(
@@ -1359,27 +1359,16 @@ impl Threads {
         unwatched: bool,
         id: Option<String>,
     ) -> Result<Event> {
-        let desk = if intake && matches!(author.role, Role::Host | Role::Guest) {
-            bridge
-                .front_desk(to)
-                .filter(|desk| cook.is_none_or(|cook| cook == desk))
-        } else {
-            None
-        };
         // While the lead is busy, the host's message that names no agent goes to an idle
         // researcher, so they aren't left waiting behind the lead's queue. An invited person's
         // message was admitted by the lead's autonomy, so it stays with the lead.
-        let researcher = if intake && desk.is_none() && cook.is_none() && author.role == Role::Host
-        {
+        let desk = if intake && cook.is_none() && author.role == Role::Host {
             front_desk::idle_researcher(bridge, to)
         } else {
             None
         };
-        let desk = desk.or_else(|| researcher.clone());
-        let label = if let Some(researcher) = researcher.as_deref() {
+        let label = if let Some(researcher) = desk.as_deref() {
             crate::agents::cook_label(bridge, to, researcher).unwrap_or_else(|_| researcher.into())
-        } else if desk.is_some() {
-            desk_label(to)
         } else if let Some(cook) = cook {
             crate::agents::check_cook(cook)?;
             let here = bridge.status(to)?;
@@ -1422,8 +1411,8 @@ impl Threads {
             if text.trim().is_empty() {
                 return Err(BridgeError::Invalid("empty message".into()));
             }
-            front_desk::record_route(bridge, thread, to, desk, &id, researcher.is_some())?;
-            front_desk::desk_prompt(bridge, thread, to, &e, researcher.is_some())
+            front_desk::record_route(bridge, thread, to, desk, &id)?;
+            front_desk::desk_prompt(bridge, thread, to, &e)
                 .and_then(|prompt| bridge.send_desk_prompt(to, desk, &id, &prompt))
         } else {
             bridge.send_ticket_in_thread(
@@ -1454,10 +1443,10 @@ impl Threads {
                 })
             }
             Err(e) if desk.is_some() && crate::bridge::unknown_cook(&e) => {
-                // The chosen desk left the swarm; nothing was queued, so the lead takes it.
+                // The researcher left the swarm; nothing was queued, so the lead takes it.
                 front_desk::forget_route(bridge, &id);
                 // Under the same id, which its channel may already be recorded under.
-                let sent = self.send_ticket(
+                return self.send_ticket(
                     bridge,
                     thread,
                     to,
@@ -1470,25 +1459,7 @@ impl Threads {
                     false,
                     unwatched,
                     Some(id.clone()),
-                )?;
-                if researcher.is_some() {
-                    return Ok(sent);
-                }
-                let desk = desk.as_deref().unwrap_or_default();
-                let shown = crate::agents::cook_label(bridge, to, desk)
-                    .unwrap_or_else(|_| desk.to_string());
-                // The message went out: failing to record the note mustn't invite sending it twice.
-                let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-                let noted = self.load(thread).and_then(|events| {
-                    match front_desk::away_note(&events, desk, &shown) {
-                        Some(note) => self.append(thread, &[note]),
-                        None => Ok(()),
-                    }
-                });
-                if let Err(err) = noted {
-                    eprintln!("yoke: couldn't note that the front desk left: {err}");
-                }
-                return Ok(sent);
+                );
             }
             Err(e) => {
                 if desk.is_some() {
@@ -2642,14 +2613,6 @@ fn steer_line(
 /// interrupt.
 fn blocked(agent: &crate::bridge::AgentState) -> bool {
     agent.state == "blocked" || agent.blocked.is_some()
-}
-
-fn desk_label(project: &Project) -> String {
-    if project.chief.trim().is_empty() {
-        "Concierge".into()
-    } else {
-        project.chief.clone()
-    }
 }
 
 /// The file name of the note that message `id` may not have arrived.

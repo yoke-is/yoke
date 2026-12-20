@@ -606,8 +606,6 @@ const sessionMembers = new Map<string, { name: string; by: string; at: number }[
 /** Bead id → who the host chose as Accountable (Yoke keeps it, not bd): a member by id, the host by name. */
 const accountable = new Map<string, import("../src/arciPeople").ArciEntry>();
 const pickName = (e: import("../src/arciPeople").ArciEntry | undefined) => (e === undefined ? null : typeof e === "string" ? e : e.name);
-/** Project id → the agent its person's chat goes to first, as `chat/front_desk.rs` keeps it. */
-const mockFrontDesks = new Map<string, string>();
 /** Bead id → who is Consulted and Informed (Yoke keeps them, not bd). */
 const arciLists = new Map<string, import("../src/arciNotice").ArciLists>();
 const accountableLog: { bead: string; at: number; by: string; before: string | null; after: string | null; before_id?: string; after_id?: string }[] = [];
@@ -1716,12 +1714,6 @@ mockIPC(async (cmd, args) => {
       save(load().map((p) => (p.id === a.id ? { ...p, improving: Boolean(a.on) } : p)));
       return load().find((p) => p.id === a.id);
     }
-    case "front_desks":
-      return Object.fromEntries(mockFrontDesks);
-    case "set_front_desk":
-      if (typeof a.cook === "string") mockFrontDesks.set(a.id, a.cook);
-      else mockFrontDesks.delete(a.id);
-      return null;
     case "set_chief": {
       save(load().map((p) => (p.id === a.id ? { ...p, chief: a.chief.trim() || undefined } : p)));
       return find(a.id);
@@ -1910,9 +1902,7 @@ mockIPC(async (cmd, args) => {
       const context = a.context?.trim() || undefined;
       // A cook answers under its name, like the Concierge.
       const named = a.cook as string | undefined;
-      const configured = mockFrontDesks.get(a.to);
-      const desk = !a.steer && (!named || named === configured) ? configured : undefined;
-      const cook = named === "sous" ? undefined : named ?? desk;
+      const cook = named === "sous" ? undefined : named;
       const listing = remoteSample(a.to) ? remoteStatus : status;
       if (cook && !listing.agents.some((x) => x.name === cook && x.role !== "sous") && !peopleAgents.some((x) => params.has("people") && x.name === cook) && !hiredCooks.some((x) => x.swarm === swarmOf(to) && x.name === cook)) throw { kind: "invalid", message: `${cook} isn't an agent in ${to?.name} any more.` };
       // A steer is typed into the cook's session, as lib.rs's chat_send does: no ticket.
@@ -1942,7 +1932,7 @@ mockIPC(async (cmd, args) => {
         return null;
       }
       const author = guest ? { author: { id: "user_sam", name: "Sam", role: "guest" as const } } : {};
-      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}${++sentMessageCount}`, at: Date.now(), text: a.text, to: a.to, label: desk ? (to?.chief || "Concierge") : cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(!guest && a.groupId ? { group_id: a.groupId } : {}), ...author };
+      const e: ChatEvent = { type: "sent", id: `01MSG${Date.now()}${++sentMessageCount}`, at: Date.now(), text: a.text, to: a.to, label: cook ?? (to?.chief || to?.name || "?"), ...(context ? { context } : {}), ...(cook ? { cook } : {}), ...(!guest && a.groupId ? { group_id: a.groupId } : {}), ...author };
       // As preamble::with_context places it after the preamble.
       tickets.push({ to: a.to, body: context ? `${context}\n\n${a.text.trimStart()}` : a.text, ...(cook ? { cook } : {}) });
       record(a.id, e);

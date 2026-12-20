@@ -727,10 +727,6 @@ pub trait Sous {
     ) -> Result<Event, String> {
         self.send(text, None, author, message)
     }
-    /// The agent `send` goes to in place of the Concierge, when the host chose one as Front desk.
-    fn front_desk(&self) -> Option<String> {
-        None
-    }
     /// The room's thread after collecting replies.
     fn thread(&self) -> Result<Vec<Event>, String>;
     fn beads(&self) -> Result<serde_json::Value, String>;
@@ -4077,10 +4073,7 @@ impl HostRoom {
                 rule: "everyone's requests in this project".into(),
             });
         }
-        let cook = (cook.map(str::to_string))
-            .or_else(|| sous.front_desk())
-            .unwrap_or_else(|| "sous".into());
-        let cook = cook.as_str();
+        let cook = cook.unwrap_or("sous");
         let defs = match crate::risk::load(&self.store_dir) {
             Ok(d) => d,
             Err(e) => {
@@ -5207,7 +5200,7 @@ impl AppSous<'_> {
             "The host's Yoke couldn't send this message. Try again.".to_string()
         };
         let p = self.project().map_err(report_failure)?;
-        // Naming the Concierge skips the front desk and goes to the lead.
+        // Naming the Concierge goes to the lead.
         let intake = cook != Some("sous");
         let cook = cook.filter(|c| *c != "sous");
         let sent = self.threads.send_from_room(
@@ -5245,9 +5238,6 @@ impl Sous for AppSous<'_> {
         message: Option<String>,
     ) -> Result<Event, String> {
         self.send_in_room(Some("sous"), text, None, author, message)
-    }
-    fn front_desk(&self) -> Option<String> {
-        self.bridge.front_desk(&self.project().ok()?)
     }
     fn thread(&self) -> Result<Vec<Event>, String> {
         self.threads
@@ -8464,7 +8454,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_message_naming_no_agent_goes_by_the_level_of_the_front_desk_that_gets_it() {
+    fn a_message_naming_no_agent_goes_by_the_hosts_level_to_the_concierge() {
         use crate::risk::{save, Autonomy, Definitions};
         let rig = crate::bridge::tests::Rig::with_status(
             r#"{"kitchen_id":"i1","agents":[{"name":"sous","role":"sous","state":"idle"},{"name":"desk","role":"eng","state":"idle"}]}"#,
@@ -8488,7 +8478,6 @@ pub(crate) mod tests {
             ..Default::default()
         };
         save(dir, &defs).unwrap();
-        rig.bridge.set_front_desk(&p, Some("desk")).unwrap();
         let desk_at = |level, changes| {
             let setting = crate::agent_autonomy::Setting {
                 level,
@@ -8508,17 +8497,10 @@ pub(crate) mod tests {
             let calls = rig.calls().into_iter().filter(|c| c[0] == "ticket");
             calls.map(|c| c[4].clone()).collect::<Vec<_>>()
         };
+        // Another agent's stricter level doesn't hold it: the Concierge gets it, at the host's.
         desk_at(Some(Autonomy::Teammate), 0);
-        assert_eq!(ask(&mut h), Ack::Held);
-        assert!(tickets().is_empty(), "{:?}", tickets());
-        // With no level of its own it follows the host's, like any agent.
-        desk_at(None, 1);
         assert!(matches!(ask(&mut h), Ack::Sent { .. }));
-        assert_eq!(tickets(), ["desk"]);
-        // No Front desk: the Concierge gets it.
-        rig.bridge.set_front_desk(&p, None).unwrap();
-        assert!(matches!(ask(&mut h), Ack::Sent { .. }));
-        assert_eq!(tickets(), ["desk", "sous"]);
+        assert_eq!(tickets(), ["sous"]);
     }
 
     #[test]

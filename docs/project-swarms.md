@@ -12,8 +12,8 @@ The old sharing offer is removed. Automatic separation is logged with Undo, whic
 
 Stop retains prior swarm references from routing repair history for projects that still exist, so changing a folder does not hide its previous swarm.
 
-## Front desk
+## Researchers
 
-In a project’s Agents panel, choose an existing, dedicated agent under Front desk. Use Keep on that agent to keep it available while idle. New chat messages to its Concierge go to that agent. It answers quick questions and can hand work to a helper in the same project. Yoke shows who is queued for the request after the swarm confirms the handoff. The helper's final answer appears under the original message with the helper's name. The Front desk's receipt stays with it.
+While a project's lead is busy, a message from you that names no agent goes to an idle agent with the researcher role in that project, one not given a message in the last minute. It answers the message itself, and Yoke tells the lead who answered. An invited person's message stays with the lead. Reports, reply checks, work-order sweeps and lead timers stay with the lead.
 
-Reports, reply checks, work-order sweeps and lead timers keep their operations route. Choose Project lead in the picker to send default chat there again. An unavailable front desk is reported in chat so the owner can choose another agent or restore the lead route.
+Earlier threads keep their Front desk handoff receipts, and a helper's answer to one still appears under the original message with the helper's name.
