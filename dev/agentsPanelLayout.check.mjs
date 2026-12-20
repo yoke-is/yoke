@@ -99,7 +99,8 @@ try {
       // A closed row on a task shows its pill in place of its name, role and state word.
       localWorkingRole: '',
       remoteWorkingRole: '',
-      remoteLeadState: 'working',
+      // The lead's state word is followed by its role, concierge.
+      remoteLeadState: 'working ·',
       localIdleWorking: false,
       remoteIdleWorking: false,
       heldReason: true,

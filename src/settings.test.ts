@@ -221,6 +221,75 @@ describe("Settings text replacements, edge cases", () => {
   });
 });
 
+describe("Settings: Integrations", () => {
+  const settings = (saved: boolean | undefined | Error) => {
+    let on = saved;
+    return vi.fn(async (cmd: string, a?: Record<string, unknown>) => {
+      if (cmd === "get_settings" && on instanceof Error) throw on;
+      if (cmd === "get_settings") return { bots: { aliases: {}, plow_home: null }, tools: {}, auto_update: true, guidelines: "", instructions: "", builder_index: on };
+      if (cmd === "accounts_list") return [];
+      if (cmd === "set_builder_index") { on = a?.on === true; return on; }
+      return null;
+    });
+  };
+  const open = async (call: ReturnType<typeof settings>) => {
+    const { closeSettings, settingsView } = await import("./settings");
+    closeSettings();
+    const el = settingsView(call as never);
+    document.body.append(el);
+    await flush();
+    return el;
+  };
+
+  it("shows the Builder Index switch off by default, says what it sends, and sends nothing until it is ticked", async () => {
+    const call = settings(false);
+    const el = await open(call);
+    try {
+      const section = [...el.querySelectorAll<HTMLElement>(".settings-content > section")].find((s) => s.querySelector("h2")?.textContent === "Integrations")!;
+      expect(section.querySelector("h3")!.textContent).toBe("Builder Index");
+      const box = section.querySelector<HTMLInputElement>('input[name="builder_index"]')!;
+      expect(box.checked).toBe(false);
+      expect(box.disabled).toBe(false);
+      expect(box.closest("label")!.textContent).toBe("Report this Mac's token use to the Builder Index");
+      expect(section.textContent).toContain("This version only saves your choice: it sends nothing to the Builder Index yet.");
+      expect(section.textContent).toContain("input, output and cached tokens, totalled per day and model, starting with the last 180 days");
+      expect(section.textContent).toContain("It will never send a prompt, a reply, a folder, a file name or a sign-in");
+      expect(call).not.toHaveBeenCalledWith("set_builder_index", expect.anything());
+
+      box.checked = true;
+      box.dispatchEvent(new Event("change"));
+      await flush(); await flush();
+      expect(call).toHaveBeenCalledWith("set_builder_index", { on: true });
+      expect(el.querySelector<HTMLInputElement>('input[name="builder_index"]')!.checked).toBe(true);
+      expect(el.textContent).toContain("Saved. Yoke will report this Mac's token use once reporting arrives in an update.");
+
+      const again = el.querySelector<HTMLInputElement>('input[name="builder_index"]')!;
+      again.checked = false;
+      again.dispatchEvent(new Event("change"));
+      await flush(); await flush();
+      expect(call).toHaveBeenCalledWith("set_builder_index", { on: false });
+      expect(el.querySelector<HTMLInputElement>('input[name="builder_index"]')!.checked).toBe(false);
+      expect(el.textContent).toContain("Saved. Yoke won't report this Mac's token use.");
+    } finally {
+      el.remove();
+    }
+  });
+
+  it("can't be switched when the settings don't include the saved choice, or can't be read", async () => {
+    for (const saved of [undefined, new Error("Settings couldn't be read.")]) {
+      const el = await open(settings(saved));
+      try {
+        const box = el.querySelector<HTMLInputElement>('input[name="builder_index"]')!;
+        expect(box.checked).toBe(false);
+        expect(box.disabled).toBe(true);
+        if (saved) expect(el.textContent).toContain("Can't load settings: Settings couldn't be read.");
+      } finally {
+        el.remove();
+      }
+    }
+  });
+});
+
 describe("Settings: Memory", () => {
   it("sends no project's chat until its box is ticked, and keeps the key out of the page", async () => {
     const sparkle = { projects: [] as string[], has_key: false };
