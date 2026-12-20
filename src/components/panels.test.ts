@@ -76,6 +76,34 @@ describe("agents panel", () => {
   });
   // A closed row on a task shows its task's pill, not its name; its caret still names it.
   const row = (el: HTMLElement, name: string) => [...el.querySelectorAll<HTMLElement>(".agent")].find((r) => r.querySelector(".name")?.textContent === name || r.querySelector(".caret")?.getAttribute("aria-label") === `Details for ${name}`)!;
+  it("lists the lead's researchers right under it as researcher 1, researcher 2, before the other agents", async () => {
+    app.state.status.get("p").agents.push(
+      { name: "researcher-2", role: "researcher", state: "busy", active: "t2" },
+      { name: "researcher-1", role: "researcher", state: "idle", active: null },
+    );
+    const tree = [...(await panel()).querySelectorAll<HTMLElement>("ul.agents > .agent")]
+      .map((li) => `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
+    expect(tree).toEqual(["Concierge", "  researcher 1", "  researcher 2", "  app", "  ops", "  rev"]);
+  });
+  it("keeps a closed researcher's name, with its task's pill on the line below and no role", async () => {
+    rows.allOpen = false;
+    try {
+      app.state.status.get("p").agents.push({ name: "researcher-1", role: "researcher", state: "busy", active: "t2" });
+      const { agents } = await import("../agents");
+      agents.briefs.set("p", { tickets: { t2: "yoke-131: Find the release date" }, last_reports: {} });
+      const { chat } = await import("../chat");
+      chat.beadIds.set("p", new Set(["yoke-131"]));
+      const r = row(await panel(), "researcher 1");
+      expect(r.querySelector(".who .caret")!.getAttribute("aria-expanded")).toBe("false");
+      expect(r.querySelector(".who .caret .name")!.textContent).toBe("researcher 1");
+      expect(r.querySelectorAll(".task-pill")).toHaveLength(1);
+      expect(r.querySelector(".who .task-pill")).toBeNull();
+      expect(r.querySelector(":scope > .task-pill .pill-id")!.textContent).toContain("131");
+      expect(r.querySelector(".role")).toBeNull();
+    } finally {
+      rows.allOpen = true;
+    }
+  });
   it("groups two people's agents under a header per person, for the host and for a guest", async () => {
     const dro = { name: "DROdio", user_id: "user_dro", this_mac: false };
     const mark = { name: "Mark", user_id: "user_mark", this_mac: false };
@@ -624,6 +652,14 @@ describe("agents panel", () => {
     tickClocks();
     expect([time.textContent, n.textContent]).toEqual(["36 sec until retired", "36"]);
     el.remove();
+    // A held request's "held … ago" keeps counting the same way, in Share and the Inbox.
+    const since = document.createElement("span");
+    since.dataset.heldAt = String(Date.now() - 7 * 60_000);
+    since.textContent = "held just now";
+    document.body.append(since);
+    tickClocks();
+    expect(since.textContent).toBe("held 7 min ago");
+    since.remove();
     expect(row(el, "Concierge").querySelector(".ring, .more-btn")).toBeNull();
     // A row showing work shows no countdown, whatever the clock says.
     autoRetire.idleSince.set("p:app", { since: Date.now() - 60_000, seen: Date.now() });
@@ -805,6 +841,11 @@ describe("remote agents", () => {
     const noChief = agentsPanel(p as never).querySelector(".remote-mac")!;
     expect(noChief.classList.contains("checking")).toBe(false);
     expect(noChief.textContent).toContain("No Concierge in swarm");
+    // No lead, so no live screen: its name is plain, and its chat is still in the menu.
+    expect([noChief.querySelector("button.name"), noChief.querySelector(".who .name")?.textContent]).toEqual([null, "Pool House iMac"]);
+    click(noChief.querySelector(".more-btn"));
+    const chatItem = agentsPanel(p as never).querySelector(".remote-mac [role=menuitem]")!;
+    expect([chatItem.getAttribute("aria-label"), chatItem.getAttribute("aria-description")]).toEqual(["Open its chat", "Open the chat with Pool House iMac"]);
     expect(noChief.querySelector(".kind")?.getAttribute("title")).not.toContain("checking connection");
   });
 
@@ -826,8 +867,25 @@ describe("remote agents", () => {
     const ap = panel.querySelector('.remote-cook[data-cook="sous"]')!;
     const own = [...panel.querySelectorAll(".agent")].find((x) => x.querySelector(".name")?.textContent === "Concierge")!;
     expect([ap.classList.contains("mark-green"), ap.querySelector(".caret, .agent-pill") !== null, own.querySelector(".caret, .agent-pill") !== null]).toEqual([true, true, true]);
-    // Messaging works as before: it opens the agent's own chat.
+    // Its name shows AP's live screen over this project's chat, and the window stays in this project.
+    Object.assign(app.state, { selected: "p", view: "chat", mode: { kind: "view" } });
+    expect(r.querySelector("button.name")!.getAttribute("title")).toBe("Show AP's live screen");
     click(r.querySelector("button.name"));
+    const lv = await import("./liveView");
+    expect([lv.liveCook(), app.select.mock.calls.length, lv.liveOverlay()?.getAttribute("aria-label")]).toEqual([{ project: "ph", cook: "sous" }, 0, "Live view of AP"]);
+    // Not over a project this Mac only joined, whose panel doesn't list the Mac.
+    Object.assign(app.state, { joined: { room: "p" } });
+    expect([lv.liveOverlay(), lv.liveCook()]).toEqual([null, null]);
+    Object.assign(app.state, { joined: null });
+    // Nor once the Mac is forgotten.
+    lv.openLive(ph as never, "sous");
+    app.state.projects = [p, repo];
+    expect([lv.liveOverlay(), lv.liveCook()]).toEqual([null, null]);
+    app.state.projects = [p, ph, repo];
+    // Its chat is one menu item away: that does open it.
+    click(r.querySelector(".more-btn"));
+    const chat = [...agentsPanel(p as never).querySelectorAll<HTMLElement>(".remote-mac .agent-menu [role=menuitem]")].find((i) => i.getAttribute("aria-label") === "Open its chat");
+    click(chat!);
     expect(app.select).toHaveBeenCalledWith("ph");
     // Its own panel doesn't list it again, nor does that of a project this Mac only joined.
     expect(agentsPanel(ph as never).querySelector(".remote-mac")).toBeNull();
@@ -918,10 +976,11 @@ describe("remote agents", () => {
     click(agentsPanel(p as never).querySelector(".remote-mac .more-btn"));
     const items = [...agentsPanel(p as never).querySelectorAll(".remote-mac [role=menuitem]")];
     expect(items.map((i) => [i.querySelector(".menu-label")?.textContent, i.querySelector(".menu-hint")?.textContent])).toEqual([
+      ["Open its chat", "Message AP on imac"],
       ["Rename", "Change its name in Yoke"],
       ["Forget this Mac", "Remove it from Yoke; imac keeps its agents"],
     ]);
-    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Rename", "Forget this Mac"]);
+    expect(items.map((i) => i.getAttribute("aria-label"))).toEqual(["Open its chat", "Rename", "Forget this Mac"]);
   });
 
   it("forgets a remote agent from its Mac's row, after asking", async () => {
@@ -993,7 +1052,8 @@ describe("remote agents", () => {
   it("offers a remote agent's own panel the way back to the project it was opened from", async () => {
     const { agentsPanel } = await import("./agentsPanel");
     expect(agentsPanel(ph as never).querySelector(".remote-switch .back")).toBeNull();
-    click(agentsPanel(p as never).querySelector(".remote-mac button.name"));
+    click(agentsPanel(p as never).querySelector(".remote-mac .more-btn"));
+    click([...agentsPanel(p as never).querySelectorAll(".remote-mac [role=menuitem]")].find((b) => b.getAttribute("aria-label") === "Open its chat")!);
     app.state.selected = "ph";
     // Another project's panel drawn meanwhile doesn't take it away.
     agentsPanel(p as never);

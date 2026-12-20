@@ -177,22 +177,31 @@ const unsaid: string[] = [];
  *  the background, a notice in the window while it's in front. A banner may be off or missed, and a
  *  guest has no Inbox to find the news in later, so it is said in the window too when they're back. */
 export function tellAboutTask(thread: string, title: string, body: string) {
-  if (inFront()) return say(`${title}: ${body}`);
-  unsaid.push(`${title}: ${body}`);
+  // A list of tasks starts on its own line, one task to a line.
+  const line = !body ? title : body.includes("\n") ? `${title}:\n${body}` : `${title}: ${body}`;
+  if (inFront()) return say(line);
+  unsaid.push(line);
   void call("notify", { thread, title, body }).catch(() => {});
 }
 
+let said: string | null = null;
+/** The last task news said in the window: shown with its line breaks, one task to a line. */
+export function saidNews(): string | null {
+  return said;
+}
+
 function say(line: string) {
+  said = line;
   showNotice(line);
   // The Board keeps that line in sight, unless a narrow window has another pane over it. A long
   // chat has it far above what's on screen, and the other pages don't have it.
-  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line);
+  if (state.mode.kind !== "view" || state.view !== "board" || document.querySelector("main")?.inert) toast(line, { lines: true });
 }
 
-/** Yoke is in front again: say what only a banner told meanwhile, each once, all on one line. */
+/** Yoke is in front again: say what only a banner told meanwhile, each once, one under another. */
 function sayUnsaid() {
   if (!unsaid.length || !inFront()) return;
-  say([...new Set(unsaid.splice(0))].join(" "));
+  say([...new Set(unsaid.splice(0))].join("\n"));
 }
 
 /** The viewer is looking at the selected thread (after a render, or when the window comes to the front). */
