@@ -65,19 +65,23 @@ sed -i.bak -e 's/^- two$/- two, as this branch says/' -e 's/^- four, as main say
 rm -f "$tmp/work/AGENTS.md.bak"
 g commit -q -am mine
 
-# gh stand-in: lists the four PRs, each with its files; logs each call.
+# gh stand-in: prints $tmp/gh.json, or fails while $tmp/gh.fail exists; logs each call.
 mkdir -p "$tmp/bin"
 cat > "$tmp/bin/gh" <<EOF
 #!/bin/bash
 echo "gh \$*" >> "$tmp/gh.log"
-cat <<'JSON'
-[{"number":11,"headRefOid":"$a","files":[{"path":"AGENTS.md"}]},
- {"number":12,"headRefOid":"$b","files":[{"path":"AGENTS.md"}]},
- {"number":13,"headRefOid":"$c","files":[{"path":"AGENTS.md"}]},
- {"number":14,"headRefOid":"$d","files":[{"path":"other.txt"}]}]
-JSON
+[ -e "$tmp/gh.fail" ] && { echo "gh: HTTP 502" >&2; exit 1; }
+cat "$tmp/gh.json"
 EOF
 chmod +x "$tmp/bin/gh"
+# PR 13 lists 100 other files, gh's cap, so only git can say it changes AGENTS.md.
+capped=$(for i in $(seq 1 100); do printf '{"path":"f%s"},' "$i"; done)
+cat > "$tmp/gh.json" <<EOF
+[{"number":11,"headRefOid":"$a","files":[{"path":"AGENTS.md"}]},
+ {"number":12,"headRefOid":"$b","files":[{"path":"AGENTS.md"}]},
+ {"number":13,"headRefOid":"$c","files":[${capped%,}]},
+ {"number":14,"headRefOid":"$d","files":[{"path":"other.txt"}]}]
+EOF
 
 # PR heads aren't fetched yet: the script must fetch them itself, by SHA.
 rm -rf "$tmp/clone"
@@ -85,8 +89,9 @@ rm -rf "$tmp/clone"
 git clone -q --no-local "$tmp/origin.git" "$tmp/clone"
 git -C "$tmp/clone" fetch -q "$tmp/work" mine:mine
 git -C "$tmp/clone" checkout -q mine
+run() { (cd "$tmp/clone" && PATH="$tmp/bin:$PATH" bash "$script" "$@" 2>&1); }
 
-out=$(cd "$tmp/clone" && PATH="$tmp/bin:$PATH" bash "$script" AGENTS.md 2>&1)
+out=$(run AGENTS.md)
 code=$?
 [ "$code" -eq 1 ] && ok "exits 1 on a new conflict" || bad "exit $code, want 1"
 [ -s "$tmp/gh.log" ] && ok "the gh stand-in ran" || bad "the gh stand-in never ran"
@@ -97,12 +102,17 @@ lacks "$out" "#13" "leaves out PR 13, which merges cleanly"
 lacks "$out" "#14" "leaves out PR 14, which doesn't change the file"
 git -C "$tmp/clone" cat-file -e "$a^{commit}" 2>/dev/null && ok "fetched PR 11's head by its SHA" || bad "PR 11's head isn't in the clone"
 
+# Spots on a branch that already conflicts with PR 11 are judged against the others (PR 13).
+out=$(run AGENTS.md --section "How we work")
+has "$out" "line 5: - two, as this branch says" "a branch's own conflict doesn't rule out every spot"
+lacks "$out" "line 9: - six" "still keeps out of PR 13's way"
+
 # Clean spots: on main's file, a line can't go beside PR 11's or PR 13's changed lines.
 git -C "$tmp/clone" checkout -q --detach origin/main
-out=$(cd "$tmp/clone" && PATH="$tmp/bin:$PATH" bash "$script" AGENTS.md --section "How we work" 2>&1)
+out=$(run AGENTS.md --section "How we work")
 code=$?
 [ "$code" -eq 0 ] && ok "exits 0 with nothing new" || bad "exit $code, want 0"
-has "$out" "no new conflicts in AGENTS.md with 2 open PRs that change it" "counts the two PRs that merge with main"
+has "$out" "no new conflicts in AGENTS.md with 2 open PRs that change it" "counts PR 11 and PR 13, whose file list gh cut short"
 has "$out" "line 7: - four" "before 'four' is clean"
 has "$out" "line 8: - five" "before 'five' is clean"
 lacks "$out" "line 5: - two" "before 'two' conflicts with PR 11"
@@ -110,9 +120,24 @@ lacks "$out" "line 6: - three" "after 'two' conflicts with PR 11"
 lacks "$out" "line 9: - six" "before 'six' conflicts with PR 13"
 lacks "$out" "end of section" "after 'six' conflicts with PR 13"
 
-out=$(cd "$tmp/clone" && PATH="$tmp/bin:$PATH" bash "$script" AGENTS.md --section "Nowhere" 2>&1)
+out=$(run AGENTS.md --section "Nowhere")
 code=$?
 [ "$code" -eq 2 ] && ok "exits 2 for a missing section" || bad "exit $code, want 2"
 has "$out" "no '## Nowhere' heading in AGENTS.md" "names the missing section"
+
+# A head that can't be fetched makes the answer incomplete, not clean.
+cat > "$tmp/gh.json" <<EOF
+[{"number":15,"headRefOid":"0123456789abcdef0123456789abcdef01234567","files":[{"path":"AGENTS.md"}]}]
+EOF
+out=$(run AGENTS.md)
+code=$?
+[ "$code" -eq 2 ] && ok "exits 2 when a head can't be fetched" || bad "exit $code, want 2"
+has "$out" "INCOMPLETE: couldn't fetch #15" "names the PR it couldn't check"
+
+touch "$tmp/gh.fail"
+out=$(run AGENTS.md)
+code=$?
+[ "$code" -eq 2 ] && ok "exits 2 when gh fails" || bad "exit $code, want 2"
+has "$out" "can't list the open pull requests of yoke-is/yoke" "says gh failed"
 
 exit $fail
