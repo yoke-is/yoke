@@ -176,6 +176,8 @@ YOKE_AGENT_JSON
 - User-facing copy is code. Never claim something the code doesn't do. No branch names or raw errors on a user-facing surface.
 - No agent ever reads or types into the person's terminal, and agent work never needs a terminal from the person. The person's own terminal drawer is fine.
 - One-time setup or sign-in may ask the person to run a command in Terminal only when Yoke can't do the step in-app, and then with a copy button and one command per block. Prefer an in-app button wherever possible.
+- When a model's free text becomes a claim on screen (task ids, names, counts), resolve it against the source of truth in the first draft and show only what that source holds; don't tune a parser of the text over review rounds.
+- A notice about exposure (links, keys, shared data) lists what is exposed now and re-reads it, so it is true at every moment; write that rule in the PR body, so a review asking to hide what a later step may fix can be closed by citing it.
 
 ## Design
 Read [DESIGN.md](DESIGN.md) before any UI, site, copy or agent-interaction work. It is the shared product design contract for every Yoke user: attention and autonomy, status colours, reference pills, swarm language, concise copy, corner radii, no left-edge accent bars and app/site consistency.
