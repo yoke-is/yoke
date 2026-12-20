@@ -3920,8 +3920,11 @@ mod tests {
         );
         assert!(phone_text(id).contains(crate::secrets::MARKER));
         *h.beads.borrow_mut() = serde_json::json!([{
-            "id": id, "title": "Ship", "status": "open", "labels": [], "parent": parent,
-            "dependencies": [{"depends_on_id": dep, "type": "blocks"}]
+            "id": id, "title": "Ship", "status": "open", "parent": parent,
+            "dependencies": [{"depends_on_id": dep, "type": "blocks"}],
+            "labels": ["needs-you", "risk:very-high", "size:XS"], "issue_type": "feature",
+            "assignee": "imac-ph-42-researcher-2", "created_by": "Dan Rodio",
+            "created_at": "2026-12-20T14:28:41.123456789-08:00", "defer_until": "2026-12-21T09:00:00Z"
         }]);
         let out = c.tick(&h);
         let f = out.iter().find(|f| f.kind == "beads").expect("a board");
@@ -3932,6 +3935,16 @@ mod tests {
             b["dependencies"][0]["depends_on_id"],
             "proj-Zy9Xw8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe"
         );
+        // The board's other fields are short words the screen leaves alone.
+        assert_eq!(
+            b["labels"],
+            serde_json::json!(["needs-you", "risk:very-high", "size:XS"])
+        );
+        assert_eq!(b["issue_type"], "feature");
+        assert_eq!(b["assignee"], "imac-ph-42-researcher-2");
+        assert_eq!(b["created_by"], "Dan Rodio");
+        assert_eq!(b["created_at"], "2026-12-20T14:28:41.123456789-08:00");
+        assert_eq!(b["defer_until"], "2026-12-21T09:00:00Z");
     }
 
     #[test]
