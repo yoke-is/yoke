@@ -31,6 +31,7 @@ pub mod capture;
 pub mod channels;
 pub mod chat;
 pub mod claude_pointer;
+mod concierge_brief;
 pub mod control;
 pub mod deploy;
 pub mod desktop;
@@ -8341,6 +8342,20 @@ pub fn run() {
             }
         })
     };
+    // Tells each project's Concierge its project id and how to answer in Yoke, once per engine.
+    let brief_loop = {
+        let b = Arc::clone(&bridge);
+        let (s, g) = (Arc::clone(&stop), Arc::clone(&guest));
+        presence::PresenceLoop::new(concierge_brief::EVERY, move || {
+            let running = || !s.is_stopped();
+            if !running() {
+                return;
+            }
+            if let Err(e) = concierge_brief::tick(&b, &|id| g.hosts(id), &running) {
+                applog::write(&format!("Concierge briefs: {e}"));
+            }
+        })
+    };
     // Keeps the bd copy of each moved project current from its project server.
     let bd_mirror_loop = {
         let b = Arc::clone(&bridge);
@@ -8523,6 +8538,8 @@ pub fn run() {
             presence_for_agents.start();
             stop.govern(Arc::clone(&informed_loop) as Arc<dyn stop::Halt>);
             informed_loop.start();
+            stop.govern(Arc::clone(&brief_loop) as Arc<dyn stop::Halt>);
+            brief_loop.start();
             stop.govern(Arc::clone(&bd_mirror_loop) as Arc<dyn stop::Halt>);
             bd_mirror_loop.start();
             // A split saved while stopped, or just before the last quit, is told on Resume or now.
