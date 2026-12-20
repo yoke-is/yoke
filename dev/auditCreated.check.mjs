@@ -17,6 +17,8 @@ try {
   await page.locator('button.epic[data-epic="yoke-7k2"]').click();
   const drawer = page.locator(".drawer");
   await drawer.locator(".title-edit").waitFor();
+  // The x on who is Accountable opens the box to pick another.
+  await drawer.locator(".accountable-label .arci-remove").click();
   const pick = drawer.locator("input.accountable-pick");
   await pick.click();
   await drawer.locator('.task-people-picker [role="option"]').first().click();

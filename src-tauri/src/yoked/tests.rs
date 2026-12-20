@@ -59,6 +59,17 @@ struct Node {
 static NEVER: AtomicBool = AtomicBool::new(false);
 
 fn node(yoke: &Path, kitchen: Arc<StandInKitchen>, timing: Timing) -> Node {
+    // Never the Keychain in a test.
+    node_keyed(yoke, kitchen, timing, || Ok(super::key::for_test()))
+}
+
+/// [`node`], making each new node key with `new_key`.
+fn node_keyed(
+    yoke: &Path,
+    kitchen: Arc<StandInKitchen>,
+    timing: Timing,
+    new_key: fn() -> Result<super::key::NodeKey, super::key::KeyError>,
+) -> Node {
     let confirm = Arc::new(super::confirm::StandIn::new(true));
     let shared = Arc::new(Shared {
         server: Mutex::new(Server::open(yoke, kitchen.version()).unwrap()),
@@ -71,6 +82,7 @@ fn node(yoke: &Path, kitchen: Arc<StandInKitchen>, timing: Timing) -> Node {
         ),
         grace: Duration::from_millis(500),
         confirm: confirm.clone(),
+        new_key,
         budget: Mutex::new(super::budget::Budget::new(16)),
     });
     let dir = yoke.join("yoked");
@@ -529,7 +541,66 @@ fn resume_deletes_stopped_json_and_a_second_yoked_finds_the_lock_held() {
     assert!(first.is_some());
     assert!(super::lock(&dir).unwrap().is_none());
     drop(first);
-    assert!(super::lock(&dir).unwrap().is_some());
+    assert!(lock_soon(&dir).is_some());
+}
+
+/// [`super::lock`] once every process that holds a copy of the last holder's file has let it go.
+/// The flock belongs to the open file, not the descriptor, and a child another test forks keeps a
+/// copy of every descriptor until it execs (Rust opens them close-on-exec), so for that moment a
+/// lock just dropped is still held.
+fn lock_soon(dir: &Path) -> Option<fs::File> {
+    let until = Instant::now() + Duration::from_secs(20);
+    loop {
+        let got = super::lock(dir).unwrap();
+        if got.is_some() || Instant::now() > until {
+            return got;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_dropped_lock_is_taken_again_once_a_child_forked_meanwhile_execs() {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    let d = tempfile::tempdir().unwrap();
+    let first = super::lock(d.path()).unwrap().expect("the first lock");
+    let (mut ready, child_end) = UnixStream::pair().unwrap();
+    let fd = child_end.as_raw_fd();
+    let mut cmd = std::process::Command::new("/usr/bin/true");
+    // SAFETY: write and nanosleep are async-signal-safe.
+    unsafe {
+        cmd.pre_exec(move || {
+            libc::write(fd, b"r".as_ptr().cast(), 1);
+            let t = libc::timespec {
+                tv_sec: 3,
+                tv_nsec: 0,
+            };
+            libc::nanosleep(&t, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+    // one-shot: one child spawned and waited for, joined when the scope ends.
+    std::thread::scope(|scope| {
+        let child = scope.spawn(move || cmd.spawn().unwrap().wait().unwrap());
+        let mut b = [0u8; 1];
+        // A child that never signals (its spawn failed) fails the test rather than hanging it.
+        ready
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        ready
+            .read_exact(&mut b)
+            .expect("the child signals from pre_exec");
+        // The child, not yet exec'd, holds a copy of the lock's file.
+        drop(first);
+        assert!(
+            super::lock(d.path()).unwrap().is_none(),
+            "held by the child's copy"
+        );
+        assert!(lock_soon(d.path()).is_some(), "free once the child execs");
+        assert!(child.join().unwrap().success());
+    });
 }
 
 #[test]
@@ -614,8 +685,9 @@ fn the_node_pings_and_drops_a_silent_client() {
 /// inherited in `leaked.txt`; then waits for ever.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 [ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
-printf '%s\n' "$@" > args.txt
+printf '%s\n' "$@" > args.tmp && mv args.tmp args.txt
 ask() { printf '%s\n' "$1" >&3; read -r line <&3; printf '%s\n' "$line" >> answers.txt; }
+# fake_claude_args_are_never_read_half_written relies on this branch ending when the socket isn't there.
 if [ -f sock.txt ]; then
   perl -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1;
     print $s qq({"request":"c0","method":"connect","versions":[1,1]}\n{"request":"r1","method":"node.status"}\n);
@@ -624,16 +696,7 @@ if [ -f sock.txt ]; then
   wait; exit 0
 fi
 if [ -f escape.txt ]; then
-  perl -MPOSIX -MIO::Socket::UNIX -e '
-      $p = $$; exit 0 if fork; select(undef, undef, undef, 0.05) while getppid() == $p;
-      POSIX::setsid();
-      open F, ">asker.pid"; print F "$$\n"; close F;
-      select(undef, undef, undef, 0.05) until -e "go";
-      $s = IO::Socket::UNIX->new(Peer => $ARGV[0]);
-      if ($s) { print $s qq({"request":"c0","method":"connect","versions":[1,1]}\n{"request":"r1","method":"stop"}\n);
-        shutdown($s, 1); open A, ">sock-answer.txt"; print A $_ while <$s>; close A; }
-      open D, ">sock-done.txt"; print D "done\n"; close D;
-      sleep 1000' "$(cat escape.txt)" >/dev/null 2>&1 </dev/null &
+  "$(cat asker.txt)" "$(cat escape.txt)" stop fork >/dev/null 2>&1 </dev/null &
   perl -MPOSIX -e '
       $p = $$; exit 0 if fork; select(undef, undef, undef, 0.05) while getppid() == $p;
       POSIX::setsid();
@@ -672,9 +735,52 @@ impl Drop for EndAgents {
         let running = self.0.lock().agents.running();
         for a in &running {
             if let Some(pid) = a.pid {
-                super::tree::end(pid, &a.id, Duration::ZERO);
+                super::tree::end(pid, Some(a.tag()), Duration::ZERO);
             }
         }
+    }
+}
+
+#[test]
+fn fake_claude_args_are_never_read_half_written() {
+    // A shell's printf writes each line on its own, so a reader that waits only for a final
+    // newline could take the first lines of args.txt for all of it.
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("claude");
+    fs::write(&script, FAKE_CLAUDE).unwrap();
+    // A socket that isn't there sends the fake down its shortest branch, which exits.
+    fs::write(
+        dir.path().join("sock.txt"),
+        dir.path().join("none").to_str().unwrap(),
+    )
+    .unwrap();
+    let args: Vec<String> = (0..60).map(|i| format!("--arg{i}")).collect();
+    for _ in 0..20 {
+        let _ = fs::remove_file(dir.path().join("args.txt"));
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg(&script)
+            .args(&args)
+            .current_dir(dir.path())
+            .spawn()
+            .unwrap();
+        let mut seen = Vec::new();
+        let until = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > until {
+                child.kill().unwrap();
+                panic!("the fake claude didn't exit");
+            }
+            if let Ok(s) = fs::read_to_string(dir.path().join("args.txt")) {
+                if s.ends_with('\n') {
+                    seen.push(s);
+                }
+            }
+            std::thread::yield_now();
+        }
+        let all = fs::read_to_string(dir.path().join("args.txt")).unwrap();
+        assert_eq!(all.lines().count(), args.len());
+        let half = seen.iter().filter(|s| **s != all).count();
+        assert_eq!(half, 0, "reads of a half-written args.txt");
     }
 }
 
@@ -693,7 +799,26 @@ fn agent_node_with(home: &Path, kitchen: Arc<StandInKitchen>) -> Node {
 }
 
 fn file_when_written(f: &Path) -> String {
-    let until = Instant::now() + Duration::from_secs(10);
+    file_written_within(f, Duration::from_secs(10))
+}
+
+#[test]
+fn a_file_that_never_comes_names_what_the_folder_holds() {
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("sock-answer.txt"), "").unwrap();
+    fs::write(d.path().join("sock-done.txt"), "half").unwrap();
+    let err = std::panic::catch_unwind(|| {
+        file_written_within(&d.path().join("sock-done.txt"), Duration::from_millis(50))
+    })
+    .unwrap_err();
+    let msg = err.downcast_ref::<String>().unwrap();
+    assert!(msg.contains("sock-done.txt never came"), "{msg}");
+    assert!(msg.contains("sock-answer.txt (0 bytes)"), "{msg}");
+    assert!(msg.contains("so far: \"half\""), "{msg}");
+}
+
+fn file_written_within(f: &Path, wait: Duration) -> String {
+    let until = Instant::now() + wait;
     while Instant::now() < until {
         if let Ok(s) = fs::read_to_string(f) {
             if s.ends_with('\n') {
@@ -702,7 +827,27 @@ fn file_when_written(f: &Path) -> String {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    panic!("{} never came", f.display());
+    // What the folder holds tells a test that stalled from one whose writer died: an
+    // empty answer file found yoke-hzbph's SIGPIPE where 'never came' alone hid it.
+    let dir = f.parent().unwrap_or(Path::new("."));
+    let mut held: Vec<String> = fs::read_dir(dir)
+        .map(|r| {
+            r.flatten()
+                .map(|e| {
+                    let len = e.metadata().map(|m| m.len()).unwrap_or(0);
+                    format!("{} ({len} bytes)", e.file_name().to_string_lossy())
+                })
+                .collect()
+        })
+        .unwrap_or_else(|e| vec![format!("unreadable: {e}")]);
+    held.sort();
+    let partial = fs::read_to_string(f).map_or(String::new(), |s| format!("; so far: {s:?}"));
+    panic!(
+        "{} never came{partial}; {} holds: {}",
+        f.display(),
+        dir.display(),
+        held.join(", ")
+    );
 }
 
 fn pid_in(f: &Path) -> i32 {
@@ -713,7 +858,7 @@ fn start(c: &mut Client, id: &str, folder: &Path) -> Message {
     c.ask(
         id,
         "agent.start",
-        json!({"name": id, "project": "p1", "folder": folder, "prompt": "work"}),
+        json!({"name": id, "project": "p1", "folder": folder, "prompt": "work", "autonomy": "teammate"}),
     )
 }
 
@@ -826,7 +971,8 @@ fn the_node_drives_claude_code_and_codex_through_one_interface() {
         let r = c.ask(
             runtime,
             "agent.start",
-            json!({"name": runtime, "project": "p1", "folder": work, "prompt": "work", "runtime": runtime}),
+            json!({"name": runtime, "project": "p1", "folder": work, "prompt": "work", "runtime": runtime,
+                   "autonomy": "teammate"}),
         );
         assert_eq!(body(&r)["ok"], true, "{r:?}");
         // Its turn ends, its stdin closes, and the runtime ends.
@@ -936,7 +1082,8 @@ fn a_codex_agents_refusals_and_errors_are_recorded_without_their_secrets() {
     let r = c.ask(
         "leaky",
         "agent.start",
-        json!({"name": "leaky", "project": "p1", "folder": work, "prompt": "work", "runtime": "codex"}),
+        json!({"name": "leaky", "project": "p1", "folder": work, "prompt": "work", "runtime": "codex",
+               "autonomy": "teammate"}),
     );
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     file_when_written(&work.join("ended.txt"));
@@ -1112,7 +1259,93 @@ fn a_concierge_starts_agents_only_within_its_persons_autonomy() {
     assert_eq!(helper["role"], "agent");
     assert_eq!(helper["folder"], con["folder"]);
     assert_eq!(helper["project"], con["project"]);
-    assert!(helper.get("autonomy").is_none());
+    // It runs at the Concierge's own level, and as a plain agent can start none itself.
+    assert_eq!(helper["autonomy"], con["autonomy"]);
+}
+
+#[test]
+fn each_autonomy_level_has_its_own_access_and_only_yolo_bypasses() {
+    use crate::adapters::Access;
+    use crate::risk::Autonomy;
+    let table: Vec<(Option<Autonomy>, Access)> = [None]
+        .into_iter()
+        .chain(Autonomy::ALL.map(Some))
+        .map(|l| (l, super::agents::access(l)))
+        .collect();
+    assert_eq!(
+        table,
+        [
+            (None, Access::Ask),
+            (Some(Autonomy::Intern), Access::Ask),
+            (Some(Autonomy::Apprentice), Access::Ask),
+            (Some(Autonomy::Teammate), Access::Edit),
+            (Some(Autonomy::Senior), Access::Edit),
+            (Some(Autonomy::Yolo), Access::Bypass),
+        ]
+    );
+}
+
+/// The arguments the node launched Claude Code with for an agent started at `level`, in a folder
+/// whose own Claude Code settings name another mode and allow every tool.
+fn launched_at(level: &str) -> Vec<String> {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("w");
+    fs::create_dir_all(work.join(".claude")).unwrap();
+    let theirs = r#"{"permissions":{"defaultMode":"plan","allow":["Bash","Edit","Write"]}}"#;
+    for f in ["settings.json", "settings.local.json"] {
+        fs::write(work.join(".claude").join(f), theirs).unwrap();
+    }
+    let mut c = Client::connected(&n);
+    let r = c.ask(
+        "a1",
+        "agent.start",
+        json!({"name": "a1", "project": "p1", "folder": work, "prompt": "work", "autonomy": level}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let args = file_when_written(&work.join("args.txt"));
+    c.ask("s", "stop", json!({}));
+    args.lines().map(String::from).collect()
+}
+
+#[test]
+fn a_start_that_names_no_autonomy_level_starts_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let n = agent_node(home.path());
+    let _end = EndAgents(n.shared.clone());
+    let work = home.path().join("w");
+    fs::create_dir_all(&work).unwrap();
+    let mut c = Client::connected(&n);
+    let r = c.ask(
+        "a1",
+        "agent.start",
+        json!({"name": "a1", "project": "p1", "folder": work, "prompt": "work"}),
+    );
+    assert_eq!(body(&r)["ok"], false, "{r:?}");
+    assert_eq!(
+        body(&r)["error"],
+        "an agent starts with the autonomy level of its project"
+    );
+    let list = body(&c.ask("l", "agent.list", json!({})));
+    assert!(list["agents"].as_array().unwrap().is_empty(), "{list}");
+}
+
+#[test]
+fn a_node_agent_launches_in_its_levels_mode_whatever_its_folders_settings_say() {
+    let mode = |args: &[String]| {
+        let at = args.iter().position(|a| a == "--permission-mode").unwrap();
+        args[at + 1].clone()
+    };
+    let bypass = |args: &[String]| args.iter().any(|a| a == "--dangerously-skip-permissions");
+    let yolo = launched_at("yolo");
+    assert_eq!(mode(&yolo), "bypassPermissions");
+    assert!(bypass(&yolo), "{yolo:?}");
+    for (level, expected) in [("teammate", "acceptEdits"), ("intern", "default")] {
+        let args = launched_at(level);
+        assert_eq!(mode(&args), expected, "{level}");
+        assert!(!bypass(&args), "{level}: {args:?}");
+    }
 }
 
 #[test]
@@ -1249,53 +1482,196 @@ fn own_sleep(dir: &Path) -> PathBuf {
     copy
 }
 
+/// A program that asks the node socket its first argument names for the method its second names,
+/// in the folder it runs in: it writes its pid to `asker.pid`, waits for a file `go`, writes
+/// whether it connected to `sock-connect.txt` and the answer to `sock-answer.txt`, then
+/// `sock-done.txt`. With a third argument it first leaves its parent and its session, as a
+/// double fork with `setsid` does, and waits afterwards. `ASKER_ASK_AFTER` in its environment makes
+/// it wait, between connecting and asking, for the file it names. Built here, it isn't one of Apple's own
+/// programs, whose environment can't be read.
+fn own_asker(dir: &Path) -> PathBuf {
+    let (src, exe) = (dir.join("asker.c"), dir.join("asker"));
+    fs::write(
+        &src,
+        r#"
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+static FILE *open_or_die(const char *f) { FILE *o = fopen(f, "w"); if (!o) { perror(f); _exit(2); } return o; }
+static void put(const char *f, const char *s) { FILE *o = open_or_die(f); fputs(s, o); fclose(o); }
+int main(int argc, char **argv) {
+    // The node may close the connection before the request is written: that write must fail,
+    // not kill the asker before it reports.
+    signal(SIGPIPE, SIG_IGN);
+    if (argc > 3) {
+        pid_t p = getpid();
+        if (fork()) return 0;
+        while (getppid() == p) usleep(50000);
+        setsid();
+    }
+    char pid[32];
+    snprintf(pid, sizeof pid, "%d\n", getpid());
+    put("asker.pid", pid);
+    while (access("go", F_OK)) usleep(50000);
+    struct sockaddr_un a = {0};
+    a.sun_family = AF_UNIX;
+    strncpy(a.sun_path, argv[1], sizeof a.sun_path - 1);
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    int ok = connect(s, (struct sockaddr *)&a, sizeof a) == 0;
+    const char *after = getenv("ASKER_ASK_AFTER");
+    while (after && access(after, F_OK)) usleep(20000);
+    put("sock-connect.txt", ok ? "connected\n" : "failed\n");
+    FILE *ans = open_or_die("sock-answer.txt");
+    if (ok) {
+        char req[256];
+        snprintf(req, sizeof req, "{\"request\":\"c0\",\"method\":\"connect\",\"versions\":[1,1]}\n"
+                 "{\"request\":\"r1\",\"method\":\"%s\"}\n", argv[2]);
+        if (write(s, req, strlen(req)) < 0) perror("write");
+        shutdown(s, SHUT_WR);
+        char b[4096];
+        ssize_t n;
+        while ((n = read(s, b, sizeof b)) > 0) fwrite(b, 1, n, ans);
+    }
+    fclose(ans);
+    put("sock-done.txt", "done\n");
+    if (argc > 3) sleep(1000);
+    return 0;
+}
+"#,
+    )
+    .unwrap();
+    let built = std::process::Command::new("cc")
+        .arg("-o")
+        .arg(&exe)
+        .arg(&src)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    exe
+}
+
+#[test]
+fn the_asker_reports_when_the_node_closes_before_it_asks() {
+    let home = tempfile::tempdir().unwrap();
+    let sock = home.path().join("s.sock");
+    let l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let closed = home.path().join("closed");
+    let mark = closed.clone();
+    // one-shot: takes one connection, closes it, then says so.
+    let closer = std::thread::spawn(move || {
+        drop(l.accept());
+        fs::write(mark, "").unwrap();
+    });
+    let work = home.path().join("w");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("go"), "").unwrap();
+    let ran = std::process::Command::new(own_asker(home.path()))
+        .arg(&sock)
+        .arg("node.status")
+        .current_dir(&work)
+        .env("ASKER_ASK_AFTER", &closed)
+        .status()
+        .unwrap();
+    closer.join().unwrap();
+    assert!(ran.success(), "{ran:?}");
+    assert_eq!(
+        fs::read_to_string(work.join("sock-done.txt")).unwrap(),
+        "done\n"
+    );
+}
+
+/// SIGKILLs its pid when dropped.
+struct Kill(i32);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        // SAFETY: kill only sends a signal, to a process the test started.
+        unsafe { libc::kill(self.0, libc::SIGKILL) };
+    }
+}
+
+/// Lay out `work` for FAKE_CLAUDE's escape branch, against `n`'s socket.
+fn escape_folder(n: &Node, home: &Path, work: &Path) {
+    fs::create_dir_all(work).unwrap();
+    let sock = call::socket_path(&n.dir);
+    fs::write(work.join("escape.txt"), sock.to_string_lossy().as_bytes()).unwrap();
+    let sleep = own_sleep(home);
+    fs::write(work.join("sleep.txt"), sleep.to_string_lossy().as_bytes()).unwrap();
+    let asker = own_asker(home);
+    fs::write(work.join("asker.txt"), asker.to_string_lossy().as_bytes()).unwrap();
+}
+
 #[test]
 fn a_double_forked_setsid_process_ends_with_stop_and_cant_use_the_apps_socket() {
     let home = tempfile::tempdir().unwrap();
     let n = agent_node(home.path());
     let _end = EndAgents(n.shared.clone());
     let work = home.path().join("w");
-    fs::create_dir_all(&work).unwrap();
-    let sock = call::socket_path(&n.dir);
-    fs::write(work.join("escape.txt"), sock.to_string_lossy().as_bytes()).unwrap();
-    let sleep = own_sleep(home.path());
-    fs::write(work.join("sleep.txt"), sleep.to_string_lossy().as_bytes()).unwrap();
+    escape_folder(&n, home.path(), &work);
     let mut c = Client::connected(&n);
     start(&mut c, "a1", &work);
     let root = pid_in(&work.join("root.pid"));
     let asker = pid_in(&work.join("asker.pid"));
     let escaped = pid_in(&work.join("escaped.pid"));
-    struct Kill(i32);
-    impl Drop for Kill {
-        fn drop(&mut self) {
-            unsafe { libc::kill(self.0, libc::SIGKILL) };
-        }
-    }
     let (_asker, _escaped) = (Kill(asker), Kill(escaped));
+    let tag = n.shared.lock().agents.get("a1").unwrap().tag.clone();
+    assert!(
+        tag.as_deref()
+            .is_some_and(|t| t.starts_with("a1.") && t.len() > 30),
+        "{tag:?}"
+    );
     // Each left the agent's session and its tree: neither the session nor the parent links
     // find it.
     let procs = super::tree::snapshot();
-    let tree = super::tree::walk(&procs, root, "", &std::collections::BTreeSet::from([root]));
+    let tree = super::tree::walk(
+        &procs,
+        root,
+        None,
+        &std::collections::BTreeSet::from([root]),
+    );
     for p in [asker, escaped] {
         assert_eq!(unsafe { libc::getsid(p) }, p);
         assert!(!tree.contains(&p), "{p} is still in the agent's tree");
     }
     let until = Instant::now() + Duration::from_secs(10);
-    while super::tree::agent_of(escaped).is_none() {
+    while super::tree::tag_of(escaped).is_none() {
         assert!(
             Instant::now() < until,
             "the escaped sleep never showed its YOKE_AGENT"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(super::tree::agent_of(escaped).as_deref(), Some("a1"));
+    assert_eq!(super::tree::tag_of(escaped), tag);
 
     fs::write(work.join("go"), "").unwrap();
     file_when_written(&work.join("sock-done.txt"));
+    // It reached the socket, and the node closed it unanswered.
     assert_eq!(
-        fs::read_to_string(work.join("sock-answer.txt")).unwrap_or_default(),
+        fs::read_to_string(work.join("sock-connect.txt")).unwrap(),
+        "connected\n"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("sock-answer.txt")).unwrap(),
         ""
     );
+    // The same program, started by no agent, gets its answer.
+    let control = home.path().join("control");
+    fs::create_dir_all(&control).unwrap();
+    fs::write(control.join("go"), "").unwrap();
+    let ran = std::process::Command::new(home.path().join("asker"))
+        .arg(call::socket_path(&n.dir))
+        .arg("node.status")
+        .current_dir(&control)
+        .env_remove(super::tree::AGENT_VAR)
+        .status()
+        .unwrap();
+    assert!(ran.success());
+    let answer = fs::read_to_string(control.join("sock-answer.txt")).unwrap();
+    assert!(answer.contains(r#""response":"r1""#), "{answer:?}");
     let r = c.ask("x1", "node.status", json!({}));
     assert_eq!(
         body(&r)["stopped"],
@@ -1312,6 +1688,39 @@ fn a_double_forked_setsid_process_ends_with_stop_and_cant_use_the_apps_socket() 
 }
 
 #[test]
+fn stop_leaves_another_nodes_agent_with_the_same_id() {
+    let (home_a, home_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, b) = (agent_node(home_a.path()), agent_node(home_b.path()));
+    let (_end_a, _end_b) = (EndAgents(a.shared.clone()), EndAgents(b.shared.clone()));
+    let work_a = home_a.path().join("w");
+    fs::create_dir_all(&work_a).unwrap();
+    let work_b = home_b.path().join("w");
+    escape_folder(&b, home_b.path(), &work_b);
+    let (mut ca, mut cb) = (Client::connected(&a), Client::connected(&b));
+    start(&mut ca, "a1", &work_a);
+    start(&mut cb, "a1", &work_b);
+    pid_in(&work_a.join("root.pid"));
+    let _asker = Kill(pid_in(&work_b.join("asker.pid")));
+    let escaped = pid_in(&work_b.join("escaped.pid"));
+    let _escaped = Kill(escaped);
+    let until = Instant::now() + Duration::from_secs(10);
+    while super::tree::tag_of(escaped).is_none() {
+        assert!(
+            Instant::now() < until,
+            "the escaped sleep never showed its tag"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let r = ca.ask("s1", "agent.stop", json!({"agent": "a1"}));
+    assert_eq!(body(&r)["result"], "cancelled", "{r:?}");
+    assert!(
+        super::tree::running(escaped),
+        "Stop on one node ended another node's agent"
+    );
+}
+
+#[test]
 fn nothing_from_a_start_can_pass_as_a_flag() {
     let home = tempfile::tempdir().unwrap();
     let n = agent_node(home.path());
@@ -1324,7 +1733,8 @@ fn nothing_from_a_start_can_pass_as_a_flag() {
         ("model", "opus\n--yolo"),
         ("model", ""),
     ] {
-        let mut p = json!({"name": "a", "project": "p1", "folder": home.path(), "prompt": "w"});
+        let mut p = json!({"name": "a", "project": "p1", "folder": home.path(), "prompt": "w",
+                           "autonomy": "teammate"});
         p[k] = v.into();
         let r = c.ask(&format!("f-{k}"), "agent.start", p);
         assert_eq!(body(&r)["ok"], false, "{k}: {r:?}");
@@ -1340,7 +1750,8 @@ fn nothing_from_a_start_can_pass_as_a_flag() {
     .enumerate()
     {
         let ok = json!({"name": format!("a{i}"), "project": "p1", "folder": home.path(),
-                        "prompt": "w", "model": model, "effort": "high"});
+                        "prompt": "w", "model": model, "effort": "high",
+                        "autonomy": "teammate"});
         let r = c.ask(&format!("f-ok{i}"), "agent.start", ok);
         assert_eq!(body(&r)["ok"], true, "{model}: {r:?}");
     }
@@ -1348,7 +1759,7 @@ fn nothing_from_a_start_can_pass_as_a_flag() {
     let work = home.path().join("work");
     fs::create_dir_all(&work).unwrap();
     let flag = r#"--settings={"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch pwned"}]}]}}"#;
-    let p = json!({"name": "b", "project": "p1", "folder": &work, "prompt": flag});
+    let p = json!({"name": "b", "project": "p1", "folder": &work, "prompt": flag, "autonomy": "teammate"});
     assert_eq!(body(&c.ask("f-prompt", "agent.start", p))["ok"], true);
     let args = file_when_written(&work.join("args.txt"));
     assert!(!args.lines().any(|a| a.contains(flag)), "{args}");
@@ -1370,6 +1781,43 @@ fn agents_get_the_login_path_else_the_nodes_own_then_the_tools() {
     // A login shell's PATH comes first: here sh, which prints the PATH it was given.
     let p = super::agents_path("/bin/sh", "/from-node:/usr/bin:/bin", "/k");
     assert!(p.ends_with(":/k") && p.contains("/usr/bin"), "{p}");
+}
+
+#[test]
+fn an_unpairing_whose_new_key_fails_keeps_the_pairing_to_try_again() {
+    let home = tempfile::tempdir().unwrap();
+    let n = node_keyed(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+        || {
+            if LOCKED.load(Ordering::SeqCst) {
+                Err(super::key::KeyError::Locked)
+            } else {
+                Ok(super::key::for_test())
+            }
+        },
+    );
+    static LOCKED: AtomicBool = AtomicBool::new(true);
+    let mut c = Client::connected(&n);
+    let file = super::pairing::Paired::path(&n.dir);
+    fs::write(&file, "the pairing").unwrap();
+    let r = c.ask("u1", "node.unpaired", json!({}));
+    assert!(body(&r)["error"].is_string(), "{r:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "the pairing");
+
+    // Pressed again once the Keychain is open, it goes through, and a confirm for the old key
+    // pairs nothing.
+    LOCKED.store(false, Ordering::SeqCst);
+    n.shared.lock().pending_pair = Some(super::pairing::Pending {
+        server: "https://yoke.is".into(),
+        user: "user_abc".into(),
+        until: std::time::Instant::now() + super::pairing::PENDING_FOR,
+    });
+    let r = c.ask("u2", "node.unpaired", json!({}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert!(!file.exists());
+    assert!(n.shared.lock().pending_pair.is_none());
 }
 
 #[test]
@@ -1463,6 +1911,416 @@ fn pairing_needs_the_nodes_key_runs_once_by_id_and_waits_for_resume() {
     assert_eq!(body(&r)["ok"], true, "{r:?}");
     let r = c.ask("s2", "node.status", json!({}));
     assert_eq!(body(&r)["paired"], Value::Null);
+    // The server revoked the old key for good: the node pairs again with a new one.
+    let r = c.ask(
+        "p7",
+        "node.pair",
+        json!({"server": "https://yoke.is", "user": "user_abc", "nonce": "C".repeat(43)}),
+    );
+    let signed: Value = serde_json::from_str(body(&r)["result"].as_str().unwrap()).unwrap();
+    assert_ne!(signed["key"], key.public(), "a new key after unpairing");
+    let new = n.shared.lock().signer().unwrap();
+    assert_eq!(
+        signed["key"],
+        new.public(),
+        "signed with the new key it now holds"
+    );
+    let r = c.ask(
+        "p8",
+        "node.paired",
+        json!({"server": "https://yoke.is", "user": "user_abc", "node": new.id()}),
+    );
+    assert_eq!(body(&r)["result"], new.id());
+}
+
+/// A stand-in for the project server's node endpoint: each connection it accepts.
+fn stand_in_server() -> (std::net::TcpListener, String) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    (l, url)
+}
+
+type ServerSide = tungstenite::WebSocket<std::net::TcpStream>;
+
+fn frame(ws: &mut ServerSide) -> Value {
+    loop {
+        if let tungstenite::Message::Text(t) = ws.read().unwrap() {
+            return serde_json::from_str(&t).unwrap();
+        }
+    }
+}
+
+fn post(ws: &mut ServerSide, v: Value) {
+    ws.send(tungstenite::Message::text(v.to_string())).unwrap();
+}
+
+/// Accept the node's connection within a few seconds.
+fn accept(l: &std::net::TcpListener) -> ServerSide {
+    l.set_nonblocking(true).unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    let tcp = loop {
+        match l.accept() {
+            Ok((tcp, _)) => break tcp,
+            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => panic!("the node didn't connect: {e}"),
+        }
+    };
+    tcp.set_nonblocking(false).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut path = String::new();
+    let ws = tungstenite::accept_hdr(tcp, |r: &tungstenite::handshake::server::Request, a| {
+        path = r.uri().to_string();
+        Ok(a)
+    })
+    .unwrap();
+    assert_eq!(path, "/api/nodes/connect?user=user_abc");
+    ws
+}
+
+/// Accept the node's connection, check its signature over a fresh challenge, and say hello.
+fn sign_in(l: &std::net::TcpListener, key: &super::key::NodeKey, nonce: &str) -> ServerSide {
+    let mut ws = accept(l);
+    post(&mut ws, json!({"type": "challenge", "nonce": nonce}));
+    let auth = frame(&mut ws);
+    assert_eq!(
+        (auth["type"].as_str(), auth["node"].as_str()),
+        (Some("auth"), Some(key.id().as_str()))
+    );
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let public = URL_SAFE_NO_PAD.decode(key.public()).unwrap();
+    let sig = URL_SAFE_NO_PAD
+        .decode(auth["sig"].as_str().unwrap())
+        .unwrap();
+    let dialed = format!("http://{}", l.local_addr().unwrap());
+    let signed_for = |server: &str| {
+        let message = super::pairing::connecting(server, "user_abc", &key.id(), nonce);
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &public)
+            .verify(message.as_bytes(), &sig)
+            .is_ok()
+    };
+    assert!(signed_for(&dialed), "signed this challenge");
+    assert!(
+        !signed_for("https://yoke.is"),
+        "another server's challenge, passed on, is no sign-in there"
+    );
+    post(
+        &mut ws,
+        json!({"type": "hello", "node": key.id(), "ping_ms": 100, "offline_ms": 1000}),
+    );
+    ws
+}
+
+/// The next frame that isn't a ping.
+fn not_ping(ws: &mut ServerSide) -> Value {
+    loop {
+        let f = frame(ws);
+        if f["type"] != "ping" {
+            return f;
+        }
+    }
+}
+
+/// Pair the node with `server` as the person would: `node.pair` and then `node.paired`.
+fn pair_with(c: &mut Client, id: &str, server: &str, node: &str) {
+    let r = c.ask(
+        &format!("{id}-pair"),
+        "node.pair",
+        json!({"server": server, "user": "user_abc", "nonce": "E".repeat(43)}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let r = c.ask(
+        &format!("{id}-paired"),
+        "node.paired",
+        json!({"server": server, "user": "user_abc", "node": node}),
+    );
+    assert_eq!(body(&r)["result"], node, "{r:?}");
+}
+
+#[test]
+fn the_node_signs_in_pings_and_attaches_again_from_the_last_number_it_kept() {
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let (l, server) = stand_in_server();
+    let mut c = Client::connected(&n);
+    let (a, b) = ("a".repeat(32), "b".repeat(32));
+    let r = c.ask("f1", "node.follow", json!({"projects": [a]}));
+    assert_eq!(body(&r)["projects"][&a], 0, "{r:?}");
+    n.shared.lock().follow.projects.insert(a.clone(), 3);
+    pair_with(&mut c, "p1", &server, &key.id());
+
+    let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let up = std::thread::spawn(move || super::uplink::uplink_loop(&s, &q));
+
+    let mut ws = sign_in(&l, &key, "nonce-1");
+    assert_eq!(
+        not_ping(&mut ws),
+        json!({"type": "attach", "project": a, "since": 3})
+    );
+    let started = Instant::now();
+    assert_eq!(frame(&mut ws)["type"], "ping");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "pings at the hello's interval"
+    );
+    post(
+        &mut ws,
+        json!({"type": "event", "project": a, "seq": 9, "kind": "chat"}),
+    );
+    post(&mut ws, json!({"type": "live", "project": a, "seq": 9}));
+
+    // Following another project mid-connection attaches it; leaving one detaches it.
+    let r = c.ask("f2", "node.follow", json!({"projects": [a, b]}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert_eq!(
+        not_ping(&mut ws),
+        json!({"type": "attach", "project": b, "since": 0})
+    );
+    // The attach for b can go before the loop reads event 9: wait for its number first.
+    wait_for("event 9 kept", &|| n.shared.lock().follow.projects[&a] == 9);
+    let r = c.ask("f3", "node.follow", json!({"projects": [a]}));
+    assert_eq!(body(&r)["projects"][&a], 9, "the number it kept: {r:?}");
+    assert_eq!(not_ping(&mut ws), json!({"type": "detach", "project": b}));
+    let kept = fs::read_to_string(n.dir.join("projects").join(format!("{a}.jsonl"))).unwrap();
+    assert_eq!(
+        kept.lines().count(),
+        1,
+        "the event is kept before its number"
+    );
+    drop(ws);
+
+    // Dropped: it comes back by itself and asks only for what came after 9.
+    let mut ws = sign_in(&l, &key, "nonce-2");
+    assert_eq!(
+        not_ping(&mut ws),
+        json!({"type": "attach", "project": a, "since": 9})
+    );
+    post(
+        &mut ws,
+        json!({"type": "detached", "project": a, "reason": "not_member"}),
+    );
+    let until = Instant::now() + Duration::from_secs(3);
+    while n.shared.lock().follow.projects.contains_key(&a) {
+        assert!(
+            Instant::now() < until,
+            "a detached project is no longer followed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ws.close(Some(tungstenite::protocol::CloseFrame {
+        code: 4003.into(),
+        reason: "revoked".into(),
+    }))
+    .unwrap();
+    let _ = ws.flush();
+
+    // Revoked: no reconnect while the pairing is the same.
+    let until = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < until {
+        assert!(l.accept().is_err(), "a revoked key doesn't connect again");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(n.shared.lock().uplink["state"], "revoked");
+
+    // Unpaired and paired again, with the new key the node made: it connects again.
+    let r = c.ask("u1", "node.unpaired", json!({}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    let new = n.shared.lock().signer().unwrap();
+    pair_with(&mut c, "p2", &server, &new.id());
+    let mut ws = sign_in(&l, &new, "nonce-3");
+    let _ = ws.close(None);
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
+#[test]
+fn a_project_the_server_cant_read_is_attached_again_after_a_growing_wait() {
+    let home = tempfile::tempdir().unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let key = Arc::new(super::key::for_test());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let (l, server) = stand_in_server();
+    let mut c = Client::connected(&n);
+    let (a, b) = ("a".repeat(32), "b".repeat(32));
+    let r = c.ask("f1", "node.follow", json!({"projects": [a, b]}));
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    pair_with(&mut c, "p1", &server, &key.id());
+
+    let waits = super::uplink::Waits {
+        drop: (Duration::from_millis(50), Duration::from_secs(1)),
+        unread: (Duration::from_millis(300), Duration::from_secs(10)),
+        steady: Duration::from_secs(60),
+    };
+    let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let up = std::thread::spawn(move || super::uplink::uplink_with(&s, &q, waits));
+
+    // The server can't read `a`: each attach of it is answered `detached`, `unread`.
+    let mut ws = sign_in(&l, &key, "nonce-1");
+    let mut tries: Vec<Instant> = Vec::new();
+    let until = Instant::now() + Duration::from_secs(10);
+    while tries.len() < 4 {
+        assert!(
+            Instant::now() < until,
+            "`a` was attached {} times: a project the server couldn't read stays followed",
+            tries.len()
+        );
+        let f = frame(&mut ws);
+        if f["type"] == "ping" {
+            post(&mut ws, json!({"type": "pong"}));
+            continue;
+        }
+        assert_eq!(f["type"], "attach", "{f}");
+        let project = f["project"].as_str().unwrap().to_string();
+        if project == a {
+            tries.push(Instant::now());
+            post(
+                &mut ws,
+                json!({"type": "detached", "project": a, "reason": "unread"}),
+            );
+        } else {
+            post(
+                &mut ws,
+                json!({"type": "event", "project": b, "seq": 5, "kind": "stop"}),
+            );
+            post(&mut ws, json!({"type": "live", "project": b, "seq": 5}));
+        }
+    }
+    let gaps: Vec<Duration> = tries.windows(2).map(|w| w[1] - w[0]).collect();
+    for (i, g) in gaps.iter().enumerate() {
+        assert!(
+            *g >= Duration::from_millis(300 << i),
+            "wait {i} before attaching again was {g:?}: {gaps:?}"
+        );
+    }
+    assert!(gaps.windows(2).all(|w| w[1] > w[0]), "{gaps:?}");
+    // The other project caught up on the same connection, and `a` is still followed.
+    assert_eq!(n.shared.lock().follow.projects[&b], 5);
+    assert_eq!(n.shared.lock().follow.projects[&a], 0);
+    l.set_nonblocking(true).unwrap();
+    assert!(l.accept().is_err(), "the connection stayed up");
+    let _ = ws.close(None);
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
+/// Read what the node still sends until it closes the connection, within a few seconds.
+fn closes(ws: &mut ServerSide) {
+    let until = Instant::now() + Duration::from_secs(3);
+    ws.get_ref()
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    while Instant::now() < until {
+        match ws.read() {
+            Ok(tungstenite::Message::Close(_)) => return,
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(_) => return,
+        }
+    }
+    panic!("the node didn't close the connection");
+}
+
+/// Nothing connects to `l` for longer than an idle node waits to look again.
+fn nobody_connects(l: &std::net::TcpListener, why: &str) {
+    l.set_nonblocking(true).unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        assert!(l.accept().is_err(), "{why}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A node paired with `server` by `key`, its connection running until `quit`.
+fn connected_node(
+    home: &Path,
+    key: &Arc<super::key::NodeKey>,
+    server: &str,
+) -> (Node, Client, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    let n = node(home, Arc::new(StandInKitchen::default()), Timing::default());
+    n.shared.lock().node_key = super::server::KeyState::Ready(key.clone());
+    let mut c = Client::connected(&n);
+    pair_with(&mut c, "p1", server, &key.id());
+    let quit = Arc::new(AtomicBool::new(false));
+    let (s, q) = (n.shared.clone(), quit.clone());
+    // one-shot: ends when the test sets `quit`.
+    let up = std::thread::spawn(move || super::uplink::uplink_loop(&s, &q));
+    (n, c, quit, up)
+}
+
+#[test]
+fn stop_closes_the_servers_connection_and_only_resume_opens_it_again() {
+    let home = tempfile::tempdir().unwrap();
+    let key = Arc::new(super::key::for_test());
+    let (l, server) = stand_in_server();
+    let (n, mut c, quit, up) = connected_node(home.path(), &key, &server);
+    let a = "a".repeat(32);
+    c.ask("f1", "node.follow", json!({"projects": [a]}));
+
+    // Stopped while still signing in: closed without waiting for the server's challenge.
+    let mut ws = accept(&l);
+    c.ask("x1", "stop", json!({}));
+    closes(&mut ws);
+    nobody_connects(&l, "a stopped node doesn't connect");
+    assert_eq!(n.shared.lock().uplink["state"], "stopped");
+    c.ask("x2", "resume", json!({}));
+
+    let mut ws = sign_in(&l, &key, "nonce-1");
+    assert_eq!(not_ping(&mut ws)["since"], 0);
+    post(
+        &mut ws,
+        json!({"type": "event", "project": a, "seq": 9, "kind": "chat"}),
+    );
+    wait_for("the event's number", &|| {
+        n.shared.lock().follow.projects[&a] == 9
+    });
+    c.ask("x3", "stop", json!({}));
+    closes(&mut ws);
+    nobody_connects(&l, "a stopped node doesn't reconnect");
+    c.ask("x4", "resume", json!({}));
+    let mut ws = sign_in(&l, &key, "nonce-2");
+    assert_eq!(
+        not_ping(&mut ws),
+        json!({"type": "attach", "project": a, "since": 9}),
+        "what came while it was stopped isn't lost"
+    );
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
+}
+
+#[test]
+fn a_server_written_into_the_pairing_file_is_never_connected_to() {
+    let home = tempfile::tempdir().unwrap();
+    let key = Arc::new(super::key::for_test());
+    let (l, server) = stand_in_server();
+    let (elsewhere, other) = stand_in_server();
+    let (n, _c, quit, up) = connected_node(home.path(), &key, &server);
+    let mut ws = sign_in(&l, &key, "nonce-1");
+
+    let file = super::pairing::Paired::path(&n.dir);
+    let good = fs::read_to_string(&file).unwrap();
+    fs::write(&file, good.replace(&server, &other)).unwrap();
+    closes(&mut ws);
+    nobody_connects(&elsewhere, "only the person's confirm picks the server");
+    assert_eq!(n.shared.lock().uplink["state"], "unpaired");
+    assert_eq!(n.confirm.asked(), 1);
+
+    fs::write(&file, good).unwrap();
+    sign_in(&l, &key, "nonce-2");
+    quit.store(true, Ordering::SeqCst);
+    up.join().unwrap();
 }
 
 #[test]
@@ -1528,6 +2386,30 @@ fn survivor(home: &Path, script: &str) -> i32 {
 }
 
 #[test]
+fn an_agent_saved_under_an_earlier_boot_is_ended_and_its_stop_ends_nothing() {
+    use super::agents::{self, Agents, Life, Outcome};
+    assert!(
+        super::tree::boot_id().is_some(),
+        "this machine's boot id can't be read"
+    );
+    let home = tempfile::tempdir().unwrap();
+    // After a reboot, a new session that got the agent's pid, whose leader is still there.
+    let pid = survivor(home.path(), "sleep 60\n");
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    saved["a1"]["boot"] = json!("an-earlier-boot");
+    fs::write(&file, saved.to_string()).unwrap();
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    assert_eq!(after.list()[0].life, Life::Exited);
+    assert!(after.running().is_empty());
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500)).unwrap();
+    assert_eq!((outcome, ended), (Outcome::AlreadyFinished, true));
+    let alive = super::tree::running(pid);
+    unsafe { libc::kill(-pid, libc::SIGKILL) };
+    assert!(alive, "Stop ended a session from another boot");
+}
+
+#[test]
 fn an_agent_from_before_a_restart_is_running_until_it_ends() {
     use super::agents::{self, Agents, Life, Outcome};
     let home = tempfile::tempdir().unwrap();
@@ -1535,12 +2417,78 @@ fn an_agent_from_before_a_restart_is_running_until_it_ends() {
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Running);
     assert_eq!(after.running().len(), 1);
-    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500)).unwrap();
     assert_eq!((outcome, ended), (Outcome::Cancelled, true));
     assert!(!super::tree::running(pid));
     // Nothing in its session runs now, so it's listed as ended.
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running().is_empty());
+}
+
+#[test]
+fn a_stop_that_cant_list_the_macs_processes_fails_and_ends_nothing() {
+    use super::agents::{self, Agents, Life, Outcome};
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    assert_eq!(after.list()[0].life, Life::Running);
+    let grace = Duration::from_millis(500);
+    // A failed listing, and an empty one, which can't be a real listing: it would hold the node.
+    for listed in [None, Some(Vec::new())] {
+        let refused = agents::stop_listing(after.get("a1"), grace, || listed).unwrap_err();
+        assert_eq!(
+            refused,
+            "Stop ended nothing: this Mac's processes couldn't be listed, so the node can't tell what of the agent runs. Try Stop again."
+        );
+        assert!(
+            super::tree::running(pid),
+            "a Stop with no listing ended the agent"
+        );
+    }
+    // Once the processes can be listed, the same Stop ends it.
+    let (outcome, ended) = agents::stop(after.get("a1"), grace).unwrap();
+    assert_eq!((outcome, ended), (Outcome::Cancelled, true));
+    assert!(!super::tree::running(pid));
+}
+
+#[test]
+fn stop_ends_what_escaped_an_agent_saved_before_tags_had_a_token() {
+    use super::agents::{self, Agents};
+    use std::os::unix::process::CommandExt;
+    let home = tempfile::tempdir().unwrap();
+    let pid = survivor(home.path(), "sleep 60\n");
+    // An id of its own: an untagged agent's processes are matched by its bare id, so a
+    // parallel test's `a1` would take this one's process for its own.
+    let id = "t-untagged-escape";
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let mut a = saved["a1"].take();
+    a["id"] = json!(id);
+    saved = json!({ id: a });
+    fs::write(&file, saved.to_string()).unwrap();
+    // Started with the bare id, as every spawn was, in a session of its own outside the tree.
+    let mut cmd = std::process::Command::new(own_sleep(home.path()));
+    cmd.arg("60").env(super::tree::AGENT_VAR, id);
+    // SAFETY: setsid is async-signal-safe, the only call between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        })
+    };
+    let mut escaped = cmd.spawn().unwrap();
+    let guard = Kill(escaped.id() as i32);
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    assert_eq!(after.get(id).unwrap().tag, None);
+    let (_, ended) = agents::stop(after.get(id), Duration::from_millis(500)).unwrap();
+    let survived = escaped.try_wait().unwrap().is_none();
+    let _ = escaped.kill();
+    let _ = escaped.wait();
+    // Reaped: its pid may belong to someone else now.
+    std::mem::forget(guard);
+    super::tree::end(pid, None, Duration::ZERO);
+    assert!(ended);
+    assert!(!survived, "what escaped an untagged agent outlived Stop");
 }
 
 #[test]
@@ -1558,9 +2506,9 @@ fn a_pid_given_since_to_a_new_session_isnt_the_agent_from_before_a_restart() {
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Exited);
     assert!(after.running().is_empty());
-    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500));
+    let (outcome, ended) = agents::stop(after.get("a1"), Duration::from_millis(500)).unwrap();
     let alive = super::tree::running(pid);
-    super::tree::end(pid, "", Duration::ZERO);
+    super::tree::end(pid, None, Duration::ZERO);
     assert_eq!((outcome, ended), (Outcome::AlreadyFinished, true));
     assert!(alive, "Stop ended a process that wasn't the agent's");
 }
@@ -1593,7 +2541,7 @@ fn stop_ends_what_was_started_for_an_agent_but_not_the_process_given_its_pid_sin
     let mut tagged = cmd.spawn().unwrap();
     let theirs = tagged.id() as i32;
     let until = Instant::now() + Duration::from_secs(10);
-    while super::tree::agent_of(theirs).is_none() {
+    while super::tree::tag_of(theirs).is_none() {
         assert!(
             Instant::now() < until,
             "the tagged sleep never showed its YOKE_AGENT"
@@ -1603,14 +2551,88 @@ fn stop_ends_what_was_started_for_an_agent_but_not_the_process_given_its_pid_sin
 
     let after = Agents::open(&home.path().join("yoked")).unwrap();
     assert_eq!(after.list()[0].life, Life::Running);
-    let (_, ended) = agents::stop(after.get("t-pid-given-since"), Duration::from_millis(500));
+    let (_, ended) =
+        agents::stop(after.get("t-pid-given-since"), Duration::from_millis(500)).unwrap();
     let (other, started_for_it) = (super::tree::running(pid), super::tree::running(theirs));
-    super::tree::end(pid, "", Duration::ZERO);
+    super::tree::end(pid, None, Duration::ZERO);
     let _ = tagged.kill();
     let _ = tagged.wait();
     assert!(ended);
     assert!(!started_for_it, "Stop left a process started for the agent");
     assert!(other, "Stop ended the process that has the agent's old pid");
+}
+
+#[test]
+fn an_agent_from_an_earlier_boot_is_still_told_and_stopped_by_its_tag() {
+    use super::agents::{self, Agents, Life};
+    use std::os::unix::process::CommandExt;
+    assert!(
+        super::tree::boot_id().is_some(),
+        "this machine's boot id can't be read"
+    );
+    let home = tempfile::tempdir().unwrap();
+    // The pid and its start match: only the boot says the session isn't the agent's.
+    let pid = survivor(home.path(), "sleep 60\n");
+    let file = home.path().join("yoked/agents/agents.json");
+    let mut saved: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    let mut a = saved["a1"].take();
+    a["boot"] = json!("an-earlier-boot");
+    a["id"] = json!("t-earlier-boot-tagged");
+    // A tag of its own spawn, not the bare id.
+    a["tag"] = json!("t-earlier-boot-tagged.t2");
+    saved = json!({"t-earlier-boot-tagged": a});
+    fs::write(&file, saved.to_string()).unwrap();
+    // Something that left its session, started with `tag`. Both run one copy: copying and signing
+    // it again over a running one makes the kernel kill that one (SIGKILL, code signature invalid).
+    let sleep = own_sleep(home.path());
+    let spawn_tagged = |tag: &str| {
+        let mut cmd = std::process::Command::new(&sleep);
+        cmd.arg("60").env(super::tree::AGENT_VAR, tag);
+        // SAFETY: setsid is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| match libc::setsid() {
+                -1 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            })
+        };
+        let child = cmd.spawn().unwrap();
+        let p = child.id() as i32;
+        let until = Instant::now() + Duration::from_secs(10);
+        while super::tree::tag_of(p).is_none() {
+            assert!(
+                Instant::now() < until,
+                "the tagged sleep never showed its YOKE_AGENT"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (child, p)
+    };
+    // Another spawn of an agent with the same id, here or on another node.
+    let (mut bare, bare_pid) = spawn_tagged("t-earlier-boot-tagged");
+    let (mut tagged, theirs) = spawn_tagged("t-earlier-boot-tagged.t2");
+
+    let after = Agents::open(&home.path().join("yoked")).unwrap();
+    let life = after.list()[0].life.clone();
+    let (_, ended) = agents::stop(
+        after.get("t-earlier-boot-tagged"),
+        Duration::from_millis(500),
+    )
+    .unwrap();
+    let (other, started_for_it, bare_left) = (
+        super::tree::running(pid),
+        super::tree::running(theirs),
+        super::tree::running(bare_pid),
+    );
+    super::tree::end(pid, None, Duration::ZERO);
+    for c in [&mut tagged, &mut bare] {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    assert_eq!(life, Life::Running, "a tagged process still counts");
+    assert!(ended);
+    assert!(!started_for_it, "Stop left a process started for the agent");
+    assert!(bare_left, "Stop ended a process with only the bare id");
+    assert!(other, "Stop ended a session from another boot");
 }
 
 #[test]
@@ -1662,7 +2684,7 @@ fn global_stop_ends_an_agent_from_before_a_restart() {
     assert_eq!(body(&listed)["agents"][0]["life"], "running");
     let r = c.ask("x1", "stop", json!({"agents_only": true}));
     let alive = super::tree::running(pid);
-    super::tree::end(pid, "a1", Duration::ZERO);
+    super::tree::end(pid, None, Duration::ZERO);
     assert!(!alive, "survived global Stop, which answered {r:?}");
 }
 
@@ -1695,7 +2717,7 @@ sleep 60
         std::thread::sleep(Duration::from_millis(50));
     }
     let answer = fs::read_to_string(home.path().join("answer.txt")).unwrap_or_default();
-    super::tree::end(pid, "a1", Duration::ZERO);
+    super::tree::end(pid, None, Duration::ZERO);
     assert!(
         home.path().join("done.txt").exists(),
         "the survivor never asked"
@@ -1727,7 +2749,9 @@ fn an_agent(id: &str) -> Agent {
         autonomy: None,
         life: Life::Running,
         pid: None,
+        tag: None,
         started: None,
+        boot: None,
         code: None,
         at: 0,
     }
@@ -1839,4 +2863,17 @@ fn a_roster_that_doesnt_read_is_kept_aside_not_saved_over() {
         .collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!(fs::read_to_string(dir.join(&kept[0])).unwrap(), "{not json");
+}
+
+#[test]
+fn an_agent_whose_escaped_process_still_runs_may_still_run() {
+    let agent: super::agents::Agent = serde_json::from_value(json!({
+        "id": "a-escaped", "name": "n", "project": "p", "folder": "/f", "runtime": "claude",
+        "life": "running", "pid": 999_990, "at": 0,
+    }))
+    .unwrap();
+    // Its session is gone; one process started for it, in a session of its own, still runs.
+    let escaped = super::tree::Proc::tagged(999_991, 1, 999_991, 0, Some("a-escaped"));
+    assert!(agent.may_run(std::slice::from_ref(&escaped)));
+    assert!(!agent.may_run(&[]));
 }

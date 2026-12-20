@@ -49,12 +49,19 @@ pub fn message_snapshot(target: &Target, title: String, text: String) -> Result<
     })
 }
 
+/// Said in the Share dialog when the project's tasks can't be read: the bridge's own error can carry
+/// a command's output or a path, so it goes to the log instead.
+pub(crate) const TASKS_UNREAD: &str =
+    "Yoke couldn't read this project's tasks to share the item. Try again in a moment.";
+
+fn tasks_unread(error: impl std::fmt::Display) -> String {
+    eprintln!("yoke: couldn't read the project's tasks to share an item ({error})");
+    TASKS_UNREAD.into()
+}
+
 fn project_beads(bridge: &KitchenBridge, project: &str) -> Result<(String, Vec<Bead>), String> {
-    let project = bridge
-        .store()
-        .get_project(project)
-        .map_err(|e| e.to_string())?;
-    let beads = beads::list(bridge, &project).map_err(|e| e.to_string())?;
+    let project = bridge.store().get_project(project).map_err(tasks_unread)?;
+    let beads = beads::list(bridge, &project).map_err(tasks_unread)?;
     Ok((project.name, beads))
 }
 
@@ -502,6 +509,14 @@ impl Halt for Refresh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_task_read_says_so_in_words_for_people_not_the_commands_output() {
+        let raw = "command failed: bd list on local: /Users/someone/.beads: permission denied";
+        let said = super::tasks_unread(raw);
+        assert_eq!(said, super::TASKS_UNREAD);
+        assert!(!said.contains("/Users") && !said.contains("command failed"));
+    }
 
     #[test]
     fn a_live_snapshot_has_only_the_exact_selected_bead() {

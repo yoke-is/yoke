@@ -68,7 +68,9 @@ gets declined.
    and why), its one true line, and a test per row. Ask for the grid when it's missing.
 2. **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
-   it scrolls.
+   it scrolls. One exception, which the host asked for (msg-01MA7JK653A2HHBR1F91VBD7MV):
+   Needs you and Only you can do collapse from their heading, and Only you can do starts
+   closed; the heading keeps the section's count, and an error notice in it stays shown.
 3. **An acknowledgement that only queues says so.** "Sent" means the other side has it.
    If a call only queued the work, its result and its UI say "queued", and there is a
    way to see whether it landed.
@@ -118,6 +120,12 @@ gets declined.
    with that answer and tests it. It also decides whether the method belongs in
    `WHILE_STOPPED` (`src-tauri/src/yoked/server.rs`): a stopped node refuses any method not
    listed there, before it looks at whether it knows it.
+11. **A role that gains an ask gets only its role's share of the answer.** Guarding what
+   the ask does is half of it: also list what its answer carries (secret links, room keys,
+   member ids, addresses) and filter that by the asker's role, with a test from that role.
+   Letting a Team lead ask for the project's links without filtering them, for example, would
+   hand it the Owner link's secret (`link_views` in `src-tauri/src/room.rs`), and with it
+   the Owner role.
 
 ## Checks
 

@@ -20,9 +20,10 @@ pub fn pairing(user: &str, nonce: &str, machine: &str, key: &str) -> String {
     format!("yoke-node-pair/1\n{user}\n{nonce}\n{machine}\n{key}")
 }
 
-/// What the node signs to open its control connection: relay/src/nodes.ts `connecting`.
-pub fn connecting(user: &str, node: &str, nonce: &str) -> String {
-    format!("yoke-node-connect/1\n{user}\n{node}\n{nonce}")
+/// What the node signs to open its control connection: relay/src/nodes.ts `connecting`. It names
+/// the server the node dialed, so that server can't sign in to another one with it.
+pub fn connecting(server: &str, user: &str, node: &str, nonce: &str) -> String {
+    format!("yoke-node-connect/1\n{server}\n{user}\n{node}\n{nonce}")
 }
 
 /// What the node signs to open its data connection: relay/src/nodeData.ts `dataConnecting`.
@@ -50,6 +51,15 @@ impl Paired {
         let text = std::fs::read_to_string(Paired::path(dir)).ok()?;
         let Saved { paired, sig } = serde_json::from_str(&text).ok()?;
         (paired.check().is_ok() && key.signed(&paired.message(), &sig)).then_some(paired)
+    }
+
+    /// What `server.json` says, for the app, which doesn't hold the node's key: any process of
+    /// the person's can write it, so never sign in to its server or send a token there untested.
+    pub fn unverified(dir: &Path) -> Option<Paired> {
+        let text = std::fs::read_to_string(Paired::path(dir)).ok()?;
+        serde_json::from_str::<Paired>(&text)
+            .ok()
+            .filter(|p| p.check().is_ok())
     }
 
     /// What the node signs to save this pairing. [`Paired::check`] lets no field hold a newline.
@@ -319,6 +329,15 @@ mod tests {
         // Each pairing asks again: one confirm never stands for the next.
         pair(&key, &yes, &uuid, &p).unwrap();
         assert_eq!(yes.asked(), 2);
+    }
+
+    #[test]
+    fn the_connect_message_is_the_one_the_relay_checks() {
+        // relay/test/nodes.test.ts pins the same text.
+        assert_eq!(
+            connecting("https://yoke.is", "user_abc", "n-0123456789abcdef", "nonce"),
+            "yoke-node-connect/1\nhttps://yoke.is\nuser_abc\nn-0123456789abcdef\nnonce"
+        );
     }
 
     #[test]

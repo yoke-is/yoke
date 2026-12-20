@@ -3,7 +3,7 @@
 //! staff (its own, or another one by @-mention); replies are appended as they
 //! are polled, then their files are moved aside on the sous's machine.
 
-use crate::bridge::{BridgeError, KitchenBridge, Outgoing, Reply, Result};
+use crate::bridge::{BridgeError, KitchenBridge, OutboxNote, Outgoing, Reply, Result};
 use crate::store::Project;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -28,6 +28,7 @@ mod front_desk;
 pub use agent_control::{AgentAction, AgentRequestState};
 mod pickup;
 pub(crate) use pickup::phone_text;
+mod memory;
 mod reaction;
 pub use reaction::EMOJI as REACTIONS;
 mod review_queue;
@@ -706,6 +707,8 @@ pub struct Threads {
     /// Held-handoff notes known to be in their thread (thread/note id), so a handoff that stays
     /// held is checked against the file once per run, not on every poll.
     held_notes: Mutex<HashSet<String>>,
+    /// Held outbox posts whose sender has its note beside the file (project/file/run of posts).
+    outbox_notes: Mutex<HashSet<String>>,
     /// When each project on another Mac may next have its agent activity read over SSH.
     remote_activity: Mutex<HashMap<String, std::time::Instant>>,
     /// When each thread's ended front-desk messages were last swept for reply files left behind.
@@ -731,6 +734,7 @@ impl Threads {
             open: Mutex::new(HashMap::new()),
             looks: Mutex::new(HashMap::new()),
             held_notes: Mutex::new(HashSet::new()),
+            outbox_notes: Mutex::new(HashSet::new()),
             remote_activity: Mutex::new(HashMap::new()),
             desk_swept: Mutex::new(HashMap::new()),
             activity_errors: Mutex::new(HashMap::new()),
@@ -2075,6 +2079,29 @@ impl Threads {
             let mut files = Vec::new();
             let mut ordinary = Vec::new();
             for post in posts {
+                if post.text.starts_with(memory::MARKER) {
+                    // It writes to the project server, so it waits for Resume like a request.
+                    if !deliver() {
+                        continue;
+                    }
+                    let known = |name: &str| match agent::member(bridge, project, name) {
+                        Ok(m) => Ok(matches!(m, agent::Member::Agent | agent::Member::Session)),
+                        Err(e) => Err(io::Error::other(e.to_string())),
+                    };
+                    let save = |id: &str, agent: &str, key: &str, text: Option<&str>| {
+                        let brief = crate::storage::brief(bridge.store(), project)
+                            .map_err(|e| e.to_string())?;
+                        let server = memory::server_of(bridge.store().dir(), &project.id, &brief)?;
+                        crate::project_tasks::remember(&server, id, agent, key, text)
+                    };
+                    match self.agent_memory(thread, &project.id, &post, &known, &save) {
+                        Ok(()) => files.push(post.file),
+                        Err(error) => {
+                            failed.get_or_insert(error);
+                        }
+                    }
+                    continue;
+                }
                 if post.text.starts_with(reaction::MARKER) {
                     // Checking its sender can read the roster on another Mac, so it waits for
                     // Resume, unnoted: it only shows on its message once read.

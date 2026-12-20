@@ -13,7 +13,7 @@
 
 //! Claude Code, as `claude -p` with a JSON message per line each way.
 
-use super::{Adapter, Event, Launch, Outcome, Protocol, Step, Want};
+use super::{Access, Adapter, Event, Launch, Outcome, Protocol, Step, Want};
 use serde_json::{json, Value};
 use std::io::{Read, Seek};
 use std::path::Path;
@@ -48,13 +48,28 @@ impl Adapter for Claude {
             "--output-format".into(),
             "stream-json".into(),
             "--verbose".into(),
-            // Explicit, so no defaultMode in the person's or the folder's settings applies.
-            "--permission-mode".into(),
-            "default".into(),
+        ];
+        // Explicit, so no defaultMode in the person's or the folder's settings applies.
+        args.extend(
+            match want.access {
+                Access::Ask => vec!["--permission-mode", "default"],
+                Access::Edit => vec!["--permission-mode", "acceptEdits"],
+                // Both, as Claude Code 2.1 takes them together: the mode, and the flag that lets
+                // a session start in it.
+                Access::Bypass => vec![
+                    "--permission-mode",
+                    "bypassPermissions",
+                    "--dangerously-skip-permissions",
+                ],
+            }
+            .into_iter()
+            .map(String::from),
+        );
+        args.extend([
             // No one is at a terminal to answer it.
             "--disallowedTools".into(),
             "AskUserQuestion".into(),
-        ];
+        ]);
         match want.resume {
             Some(id) => args.extend(["--resume".into(), id.into()]),
             None => args.extend(["--session-id".into(), session_id(want.id)]),
@@ -229,6 +244,11 @@ fn login_status(mut command: Command, timeout: Duration) -> Result<(), String> {
     let mut stdout = Vec::new();
     output.rewind().map_err(|e| e.to_string())?;
     output.read_to_end(&mut stdout).map_err(|e| e.to_string())?;
+    // Nothing written (killed, or exited with at most an error on stderr): no answer about the
+    // sign-in at all, so it isn't reported as an answer Yoke couldn't read.
+    if stdout.iter().all(u8::is_ascii_whitespace) {
+        return Err("Claude Code's sign-in check ended without an answer.".into());
+    }
     let v: Value = serde_json::from_slice(&stdout)
         .map_err(|_| "Can't read Claude Code's sign-in status.".to_string())?;
     if !status.success() || v["loggedIn"] != true {
@@ -241,6 +261,44 @@ fn login_status(mut command: Command, timeout: Duration) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// What each access puts on the command line, and the flags none but bypass has.
+    fn mode_args(access: Access) -> Vec<String> {
+        let d = tempfile::tempdir().unwrap();
+        let want = Want {
+            id: "a1",
+            name: "Atlas",
+            folder: d.path(),
+            model: None,
+            effort: None,
+            resume: None,
+            access,
+        };
+        let l = Claude.launch(d.path(), &want).unwrap();
+        let at = l
+            .args
+            .iter()
+            .position(|a| a == "--permission-mode")
+            .unwrap();
+        let mut got = vec![l.args[at + 1].clone()];
+        got.extend(
+            l.args
+                .iter()
+                .filter(|a| *a == "--dangerously-skip-permissions")
+                .cloned(),
+        );
+        got
+    }
+
+    #[test]
+    fn each_access_launches_in_its_own_permission_mode() {
+        assert_eq!(mode_args(Access::Ask), ["default"]);
+        assert_eq!(mode_args(Access::Edit), ["acceptEdits"]);
+        assert_eq!(
+            mode_args(Access::Bypass),
+            ["bypassPermissions", "--dangerously-skip-permissions"]
+        );
+    }
+
     #[test]
     fn a_launch_is_headless_with_no_permission_beyond_the_defaults() {
         let d = tempfile::tempdir().unwrap();
@@ -251,6 +309,7 @@ mod tests {
             model: Some("opus"),
             effort: None,
             resume: None,
+            access: Access::Ask,
         };
         let l = Claude.launch(d.path(), &want).unwrap();
         assert_eq!(l.program, "claude");
@@ -292,26 +351,66 @@ mod tests {
         assert_eq!(e.unwrap_err(), "Claude Code isn't signed in on this Mac.");
     }
 
+    #[test]
+    fn a_sign_in_check_that_ends_without_answering_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let n = std::cell::Cell::new(0);
+        // Each script has its own path, so a later write can't change one already run.
+        let fake = |body: &str| {
+            n.set(n.get() + 1);
+            let p = d.path().join(format!("claude-{}", n.get()));
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut c = Command::new(&p);
+            c.env("PATH", "/usr/bin:/bin");
+            c
+        };
+        let none = "Claude Code's sign-in check ended without an answer.";
+        // Killed partway, as a check another process ends, or one whose shell can't fork, does.
+        let e = login_status(fake("kill -9 $$"), Duration::from_secs(5));
+        assert_eq!(e.unwrap_err(), none);
+        // Exited with nothing written, cleanly or with an error only on stderr.
+        let e = login_status(fake("exit 0"), Duration::from_secs(5));
+        assert_eq!(e.unwrap_err(), none);
+        let e = login_status(fake("echo broken >&2; exit 1"), Duration::from_secs(5));
+        assert_eq!(e.unwrap_err(), none);
+        // Signed out, said with a failing exit, is still an answer.
+        let e = login_status(
+            fake(r#"echo '{"loggedIn": false}'; exit 1"#),
+            Duration::from_secs(5),
+        );
+        assert_eq!(e.unwrap_err(), "Claude Code isn't signed in on this Mac.");
+        // An answer that isn't Claude Code's JSON is still a different failure.
+        let e = login_status(fake("echo not json"), Duration::from_secs(5));
+        assert_eq!(e.unwrap_err(), "Can't read Claude Code's sign-in status.");
+    }
+
     /// Run with `cargo-slot.sh test --lib -- --ignored the_agent_runs_in`.
     #[test]
     #[ignore = "runs this Mac's real Claude Code, pointed at an address that refuses, so no model is called"]
-    fn the_agent_runs_in_the_default_mode_whatever_the_persons_settings_say() {
+    fn the_agent_runs_in_its_access_mode_whatever_the_persons_settings_say() {
+        // Each time the person's and the folder's settings name another mode.
+        for (access, theirs, expected) in [
+            (Access::Ask, "bypassPermissions", "default"),
+            (Access::Edit, "bypassPermissions", "acceptEdits"),
+            (Access::Bypass, "plan", "bypassPermissions"),
+        ] {
+            assert_eq!(mode_with_settings(access, theirs), expected, "{access:?}");
+        }
+    }
+
+    /// The mode real Claude Code says it runs in, at `access`, with `theirs` as the default mode in
+    /// the person's settings and `dontAsk` in the folder's.
+    fn mode_with_settings(access: Access, theirs: &str) -> Value {
         use std::io::{BufRead, Write};
         let home = tempfile::tempdir().unwrap();
         let work = home.path().join("work");
         std::fs::create_dir_all(work.join(".claude")).unwrap();
         std::fs::create_dir_all(home.path().join(".claude")).unwrap();
         let mode = |m: &str| format!(r#"{{"permissions":{{"defaultMode":"{m}"}}}}"#);
-        std::fs::write(
-            home.path().join(".claude/settings.json"),
-            mode("bypassPermissions"),
-        )
-        .unwrap();
-        std::fs::write(
-            work.join(".claude/settings.local.json"),
-            mode("acceptEdits"),
-        )
-        .unwrap();
+        std::fs::write(home.path().join(".claude/settings.json"), mode(theirs)).unwrap();
+        std::fs::write(work.join(".claude/settings.local.json"), mode("dontAsk")).unwrap();
         let trusted = json!({"projects": {work.canonicalize().unwrap().display().to_string():
             {"hasTrustDialogAccepted": true}}});
         std::fs::write(home.path().join(".claude.json"), trusted.to_string()).unwrap();
@@ -322,6 +421,7 @@ mod tests {
             model: None,
             effort: None,
             resume: None,
+            access,
         };
         let l = Claude.launch(&home.path().join("agent"), &want).unwrap();
         let mut child = Command::new(&l.program)
@@ -359,6 +459,6 @@ mod tests {
         drop(stdin);
         let _ = child.kill();
         let _ = child.wait();
-        assert_eq!(got.expect("no init line from claude"), "default");
+        got.expect("no init line from claude")
     }
 }

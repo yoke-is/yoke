@@ -138,11 +138,13 @@ fn guest_library_error(e: std::io::Error) -> String {
     e.to_string()
 }
 
-/// A guest's role in the room, set by the invite they redeemed: Owner, Collaborator or Viewer.
+/// A guest's role in the room, set by the invite they redeemed: Owner, Team lead, Collaborator or
+/// Viewer. A Team lead (`lead`) has a Collaborator's powers until the host's own checks for it land.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RoomRole {
     Owner,
+    Lead,
     #[default]
     Collaborator,
     /// Also any role a newer relay names that this app doesn't know: the least it may do.
@@ -155,24 +157,33 @@ impl RoomRole {
     pub fn parse(s: &str) -> Option<RoomRole> {
         match s {
             "owner" => Some(RoomRole::Owner),
+            "lead" => Some(RoomRole::Lead),
             "collaborator" => Some(RoomRole::Collaborator),
             "viewer" => Some(RoomRole::Viewer),
             _ => None,
         }
     }
 
-    /// Viewer < Collaborator < Owner.
+    /// Viewer < Collaborator < Team lead < Owner.
     fn rank(self) -> u8 {
         match self {
             RoomRole::Viewer => 0,
             RoomRole::Collaborator => 1,
-            RoomRole::Owner => 2,
+            RoomRole::Lead => 2,
+            RoomRole::Owner => 3,
         }
+    }
+
+    /// Whether an invite or link may be made for this role yet: a Team lead isn't offered until
+    /// the relay that grants it is live.
+    pub fn offered(self) -> bool {
+        self != RoomRole::Lead
     }
 
     pub fn label(self) -> &'static str {
         match self {
             RoomRole::Owner => "Owner",
+            RoomRole::Lead => "Team lead",
             RoomRole::Collaborator => "Collaborator",
             RoomRole::Viewer => "Viewer",
         }
@@ -1145,8 +1156,20 @@ pub const NO_REQUEST: &str = "That request to join is gone: they may have joined
 /// Undo of Admit on a request to join, once they used the invite and are in the room's list.
 pub const REQUESTER_JOINED: &str = "They've used the invite already. Remove takes them out.";
 
-/// Why the host turns down an ask from anyone but an admitted Owner.
-pub const OWNERS_ONLY: &str = "Only an Owner who has been let in can invite or admit people";
+/// Why the host turns down an invite, link, admit, remove or members ask from anyone but an
+/// admitted Owner or Team lead.
+pub const OWNERS_ONLY: &str =
+    "Only an Owner or Team lead who has been let in can invite, admit or remove people";
+/// Why the host turns down revoking a secret link from anyone but an admitted Owner.
+pub const OWNERS_REVOKE: &str = "Only an Owner who has been let in can revoke a link";
+/// Why the host turns down a Team lead's invite or link for an Owner.
+pub const LEAD_INVITES: &str = "A Team lead can invite people as Team lead, Collaborator or Viewer";
+/// Why the host turns down a Team lead's removal of an Owner.
+pub const LEAD_REMOVES: &str = "A Team lead can't remove an Owner";
+/// Why the host turns down a Team lead's Admit of someone invited as an Owner.
+pub const LEAD_ADMITS: &str = "A Team lead can't let in someone invited as an Owner";
+/// Why the host turns down any other ask from anyone but an admitted Owner.
+pub const OWNERS_ASK: &str = "Only an Owner who has been let in can do that";
 /// Why the host turns down a steer from anyone but an admitted Owner.
 pub const OWNERS_STEER: &str = "Only an Owner who has been let in can steer an agent";
 /// Why the host turns down a new agent from anyone but an admitted Owner.
@@ -2112,13 +2135,25 @@ impl HostRoom {
         }
         let accountable = matches!(a.ask, OwnerAsk::Accountable { .. });
         let cancel = matches!(a.ask, OwnerAsk::Cancel { .. });
-        // Who is Accountable is a Collaborator's to change too, and so is cancelling their own
-        // message; every other ask is an Owner's.
+        let people = matches!(
+            a.ask,
+            OwnerAsk::Invite { .. }
+                | OwnerAsk::Admit { .. }
+                | OwnerAsk::Remove { .. }
+                | OwnerAsk::Members
+                | OwnerAsk::Link { .. }
+                | OwnerAsk::Links
+        );
+        // Who is Accountable is a Collaborator's (or Team lead's) to change too, and so is
+        // cancelling their own message; inviting, admitting and removing people is a Team
+        // lead's too, within the checks below; every other ask is an Owner's.
         let allowed = |h: &HostRoom| {
             h.member(member).is_some_and(|m| {
                 m.admitted
                     && (m.role == RoomRole::Owner
-                        || ((accountable || cancel) && m.role == RoomRole::Collaborator))
+                        || ((accountable || cancel)
+                            && matches!(m.role, RoomRole::Lead | RoomRole::Collaborator))
+                        || (people && m.role == RoomRole::Lead))
             })
         };
         // Someone allowed as far as the host knows is checked with the relay's word as of now,
@@ -2146,12 +2181,31 @@ impl HostRoom {
                 OWNERS_JOBS
             } else if hire {
                 OWNERS_HIRE
-            } else {
+            } else if people {
                 OWNERS_ONLY
+            } else if matches!(a.ask, OwnerAsk::RevokeLink { .. }) {
+                OWNERS_REVOKE
+            } else {
+                OWNERS_ASK
             };
             (Vec::new(), Err(why.to_string()))
         } else {
+            // As the relay says now: `allowed` refreshed the room's list.
+            let lead = self
+                .member(member)
+                .is_some_and(|m| m.role == RoomRole::Lead);
             match &a.ask {
+                // A Team lead isn't offered yet, here as in the host's own window.
+                OwnerAsk::Invite { role } | OwnerAsk::Link { role } if !role.offered() => (
+                    Vec::new(),
+                    Err("Pick Owner, Collaborator or Viewer.".into()),
+                ),
+                // A Team lead invites at their own role or below.
+                OwnerAsk::Invite { role } | OwnerAsk::Link { role }
+                    if lead && *role == RoomRole::Owner =>
+                {
+                    (Vec::new(), Err(LEAD_INVITES.into()))
+                }
                 OwnerAsk::Invite { role } => (
                     Vec::new(),
                     members.invite(*role).map(|(invite, secret)| {
@@ -2172,6 +2226,12 @@ impl HostRoom {
                 OwnerAsk::Admit { member: who } if self.room.returned.iter().any(|r| r == who) => {
                     (Vec::new(), Err(HOST_READMITS.into()))
                 }
+                // Letting in someone invited as an Owner is an Owner's to do.
+                OwnerAsk::Admit { member: who }
+                    if lead && self.member(who).is_some_and(|m| m.role == RoomRole::Owner) =>
+                {
+                    (Vec::new(), Err(LEAD_ADMITS.into()))
+                }
                 OwnerAsk::Admit { member: who } => {
                     let (frames, done) = self.admit(who, sous, members);
                     let done = done.map(|()| Answer::Members(self.room.members.clone()));
@@ -2181,11 +2241,19 @@ impl HostRoom {
                     Vec::new(),
                     Err("Leave the project instead of removing yourself".into()),
                 ),
-                OwnerAsk::Remove { member: who } => (
-                    Vec::new(),
-                    self.remove(who, members, "owner", Some(member))
-                        .map(|()| Answer::Members(self.room.members.clone())),
-                ),
+                // A Team lead removes Team leads, Collaborators and Viewers, never an Owner.
+                OwnerAsk::Remove { member: who }
+                    if lead && self.member(who).is_some_and(|m| m.role == RoomRole::Owner) =>
+                {
+                    (Vec::new(), Err(LEAD_REMOVES.into()))
+                }
+                OwnerAsk::Remove { member: who } => {
+                    let asked_by = if lead { "lead" } else { "owner" };
+                    let done = self
+                        .remove(who, members, asked_by, Some(member))
+                        .map(|()| Answer::Members(self.room.members.clone()));
+                    (Vec::new(), done)
+                }
                 OwnerAsk::Members => (Vec::new(), Ok(Answer::Members(self.room.members.clone()))),
                 OwnerAsk::Link { .. } | OwnerAsk::Links if members.links().is_none() => {
                     (Vec::new(), Err(NO_LINKS.into()))
@@ -2197,14 +2265,15 @@ impl HostRoom {
                             if made {
                                 self.log_link(member, "create", &view.id, *role, "revoke the link");
                             }
-                            Answer::Links(self.link_views())
+                            Answer::Links(shown_to(lead, self.link_views()))
                         },
                     );
                     (Vec::new(), done)
                 }
                 OwnerAsk::Links => {
                     let links = members.links().expect("checked above");
-                    (Vec::new(), self.links(links).map(Answer::Links))
+                    let done = self.links(links);
+                    (Vec::new(), done.map(|l| Answer::Links(shown_to(lead, l))))
                 }
                 // A steer is a message to an agent: while those wait for the host's approval, it
                 // is refused rather than let skip the line, unless the agent it names would take
@@ -2509,6 +2578,7 @@ impl HostRoom {
 
     /// The host's secret links as it holds them, without asking the relay how many joined.
     fn link_views(&self) -> Vec<LinkView> {
+        // Each view carries its link's secret: see `shown_to` before answering a Team lead.
         self.room
             .links
             .iter()
@@ -2678,13 +2748,30 @@ impl HostRoom {
             return Err(crate::library_room::TOO_MUCH.into());
         }
         // After the charge, so a refused ask still costs what checking it does.
-        if ask.owners_only() {
+        if let Some(item) = ask.changes() {
             self.confirm_role(
                 member,
                 members,
-                |r| r == RoomRole::Owner,
+                |r| matches!(r, RoomRole::Owner | RoomRole::Lead),
                 crate::library_room::OWNERS_EDIT,
             )?;
+            // A Team lead changes only what someone who isn't an Owner added over the room: not
+            // one then, and not one now. An adder who has left counts as what they were then.
+            if self
+                .member(member)
+                .is_some_and(|m| m.role == RoomRole::Lead)
+            {
+                let adder = lib.room_adder(item).map_err(guest_library_error)?;
+                let owners = adder.is_none_or(|a| {
+                    a.owner
+                        || self
+                            .member(&a.member)
+                            .is_some_and(|m| m.role == RoomRole::Owner)
+                });
+                if owners {
+                    return Err(crate::library_room::LEAD_EDIT.into());
+                }
+            }
         }
         let by = self
             .member(member)
@@ -2731,7 +2818,7 @@ impl HostRoom {
                 self.confirm_role(
                     member,
                     members,
-                    |r| matches!(r, RoomRole::Owner | RoomRole::Collaborator),
+                    |r| matches!(r, RoomRole::Owner | RoomRole::Lead | RoomRole::Collaborator),
                     VIEWER_ONLY,
                 )?;
                 let (held, kept) = lib
@@ -2758,11 +2845,18 @@ impl HostRoom {
                         new.data = Some(base64::engine::general_purpose::STANDARD.encode(payload))
                     }
                 }
+                let adder = crate::library::RoomAdder {
+                    member: member.into(),
+                    owner: self
+                        .member(member)
+                        .is_some_and(|m| m.role == RoomRole::Owner),
+                };
                 let item = Library::add_from_room_for(
                     &self.store_dir,
                     &self.room.project,
                     new,
                     &by,
+                    adder,
                     crate::chat::now_ms(),
                 )
                 .map_err(guest_library_error)?;
@@ -3502,6 +3596,42 @@ impl HostRoom {
         let used = self.room.key_tokens.remove(id).is_none();
         self.persist();
         Ok(Some(used))
+    }
+
+    /// Close every invite the relay lists as still open: each secret link revoked, each unused
+    /// single-use invite withdrawn, and one this room has no record of dropped on the relay, so
+    /// no link it lists lets anyone in. Used and expired invites stay in the history. The ones
+    /// closed, and the first error, after trying the rest.
+    pub fn revoke_all_links(
+        &mut self,
+        links: &dyn Links,
+        members: &dyn Members,
+        now: u64,
+    ) -> Result<(Vec<InviteView>, Option<String>), String> {
+        let open = self.sharing(links, now)?.history;
+        let mut closed = Vec::new();
+        let mut failed = None;
+        for v in open
+            .into_iter()
+            .filter(|v| v.status == InviteStatus::Active)
+        {
+            let done = match self.revoke_link(&v.id, members) {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => match self.withdraw(&v.id, members) {
+                    Ok(Some(_)) => Ok(()),
+                    Ok(None) => members.drop_invite(&v.id).map(drop),
+                    Err(e) => Err(e),
+                },
+                Err(e) => Err(e),
+            };
+            match done {
+                Ok(()) => closed.push(v),
+                Err(e) => {
+                    failed.get_or_insert(e);
+                }
+            }
+        }
+        Ok((closed, failed))
     }
 
     /// Remember a revoked link for the invite history, keeping at most `REVOKED_KEPT`.
@@ -5619,6 +5749,15 @@ pub fn invite_link_on(
     }
 }
 
+/// The secret links a guest is answered with: a Team lead's `lead` answer leaves out Owner links,
+/// whose secret would make anyone who opens one an Owner.
+fn shown_to(lead: bool, mut links: Vec<LinkView>) -> Vec<LinkView> {
+    if lead {
+        links.retain(|l| l.role != RoomRole::Owner);
+    }
+    links
+}
+
 /// A display hint for the join page. Admission still uses the relay's stored role.
 pub fn invite_link_role(link: String, role: RoomRole) -> String {
     format!("{link}&r={}", role.label().to_ascii_lowercase())
@@ -5696,6 +5835,18 @@ pub(crate) mod tests {
     use super::*;
     use crate::chat::Role;
     use std::cell::RefCell;
+
+    #[test]
+    fn a_team_lead_reads_as_lead_and_ranks_between_collaborator_and_owner() {
+        let lead: RoomRole = serde_json::from_str(r#""lead""#).unwrap();
+        assert_eq!(lead, RoomRole::Lead);
+        assert_eq!(serde_json::to_string(&lead).unwrap(), r#""lead""#);
+        assert_eq!(RoomRole::parse("lead"), Some(RoomRole::Lead));
+        assert_eq!(lead.label(), "Team lead");
+        assert!(
+            RoomRole::Collaborator.rank() < lead.rank() && lead.rank() < RoomRole::Owner.rank()
+        );
+    }
 
     #[test]
     fn room_beads_leave_out_why_a_task_was_closed() {
@@ -7808,7 +7959,7 @@ pub(crate) mod tests {
         assert_eq!(moments[0].id, "kept");
         assert_eq!(moments[0].library_item, None);
 
-        for role in [RoomRole::Collaborator, RoomRole::Viewer] {
+        for role in [RoomRole::Lead, RoomRole::Collaborator, RoomRole::Viewer] {
             let relay = as_role(&mut h, role);
             assert_eq!(
                 memory_answer(&mut h, &relay),
@@ -8500,6 +8651,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_name_a_guest_sets_after_joining_names_their_next_message() {
+        let d = tempfile::tempdir().unwrap();
+        let sous = FakeSous::default();
+        let mut h = admitted(d.path(), &sous);
+        let renamed = r#"{"v":1,"seq":1,"from":"relay","type":"member","body":"","member":"m1","name":"Mark Ku","role":"collaborator"}"#;
+        assert!(h.on_frame(relay_frame(renamed), &sous, &sam()).is_empty());
+        let body = serde_json::json!({"text": "hi"});
+        let out = h.on_frame(send(&h, 2, "m1", "c1", body), &sous, &sam());
+        assert!(matches!(&acks(&h, &out)[..], [Ack::Sent { .. }]), "{out:?}");
+        assert_eq!(sous.sent.borrow()[0].1, Author::guest("m1", "Mark Ku"));
+    }
+
+    #[test]
     fn claiming_the_host_role_or_another_target_still_makes_a_guest_ticket_here() {
         let d = tempfile::tempdir().unwrap();
         let sous = FakeSous::default();
@@ -8700,6 +8864,32 @@ pub(crate) mod tests {
         assert_eq!(invite.secret, "abc");
         assert_eq!(invite.name, "café arcanist");
         assert!(invite.key.is_none());
+    }
+
+    #[test]
+    fn a_team_lead_invite_path_opens_in_the_guests_app() {
+        let room_id = "0".repeat(32);
+        let room = new_room("p", crate::relay::STAGING_RELAY, &room_id, "org", 0);
+        let plain = invite_link(&room, "abc", &crate::keywrap::new_token());
+        let lead = format!(
+            "https://yoke.is/join/site-co/lead/{room_id}#{}",
+            plain.split_once('#').unwrap().1
+        );
+        let invite = crate::guest::parse_link(&lead, "").unwrap();
+        assert_eq!(
+            (invite.room.as_str(), invite.name.as_str()),
+            (room_id.as_str(), "site co")
+        );
+    }
+
+    #[test]
+    fn a_team_lead_invite_isnt_made_until_the_role_is_offered() {
+        assert!(RoomRole::parse("lead").is_some());
+        assert!(crate::invite_role(Some("lead")).is_err());
+        assert_eq!(
+            crate::invite_role(Some("collaborator")).ok(),
+            Some(RoomRole::Collaborator)
+        );
     }
 
     #[test]
@@ -11067,6 +11257,44 @@ pub(crate) mod tests {
         let (fresh, made) = h.link(RoomRole::Owner, &relay).unwrap();
         assert!(made);
         assert_ne!(fresh.url, l.url);
+    }
+
+    #[test]
+    fn revoking_all_links_closes_every_open_one_and_leaves_the_past_in_the_history() {
+        let d = tempfile::tempdir().unwrap();
+        let relay = FakeLinks::default();
+        let mut h = host_room(d.path());
+        for role in [RoomRole::Owner, RoomRole::Collaborator, RoomRole::Viewer] {
+            h.link(role, &relay).unwrap();
+        }
+        // An emailed invite this room made, one only the relay knows, one used and one expired.
+        h.room.invites.push("mailed".into());
+        relay.held.borrow_mut().extend([
+            single_use("mailed", 1, 500, false),
+            single_use("unknown", 1, 500, false),
+            single_use("used", 1, 500, true),
+            single_use("expired", 1, 50, false),
+        ]);
+        let (closed, failed) = h.revoke_all_links(&relay, &relay, 100).unwrap();
+        assert_eq!(failed, None);
+        let mut ids: Vec<_> = closed.iter().map(|v| v.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["l0", "l1", "l2", "mailed", "unknown"]);
+        let mut left: Vec<_> = relay.held.borrow().iter().map(|i| i.id.clone()).collect();
+        left.sort_unstable();
+        assert_eq!(
+            left,
+            ["expired", "used"],
+            "the relay lets no one in through the rest"
+        );
+        assert!(h.room.links.is_empty() && h.room.invites.is_empty());
+        let history = h.sharing(&relay, 100).unwrap().history;
+        assert!(history.iter().all(|v| v.status != InviteStatus::Active));
+        let revoked = history.iter().filter(|v| v.status == InviteStatus::Revoked);
+        assert_eq!(revoked.count(), 3, "each secret link shows as revoked");
+        // Nothing left open: a second press closes nothing.
+        let (again, _) = h.revoke_all_links(&relay, &relay, 100).unwrap();
+        assert!(again.is_empty());
     }
 
     #[test]
