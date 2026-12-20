@@ -5,7 +5,7 @@
 // The pages are the relay's own, with their real headers and CSP. Everything is answered here, with
 // made-up data: no relay, Clerk or other service is contacted, and any other request fails the run.
 import { randomBytes, webcrypto } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -116,8 +116,9 @@ try {
         await page.goto(url);
         await ready(page).catch((e) => problems.push(e.message));
         await page.waitForFunction(() => [...document.images].every((i) => i.complete));
-        await page.screenshot({ path: join(out, shot), fullPage: true });
+        const image = await page.screenshot({ fullPage: true });
         if (problems.length) throw new Error(`${shot}: ${problems.join('\n')}`);
+        await writeFile(join(out, shot), image);
         console.log(join(out, shot));
         await page.close();
       }
