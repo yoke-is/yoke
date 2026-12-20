@@ -2,8 +2,8 @@
 //! this Mac's node follows the project itself. bd there is read-only: `project_tasks::mirror`
 //! writes what the server says into it, and leaves what bd had that the server doesn't for a
 //! person to look at. Each project's place in the server's events, and what the last passes found,
-//! are kept in `bd-mirror/<project>.json`, so a restart goes on from there and nothing found is
-//! dropped before the host has seen it.
+//! are kept in `bd-mirror/<project>.json`, so a restart goes on from there, and what a pass put
+//! back stays listed until the host has seen it.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
