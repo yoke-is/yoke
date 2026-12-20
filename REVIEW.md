@@ -149,3 +149,6 @@ Before merging, rebase on the latest `origin/main` and rerun the affected checks
 For Rust changes, run `cd src-tauri && cargo fmt --check` after the rebase, even
 if the branch passed its earlier checks: main may have added a formatting gate
 since the branch was created. Confirm CI passes on the rebased head before merging.
+
+A hand review posts its verdict on the PR as a comment that names the head SHA it reviewed.
+Each High or Medium finding goes in that comment with its `file:line` and the case that fails, so whoever takes the fix over can read the finding itself, not a relay of it.
