@@ -19,10 +19,12 @@ try {
   await page.keyboard.press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Record a short' });
   await dialog.waitFor();
+  await dialog.locator('select.short-clip-length').focus();
   await dialog.locator('select.short-clip-length').selectOption('30');
   await dialog.screenshot({ path: `${out}/short-clip-1-open.png` });
 
   assert.match(await dialog.locator('p.help').textContent(), /steps aside for the 30 seconds it records/);
+  assert.equal(await page.evaluate(() => document.activeElement?.className), 'short-clip-length', 'the length select keeps focus');
   // While it records the dialog is off screen; it comes back with the clip and its share buttons.
   await page.evaluate(() => { window.__clipHold = new Promise((done) => (window.__clipDone = done)); });
   await dialog.locator('button.short-clip-record').click();
@@ -43,6 +45,11 @@ try {
   await dialog.getByRole('button', { name: 'Open TikTok upload' }).click();
   const opened = await page.evaluate(() => window.__opened ?? []);
   assert.deepEqual(opened, ['https://www.youtube.com/upload', 'https://www.tiktok.com/upload']);
+
+  // A hidden window runs no animation frames: the recording still starts and the dialog comes back.
+  await page.evaluate(() => { window.__clipHold = undefined; window.requestAnimationFrame = () => 0; });
+  await dialog.getByRole('button', { name: 'Record another' }).click();
+  await dialog.getByRole('status').filter({ hasText: /Yoke-short-2\.mp4/ }).waitFor({ timeout: 5000 });
 
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'detached' });

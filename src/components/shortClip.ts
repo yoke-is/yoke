@@ -30,7 +30,12 @@ async function record() {
   s.end = null;
   render();
   // The dialog has to be off screen before the first frame: wait for the redraw to paint.
-  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 250))));
+  // A hidden window runs no animation frames, so a plain timer ends the wait too; the Mac then
+  // refuses a hidden window and the dialog comes back to say so.
+  await Promise.race([
+    new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 250)))),
+    new Promise((done) => setTimeout(done, 500)),
+  ]);
   try {
     s.end = clipEnd(await call<string | null>("short_clip_record", { seconds: s.length }));
   } catch (e) {
@@ -40,6 +45,9 @@ async function record() {
   if (state === s) render();
 }
 
+const helpText = (seconds: number) =>
+  `Yoke records the part of your screen in the middle of this window, in the tall shape YouTube Shorts and TikTok use, so keep Yoke in front: anything over it is recorded too. This dialog steps aside for the ${seconds} seconds it records (Stop ends it early) and comes back with the video, which stays on this Mac.`;
+
 function lengthPicker(s: State): HTMLElement {
   const select = h("select", { class: "short-clip-length", "aria-label": "Length" }) as HTMLSelectElement;
   for (const n of CLIP_LENGTHS) {
@@ -47,7 +55,12 @@ function lengthPicker(s: State): HTMLElement {
     o.selected = n === s.length;
     select.append(o);
   }
-  select.addEventListener("change", () => ((s.length = Number(select.value) as ClipLength), render()));
+  select.addEventListener("change", () => {
+    s.length = Number(select.value) as ClipLength;
+    // Only the words change, so the select keeps focus for the arrow keys.
+    const help = select.closest(".short-clip")?.querySelector("p.help");
+    if (help) help.textContent = helpText(s.length);
+  });
   return h("label", { class: "field" }, "Length", select);
 }
 
@@ -85,7 +98,7 @@ export function shortClipModal(): HTMLElement | null {
       h(
         "p",
         { class: "help" },
-        `Yoke records the part of your screen in the middle of this window, in the tall shape YouTube Shorts and TikTok use, so keep Yoke in front: anything over it is recorded too. This dialog steps aside for the ${s.length} seconds it records (Stop ends it early) and comes back with the video, which stays on this Mac.`,
+        helpText(s.length),
       ),
       lengthPicker(s),
       ...(s.end ? result(s.end) : []),

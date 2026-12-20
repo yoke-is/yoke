@@ -66,7 +66,8 @@ fn record_args(rect: Rect, seconds: u32, out: &Path) -> Vec<String> {
 }
 
 /// avconvert's arguments: H.264 as an MP4. The preset caps the long side at 1920 and keeps the
-/// clip's shape and size below that (a 1012 by 1800 recording comes out 1012 by 1800). Its metadata filter stays on, so the file carries nothing of the Mac but the video.
+/// clip's shape and size below that (a 1012 by 1800 recording comes out 1012 by 1800). Its
+/// metadata filter stays on, so the file carries nothing of the Mac but the video.
 fn export_args(src: &Path, out: &Path) -> Vec<String> {
     vec![
         "--preset".into(),
@@ -388,6 +389,27 @@ mod tests {
     }
 
     #[test]
+    fn a_movie_screencapture_left_before_exiting_with_an_error_is_exported() {
+        // Ended from the menu bar, screencapture keeps what it recorded; a broken movie fails
+        // avconvert instead, which keeps neither file.
+        let d = tempfile::tempdir().unwrap();
+        let sc = tool(
+            d.path(),
+            "screencapture",
+            None,
+            "echo movie > \"$out\"; exit 1",
+        );
+        let av = tool(
+            d.path(),
+            "avconvert",
+            Some("--output"),
+            "echo mp4 > \"$out\"",
+        );
+        let clip = record_with(&sc, &av, d.path(), RECT, 15, &|| false).unwrap();
+        assert!(matches!(clip, Clip::Made(_)), "{clip:?}");
+    }
+
+    #[test]
     fn a_failed_export_keeps_neither_file() {
         let d = tempfile::tempdir().unwrap();
         let sc = tool(d.path(), "screencapture", None, "echo movie > \"$out\"");
@@ -422,13 +444,24 @@ mod tests {
                 .set_modified(old)
                 .unwrap();
         }
-        prune(d.path(), KEEP);
-        let mut left: Vec<String> = fs::read_dir(d.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        left.sort();
-        assert_eq!(left, ["Yoke-short-new.mp4", "notes-old.mp4"]);
+        let sc = tool(d.path(), "screencapture", None, "echo movie > \"$out\"");
+        let av = tool(
+            d.path(),
+            "avconvert",
+            Some("--output"),
+            "echo mp4 > \"$out\"",
+        );
+        let Clip::Made(made) = record_with(&sc, &av, d.path(), RECT, 15, &|| false).unwrap() else {
+            panic!("no clip")
+        };
+        let made = made.file_name().unwrap().to_string_lossy().into_owned();
+        let mut want = vec![
+            "Yoke-short-new.mp4".to_string(),
+            "notes-old.mp4".into(),
+            made,
+        ];
+        want.sort();
+        assert_eq!(files(d.path()), want);
     }
 
     #[test]
