@@ -6,14 +6,18 @@
 // a url is replaced by YOKE_MOCK_URL, e.g. "$MOCK?mode=guest&signedin=1&update=none".
 // For each page at 390x844 and 360x800 it saves a full-page and a first-screen screenshot, and writes
 // results.json with what breaks on a phone: sideways overflow, text under 12px, tap targets under
-// 44px (links inside running text excepted), inputs under 16px (iOS Safari zooms on those) and
-// controls placed off screen.
-// A tap target is measured by the control's own box (getBoundingClientRect), so a larger hit area from
+// 44px (links inside running text excepted), taps that a neighbour takes, inputs under 16px (iOS
+// Safari zooms on those) and controls placed off screen.
+// A tap target under 44px is measured by the control's own box (getBoundingClientRect), so a larger hit area from
 // ::after or a label around the control stays on the list. What takes it off: padding (a negative margin
 // keeps the layout as it was), or min-width and min-height, which do nothing on an inline link.
 // A native checkbox ignores padding. min-width and min-height grow its box, but its tick grows to fill
 // it in Chromium and sits off centre in WebKit: to keep a small, centred tick, redraw it with
 // appearance: none, and check it in forced colors.
+// A box of 44px can still lose taps: a neighbour drawn over its edge takes them, which a negative margin
+// makes easy. So each control that passes is hit tested at its centre and 21px out on each side, and
+// listed as covered when something else is there. Not tested: the rest of a bigger control, and anything
+// below the first screen. Not listed: what a dialog, or a bar that stays put on scroll, lies over.
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright-core';
 
@@ -67,6 +71,28 @@ const measure = () => {
     const r = el.getBoundingClientRect();
     return `${name(el)} ${Math.round(r.width)}x${Math.round(r.height)}`;
   });
+  // Whether a tap at x, y can be judged: in the window, and not where a box around the control cuts it off.
+  const inView = (el, x, y) => {
+    if (x < 0 || y < 0 || x >= vw || y >= window.innerHeight) return false;
+    for (let c = el; c.parentElement && getComputedStyle(c).position !== 'fixed'; c = c.parentElement) {
+      const r = c.parentElement.getBoundingClientRect(), s = getComputedStyle(c.parentElement);
+      if (c.parentElement !== document.body && s.overflow !== 'visible' && (x < r.left || x >= r.right || y < r.top || y >= r.bottom)) return false;
+    }
+    return true;
+  };
+  const taker = (el, x, y) => {
+    const hit = inView(el, x, y) ? document.elementFromPoint(x, y) : null;
+    if (!hit || hit.contains(el) || el.contains(hit) || [...(el.labels ?? [])].some((l) => l.contains(hit))) return null;
+    for (let p = hit; p && !p.contains(el); p = p.parentElement) if (p.matches('dialog, [role=dialog], [aria-modal=true]') || /fixed|sticky/.test(getComputedStyle(p).position)) return null;
+    return hit;
+  };
+  const coveredTaps = controls.filter((el) => !inlineLink(el) && !el.matches(':disabled, [aria-disabled=true], [inert] *') && el.checkVisibility({ opacityProperty: true }) && getComputedStyle(el).pointerEvents !== 'none').flatMap((el) => {
+    const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (r.width < 44 || r.height < 44) return [];
+    const taken = Object.entries({ centre: [0, 0], top: [0, -21], right: [21, 0], bottom: [0, 21], left: [-21, 0] })
+      .map(([side, [dx, dy]]) => [side, taker(el, x + dx, y + dy)]).filter(([, hit]) => hit);
+    return taken.length ? [`${name(el)}: ${taken.map(([side, hit]) => `${side} taken by ${name(hit)}`).join(', ')}`] : [];
+  });
   const zoomInputs = all.filter((el) => el.matches('input:is(:not([type]), [type=text], [type=email], [type=search], [type=url], [type=tel], [type=password], [type=number]), select, textarea, [contenteditable=""], [contenteditable=true]'))
     .filter((el) => parseFloat(getComputedStyle(el).fontSize) < 16)
     .map((el) => `${name(el)} ${getComputedStyle(el).fontSize}`);
@@ -84,6 +110,7 @@ const measure = () => {
     overflow: overflow.slice(0, 12), overflowCount: overflow.length,
     tinyText: tiny.slice(0, 12), tinyTextCount: tiny.length,
     smallTaps: smallTaps.slice(0, 20), smallTapCount: smallTaps.length, controlCount: controls.length,
+    coveredTaps: coveredTaps.slice(0, 20), coveredTapCount: coveredTaps.length,
     zoomInputs: zoomInputs.slice(0, 12), zoomInputCount: zoomInputs.length, offscreen: offscreen.slice(0, 12),
   };
 };
@@ -171,7 +198,7 @@ try {
 }
 for (const r of results) {
   if (r.failed) { console.log(`${r.tag}: FAILED ${r.failed}`); continue; }
-  console.log(`${r.tag}: status=${r.status} scroll=${r.scrollWidth}/${r.innerWidth} overflow=${r.overflowCount} tiny=${r.tinyTextCount} taps<44=${r.smallTapCount}/${r.controlCount} zoomInputs=${r.zoomInputCount} errors=${r.errors?.length}`);
+  console.log(`${r.tag}: status=${r.status} scroll=${r.scrollWidth}/${r.innerWidth} overflow=${r.overflowCount} tiny=${r.tinyTextCount} taps<44=${r.smallTapCount}/${r.controlCount} covered=${r.coveredTapCount} zoomInputs=${r.zoomInputCount} errors=${r.errors?.length}`);
 }
 // A page that didn't load is a failed audit, not a clean one.
 if (results.some((r) => r.failed || (typeof r.status === 'number' && !(r.status >= 200 && r.status < 400)))) process.exitCode = 1;
