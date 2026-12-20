@@ -1,5 +1,6 @@
 import { call } from "../app";
 import { button, h } from "../dom";
+import { copyButton } from "./copyButton";
 import { macLabel, parentFolder, signinStep, workerProblem, type NearbyMac, type WorkerDefaultFolder, type WorkerFolders, type WorkerTarget, type WorkerCheck, unreadableHistory } from "../workerSetupLogic";
 import "../workerSetup.css";
 
@@ -118,6 +119,8 @@ export function workerSetup(): HTMLElement {
   let busy = false;
   /** Asking the Mac for ~/Projects: nothing of setup's runs there yet, so there is nothing to cancel. */
   let makingFolder = false;
+  /** A background check for the sign-in is waiting on the worker: other commands wait, the link and Copy don't. */
+  let checking = false;
   let generation = 0;
   let signing = false;
   let awaitingExchange = false;
@@ -131,6 +134,12 @@ export function workerSetup(): HTMLElement {
   const openSignin = (url: string) => call("open_url", { url }).then(() => { noBrowser = false; paint(); }, () => { noBrowser = true; paint(); });
   let mac = "";
   let attemptedStart = false;
+  // Made once, so a redraw while Yoke checks for the sign-in never swaps them out from under a click.
+  const reopen = button("Open the sign-in page again", () => { if (current?.url) void openSignin(current.url); }, "link");
+  const codeCopy = copyButton(() => current?.code ?? "", "Copy the sign-in code");
+  codeCopy.classList.add("worker-code-copy");
+  const macCopy = copyButton(() => target?.host ?? "", "Copy the Mac's address");
+  macCopy.classList.add("worker-mac-copy");
   const check = button("Check this Mac", () => void run("worker_check"), "btn");
   const cancel = button("Cancel setup", () => void run("worker_cancel"), "link");
   cancel.hidden = true;
@@ -167,25 +176,26 @@ export function workerSetup(): HTMLElement {
       c.cleanup_pending ? button("Retry setup", () => void run("worker_start"), "btn primary") : null,
       c.phase === "missing" ? button("Set up this Mac", () => void run("worker_install"), "btn primary") : null,
       step ? h("div", { class: "worker-signin" },
-        step.stage === "start" ? null : h("h4", {}, step.title),
+        step.stage === "start" ? null : h("div", { class: "worker-signin-head" }, h("h4", {}, step.title), macCopy),
         h("p", {}, step.say),
         noBrowser && (step.stage === "waiting" || step.stage === "paste") ? h("p", { class: "worker-error", role: "alert" }, "Yoke couldn't open your browser. Use “Open the sign-in page again”.") : null,
-        step.stage === "waiting" && c.code ? h("code", { class: "worker-code", "aria-label": "Sign-in code" }, c.code) : null,
+        step.stage === "waiting" && c.code ? h("div", { class: "worker-code-row" }, h("code", { class: "worker-code", "aria-label": "Sign-in code" }, c.code), codeCopy) : null,
         step.stage === "start" || step.stage === "timedOut" ? button(step.title, () => void run("worker_login"), step.stage === "start" ? "btn primary" : "btn") : null,
         step.stage === "timedOut" ? button("Keep checking", () => { wait(); void run("worker_status"); }, "btn primary") : null,
         // A code corrected while the first one was being exchanged stays in reach.
         ...(step.stage === "paste" || (step.stage === "exchanging" && authCode.value) ? [h("label", {}, "Code from the Claude page", authCode), button("Complete Claude sign-in", submitCode, "btn primary")] : []),
-        step.stage === "waiting" || step.stage === "paste" ? button("Open the sign-in page again", () => void openSignin(c.url!), "link") : null) : null,
+        step.stage === "waiting" || step.stage === "paste" ? reopen : null) : null,
       c.phase === "ready" ? button("Start worker agents", () => void run("worker_start"), "btn primary") : null,
       !busy && c.phase !== "running" && c.phase !== "signin" ? button("Check again", () => void run("worker_check"), "link") : null,
       c.phase === "running" || c.project || attemptedStart || c.cleanup_pending ? button("Disconnect worker", () => void run("worker_disconnect"), "btn") : null,
       !busy && !signing ? button("Choose another Mac", () => { generation++; authCode.value = ""; signing = false; timedOut = false; awaitingExchange = false; attemptedStart = false; current = null; result.replaceChildren(); paint(); }, "link") : null,
     ));
-    result.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy);
+    // Copying and reopening the sign-in page change nothing on the worker, so they never wait on it.
+    result.querySelectorAll<HTMLButtonElement>("button").forEach(b => b.disabled = busy || (checking && b !== reopen && b !== codeCopy && b !== macCopy));
     if (typing && authCode.isConnected) { authCode.focus(); authCode.setSelectionRange(start, end); }
   };
   async function run(command: string, signinCode?: string) {
-    if (busy && command !== "worker_cancel") return;
+    if ((busy || checking) && command !== "worker_cancel") return;
     if (command === "worker_check") {
       target = { host: host.input.value.trim(), folder: folder.input.value.trim(), name: name.input.value.trim() };
       if (!target.host && host.label.hidden) { showAddress(); error.textContent = "Pick a Mac, or type its address."; return; }
@@ -223,7 +233,10 @@ export function workerSetup(): HTMLElement {
     if (command === "worker_start") attemptedStart = true;
     if (command === "worker_cancel") authCode.value = "";
     const mine = ++generation;
-    busy = true;
+    // Checking for a sign-in runs every 2 s in the background: the step stays usable meanwhile.
+    const quiet = command === "worker_status" && signing;
+    busy = !quiet;
+    checking = quiet;
     error.textContent = "";
     paint();
     if (busy) error.textContent = command === "worker_install" ? "Setting up tools on your worker Mac…" : "Checking your worker Mac…";
@@ -238,7 +251,7 @@ export function workerSetup(): HTMLElement {
       if (command === "worker_start") { try { const recovered = await call<WorkerCheck>("worker_setup", {target,action:"status"}); if (mine !== generation) return; current = recovered; } catch { /* Keep the last confirmed facts. */ } }
       // A worker refusal is a complete sentence; the account hint belongs to the generic failure.
       error.textContent = refusal(e) ?? ("This step didn't finish. Check the connection and try again; your files were kept." + (revealed ? " If your account name is different on that Mac, type its address as name@address." : "")); }
-    finally { if (mine === generation) { busy = false; paint(); } }
+    finally { if (mine === generation) { busy = false; checking = false; paint(); } }
     if (previousProvider && current?.provider !== previousProvider) { signing = false; awaitingExchange = false; }
     // A code corrected while the Mac was answering is newer than the one accepted, so keep it.
     if (command === "worker_login_code" && succeeded && authCode.value.trim() === signinCode) authCode.value = "";

@@ -811,6 +811,51 @@ it("lists every invite with who made it, where it stands and who joined, and rea
   expect(app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length).toBeGreaterThanOrEqual(2);
 });
 
+it("revokes every open link from the invite history at once, and offers it only while one is open", async () => {
+  let open = true;
+  const entry = (id: string, reusable: boolean, status: string) => ({ id, role: "viewer", reusable, created: 1, expires: null, status, revoked: null, by: "host", revoked_by: null, people: [] });
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return openRoom;
+    if (cmd === "room_links") return open ? [link("owner", 0), link("viewer", 0)] : [];
+    if (cmd === "room_history")
+      return open ? [entry("l-owner", true, "active"), entry("l-viewer", true, "active"), entry("once", false, "used")] : [entry("l-owner", true, "revoked"), entry("l-viewer", true, "revoked"), entry("once", false, "used")];
+    if (cmd === "room_links_revoke_all") return (open = false), { links: 2, invites: 0 };
+    return null;
+  });
+  const p = project("sharing-revoke-all");
+  mount(p);
+  await vi.waitFor(() => expect(find("Revoke all links")).toBeTruthy());
+  find("Revoke all links")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("2 secret links revoked. No one else can join with them. People already in the project stay until you remove them."));
+  expect(app.call).toHaveBeenCalledWith("room_links_revoke_all", { id: p.id });
+  await vi.waitFor(() => expect(find("Revoke all links")).toBeUndefined());
+  expect(document.querySelector(".share-history")).not.toBeNull();
+  expect(find("Share secret link")).toBeUndefined();
+});
+
+it("reads the invites again when Revoke all links fails partway, and shows why", async () => {
+  let closed = false;
+  const entry = (status: string) => ({ id: "l-owner", role: "owner", reusable: true, created: 1, expires: null, status, revoked: null, by: "host", revoked_by: null, people: [] });
+  answers.mockImplementation(async (cmd: string) => {
+    if (cmd === "room_view" || cmd === "room_act") return openRoom;
+    if (cmd === "room_links") return closed ? [] : [link("owner", 0)];
+    if (cmd === "room_history") return [entry(closed ? "revoked" : "active")];
+    if (cmd === "room_links_revoke_all") {
+      closed = true;
+      throw { message: "Sharing is busy right now." };
+    }
+    return null;
+  });
+  mount(project("sharing-revoke-all-fails"));
+  await vi.waitFor(() => expect(find("Revoke all links")).toBeTruthy());
+  const reads = () => app.call.mock.calls.filter(([cmd]) => cmd === "room_invites").length;
+  const before = reads();
+  find("Revoke all links")!.click();
+  await vi.waitFor(() => expect(document.querySelector(".room-note")?.textContent).toContain("Sharing is busy right now."));
+  await vi.waitFor(() => expect(find("Revoke all links")).toBeUndefined());
+  expect(reads()).toBeGreaterThan(before);
+});
+
 it("reads the invites again when they changed during a read, and says so when they can't load", async () => {
   let answer!: (v: unknown) => void;
   let reads = 0;

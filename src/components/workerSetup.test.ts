@@ -18,9 +18,9 @@ it('checks, installs, signs in and starts through the worker commands, without t
  app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools:[],detail:'Sign in',code:'FAKE-CODE',url:'https://auth.openai.com/codex/device'});app.call.mockResolvedValueOnce(undefined);
  const poll=polls();
  try {
-  click(view,'Sign in to Codex on fake-worker.local');await flush();
+  click(view,'Sign in to Codex for fake-worker.local');await flush();
   expect(app.call.mock.calls.at(-1)).toEqual(['open_url',{url:'https://auth.openai.com/codex/device'}]);
-  expect(view.querySelector('.worker-signin h4')!.textContent).toBe('Sign in to Codex on fake-worker.local');
+  expect(view.querySelector('.worker-signin h4')!.textContent).toBe('Sign in to Codex for fake-worker.local');
   expect(view.querySelector('.worker-code')!.textContent).toBe('FAKE-CODE');expect(view.textContent).toContain('type this code');
   expect(buttons(view)).not.toContain('Check sign-in');expect(buttons(view)).not.toContain('Check again');
   app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Ready'});app.call.mockResolvedValueOnce({phase:'running',free_gb:40,tools:[],detail:'Workers running'});await poll.next();expect(view.textContent).toContain('Workers running');
@@ -58,7 +58,7 @@ it('offers disconnect after a partial start and never invents disk facts on disc
 it('does not start polling after a rejected sign-in request',async()=>{
  const view=await form();app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools:[],detail:'Sign in'});click(view,'Check this Mac');await flush();
  const timer=vi.spyOn(globalThis,'setTimeout');
- app.call.mockRejectedValueOnce(new Error('sign-in failed'));click(view,'Sign in to Codex on fake-worker.local');await flush();
+ app.call.mockRejectedValueOnce(new Error('sign-in failed'));click(view,'Sign in to Codex for fake-worker.local');await flush();
  expect(timer.mock.calls.some(([,ms])=>ms===2000)).toBe(false);timer.mockRestore();
 });
 it('shows supervisor and worker sign-ins in one stage and sends only the pasted one-use code',async()=>{
@@ -67,7 +67,7 @@ it('shows supervisor and worker sign-ins in one stage and sends only the pasted 
  app.call.mockResolvedValueOnce(claude);click(view,'Check this Mac');await flush();
  expect(view.textContent).toContain('Sign in to Claude');
  app.call.mockResolvedValueOnce({...claude,url:'https://claude.ai/oauth/authorize?fake=1'});
- app.call.mockResolvedValueOnce(undefined);click(view,'Sign in to Claude on fake-worker.local');await flush();
+ app.call.mockResolvedValueOnce(undefined);click(view,'Sign in to Claude for fake-worker.local');await flush();
  const input=view.querySelector<HTMLInputElement>('input[aria-label="Claude sign-in code"]')!;
  expect(input).not.toBeNull();input.value='fake-once#state';
  app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools:[],detail:'Sign in to worker',provider:'codex'});
@@ -257,7 +257,7 @@ describe('Claude sign-in code draft',()=>{
   expect(input.value).toBe('fake-once#state');
   finish({...claude,detail:'Exchanging the code'});await flush();
   expect(input.value).toBe('');expect(codeInput(view)).toBeNull();
-  expect(view.querySelector('.worker-signin h4')!.textContent).toBe('Finishing your Claude sign-in on fake-worker.local');
+  expect(view.querySelector('.worker-signin h4')!.textContent).toBe('Finishing your Claude sign-in for fake-worker.local');
  });
  it('keeps a code corrected while the earlier one is being exchanged',async()=>{
   const view=await signin();const input=codeInput(view);input.value='typo-code';
@@ -297,15 +297,42 @@ describe('plain-words sign-in',()=>{
   view.querySelector<HTMLInputElement>('input[placeholder="~/Projects"]')!.value='/Users/fake/p';
   app.call.mockResolvedValueOnce({phase:'signin',provider:'codex',free_gb:40,tools:[],detail:'Tools are ready.'});click(view,'Check this Mac');await flush();
   const inStep=[...view.querySelectorAll('.worker-signin button')].map(b=>b.textContent);
-  expect(inStep).toEqual(['Sign in to Codex on Pool House iMac']);
+  expect(inStep).toEqual(['Sign in to Codex for Pool House iMac']);
   expect(view.textContent).toContain('ChatGPT account');
   expect(buttons(view)).not.toContain('Check again');expect(buttons(view)).not.toContain('Check sign-in');
+ });
+ it('keeps Open the sign-in page working while Yoke checks for the sign-in, and copies the code',async()=>{
+  const poll=polls();
+  const writeText=vi.fn(async()=>{});vi.stubGlobal('navigator',{...navigator,clipboard:{writeText}});
+  try {
+   const view=await form();app.call.mockResolvedValueOnce(codex);click(view,'Check this Mac');await flush();
+   const reopen=()=>[...view.querySelectorAll<HTMLButtonElement>('.worker-signin button')].find(b=>b.textContent==='Open the sign-in page again')!;
+   const before=reopen();
+   // A check that hasn't answered yet: the step stays usable, and its link is the same button.
+   let answer!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>answer=r));await poll.next();
+   expect(reopen().disabled).toBe(false);
+   app.call.mockResolvedValueOnce(undefined);reopen().click();await flush();
+   expect(app.call).toHaveBeenLastCalledWith('open_url',{url:'https://auth.openai.com/codex/device'});
+   // Nothing that acts on the worker starts on top of that check.
+   const sent=app.call.mock.calls.length;click(view,'Check this Mac');await flush();
+   expect(app.call.mock.calls.length).toBe(sent);
+   answer(codex);await flush();
+   expect(reopen()).toBe(before);
+   // The code has a Copy button beside it.
+   view.querySelector<HTMLButtonElement>('.worker-code-copy')!.click();await flush();
+   expect(writeText).toHaveBeenCalledWith('FAKE-CODE');
+   // The Mac's address has one beside its name.
+   view.querySelector<HTMLButtonElement>('.worker-mac-copy')!.click();await flush();
+   expect(writeText).toHaveBeenLastCalledWith('fake-worker.local');
+   // And the step says the sign-in is done here, not on the worker.
+   expect(view.querySelector('.worker-signin')!.textContent).toContain('in your browser on this Mac');
+  } finally {poll.stop();vi.unstubAllGlobals();}
  });
  it('shows the step instead of the Mac\'s own sign-in line, which says the same thing',async()=>{
   const poll=polls();
   try {
    const view=await form();app.call.mockResolvedValueOnce({...codex,detail:'Waiting for you to sign in to Codex in your browser.'});click(view,'Check this Mac');await flush();
-   expect(view.textContent).not.toContain('Waiting for you to sign in');expect(view.textContent).toContain('Sign in to Codex on fake-worker.local');
+   expect(view.textContent).not.toContain('Waiting for you to sign in');expect(view.textContent).toContain('Sign in to Codex for fake-worker.local');
    app.call.mockResolvedValueOnce({phase:'ready',free_gb:40,tools:[],detail:'Signed in. Ready to start agents.'});app.call.mockReturnValueOnce(new Promise(()=>{}));await poll.next();
    expect(view.textContent).toContain('Signed in. Ready to start agents.');
   } finally {poll.stop();}
@@ -318,8 +345,8 @@ describe('plain-words sign-in',()=>{
    const now=Date.now();const clock=vi.spyOn(Date,'now').mockReturnValue(now+600_001);
    await poll.next();clock.mockRestore();
    expect(view.textContent).toContain('stopped checking for your sign-in');
-   expect(buttons(view)).toContain('Sign in to Codex on fake-worker.local');
-   app.call.mockResolvedValueOnce(codex);app.call.mockResolvedValueOnce(undefined);click(view,'Sign in to Codex on fake-worker.local');await flush();
+   expect(buttons(view)).toContain('Sign in to Codex for fake-worker.local');
+   app.call.mockResolvedValueOnce(codex);app.call.mockResolvedValueOnce(undefined);click(view,'Sign in to Codex for fake-worker.local');await flush();
    expect(view.textContent).toContain('checks on its own');expect(view.textContent).not.toContain('stopped checking');
    const later=Date.now();const clock2=vi.spyOn(Date,'now').mockReturnValue(later+600_001);await poll.next();clock2.mockRestore();
    app.call.mockResolvedValueOnce(codex);click(view,'Keep checking');await flush();
@@ -363,7 +390,7 @@ describe('plain-words sign-in',()=>{
   try {
    const view=await form();app.call.mockResolvedValueOnce({...codex,code:undefined,url:undefined});click(view,'Check this Mac');await flush();
    app.call.mockResolvedValueOnce(codex);app.call.mockRejectedValueOnce(new Error('no browser'));
-   click(view,'Sign in to Codex on fake-worker.local');await flush();
+   click(view,'Sign in to Codex for fake-worker.local');await flush();
    expect(view.textContent).toContain("couldn't open your browser");
    app.call.mockResolvedValueOnce(codex);await poll.next();
    expect(view.textContent).toContain("couldn't open your browser");

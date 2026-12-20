@@ -30,3 +30,11 @@
 .worker-browser-actions { margin-top: 8px; }
 
 .worker-made-folder:empty { display: none; }
+
+/* The code and the Mac's name each have a Copy button beside them, always shown. */
+.worker-code-row { display: flex; align-items: center; gap: 8px; }
+.worker-signin-head { display: flex; align-items: center; gap: 6px; }
+.worker-signin-head h4 { margin: 0; }
+.worker-code-copy, .worker-mac-copy { display: inline-flex; padding: 4px; border: 0; border-radius: 5px; background: none; color: var(--muted); cursor: pointer; }
+.worker-code-copy:hover, .worker-mac-copy:hover { color: var(--ink); background: var(--side); }
+.worker-code-copy.copied, .worker-mac-copy.copied { color: var(--ok-text); }
