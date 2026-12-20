@@ -61,13 +61,12 @@ n=$(printf '%s\\n' \"$order\" | grep -c .); \
 
 /// A command that keeps one schedule `name` running `run` every `every` from `folder`, with its
 /// output for `to`, through `kitchen` (the swarm CLI, with any flags that pick the swarm). `to`,
-/// `folder` and `run` are shell words, quoted by the caller. The folder isn't compared, since the
-/// swarm may store it in another spelling, so a moved project keeps its old one. With that schedule
-/// already in place
+/// `folder` and `run` are shell words, quoted by the caller. With that schedule already in place
 /// it does nothing, so running it again never resets the timer, except that one the swarm paused
 /// (after three failed runs, such as a tracker locked for a while) is resumed. A schedule of that
 /// name that differs is removed and the new one added. A removal that fails stops there, so its
-/// own error shows and no duplicate is added.
+/// own error shows and no duplicate is added. Known limit: the folder isn't compared, since the
+/// swarm may store it in another spelling, so a moved project keeps its old one.
 pub fn keep(kitchen: &str, name: &str, every: &str, to: &str, folder: &str, run: &str) -> String {
     let args = format!(
         "--arg name {} --arg when {} --arg to {to} --arg run {run}",
