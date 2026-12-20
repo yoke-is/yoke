@@ -1,5 +1,5 @@
-/** A Mac on this network that accepts SSH, as Bonjour names it. */
-export interface NearbyMac { name: string; host: string }
+/** One of the person's Macs that accepts SSH: on this network as Bonjour names it, or on their tailnet as Tailscale names it. */
+export interface NearbyMac { name: string; host: string; via?: "network" | "tailscale" }
 /** One folder on a worker Mac and the folders inside it. */
 export interface WorkerFolders { path: string; folders: string[] }
 /** The folder that holds `path`, or null at the top. */
@@ -7,7 +7,8 @@ export function parentFolder(path: string): string | null { return path === "/" 
 export interface WorkerTarget { host: string; folder: string; name: string; signin_code?: string }
 export interface WorkerCheck {
   phase: "missing" | "signin" | "ready" | "running" | "blocked";
-  tools: { id: string; ready: boolean }[];
+  /** `for_yoke`: it runs from the copy setup installed for Yoke, off the person's own PATH. */
+  tools: { id: string; ready: boolean; for_yoke?: boolean }[];
   free_gb: number;
   detail: string;
   cleanup_pending?: boolean;
@@ -51,3 +52,6 @@ export function signinStep(c: WorkerCheck, mac: string, at: { exchanging: boolea
     say: (c.code ? "On the page that opened, sign in and type this code." : "Sign in on the page that opened.") + ` ${here} Yoke checks on its own and goes on when you're done.`,
   };
 }
+
+/** Where setup installs the tools it adds on a worker Mac (worker/install.sh's `$root`). */
+export const WORKER_FOLDER = "~/.local/share/yoke-worker";

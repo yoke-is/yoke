@@ -446,6 +446,7 @@ input, select { font: inherit; color: inherit; }
 .channel-row.current { background: var(--side-sel); font-weight: 600; }
 .channel-hash { color: var(--faint); }
 .channel-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.channel-mentions { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--mention); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
 .channel-waiting { min-width: 18px; padding: 0 5px; border-radius: var(--radius-chip); background: var(--danger); color: var(--white); font-size: 11px; font-weight: 600; text-align: center; }
 .channel-undo { font-size: 12px; padding: 0 4px; }
 .channel-form { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 4px 0; }
@@ -770,6 +771,9 @@ button.link-action { display: inline-flex; align-items: center; gap: 4px; white-
 .macs .mac-pairing.ok { color: var(--ok-text); }
 .macs .mac-pairing.warn { color: var(--warn-text); }
 .macs .mac-pairing.error { color: var(--danger); }
+.macs .btn + .mac-forget { margin-left: 8px; }
+.macs .mac-forget-ask { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.macs .mac-forget-ask p { margin: 0; flex-basis: 100%; }
 #mac-setup { margin-top: 12px; }
 .team-line { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 9px 20px; background: var(--side); font-size: 12.5px; border-bottom: 1px solid var(--rule); }
 .team-line > p { margin: 0; flex: 1 1 320px; }
@@ -1234,6 +1238,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 }
 /* The bar's gap, kept inside the row so a row with no room takes none. */
 .app-bar .member-avatar:first-child { margin-left: 10px; }
+/* A circle that opens its person's panel. */
+.app-bar .member-avatar-open { padding: 0; cursor: pointer; }
+.app-bar .member-avatar-open:hover, .app-bar .member-avatar-open[aria-pressed="true"] { border-color: var(--ink-2); }
 
 .project-facts { margin-bottom: 16px; }
 .project-facts > summary, .agent-type-help > summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; }
@@ -1512,3 +1519,13 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 @media (pointer: coarse) {
   :is(input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=file], [type=button], [type=submit], [type=reset], [type=image]), textarea, select, [contenteditable]:not([contenteditable=false])) { font-size: 16px !important; }
 }
+.dialog .add-where { margin-top: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.dialog .add-where[hidden] { display: none; }
+.dialog .where-tile { display: grid; grid-template-columns: auto 1fr; column-gap: 10px; align-items: center; min-height: 72px; padding: 14px; text-align: left; border-radius: 8px; }
+.dialog .where-tile:hover { background: rgba(21, 20, 15, 0.04); }
+.dialog .where-tile .product-icon { grid-row: 1 / 3; display: grid; place-items: center; width: 32px; height: 32px; }
+.dialog .where-tile .label { font-weight: 600; }
+.dialog .where-tile .blurb { grid-column: 2; color: var(--muted); font-size: 12px; line-height: 1.3; }
+.dialog .where-here { box-shadow: inset 0 0 0 1px var(--line); }
+.dialog .where-worker { box-shadow: none; border: 1.5px dashed var(--line); }
+.dialog .where-worker .label, .dialog .where-worker .blurb { grid-column: 1 / -1; }
