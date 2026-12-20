@@ -37,6 +37,7 @@ pub mod envbackup;
 pub mod envfiles;
 pub mod envrestore;
 pub mod exec;
+pub mod fleet;
 pub mod guest;
 pub mod hands;
 pub mod hired_on;

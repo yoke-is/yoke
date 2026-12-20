@@ -50,7 +50,7 @@ fn sample(text: &str) -> Option<[f64; 4]> {
     Some([cores, bytes, memory, idle])
 }
 
-fn estimate(text: &str) -> Option<u32> {
+pub(crate) fn estimate(text: &str) -> Option<u32> {
     let [cores, bytes, memory, idle] = sample(text)?;
     // Reserve 20% memory headroom and 15% CPU. Budget 2 GiB and 1/4 core per
     // interactive agent; multi-core builds still use the separate build-slot gate.
