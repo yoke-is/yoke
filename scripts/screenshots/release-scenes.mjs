@@ -226,6 +226,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await page.locator('.bar-act', { hasText: 'Add agents' }).click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
+      await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Session' }).click();
       const form = dialog.getByRole('form', { name: 'Connect a session' });
       await form.getByRole('textbox', { name: 'Name' }).fill('editor');
@@ -310,24 +311,6 @@ export const SCENES = {
       await page.locator('.mentions .mention-group:first-child .mention-more').dispatchEvent('mousedown');
       await page.locator('.mentions li:has-text("@all-agents")').waitFor();
       return { selector: '.mentions', pad: 24 };
-    },
-  },
-  'front-desk': {
-    alt: 'The Agents panel, with an agent chosen as the Front desk',
-    steps: [
-      { text: 'Choose the agent that gets your messages first. Project lead keeps today’s route.', at: 'aside.panel select[aria-label="Front desk"]' },
-      { text: 'The lead keeps agent reports, timers and merges, so your message doesn’t wait behind them.', at: 'aside.panel ul.agents > .agent' },
-    ],
-    run: async ({ page }) => {
-      const picker = page.locator('aside.panel select[aria-label="Front desk"]');
-      await picker.waitFor();
-      await picker.locator('option:not([value=""])').first().waitFor({ state: 'attached' });
-      const desk = (await picker.locator('option').evaluateAll((o) => o.map((x) => x.value))).find(Boolean);
-      if (!desk) throw Error('No agent to choose as the Front desk');
-      await picker.selectOption(desk);
-      await page.waitForFunction(async (value) => Object.values(await window.__TAURI_INTERNALS__.invoke('front_desks')).includes(value), desk);
-      await page.waitForFunction(() => !document.querySelector('aside.panel select[aria-label="Front desk"]')?.disabled);
-      return { selector: 'aside.panel select[aria-label="Front desk"]', pad: 110 };
     },
   },
   jobs: {
@@ -577,12 +560,13 @@ export const SCENES = {
   'agent-model': {
     alt: 'Add agents, with the new agent’s model and effort',
     steps: [
-      { text: 'Choose the new agent’s model.', at: '[role="dialog"][aria-label="Add agents"] select[aria-label="Model"]' },
-      { text: 'And how much effort it puts into each answer.', at: '[role="dialog"][aria-label="Add agents"] select[aria-label="Effort"]' },
+      { text: 'Choose the new agent’s model.', at: '[role="dialog"][aria-label="Add agents to Yoke"] select[aria-label="Model"]' },
+      { text: 'And how much effort it puts into each answer.', at: '[role="dialog"][aria-label="Add agents to Yoke"] select[aria-label="Effort"]' },
     ],
     run: async ({ page }) => {
       await page.locator('.bar-act', { hasText: 'Add agents' }).click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
+      await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
       const model = dialog.getByLabel('Model', { exact: true });
       await model.locator('option[value="opus"]').waitFor({ state: 'attached' });
@@ -590,7 +574,7 @@ export const SCENES = {
       await dialog.getByLabel('Effort', { exact: true }).selectOption('high');
       await dialog.locator('select[aria-label="Effort"] option[value="high"]:checked').waitFor({ state: 'attached' });
       // The dialog redraws as the choices load, so frame it by role rather than marking it.
-      return { selector: '[role="dialog"][aria-label="Add agents"]', pad: 0 };
+      return { selector: '[role="dialog"][aria-label="Add agents to Yoke"]', pad: 0 };
     },
   },
   'account-usage': {
@@ -1100,9 +1084,10 @@ export const SCENES = {
     run: async ({ page }) => {
       await page.locator('.bar-act', { hasText: 'Add agents' }).click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
+      await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
       await dialog.getByRole('button', { name: 'Point CLAUDE.md at AGENTS.md' }).waitFor();
-      return { selector: '[role="dialog"][aria-label="Add agents"] .claude-pointer', pad: 120 };
+      return { selector: '[role="dialog"][aria-label="Add agents to Yoke"] .claude-pointer', pad: 120 };
     },
   },
   'inbox-card': {
