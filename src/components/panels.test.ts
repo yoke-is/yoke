@@ -120,6 +120,12 @@ describe("agents panel", () => {
       .map((li) => `${li.classList.contains("agent-child") ? "  " : ""}${li.querySelector(".name")!.textContent}`);
     expect(tree).toEqual(["Concierge", "  researcher 1", "  researcher 2", "  app", "  ops", "  rev"]);
   });
+  it("leaves an agent's autonomy level out of its open row", async () => {
+    app.state.status.get("p").agents.find((a: { name: string }) => a.name === "app").autonomy = { level: "yolo", inherited: true };
+    const open = row(await panel(), "app");
+    expect(open.querySelector(".caret")!.getAttribute("aria-expanded")).toBe("true");
+    expect(open.textContent).not.toMatch(/Autonomy:|YOLO/);
+  });
   it("keeps a closed researcher's name, with its task's pill on the line below and no role", async () => {
     rows.allOpen = false;
     try {

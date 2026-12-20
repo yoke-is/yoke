@@ -10,7 +10,6 @@ import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
 import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
-import { autonomyLine } from "../agentAutonomyLogic";
 import { ownerGroups, rowOwnerLine, ownerTitle, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
 import { shownName, signedInPerson } from "../signin";
@@ -261,7 +260,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
   const peek = !opened ? (held ? (watchable ? live(now) : now) : null) : !preview ? now : live(now, hint, preview);
   const owned = rowOwnerLine(a.owner, p.kitchen.host, signedInPerson()?.user_id ?? null, guest);
   const owner = opened && owned && a.owner ? h("span", { class: "owner", title: ownerTitle(a.owner, guest) }, owned) : null;
-  const autonomy = opened && a.autonomy ? h("span", { class: "agent-autonomy" }, autonomyLine(a.autonomy)) : null;
   const tone = agentTone(a);
   // A closed researcher's name already says its role.
   const roleLine = (opened ? [r.role, model] : closedPill || keepsName ? [] : [r.role]).filter(Boolean).join(" · ");
@@ -333,7 +331,6 @@ function row(p: Project, a: AgentState, remote = false, panel: string | null = n
     opened || keepsName ? pill : null,
     more?.menu,
     owner,
-    autonomy,
     peek,
     retireLine,
     // Retire's question takes a line of its own.

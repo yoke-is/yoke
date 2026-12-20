@@ -1,5 +1,5 @@
 // An agent's ⋯ → Autonomy: follows Settings; its own YOLO needs the owner's tick, then
-// saves; with Settings at YOLO it follows, and its row says so.
+// saves; with Settings at YOLO it follows, as its dialog says and its open row doesn't.
 //   python3 scripts/check-ui.py -- node dev/agentAutonomy.check.mjs   (SHOT_DIR for the shots)
 import { chromium } from "playwright-core";
 const base = process.env.YOKE_MOCK_URL;
@@ -38,16 +38,24 @@ try {
   await dialog.locator("button", { hasText: "Undo last change" }).click();
   await dialog.locator(".hire-status", { hasText: "Undone." }).waitFor();
   console.log("undone:", await dialog.locator(".help").first().innerText());
-  const followed = "Autonomy: YOLO, from Settings";
   await page.evaluate(() => localStorage.setItem("yoke-mock-risk-levels", JSON.stringify({ ask_before_merging_at: "very-high", autonomy: "yolo", low: "a", medium: "b", high: "c", very_high: "d" })));
   await page.reload();
   await page.waitForSelector("html[data-mock-ready]");
   const row = page.locator("li.agent", { has: more }).first();
-  if (!(await row.innerText()).includes("Autonomy:")) await row.locator('button[aria-label="Details for app"]').click();
-  await row.locator(".agent-autonomy", { hasText: followed }).waitFor();
+  const details = row.locator('button[aria-label="Details for app"]');
+  if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
+  await row.locator('button[aria-label="Details for app"][aria-expanded="true"]').waitFor();
   await row.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: `${out}/autonomy-3-row-follows-settings.png` });
-  console.log("row:", followed);
+  await page.screenshot({ path: `${out}/autonomy-3-open-row.png` });
+  const text = await row.innerText();
+  console.log("open row:", JSON.stringify(text));
+  if (/Autonomy|YOLO/.test(text)) throw new Error("the open row shows the agent's autonomy");
+  await row.hover();
+  await more.click();
+  await page.locator('[role="menu"] >> text=Autonomy').click();
+  await level.locator("option", { hasText: "Follow Settings (YOLO)" }).waitFor({ state: "attached" });
+  if (await level.inputValue()) throw new Error("an agent with no level of its own doesn't follow Settings");
+  await page.screenshot({ path: `${out}/autonomy-4-follows-settings.png` });
   if (errors.length) throw new Error(errors.join("; "));
   console.log("ok");
 } finally {
