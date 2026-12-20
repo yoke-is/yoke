@@ -1548,3 +1548,12 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 .dialog .where-here { box-shadow: inset 0 0 0 1px var(--line); }
 .dialog .where-worker { box-shadow: none; border: 1.5px dashed var(--line); }
 .dialog .where-worker .label, .dialog .where-worker .blurb { grid-column: 1 / -1; }
+
+/* A ? that explains a term in place (src/components/termHelp.ts). */
+/* The same ? as an ask-about ? (src/drag/drag.css), but always shown, since it is the only way in. */
+.term-help { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.term-help:hover { background: var(--side); }
+.term-help:hover, .term-help[aria-expanded="true"] { color: var(--ink); }
+.term-help:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+.term-help-text { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--muted); font-weight: 400; }
+.term-help-text[hidden] { display: none; }

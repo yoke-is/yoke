@@ -384,7 +384,19 @@ html.yk-card-drag, html.yk-card-drag * { cursor: grabbing !important; user-selec
 .board-view .drawer .audit-list .text { white-space: pre-wrap; color: var(--ink); }
 .board-view .task-assignee { margin: 0 0 4px; }
 /* The four ARCI rows: letter, label, then the people, each column lined up across the rows. */
-.drawer .arci-rows { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: start; gap: 8px 8px; }
+.drawer .arci-rows { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: start; gap: 8px 8px; }
+/* The section's heading, with its ? at the top right. */
+.drawer .arci-head { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px; }
+.drawer .arci-head > h3 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--b-muted); }
+.drawer .arci-head > .term-help-text { grid-column: 1 / -1; }
+/* Each row's ? sits right of its people, and opens its explanation under the label. */
+.drawer .arci-row > .term-help { margin-top: 4px; }
+.drawer .arci-row > .term-help-text { grid-column: 2 / -1; }
+/* Start now waits, greyed, for someone Responsible. */
+.drawer .start-task:disabled { opacity: 1; background: var(--rule); border-color: var(--rule); color: var(--muted); cursor: not-allowed; }
+.board-view .drawer .unblock.needs-you { position: relative; }
+.board-view .drawer .unblock.needs-you > .term-help { position: absolute; top: 8px; right: 8px; }
+.board-view .drawer .unblock.needs-you > .term-help-text { margin: 0 0 8px; }
 .drawer .arci-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: start; }
 /* Letter and label sit level with the row's first line of people, above a note under them. */
 .drawer .arci-row > .arci { margin: 6px 0 0; font-size: 11px; width: 18px; height: 18px; }

@@ -6,7 +6,7 @@
 import type { RiskSettings } from "./autonomyLogic";
 import { focusAgain } from "./dom";
 import { browserGuest } from "./platform";
-import { ARCI } from "./arciLogic";
+import { ARCI, ARCI_HELP, RACI_HELP } from "./arciLogic";
 import { holderPicker, newTask, statusPicker, type NewTask } from "./components/serverTask";
 import { restorePeopleSuggestions, taskPeoplePicker, type PersonFace } from "./components/taskPeoplePicker";
 import "./board.css";
@@ -70,7 +70,6 @@ import {
   epicStopTicket,
   epicWithdrawTicket,
   sameTasks,
-  assignTicket,
   startRefusal,
   moveTo,
   epicRankOrder,
@@ -123,7 +122,8 @@ import type { PageAccess } from "./components/pagePreview";
 import { publishedPage } from "./pagePublicationLogic";
 import { forgetDetail, forgetList, keepList, lastList, keepDetail, lastDetail } from "./beadLists";
 import { beadsRead } from "./beadsReads";
-import { NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
+import { KEEP_SHOWN, NEEDS_YOU_HELP, NEEDS_YOU_TITLE, needsDisclosure } from "./components/needsDisclosure";
+import { termHelp } from "./components/termHelp";
 
 export type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 /** Sends a ticket to the project's Concierge. */
@@ -453,9 +453,6 @@ class Board {
       this.beads = beads;
       if (!this.room) keepList(this.project, beads);
       this.stale = false;
-      // An asked start is answered once someone is Responsible (or the task closed), not by
-      // its status alone: in progress with nobody on it still waits in Backlog.
-      for (const b of beads) if (b.status === "closed" || b.assignee?.trim()) this.starting.delete(b.id);
       this.error = null;
       if (changed) this.render();
       if (!this.room && this.commentsStale()) void this.readLastComments();
@@ -690,17 +687,21 @@ class Board {
   private peopleRows(b: Bead, byId: ReadonlyMap<string, Bead>, worker?: Worker): HTMLElement {
     const row = (letter: keyof typeof ARCI, field: string, label: string, key: string | null, ...value: (Node | string | null)[]) => {
       const l = letter.toLowerCase();
+      const help = termHelp(`arci ${letter}`, ARCI[letter], ARCI_HELP[letter]);
       return h("div", { class: `arci-row arci-row-${l} ${field}` },
         h("span", { class: `arci arci-${l}`, title: ARCI[letter], "aria-hidden": "true" }, letter),
         // A label names the box only while there is one; otherwise it labels the row's people.
         key && value.some((v) => v instanceof HTMLElement && v.querySelector(`input[id="${CSS.escape(key)}"]`))
           ? h("label", { for: key, class: "arci-row-label", id: `${field}-label:${b.id}` }, label)
           : h("span", { class: "arci-row-label", id: `${field}-label:${b.id}` }, label),
-        h("div", { class: "arci-row-value", role: "group", "aria-labelledby": `${field}-label:${b.id}` }, ...value));
+        h("div", { class: "arci-row-value", role: "group", "aria-labelledby": `${field}-label:${b.id}` }, ...value),
+        help.button, help.text);
     };
+    const about = termHelp("arci", "RACI", RACI_HELP);
     const a = this.accountableRow(b, byId);
     const lists = this.arciRows(b, byId);
     return h("div", { class: "task-assignee arci-rows" },
+      h("div", { class: "arci-head" }, h("h3", {}, "RACI"), about.button, about.text),
       a ? row("A", "accountable-label", "Accountable", a.readOnly ? null : `accountable-pick:${b.id}`, a.pick) : null,
       row("R", "assignee-label", "Responsible", this.room || this.server ? null : `assignee-pick:${b.id}`, this.assigneeRow(b, worker), this.startAvailability(b)),
       lists ? row("C", "arci-consulted", "Consult", `consulted-pick:${b.id}`, lists.consulted) : null,
@@ -2402,6 +2403,7 @@ class Board {
     return why ? h("p", { class: "muted start-availability", role: "status" }, why) : null;
   }
 
+  /** Tasks whose Start now is moving them to In progress, so a second press waits for the first. */
   private readonly starting = new Set<string>();
 
   /** Who has the task, and for an unassigned one a way to start it. */
@@ -2412,7 +2414,7 @@ class Board {
     // The host picks who has a task or epic; a guest sees who does.
     if (!this.room && b.status !== "closed") {
       const pick = this.assigneePicker(b, worker);
-      if (b.assignee || b.issue_type === "epic" || this.onCards.get(b.id)?.length) return pick;
+      if (b.issue_type === "epic" || this.onCards.get(b.id)?.length || (b.assignee?.trim() && b.status === "in_progress")) return pick;
       const start = this.startRow(b);
       return h("div", { class: "assignee-row" }, pick, start);
     }
@@ -2424,23 +2426,13 @@ class Board {
     return this.startRow(b);
   }
 
-  /** A task nobody holds can't go In progress, so Start now asks the Concierge to assign an
-   *  agent; the task moves once someone is Responsible for it. */
+  /** Start now moves a task to In progress. A task can't go In progress until someone is
+   *  Responsible for it, so until then the button is greyed and says why. */
   private startRow(b: Bead): Node {
-    const asked = this.starting.has(b.id);
-    if (asked && !this.room) {
-      // The ask may go unanswered: asking again stays one press away.
-      const again = h("button", { type: "button", class: "ask-again" }, "Ask again");
-      again.addEventListener("click", async () => {
-        again.disabled = true;
-        if (!(await this.tell(assignTicket(b)))) this.toast("Couldn't ask the Concierge to assign an agent.");
-        else this.toast("Asked the Concierge again.");
-      });
-      return h("span", { class: "muted" }, "Asked the Concierge to assign an agent. It moves to In progress once someone has it. ", again);
-    }
-    const why = this.room ? "Only the project owner can start this task." : "";
+    const why = this.room ? "Only the project owner can start this task." : b.assignee?.trim() ? "" : "Pick who is Responsible to start it.";
     const start = h("button", { type: "button", class: "start-task btn primary" }, "Start now");
-    start.disabled = !!why;
+    start.disabled = !!why || this.starting.has(b.id);
+    if (why) start.title = why;
     start.addEventListener("click", async () => {
       if (this.starting.has(b.id)) return;
       const byId = new Map((this.beads ?? []).map((x) => [x.id, x]));
@@ -2451,13 +2443,14 @@ class Board {
       }
       this.starting.add(b.id);
       this.render();
-      if (!(await this.tell(assignTicket(b)))) {
+      try {
+        await this.move(b, "in_progress");
+      } finally {
         this.starting.delete(b.id);
-        this.toast("Couldn't ask the Concierge to assign an agent.");
+        this.render();
       }
-      this.render();
     });
-    return h("span", {}, start, why ? h("span", { class: "muted" }, ` ${why}`) : null);
+    return h("span", { class: "start-now" }, start, why ? h("span", { class: "muted start-why" }, ` ${why}`) : null);
   }
 
   private drawer(id: string, data: BeadDetail | UiError | null): HTMLElement {
@@ -2674,8 +2667,14 @@ class Board {
       const missing = unread || this.room ? "—" : null;
       const blocker = plan.blocker ?? knownBlocker ?? missing ?? "No blocker details yet.";
       const proposal = plan.proposal ?? missing ?? "No separate fix was recorded.";
+      const help = termHelp("needs-you", NEEDS_YOU_TITLE, NEEDS_YOU_HELP);
+      help.text.classList.add(KEEP_SHOWN);
+      // Out of the heading, whose words are the section's toggle, and shown while it is closed.
+      help.button.classList.add(KEEP_SHOWN);
       return needsDisclosure("task", NEEDS_YOU_TITLE, { class: "unblock needs-you", "aria-label": "What it needs from you" },
         h("h3", {}, NEEDS_YOU_TITLE),
+        help.button,
+        help.text,
         h("div", { class: "needs-you-part" }, h("strong", {}, "The blocker"), h("div", { class: "why" }, ...this.references(blocker))),
         h("div", { class: "needs-you-part" }, h("strong", {}, "Proposed fix"), h("div", { class: "proposal" }, ...this.references(proposal))),
         h("div", { class: "needs-you-part needs-you-action" }, h("strong", {}, "What you can do"),

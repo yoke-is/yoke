@@ -678,11 +678,6 @@ export function moveTicket(b: Bead, to: Column, reason = ""): string {
   return `Moved ${name(b)} to ${columnTitle(to)} on the board. ${ask[to]}`;
 }
 
-/** The Concierge's ticket when the host presses Start now on a task nobody holds yet. */
-export function assignTicket(b: Bead): string {
-  return `Start ${name(b)}: assign an agent to it. It stays in Backlog until someone is Responsible for it.`;
-}
-
 /** The bead comment a move leaves. */
 export function moveComment(to: Column, actor: string, reason = ""): string {
   return `Moved to ${columnTitle(to)} by ${actor}${reason.trim() ? `: ${reason.trim()}` : ""}`;

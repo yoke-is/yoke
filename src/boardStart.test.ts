@@ -27,29 +27,39 @@ async function setup(over = {}, fail = false, guest = false) {
   return { el, call, tell, start: () => el.querySelector<HTMLButtonElement>("button.start-task")! };
 }
 
-it("Start now asks the Concierge to assign an agent and leaves the task in Backlog", async () => {
+it("Start now is greyed while nobody is Responsible, and says to pick someone", async () => {
   const { start, call, tell, el } = await setup();
-  expect(start()?.textContent).toBe("Start now");
+  expect(start().textContent).toBe("Start now");
+  expect(start().disabled).toBe(true);
+  expect(start().title).toBe("Pick who is Responsible to start it.");
+  expect(el.querySelector(".drawer .start-why")?.textContent).toBe(" Pick who is Responsible to start it.");
   start().click();
-  await vi.waitFor(() => expect(tell).toHaveBeenCalledWith(expect.stringContaining("assign an agent to it")));
+  await new Promise((r) => setTimeout(r, 0));
   expect(call.mock.calls.some(([cmd]) => cmd === "bead_write")).toBe(false);
-  await vi.waitFor(() => expect(el.textContent).toContain("Asked the Concierge to assign an agent"));
-  expect(start()).toBeNull();
-  expect(el.querySelector('[data-column="backlog"] [data-bead="demo-1"]')).not.toBeNull();
+  expect(tell).not.toHaveBeenCalled();
 });
 
-it("asks once, and the task moves to In progress when someone has it", async () => {
-  const { start, call, tell, el } = await setup();
-  const original = call.getMockImplementation()!;
-  let held = false;
-  call.mockImplementation(((cmd: string, args?: Record<string, unknown>) => cmd === "beads_list" ? Promise.resolve([{ ...task, ...(held ? { assignee: "eng1", status: "in_progress" } : {}) }]) : original(cmd, args)) as never);
+it("Start now turns on once someone is Responsible, and moves the task to In progress", async () => {
+  const { start, call, tell, el } = await setup({ assignee: "eng1" });
+  expect(start().disabled).toBe(false);
+  expect(el.querySelector(".drawer .start-why")).toBeNull();
   start().click();
-  await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
-  expect(start()).toBeNull();
-  held = true;
-  await vi.waitFor(() => expect(el.querySelector('[data-column="in_progress"] [data-bead="demo-1"]')).not.toBeNull(), { timeout: 6000 });
-  expect(tell).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(call).toHaveBeenCalledWith("bead_write", { id: "p", bead: "demo-1", write: { kind: "status", status: "in_progress" } }));
+  await vi.waitFor(() => expect(tell).toHaveBeenCalledWith("Moved demo-1 “A task” to In progress on the board. Start it, or have the agent that holds it resume."));
+  await vi.waitFor(() => expect(el.querySelector('[data-column="in_progress"] [data-bead="demo-1"]')).not.toBeNull());
+  // Started: there is nothing left to start.
+  await vi.waitFor(() => expect(start()).toBeNull());
 });
+
+it("greys Start now, then turns it on, as a Responsible is picked on the board", async () => {
+  const { start, call, el } = await setup();
+  expect(start().disabled).toBe(true);
+  const original = call.getMockImplementation()!;
+  call.mockImplementation(((cmd: string, args?: Record<string, unknown>) => cmd === "beads_list" ? Promise.resolve([{ ...task, assignee: "eng1" }]) : original(cmd, args)) as never);
+  // A poll (every 4 s) brings the new Responsible.
+  await vi.waitFor(() => expect(start().disabled).toBe(false), { timeout: 6000 });
+  expect(el.querySelector(".drawer .start-why")).toBeNull();
+}, 10_000);
 
 it("refuses a drag to In progress while nobody is Responsible, without writing or telling", async () => {
   const { el, call, tell } = await setup();
@@ -68,7 +78,7 @@ it("refuses a drag to In progress while nobody is Responsible, without writing o
 });
 
 it("says why a blocked task cannot start, without writing or sending a ticket", async () => {
-  const { start, call, tell, el } = await setup({ labels: ["stalled"] });
+  const { start, call, tell, el } = await setup({ labels: ["stalled"], assignee: "eng1" });
   start().click();
   await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain("Stalled"));
   expect(el.querySelector(".board-toast")!.textContent).toContain("Can't start task-1:");
@@ -76,15 +86,7 @@ it("says why a blocked task cannot start, without writing or sending a ticket", 
   expect(tell).not.toHaveBeenCalled();
 });
 
-it("says so and offers Start now again when the Concierge can't be told", async () => {
-  const { start, tell, el } = await setup();
-  tell.mockResolvedValue(false as never);
-  start().click();
-  await vi.waitFor(() => expect(el.querySelector(".board-toast")?.textContent).toContain("Couldn't ask the Concierge"));
-  await vi.waitFor(() => expect(start().disabled).toBe(false));
-});
-
-it.each([{ assignee: "cook" }, { issue_type: "epic" }, { status: "closed" }])("does not offer to start an assigned, epic or closed bead: %j", async (over) => {
+it.each([{ assignee: "cook", status: "in_progress" }, { issue_type: "epic" }, { status: "closed" }])("does not offer to start a started, epic or closed bead: %j", async (over) => {
   const { start } = await setup(over);
   expect(start()).toBeNull();
 });
@@ -94,23 +96,3 @@ it("explains that only the host can start a shared task", async () => {
   expect(start().disabled).toBe(true);
   expect(el.textContent).toContain("Only the project owner can start this task");
 });
-
-it("stays asked when bd marks the task in progress with still nobody on it", async () => {
-  const { start, call, tell, el } = await setup();
-  const original = call.getMockImplementation()!;
-  let marked = false;
-  call.mockImplementation(((cmd: string, args?: Record<string, unknown>) => cmd === "beads_list" ? Promise.resolve([{ ...task, ...(marked ? { status: "in_progress" } : {}) }]) : original(cmd, args)) as never);
-  start().click();
-  await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(1));
-  const polls = () => call.mock.calls.filter(([cmd]) => cmd === "beads_list").length;
-  const before = polls();
-  marked = true;
-  // A poll (every 4 s) brings the in-progress status with nobody assigned.
-  await vi.waitFor(() => expect(polls()).toBeGreaterThan(before), { timeout: 6000 });
-  await new Promise((r) => setTimeout(r, 0));
-  expect(el.textContent).toContain("Asked the Concierge to assign an agent");
-  expect(start()).toBeNull();
-  // Asking again stays one press away.
-  el.querySelector<HTMLButtonElement>(".drawer button.ask-again")!.click();
-  await vi.waitFor(() => expect(tell).toHaveBeenCalledTimes(2));
-}, 10_000);
