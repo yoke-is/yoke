@@ -1,0 +1,46 @@
+// What every full-window overlay needs to be modal: the dialog role, aria-modal (which the
+// command palette and shortcuts check before opening over it), Tab and Shift-Tab kept inside,
+// Escape, and focus given back on close. Only the overlay on top answers keys, so a native
+// <dialog> opened above it (a confirm) keeps its own Tab and Escape.
+
+const FOCUSABLE = 'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
+
+/** The overlay on top: the last modal one in the page. */
+function top(): Element | undefined {
+  return [...document.querySelectorAll('[aria-modal="true"], dialog[open]')].at(-1);
+}
+
+/** Make `el` modal until the returned release is called. `escape` runs on Escape while `el` is
+ *  on top; release gives focus back to `from` when it is still on the page. */
+export function modal(el: HTMLElement, o: { escape?: () => void; from?: HTMLElement | null } = {}): (refocus?: boolean) => void {
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-modal", "true");
+  const key = (e: KeyboardEvent) => {
+    // Taken off the page some other way: its keys are no longer its own.
+    if (!el.isConnected) return document.removeEventListener("keydown", key, true);
+    if (top() !== el || e.defaultPrevented) return;
+    if (e.key === "Escape" && o.escape) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      o.escape();
+    } else if (e.key === "Tab") {
+      const stops = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+        (s) => !(s as HTMLButtonElement).disabled && !s.closest("[hidden], [inert]"),
+      );
+      if (!stops.length) return;
+      e.preventDefault();
+      const at = stops.indexOf(document.activeElement as HTMLElement);
+      const next = at < 0 ? (e.shiftKey ? stops.length - 1 : 0) : (at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
+      stops[next].focus();
+    }
+  };
+  document.addEventListener("keydown", key, true);
+  let released = false;
+  return (refocus = true) => {
+    if (released) return;
+    released = true;
+    document.removeEventListener("keydown", key, true);
+    el.removeAttribute("aria-modal");
+    if (refocus && o.from?.isConnected) o.from.focus();
+  };
+}
