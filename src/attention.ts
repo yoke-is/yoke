@@ -188,6 +188,12 @@ export function tellAboutTask(thread: string, title: string, body: string) {
   void call("notify", { thread, title, body }).catch(() => {});
 }
 
+/** A host's news of a task's change: a banner that opens `thread` while Yoke is in the background,
+ *  and nothing in the window, where the Inbox lists it until it's read. */
+export function bannerAboutTask(thread: string, title: string, body: string) {
+  if (!inFront()) void call("notify", { thread, title, body }).catch(() => {});
+}
+
 let said: string | null = null;
 /** The last task news said in the window: shown with its line breaks, one task to a line. */
 export function saidNews(): string | null {
