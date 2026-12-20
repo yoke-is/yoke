@@ -1039,10 +1039,36 @@ async fn on_auth<T: Send + 'static>(
         .map_err(UiError::from)
 }
 
-/// Who is signed in to Clerk; a missing or unreadable session is signed out.
+/// What the window says when this Mac couldn't check its saved sign-in (offline, Clerk down,
+/// the Keychain refusing the read); the reason goes only to the log.
+const SIGN_IN_UNCHECKED: &str = "Couldn't reach sign-in.";
+
+/// Who is signed in to Clerk: `None` only when there is no session (or no sign-in in this build).
+/// A session that couldn't be checked is an `unchecked` error, so the window doesn't call a
+/// person signed out who still is.
 #[tauri::command]
-async fn auth_person() -> Option<auth::Person> {
-    on_auth(auth::person).await.ok().flatten()
+async fn auth_person() -> R<Option<auth::Person>> {
+    // one-shot: one sign-in read
+    match tauri::async_runtime::spawn_blocking(auth::person).await {
+        Ok(r) => person_answer(r),
+        // A read that never finished couldn't check anything either: it isn't a sign-out.
+        Err(e) => person_answer(Err(auth::AuthError::Failed(e.to_string()))),
+    }
+}
+
+fn person_answer(r: Result<Option<auth::Person>, auth::AuthError>) -> R<Option<auth::Person>> {
+    match r {
+        Ok(p) => Ok(p),
+        Err(auth::AuthError::SignedOut | auth::AuthError::NotConfigured(_)) => Ok(None),
+        // AuthError's words carry no token: Clerk's error code, an HTTP status or a Keychain code.
+        Err(e) => {
+            eprintln!("yoke: couldn't check the saved sign-in: {e}");
+            Err(UiError {
+                kind: "unchecked".into(),
+                message: SIGN_IN_UNCHECKED.into(),
+            })
+        }
+    }
 }
 
 /// Whether signing in can work in this build (false when Clerk isn't set up).
@@ -9054,6 +9080,30 @@ mod tests {
         }
         let other = super::from_room::<()>(Err("the relay answered 500 ".into())).unwrap_err();
         assert_eq!(other.kind, "failed");
+    }
+
+    #[test]
+    fn a_sign_in_that_couldnt_be_checked_is_not_signed_out() {
+        let answer = |e: crate::auth::AuthError| super::person_answer(Err(e));
+        assert!(matches!(
+            answer(crate::auth::AuthError::SignedOut),
+            Ok(None)
+        ));
+        assert!(matches!(
+            answer(crate::auth::AuthError::NotConfigured("x".into())),
+            Ok(None)
+        ));
+        for e in [
+            crate::auth::AuthError::Failed("couldn't reach Clerk (Network Error)".into()),
+            crate::auth::AuthError::Failed("Keychain read failed (-25308)".into()),
+            crate::auth::AuthError::Refused("temporarily_unavailable".into()),
+        ] {
+            let got = answer(e).unwrap_err();
+            assert_eq!(
+                (got.kind.as_str(), got.message.as_str()),
+                ("unchecked", "Couldn't reach sign-in.")
+            );
+        }
     }
 
     #[test]

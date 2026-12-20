@@ -115,7 +115,8 @@ input, select { font: inherit; color: inherit; }
 .side .side-toggle { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); }
 .side .side-toggle:hover, .side .side-toggle:focus-visible { background: var(--side-hover); color: var(--ink); }
 .proj .rail-dot { display: none; }
-.side:not(.collapsed) .sign-in .icon { display: none; }
+.side:not(.collapsed) .sign-in .icon, .side:not(.collapsed) .sign-in-unchecked .icon { display: none; }
+.side .account-row .sign-in-unchecked { white-space: nowrap; }
 /* Folded to its icons: each row is a centred icon, its words kept for screen readers and tooltips. */
 .side.collapsed { padding: 12px 8px; align-items: stretch; }
 .side.collapsed .side-top { justify-content: center; margin-bottom: 10px; }
@@ -131,7 +132,7 @@ input, select { font: inherit; color: inherit; }
 .side.collapsed .inbox-badge { position: absolute; top: 0; right: 2px; min-width: 16px; padding: 0 4px; margin: 0; border-radius: var(--radius-control); font-size: 10px; line-height: 15px; text-align: center; box-shadow: 0 0 0 2px var(--side); }
 .side.collapsed .account-row > .icon { display: none; }
 .side.collapsed .account-row.signed-out { flex-direction: column; }
-.side.collapsed .account-row .sign-in { padding: 6px 0; }
+.side.collapsed .account-row .sign-in, .side.collapsed .account-row .sign-in-unchecked { padding: 6px 0; }
 .side-head { display: flex; align-items: center; justify-content: space-between; margin: 10px 6px 6px 10px; }
 .side h2 { font: 600 11px/1 var(--text); color: var(--muted); margin: 0; }
 .side .add-proj { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
@@ -213,7 +214,7 @@ input, select { font: inherit; color: inherit; }
 .side .account-row:hover, .side .account-row[aria-expanded="true"] { background: var(--side-hover); }
 .side .account-row.signed-out { padding: 4px 0; gap: 6px; }
 .side .account-row.signed-out:hover { background: none; }
-.side .account-row .sign-in { flex: 1; }
+.side .account-row .sign-in, .side .account-row .sign-in-unchecked { flex: 1; }
 .side .account-more { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: var(--radius-control); color: var(--muted); }
 .side .account-more:hover, .side .account-more[aria-expanded="true"] { background: var(--side-hover); color: var(--ink); }
 .avatar { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: var(--white); font-size: 12px; font-weight: 600; }
