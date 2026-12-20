@@ -1,6 +1,6 @@
 // Where the project's name shows in the app bar: on a wide window the sidebar names the project, so
 // the bar's name is a heading for screen readers only and Build's switch follows the Concierge's
-// mark. A narrow guest window hides the sidebar behind a pane toggle, so there the bar shows the
+// mark. Folded to its icon tiles, the sidebar names no project, so the bar shows the name. A narrow guest window hides the sidebar behind a pane toggle, so there the bar shows the
 // name, and an admitted Owner's first row keeps the pane toggle at its right end.
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
@@ -26,6 +26,13 @@ try {
   assert.ok(wide.h1.width <= 1, `the wide bar shows the project's name: ${JSON.stringify(wide)}`);
   assert.ok(wide.toggle.left - wide.mark.right < 16, `Build's switch doesn't follow the Concierge's mark: ${JSON.stringify(wide)}`);
   await shot(page, "host-wide");
+
+  // Folded to its icon tiles, the sidebar names no project, so the bar shows the name again.
+  await page.getByRole("button", { name: "Collapse the sidebar" }).click();
+  await page.locator("nav.side.collapsed").waitFor();
+  const folded = await bar(page);
+  assert.ok(folded.h1.width > 20, `the bar hides the project's name while the sidebar is folded: ${JSON.stringify(folded)}`);
+  await shot(page, "host-folded");
 
   for (const [query, owner] of [["mode=guest", false], ["mode=guest&access=owner", true]]) {
     await page.setViewportSize({ width: 1280, height: 800 });
