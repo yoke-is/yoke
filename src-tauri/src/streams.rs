@@ -45,7 +45,7 @@ impl<T: StreamApi + ?Sized> StreamApi for &T {
     fn set_stream_visibility(&self, id: &str, visibility: Visibility) -> Result<(), String> {
         (**self).set_stream_visibility(id, visibility)
     }
-    fn set_stream_paused(&self, id: &str, paused: bool) -> Result<(), String> {
+    fn set_stream_paused(&self, id: &str, paused: bool) -> Result<bool, String> {
         (**self).set_stream_paused(id, paused)
     }
     fn end_stream(&self, id: &str) -> Result<(), String> {
@@ -89,8 +89,9 @@ pub trait StreamApi {
     ) -> Result<Created, CreateError>;
     /// Change who can watch it.
     fn set_stream_visibility(&self, id: &str, visibility: Visibility) -> Result<(), String>;
-    /// Pause it, so nothing new reaches its viewers, or set it live again.
-    fn set_stream_paused(&self, id: &str, paused: bool) -> Result<(), String>;
+    /// Pause it, so nothing new reaches its viewers, or set it live again. False when the server
+    /// says it has ended: it reached its end, or its room is gone.
+    fn set_stream_paused(&self, id: &str, paused: bool) -> Result<bool, String>;
     /// End it. Ok when the server says it is ended or never had it.
     fn end_stream(&self, id: &str) -> Result<(), String>;
     /// The streams of the project the server still serves.
@@ -411,14 +412,15 @@ impl Streams {
     }
 
     /// Ask the server to pause every running stream while everything is stopped, or to set each
-    /// live again once it isn't, through the API `api_for(project, id)` gives for it. Whether
+    /// live again once it isn't, through the API `api_at(relay, room)` gives for the stream's
+    /// room. That takes only the room's address, so it can't come back into this lock. Whether
     /// everything is stopped is read here, under the lock, so a Stop and a Resume made close
     /// together leave the streams as the later one asks, whichever runs last. Each is saved as
     /// paused only once the server confirms. True when any is still to be asked.
     pub fn sync_paused<A: StreamApi>(
         &self,
         is_stopped: &dyn Fn() -> bool,
-        api_for: impl Fn(&str, &str) -> Result<A, String>,
+        api_at: impl Fn(&str, &str) -> Result<A, String>,
     ) -> bool {
         let _operation = self.operations.lock().unwrap_or_else(|e| e.into_inner());
         let stopped = is_stopped();
@@ -427,20 +429,30 @@ impl Streams {
         };
         let mut left = false;
         let mut changed = false;
+        let mut ended = Vec::new();
         for s in streams
             .iter_mut()
             .filter(|s| s.confirmed && !s.stopping && s.paused != stopped)
         {
-            match api_for(&s.project, &s.id).and_then(|api| api.set_stream_paused(&s.id, stopped)) {
-                Ok(()) => {
+            match api_at(&s.relay, &s.room).and_then(|api| api.set_stream_paused(&s.id, stopped)) {
+                Ok(true) => {
                     s.paused = stopped;
                     changed = true;
                 }
+                // Ended on the server by itself: nothing is left to pause, so it is never asked again.
+                Ok(false) => ended.push(s.id.clone()),
                 Err(e) => {
                     eprintln!("yoke: pausing or resuming a live stream: {e}");
                     left = true;
                 }
             }
+        }
+        if !ended.is_empty() {
+            for s in streams.iter().filter(|s| ended.contains(&s.id)) {
+                self.log(s, "stream_ended", "start a new stream, with a new link");
+            }
+            streams.retain(|s| !ended.contains(&s.id));
+            changed = true;
         }
         if changed {
             if let Err(e) = self.save(&streams) {
@@ -451,20 +463,26 @@ impl Streams {
         left
     }
 
-    /// One pass of the background retry: each stream's pause as everything being stopped asks,
-    /// then each stop the server hasn't confirmed. Stops go while everything is stopped too: a
+    /// One pass of the background retry, through the API `api_at(relay, room)` gives for each
+    /// stream's room: each stream's pause as everything being stopped asks, then each stop the
+    /// server hasn't confirmed. Stops go while everything is stopped too: a
     /// stream being stopped isn't paused, and ending it only ends exposure. True when anything is
     /// still owed.
     pub fn retry_once<A: StreamApi>(
         &self,
         is_stopped: &dyn Fn() -> bool,
-        api_for: impl Fn(&str, &str) -> Result<A, String>,
+        api_at: impl Fn(&str, &str) -> Result<A, String>,
     ) -> bool {
-        let pausing = self.sync_paused(is_stopped, &api_for);
+        let pausing = self.sync_paused(is_stopped, &api_at);
         let Ok(left) = self.unfinished() else {
             return true;
         };
-        let ending = !left.is_empty() && self.try_ends(&left, &api_for);
+        // Each stream's room is looked up before its stop takes the lock.
+        let api_for = |project: &str, id: &str| {
+            let (relay, room) = self.place(project, id)?.ok_or(NO_STREAM)?;
+            api_at(&relay, &room)
+        };
+        let ending = !left.is_empty() && self.try_ends(&left, api_for);
         pausing || ending
     }
 
@@ -645,6 +663,8 @@ mod tests {
         unsure: RefCell<bool>,
         offline: RefCell<bool>,
         listed: RefCell<Vec<Listed>>,
+        /// Streams the server says have ended.
+        gone: RefCell<Vec<String>>,
     }
 
     impl Fake {
@@ -684,8 +704,9 @@ mod tests {
             let v = serde_json::to_string(&visibility).unwrap();
             self.answer(format!("PATCH {id} {v}"))
         }
-        fn set_stream_paused(&self, id: &str, paused: bool) -> Result<(), String> {
-            self.answer(format!("PATCH {id} paused={paused}"))
+        fn set_stream_paused(&self, id: &str, paused: bool) -> Result<bool, String> {
+            self.answer(format!("PATCH {id} paused={paused}"))?;
+            Ok(!self.gone.borrow().contains(&id.to_string()))
         }
         fn end_stream(&self, id: &str) -> Result<(), String> {
             self.answer(format!("DELETE {id}"))
@@ -1120,7 +1141,7 @@ mod tests {
         fn set_stream_visibility(&self, id: &str, v: Visibility) -> Result<(), String> {
             self.api.set_stream_visibility(id, v)
         }
-        fn set_stream_paused(&self, id: &str, paused: bool) -> Result<(), String> {
+        fn set_stream_paused(&self, id: &str, paused: bool) -> Result<bool, String> {
             self.api.set_stream_paused(id, paused)
         }
         fn end_stream(&self, id: &str) -> Result<(), String> {
@@ -1187,14 +1208,73 @@ mod tests {
         let (_dir, s) = streams();
         let api = Fake::default();
         start(&s, &api, Visibility::Anyone);
-        // Resume, then Stop at once: the Resume's turn comes last, while everything is stopped.
         let stopped = std::cell::Cell::new(true);
-        assert!(!s.sync_paused(&|| stopped.get(), |_, _| Ok(&api)));
+        // Read with the lock held, so whichever of a Stop and a Resume takes it last reads the
+        // flag after both changed it.
+        let read_locked = std::cell::Cell::new(None);
+        let reader = || {
+            read_locked.set(Some(s.operations.try_lock().is_err()));
+            stopped.get()
+        };
+        assert!(!s.sync_paused(&reader, |_, _| Ok(&api)));
+        assert_eq!(read_locked.get(), Some(true));
         assert!(!s.sync_paused(&|| stopped.get(), |_, _| Ok(&api)));
         assert_eq!(s.list("p").unwrap()[0].state, StreamState::Paused);
         stopped.set(false);
         assert!(!s.sync_paused(&|| stopped.get(), |_, _| Ok(&api)));
         assert_eq!(s.list("p").unwrap()[0].state, StreamState::Live);
+    }
+
+    #[test]
+    fn a_stream_the_server_ended_by_itself_is_dropped_at_the_next_pause_not_asked_forever() {
+        let (dir, s) = streams();
+        let api = Fake::default();
+        let gone = start(&s, &api, Visibility::Anyone);
+        let kept = start(&s, &api, Visibility::Anyone);
+        api.gone.borrow_mut().push(gone.id.clone());
+        assert!(!s.sync_paused(&|| true, |_, _| Ok(&api)));
+        let ids: Vec<String> = s.list("p").unwrap().into_iter().map(|v| v.id).collect();
+        assert_eq!(ids, [kept.id]);
+        assert!(!file(&dir).contains(&gone.id));
+        assert!(!s.pause_pending(true));
+        let last = log(&dir).pop().unwrap();
+        assert_eq!(
+            (last["action"].as_str(), last["stream"].as_str()),
+            (Some("stream_ended"), Some(gone.id.as_str()))
+        );
+    }
+
+    #[test]
+    fn a_retry_with_the_apps_lookup_never_waits_on_its_own_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let (done, waited) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let s = Streams::new(path);
+            let api = Fake::default();
+            let live = start(&s, &api, Visibility::Anyone);
+            let owed = start(&s, &api, Visibility::Anyone);
+            *api.offline.borrow_mut() = true;
+            s.stop("p", &owed.id, &api).unwrap();
+            *api.offline.borrow_mut() = false;
+            // As the app does: the room's address is all it needs, and reading the stream list
+            // here, outside the pause's lock, must not wait on it.
+            let api_at = |relay: &str, room: &str| {
+                assert_eq!((relay, room), (PLACE.relay, PLACE.room));
+                Ok(&api)
+            };
+            let left = s.retry_once(&|| true, api_at);
+            done.send((left, live.id, s.list("p").unwrap())).unwrap();
+        });
+        let (left, live, listed) = waited
+            .recv_timeout(Duration::from_secs(10))
+            .expect("retry_once waited on its own lock");
+        assert!(!left);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (listed[0].id.clone(), listed[0].state),
+            (live, StreamState::Paused)
+        );
     }
 
     #[test]

@@ -6282,15 +6282,21 @@ fn stream_api(streams: &streams::Streams, project: &str, id: &str) -> Result<rel
     let (relay, room) = streams
         .place(project, id)?
         .ok_or("That live stream has ended.")?;
-    Ok(relay::Api::at(&relay, &room, relay::clerk_token()))
+    stream_api_at(&relay, &room)
+}
+
+/// The relay routes of room `room` on `relay`. It reads nothing of `streams.json`, so it may be
+/// called while the streams are locked.
+fn stream_api_at(relay: &str, room: &str) -> Result<relay::Api, String> {
+    Ok(relay::Api::at(relay, room, relay::clerk_token()))
 }
 
 /// Ends the live streams `marked` picks (a project's, or a room's): they are marked in one save,
 /// so each is only ever ended from then on, then tried once at once, off the window's wait,
 /// through the relay and room each was made in. Like revoking a forgotten project's links, that
 /// try runs while everything is stopped: the person asked for it, and it only ends exposure. One
-/// the relay doesn't confirm is left to the background retry (its own thread), which waits for
-/// Resume. An error is only logged, so sharing still stops.
+/// the relay doesn't confirm is left to the background retry (its own thread), which keeps
+/// trying, while everything is stopped too. An error is only logged, so sharing still stops.
 fn end_streams(
     streams: &Arc<streams::Streams>,
     stop: &Arc<stop::Stop>,
@@ -6354,8 +6360,9 @@ async fn stream_create(
     .await
 }
 
-/// Stop stream `stream` of project `id`. It ends exposure, so it goes once even while everything is
-/// stopped; when the relay doesn't confirm, it reads as stopping and is tried again after Resume.
+/// Stop stream `stream` of project `id`. It ends exposure, so it goes even while everything is
+/// stopped; when the server doesn't confirm, it reads as stopping and the background retry keeps
+/// trying.
 #[tauri::command]
 async fn stream_stop(
     r: RoomsState<'_>,
@@ -6412,7 +6419,7 @@ fn retry_stream_stops(streams: Arc<streams::Streams>, stop: Arc<stop::Stop>) {
             }
             wait = next_stream_retry(wait, STREAM_RETRY_NOW.swap(false, Ordering::SeqCst));
             let stopped = || stop.is_stopped();
-            if streams.retry_once(&stopped, |project, id| stream_api(&streams, project, id)) {
+            if streams.retry_once(&stopped, stream_api_at) {
                 continue;
             }
             STREAM_RETRIES.store(false, Ordering::SeqCst);
@@ -7929,7 +7936,7 @@ pub fn run() {
             // together leave the streams as the later one asks.
             std::thread::spawn(move || {
                 let stopped = || stop.is_stopped();
-                if streams.retry_once(&stopped, |project, id| stream_api(&streams, project, id)) {
+                if streams.retry_once(&stopped, stream_api_at) {
                     retry_stream_stops(streams, stop);
                 }
             });

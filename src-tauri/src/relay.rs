@@ -764,9 +764,19 @@ impl crate::streams::StreamApi for Api {
         self.patch_stream(id, serde_json::json!({ "visibility": visibility }))
     }
 
-    fn set_stream_paused(&self, id: &str, paused: bool) -> Result<(), String> {
+    fn set_stream_paused(&self, id: &str, paused: bool) -> Result<bool, String> {
         let state = if paused { "paused" } else { "live" };
-        self.patch_stream(id, serde_json::json!({ "state": state }))
+        let body = serde_json::json!({ "state": state });
+        match self.stream_request("PATCH", id)?.send_json(body) {
+            Ok(r) if r.status() == 200 => Ok(true),
+            // Only the server's own answer counts: a proxy's 404 page says nothing about the stream.
+            Err(ureq::Error::Status(404, r)) => match r.into_json::<serde_json::Value>() {
+                Ok(v) if matches!(v["error"].as_str(), Some("not_found" | "no_room")) => Ok(false),
+                _ => Err(SHARING_FAILED.into()),
+            },
+            Ok(_) => Err(SHARING_FAILED.into()),
+            Err(error) => Err(stream_error(error)),
+        }
     }
 
     fn end_stream(&self, id: &str) -> Result<(), String> {
