@@ -603,6 +603,16 @@ impl KitchenBridge {
         Ok(())
     }
 
+    /// Forget `host`'s looked-up tool paths, so the next use looks them up again: for a path
+    /// someone else found gone (worker setup's probe).
+    pub(crate) fn forget_tools(&self, host: &str) -> Result<()> {
+        let mut c = self.config.lock().unwrap();
+        if c.remote_tools.remove(host).is_some() {
+            self.save_config(&c)?;
+        }
+        Ok(())
+    }
+
     /// Absolute tool paths on `host`, resolving and caching remote ones on first use.
     pub fn tools(&self, host: &str) -> Result<ToolPaths> {
         self.tools_within(host, RESOLVE_TIMEOUT)
