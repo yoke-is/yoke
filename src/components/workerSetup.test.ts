@@ -419,3 +419,18 @@ it("says a tool setup installed for Yoke is Yoke's, with its folder on hover, an
  expect(rows.map(r=>r.textContent)).toEqual(['ReadyCodex · installed for Yoke','ReadyRust','NeededSwarm engine']);
  expect(rows[0].querySelector<HTMLElement>('.worker-private')!.title).toBe('~/.local/share/yoke-worker');
 });
+it('keeps the line above the sign-in step still while it checks in the background',async()=>{
+ const view=await form();
+ app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools:[],detail:'Sign in',provider:'codex'});click(view,'Check this Mac');await flush();
+ app.call.mockResolvedValueOnce({phase:'signin',free_gb:40,tools:[],detail:'Sign in',code:'FAKE-CODE',url:'https://auth.openai.com/codex/device',provider:'codex'});app.call.mockResolvedValueOnce(undefined);
+ const poll=polls();
+ try {
+  click(view,'Sign in to Codex for fake-worker.local');await flush();
+  let answer!:(v:unknown)=>void;app.call.mockReturnValueOnce(new Promise(r=>answer=r));
+  await poll.next();
+  expect(app.call.mock.calls.at(-1)?.[1].action).toBe('status');
+  expect(view.querySelector('.worker-error')!.textContent).toBe('');
+  answer({phase:'signin',free_gb:40,tools:[],detail:'Sign in',code:'FAKE-CODE',url:'https://auth.openai.com/codex/device',provider:'codex'});await flush();
+  expect(view.querySelector('.worker-error')!.textContent).toBe('');expect(poll.count()).toBeGreaterThan(0);
+ } finally {poll.stop();}
+});
