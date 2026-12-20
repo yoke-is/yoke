@@ -515,6 +515,11 @@ impl KitchenBridge {
     /// own id, gives the lead back to the project's own Concierge.
     pub(crate) fn set_lead_concierge(&self, project: &Project, lead: Option<&str>) -> Result<()> {
         let lead = lead.filter(|l| *l != project.id);
+        if project.kitchen.host != LOCAL || project.is_remote_agent() {
+            return Err(BridgeError::Refused(
+                "Choose the lead Concierge in a project on this Mac.".into(),
+            ));
+        }
         if let Some(lead) = lead {
             let projects = self.store.load_projects()?.unwrap_or_default();
             if !projects.iter().any(|p| p.id == lead && p.is_remote_agent()) {
@@ -5648,6 +5653,16 @@ esac
             rig.bridge.config().lead_concierges.get(&here.id),
             Some(&mac.id)
         );
+        // The pick is written to config.json and read back from it.
+        let file = rig.bridge.store().dir().join("config.json");
+        let saved: crate::store::Config =
+            serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(saved.lead_concierges.get(&here.id), Some(&mac.id));
+        // Another Mac's own project leads nothing of its own.
+        assert!(matches!(
+            rig.bridge.set_lead_concierge(&mac, None).unwrap_err(),
+            BridgeError::Refused(_)
+        ));
         // Choosing the project's own Concierge again removes the pick.
         rig.bridge
             .set_lead_concierge(&here, Some(&here.id))

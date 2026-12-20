@@ -70,7 +70,11 @@ pub fn lead_brief(
         format!("{} on {}", inline(p.concierge_name()), inline(mac_of(p)))
     };
     let mut lines = Vec::new();
-    for host in projects.iter().filter(|p| !p.is_remote_agent()) {
+    // Only a project whose swarm runs on this Mac heads a fleet: the window offers the choice there.
+    for host in projects
+        .iter()
+        .filter(|p| p.kitchen.host == "local" && !p.is_remote_agent())
+    {
         let fleet: Vec<&crate::store::Project> =
             std::iter::once(host).chain(macs.iter().copied()).collect();
         if !fleet.iter().any(|p| p.id == reader) {
@@ -249,10 +253,11 @@ pub fn jobs_brief(jobs: &BTreeMap<String, crate::jobs::Job>, reader: &str) -> Op
     None
 }
 
-/// How the peers sit in the preamble.
+/// What heads the lines of [`lead_brief`].
 const LEAD: &str =
     "- Lead Concierge: one Concierge leads each project's agents across the person's Macs.\n";
 
+/// How the peers sit in the preamble.
 const PEERS: &str = "- These projects have their own Concierge. Use their @project-name in Yoke agent chat; never file their beads here:\n";
 
 /// Where this project's Library is, for a sous on the Mac that keeps it.

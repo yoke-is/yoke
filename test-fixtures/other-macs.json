@@ -1,0 +1,59 @@
+{
+ "_about": "Which projects are the person's other Macs: isRemoteAgent in src/logic.ts and Project::is_remote_agent in src-tauri/src/store.rs both run these cases.",
+ "cases": [
+  {
+   "host": "local",
+   "folder": "/Users/me/Plow/agents/ap",
+   "remote_agent": null,
+   "other_mac": false
+  },
+  {
+   "host": "imac",
+   "folder": "/Users/me/Plow/agents/ap",
+   "remote_agent": null,
+   "other_mac": true
+  },
+  {
+   "host": "imac",
+   "folder": "/Users/me/Plow/agents/ap/",
+   "remote_agent": null,
+   "other_mac": true
+  },
+  {
+   "host": "imac",
+   "folder": "/Users/me/code/site",
+   "remote_agent": null,
+   "other_mac": false
+  },
+  {
+   "host": "imac",
+   "folder": "/Users/me/Plow/agents/ap/sub",
+   "remote_agent": null,
+   "other_mac": false
+  },
+  {
+   "host": "imac",
+   "folder": "/Users/me/Plow/agents/",
+   "remote_agent": null,
+   "other_mac": false
+  },
+  {
+   "host": "imac",
+   "folder": "/Users/me/code/site",
+   "remote_agent": true,
+   "other_mac": true
+  },
+  {
+   "host": "imac",
+   "folder": "/Users/me/Plow/agents/ap",
+   "remote_agent": false,
+   "other_mac": false
+  },
+  {
+   "host": "local",
+   "folder": "/Users/me/code/site",
+   "remote_agent": true,
+   "other_mac": false
+  }
+ ]
+}

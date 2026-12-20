@@ -1119,6 +1119,32 @@ mod tests {
     }
 
     #[test]
+    fn the_other_macs_are_the_ones_the_window_lists() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../test-fixtures/other-macs.json")).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let p = Project {
+                id: "p".into(),
+                name: "P".into(),
+                folder: case["folder"].as_str().unwrap().into(),
+                kitchen: KitchenRef {
+                    host: case["host"].as_str().unwrap().into(),
+                    name: "k".into(),
+                },
+                chief: String::new(),
+                subtitle: String::new(),
+                remote_agent: case["remote_agent"].as_bool(),
+                improving: false,
+            };
+            assert_eq!(
+                p.is_remote_agent(),
+                case["other_mac"].as_bool().unwrap(),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
     fn remote_agent_choice_persists_and_old_files_have_none() {
         let (d, s) = store();
         let a = s

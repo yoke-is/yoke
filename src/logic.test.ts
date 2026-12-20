@@ -111,3 +111,11 @@ describe("errors", () => {
     expect(isUnreachable(toUiError("boom"))).toBe(false);
   });
 });
+
+import otherMacs from "../test-fixtures/other-macs.json";
+it("counts the same projects as the person's other Macs as the Rust core does", () => {
+  for (const c of otherMacs.cases) {
+    const project = { id: "p", name: "P", folder: c.folder, kitchen: { host: c.host, name: "k" }, ...(c.remote_agent === null ? {} : { remote_agent: c.remote_agent }) };
+    expect(isRemoteAgent(project as never), JSON.stringify(c)).toBe(c.other_mac);
+  }
+});

@@ -10,7 +10,7 @@ import { beadTitle, chat, ensureBeadIds, loadBeadIds } from "../chat";
 import { beadChip } from "./beadChip";
 import { agentContext, controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import { agentRow, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
+import { agentRow, isRemote, isUnreachable, orderAgents, type AgentState, type Project } from "../logic";
 import { autonomyLine } from "../agentAutonomyLogic";
 import { ownerGroups, rowOwnerLine, ownerTitle, type OwnerGroup } from "../ownerLogic";
 import { modelText } from "../addAgent";
@@ -161,7 +161,7 @@ function fleetRow(here: Project, r: Project, a: AgentState): HTMLElement {
 
 /** Puts the Lead or Mac lead badge after the name of project `of`'s Concierge row in `here`'s panel. */
 function markLead(agent: HTMLElement, here: Project, of: string) {
-  if (isGuestIn(here.id)) return;
+  if (isGuestIn(here.id) || isRemote(here.kitchen.host)) return;
   const badge = leadBadge(here.id, of, otherMacs(here).map((m) => m.id), agents.leadConcierges[here.id]);
   if (badge) agent.querySelector(".name")?.after(h("span", { class: `lead-badge${badge === "Lead" ? " fleet-lead" : ""}` }, badge));
 }
@@ -170,7 +170,7 @@ function markLead(agent: HTMLElement, here: Project, of: string) {
  *  only when there is another Mac to choose. */
 function leadPicker(p: Project): HTMLElement | null {
   const macs = otherMacs(p);
-  if (!macs.length || isGuestIn(p.id)) return null;
+  if (!macs.length || isGuestIn(p.id) || isRemote(p.kitchen.host)) return null;
   const picker = h("select", { class: "lead-concierge-picker", "aria-label": "Lead concierge" },
     h("option", { value: p.id }, `${conciergeName(p)} on this Mac`),
     ...macs.map((m) => h("option", { value: m.id }, `${conciergeName(m)} on ${m.kitchen.host}`)),
