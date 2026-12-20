@@ -120,7 +120,8 @@ for (const recovery of ['hello', 'not-member']) it(`recovers a pending join afte
     fetch: (async () => new Response(JSON.stringify({ access_token: `h.${btoa(JSON.stringify({ sub: 'A' }))}.s`, refresh_token: 'refresh', expires_in: 3600 }))) as typeof fetch };
   let redeems = 0;
   const sockets: WebSocket[] = [], wire: unknown[] = [];
-  const transport = { fetch: (async () => {
+  const transport = { fetch: (async (url: string) => {
+    if (url.endsWith('/api/projects')) return new Response(JSON.stringify({ projects: [], invites: [] }));
     redeems++;
     if (redeems === 1) throw new Error('response lost');
     return new Response(JSON.stringify({ member: 'member-A', name: 'Alice', role: 'collaborator', admitted: true }), { status: 201 });

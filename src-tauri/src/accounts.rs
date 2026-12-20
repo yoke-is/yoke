@@ -20,6 +20,9 @@ const FILE: &str = "accounts.json";
 const USAGE: &str = "yoke-usage.json";
 /// Each change Yoke makes to an account's Claude folder trust, one JSON line each.
 const TRUST_LOG: &str = "account-trust.jsonl";
+/// Each time an account takes, renews or stops using a one-year token, one JSON line each. Never
+/// the token.
+const TOKEN_LOG: &str = "account-tokens.jsonl";
 /// A login still pending after this long was abandoned (or finished where Yoke can't see it).
 const PENDING_SECS: i64 = 15 * 60;
 
@@ -37,6 +40,15 @@ pub struct Account {
     /// ([`crate::account_launch`]) runs its agents, not a login in `dir`.
     #[serde(default)]
     pub keychain: bool,
+    /// A folder account that took a one-year token from Settings: its agents run on the token,
+    /// still in `dir`, which keeps their conversations, folder trust and usage tap.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps_folder: bool,
+    /// When Yoke filed this account's token in the Keychain (Unix seconds); its end date counts
+    /// from here. Unset for a token filed before Yoke recorded it: the Keychain item's date is
+    /// used then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_filed_at: Option<i64>,
     /// The person said this is not a duplicate of an account with the same login.
     #[serde(default)]
     pub keep_duplicate: bool,
@@ -63,6 +75,41 @@ struct Accounts {
     /// it ends when `claude auth status` says signed in, not when the email appears.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     relogin: bool,
+    /// Per Claude account id: the Claude account its login was last seen signed in to, and when
+    /// Yoke first saw it there.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    seen: std::collections::BTreeMap<String, SeenLogin>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct SeenLogin {
+    account: String,
+    /// Unix seconds; 0 when it was already signed in there the first time Yoke looked.
+    since: i64,
+}
+
+/// Since when (Unix seconds) the login of account `id` has been signed in to the Claude account
+/// `now_in`, recording a switch at `now`: a reading written earlier may be another account's. A
+/// switch is dated to when Yoke first sees it, so a reading the new account wrote before that is
+/// dropped too, until the next one. When the account can't be read (signed out, or the file
+/// mid-rewrite), the last switch still holds.
+fn signed_in_since(
+    seen: &mut std::collections::BTreeMap<String, SeenLogin>,
+    id: &str,
+    now_in: Option<String>,
+    now: i64,
+) -> i64 {
+    let Some(account) = now_in else {
+        return seen.get(id).map_or(0, |s| s.since);
+    };
+    match seen.get(id) {
+        Some(s) if s.account == account => s.since,
+        last => {
+            let since = if last.is_some() { now } else { 0 };
+            seen.insert(id.to_string(), SeenLogin { account, since });
+            since
+        }
+    }
 }
 
 impl Accounts {
@@ -176,8 +223,11 @@ pub struct AccountView {
     /// The label of an earlier account that looks like the same login.
     pub duplicate_of: Option<String>,
     /// What `claude auth status` says of a Claude folder login that names an email
-    /// ([`check_sign_ins`]); `None` when it wasn't asked.
+    /// ([`check_sign_ins`]); `None` when it wasn't asked. A token past its end date is `Out`.
     pub sign_in: Option<SignIn>,
+    /// A Keychain account: when its one-year token stops working (Unix seconds), from the date
+    /// the Keychain filed it; `None` when that date isn't readable.
+    pub token_ends: Option<i64>,
 }
 
 fn load(store: &Store) -> io::Result<Accounts> {
@@ -199,6 +249,8 @@ fn load(store: &Store) -> io::Result<Accounts> {
                 dir: String::new(),
                 expected_email: None,
                 keychain: false,
+                keeps_folder: false,
+                token_filed_at: None,
                 keep_duplicate: false,
                 trust_projects: None,
                 trusted: Vec::new(),
@@ -246,6 +298,14 @@ fn duplicate_of(ids: &[Option<(String, Option<String>)>], i: usize) -> Option<us
             .as_ref()
             .is_some_and(|(e, o)| e == email && (org.is_none() || o.is_none() || o == org))
     })
+}
+
+/// The Claude account a login is signed in to (`oauthAccount.accountUuid`), if recorded.
+pub fn claude_account_id(a: &Account) -> Option<String> {
+    let v: Value = read_json(&claude_json(a)).ok()??;
+    v["oauthAccount"]["accountUuid"]
+        .as_str()
+        .map(str::to_string)
 }
 
 fn claude_email(a: &Account) -> Option<String> {
@@ -516,10 +576,12 @@ fn check_sign_ins_with(
     });
     let mut finished = None;
     for (v, c) in views.iter_mut().zip(checks) {
-        v.sign_in = c;
-        if c.is_some() {
-            v.logged_in = c == Some(SignIn::In);
+        // An account not asked keeps what `list` said of it (an ended token).
+        if c.is_none() {
+            continue;
         }
+        v.sign_in = c;
+        v.logged_in = c == Some(SignIn::In);
         if v.pending && c == Some(SignIn::In) {
             v.pending = false;
             finished = Some(v.account.id.clone());
@@ -653,36 +715,60 @@ pub fn auth_status_signed_in(stdout: &str) -> SignIn {
 /// report (`readings`, from `Bridge::cook_usage`), else the opt-in tap's. Records the first email
 /// seen and clears a finished pending login.
 pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<Vec<AccountView>> {
+    list_with(
+        store,
+        readings,
+        crate::account_launch::token_filed,
+        now_secs(),
+    )
+}
+
+/// [`list`] with the Keychain read ([`crate::account_launch::token_filed`]) and the time passed in.
+fn list_with(
+    store: &Store,
+    readings: &[(Option<String>, Value)],
+    token_filed: impl Fn(&str) -> Option<Option<i64>>,
+    now: i64,
+) -> io::Result<Vec<AccountView>> {
     let _g = store.lock();
     let mut a = load(store)?;
     a.expire_pending();
+    let ids: Vec<String> = a.accounts.iter().map(|x| x.id.clone()).collect();
+    a.seen.retain(|id, _| ids.contains(id));
     let mut views = Vec::new();
     for acc in a.accounts.iter_mut() {
         let dir = cli_dir(acc);
+        let filed = (acc.provider == "claude" && acc.keychain)
+            .then(|| token_filed(&acc.id))
+            .flatten();
+        // Yoke's own record of when it filed the token; the Keychain item's date for an older one.
+        let token_ends = filed
+            .and_then(|f| acc.token_filed_at.or(f))
+            .map(crate::account_launch::token_ends);
+        let ended = token_ends.is_some_and(|end| now >= end);
         let (email, logged_in, meter, tap) = if acc.provider == "claude" {
             let e =
                 claude_email(acc).or_else(|| acc.expected_email.clone().filter(|_| acc.keychain));
-            if !acc.keychain {
+            if folder_kept(acc) {
                 refresh_tap(&dir);
             }
             (
                 e.clone(),
                 if acc.keychain {
-                    crate::account_launch::has_token(&acc.id)
+                    filed.is_some() && !ended
                 } else {
                     e.is_some()
                 },
-                kitchen_meter(
-                    readings,
-                    read_json::<Value>(&dir.join(USAGE))
-                        .ok()
-                        .flatten()
-                        .as_ref()
-                        .map(|t| &t["rate_limits"]),
-                    acc,
-                    now_secs(),
-                )
-                .or_else(|| claude_meter(&dir.join(USAGE))),
+                {
+                    let usage = dir.join(USAGE);
+                    // The tap's file is the login's, whoever it was signed in to when it was written.
+                    let since = signed_in_since(&mut a.seen, &acc.id, claude_account_id(acc), now);
+                    let tap = (mtime(&usage) >= since)
+                        .then(|| read_json::<Value>(&usage).ok().flatten())
+                        .flatten();
+                    kitchen_meter(readings, tap.as_ref().map(|t| &t["rate_limits"]), acc, now)
+                        .or_else(|| claude_meter(&usage).filter(|m| m.as_of >= since))
+                },
                 tap_installed(&dir),
             )
         } else {
@@ -714,7 +800,8 @@ pub fn list(store: &Store, readings: &[(Option<String>, Value)]) -> io::Result<V
             tap,
             pending: false,
             duplicate_of: None,
-            sign_in: None,
+            sign_in: ended.then_some(SignIn::Out),
+            token_ends,
         });
     }
     let ids: Vec<_> = views
@@ -820,6 +907,8 @@ fn register(store: &Store, provider: &str, label: &str) -> io::Result<(Account, 
         dir,
         expected_email: None,
         keychain: false,
+        keeps_folder: false,
+        token_filed_at: None,
         keep_duplicate: false,
         trust_projects: None,
         trusted: Vec::new(),
@@ -930,6 +1019,8 @@ pub fn add_signed_in(
         dir: dir.into(),
         expected_email: email,
         keychain,
+        keeps_folder: false,
+        token_filed_at: keychain.then(now_secs),
         keep_duplicate: false,
         trust_projects: None,
         trusted: Vec::new(),
@@ -1018,7 +1109,193 @@ pub fn rename(store: &Store, id: &str, label: &str) -> io::Result<()> {
 /// This Mac's login and a Keychain account (whose agents run on this Mac's config) share
 /// `~/.claude.json`, which Yoke trusts for a project's folder when it starts the project's swarm.
 pub fn has_own_trust(acc: &Account) -> bool {
-    acc.provider == "claude" && !acc.dir.is_empty() && !acc.keychain
+    acc.provider == "claude" && !acc.dir.is_empty() && folder_kept(acc)
+}
+
+/// Whether the account's agents run in its own folder: a folder login, or one that took a token.
+fn folder_kept(acc: &Account) -> bool {
+    !acc.keychain || acc.keeps_folder
+}
+
+/// Account `id`, a Claude login in its own folder, now runs its agents on the one-year token
+/// just filed for it in the Keychain, still in its folder. Its routes for agents already hired
+/// on it change to match, from their next start. A Keychain account renewing is unchanged.
+pub fn use_token(store: &Store, id: &str) -> io::Result<Account> {
+    use_token_in(store, id, &crate::account_launch::kitchen_root())
+}
+
+/// [`use_token`] with kitchen's root folder passed in.
+fn use_token_in(store: &Store, id: &str, kitchen_root: &Path) -> io::Result<Account> {
+    switch_login(store, id, kitchen_root, |acc| {
+        if acc.provider != "claude" || acc.dir.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} can't take a token", acc.label),
+            ));
+        }
+        let mut after = acc.clone();
+        if !acc.keychain {
+            after.keychain = true;
+            after.keeps_folder = true;
+        }
+        after.token_filed_at = Some(now_secs());
+        let action = if acc.keychain {
+            "renew token"
+        } else {
+            "use token"
+        };
+        Ok((after, action))
+    })
+}
+
+/// Undo [`use_token`]: account `id` runs its agents on its folder login again, from their next
+/// start, and its token is deleted from the Keychain. Deleting it here doesn't cancel the token at
+/// Anthropic. Only an account that was a folder login has one to go back to.
+pub fn stop_token(store: &Store, id: &str) -> io::Result<Account> {
+    stop_token_in(
+        store,
+        id,
+        &crate::account_launch::kitchen_root(),
+        crate::account_signin::cancel_for,
+        crate::account_launch::delete_token,
+    )
+}
+
+/// [`stop_token`] with kitchen's root folder, the sign-in cancel and the Keychain delete passed in.
+fn stop_token_in(
+    store: &Store,
+    id: &str,
+    kitchen_root: &Path,
+    cancel_signin: impl FnOnce(&str),
+    delete_token: impl FnOnce(&str),
+) -> io::Result<Account> {
+    let acc = switch_login(store, id, kitchen_root, |acc| {
+        if !(acc.keychain && acc.keeps_folder) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{} has no folder login to go back to; remove it instead",
+                    acc.label
+                ),
+            ));
+        }
+        // A token sign-in still running for it would file a token and switch it back.
+        cancel_signin(&acc.id);
+        let mut after = acc.clone();
+        after.keychain = false;
+        after.keeps_folder = false;
+        after.token_filed_at = None;
+        Ok((after, "stop using token"))
+    })?;
+    // Only once its agents are routed back to the folder, so none is left on a launcher whose
+    // token is gone, and a failed reroute leaves the token for a retry.
+    delete_token(id);
+    Ok(acc)
+}
+
+/// Change how account `id` signs in to what `change` makes of it, then log `action`. Its agents'
+/// routes move first; the record is saved and the change logged only once they have, and a
+/// failed move is put back, so the record, the routes and the log never disagree.
+fn switch_login(
+    store: &Store,
+    id: &str,
+    kitchen_root: &Path,
+    change: impl FnOnce(&Account) -> io::Result<(Account, &'static str)>,
+) -> io::Result<Account> {
+    let before = find(store, id)?;
+    let (after, action) = change(&before)?;
+    let moves = before.keychain != after.keychain || before.keeps_folder != after.keeps_folder;
+    let put_back = |e: io::Error| {
+        if moves {
+            if let Err(back) = reroute(store, &after, &before, kitchen_root) {
+                return Err(io::Error::new(
+                    e.kind(),
+                    format!("{e}; and Yoke couldn't put the agents' routes back: {back}"),
+                ));
+            }
+        }
+        Err(e)
+    };
+    if moves {
+        if let Err(e) = reroute(store, &before, &after, kitchen_root) {
+            return put_back(e);
+        }
+    }
+    let saved = (|| {
+        let _g = store.lock();
+        let mut a = load(store)?;
+        let acc =
+            a.accounts.iter_mut().find(|x| x.id == id).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, format!("no account {id}"))
+            })?;
+        acc.keychain = after.keychain;
+        acc.keeps_folder = after.keeps_folder;
+        acc.token_filed_at = after.token_filed_at;
+        if a.pending.as_deref() == Some(id) {
+            a.clear_pending();
+        }
+        write_json(&store.dir().join(FILE), &a)
+    })();
+    if let Err(e) = saved {
+        return put_back(e);
+    }
+    log_token(store, id, &after.label, action);
+    forget_sign_in(id);
+    // Saved and logged: from here the change stands, so no later read can turn it into a failure.
+    Ok(after)
+}
+
+/// Record that a token was filed for account `id` just now, as soon as the Keychain holds it, so
+/// its end date counts from the new token even if switching the account onto it then fails.
+pub fn note_token_filed(store: &Store, id: &str) -> io::Result<()> {
+    let _g = store.lock();
+    let mut a = load(store)?;
+    if let Some(acc) = a.accounts.iter_mut().find(|x| x.id == id) {
+        acc.token_filed_at = Some(now_secs());
+        write_json(&store.dir().join(FILE), &a)?;
+    }
+    Ok(())
+}
+
+fn log_token(store: &Store, id: &str, label: &str, action: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let line = serde_json::json!({
+        "at": now_secs(),
+        "account": id,
+        "label": label,
+        "action": action,
+    });
+    let written = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(store.dir().join(TOKEN_LOG))
+        .and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(e) = written {
+        eprintln!("accounts: logging token change for {id}: {e}");
+    }
+}
+
+/// Move the agents hired on `before` onto `after`'s launcher: kitchen's account entry, when it
+/// has one, and older kitchens' per-cook routes.
+fn reroute(
+    store: &Store,
+    before: &Account,
+    after: &Account,
+    kitchen_root: &Path,
+) -> io::Result<()> {
+    use crate::account_launch as launch;
+    let old = launch::launcher_of(store, before);
+    let new = launch::launcher_for(store, after)?;
+    let listed = read_json::<Value>(&kitchen_root.join("kitchen.json"))
+        .ok()
+        .flatten()
+        .is_some_and(|v| v["accounts"].get(&after.id).is_some());
+    if listed {
+        launch::set_kitchen_account(kitchen_root, after, &new)?;
+    }
+    launch::replace_launcher(store, &old, &new)
 }
 
 /// Turn trust in the host's projects on or off for account `id`. On marks each of
@@ -1181,11 +1458,21 @@ fn untrust(acc: &mut Account) -> io::Result<Vec<String>> {
 /// Forget an added account. Its folder (and the CLI's login for it) is left alone; a token Yoke
 /// put in the Keychain is deleted, and so is the account's entry in kitchen's `kitchen.json`.
 pub fn remove(store: &Store, id: &str) -> io::Result<()> {
-    remove_in(store, id, &crate::account_launch::kitchen_root())
+    remove_in(
+        store,
+        id,
+        &crate::account_launch::kitchen_root(),
+        crate::account_launch::delete_token,
+    )
 }
 
 /// [`remove`] with kitchen's root folder passed in.
-fn remove_in(store: &Store, id: &str, kitchen_root: &Path) -> io::Result<()> {
+fn remove_in(
+    store: &Store,
+    id: &str,
+    kitchen_root: &Path,
+    delete_token: impl FnOnce(&str),
+) -> io::Result<()> {
     let _g = store.lock();
     let mut a = load(store)?;
     if a.accounts.iter().any(|x| x.id == id && x.dir.is_empty()) {
@@ -1212,7 +1499,8 @@ fn remove_in(store: &Store, id: &str, kitchen_root: &Path) -> io::Result<()> {
             eprintln!("accounts: removing {id} from kitchen.json: {e}");
         }
         if acc.keychain {
-            crate::account_launch::delete_token(id);
+            delete_token(id);
+            log_token(store, id, &acc.label, "remove token");
         }
     }
     Ok(())
@@ -1469,6 +1757,8 @@ mod tests {
             dir: dir.into(),
             expected_email: None,
             keychain: false,
+            keeps_folder: false,
+            token_filed_at: None,
             keep_duplicate: false,
             trust_projects: None,
             trusted: Vec::new(),
@@ -1496,6 +1786,62 @@ mod tests {
             ..Default::default()
         };
         write_json(&s.dir().join(FILE), &a).unwrap();
+    }
+
+    #[test]
+    fn a_tap_reading_from_before_the_login_switched_accounts_is_dropped() {
+        let (_d, s) = store();
+        logins(&s, &[("work", "me@x.com", Some("org1"))]);
+        let dir = s.dir().join("work");
+        let signs_in = |account: &str| {
+            let mut v: Value = read_json(&dir.join(".claude.json")).unwrap().unwrap();
+            v["oauthAccount"]["accountUuid"] = account.into();
+            write_json(&dir.join(".claude.json"), &v).unwrap();
+        };
+        let tap = |used: f64, resets: i64, at: u64| {
+            let p = dir.join(USAGE);
+            let rl =
+                serde_json::json!({"five_hour": {"used_percentage": used, "resets_at": resets}});
+            write_json(&p, &serde_json::json!({ "rate_limits": rl })).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(at))
+                .unwrap();
+        };
+        let five_hour = |readings: &[(Option<String>, Value)], now: i64| {
+            let views = list_with(&s, readings, |_| None, now).unwrap();
+            let v = views.iter().find(|v| v.account.id == "work").unwrap();
+            v.meter.as_ref().map(|m| m.windows[0].used_percent)
+        };
+        signs_in("acct-old");
+        tap(10.0, 9_000, 1_000_000);
+        assert_eq!(five_hour(&[], 1_000_100), Some(10.0));
+
+        // The login signs in to another account. The old one's tap has a later reset and lower
+        // use than the new account's reading, so it would win the window.
+        signs_in("acct-new");
+        let now = [(
+            Some("work".to_string()),
+            serde_json::json!({"five_hour": {"used_percentage": 80.0, "resets_at": 5_000}}),
+        )];
+        assert_eq!(five_hour(&now, 1_000_200), Some(80.0));
+        assert_eq!(
+            five_hour(&[], 1_000_210),
+            None,
+            "not shown as this account's"
+        );
+        // Signed out for a moment: the old account's tap still isn't shown.
+        let mut v: Value = read_json(&dir.join(".claude.json")).unwrap().unwrap();
+        v["oauthAccount"] = Value::Null;
+        write_json(&dir.join(".claude.json"), &v).unwrap();
+        assert_eq!(five_hour(&[], 1_000_220), None);
+        signs_in("acct-new");
+
+        // A tap the new account wrote counts, and the switch isn't moved by later lists.
+        tap(12.0, 9_500, 1_000_250);
+        assert_eq!(five_hour(&[], 1_000_400), Some(12.0));
     }
 
     /// Whether account folder `acc`'s Claude config trusts `folder`.
@@ -2171,12 +2517,336 @@ mod tests {
         crate::account_launch::set_kitchen_account(&root, &acc, &launch).unwrap();
         let registered: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
         assert_eq!(registered["accounts"]["01dir"]["config_dir"], acc.dir);
-        remove_in(&s, "01dir", &root).unwrap();
+        remove_in(&s, "01dir", &root, |_| {
+            panic!("a folder login has no token")
+        })
+        .unwrap();
         let kj: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
         assert!(kj["accounts"].get("01dir").is_none());
         assert!(find(&s, "01dir").is_err());
         assert!(!instance.join("bin/claude").exists());
         assert!(!crate::account_launch::has_cook_accounts(&s));
+    }
+
+    #[test]
+    fn a_folder_account_takes_a_token_and_its_agents_keep_the_folder() {
+        let (d, s) = store();
+        logins(&s, &[("work", "w@x.com", None), ("other", "o@x.com", None)]);
+        let before = find(&s, "work").unwrap();
+        let other = find(&s, "other").unwrap();
+        let instance = d.path().join("kitchens/k1");
+        let root = d.path().join("kroot");
+        let (old, theirs) = (
+            crate::account_launch::launcher_of(&s, &before),
+            crate::account_launch::launcher_of(&s, &other),
+        );
+        crate::account_launch::set_cook_account(&s, &instance, "eng-1", Some(&old)).unwrap();
+        crate::account_launch::set_cook_account(&s, &instance, "eng-2", Some(&theirs)).unwrap();
+        crate::account_launch::set_kitchen_account(&root, &before, &old).unwrap();
+
+        let after = use_token_in(&s, "work", &root).unwrap();
+        assert!(after.keychain && after.keeps_folder);
+        assert_eq!(find(&s, "work").unwrap(), after);
+        // Its folder still holds its trust and its conversations.
+        assert!(has_own_trust(&after));
+        let new = crate::account_launch::launcher_of(&s, &after);
+        assert_eq!(new[1], format!("CLAUDE_CONFIG_DIR={}", before.dir));
+        assert_eq!(&new[3..], [crate::account_launch::SERVICE, "work"]);
+        let kj: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+        assert_eq!(kj["accounts"]["work"]["launcher"], serde_json::json!(new));
+        assert_eq!(kj["accounts"]["work"]["config_dir"], before.dir);
+        // The cook hired on it moves to the token; the other account's cook stays.
+        let cooks: Value = read_json(&s.dir().join("cook-accounts.json"))
+            .unwrap()
+            .unwrap();
+        let k = &cooks[instance.to_str().unwrap()];
+        assert_eq!(k["eng-1"], serde_json::json!(new));
+        assert_eq!(k["eng-2"], serde_json::json!(theirs));
+        assert!(std::fs::read_to_string(instance.join("bin/claude"))
+            .unwrap()
+            .contains(crate::account_launch::LAUNCHER));
+        // Renewing changes nothing more; this Mac's own login and Codex can't take one.
+        assert_eq!(use_token_in(&s, "work", &root).unwrap(), after);
+        assert!(use_token_in(&s, "claude-default", &root).is_err());
+        assert!(use_token_in(&s, "codex-default", &root).is_err());
+
+        // Stop using token is the undo: the folder login and its routes come back, then the
+        // token is deleted.
+        let mut deleted = Vec::new();
+        let mut cancelled = Vec::new();
+        let back = stop_token_in(
+            &s,
+            "work",
+            &root,
+            |id| cancelled.push(id.to_string()),
+            |id| deleted.push(id.to_string()),
+        )
+        .unwrap();
+        assert_eq!(cancelled, ["work"]);
+        assert_eq!(back, before);
+        assert_eq!(find(&s, "work").unwrap(), before);
+        assert_eq!(deleted, ["work"]);
+        let kj: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+        assert_eq!(kj["accounts"]["work"]["launcher"], serde_json::json!(old));
+        let cooks: Value = read_json(&s.dir().join("cook-accounts.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            cooks[instance.to_str().unwrap()]["eng-1"],
+            serde_json::json!(old)
+        );
+        assert_eq!(
+            token_log(&s),
+            ["use token", "renew token", "stop using token"]
+        );
+    }
+
+    /// Makes `dir` read-only until dropped, so a test that fails midway still leaves it
+    /// deletable. `None` when this process can write there anyway (running as root).
+    struct ReadOnly(PathBuf);
+
+    impl ReadOnly {
+        fn new(dir: &Path) -> Option<ReadOnly> {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let probe = dir.join(".probe");
+            std::fs::write(&probe, "").unwrap();
+            let root = std::fs::metadata(&probe).unwrap().uid() == 0;
+            std::fs::remove_file(&probe).unwrap();
+            if root {
+                return None;
+            }
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+            Some(ReadOnly(dir.to_path_buf()))
+        }
+    }
+
+    impl Drop for ReadOnly {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    #[test]
+    fn a_failed_reroute_changes_nothing_deletes_no_token_and_can_be_tried_again() {
+        let (d, s) = store();
+        logins(&s, &[("work", "w@x.com", None)]);
+        let before = find(&s, "work").unwrap();
+        let root = d.path().join("kroot");
+        let old = crate::account_launch::launcher_of(&s, &before);
+        crate::account_launch::set_kitchen_account(&root, &before, &old).unwrap();
+        // kitchen.json can't be rewritten: taking the token changes nothing and logs nothing.
+        let Some(locked) = ReadOnly::new(&root) else {
+            eprintln!("skipped: root can write a read-only folder");
+            return;
+        };
+        assert!(use_token_in(&s, "work", &root).is_err());
+        drop(locked);
+        assert_eq!(find(&s, "work").unwrap(), before);
+        assert!(!s.dir().join(TOKEN_LOG).exists());
+        let on = use_token_in(&s, "work", &root).unwrap();
+        assert!(on.keychain && on.token_filed_at.is_some());
+        // Stopping fails the same way: the token stays, the account stays on it, and a retry works.
+        let locked = ReadOnly::new(&root);
+        let mut deleted = 0;
+        assert!(stop_token_in(&s, "work", &root, |_| {}, |_| deleted += 1).is_err());
+        drop(locked);
+        assert_eq!(deleted, 0);
+        assert_eq!(find(&s, "work").unwrap(), on);
+        let kj: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+        assert_eq!(
+            kj["accounts"]["work"]["launcher"],
+            serde_json::json!(crate::account_launch::launcher_of(&s, &on))
+        );
+        assert_eq!(
+            stop_token_in(&s, "work", &root, |_| {}, |_| deleted += 1).unwrap(),
+            before
+        );
+        assert_eq!(deleted, 1);
+        assert_eq!(token_log(&s), ["use token", "stop using token"]);
+    }
+
+    #[test]
+    fn a_save_that_fails_after_the_reroute_puts_the_routes_back() {
+        let (d, s) = store();
+        logins(&s, &[("work", "w@x.com", None)]);
+        let before = find(&s, "work").unwrap();
+        let root = d.path().join("kroot");
+        let old = crate::account_launch::launcher_of(&s, &before);
+        crate::account_launch::set_kitchen_account(&root, &before, &old).unwrap();
+        // The launcher is in place, so the reroute writes only kitchen's folder; the accounts
+        // file, in Yoke's folder, can't be saved.
+        crate::account_launch::install_launcher(&s).unwrap();
+        let Some(locked) = ReadOnly::new(s.dir()) else {
+            eprintln!("skipped: root can write a read-only folder");
+            return;
+        };
+        assert!(use_token_in(&s, "work", &root).is_err());
+        drop(locked);
+        let kj: Value = read_json(&root.join("kitchen.json")).unwrap().unwrap();
+        assert_eq!(kj["accounts"]["work"]["launcher"], serde_json::json!(old));
+        assert_eq!(find(&s, "work").unwrap(), before);
+        assert!(!s.dir().join(TOKEN_LOG).exists());
+    }
+
+    #[test]
+    fn a_renewal_that_couldnt_switch_still_dates_its_new_token() {
+        let (_d, s) = store();
+        logins(&s, &[("tok", "t@x.com", None)]);
+        let mut a = load(&s).unwrap();
+        let t = a.accounts.iter_mut().find(|x| x.id == "tok").unwrap();
+        (t.keychain, t.keeps_folder, t.token_filed_at) = (true, true, Some(1_000));
+        write_json(&s.dir().join(FILE), &a).unwrap();
+        // Filing the new token records its date before any switch is tried.
+        note_token_filed(&s, "tok").unwrap();
+        let filed = find(&s, "tok").unwrap().token_filed_at.unwrap();
+        assert!(filed > 1_000);
+        let now = crate::account_launch::token_ends(1_000) + 1;
+        let views = list_with(&s, &[], |_| Some(Some(1_000)), now).unwrap();
+        let v = views.iter().find(|v| v.account.id == "tok").unwrap();
+        assert!(
+            v.logged_in,
+            "the old token's end doesn't count against the new one"
+        );
+        assert_eq!(v.token_ends, Some(crate::account_launch::token_ends(filed)));
+        assert!(note_token_filed(&s, "nope").is_ok());
+    }
+
+    #[test]
+    fn a_tokens_end_counts_from_when_yoke_filed_it_not_the_keychain_items_date() {
+        let (_d, s) = store();
+        logins(&s, &[("tok", "t@x.com", None)]);
+        let mut a = load(&s).unwrap();
+        let t = a.accounts.iter_mut().find(|x| x.id == "tok").unwrap();
+        (t.keychain, t.keeps_folder, t.token_filed_at) = (true, true, Some(1_000_000));
+        write_json(&s.dir().join(FILE), &a).unwrap();
+        // The Keychain item was touched later (an access change, a restore): its date isn't used.
+        let views = list_with(&s, &[], |_| Some(Some(5_000_000)), 0).unwrap();
+        let v = views.iter().find(|v| v.account.id == "tok").unwrap();
+        assert_eq!(
+            v.token_ends,
+            Some(crate::account_launch::token_ends(1_000_000))
+        );
+        // With no token in the Keychain there is no end date to show.
+        let views = list_with(&s, &[], |_| None, 0).unwrap();
+        let v = views.iter().find(|v| v.account.id == "tok").unwrap();
+        assert_eq!((v.token_ends, v.logged_in), (None, false));
+    }
+
+    #[test]
+    fn removing_a_token_account_logs_that_its_token_went() {
+        let (d, s) = store();
+        let dir = d.path().join("acc");
+        add_signed_in(
+            &s,
+            "01tok",
+            "claude",
+            "Night",
+            dir.to_str().unwrap(),
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(find(&s, "01tok").unwrap().token_filed_at.is_some());
+        add_signed_in(
+            &s,
+            "01dir",
+            "claude",
+            "Work",
+            dir.to_str().unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+        let mut deleted = Vec::new();
+        remove_in(&s, "01tok", &d.path().join("kroot"), |id| {
+            deleted.push(id.to_string())
+        })
+        .unwrap();
+        remove_in(&s, "01dir", &d.path().join("kroot"), |_| {
+            panic!("a folder login has no token")
+        })
+        .unwrap();
+        assert_eq!(deleted, ["01tok"]);
+        assert_eq!(token_log(&s), ["remove token"]);
+    }
+
+    /// The actions in the token log, after checking each line holds only who, when and what.
+    fn token_log(s: &Store) -> Vec<String> {
+        std::fs::read_to_string(s.dir().join(TOKEN_LOG))
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let v: Value = serde_json::from_str(l).unwrap();
+                let mut keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+                keys.sort();
+                assert_eq!(keys, ["account", "action", "at", "label"], "{l}");
+                v["action"].as_str().unwrap().to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_a_folder_account_on_a_token_can_stop_using_it() {
+        let (d, s) = store();
+        logins(&s, &[("work", "w@x.com", None)]);
+        let root = d.path().join("kroot");
+        let mut a = load(&s).unwrap();
+        let w = a.accounts.iter_mut().find(|x| x.id == "work").unwrap();
+        w.keychain = true;
+        write_json(&s.dir().join(FILE), &a).unwrap();
+        // An Add agent token has no folder login to go back to; a folder login has no token.
+        for id in ["work", "claude-default", "codex-default", "nope"] {
+            // Refused before anything else: no sign-in is cancelled and no token deleted.
+            let touched = std::cell::Cell::new(false);
+            assert!(
+                stop_token_in(&s, id, &root, |_| touched.set(true), |_| touched.set(true)).is_err(),
+                "{id}"
+            );
+            assert!(!touched.get(), "{id}");
+        }
+        assert!(find(&s, "work").unwrap().keychain);
+        assert!(!s.dir().join(TOKEN_LOG).exists());
+    }
+
+    #[test]
+    fn a_token_reads_as_signed_in_until_its_end_date_and_signed_out_after() {
+        let (_d, s) = store();
+        logins(&s, &[("tok", "t@x.com", None), ("dir", "d@x.com", None)]);
+        let mut a = load(&s).unwrap();
+        let t = a.accounts.iter_mut().find(|x| x.id == "tok").unwrap();
+        (t.keychain, t.keeps_folder) = (true, true);
+        write_json(&s.dir().join(FILE), &a).unwrap();
+        let filed = 1_700_000_000;
+        let end = crate::account_launch::token_ends(filed);
+        let view = |filed: Option<Option<i64>>, now: i64| {
+            let views = list_with(&s, &[], |_| filed, now).unwrap();
+            // A token isn't asked about with `claude auth status`: its folder's old login
+            // would say signed out.
+            let views = check_sign_ins_with(&s, views, |acc| {
+                assert_ne!(acc.id, "tok", "a token account was asked");
+                Some(SignIn::Out)
+            })
+            .unwrap();
+            views.into_iter().find(|v| v.account.id == "tok").unwrap()
+        };
+        let v = view(Some(Some(filed)), end - 1);
+        assert!(v.logged_in);
+        assert_eq!((v.token_ends, v.sign_in), (Some(end), None));
+        let v = view(Some(Some(filed)), end);
+        assert!(!v.logged_in);
+        assert_eq!((v.token_ends, v.sign_in), (Some(end), Some(SignIn::Out)));
+        // A date the Keychain doesn't give is no end date; no token at all is signed out.
+        let v = view(Some(None), end);
+        assert!(v.logged_in);
+        assert_eq!((v.token_ends, v.sign_in), (None, None));
+        let v = view(None, filed);
+        assert!(!v.logged_in);
+        // A folder login is still asked, and has no token date.
+        let views = list_with(&s, &[], |_| Some(Some(filed)), filed).unwrap();
+        let views = check_sign_ins_with(&s, views, |_| Some(SignIn::Out)).unwrap();
+        let dir = views.iter().find(|v| v.account.id == "dir").unwrap();
+        assert_eq!((dir.sign_in, dir.token_ends), (Some(SignIn::Out), None));
     }
 
     #[test]

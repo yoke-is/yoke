@@ -171,6 +171,10 @@ pub struct StopState {
     pub saved: bool,
     /// Whether ⌃⌥⌘. works system-wide; false when macOS refused it (another app holds it).
     pub global_key: bool,
+    /// While stopped: this Mac's node was asked to stop its agents and hasn't confirmed it, so
+    /// they may still run. Yoke keeps asking (`node_local::Follower`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub node_unconfirmed: bool,
 }
 
 type Listener = std::sync::Arc<dyn Fn(bool) + Send + Sync>;
@@ -231,6 +235,8 @@ pub struct Stop {
     /// Held while a governed piece halts or resumes.
     turning: Mutex<()>,
     global_key: AtomicBool,
+    /// This Mac's node didn't take the last Stop it was sent.
+    node_unconfirmed: AtomicBool,
     kitchens: OnceLock<Arc<dyn Kitchens>>,
     kitchen_turn: Turn,
     cleanup: OnceLock<Watcher>,
@@ -301,6 +307,7 @@ impl Stop {
             unsaved: AtomicBool::new(false),
             turning: Mutex::new(()),
             global_key: AtomicBool::new(false),
+            node_unconfirmed: AtomicBool::new(false),
             saved: Mutex::new(saved),
             listeners: Mutex::new(Vec::new()),
             kitchens: OnceLock::new(),
@@ -439,6 +446,8 @@ impl Stop {
             left_suspended: self.dropped.lock().unwrap().clone(),
             saved: !self.unsaved.load(Ordering::SeqCst),
             global_key: self.global_key.load(Ordering::SeqCst),
+            node_unconfirmed: self.flag.load(Ordering::SeqCst)
+                && self.node_unconfirmed.load(Ordering::SeqCst),
         }
     }
 
@@ -460,6 +469,15 @@ impl Stop {
         let watchers: Vec<Watcher> = self.watchers.lock().unwrap().clone();
         for f in watchers {
             f();
+        }
+    }
+
+    /// Record whether this Mac's node failed to take the last Stop, or one that ran here isn't
+    /// running to take it (`true`), or took it, never ran here, or was sent a Resume since
+    /// (`false`). The bar is told when that changes.
+    pub fn set_node_unconfirmed(&self, unconfirmed: bool) {
+        if self.node_unconfirmed.swap(unconfirmed, Ordering::SeqCst) != unconfirmed {
+            self.changed();
         }
     }
 
@@ -1125,6 +1143,9 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("machine_update", "update Yoke's node on a Mac"),
     ("memory_read", "update Memory"),
     ("node_agent_start", "start an agent"),
+    ("node_macs", "list your Macs"),
+    ("node_pair", "pair this Mac"),
+    ("node_unpair", "unpair this Mac"),
     ("open_local_web", "open the local web app"),
     ("page_preview_open", "load a live page preview"),
     ("phone_pair", "pair a phone"),
@@ -1142,6 +1163,7 @@ pub const REFUSED: &[(&str, &str)] = &[
     ("set_improving", "change Keep improving"),
     ("setup_install", "install setup tools"),
     ("setup_open", "add a project"),
+    ("stream_create", "start a live stream"),
     ("sync_project_tasks", "sync tasks"),
     ("tts_charge", "read a reply aloud"),
     ("tts_natural", "read a reply aloud"),
@@ -1214,11 +1236,18 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "deploy_note_read",
     "nearby_macs",
     "node_agent_stop",
+    // Reads the node's list of its agents; it starts nothing, not even the node.
+    "node_agents",
     "site_deploy_state",
     // Reads deploys.jsonl and the thumbnails beside it.
     "product_thumbnail",
     "products",
     "starter_ci_state",
+    // A live stream's stop and narrowing end exposure, so they go while stopped; its state reads
+    // streams.json alone; widening is refused while stopped.
+    "stream_set_visibility",
+    "stream_state",
+    "stream_stop",
     // Reads the latest move from the log; moving back is refused.
     "agent_last_move",
     "autoscale_kept",
@@ -1229,7 +1258,11 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "auth_cancel_sign_in",
     "auth_delete_account",
     "auth_person",
+    // Deleting the account goes on while everything is stopped, so what it warns with does too.
+    "auth_project_read",
+    "auth_projects",
     "auth_remove_mac",
+    "auth_save_export",
     "auth_sign_in",
     "auth_sign_out",
     "presence_configure",
@@ -1320,6 +1353,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "account_rename",
     "account_signin_cancel",
     "account_signin_poll",
+    "account_stop_token",
     "account_trust",
     "accounts_list",
     "agent_aliases",
@@ -1331,6 +1365,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "agent_instructions",
     "agent_instructions_reset",
     "agent_instructions_set",
+    "agent_keep_paused",
     "agent_peek",
     "agent_prompts",
     "ai_status",
@@ -1388,6 +1423,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "set_default_instructions",
     "set_guidelines",
     "set_knightwatch_mode",
+    "set_move_paused",
     "set_plow_home",
     "set_replacements",
     "set_risk_levels",
@@ -1436,6 +1472,7 @@ pub const SAFE_WHILE_STOPPED: &[&str] = &[
     "item_share_get",
     "item_share_members_apart",
     "item_share_revoke",
+    "item_shares_made_before",
     "room_delete",
     "room_link_revoke",
     "room_old_link_revoke",
@@ -1681,6 +1718,42 @@ mod tests {
         assert!(!s.state().global_key, "not until macOS takes it");
         s.set_global_key(true);
         assert!(s.state().global_key);
+    }
+
+    #[test]
+    fn a_node_that_missed_stop_shows_only_while_stopped_and_tells_the_bar() {
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(Stop::load(d.path()));
+        let told = Arc::new(AtomicUsize::new(0));
+        let t = told.clone();
+        s.watch(move || {
+            t.fetch_add(1, Ordering::SeqCst);
+        });
+        s.stop("key");
+        let before = told.load(Ordering::SeqCst);
+        s.set_node_unconfirmed(true);
+        assert!(s.state().node_unconfirmed);
+        assert_eq!(told.load(Ordering::SeqCst), before + 1);
+        s.set_node_unconfirmed(true);
+        assert_eq!(
+            told.load(Ordering::SeqCst),
+            before + 1,
+            "no change, no redraw"
+        );
+        let json = serde_json::to_value(s.state()).unwrap();
+        assert_eq!(json["node_unconfirmed"], true);
+        s.set_node_unconfirmed(false);
+        assert!(!s.state().node_unconfirmed);
+        assert_eq!(
+            serde_json::to_value(s.state())
+                .unwrap()
+                .get("node_unconfirmed"),
+            None
+        );
+        // Once resumed, an old miss isn't shown as a stop that failed.
+        s.set_node_unconfirmed(true);
+        s.resume(&[]).unwrap();
+        assert!(!s.state().node_unconfirmed);
     }
 
     #[test]

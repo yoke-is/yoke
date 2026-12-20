@@ -97,6 +97,7 @@ async function bootWeb() {
         takePendingSharedItem();
         return client.invoke<T>(cmd, args);
       }
+      case "app_mode": return client.invoke<T>(cmd, { ...args, ...((resumeJoin || sharedItem) && { stay: true }) });
       case "web_resume_join": {
         const resume = resumeJoin;
         resumeJoin = null;
@@ -109,6 +110,7 @@ async function bootWeb() {
         return undefined as T;
       }
       case "canvas_export": return browserFile(args) as T;
+      case "auth_save_export": return browserFile({ name: `${args.name}.json`, scene: args.text }) as T;
       case "set_badge": {
         const count = Number(args.count);
         document.title = count > 0 ? `(${count}) Yoke` : "Yoke";
