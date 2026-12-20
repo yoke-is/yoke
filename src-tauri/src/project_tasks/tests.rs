@@ -918,7 +918,8 @@ fn remember_forgets_with_a_null_text_and_names_a_missing_memory() {
         why: "The project server refused (404 no_memory).".into(),
     }));
     let why = remember(&server, "memory-0123456789abcdef", "atlas", "gone", None).unwrap_err();
-    assert_eq!(why, "No memory is saved under mem-gone.");
+    assert_eq!(why.why, "No memory is saved under mem-gone.");
+    assert_eq!(why.code.as_deref(), Some("no_memory"));
     assert_eq!(server.sent.take()[0].2["text"], Value::Null);
 }
 

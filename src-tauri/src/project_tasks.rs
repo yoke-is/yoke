@@ -971,23 +971,29 @@ pub fn server_for(dir: &Path, project: &str) -> Result<Project, String> {
 }
 
 /// Saves `text` under `key` on the project server for `agent`, or forgets the memory under `key`
-/// when `text` is none. `id` names the write, so the same request sent again is run once.
+/// when `text` is none. `id` names the write, so the same request sent again is run once. A refusal
+/// keeps the server's code, so a caller can tell one it named from no answer at all.
 pub fn remember(
     server: &dyn Server,
     id: &str,
     agent: &str,
     key: &str,
     text: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     let body = json!({ "id": id, "agent": agent, "key": key, "text": text });
     match server.ask("POST", "/memories", Some(body)) {
         Ok(_) => Ok(()),
-        Err(r) => Err(match r.code.as_deref() {
-            Some("no_memory") => format!("No memory is saved under mem-{key}."),
-            Some("bad_text") => "The project server can't keep a memory that long.".into(),
-            Some("viewer") => "Viewers can't save memories.".into(),
-            Some("tasks_not_here") => "This project's memories aren't on its server yet.".into(),
-            _ => r.why,
+        Err(r) => Err(Refusal {
+            why: match r.code.as_deref() {
+                Some("no_memory") => format!("No memory is saved under mem-{key}."),
+                Some("bad_text") => "The project server can't keep a memory that long.".into(),
+                Some("viewer") => "Viewers can't save memories.".into(),
+                Some("tasks_not_here") => {
+                    "This project's memories aren't on its server yet.".into()
+                }
+                _ => r.why,
+            },
+            code: r.code,
         }),
     }
 }
