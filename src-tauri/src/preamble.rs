@@ -1933,6 +1933,13 @@ df() {{ echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'; echo \
         assert!(on.contains("- Keep improving is on for this project."));
         assert!(on.contains("bd create -l retro"));
         assert!(
+            on.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains("by title (bd search TEXT) and by description (bd list --desc-contains TEXT), then files"),
+            "bd search reads titles only"
+        );
+        assert!(
             on.contains("(except the improver's)"),
             "its own work can't feed itself"
         );
