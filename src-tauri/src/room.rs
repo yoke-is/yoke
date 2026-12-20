@@ -1156,8 +1156,16 @@ pub const NO_REQUEST: &str = "That request to join is gone: they may have joined
 /// Undo of Admit on a request to join, once they used the invite and are in the room's list.
 pub const REQUESTER_JOINED: &str = "They've used the invite already. Remove takes them out.";
 
-/// Why the host turns down an ask from anyone but an admitted Owner.
-pub const OWNERS_ONLY: &str = "Only an Owner who has been let in can invite or admit people";
+/// Why the host turns down an invite, link, admit, remove or members ask from anyone but an
+/// admitted Owner or Team lead.
+pub const OWNERS_ONLY: &str =
+    "Only an Owner or Team lead who has been let in can invite, admit or remove people";
+/// Why the host turns down revoking a secret link from anyone but an admitted Owner.
+pub const OWNERS_REVOKE: &str = "Only an Owner who has been let in can revoke a link";
+/// Why the host turns down a Team lead's invite or link for an Owner.
+pub const LEAD_INVITES: &str = "A Team lead can invite people as Team lead, Collaborator or Viewer";
+/// Why the host turns down a Team lead's removal of an Owner.
+pub const LEAD_REMOVES: &str = "A Team lead can't remove an Owner";
 /// Why the host turns down a steer from anyone but an admitted Owner.
 pub const OWNERS_STEER: &str = "Only an Owner who has been let in can steer an agent";
 /// Why the host turns down a new agent from anyone but an admitted Owner.
@@ -2123,14 +2131,25 @@ impl HostRoom {
         }
         let accountable = matches!(a.ask, OwnerAsk::Accountable { .. });
         let cancel = matches!(a.ask, OwnerAsk::Cancel { .. });
+        let people = matches!(
+            a.ask,
+            OwnerAsk::Invite { .. }
+                | OwnerAsk::Admit { .. }
+                | OwnerAsk::Remove { .. }
+                | OwnerAsk::Members
+                | OwnerAsk::Link { .. }
+                | OwnerAsk::Links
+        );
         // Who is Accountable is a Collaborator's (or Team lead's) to change too, and so is
-        // cancelling their own message; every other ask is an Owner's.
+        // cancelling their own message; inviting, admitting and removing people is a Team
+        // lead's too, within the checks below; every other ask is an Owner's.
         let allowed = |h: &HostRoom| {
             h.member(member).is_some_and(|m| {
                 m.admitted
                     && (m.role == RoomRole::Owner
                         || ((accountable || cancel)
-                            && matches!(m.role, RoomRole::Lead | RoomRole::Collaborator)))
+                            && matches!(m.role, RoomRole::Lead | RoomRole::Collaborator))
+                        || (people && m.role == RoomRole::Lead))
             })
         };
         // Someone allowed as far as the host knows is checked with the relay's word as of now,
@@ -2158,17 +2177,29 @@ impl HostRoom {
                 OWNERS_JOBS
             } else if hire {
                 OWNERS_HIRE
-            } else {
+            } else if people {
                 OWNERS_ONLY
+            } else {
+                OWNERS_REVOKE
             };
             (Vec::new(), Err(why.to_string()))
         } else {
+            // As the relay says now: `allowed` refreshed the room's list.
+            let lead = self
+                .member(member)
+                .is_some_and(|m| m.role == RoomRole::Lead);
             match &a.ask {
                 // A Team lead isn't offered yet, here as in the host's own window.
                 OwnerAsk::Invite { role } | OwnerAsk::Link { role } if !role.offered() => (
                     Vec::new(),
                     Err("Pick Owner, Collaborator or Viewer.".into()),
                 ),
+                // A Team lead invites at their own role or below.
+                OwnerAsk::Invite { role } | OwnerAsk::Link { role }
+                    if lead && *role == RoomRole::Owner =>
+                {
+                    (Vec::new(), Err(LEAD_INVITES.into()))
+                }
                 OwnerAsk::Invite { role } => (
                     Vec::new(),
                     members.invite(*role).map(|(invite, secret)| {
@@ -2198,11 +2229,19 @@ impl HostRoom {
                     Vec::new(),
                     Err("Leave the project instead of removing yourself".into()),
                 ),
-                OwnerAsk::Remove { member: who } => (
-                    Vec::new(),
-                    self.remove(who, members, "owner", Some(member))
-                        .map(|()| Answer::Members(self.room.members.clone())),
-                ),
+                // A Team lead removes Team leads, Collaborators and Viewers, never an Owner.
+                OwnerAsk::Remove { member: who }
+                    if lead && self.member(who).is_some_and(|m| m.role == RoomRole::Owner) =>
+                {
+                    (Vec::new(), Err(LEAD_REMOVES.into()))
+                }
+                OwnerAsk::Remove { member: who } => {
+                    let asked_by = if lead { "lead" } else { "owner" };
+                    let done = self
+                        .remove(who, members, asked_by, Some(member))
+                        .map(|()| Answer::Members(self.room.members.clone()));
+                    (Vec::new(), done)
+                }
                 OwnerAsk::Members => (Vec::new(), Ok(Answer::Members(self.room.members.clone()))),
                 OwnerAsk::Link { .. } | OwnerAsk::Links if members.links().is_none() => {
                     (Vec::new(), Err(NO_LINKS.into()))
@@ -2695,13 +2734,29 @@ impl HostRoom {
             return Err(crate::library_room::TOO_MUCH.into());
         }
         // After the charge, so a refused ask still costs what checking it does.
-        if ask.owners_only() {
+        if let Some(item) = ask.changes() {
             self.confirm_role(
                 member,
                 members,
-                |r| r == RoomRole::Owner,
+                |r| matches!(r, RoomRole::Owner | RoomRole::Lead),
                 crate::library_room::OWNERS_EDIT,
             )?;
+            // A Team lead changes only what someone who isn't an Owner added over the room.
+            if self
+                .member(member)
+                .is_some_and(|m| m.role == RoomRole::Lead)
+            {
+                let adder = lib.room_adder(item).map_err(guest_library_error)?;
+                let owners = adder.is_none_or(|a| {
+                    a.owner
+                        || self
+                            .member(&a.member)
+                            .is_some_and(|m| m.role == RoomRole::Owner)
+                });
+                if owners {
+                    return Err(crate::library_room::LEAD_EDIT.into());
+                }
+            }
         }
         let by = self
             .member(member)
@@ -2775,11 +2830,18 @@ impl HostRoom {
                         new.data = Some(base64::engine::general_purpose::STANDARD.encode(payload))
                     }
                 }
+                let adder = crate::library::RoomAdder {
+                    member: member.into(),
+                    owner: self
+                        .member(member)
+                        .is_some_and(|m| m.role == RoomRole::Owner),
+                };
                 let item = Library::add_from_room_for(
                     &self.store_dir,
                     &self.room.project,
                     new,
                     &by,
+                    adder,
                     crate::chat::now_ms(),
                 )
                 .map_err(guest_library_error)?;

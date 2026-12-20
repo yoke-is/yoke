@@ -962,6 +962,13 @@ impl GuestRoom {
             OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } => {
                 matches!(self.j.access, Owner | Lead | Collaborator)
             }
+            // The host's app checks what a Team lead may invite or remove.
+            OwnerAsk::Invite { .. }
+            | OwnerAsk::Admit { .. }
+            | OwnerAsk::Remove { .. }
+            | OwnerAsk::Members
+            | OwnerAsk::Link { .. }
+            | OwnerAsk::Links => matches!(self.j.access, Owner | Lead),
             _ => self.j.access == Owner,
         };
         if !may {
@@ -975,7 +982,8 @@ impl GuestRoom {
                 OwnerAsk::Cancel { .. } => "Only an Owner or Collaborator can cancel a message.",
                 OwnerAsk::Jobs { .. } => "Only an Owner can change the project's jobs.",
                 OwnerAsk::Hire { .. } => "Only an Owner can add agents.",
-                _ => "Only an Owner can invite or admit people.",
+                OwnerAsk::RevokeLink { .. } => "Only an Owner can revoke a link.",
+                _ => "Only an Owner or Team lead can invite, admit or remove people.",
             }
             .into());
         }
@@ -1887,7 +1895,12 @@ impl GuestRoom {
         {
             return Err(format!("{VIEWER_ONLY}."));
         }
-        if ask.owners_only() && self.j.access != crate::room::RoomRole::Owner {
+        if ask.changes().is_some()
+            && !matches!(
+                self.j.access,
+                crate::room::RoomRole::Owner | crate::room::RoomRole::Lead
+            )
+        {
             return Err(format!("{}.", crate::library_room::OWNERS_EDIT));
         }
         if matches!(ask, crate::library_room::Ask::Memory {})
@@ -9291,17 +9304,16 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
             links: Default::default(),
         };
         h.refresh(&relay).unwrap();
-        for ask in [
-            OwnerAsk::Links,
-            OwnerAsk::Link { role: Owner },
-            OwnerAsk::RevokeLink { link: "l0".into() },
+        for (ask, why) in [
+            (OwnerAsk::Links, crate::room::OWNERS_ONLY),
+            (OwnerAsk::Link { role: Owner }, crate::room::OWNERS_ONLY),
+            (
+                OwnerAsk::RevokeLink { link: "l0".into() },
+                crate::room::OWNERS_REVOKE,
+            ),
         ] {
             let (id, _) = ask_through(&mut h, &mut g, &relay, ask.clone(), &mut seq);
-            assert_eq!(
-                g.answer(&id),
-                Some(Err(format!("{}.", crate::room::OWNERS_ONLY))),
-                "{ask:?}"
-            );
+            assert_eq!(g.answer(&id), Some(Err(format!("{why}."))), "{ask:?}");
         }
         assert_eq!(h.room.links.len(), 1);
     }
@@ -9323,6 +9335,207 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     /// A host that admitted Sam as an Owner, and Sam's window, admitted.
+    const ROLES: [RoomRole; 4] = [
+        RoomRole::Owner,
+        RoomRole::Lead,
+        RoomRole::Collaborator,
+        RoomRole::Viewer,
+    ];
+
+    /// The host and Sam (`m1`, `actor` by the relay's word) with Kim (`m2`, `kim`), both let in.
+    /// Sam's own window believes it is an Owner: the host's checks are what count.
+    fn host_and(
+        d: &Path,
+        actor: RoomRole,
+        kim: RoomRole,
+    ) -> (HostRoom, GuestRoom, crate::room::tests::FakeMembers) {
+        let (mut h, mut g) = pair(d);
+        let relay = people(actor, kim);
+        h.refresh(&relay).unwrap();
+        let sous = FakeSous::default();
+        h.admit("m1", &sous, &relay).1.unwrap();
+        h.admit("m2", &sous, &relay).1.unwrap();
+        g.hello(true, None, Some(RoomRole::Owner));
+        (h, g, relay)
+    }
+
+    #[test]
+    fn who_may_remove_whom_through_the_host() {
+        use crate::room::RoomRole::{Lead, Owner};
+        for actor in ROLES {
+            for target in ROLES {
+                let d = tempfile::tempdir().unwrap();
+                let (mut h, mut g, relay) = host_and(d.path(), actor, target);
+                let ask = OwnerAsk::Remove {
+                    member: "m2".into(),
+                };
+                let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut 0);
+                let answer = g.answer(&id);
+                let may = actor == Owner || (actor == Lead && target != Owner);
+                let case = format!("{actor:?} removing {target:?}: {answer:?}");
+                if may {
+                    assert!(matches!(answer, Some(Ok(Answer::Members(_)))), "{case}");
+                    assert_eq!(h.room.revoked, ["m2"], "{case}");
+                } else {
+                    assert!(matches!(answer, Some(Err(_))), "{case}");
+                    assert!(h.room.revoked.is_empty(), "{case}");
+                }
+                if actor == Lead && target == Owner {
+                    let why = format!("{}.", crate::room::LEAD_REMOVES);
+                    assert_eq!(answer, Some(Err(why)), "{case}");
+                }
+            }
+        }
+        // The host removes anyone, an Owner too.
+        for target in ROLES {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, _, relay) = host_and(d.path(), Owner, target);
+            h.revoke("m2", &relay).unwrap();
+            assert_eq!(h.room.revoked, ["m2"], "the host removing {target:?}");
+        }
+    }
+
+    #[test]
+    fn who_may_invite_at_which_role_through_the_host() {
+        use crate::room::RoomRole::{Lead, Owner};
+        for actor in ROLES {
+            for role in ROLES {
+                for link in [false, true] {
+                    let d = tempfile::tempdir().unwrap();
+                    let (mut h, mut g, people) = host_and(d.path(), actor, RoomRole::Viewer);
+                    let relay = LinkingRelay {
+                        people,
+                        links: Default::default(),
+                    };
+                    let ask = if link {
+                        OwnerAsk::Link { role }
+                    } else {
+                        OwnerAsk::Invite { role }
+                    };
+                    let (id, _) = ask_through(&mut h, &mut g, &relay, ask.clone(), &mut 0);
+                    let answer = g.answer(&id);
+                    let case = format!("{actor:?} asking {ask:?}: {answer:?}");
+                    let expected = if !matches!(actor, Owner | Lead) {
+                        None
+                    } else if role == Lead {
+                        Some(Err("Pick Owner, Collaborator or Viewer.".to_string()))
+                    } else if actor == Lead && role == Owner {
+                        Some(Err(format!("{}.", crate::room::LEAD_INVITES)))
+                    } else {
+                        Some(Ok(()))
+                    };
+                    let made = !h.room.invites.is_empty() || !h.room.links.is_empty();
+                    match expected {
+                        None => assert!(matches!(answer, Some(Err(_))) && !made, "{case}"),
+                        Some(Ok(())) => assert!(matches!(answer, Some(Ok(_))) && made, "{case}"),
+                        Some(Err(why)) => {
+                            assert_eq!(answer, Some(Err(why)), "{case}");
+                            assert!(!made, "{case}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn who_may_change_which_library_item_through_the_host() {
+        use crate::library::{Kind, Library, NewItem, RoomAdder};
+        use crate::library_room::{Ask, LEAD_EDIT};
+        use crate::room::RoomRole::{Collaborator, Lead, Owner};
+        let note = || NewItem {
+            kind: Some(Kind::Text),
+            text: Some("meeting notes".into()),
+            ..NewItem::default()
+        };
+        // Who added it: None for the host, else Kim's role then.
+        let adders = [None, Some(Owner), Some(Lead), Some(Collaborator)];
+        for actor in ROLES {
+            for adder in adders {
+                let d = tempfile::tempdir().unwrap();
+                let (mut h, mut g, relay) = host_and(d.path(), actor, adder.unwrap_or(Owner));
+                for f in relayed(vec![h.presence()], HOST, &mut 0) {
+                    g.on_frame(f, Instant::now());
+                }
+                let lib = Library::of(&d.path().join("host"), "P").unwrap();
+                let item = match adder {
+                    None => lib.add(note(), "DROdio", 1),
+                    Some(r) => {
+                        let kim = RoomAdder {
+                            member: "m2".into(),
+                            owner: r == Owner,
+                        };
+                        lib.add_from_room_as(note(), "Kim", kim, 1)
+                    }
+                }
+                .unwrap();
+                let remove = Ask::Remove {
+                    item: item.id.clone(),
+                };
+                let done = library_round(&mut h, &mut g, &relay, remove, &[]);
+                let may =
+                    actor == Owner || (actor == Lead && matches!(adder, Some(Lead | Collaborator)));
+                let case = format!("{actor:?} removing what {adder:?} added: {done:?}");
+                assert_eq!(done.is_ok(), may, "{case}");
+                assert_eq!(lib.list().unwrap().is_empty(), may, "{case}");
+                if actor == Lead && !may {
+                    assert_eq!(done.unwrap_err(), LEAD_EDIT, "{case}");
+                }
+            }
+        }
+        // Kim added it as an Owner and is a Collaborator now, or added it as a Collaborator and
+        // is an Owner now: either way an Owner made it, and a Team lead leaves it.
+        for (then_owner, now) in [(true, Collaborator), (false, Owner)] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, relay) = host_and(d.path(), Lead, now);
+            for f in relayed(vec![h.presence()], HOST, &mut 0) {
+                g.on_frame(f, Instant::now());
+            }
+            let lib = Library::of(&d.path().join("host"), "P").unwrap();
+            let kim = RoomAdder {
+                member: "m2".into(),
+                owner: then_owner,
+            };
+            let item = lib.add_from_room_as(note(), "Kim", kim, 1).unwrap();
+            let edit = Ask::Edit {
+                item: item.id.clone(),
+                title: Some("Renamed".into()),
+                words: false,
+                expected: Default::default(),
+            };
+            let done = library_round(&mut h, &mut g, &relay, edit, &[]);
+            assert_eq!(
+                done.unwrap_err(),
+                LEAD_EDIT,
+                "{then_owner} then, {now:?} now"
+            );
+            assert_eq!(lib.list().unwrap(), [item]);
+        }
+        // What someone adds over the room records them, and whether they were an Owner.
+        for actor in [Owner, Lead, Collaborator] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, mut g, relay) = host_and(d.path(), actor, Collaborator);
+            for f in relayed(vec![h.presence()], HOST, &mut 0) {
+                g.on_frame(f, Instant::now());
+            }
+            let add = Ask::Add {
+                kind: Kind::Text,
+                title: String::new(),
+                mime: String::new(),
+                url: None,
+            };
+            crate::store::keep_test_project(&d.path().join("host"), "P");
+            library_round(&mut h, &mut g, &relay, add, b"meeting notes").unwrap();
+            let lib = Library::of(&d.path().join("host"), "P").unwrap();
+            let id = lib.list().unwrap()[0].id.clone();
+            let recorded = RoomAdder {
+                member: "m1".into(),
+                owner: actor == Owner,
+            };
+            assert_eq!(lib.room_adder(&id).unwrap(), Some(recorded), "{actor:?}");
+        }
+    }
+
     fn owner_pair(d: &Path) -> (HostRoom, GuestRoom) {
         use crate::room::RoomRole::{Collaborator, Owner};
         let (mut h, mut g) = pair(d);
@@ -9466,7 +9679,7 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
         g.hello(true, None, Some(Collaborator));
         assert_eq!(
             g.ask(OwnerAsk::Members),
-            Err("Only an Owner can invite or admit people.".into())
+            Err("Only an Owner or Team lead can invite, admit or remove people.".into())
         );
         g.hello(true, None, Some(Owner));
         let id = g.ask(OwnerAsk::Members).unwrap();
