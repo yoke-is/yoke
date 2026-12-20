@@ -129,7 +129,7 @@ jobs:
             fi
             # What the web project check runs: the web app, the relay under wrangler dev and the check.
             web_project=false
-            if printf '%s\n' "$files" | grep -E '^(src/|web/|relay/|dev/webProject\.check\.mjs$|vite\.web\.config\.ts$|scripts/check-web-build\.mjs$|package(-lock)?\.json$|\.github/workflows/ci\.yml$)' > /dev/null; then
+            if printf '%s\n' "$files" | grep -E '^(src/|web/|relay/|public/|web\.html$|dev/webProject\.check\.mjs$|vite\.(web\.)?config\.ts$|tsconfig[^/]*\.json$|scripts/(check-web-build\.mjs|web-bundle-origin\.ts)$|package(-lock)?\.json$|\.github/workflows/ci\.yml$)' > /dev/null; then
               web_project=true
             fi
             macos=$(printf '%s\n' "$files" | scripts/ci/needs-macos.sh)
@@ -276,8 +276,7 @@ jobs:
           restore-keys: npm-relay-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
         working-directory: relay
-      # The browsers' libraries come from Ubuntu. An outage on the runner's Microsoft feed can fail apt's update.
-      - run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list && npx playwright-core install --with-deps chromium webkit
+      - run: bash scripts/screenshots/install-chromium.sh webkit
       - run: npm run build:web
       - name: Web project check
         run: node dev/webProject.check.mjs "$RUNNER_TEMP/web-project"
