@@ -107,3 +107,9 @@ it("records an attached sketch in the history as the draft entry it was kept as"
  expect(vi.mocked(history.keep).mock.calls[0][0]).toEqual({id:"old-1",name:"Move the heading",kind:"attached",scene:scene("saved")});
  expect(inlineSketch("p1")).toBeNull();
 });
+it("keeps a draft restored from disk into its entry before switching, since it may hold later edits",async()=>{
+ const r=rig({scene:scene("later"),note:"Logo",entry:"d1"});const history=withHistory(r,[{id:"d1",name:"Logo",kind:"draft",at:2,thumb:null},{id:"a1",name:"Button",kind:"attached",at:1,thumb:null}]);
+ const root=await r.open();root.querySelector<HTMLButtonElement>('[aria-label="Open attached sketch Button"]')!.click();await flush();
+ expect(history.keep).toHaveBeenCalledTimes(1);expect(vi.mocked(history.keep).mock.calls[0][0]).toEqual({id:"d1",name:"Logo",kind:"draft",scene:scene("later")});
+ expect(r.mount.mock.calls.at(-1)![1]).toBe(scene("kept-a1"));
+});

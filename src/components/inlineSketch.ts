@@ -83,8 +83,8 @@ class Sketch {
       this.adapter = await this.io.adapter();
       if (this.disposed) return;
       this.note.value = saved?.note ?? "";
+      // A draft read from disk may hold edits newer than its history entry: it isn't counted as kept.
       this.entry = (!this.io.seeded && saved?.entry) || null;
-      this.kept = this.entry ? saved : null;
       this.mount(saved?.scene ?? null);
       this.empty = !hasDrawing(saved);
       this.note.disabled = false;
@@ -183,7 +183,13 @@ class Sketch {
       this.status.textContent = `Couldn't open that sketch: ${(e as { message?: string }).message ?? String(e)}`;
       return;
     }
-    if (this.disposed || this.busy || !(await keepCurrent()) || this.disposed || this.busy) return;
+    // Keep until a keep finishes with nothing drawn during it; someone still drawing stays put.
+    for (let round = 0; ; round++) {
+      if (this.disposed || this.busy) return;
+      const now = this.draft();
+      if (!draftInProgress(now) || unchanged(now, this.kept)) break;
+      if (round === 3 || !(await keepCurrent())) return;
+    }
     clearTimeout(this.timer);
     this.editor.destroy();
     this.host.replaceChildren();

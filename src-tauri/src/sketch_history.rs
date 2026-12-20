@@ -470,6 +470,41 @@ mod tests {
     }
 
     #[test]
+    fn a_thumbnail_over_the_cap_is_refused_and_an_old_one_is_listed_without_it() {
+        let root = tempfile::tempdir().unwrap();
+        let at_cap = [PNG, &vec![0; MAX_THUMB - PNG.len()]].concat();
+        let kept = keep(
+            root.path(),
+            "p",
+            None,
+            "",
+            Kind::Draft,
+            &drawn("a"),
+            &at_cap,
+            1,
+        )
+        .unwrap();
+        let over = [at_cap.as_slice(), b"x"].concat();
+        let refused = keep(
+            root.path(),
+            "p",
+            None,
+            "",
+            Kind::Draft,
+            &drawn("a"),
+            &over,
+            1,
+        );
+        assert!(refused.unwrap_err().to_string().contains("under 512 KB"));
+        assert!(list(root.path(), "p").unwrap()[0].thumb.is_some());
+        // One written before the cap was lowered is still listed, without its picture.
+        let dir = folder(root.path(), "p").unwrap();
+        fs::write(dir.join(format!("{}.png", kept.id)), &over).unwrap();
+        let listed = list(root.path(), "p").unwrap();
+        assert_eq!((listed.len(), listed[0].thumb.is_none()), (1, true));
+    }
+
+    #[test]
     fn a_scene_is_not_read_through_a_symlink() {
         use std::os::unix::fs::symlink;
         let root = tempfile::tempdir().unwrap();
