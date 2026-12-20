@@ -995,6 +995,16 @@ export function isShared(id: string): boolean {
   return !!rooms.get(id);
 }
 
+/** A member's circle as a button that opens their panel; its face moves in from `memberAvatar`, photo and all. */
+function avatarButton(m: Member, pick: AvatarPick): HTMLElement {
+  const face = memberAvatar(initials(m.name), m.name, photoAt(m.photo), null);
+  const b = button([...face.childNodes], () => pick.open(m), "member-avatar member-avatar-open");
+  b.setAttribute("title", `About ${m.name}`);
+  b.setAttribute("aria-label", m.name);
+  b.setAttribute("aria-pressed", String(pick.pressed(m)));
+  return b;
+}
+
 /** The room's people as the host's app last read them; null while unread or with no room. */
 export function roomMembers(p: Project): Member[] | null {
   const r = rooms.get(p.id);
@@ -1002,9 +1012,15 @@ export function roomMembers(p: Project): Member[] | null {
   return r?.members ?? null;
 }
 
+/** What pressing a member's circle does: open their panel, and whether it is the one open now. */
+export interface AvatarPick {
+  open: (m: Member) => void;
+  pressed: (m: Member) => boolean;
+}
+
 /** The project's members as small round avatars for its header, names on hover; nothing
- *  when it has no room or no one has been admitted yet. */
-export function memberAvatars(p: Project): HTMLElement | null {
+ *  when it has no room or no one has been admitted yet. With `pick`, each circle is a button. */
+export function memberAvatars(p: Project, pick?: AvatarPick): HTMLElement | null {
   const r = rooms.get(p.id);
   // Rooms need the relay: until it answers there is no one to show, and nothing to read yet.
   if (r === undefined && state.relayUp) void peek(p.id);
@@ -1013,7 +1029,7 @@ export function memberAvatars(p: Project): HTMLElement | null {
   return h(
     "span",
     { class: "member-avatars", role: "group", "aria-label": "People in this project", title: [...shown.map((m) => m.name), ...more].join(", ") },
-    ...shown.map((m) => memberAvatar(initials(m.name), m.name, photoAt(m.photo))),
+    ...shown.map((m) => (pick ? avatarButton(m, pick) : memberAvatar(initials(m.name), m.name, photoAt(m.photo)))),
     more.length ? memberAvatar(`+${more.length}`, more.join(", "), null, `${more.length} more: ${more.join(", ")}`) : null,
   );
 }

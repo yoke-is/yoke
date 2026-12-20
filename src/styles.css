@@ -1238,6 +1238,9 @@ button.attach-caption.link:focus-visible { outline: 2px solid var(--ink); outlin
 }
 /* The bar's gap, kept inside the row so a row with no room takes none. */
 .app-bar .member-avatar:first-child { margin-left: 10px; }
+/* A circle that opens its person's panel. */
+.app-bar .member-avatar-open { padding: 0; cursor: pointer; }
+.app-bar .member-avatar-open:hover, .app-bar .member-avatar-open[aria-pressed="true"] { border-color: var(--ink-2); }
 
 .project-facts { margin-bottom: 16px; }
 .project-facts > summary, .agent-type-help > summary { cursor: pointer; color: var(--ink-2); font-size: 12.5px; }
