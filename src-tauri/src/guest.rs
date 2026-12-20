@@ -962,13 +962,14 @@ impl GuestRoom {
             OwnerAsk::Accountable { .. } | OwnerAsk::Cancel { .. } => {
                 matches!(self.j.access, Owner | Lead | Collaborator)
             }
-            // The host's app checks what a Team lead may invite or remove.
+            // The host's app checks what a Team lead may invite, remove or revoke.
             OwnerAsk::Invite { .. }
             | OwnerAsk::Admit { .. }
             | OwnerAsk::Remove { .. }
             | OwnerAsk::Members
             | OwnerAsk::Link { .. }
-            | OwnerAsk::Links => matches!(self.j.access, Owner | Lead),
+            | OwnerAsk::Links
+            | OwnerAsk::RevokeLink { .. } => matches!(self.j.access, Owner | Lead),
             _ => self.j.access == Owner,
         };
         if !may {
@@ -982,7 +983,7 @@ impl GuestRoom {
                 OwnerAsk::Cancel { .. } => "Only an Owner or Collaborator can cancel a message.",
                 OwnerAsk::Jobs { .. } => "Only an Owner can change the project's jobs.",
                 OwnerAsk::Hire { .. } => "Only an Owner can add agents.",
-                OwnerAsk::RevokeLink { .. } => "Only an Owner can revoke a link.",
+                OwnerAsk::RevokeLink { .. } => "Only an Owner or Team lead can revoke a link.",
                 OwnerAsk::Invite { .. }
                 | OwnerAsk::Admit { .. }
                 | OwnerAsk::Remove { .. }
@@ -9438,6 +9439,81 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
                             assert_eq!(answer, Some(Err(why)), "{case}");
                             assert!(!made, "{case}");
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn who_may_revoke_which_secret_link_through_the_host() {
+        use crate::room::Maker;
+        use crate::room::RoomRole::{Collaborator, Lead, Owner, Viewer};
+        // Who made the host's Viewer link, as kept with it, and Kim's (m2) role now.
+        let makers = [
+            ("the host", Some(Maker::Host), None, Viewer),
+            (
+                "Kim as an Owner",
+                Some(Maker::Owner("m2".into())),
+                Some(Owner),
+                Owner,
+            ),
+            (
+                "Kim as a Team lead",
+                Some(Maker::Owner("m2".into())),
+                Some(Lead),
+                Lead,
+            ),
+            (
+                "Kim as a lead, an Owner now",
+                Some(Maker::Owner("m2".into())),
+                Some(Lead),
+                Owner,
+            ),
+            (
+                "Sam as a Team lead",
+                Some(Maker::Owner("m1".into())),
+                Some(Lead),
+                Viewer,
+            ),
+            ("an unknown maker", None, None, Viewer),
+            (
+                "Kim, her role not kept",
+                Some(Maker::Owner("m2".into())),
+                None,
+                Lead,
+            ),
+        ];
+        for actor in ROLES {
+            for (maker, by, by_role, kim) in makers.clone() {
+                let d = tempfile::tempdir().unwrap();
+                let (mut h, mut g, people) = host_and(d.path(), actor, kim);
+                let relay = LinkingRelay {
+                    people,
+                    links: Default::default(),
+                };
+                h.link(Viewer, &relay.links).unwrap();
+                h.room.links[0].by = by;
+                h.room.links[0].by_role = by_role;
+                let ask = OwnerAsk::RevokeLink { link: "l0".into() };
+                let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut 0);
+                let answer = g.answer(&id);
+                let case = format!("{actor:?} revoking a link {maker} made: {answer:?}");
+                let lead_made = matches!(maker, "Kim as a Team lead" | "Sam as a Team lead");
+                let expected = match actor {
+                    Owner => Ok(()),
+                    Lead if lead_made => Ok(()),
+                    Lead => Err(format!("{}.", crate::room::LEAD_REVOKES)),
+                    Collaborator | Viewer => Err(format!("{}.", crate::room::OWNERS_REVOKE)),
+                };
+                match expected {
+                    Ok(()) => {
+                        assert!(matches!(answer, Some(Ok(Answer::Links(_)))), "{case}");
+                        assert!(h.room.links.is_empty(), "{case}");
+                    }
+                    Err(why) => {
+                        assert_eq!(answer, Some(Err(why)), "{case}");
+                        assert_eq!(h.room.links.len(), 1, "{case}");
                     }
                 }
             }
