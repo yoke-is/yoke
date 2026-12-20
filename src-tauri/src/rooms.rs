@@ -785,6 +785,7 @@ impl Rooms {
             if let Some(p) = &project {
                 if let Ok(Some(h)) = HostRoom::load(&self.dir, p) {
                     if h.room.room == room {
+                        room::forget_members(&self.dir, p);
                         if let Err(e) = std::fs::remove_file(room::path(&self.dir, p)) {
                             eprintln!("yoke: forgetting a deleted room: {e}");
                         }
@@ -1352,6 +1353,7 @@ impl Rooms {
                                     &self.token,
                                     FORGOT_ROOM,
                                 )?;
+                                room::forget_members(&self.dir, project);
                                 std::fs::remove_file(room::path(&self.dir, project))
                                     .map_err(|e| e.to_string())
                             }
@@ -1625,6 +1627,7 @@ fn shut_saved(dir: &Path, relay: &str, mut h: HostRoom) -> Result<(), String> {
     if relay::trusted(&h.room.relay, relay) {
         h.shut(&Api::new(&h.room), true)
     } else {
+        room::forget_members(dir, &h.room.project);
         match std::fs::remove_file(room::path(dir, &h.room.project)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
@@ -3207,6 +3210,7 @@ mod tests {
         HostRoom::new(d.path(), room::new_room("Q", NOWHERE, "saved-room", "t", 0)).unwrap();
         HostRoom::new(d.path(), room::new_room("K", NOWHERE, "kept-room", "t", 0)).unwrap();
         assert_eq!(r.here().len(), 3);
+        let (q_members, k_members) = (kept_members(d.path(), "Q"), kept_members(d.path(), "K"));
 
         r.forget("live-room");
         assert!(!r.running(&p.id), "its connection stops");
@@ -3214,8 +3218,10 @@ mod tests {
         assert!(!room::path(d.path(), &p.id).exists());
         r.forget("saved-room");
         assert!(!room::path(d.path(), "Q").exists());
+        assert!(!q_members.exists(), "its member-list read goes with it");
         r.forget("no-such-room");
         assert!(room::path(d.path(), "K").exists(), "another room is kept");
+        assert!(k_members.exists(), "and its member-list read");
         // Its project can open a new room.
         assert_eq!(r.here().into_values().collect::<Vec<_>>(), ["K"]);
 
@@ -3265,6 +3271,14 @@ mod tests {
             "the host's confirmed forget"
         );
         r.close("P", false, &shares(d.path())).unwrap();
+    }
+
+    /// A member-list read kept for `project`, as the host's app writes one.
+    fn kept_members(dir: &Path, project: &str) -> PathBuf {
+        let file = room::members_path(dir, project);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}").unwrap();
+        file
     }
 
     fn shares(dir: &Path) -> crate::item_shares::Shares {
@@ -3334,8 +3348,10 @@ mod tests {
         );
         assert!(shares(d.path()).get("P", &task, &room).unwrap().is_some());
 
+        let members = kept_members(d.path(), "P");
         r.close("P", false, &shares(d.path())).unwrap();
         assert!(!room::path(d.path(), "P").exists());
+        assert!(!members.exists());
         assert!(shares(d.path()).get("P", &task, &room).unwrap().is_none());
         let asked = asked.lock().unwrap();
         assert_eq!(asked.len(), 3);
@@ -3426,8 +3442,10 @@ mod tests {
             room::path(d.path(), "P").exists(),
             "kept until the host forgets it"
         );
+        let members = kept_members(d.path(), "P");
         r.close("P", false, &shares(d.path())).unwrap();
         assert!(!room::path(d.path(), "P").exists(), "the host's forget");
+        assert!(!members.exists());
         assert!(untouched(&l), "the old relay was never called");
     }
 
