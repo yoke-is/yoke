@@ -128,7 +128,7 @@ pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bea
                     && t.assignee.as_deref().is_none_or(str::is_empty)
                     && !t.labels.iter().any(|l| l == "retro" || l == "needs-you")
                     && !blocked.contains(&t.id)
-                    && !held_for_one_reading(t, &tasks)
+                    && clear_to_take(t, &tasks)
             })
             .cloned()
             .collect());
@@ -147,22 +147,22 @@ pub(crate) fn ready_work(b: &KitchenBridge, project: &Project) -> Result<Vec<Bea
         ],
     )?)?;
     // The one-reading hold may sit on a parent alone, an epic or a task with child tasks, and
-    // such a parent is often assigned or in progress, so not in the ready list: read every open
-    // bead when a ready task has a parent.
-    if ready.iter().all(|t| t.parent.is_none()) {
+    // such a parent is often assigned or in progress, so not in the ready list. Nor is a child
+    // that is blocked or in progress. So read every open bead.
+    if ready.is_empty() {
         return Ok(ready);
     }
     let open = parse_list(&bd(b, project, &["list", "--json", "--limit", "0"])?)?;
     Ok(without_held(ready, &open))
 }
 
-/// `ready` without the tasks under a bead held for one reading, looked up in `open` and in
-/// `ready` itself.
+/// `ready` without the tasks that aren't `clear_to_take`, looked up in `open` and in `ready`
+/// itself.
 fn without_held(ready: Vec<Bead>, open: &[Bead]) -> Vec<Bead> {
     let lookup: Vec<Bead> = open.iter().chain(&ready).cloned().collect();
     ready
         .into_iter()
-        .filter(|t| !held_for_one_reading(t, &lookup))
+        .filter(|t| clear_to_take(t, &lookup))
         .collect()
 }
 
@@ -435,10 +435,7 @@ fn has_ready_work(beads: &[Bead]) -> bool {
                     "retro" | "needs-you" | "one-reading" | "discussion"
                 )
             })
-            && !held_for_one_reading(b, beads)
-            && !beads
-                .iter()
-                .any(|c| c.status != "closed" && c.parent.as_deref() == Some(b.id.as_str()))
+            && clear_to_take(b, beads)
             && !b
                 .dependencies
                 .iter()
@@ -446,10 +443,19 @@ fn has_ready_work(beads: &[Bead]) -> bool {
     })
 }
 
+/// Whether nothing above or below `b` among `beads` keeps it from an agent: it isn't held for one
+/// reading, and it has no open child, since what is left of a split task is in its children.
+pub(crate) fn clear_to_take(b: &Bead, beads: &[Bead]) -> bool {
+    !held_for_one_reading(b, beads)
+        && !beads
+            .iter()
+            .any(|c| c.status != "closed" && c.parent.as_deref() == Some(b.id.as_str()))
+}
+
 /// Whether `b`, or a bead above it among `beads` (an epic or a task with child tasks), is
 /// labelled one-reading: two people's asks wait for one agreed reading, and the label may sit on
 /// the parent alone, so every task under it waits with it. A parent loop counts as not held.
-pub(crate) fn held_for_one_reading(b: &Bead, beads: &[Bead]) -> bool {
+fn held_for_one_reading(b: &Bead, beads: &[Bead]) -> bool {
     let mut seen = std::collections::HashSet::new();
     let mut at = Some(b);
     while let Some(x) = at.filter(|x| seen.insert(x.id.as_str())) {
@@ -2209,6 +2215,27 @@ mod tests {
         assert_eq!(script.matches(needle).count(), 1);
         let replacement = "case \"$1\" in\n  ready) echo '[{\"id\":\"a\",\"status\":\"open\",\"issue_type\":\"task\",\"parent\":\"p\"},{\"id\":\"b\",\"status\":\"open\",\"issue_type\":\"task\"}]' ;;\n  list) case \" $* \" in *\" --type epic \"*) echo '[]'; exit 0 ;; esac\n    echo '[{\"id\":\"p\",\"status\":\"in_progress\",\"issue_type\":\"task\",\"labels\":[\"one-reading\"]},{\"id\":\"a\",\"status\":\"open\",\"issue_type\":\"task\",\"parent\":\"p\"},{\"id\":\"b\",\"status\":\"open\",\"issue_type\":\"task\"}]' ;;\n  instructions)";
         std::fs::write(&path, script.replacen(needle, replacement, 1)).unwrap();
+        let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
+        let ids: Vec<String> = ready_work(&rig.bridge, &p)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        assert_eq!(ids, ["b"]);
+    }
+
+    /// bd calls a parent ready, and leaves its blocked child out of the same list.
+    #[test]
+    fn ready_work_leaves_out_a_task_whose_open_child_is_not_itself_ready() {
+        let rig = crate::bridge::tests::Rig::new();
+        let path = rig.dir.path().join("kitchen");
+        let script = std::fs::read_to_string(&path).unwrap();
+        let needle = "case \"$1\" in\n  instructions)";
+        assert_eq!(script.matches(needle).count(), 1);
+        let ready = r#"{"id":"a","status":"open","issue_type":"task"},{"id":"b","status":"open","issue_type":"task"}"#;
+        let child = r#"{"id":"a.1","status":"blocked","issue_type":"task","parent":"a"}"#;
+        let replacement = format!("case \"$1\" in\n  ready) echo '[{ready}]' ;;\n  list) echo '[{ready},{child}]' ;;\n  instructions)");
+        std::fs::write(&path, script.replacen(needle, &replacement, 1)).unwrap();
         let p = rig.project("box", "chef", rig.dir.path().to_str().unwrap());
         let ids: Vec<String> = ready_work(&rig.bridge, &p)
             .unwrap()
