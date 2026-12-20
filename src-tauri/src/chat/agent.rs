@@ -370,6 +370,7 @@ impl Threads {
                     source,
                     id,
                     crate::remote_recovery::running(bridge).is_ok(),
+                    None,
                 )?;
             } else if !self.dispatch_confirmed(id) {
                 self.uncertain_note(&source.id, id)?;
@@ -685,8 +686,8 @@ impl Threads {
         match transport.send(&route.project, &route.cook, &message) {
             Err(error) => {
                 eprintln!("yoke: agent request {id}: {error}");
-                if matches!(error, BridgeError::NotDelivered(_)) {
-                    self.not_delivered_note(bridge, source, &id, deliver())?;
+                if let BridgeError::NotDelivered(cause) = &error {
+                    self.not_delivered_note(bridge, source, &id, deliver(), Some(cause))?;
                     if message.from.session {
                         let why = format!("Agent message was not delivered to {}. It was not resent automatically; check before submitting it again.", message.to.name);
                         // A host's resend names the file the session wrote for the original.
@@ -913,6 +914,7 @@ impl Threads {
         source: &Project,
         request: &str,
         tell: bool,
+        cause: Option<&str>,
     ) -> Result<()> {
         let thread = source.id.as_str();
         let write = self.write.lock().unwrap_or_else(|e| e.into_inner());
@@ -939,6 +941,11 @@ impl Threads {
         let check = if recipient.session {
             format!(
                 "Yoke couldn't write to {}'s inbox. Check ~/.yoke/sessions on its Mac",
+                recipient.name
+            )
+        } else if cause.is_some_and(swarm_closed) {
+            format!(
+                "{}'s swarm isn't running on its Mac: open it there",
                 recipient.name
             )
         } else {
@@ -996,6 +1003,11 @@ impl Threads {
     fn uncertain_note(&self, thread: &str, id: &str) -> Result<()> {
         self.agent_note(thread, &format!("agent-uncertain-{id}.md"), "Yoke could not confirm delivery of this agent request. It will not resend automatically: the other Mac may have accepted it. Check the recipient before submitting a new file.")
     }
+}
+
+/// Whether a refusal says the recipient's swarm isn't open at all, so there is no screen to check.
+fn swarm_closed(cause: &str) -> bool {
+    cause.contains("supervisor unavailable") && cause.contains("is not open")
 }
 
 /// How many one-shot agent requests still wait for an answer. Thread posts don't count.
@@ -1366,6 +1378,45 @@ mod tests {
         assert_eq!(
             notices[0][5],
             format!("Yoke, not a person, asks: Your agent request msg-{request} to AP was not delivered, and Yoke did not resend it. Check AP's live screen before you send it again.")
+        );
+    }
+
+    #[test]
+    fn an_undelivered_request_to_a_closed_swarm_says_so_instead_of_check_the_screen() {
+        use crate::agent_transport::{Message, Transport};
+        struct Closed;
+        impl Transport for Closed {
+            fn send(&self, _: &Project, _: &str, _: &Message) -> Result<Option<String>> {
+                // As this Mac's log recorded it when the iMac's swarm was closed.
+                Err(BridgeError::NotDelivered("command failed: kitchen peek on imac: ERR_KITCHEN supervisor unavailable: kitchen arcanist-pool-house-imac is not open; run kitchen open --resume in ~/Plow/agents/arcanist-pool-house-imac".into()))
+            }
+        }
+        let rig = crate::bridge::tests::Rig::new();
+        let source = pair(&rig);
+        let threads = Threads::new(rig.bridge.store().dir());
+        let post = Outgoing {
+            file: "closed.md".into(),
+            text: format!("{MARKER}\n{{\"from\":\"AD\",\"text\":\"@AP hello\"}}"),
+        };
+        threads
+            .agent_outbox_with_transport(&rig.bridge, &source, &post, &|| true, &Closed)
+            .unwrap();
+        let events = threads.load(&source.id).unwrap();
+        let Some(Event::AgentChat { id, text, .. }) = events
+            .iter()
+            .find(|e| matches!(e, Event::AgentChat { from, .. } if from.name == "Yoke"))
+        else {
+            panic!("expected the not-delivered note: {events:?}")
+        };
+        assert_eq!(
+            text,
+            "Agent message was not delivered. AP's swarm isn't running on its Mac: open it there before submitting a new request. It was not resent automatically."
+        );
+        let request = id.trim_start_matches("not-delivered-");
+        let told: Vec<String> = tickets(&rig).into_iter().map(|t| t[5].clone()).collect();
+        assert_eq!(
+            told,
+            [format!("Yoke, not a person, asks: Your agent request msg-{request} to AP was not delivered, and Yoke did not resend it. AP's swarm isn't running on its Mac: open it there before you send it again.")]
         );
     }
 
