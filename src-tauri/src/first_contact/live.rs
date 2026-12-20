@@ -199,20 +199,14 @@ impl Link for Live {
         let _ = feeder.join();
         match result? {
             out if out.success() => Ok(out.stdout),
-            // ssh's own refusal lists the methods it tried: "Permission denied (publickey)." means
-            // that Mac takes no password at all.
-            out if out.stdout.is_empty()
-                && out.stderr.contains("Permission denied (")
-                && !out.stderr.contains("password")
-                && !out.stderr.contains("keyboard-interactive") =>
-            {
+            out if out.stdout.is_empty() && refusal(&out.stderr) == Some(false) => {
                 Err(failed(&format!(
                     "{}. Choose I'll set up the key myself.",
                     super::NO_PASSWORDS
                 )))
             }
             // A refused password, with nothing from the script, which prints only once it appended.
-            out if out.stdout.is_empty() && out.stderr.contains("Permission denied (") => Err(failed(&format!("{}{}", super::WRONG_PASSWORD, " for your account on that Mac. If your account name is different there, type its address as name@address."))),
+            out if out.stdout.is_empty() && refusal(&out.stderr) == Some(true) => Err(failed(&format!("{}{}", super::WRONG_PASSWORD, " for your account on that Mac. If your account name is different there, type its address as name@address."))),
             _ => Err(failed("Yoke couldn't add this Mac's key on that Mac.")),
         }
     }
@@ -283,6 +277,22 @@ fn parse_target(config: &str) -> Option<Target> {
             .iter()
             .any(|k| value(k).is_some_and(|v| v != "none")),
     })
+}
+
+/// ssh's own authentication refusal, from the methods it lists in `Permission denied (…)`:
+/// `Some(true)` when a password was among them, `Some(false)` when the Mac takes none.
+fn refusal(stderr: &str) -> Option<bool> {
+    let methods = stderr
+        .lines()
+        .rev()
+        .find_map(|l| l.split("Permission denied (").nth(1))?
+        .split(')')
+        .next()?;
+    Some(
+        methods
+            .split(',')
+            .any(|m| matches!(m.trim(), "password" | "keyboard-interactive")),
+    )
 }
 
 /// What the helper reads: the password and a newline, in a buffer wiped when it is dropped.
@@ -469,6 +479,28 @@ mod tests {
             .unwrap();
         writer.join().unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap(), "a b\\c \n");
+    }
+
+    #[test]
+    fn only_the_methods_ssh_lists_decide_whether_a_password_was_refused() {
+        assert_eq!(
+            refusal(
+                "ana@mini.local: Permission denied (publickey,password,keyboard-interactive).\n"
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            refusal("ana@password-vault.local: Permission denied (publickey).\n"),
+            Some(false)
+        );
+        assert_eq!(
+            refusal("Enter your password at the banner\nana@m: Permission denied (publickey).\n"),
+            Some(false)
+        );
+        assert_eq!(
+            refusal("ssh: connect to host m port 22: Connection refused\n"),
+            None
+        );
     }
 
     #[test]

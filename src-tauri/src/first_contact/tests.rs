@@ -591,3 +591,50 @@ fn removing_the_key_there_follows_relative_and_chained_links() {
         "a dangling cycle is no file, so there is nothing to remove"
     );
 }
+
+#[test]
+fn a_mac_that_takes_no_password_is_not_probed_either() {
+    struct NoPasswords(Fake);
+    impl Link for NoPasswords {
+        fn reach(&self, h: &str) -> Result<WorkerReach> {
+            self.0.reach(h)
+        }
+        fn target(&self, a: &str) -> Result<Target> {
+            self.0.target(a)
+        }
+        fn scan(&self, h: &str, p: u16) -> Result<Vec<String>> {
+            self.0.scan(h, p)
+        }
+        fn fingerprint(&self, l: &str) -> Result<String> {
+            self.0.fingerprint(l)
+        }
+        fn known(&self, n: &str) -> Result<bool> {
+            self.0.known(n)
+        }
+        fn known_hosts(&self) -> PathBuf {
+            self.0.known_hosts()
+        }
+        fn public_key(&self) -> Result<(String, bool)> {
+            self.0.public_key()
+        }
+        fn with_password(&self, _: &WorkerReach, _: &str, _: &str) -> Result<String> {
+            Err(refused(&format!("{NO_PASSWORDS}.")))
+        }
+        fn batch(&self, h: &str, s: &str) -> Result<String> {
+            self.0.batch(h, s)
+        }
+        fn log(&self) -> PathBuf {
+            self.0.log()
+        }
+        fn stopped(&self) -> bool {
+            self.0.stopped()
+        }
+    }
+    let f = NoPasswords(Fake::new(ReachStep::Login));
+    let e = authorize(&f, "Mini.local", "hunter2").unwrap_err();
+    assert!(
+        matches!(e, BridgeError::Refused(ref m) if m.starts_with(NO_PASSWORDS)),
+        "{e:?}"
+    );
+    assert_eq!(f.0.batches.get(), 0);
+}
