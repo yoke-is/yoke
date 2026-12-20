@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 // Run: python3 scripts/check-ui.py -- node dev/boardFacets.check.mjs
-// Risk is one purple pill with the level's name on a card, in the task panel and in the Filter row,
-// and the Filter row's Size, Priority and Risk menus narrow the lanes.
+// Risk is one purple pill with the level's name on a card, in the task panel and on the Risk filter
+// button, and the Size, Priority and Risk filters beside the Board tab narrow the lanes.
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,18 +32,26 @@ try {
   await card.screenshot({ path: `${out}/card-${tag}.png` });
 
   const all = await page.locator('.lanes .card[data-bead]').count();
-  await page.locator('.board-facets select[name="facet-risk"]').selectOption('medium');
+  const choose = async (name, value) => {
+    await page.locator(`.board-filters button[name="filter-${name}"]`).click();
+    await page.locator(`.board-filter-menu .filter-item[data-value="${value}"]`).click();
+  };
+  assert.equal(await page.locator('.board-view .board-main').evaluate((m) => m.previousElementSibling?.className ?? null), null, 'no filter row over the lanes');
+  await choose('risk', 'medium');
   const kept = await page.locator('.lanes .card[data-bead]').count();
-  const inFilter = await look('.board-facets .facet-chip[data-facet="risk"] .risk-pill');
+  const inFilter = await look('.board-filter[data-filter="risk"] .risk-pill');
   console.log({ all, kept, inFilter });
   assert(kept < all, 'the risk filter narrows the lanes');
-  assert.deepEqual(inFilter, onCard, 'the Filter row shows the same pill as the card');
-  assert.match(await page.locator('.board-facets .facet-chip[data-facet="risk"]').ariaSnapshot(), /Medium risk/, 'the Filter row\'s pill is heard as a risk too');
-  await page.locator('.board-facets select[name="facet-size"]').selectOption('M');
+  assert.deepEqual(inFilter, onCard, 'the Risk filter shows the same pill as the card');
+  assert.match(await page.locator('.board-filters button[name="filter-risk"]').ariaSnapshot(), /Medium risk/, 'the Risk filter\'s pill is heard as a risk too');
+  await choose('size', 'M');
   await page.screenshot({ path: `${out}/board-filter-${tag}.png` });
-  await page.locator('.board-facets').screenshot({ path: `${out}/filter-row-${tag}.png` });
+  await page.locator('.board-filters button[name="filter-priority"]').click();
+  await page.screenshot({ path: `${out}/board-filter-menu-${tag}.png` });
+  await page.keyboard.press('Escape');
+  await page.locator('.board-filters').screenshot({ path: `${out}/filters-${tag}.png` });
 
-  await page.locator('.board-facets button.clear').click();
+  await page.locator('.board-filters button.clear').click();
   await card.locator('button.t').click();
   const drawer = page.locator('.drawer');
   await drawer.locator('.risk-pill').waitFor();
