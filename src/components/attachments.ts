@@ -121,7 +121,8 @@ async function attachPngFilesNow(p: Project, picked: File[]) {
     try {
       await keepRoomPictures(p, added, stillInProject);
     } catch (e) {
-      failed = { error: e };
+      // A file that couldn't be read says so first; the five-picture note waits for the next paste.
+      failed ??= { error: e };
     }
   }
   if (failed && stillInProject()) attachError(p, failed.error);
