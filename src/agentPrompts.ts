@@ -4,7 +4,7 @@
 import { call, render, state } from "./app";
 import { agentName } from "./agentLogic";
 import { agents } from "./agents";
-import { answerFailed, promptCandidates, type AgentPrompt } from "./promptLogic";
+import { answerFailed, closedOnItsOwn, promptCandidates, type AgentPrompt } from "./promptLogic";
 import type { KitchenStatus, Project } from "./logic";
 import { isGuestIn } from "./role";
 
@@ -15,6 +15,8 @@ export const prompts = {
   sending: new Set<string>(),
   /** What answering a project's last prompt said, when it wasn't simply pressed. */
   note: new Map<string, string>(),
+  /** Real prompts the last read of their project didn't show, by id: one more miss closes them. */
+  missed: new Set<string>(),
   /** Each prompt just answered, by id: when, and on which project's agent. */
   answered: new Map<string, { at: number; project: string; agent: string }>(),
 };
@@ -59,30 +61,70 @@ export async function readPrompts(p: Project, st: KitchenStatus) {
   }
   found = found.filter((x) => !prompts.answered.has(x.id));
   const was = prompts.open.get(p.id) ?? [];
+  // Real asks that left the screen with no answer pressed here: answered in the terminal, or
+  // the agent went on. An answer sent from here takes its card off before this read.
+  const gone = was.filter((x) => !x.optional && !prompts.sending.has(x.id) && !found.some((f) => f.id === x.id));
+  // One read that misses an ask may have caught a redraw: it stays up until the next read misses it too.
+  const closed = gone.filter((x) => prompts.missed.has(x.id));
+  for (const x of found) prompts.missed.delete(x.id);
+  for (const x of closed) prompts.missed.delete(x.id);
+  for (const x of gone) if (!closed.includes(x)) prompts.missed.add(x.id);
+  found = [...found, ...gone.filter((x) => !closed.includes(x))];
   if (found.length) prompts.open.set(p.id, found);
   else prompts.open.delete(p.id);
+  // A miss counts only toward the next read of a prompt still shown, in any project.
+  const shown = new Set([...prompts.open.values()].flat().map((x) => x.id));
+  for (const id of [...prompts.missed]) if (!shown.has(id)) prompts.missed.delete(id);
   if (ids(was) !== ids(found)) {
     // What the last answer said was about prompts that have moved on.
     prompts.note.delete(p.id);
+    if (closed.length) prompts.note.set(p.id, closedOnItsOwn([...new Set(closed.map((x) => shownName(p, x.agent)))]));
     render();
   }
 }
 
-const ids = (ps: AgentPrompt[]) => ps.map((x) => x.id).join(" ");
+/** A read changed the prompts only if their set did: one kept for a missed read may come back in another place. */
+const ids = (ps: AgentPrompt[]) => ps.map((x) => x.id).sort().join(" ");
+
+/** The prompts that wait on the person: every one on the project's screens but optional offers. */
+export function realPrompts(id: string): AgentPrompt[] {
+  return (prompts.open.get(id) ?? []).filter((x) => !x.optional);
+}
 
 /** The kitchen names of the project's agents waiting at a prompt. */
 export function waitingAgents(p: Project): string[] {
-  return (prompts.open.get(p.id) ?? []).map((x) => x.agent);
+  return realPrompts(p.id).map((x) => x.agent);
+}
+
+/** The kitchen names of the project's agents whose only open prompt is an optional tip. */
+export function tipAgents(p: Project): string[] {
+  const real = new Set(waitingAgents(p));
+  return [...new Set((prompts.open.get(p.id) ?? []).filter((x) => x.optional && !real.has(x.agent)).map((x) => x.agent))];
+}
+
+/** Whether the project's agent `name` has an optional tip as its only open prompt: every view that
+ *  draws an agent's state asks here, so none calls it blocked on the person while another doesn't. */
+export function atTip(p: Project, name: string): boolean {
+  return tipAgents(p).includes(name);
+}
+
+const roleOf = (p: Project, name: string): string => {
+  const st = state.status.get(p.id);
+  const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
+  return roster.find((a) => a.name === name)?.role ?? "";
+};
+
+/** An agent's name as the thread shows it. */
+export function shownName(p: Project, name: string): string {
+  return agentName(p, { name, role: roleOf(p, name) }, agents.aliases[p.id]);
 }
 
 /** The shown names of `waitingAgents`, the Concierge first. */
 export function waitingNames(p: Project): string[] {
-  const st = state.status.get(p.id);
-  const roster = st && typeof st === "object" && "agents" in st ? st.agents : [];
-  const role = (name: string) => roster.find((a) => a.name === name)?.role ?? "";
+  const role = (name: string) => roleOf(p, name);
   return waitingAgents(p)
     .sort((a, b) => Number(role(b) === "sous") - Number(role(a) === "sous"))
-    .map((name) => agentName(p, { name, role: role(name) }, agents.aliases[p.id]));
+    .map((name) => shownName(p, name));
 }
 
 /** Press option `n` (1-based) of `ask`, if that same prompt is still on screen. */

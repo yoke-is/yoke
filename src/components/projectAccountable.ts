@@ -4,7 +4,7 @@
 import { call, render } from "../app";
 import { controlContext, withContext } from "../context";
 import { button, h } from "../dom";
-import type { Project, UiError } from "../logic";
+import { refusedWhilePreparing, type Project, type UiError } from "../logic";
 import { arciName } from "../arciPeople";
 import {
   accountableLine,
@@ -49,7 +49,7 @@ async function read(id: string) {
     problems.delete(id);
   } catch (e) {
     // Refused before the swarm is ready: the app redraws once it is, and that reads again.
-    if ((e as UiError | null)?.kind === "preparing") return;
+    if (refusedWhilePreparing(e)) return;
     problems.set(id, said(e, "Couldn't read who is Accountable."));
     views.delete(id);
   } finally {

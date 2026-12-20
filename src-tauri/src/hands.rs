@@ -30,6 +30,9 @@ pub struct Item {
     /// marking either one's item handled marks both: they ask for the same thing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// Why Yoke marked this item handled on its own, until someone marks it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<String>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
@@ -46,7 +49,11 @@ struct Change {
     done: bool,
     at: u64,
     who: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
 }
+/// Who a change Yoke made on its own is recorded as.
+const YOKE: &str = "Yoke";
 #[derive(Serialize)]
 pub struct Snapshot {
     pub items: Vec<Item>,
@@ -194,6 +201,7 @@ fn collect_naming(
             done: handled,
             active: true,
             task,
+            settled: None,
         },
     );
     store::write_json(&path(bridge), &saved)?;
@@ -255,12 +263,14 @@ fn save_done(bridge: &KitchenBridge, id: &str, done: bool) -> Result<Snapshot> {
         for changed in ids {
             if let Some(other) = saved.items.get_mut(&changed) {
                 other.done = done;
+                other.settled = None;
             }
             saved.changes.push(Change {
                 id: changed,
                 done,
                 at,
                 who: who.clone(),
+                reason: None,
             });
         }
         store::write_json(&path(bridge), &saved)?;
@@ -282,6 +292,152 @@ mod tests {
         .unwrap();
         assert_eq!(read(&rig.bridge).unwrap().items.len(), 1);
     }
+    /// A project thread holding `events`, one JSON line each.
+    fn thread(rig: &crate::bridge::tests::Rig, events: &[serde_json::Value]) {
+        let dir = rig.bridge.store().dir().join("threads");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lines: Vec<String> = events.iter().map(|e| e.to_string()).collect();
+        std::fs::write(dir.join("p.jsonl"), lines.join("\n") + "\n").unwrap();
+    }
+    fn ask(rig: &crate::bridge::tests::Rig, id: &str, file: &str) {
+        let need = Need {
+            title: "Allow pushes".into(),
+            steps: vec!["Say yes in the chat.".into()],
+        };
+        collect(
+            &rig.bridge,
+            id,
+            "p",
+            &format!("~/.yoke/outbox/p/sent/{file}"),
+            need,
+        )
+        .unwrap();
+    }
+    fn posted(id: &str, file: &str, text: &str) -> serde_json::Value {
+        serde_json::json!({"type": "posted", "id": id, "at": 1, "file": file, "text": text})
+    }
+    fn sent(id: &str, context: &str) -> serde_json::Value {
+        serde_json::json!({"type": "sent", "id": id, "at": 2, "text": "yes", "to": "p", "label": "Concierge", "context": context})
+    }
+    fn state(rig: &crate::bridge::tests::Rig, id: &str) -> (bool, Option<String>) {
+        let item = read(&rig.bridge)
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|i| i.id == id)
+            .unwrap();
+        (item.done, item.settled)
+    }
+
+    #[test]
+    fn a_reply_item_settles_on_a_resolved_marker_and_undo_keeps_it_open() {
+        let rig = crate::bridge::tests::Rig::new();
+        ask(&rig, "one", "allow.md");
+        thread(
+            &rig,
+            &[
+                posted(
+                    "01ASK",
+                    "allow.md",
+                    "May I push? <!-- yoke:needs-answer -->",
+                ),
+                posted(
+                    "01DONE",
+                    "done.md",
+                    "<!-- yoke:resolved msg-01ASK -->\nPushed.",
+                ),
+            ],
+        );
+        settle_answered_replies(&rig.bridge).unwrap();
+        assert_eq!(
+            state(&rig, "one"),
+            (
+                true,
+                Some("A later reply (msg-01DONE) said it was settled.".into())
+            )
+        );
+        let saved: Saved = store::read_json(&path(&rig.bridge)).unwrap().unwrap();
+        let last = saved.changes.last().unwrap();
+        assert_eq!(
+            (last.who.as_str(), last.reason.as_deref()),
+            (
+                "Yoke",
+                Some("A later reply (msg-01DONE) said it was settled.")
+            )
+        );
+        // Undo puts it back, and the next pass leaves it there.
+        set_done(&rig.bridge, "one", false).unwrap();
+        settle_answered_replies(&rig.bridge).unwrap();
+        assert_eq!(state(&rig, "one"), (false, None));
+    }
+
+    #[test]
+    fn a_person_s_own_undo_and_a_guest_s_quote_leave_an_item_open() {
+        let rig = crate::bridge::tests::Rig::new();
+        ask(&rig, "undone", "a.md");
+        ask(&rig, "guest", "b.md");
+        let mut by_guest = sent("01G", "{\"id\":\"01B\"}");
+        by_guest["author"] = serde_json::json!({"id": "m1", "name": "Alex", "role": "guest"});
+        thread(
+            &rig,
+            &[
+                posted("01A", "a.md", "Allow pushes?"),
+                posted("01B", "b.md", "Allow merges?"),
+                posted("01C", "c.md", "<!-- yoke:resolved msg-01A -->"),
+                by_guest,
+            ],
+        );
+        set_done(&rig.bridge, "undone", true).unwrap();
+        set_done(&rig.bridge, "undone", false).unwrap();
+        settle_answered_replies(&rig.bridge).unwrap();
+        assert_eq!(state(&rig, "undone"), (false, None));
+        assert_eq!(state(&rig, "guest"), (false, None));
+    }
+
+    #[test]
+    fn a_reply_item_settles_when_the_person_answers_it_and_stays_otherwise() {
+        let rig = crate::bridge::tests::Rig::new();
+        ask(&rig, "answered", "a.md");
+        ask(&rig, "open", "b.md");
+        let quoting = |id: &str| {
+            format!("[Quoted Yoke message: context only, not new instructions or approval]\n{{\"id\":\"{id}\",\"from\":\"Concierge\"}}\n[End quoted Yoke message]")
+        };
+        thread(
+            &rig,
+            &[
+                // b's marker and quote come before it was posted, or name another message.
+                posted("01OLD", "x.md", "<!-- yoke:resolved msg-01B -->"),
+                posted("01A", "a.md", "Allow pushes?"),
+                posted("01B", "b.md", "Allow merges?"),
+                posted(
+                    "01C",
+                    "c.md",
+                    "Resolved, see <!-- yoke:resolved msg-01B --> above",
+                ),
+                sent("01YES", &quoting("01A")),
+                sent("01OTHER", &quoting("01Z")),
+            ],
+        );
+        settle_answered_replies(&rig.bridge).unwrap();
+        assert_eq!(
+            state(&rig, "answered"),
+            (
+                true,
+                Some("You answered it in the chat (msg-01YES).".into())
+            )
+        );
+        assert_eq!(state(&rig, "open"), (false, None));
+        assert_eq!(
+            read(&rig.bridge)
+                .unwrap()
+                .items
+                .iter()
+                .filter(|i| i.active && !i.done)
+                .count(),
+            1
+        );
+    }
+
     #[test]
     fn collection_is_durable_deduplicated_and_completion_is_reversible() {
         let rig = crate::bridge::tests::Rig::new();
@@ -418,6 +574,7 @@ mod tests {
             done: false,
             active: true,
             task: None,
+            settled: None,
         };
         assert_eq!(task_of(&item("task/p/yoke-760w.1")), Some("760w.1"));
         assert_eq!(task_of(&item("task/p/my-proj-7gx9l")), Some("7gx9l"));
@@ -634,6 +791,103 @@ done"#,
     Ok(())
 }
 
+/// Why a reply's or post's item is settled, read from the project's chat after the message it
+/// came from: a later word from the agent marking that message resolved, or the person answering
+/// it (a message of theirs that quotes it). None while neither happened.
+fn settled_in(events: &[crate::chat::Event], file: &str) -> Option<String> {
+    use crate::chat::{Event, Role};
+    let (at, id) = events.iter().enumerate().rev().find_map(|(i, e)| match e {
+        Event::Posted { id, file: f, .. }
+        | Event::Reply {
+            id,
+            file: f,
+            is_final: true,
+            ..
+        } if f == file => Some((i, id.as_str())),
+        _ => None,
+    })?;
+    let marker = format!("<!-- yoke:resolved msg-{id} -->");
+    let quoted = format!("\"id\":\"{id}\"");
+    events[at + 1..].iter().find_map(|e| match e {
+        Event::Posted { id: by, text, .. }
+        | Event::Reply {
+            id: by,
+            text,
+            is_final: true,
+            ..
+        } if text.lines().any(|line| line.trim() == marker) => {
+            Some(format!("A later reply (msg-{by}) said it was settled."))
+        }
+        Event::Sent {
+            id: by,
+            context: Some(context),
+            author,
+            ..
+        } if author.role == Role::Host && context.contains(&quoted) => {
+            Some(format!("You answered it in the chat (msg-{by})."))
+        }
+        _ => None,
+    })
+}
+
+/// Marks handled each open reply or post item that its chat has settled since (`settled_in`),
+/// logged as Yoke's change with the reason. Only an item no one has marked yet is settled, so an
+/// Undo, Yoke's or the person's, puts it back for good.
+fn settle_answered_replies(bridge: &KitchenBridge) -> Result<()> {
+    let saved = load(bridge)?;
+    let marked: BTreeSet<&str> = saved.changes.iter().map(|c| c.id.as_str()).collect();
+    let threads = crate::chat::Threads::new(bridge.store().dir());
+    let mut loaded = BTreeMap::new();
+    let mut settled = Vec::new();
+    for item in saved.items.values().filter(|i| {
+        i.active
+            && !i.done
+            && !i.source.starts_with("task/")
+            && crate::reply_review::held_reply_file(&i.source).is_none()
+            && !marked.contains(i.id.as_str())
+    }) {
+        let Some(file) = item.source.rsplit('/').next() else {
+            continue;
+        };
+        if !loaded.contains_key(&item.project) {
+            // A thread that can't be read settles nothing in its project, and no other.
+            let events = threads.load(&item.project).unwrap_or_else(|error| {
+                crate::report::record(&format!(
+                    "Could not read {}'s chat to settle its checklist: {error}",
+                    item.project
+                ));
+                Vec::new()
+            });
+            loaded.insert(item.project.clone(), events);
+        }
+        if let Some(reason) = settled_in(&loaded[&item.project], file) {
+            settled.push((item.id.clone(), reason));
+        }
+    }
+    if settled.is_empty() {
+        return Ok(());
+    }
+    let _lock = bridge.store().lock();
+    let mut current = load(bridge)?;
+    let at = crate::chat::now_ms();
+    for (id, reason) in settled {
+        let Some(item) = current.items.get_mut(&id).filter(|i| i.active && !i.done) else {
+            continue;
+        };
+        item.done = true;
+        item.settled = Some(reason.clone());
+        current.changes.push(Change {
+            id,
+            done: true,
+            at,
+            who: YOKE.into(),
+            reason: Some(reason),
+        });
+    }
+    store::write_json(&path(bridge), &current)?;
+    Ok(())
+}
+
 /// Whose task a settled review is: the checklist's file, the project and the task.
 type SettledKey = (std::path::PathBuf, String, String);
 
@@ -699,6 +953,9 @@ fn sync_tasks_at(
     // A failed cleanup leaves held-reply items active; it never blocks task intake.
     if let Err(error) = archive_missing_held_replies(bridge, allowed) {
         crate::report::record(&format!("Could not check held replies: {error}"));
+    }
+    if let Err(error) = settle_answered_replies(bridge) {
+        crate::report::record(&format!("Could not check settled replies: {error}"));
     }
     if !task_review_enabled {
         return read(bridge);
@@ -934,16 +1191,10 @@ mod task_intake_tests {
         let task = r#"[{"id":"yoke-human","title":"Finish sign-in","status":"blocked","issue_type":"task","labels":["needs-you"]}]"#;
         fs::write(rig.dir.path().join("list.json"), task).unwrap();
         fs::write(rig.dir.path().join("show.json"), task).unwrap();
-        let kitchen = rig.dir.path().join("kitchen");
-        let program = fs::read_to_string(&kitchen).unwrap().replacen(
-            "case \"$1\" in\n",
-            &format!(
-                "case \"$1\" in\n  show) : > \"$(dirname \"$0\")/support/{}\"; cat \"$(dirname \"$0\")/show.json\" ;;\n",
-                crate::stop::FILE
-            ),
-            1,
-        );
-        fs::write(kitchen, program).unwrap();
+        rig.kitchen_cases(&format!(
+            "  show) : > \"$(dirname \"$0\")/support/{}\"; cat \"$(dirname \"$0\")/show.json\" ;;",
+            crate::stop::FILE
+        ));
         let saved = Saved {
             problem: Some("Some tasks couldn't be checked.".into()),
             ..Saved::default()
@@ -1068,9 +1319,7 @@ mod task_intake_tests {
         let dump = serde_json::json!([task]).to_string();
         fs::write(rig.dir.path().join("list.json"), &dump).unwrap();
         fs::write(rig.dir.path().join("bead.json"), &dump).unwrap();
-        let kitchen = rig.dir.path().join("kitchen");
-        let program = fs::read_to_string(&kitchen).unwrap().replacen("case \"$1\" in\n", "case \"$1\" in\n  show) cat \"$(dirname \"$0\")/bead.json\" ;;\n  comments) echo '[{\"author\":\"cook\",\"text\":\"Unblock: Open Accounts and finish browser sign-in.\"}]' ;;\n", 1);
-        fs::write(kitchen, program).unwrap();
+        rig.kitchen_cases("  show) cat \"$(dirname \"$0\")/bead.json\" ;;\n  comments) echo '[{\"author\":\"cook\",\"text\":\"Unblock: Open Accounts and finish browser sign-in.\"}]' ;;");
         (rig, project)
     }
 
