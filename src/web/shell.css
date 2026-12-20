@@ -22,6 +22,7 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 .web-join-return { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: .5rem .8rem; padding: .6rem 1rem; background: var(--side); border-bottom: 1px solid var(--line); }
 .web-join-return p { margin: 0; }
 .web-room-list { display: grid; gap: .5rem; padding: 0; list-style: none; }
+.web-room-later { display: block; margin: .25rem 0 0; }
 .vc-modes { display: none; }
 
 /* Touch screens: the signed-out page's buttons and links are 44px targets. */

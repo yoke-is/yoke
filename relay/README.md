@@ -47,6 +47,7 @@ A merge to main that changes `relay/` deploys staging by itself (`.github/workfl
 once the `relay-staging` environment holds a `CLOUDFLARE_API_TOKEN` that can deploy only the
 staging Worker. Until then that run skips with a notice and staging is deployed by hand as above.
 Production is never deployed from CI.
+A route added to or removed from `wrangler.toml` reaches yoke.is only with the next production deploy. `.github/workflows/relay-routes-health.yml` compares the routes listed at the commit `/api/health` names with main's, when a merge changes the file and daily, and opens an issue while they differ (`node scripts/ci/relay-routes-live.mjs` runs the same check here).
 
 Before asking anyone to approve a production deploy, run `npm run check:production-access` on the Mac
 and in the folder the deploy will run from. It reads production's deployment list and fails when a
@@ -221,6 +222,19 @@ phone numbers, addresses, links and people's names). The relay can't read the sn
 the Mac's word with the link and refuses what would let unredacted text reach anyone with the link;
 any other value is 400 `bad_share`. The sealed snapshot carries the same level, and the item's page
 draws placeholders as blurs only when it says `floor` or `full`.
+
+The item's page opens no socket, and it holds no Clerk sign-in of its own. Sign in opens a
+separate tab on this relay (`sharedItemSignIn` in `relay/src/sharedItemPage.ts`), which loads Clerk and
+hands the item's tab a Clerk session token over a `BroadcastChannel` named
+`yoke-item-share:<random id>`, with the account's name. A token lasts about a minute, so while
+that tab stays open it answers each `ask` with a fresh one, and the page asks before posting a reply
+with a token that has under 30 s left, keeping the fresh one only for the same account
+(`freshSession` in `relay/src/shared-item-client.js`). Once that tab closes and the
+token runs out, the reader signs in again. The page sends the token as a bearer only on this
+section's routes that take a browser session: the member read (GET), Request to join and the reply post.
+Every route that changes the room still needs the desktop app's OAuth token. The link's key never
+reaches the relay: the host's Mac keeps each link's key in `item-shares.json`, and the page reads
+it from the fragment.
 
 A message's link is created with a card preview: POST `{visibility, sealed, preview: {name, text}}`.
 Unlike the snapshot it is plain text, so the item page's `og:title` ("Message from <name>") and
@@ -501,10 +515,12 @@ or null when they are no longer let in. What the server does by itself has `by` 
 
 ### Your projects, and invites to an address
 
-`GET /api/projects` (no room id) is the caller's own list, `{projects, invites}`. `projects`: each server project they made or
+`GET /api/projects` (no room id) is the caller's own list, `{projects, invites}`. `projects`: each project they made or
 are in, `{project, name, role, admitted, host}`, `name` null until an Owner names it and `host` the creator's name.
-`invites`: each project an address of theirs is invited to and they haven't joined, the same without `admitted`.
-A project that hasn't moved here isn't in it. `incomplete: true` means a room couldn't answer just now, so one may be missing.
+A project that hasn't moved here is in it too, with `onServer: false`, once its creator's app has connected to its room
+or someone is in it (a room kept only for a project's shared links is not); its name stays on the Mac, so `name` is null.
+`invites`: each server project an address of theirs is invited to and they haven't joined, the same without `admitted`.
+`incomplete: true` means a room couldn't answer just now, so one may be missing.
 
 An invite is to an address, not to whoever holds a link: only someone Clerk says has **verified** that address can see
 or take it, primary or not. Taking it ends every invite to any address of theirs, and so does leaving or being removed. They are let in at once, with no Admit, unless the creator removed them
@@ -961,7 +977,19 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    still-valid token publishes nothing. If a takedown
    fails, or previews are live while the Cloudflare secrets are unset, the answer is 502
    `previews_takedown_failed` and Clerk is not touched; a retry finishes the rest.
-3. Next, the person's directory is marked deleted, and the item links shared from every
+3. Next, the person leaves each project others made that they joined. Each room adds itself to
+   the joiner's directory when they redeem an invite and whenever they connect; for each room
+   listed there, the room takes them out as a removal does (their membership, their name, email,
+   photo and addresses, invites waiting for those addresses, their member keys, the frames from or
+   to them, and their sockets), drops their own request to join, tells the room they left (a
+   `member` frame with `left: true` and their id, as a leave sends) and deletes the name from their
+   member events in the [project log](#project-server). What they wrote stays, under their user id.
+   A room never takes out its own creator this way. Each room leaves the list once done; if one
+   fails the answer is 502 `joined_projects_failed`, nothing else goes, and a retry goes on from
+   that room. Known limits: a room someone joined before rooms listed themselves (2026-12-19), and
+   hasn't connected to since, isn't listed, so it keeps them; and deletion reaches only the relay
+   the app deletes through, so rooms on another relay (`relay-staging.yoke.is`) keep them.
+4. Next, the person's directory is marked deleted, and the item links shared from every
    room it lists are revoked. A room it doesn't list (made before quotas, or one whose
    deletion stopped after freeing its slot) checks the mark before it serves or takes a
    shared item, a reply to one or a request to join from one, and closes its items the first time it finds it. From then on no room of
@@ -972,7 +1000,7 @@ To keep a copy, its creator reads the project through `/events`, `/tasks`, `/cha
    again. What the person wrote in projects others created stays in those projects' logs, under their user id.
    If that fails the answer is 502 `item_shares_revoke_failed` and Clerk is not
    touched; a retry finishes the rest.
-4. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
+5. Only then is the Clerk user deleted (`DELETE {CLERK_API_URL}/v1/users/<user>`,
    default `https://api.clerk.com`), which ends their sessions and memberships. A 404
    counts as already deleted, so a retry after a lost answer succeeds. Any other
    failure is 502 `account_deletion_failed`; retrying purges again (a no-op) and
