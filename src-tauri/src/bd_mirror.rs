@@ -262,7 +262,8 @@ pub(crate) fn for_board(
     let every = u64::try_from(EVERY.as_millis()).unwrap_or(u64::MAX);
     if saved
         .passed
-        .is_some_and(|t| now().saturating_sub(t) < every)
+        // A stamp ahead of the clock (it was set back) is old, not fresh.
+        .is_some_and(|t| now().checked_sub(t).is_some_and(|age| age < every))
     {
         return Ok(saved);
     }
@@ -372,6 +373,8 @@ mod tests {
         .unwrap()
         .0;
         assert_eq!((copy.seq, copy.matched, copy.error), (7, Some(10), None));
+        // Not stamped either, so the Board runs its own pass after Resume.
+        assert_eq!(copy.passed, Some(10));
     }
 
     #[test]
@@ -639,6 +642,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!((asked.get(), copy.error.as_deref()), (1, Some("offline")));
+        // A pass stamped ahead of the clock, which was set back since, is old.
+        let copy = for_board(
+            dir.path(),
+            &project,
+            String::new(),
+            &server,
+            &|| true,
+            &|| 20_000,
+        )
+        .unwrap();
+        assert_eq!((asked.get(), copy.passed), (2, Some(20_000)));
     }
 
     #[test]
