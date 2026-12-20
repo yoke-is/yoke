@@ -320,7 +320,11 @@ fn memorystack_imports_edits_and_deletes_only_verified_records() {
     let sent: Vec<String> = rx.try_iter().collect();
     assert_eq!(sent.len(), 10);
     assert!(sent[1].starts_with("POST /memories/import"));
-    for needle in [r#""user_id":"P""#, r#""yoke_key":"color""#, "Bearer example"] {
+    for needle in [
+        r#""user_id":"P""#,
+        r#""yoke_key":"color""#,
+        "Bearer example",
+    ] {
         assert!(sent[1].contains(needle), "{needle}");
     }
     assert!(sent[5].starts_with("PATCH /memories/m_1"));
@@ -384,7 +388,10 @@ fn memory_provider_matrix_guards_connect_rekey_and_disconnect() {
             r#"{{"provider":"{to}","memorycloud":"k","endpoint":"https://ms.example/api/v1","memorystack":"k"}}"#
         );
         let err = change_memory(&store, id, choice(&full)).unwrap_err();
-        assert!(err.to_string().contains("remote memory provider"), "{id} -> {to}");
+        assert!(
+            err.to_string().contains("remote memory provider"),
+            "{id} -> {to}"
+        );
     }
     // Validation precedes any network call; an empty re-key cannot wipe a working connection.
     for body in [
