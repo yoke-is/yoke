@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 
 it("reads the scene, the run count, how many at once and the throttle, and refuses what can't run", async () => {
@@ -43,6 +44,7 @@ it("counts the failed runs and lists each distinct failure once, with the runs i
 
 it("says to set YOKE_MOCK_URL when it is missing, not a bare Invalid URL", async () => {
   const { execFileSync } = await import("node:child_process");
-  const run = () => execFileSync("node", ["scripts/screenshots/scene-repeat.mjs", "--scene", "retire-now"], { stdio: "pipe", env: { ...process.env, YOKE_MOCK_URL: "" } });
-  expect(run).toThrow(/Set YOKE_MOCK_URL to the local dev\/mock.html/);
+  const script = fileURLToPath(new URL("./screenshots/scene-repeat.mjs", import.meta.url));
+  const run = () => execFileSync("node", [script, "--scene", "retire-now"], { stdio: "pipe", env: { ...process.env, YOKE_MOCK_URL: "" } });
+  expect(run).toThrow(/Set YOKE_MOCK_URL to the local dev\/mock\.html/);
 }, 30_000);
