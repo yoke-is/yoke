@@ -113,12 +113,16 @@ export function rustFilters(modules, read) {
 }
 
 /** The files that differ from where this branch left `base`, including uncommitted and deleted
- *  ones, and every file here. Null when `base` isn't a commit in this checkout. */
+ *  ones, and every file here. Null when `base` isn't a commit in this checkout. During a merge that
+ *  isn't committed yet, "where it left" counts the commit being merged in, as the merge commit will:
+ *  otherwise a merge of main lists everything main changed since the old fork point. */
 function changedSince(root, base) {
   const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] });
   const names = (...args) => git(...args).split("\0").filter(Boolean);
   let from;
-  try { from = git("merge-base", base, "HEAD").trim(); } catch { return null; }
+  let merging = [];
+  try { merging = [git("rev-parse", "-q", "--verify", "MERGE_HEAD").trim()]; } catch {}
+  try { from = git("merge-base", base, "HEAD", ...merging).trim(); } catch { return null; }
   const changed = [...names("diff", "--name-only", "--no-renames", "-z", from), ...names("ls-files", "-o", "--exclude-standard", "-z")];
   return { from, changed, files: [...new Set([...names("ls-files", "-co", "--exclude-standard", "-z"), ...changed])].sort() };
 }
