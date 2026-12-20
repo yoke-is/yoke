@@ -412,13 +412,13 @@ async function signInFrom(as = ANA, id = "p5") {
 }
 
 
-it("Log in starts the same browser sign-in as Sign up and then shares", async () => {
+it("Log in starts the same browser sign-in as Sign up, opened on Log in, and then shares", async () => {
   await loadRoom(null, "logs-in");
   click(roomFacts({ ...project, id: "logs-in" }), "Invite someone to this project");
   click(signInOverlay()!, "Log in");
   await settle();
   expect(signInOverlay()).toBeNull();
-  expect(calls()).toContain("auth_sign_in");
+  expect(app.call).toHaveBeenCalledWith("auth_sign_in", { prepareOrganization: true, logIn: true });
   expect(calls()).toContain("room_create");
 });
 
@@ -471,14 +471,14 @@ it("only a sign-in for sharing goes through the page that sets up project access
   const signIns = () => app.call.mock.calls.filter((c) => c[0] === "auth_sign_in").map((c) => c[1]);
   signedIn("join this project", () => {});
   await signInFromStep("Join this project");
-  expect(signIns()).toEqual([{ prepareOrganization: false }]);
+  expect(signIns()).toEqual([{ prepareOrganization: false, logIn: false }]);
 
   app.call.mockReset(); resetSignIn(); resetAccountMenu();
   const p = { ...project, id: "hosted-org-setup" };
   await loadRoom(null, p.id, ANA);
   click(roomFacts(p), "Invite someone to this project");
   click(signInOverlay()!, "Sign up"); await settle();
-  expect(signIns()).toEqual([{ prepareOrganization: true }]);
+  expect(signIns()).toEqual([{ prepareOrganization: true, logIn: false }]);
 });
 
 describe("Remove this Mac and Delete account", () => {
