@@ -91,6 +91,44 @@ describe("a message's referenced image", () => {
     expect(shown.querySelector(".sized, .loading")).toBeNull();
   });
 
+  it("is watched from the box it scrolls in once it is on the page, until it leaves", async () => {
+    const roots = new Map<Element | null, Set<Element>>();
+    vi.stubGlobal("IntersectionObserver", class {
+      root: Element | null;
+      constructor(_: unknown, options: { root?: Element | null; rootMargin: string }) {
+        expect(options.rootMargin).toBe("600px");
+        roots.set((this.root = options.root ?? null), new Set());
+      }
+      observe(el: Element) { roots.get(this.root)!.add(el); }
+      unobserve(el: Element) { roots.get(this.root)!.delete(el); }
+      disconnect() { roots.delete(this.root); }
+    });
+    let laidOut = (_: { target: Element }[]) => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: typeof laidOut) { laidOut = cb; }
+      observe() {}
+      unobserve() {}
+    });
+    vi.resetModules();
+    const { whenNear } = await import("./components/messageImage");
+    const thread = document.createElement("div");
+    thread.style.overflowY = "auto";
+    const [first, second] = [0, 1].map(() => thread.appendChild(document.createElement("div")));
+    for (const el of [first, second]) whenNear(el, () => {});
+    expect(roots.get(null)).toEqual(new Set([first, second]));
+    document.body.append(thread);
+    laidOut([{ target: first }, { target: second }]);
+    expect(roots.get(thread)).toEqual(new Set([first, second]));
+    expect(roots.get(null)).toEqual(new Set());
+    first.remove();
+    laidOut([{ target: first }]);
+    expect(roots.get(thread)).toEqual(new Set([second]));
+    second.remove();
+    laidOut([{ target: second }]);
+    expect(roots.has(thread)).toBe(false);
+    thread.remove();
+  });
+
   it("is fetched only when it comes near the view, then drawn at once on a redraw", async () => {
     call.mockResolvedValue(PNG);
     const first = messageImage(REF, "shot", "01T");

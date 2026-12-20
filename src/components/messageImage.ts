@@ -4,22 +4,70 @@ import { openViewer } from "./attachmentViewer";
 
 /** Fetch each referenced image once it comes within a screen of view. */
 const MARGIN = "600px";
-let watcher: IntersectionObserver | null = null;
-const showing = new WeakMap<Element, () => void>();
+/** An observer for each scroll box with pictures waiting in it; `null` is the window's. An observer's
+ *  margin widens only its own root, and a scroll box in between clips what it holds, so a picture
+ *  has to be watched from the box it scrolls in. */
+const watchers = new Map<Element | null, { seen: IntersectionObserver; count: number }>();
+const waiting = new WeakMap<Element, { show: () => void; box: Element | null }>();
+/** Tells when a waiting element is laid out, which is when its scroll box can be known (it is made
+ *  before it is on the page), and when it leaves the page. */
+let placed: ResizeObserver | null = null;
+
+/** The nearest box `el` scrolls in, or null when only the window is around it. */
+function scrollBox(el: Element): Element | null {
+  for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+    if (/auto|scroll/.test(getComputedStyle(p).overflowY)) return p;
+  }
+  return null;
+}
+
+function watch(el: Element, box: Element | null) {
+  let w = watchers.get(box);
+  if (!w) {
+    const seen = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        const it = e.isIntersecting && waiting.get(e.target);
+        if (!it) continue;
+        waiting.delete(e.target);
+        unwatch(e.target, it.box);
+        placed?.unobserve(e.target);
+        it.show();
+      }
+    }, { root: box, rootMargin: MARGIN });
+    watchers.set(box, w = { seen, count: 0 });
+  }
+  w.count++;
+  w.seen.observe(el);
+}
+
+/** A box's observer goes with the last element in it, so a closed view isn't kept. */
+function unwatch(el: Element, box: Element | null) {
+  const w = watchers.get(box);
+  if (!w) return;
+  w.seen.unobserve(el);
+  if (--w.count > 0 || !box) return;
+  w.seen.disconnect();
+  watchers.delete(box);
+}
 
 /** Run `show` once `el` comes within a screen of view. */
 export function whenNear(el: Element, show: () => void) {
   if (typeof IntersectionObserver === "undefined") return show();
-  watcher ??= new IntersectionObserver((entries) => {
-    for (const e of entries) {
-      if (!e.isIntersecting) continue;
-      watcher?.unobserve(e.target);
-      showing.get(e.target)?.();
-      showing.delete(e.target);
+  waiting.set(el, { show, box: null });
+  watch(el, null);
+  if (typeof ResizeObserver === "undefined") return;
+  placed ??= new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      const it = waiting.get(target);
+      // Off the page it has no styles, so no box: it goes back to the window's observer.
+      const box = scrollBox(target);
+      if (!it || box === it.box) continue;
+      unwatch(target, it.box);
+      it.box = box;
+      watch(target, box);
     }
-  }, { rootMargin: MARGIN });
-  showing.set(el, show);
-  watcher.observe(el);
+  });
+  placed.observe(el);
 }
 
 /** Controls to show on a message's image (its `index`th, from 1), or null for none. */
