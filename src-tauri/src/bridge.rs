@@ -4940,6 +4940,33 @@ esac
         assert_eq!(rig.calls().len(), before, "nothing reached the swarm");
     }
 
+    /// `ticket` with the minute it was rendered in (`said::stamp`, in the memory trailer) blanked,
+    /// so two tickets sent on either side of a minute boundary compare equal.
+    fn without_minute(ticket: &str) -> String {
+        regex::Regex::new(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
+            .unwrap()
+            .replace_all(ticket, "MINUTE")
+            .into_owned()
+    }
+
+    #[test]
+    fn without_minute_blanks_only_the_rendered_minute() {
+        let at = |ms| {
+            format!(
+                "(said by Pat, {}, yoke message 01JOBS) on 2026-12-19",
+                crate::said::stamp(ms)
+            )
+        };
+        // 2026-12-19 21:13:59 and 21:14:00 UTC: the two sides of the boundary the queue run hit.
+        let (before, after) = (at(1_797_714_839_000), at(1_797_714_840_000));
+        assert_ne!(before, after);
+        assert_eq!(without_minute(&before), without_minute(&after));
+        assert_eq!(
+            without_minute(&before),
+            "(said by Pat, MINUTE, yoke message 01JOBS) on 2026-12-19"
+        );
+    }
+
     #[test]
     fn a_project_without_jobs_sends_the_same_ticket_as_before() {
         let rig = Rig::new();
@@ -4949,7 +4976,8 @@ esac
             rig.bridge
                 .send_ticket_with_id(&p, agent, "hi", None, &rig.bridge.host_author(), "01JOBS")
                 .unwrap();
-            rig.calls().iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone()
+            let ticket = rig.calls().iter().rev().find(|c| c[0] == "ticket").unwrap()[5].clone();
+            without_minute(&ticket)
         };
         let none = [send("sous"), send("ash")];
         // A job that's off here, and one that's on in another project, change nothing.
