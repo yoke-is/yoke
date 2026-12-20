@@ -208,7 +208,7 @@ fn inspect_with(
     } else if yes("kitchen_stale") {
         ("blocked", "This Mac's swarm engine (kitchen) moved or was removed while Yoke was checking. Check again.")
     } else if yes("kitchen_failed") {
-        ("missing", "This Mac's swarm engine (kitchen) can't list its swarms, so Yoke can't use it; it may be too old. Yoke can install its own beside it and leave the old one as it is.")
+        ("missing", KITCHEN_CANT_LIST)
     } else if tools.iter().any(|t| !t.ready) {
         ("missing", "Yoke can install the missing tools on this Mac.")
     } else if !supervisor {
@@ -310,17 +310,15 @@ fn prepare_with(
     };
     remote.use_kitchen(&path)?;
     let mut after = inspect_with(remote, target, running_engine)?;
-    if after.phase == "missing"
-        && !after
-            .tools
-            .iter()
-            .any(|t| t.id == "Swarm engine" && t.ready)
-    {
+    if after.phase == "missing" && after.detail == KITCHEN_CANT_LIST {
         after.phase = "blocked";
         after.detail = "Yoke installed its own swarm engine (kitchen) here, but it can't list its swarms either. Check again in a moment.".into();
     }
     Ok(after)
 }
+/// The probe's word for a kitchen that ran but couldn't list its swarms.
+const KITCHEN_CANT_LIST: &str = "This Mac's swarm engine (kitchen) can't list its swarms, so Yoke can't use it; it may be too old. Yoke can install its own beside it and leave the old one as it is.";
+
 /// Install a verified `kitchen` or `tmux` in Yoke's worker folder. For the kitchen, the path of
 /// Yoke's own shim for it, which the app then runs: the Swarm engine was needed, so whatever
 /// kitchen the Mac already has can't be the one it runs.
@@ -343,8 +341,9 @@ fn install_artifact(
     } else {
         format!("command -v {name} >/dev/null 2>&1")
     };
+    // Yoke's own kitchen that can't list is renamed over, so its path is never missing between.
     let replace = if kitchen {
-        "[ -L \"$root/bin/kitchen\" ] || rm -f \"$root/bin/kitchen\"\n"
+        "if [ -e \"$root/bin/kitchen\" ] && [ ! -L \"$root/bin/kitchen\" ]; then\n  ln \"$scratch/kitchen\" \"$root/bin/kitchen.new.$$\"\n  mv -f \"$root/bin/kitchen.new.$$\" \"$root/bin/kitchen\"\nfi\n"
     } else {
         ""
     };
@@ -1938,6 +1937,20 @@ mod tests {
             "{}",
             check.detail
         );
+        // Not found at all afterwards (a lookup that failed) isn't blamed on Yoke's copy.
+        let f = fake(vec![
+            failed(),
+            out("kitchen_path=/Users/w/.local/share/yoke-worker/shim/kitchen\n".into()),
+            out("Tools installed\n".into()),
+            out(facts(true, true).replace("kitchen=1", "kitchen=0")),
+        ]);
+        let check = prepare(&f, &target()).unwrap();
+        assert_eq!(check.phase, "missing");
+        assert!(
+            !check.detail.contains("Yoke installed its own"),
+            "{}",
+            check.detail
+        );
     }
     /// The Mac mini of yoke-e26bf.11: an old kitchen on the login path, which can't list swarms.
     /// Yoke's copy goes in its own folder anyway, and the shim the app is told to run is Yoke's.
@@ -3489,6 +3502,10 @@ echo wrong-kitchen >> {}
         let found = bridge.tools(&target.host).unwrap().kitchen.unwrap();
         let shim = dir.path().join(".local/share/yoke-worker/shim/kitchen");
         std::fs::create_dir_all(shim.parent().unwrap()).unwrap();
+        // The binary the shim runs; without it the lookup goes back to the login path.
+        let bin = dir.path().join(".local/share/yoke-worker/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::os::unix::fs::symlink(&found, bin.join("kitchen")).unwrap();
         std::fs::write(
             &shim,
             format!(
@@ -3512,6 +3529,15 @@ echo wrong-kitchen >> {}
             bridge.tools(&target.host).unwrap().kitchen.as_deref(),
             Some(own.as_str())
         );
+        // A shim whose binary is gone isn't used: the login path's kitchen is found instead.
+        std::fs::remove_file(bin.join("kitchen")).unwrap();
+        bridge.forget_tools(&target.host).unwrap();
+        assert_ne!(
+            bridge.tools(&target.host).unwrap().kitchen.as_deref(),
+            Some(own.as_str())
+        );
+        std::os::unix::fs::symlink(&found, bin.join("kitchen")).unwrap();
+        bridge.forget_tools(&target.host).unwrap();
         act(
             Arc::clone(&bridge),
             Arc::clone(&stop),
