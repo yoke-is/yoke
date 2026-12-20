@@ -1,11 +1,21 @@
 // Settings' Macs: each other Mac Yoke runs swarms on, a line for one it can't reach, its pairing
-// with Yoke's node, and Add a Mac. Read when Settings opens and every few seconds while it stays open.
+// with Yoke's node, Add a Mac and Forget this Mac. Read when Settings opens and every few seconds
+// while it stays open.
 import { button, h } from "../dom";
 import { macsFrom, type KitchenCard, type MacLine } from "../kitchensLogic";
+import { isRemoteAgent, type Project } from "../logic";
 import { busy, machineLine, type Action, type Machine, type MachineRows } from "../machinesLogic";
 import { workerSetup, workerSetupShown } from "./workerSetup";
 
 type Call = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+
+/** The person's Macs as Yoke keeps them (each swarm on another Mac that isn't a project), and how
+ *  to forget one. */
+export interface MacRecords {
+  list: () => Project[];
+  /** False when it couldn't (the app has said why). */
+  forget: (p: Project) => Promise<boolean>;
+}
 
 const EVERY_MS = 10_000;
 /** While a Mac is pairing, its row follows each step. */
@@ -22,9 +32,38 @@ interface Row {
   pending: boolean;
   /** Why the last action on it was refused. */
   error: string | null;
+  /** The swarms Yoke keeps for it as one of the person's Macs, which Forget this Mac removes. */
+  kept: string[];
+  /** Forget this Mac was pressed and waits for its answer. */
+  asking: boolean;
 }
 
-function line(m: MacLine, row: Row, available: boolean, act: (a: Action, host: string) => void): HTMLElement {
+interface Forget {
+  ask: (host: string) => void;
+  confirm: (host: string) => void;
+  keep: (host: string) => void;
+}
+
+function forgetControls(host: string, row: Row, f: Forget): HTMLElement | null {
+  if (!row.kept.length) return null;
+  if (!row.asking) {
+    const ask = button("Forget this Mac", () => f.ask(host), "btn mac-forget");
+    ask.disabled = row.pending;
+    return ask;
+  }
+  const yes = button("Forget", () => f.confirm(host), "btn danger mac-forget-yes");
+  const no = button("Keep", () => f.keep(host), "link mac-forget-keep");
+  yes.disabled = no.disabled = row.pending;
+  return h(
+    "div",
+    { class: "mac-forget-ask", role: "group", "aria-label": `Forget ${host}?` },
+    h("p", {}, `Forget ${host}? Yoke stops showing it with your Macs. Its agents keep running there.`),
+    yes,
+    no,
+  );
+}
+
+function line(m: MacLine, row: Row, available: boolean, act: (a: Action, host: string) => void, f: Forget): HTMLElement {
   const pairing = machineLine(m.host, row.machine, available, row.ours);
   let control: HTMLButtonElement | null = null;
   if (pairing.action) {
@@ -41,11 +80,12 @@ function line(m: MacLine, row: Row, available: boolean, act: (a: Action, host: s
     pairing.text === null ? null : h("p", { class: `mac-pairing ${pairing.tone}`, role: "status" }, pairing.text),
     row.error === null ? null : h("p", { class: "error mac-action-error", role: "alert" }, row.error),
     control,
+    forgetControls(m.host, row, f),
   );
 }
 
 /** The section, and a stop for its reads (Settings calls it when it closes). */
-export function macsSection(call: Call): { element: HTMLElement; stop: () => void } {
+export function macsSection(call: Call, records?: MacRecords): { element: HTMLElement; stop: () => void } {
   const list = h("ul", { class: "macs" });
   let adding = false;
   const steps = h("div", { id: "mac-setup" }, workerSetup());
@@ -68,6 +108,8 @@ export function macsSection(call: Call): { element: HTMLElement; stop: () => voi
   let rows: MachineRows = { available: false, machines: [] };
   const pending = new Set<string>();
   const errors = new Map<string, string>();
+  const asking = new Set<string>();
+  const kept = (host: string) => (records?.list() ?? []).filter((p) => p.kitchen.host === host && isRemoteAgent(p));
   const show = (next: string, rows: HTMLElement[]) => {
     // An unchanged read leaves the list as it is, keeping hover and focus.
     if (next === shown) return;
@@ -94,8 +136,15 @@ export function macsSection(call: Call): { element: HTMLElement; stop: () => voi
       for (const m of rows.machines) if (!ours.has(m.host)) macs.push({ host: m.host, problem: null });
       macs.sort((a, b) => a.host.localeCompare(b.host));
       const byHost = new Map(rows.machines.map((m) => [m.host, m]));
-      const shownRows = macs.map((m): Row => ({ machine: byHost.get(m.host), ours: ours.has(m.host), pending: pending.has(m.host), error: errors.get(m.host) ?? null }));
-      const items = macs.map((m, i) => line(m, shownRows[i], rows.available, act));
+      const shownRows = macs.map((m): Row => ({
+        machine: byHost.get(m.host),
+        ours: ours.has(m.host),
+        pending: pending.has(m.host),
+        error: errors.get(m.host) ?? null,
+        kept: kept(m.host).map((p) => p.id),
+        asking: asking.has(m.host),
+      }));
+      const items = macs.map((m, i) => line(m, shownRows[i], rows.available, act, forget));
       if (!stopped) show(JSON.stringify([macs, rows, shownRows]), items);
       if (busy(rows) && !stopped && soon === null) soon = setTimeout(() => { soon = null; void read(); }, PAIRING_MS);
     } catch {
@@ -122,6 +171,24 @@ export function macsSection(call: Call): { element: HTMLElement; stop: () => voi
       pending.delete(host);
     }
     void read();
+  };
+  const forget: Forget = {
+    ask: (host) => { asking.add(host); errors.delete(host); void read(); },
+    keep: (host) => { asking.delete(host); void read(); },
+    confirm: async (host) => {
+      if (pending.has(host) || !records) return;
+      pending.add(host);
+      void read();
+      try {
+        for (const p of kept(host)) if (!(await records.forget(p))) throw new Error("kept");
+      } catch {
+        errors.set(host, "Yoke couldn't forget that Mac. Try again.");
+      } finally {
+        pending.delete(host);
+        asking.delete(host);
+      }
+      void read();
+    },
   };
   void read();
   const timer = setInterval(() => void read(), EVERY_MS);

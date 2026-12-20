@@ -320,6 +320,17 @@ pub(crate) fn open_with_storage(
                 crate::storage::disconnect(&id);
             }
         })?;
+    // Keep improving starts on for a new project whose tasks are in Beads, the tracker its
+    // improver schedule reads; the person turns it off in Settings. Not being able to save it
+    // leaves the project added with it off.
+    let p = if storage.plan.tasks == crate::storage::Tasks::Beads {
+        b.store().set_improving(&p.id, true).unwrap_or_else(|e| {
+            eprintln!("yoke: turning Keep improving on for {}: {e}", p.name);
+            p
+        })
+    } else {
+        p
+    };
     let beads = ensure_beads(b, &p);
     // The add counts only once it is logged, so it can be undone. Without its log the
     // project is forgotten again; the kitchen started for it and its beads stay.
@@ -1199,6 +1210,18 @@ mod tests {
             open_named(&rig.bridge, "work/chef", ""),
             Err(crate::bridge::BridgeError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn a_new_project_starts_with_keep_improving_on_and_adding_it_again_keeps_the_choice() {
+        let rig = crate::bridge::tests::Rig::new();
+        let p = open_named(&rig.bridge, "/work/chef", "Chef").unwrap();
+        assert!(p.improving);
+        assert!(rig.bridge.store().get_project(&p.id).unwrap().improving);
+        rig.bridge.store().set_improving(&p.id, false).unwrap();
+        let again = open_named(&rig.bridge, "/work/chef", "Again").unwrap();
+        assert_eq!(again.id, p.id);
+        assert!(!again.improving);
     }
 
     #[test]

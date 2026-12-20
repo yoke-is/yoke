@@ -95,6 +95,7 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
         path: agents_path,
         grace: Duration::from_secs(machine.stop_grace_secs.unwrap_or(contract::STOP_GRACE_SECS)),
         confirm: Arc::new(yoked::confirm::Owner),
+        new_key: yoked::key::NodeKey::replace,
         budget: Mutex::new(yoked::budget::Budget::new(mac_capacity())),
     });
     static QUIT: AtomicBool = AtomicBool::new(false);
@@ -116,6 +117,9 @@ fn serve(home: &Path, dir: &Path) -> ExitCode {
     let s = shared.clone();
     // process-lifetime: reads the node's key, waiting while the Keychain is locked.
     std::thread::spawn(move || yoked::key_loop(&s, yoked::KEY_RETRY, &QUIT));
+    let s = shared.clone();
+    // process-lifetime: the node's one outbound connection to the project server.
+    std::thread::spawn(move || yoked::uplink::uplink_loop(&s, &QUIT));
     let listener = match call::listen(dir) {
         Ok(l) => l,
         Err(e) => {

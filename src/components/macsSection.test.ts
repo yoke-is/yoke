@@ -198,3 +198,45 @@ it("reads again after an action that came while a read was on its way", async ()
   await vi.advanceTimersByTimeAsync(0);
   expect(s.element.querySelector(".mac-pairing")?.textContent).toBe("Reading this Mac's node key…");
 });
+
+it("Forget this Mac asks first, then forgets only the Mac records on that Mac, never a project there", async () => {
+  const mac = (id: string, host: string, remote_agent?: boolean) => ({ id, name: id, folder: "/Users/me/Projects", kitchen: { host, name: "k" }, remote_agent }) as never;
+  let kept = [mac("mini", "mini.local", true), mac("site", "mini.local", false), mac("imac", "imac.local", true)];
+  const forget = vi.fn(async (p: { id: string }) => { kept = kept.filter((k: { id: string }) => k.id !== p.id); return true; });
+  const s = macsSection(backend(() => [card({ host: "mini.local" }), card({ host: "imac.local" }), card({ host: "air.local" })]) as never, { list: () => kept, forget });
+  stop = s.stop;
+  await settle();
+  const row = (host: string) => [...s.element.querySelectorAll(".macs > li")].find((r) => r.querySelector("strong")!.textContent === host)!;
+  // A Mac with only a project on it has nothing to forget here.
+  expect(row("air.local").querySelector("button.mac-forget")).toBeNull();
+  row("mini.local").querySelector<HTMLButtonElement>("button.mac-forget")!.click();
+  await settle();
+  expect(forget).not.toHaveBeenCalled();
+  expect(row("mini.local").querySelector(".mac-forget-ask")!.textContent).toContain("Its agents keep running there.");
+  row("mini.local").querySelector<HTMLButtonElement>("button.mac-forget-keep")!.click();
+  await settle();
+  expect([row("mini.local").querySelector(".mac-forget-ask"), forget.mock.calls.length]).toEqual([null, 0]);
+  row("mini.local").querySelector<HTMLButtonElement>("button.mac-forget")!.click();
+  await settle();
+  row("mini.local").querySelector<HTMLButtonElement>("button.mac-forget-yes")!.click();
+  await settle();
+  await settle();
+  expect(forget.mock.calls.map(([p]) => (p as { id: string }).id)).toEqual(["mini"]);
+  // The project on that Mac stays, and so does the line for it, now with nothing to forget.
+  expect(row("mini.local").querySelector("button.mac-forget")).toBeNull();
+  expect(row("imac.local").querySelector("button.mac-forget")).not.toBeNull();
+});
+
+it("says so when a Mac couldn't be forgotten, and keeps offering it", async () => {
+  const kept = [{ id: "mini", name: "mini", folder: "/x", kitchen: { host: "mini.local", name: "k" }, remote_agent: true }] as never[];
+  const s = macsSection(backend(() => [card({ host: "mini.local" })]) as never, { list: () => kept, forget: async () => false });
+  stop = s.stop;
+  await settle();
+  s.element.querySelector<HTMLButtonElement>("button.mac-forget")!.click();
+  await settle();
+  s.element.querySelector<HTMLButtonElement>("button.mac-forget-yes")!.click();
+  await settle();
+  await settle();
+  expect(s.element.querySelector(".mac-action-error")!.textContent).toBe("Yoke couldn't forget that Mac. Try again.");
+  expect(s.element.querySelector("button.mac-forget")).not.toBeNull();
+});

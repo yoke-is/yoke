@@ -32,10 +32,12 @@ try {
         if (access === 'viewer') {
           assert.equal(await pick.count(), 0);
         } else {
+          await row.locator('.arci-remove').click();
           await pick.click();
           const options = row.getByRole('option');
           await options.last().waitFor();
-          assert.deepEqual(await options.allTextContents(), ['Ana Lee', 'Sam']);
+          // The default to go back to, then each person.
+          assert.deepEqual((await options.locator('.task-people-name').allTextContents()).slice(-2), ['Ana Lee', 'Sam']);
         }
         assert.deepEqual(errors, []);
       }
