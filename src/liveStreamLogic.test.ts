@@ -45,6 +45,7 @@ describe("the dialog's stream", () => {
   it("shows a stopping stream as a link whose end is unconfirmed, with no address", () => {
     expect(streamLink(stream("a"))).toEqual({ url: "https://app.yoke.is/live/r/a#t=token", visibility: "anyone", hide: true });
     expect(streamLink({ ...stream("b"), ends_at: 1_766_793_600_000 })).toEqual({ url: "https://app.yoke.is/live/r/b#t=token", visibility: "anyone", hide: true, ends_at: 1_766_793_600_000 });
+    expect(streamLink(stream("p", "paused"))).toEqual({ url: "https://app.yoke.is/live/r/p#t=token", visibility: "anyone", hide: true, paused: true });
     expect(streamLink(stream("c", "stopping"))).toEqual({ url: "", visibility: "anyone", hide: true, pending: "revoke" });
   });
 });

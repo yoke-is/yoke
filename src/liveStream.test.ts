@@ -147,3 +147,11 @@ it("reads again when its first read fails, and then learns of a stop the Mac is 
     vi.useRealTimers();
   }
 });
+
+it("says a paused stream is paused in the dialog, never that it is live", async () => {
+  streams = [{ id: "s1", project: "p", url: "https://app.yoke.is/live/r/s1#t=token", visibility: "anyone", hide: true, state: "paused", ends_at: new Date(2026, 11, 27, 15, 4).getTime(), viewers: 0 }];
+  const { openLiveStream } = await import("./liveStream");
+  const dialog = (await openLiveStream("p", "Launch plan"))!;
+  await vi.waitFor(() => expect(dialog.textContent).toContain("Paused while everything is stopped: viewers get nothing new until you resume. Ends December 27 at 3:04 PM."));
+  expect(dialog.textContent).not.toContain("whole project, live");
+});

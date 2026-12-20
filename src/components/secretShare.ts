@@ -19,6 +19,8 @@ export type SecretShareLink = Readonly<{
   made_before?: boolean;
   /** A live stream's end, when its server ends it by itself, in ms since the epoch. */
   ends_at?: number;
+  /** A live stream its server holds paused while everything is stopped. */
+  paused?: boolean;
 }>;
 
 /** An item's copy options appear only when given: a message has them, tasks and epics share just the link. */
@@ -278,7 +280,9 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     // A stream ends by itself 7 days after it starts, so a forgotten link can't show the project for good.
     if (item.stream) {
       const ends = link && !pending && link.ends_at !== undefined ? `. ${streamEnds(link.ends_at)}.` : "";
-      opens.textContent = `Opens a read-only view of the whole project, live${ends}`;
+      opens.textContent = link?.paused && !pending
+        ? `Paused while everything is stopped: viewers get nothing new until you resume${ends}`
+        : `Opens a read-only view of the whole project, live${ends}`;
     }
     address.value = pending ? "" : link?.url ?? "";
     address.hidden = !link || !!pending;
