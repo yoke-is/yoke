@@ -10,7 +10,9 @@ const shelves = new Map<string, Stored[]>();
 const removed = new Map<string, Stored>();
 const replaced = new Map<string, Stored>();
 /** Who added an item over the room: an Owner then, or someone else. Items added on the host's
- *  Mac have none, as the core's `room_adder`. */
+ *  Mac have none, as the core's `room_adder`. A Team lead may change only a "member" one, a
+ *  short form of `lead_may_change` in src-tauri/src/room.rs, which also counts an adder who is
+ *  an Owner now. */
 const adders = new Map<string, "owner" | "member">();
 let seq = 0;
 

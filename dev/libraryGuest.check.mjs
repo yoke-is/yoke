@@ -61,6 +61,9 @@ try {
       await page.locator('.lib-status', { hasText: 'Changed Sam’s agenda.' }).waitFor();
       await page.locator('.lib-item', { hasText: 'Launch agenda' }).waitFor();
       await page.screenshot({ path: `${out}/guest-lead-renamed.png` });
+      await page.getByRole('button', { name: 'Remove Launch agenda' }).click();
+      await page.locator('.lib-status', { hasText: 'Removed Launch agenda.' }).getByRole('button', { name: 'Undo' }).click();
+      await page.locator('.lib-item', { hasText: 'Launch agenda' }).waitFor();
     } else {
       await page.getByRole('button', { name: 'Paste content' }).click();
       await page.getByLabel('Title').fill('Sam’s call notes');

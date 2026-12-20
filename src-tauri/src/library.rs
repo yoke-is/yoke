@@ -83,7 +83,7 @@ pub struct Item {
     /// In the host's answer to a Team lead: they may change or remove this item. The host sets it
     /// on each answer from [`RoomAdder`]; the Library's own files never hold it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub lead_edit: bool,
+    pub(crate) lead_edit: bool,
 }
 
 /// The member who added a Library item over a room.
