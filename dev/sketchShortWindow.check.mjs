@@ -71,6 +71,7 @@ async function run(name, browser) {
       assert.ok(shown.topReached && shown.bottomReached, `${label}: the mention list is drawn whole (top ${shown.top})`);
       await page.screenshot({ path: `${out}/${name}-sketch-mentions.png` });
       await page.keyboard.press('Escape');
+      assert.equal(await page.locator('.inline-sketch').count(), 1, `${label}: Escape closes the mention list, not the sketch`);
       await text.fill('');
     }
     await keep.click({ timeout: 3000 });
@@ -98,6 +99,8 @@ async function run(name, browser) {
     const slot = await box(page, '.sketch-slot');
     assert.ok(slot.bottom <= (await box(page, '.reply-quote')).top + 0.5, `${label}: the sketch's slot ends above the reply quote`);
     assert.ok((await box(page, '.vc-box')).bottom <= 520, `${label}: the message box is in view`);
+    assert.ok((await box(page, '.vc-box')).height >= 240, `${label}: the message box keeps its height`);
+    assert.ok((await box(page, '.thread')).height >= 64, `${label}: the thread keeps 64px`);
     const scroller = page.locator('.sketch-slot');
     await scroller.evaluate((el) => { el.scrollTop = 0; });
     const keep = page.locator('.inline-sketch').getByRole('button', { name: 'Keep draft' });
