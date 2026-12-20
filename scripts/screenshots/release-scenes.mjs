@@ -1676,6 +1676,7 @@ export const SCENES = {
     run: async ({ page }) => {
       await page.locator('.bar-act', { hasText: 'Add agents' }).click();
       const dialog = page.getByRole('dialog', { name: 'Add agents' });
+      await dialog.locator('.where-here').click();
       await dialog.locator('.type-tile', { hasText: 'Claude' }).first().click();
       await dialog.locator('.hire-node input').check();
       await dialog.getByRole('button', { name: 'Add', exact: true }).click();
