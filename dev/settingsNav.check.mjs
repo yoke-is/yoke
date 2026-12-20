@@ -69,19 +69,19 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
         if (name === 'webkit' && fit.scrollbar < 4) failures.push(`${size}: the list scrolls with no scrollbar drawn (${fit.scrollbar}px)`);
         // Scroll the page down with the wheel, as a person does: the current section stays in the list's view.
         await page.mouse.move(width - 200, height / 2);
-        for (let i = 0; i < 400; i++) {
-          await page.mouse.wheel(0, 400);
-          const done = await page.locator('main').evaluate((m) => m.scrollTop + m.clientHeight >= m.scrollHeight - 1);
-          if (done) break;
-        }
-        await page.waitForTimeout(200);
+        const atEnd = () => page.locator('main').evaluate((m) => m.scrollTop + m.clientHeight >= m.scrollHeight - 1);
+        for (let i = 0; i < 400 && !(await atEnd()); i++) await page.mouse.wheel(0, 400);
+        if (!(await atEnd())) failures.push(`${size}: the wheel never reached the page's end`);
+        // At the page's end the scroll spy picks the last section, however short (onScroll in src/settings.ts).
+        const last = fit.labels.at(-1);
+        await page.waitForFunction((l) => document.querySelector('nav.settings-nav [aria-current="location"]')?.textContent === l, last, { timeout: 5_000 }).catch(() => {});
         const bottom = await measure();
-        if (bottom.current !== fit.labels.at(-1)) failures.push(`${size}: at the page's end the current section is ${bottom.current}, not ${fit.labels.at(-1)}`);
+        if (bottom.current !== last) failures.push(`${size}: at the page's end the current section is ${bottom.current}, not ${last}`);
         if (!bottom.currentShown) failures.push(`${size}: at the page's end the current section, ${bottom.current}, is out of the list's view`);
         await page.screenshot({ path: `${shot}-end.png` });
         // And back up: the first section shows again.
         await page.locator('main').evaluate((m) => { m.scrollTop = 0; });
-        await page.waitForTimeout(200);
+        await page.waitForFunction((l) => document.querySelector('nav.settings-nav [aria-current="location"]')?.textContent === l, fit.labels[0], { timeout: 5_000 }).catch(() => {});
         const top = await measure();
         if (!top.currentShown) failures.push(`${size}: back at the top the current section, ${top.current}, is out of the list's view`);
       }

@@ -161,8 +161,7 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
     const row = current.getBoundingClientRect();
     const offset = row.top - nav.getBoundingClientRect().top + nav.scrollTop;
     const to = scrollToShow(offset, offset + row.height, nav.scrollTop, nav.clientHeight);
-    // Rows have fractional heights and scrollTop takes whole pixels: round toward showing all of the row.
-    if (to !== null) nav.scrollTop = to < nav.scrollTop ? Math.floor(to) : Math.ceil(to);
+    if (to !== null) nav.scrollTop = to;
   };
   const search = settingsSearch(nav, () => sections, highlight);
   focusSearch = search.focus;
