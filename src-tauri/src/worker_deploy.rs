@@ -13,7 +13,8 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The config files wrangler reads, in the order Yoke looks for them.
+/// The config files wrangler reads, in the order Yoke looks for them (wrangler itself takes
+/// `wrangler.json` before `wrangler.jsonc`; Yoke names the one it read with `--config`).
 const CONFIGS: [&str; 3] = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
 /// The relay's `FLAGS`: a flag outside them is refused here, before the build.
 const FLAGS: [&str; 4] = [
@@ -400,7 +401,7 @@ pub fn read_built(out: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
             total += e.metadata().map(|m| m.len()).unwrap_or(0);
             if total > crate::site_deploy::MAX_BYTES {
                 return Err(
-                    "The Worker's code and its assets come to more than 10 MB, the most a preview can hold."
+                    "The Worker's code comes to more than 10 MB, the most a preview can hold."
                         .into(),
                 );
             }
@@ -1149,7 +1150,7 @@ mod tests {
         std::fs::write(out.path().join("big.bin"), vec![0u8; 10 * 1024 * 1024]).unwrap();
         assert_eq!(
             read_built(out.path()).unwrap_err(),
-            "The Worker's code and its assets come to more than 10 MB, the most a preview can hold."
+            "The Worker's code comes to more than 10 MB, the most a preview can hold."
         );
         std::fs::write(out.path().join("big.bin"), vec![0u8; 10 * 1024 * 1024 - 1]).unwrap();
         assert_eq!(read_built(out.path()).unwrap().len(), 2);

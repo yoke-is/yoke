@@ -94,6 +94,11 @@ it("says a project deploys as its own Worker, with its assets folder or none", (
   const bare = previewSection({ ...idle, value: { local: true, site: "", worker: "wrangler.toml", live: null } }, vi.fn(), vi.fn())!;
   expect(bare.textContent).toContain("Builds the Worker in wrangler.toml with the project's own wrangler, then publishes it. New previews are Permissioned.");
 });
+it("says a Worker project's static site goes without its Worker where the relay can't host it", () => {
+  const view = previewSection({ ...idle, value: { local: true, site: "public", without_worker: "wrangler.toml", live: null } }, vi.fn(), vi.fn())!;
+  expect(view.textContent).toContain("Publishes public/ without the Worker in wrangler.toml: Yoke's relay can't host a project's own Worker yet. New previews are Permissioned.");
+  expect(view.querySelector<HTMLButtonElement>(".deploy-site")!.disabled).toBe(false);
+});
 it("says why a project with a wrangler config can't deploy, in place of no site found", () => {
   const view = previewSection({ ...idle, value: { local: true, site: null, refused: "wrangler.toml couldn't be read as a wrangler config.", live: null } }, vi.fn(), vi.fn())!;
   expect(view.textContent).toContain("wrangler.toml couldn't be read as a wrangler config.");

@@ -471,8 +471,9 @@ fn read(response: ureq::Response) -> Answer {
 }
 
 /// Whether the relay can host a project's own Worker (`workers` in `GET /api/deploys/<id>`, read
-/// as the Deploy tab reads it, `pack_at`); None when it can't say (signed out, offline). A relay
-/// from before Worker projects answers without the field, which counts as no.
+/// as the Deploy tab reads it, `pack_at`); None when it can't say (signed out, offline, or an
+/// answer `pack_at` doesn't recognize), which tries the Worker. A relay from before Worker
+/// projects answers without the field, which counts as no.
 pub fn hosts_workers_at(base: &str, token: &Token, id: &str) -> Option<bool> {
     pack_at(base, token, id).map(|p| p.workers.unwrap_or(false))
 }
@@ -490,6 +491,12 @@ pub enum Plan {
         assets: Option<String>,
     },
     Static(PathBuf),
+    /// A Worker project on a relay that can't host its Worker: its static site alone, from
+    /// `config`'s assets folder or the usual folders. The Deploy tab says the Worker is left out.
+    StaticWithoutWorker {
+        dir: PathBuf,
+        config: PathBuf,
+    },
     /// Nothing to send, and why: no static site in the usual folders.
     Refused(String),
     /// Nothing to send because of the project's wrangler config: one Yoke can't read, or a Worker
@@ -528,6 +535,10 @@ pub fn plan(id: &str, folder: &Path, hosts_workers: &dyn Fn() -> Option<bool>) -
         .and_then(|(s, _)| wd::static_dir(folder, s))
         .or_else(|| site_of(id, folder));
     match dir {
+        Some(dir) if wants_worker => Plan::StaticWithoutWorker {
+            dir,
+            config: settings.expect("a Worker project has its config").1,
+        },
         Some(dir) => Plan::Static(dir),
         None if wants_worker => Plan::WorkerRefused(
             "Yoke's relay can't host a project's own Worker yet, only static sites.".into(),
@@ -553,6 +564,9 @@ pub struct Shown {
     pub worker: Option<String>,
     /// Why a project with a wrangler config can't deploy.
     pub refused: Option<String>,
+    /// With a Worker project whose static site alone is published: its wrangler config's file
+    /// name, so the tab says the Worker is left out.
+    pub without_worker: Option<String>,
 }
 
 /// `plan` of `source` (the project folder, or a named product's), as the Deploy tab shows it.
@@ -580,10 +594,16 @@ pub fn shown(plan: Plan, source: &Path, project: &Path) -> Shown {
                             .collect::<PathBuf>(),
                     ),
                 ),
-                None => relative(source),
+                // No assets folder: no static files go with the Worker.
+                None => String::new(),
             }),
             worker: config.file_name().map(|n| n.to_string_lossy().to_string()),
-            refused: None,
+            ..Shown::default()
+        },
+        Plan::StaticWithoutWorker { dir, config } => Shown {
+            site: Some(relative(&dir)),
+            without_worker: config.file_name().map(|n| n.to_string_lossy().to_string()),
+            ..Shown::default()
         },
         Plan::Static(dir) => Shown {
             site: Some(relative(&dir)),
@@ -628,7 +648,7 @@ pub fn deploy_for_room_at(
             Ok(built) => (built.assets, Some(built.worker)),
             Err(e) => return refused(e),
         },
-        Plan::Static(dir) => match bundle(&dir) {
+        Plan::Static(dir) | Plan::StaticWithoutWorker { dir, .. } => match bundle(&dir) {
             Ok(b) => (b, None),
             Err(e) => return refused(e),
         },
@@ -2299,7 +2319,10 @@ pub(crate) mod tests {
         std::fs::write(d.path().join("static/index.html"), "x").unwrap();
         assert_eq!(
             plan("01P", d.path(), &hosts(Some(false))),
-            Plan::Static(d.path().join("static").canonicalize().unwrap())
+            Plan::StaticWithoutWorker {
+                dir: d.path().join("static").canonicalize().unwrap(),
+                config: d.path().join("wrangler.jsonc")
+            }
         );
         assert_eq!(asked.get(), 4);
         // A static site with no wrangler config never asks the relay.
@@ -2355,7 +2378,7 @@ pub(crate) mod tests {
             Shown {
                 site: Some("static".into()),
                 worker: Some("wrangler.jsonc".into()),
-                refused: None
+                ..Shown::default()
             }
         );
         // A named product's Worker: its assets folder is inside the product's folder.
@@ -2374,7 +2397,27 @@ pub(crate) mod tests {
             Shown {
                 site: Some("".into()),
                 worker: Some("wrangler.toml".into()),
-                refused: None
+                ..Shown::default()
+            }
+        );
+        // A product's Worker with no assets folder publishes no files, not the product's folder.
+        assert_eq!(
+            shown(worker("apps/web/wrangler.toml", None), &product, root).site,
+            Some("".into())
+        );
+        assert_eq!(
+            shown(
+                Plan::StaticWithoutWorker {
+                    dir: root.join("public"),
+                    config: root.join("wrangler.toml")
+                },
+                root,
+                root
+            ),
+            Shown {
+                site: Some("public".into()),
+                without_worker: Some("wrangler.toml".into()),
+                ..Shown::default()
             }
         );
         // static_dir gives a folder with its links followed: still shown relative.

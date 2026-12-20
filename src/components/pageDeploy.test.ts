@@ -44,7 +44,7 @@ it("says a page card's project deploys as its own Worker, or why it can't deploy
   app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? { ...site, site: "public", worker: "wrangler.jsonc" } : null);
   void deployPage(project, page);
   await vi.waitFor(() => expect(button("Deploy and share").disabled).toBe(false));
-  expect(document.body.textContent).toContain("Builds the Worker in wrangler.jsonc, then publishes it with public. This shares the Worker and uploaded files, not the dev server.");
+  expect(document.body.textContent).toContain("Builds the Worker in wrangler.jsonc, then publishes it with public/. This shares the Worker and uploaded files, not the dev server.");
   document.body.replaceChildren();
   app.call.mockImplementation(async cmd => cmd === "site_deploy_state" ? { ...site, site: null, refused: "wrangler.toml couldn't be read as a wrangler config." } : null);
   void deployPage(project, page);

@@ -1788,6 +1788,9 @@ struct SiteState {
     /// Why there is nothing to deploy, when Yoke can say more than that no site was found (a
     /// wrangler config it can't read).
     refused: Option<String>,
+    /// With a Worker project whose static site alone is published (the relay can't host its
+    /// Worker): its wrangler config's file name.
+    without_worker: Option<String>,
     live: Option<String>,
     skipped: Vec<String>,
     /// The relay's billing for the preview: its price, and whether it is paused (`pack_at`).
@@ -1852,6 +1855,7 @@ async fn site_deploy_state(
             site,
             worker,
             refused,
+            without_worker,
         } = folder
             .map(|f| {
                 site_deploy::shown(
@@ -1871,6 +1875,7 @@ async fn site_deploy_state(
             site,
             worker,
             refused,
+            without_worker,
             live: live.as_ref().and_then(|e| e.url.clone()),
             skipped: live.map(|e| e.skipped).unwrap_or_default(),
             pack,
