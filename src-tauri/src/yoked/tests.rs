@@ -651,8 +651,10 @@ fn the_node_pings_and_drops_a_silent_client() {
         offline: Duration::from_millis(700),
     };
     let n = node(d.path(), Arc::default(), t.clone());
-    let mut c = Client::connected(&n);
+    // Before connecting: the node times silence from the connect it heard, which comes earlier
+    // than any instant taken after it.
     let start = Instant::now();
+    let mut c = Client::connected(&n);
     let ping = |m: &Message| *m == Message::Ping;
     c.next(&ping);
     c.next(&ping);
