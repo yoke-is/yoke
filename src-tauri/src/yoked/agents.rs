@@ -322,21 +322,15 @@ impl Agents {
 
     /// Every agent still running; every one saved as running when the processes can't be listed.
     pub fn running(&self) -> Vec<Agent> {
-        self.running_listed().unwrap_or_else(|(saved, _)| saved)
+        only_running(self.list())
     }
 
-    /// Every agent still running, or, when this Mac's processes can't be listed, every one
-    /// saved as running and why none can be told apart.
-    pub fn running_listed(&self) -> Result<Vec<Agent>, (Vec<Agent>, &'static str)> {
-        let (agents, listed) = self.list_read();
-        let running: Vec<Agent> = agents
-            .into_iter()
-            .filter(|a| a.life == Life::Running)
-            .collect();
-        if listed {
-            Ok(running)
-        } else {
-            Err((running, UNLISTED))
+    /// Every agent still running, or why none can be told running when this Mac's processes
+    /// can't be listed.
+    pub fn running_listed(&self) -> Result<Vec<Agent>, &'static str> {
+        match self.list_read() {
+            (agents, true) => Ok(only_running(agents)),
+            (_, false) => Err(UNLISTED),
         }
     }
 
@@ -412,6 +406,13 @@ impl Agents {
         }
         self.save()
     }
+}
+
+fn only_running(agents: Vec<Agent>) -> Vec<Agent> {
+    agents
+        .into_iter()
+        .filter(|a| a.life == Life::Running)
+        .collect()
 }
 
 impl Agent {

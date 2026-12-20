@@ -2382,8 +2382,12 @@ fn global_stop_fails_and_ends_no_agent_when_the_processes_cant_be_listed() {
     let mut c = Client::connected(&n);
     let r = body(&c.ask("s1", "stop", json!({})));
     assert_eq!(r["ok"], false, "{r:?}");
-    let why = r["error"].as_str().unwrap_or_default();
-    assert!(why.contains("couldn't be listed"), "{r:?}");
+    // It says the kitchens stopped and the agents didn't.
+    assert_eq!(
+        r["error"].as_str().unwrap_or_default(),
+        format!("Stopped 1 swarms. {}", super::agents::UNLISTED),
+        "{r:?}"
+    );
     assert!(
         super::tree::running(pid),
         "an agent was ended on a failed listing"

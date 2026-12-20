@@ -155,7 +155,7 @@ pub fn run(
             // Without a listing no agent can be told running or ended, so none is stopped.
             let (running, unlisted) = match shared.lock().agents.running_listed() {
                 Ok(running) => (running, None),
-                Err((_, why)) => (Vec::new(), Some(why)),
+                Err(why) => (Vec::new(), Some(why)),
             };
             // one-shot: one scoped thread per agent, all joined before the scope ends.
             let left: Vec<String> = std::thread::scope(|scope| {
