@@ -3746,18 +3746,18 @@ esac
             // for it; `status` always fails, so the start receipt names no engine.
             let body = format!(
                 r#"#!/bin/sh
-    id=''
-    if [ "$1" = --kitchen-id ]; then id="$2"; shift 2; fi
-    printf '%s %s\n' "$1" "$id" >> {log}
-    case "$1" in
-    ls) printf '{{"kitchens":[%s' {other}
-       if [ -f {engine} ]; then printf ',%s' {new_off}; fi
-       printf ']}}\n' ;;
-    open) {open} ;;
-    status) exit 44 ;;
-    suspend) [ "$id" = new ] && rm -f {engine} ;;
-    esac
-    "#,
+id=''
+if [ "$1" = --kitchen-id ]; then id="$2"; shift 2; fi
+printf '%s %s\n' "$1" "$id" >> {log}
+case "$1" in
+ls) printf '{{"kitchens":[%s' {other}
+   if [ -f {engine} ]; then printf ',%s' {new_off}; fi
+   printf ']}}\n' ;;
+open) {open} ;;
+status) exit 44 ;;
+suspend) [ "$id" = new ] && rm -f {engine} ;;
+esac
+"#,
                 open = if makes {
                     format!("touch {}", path("engine.started"))
                 } else {
