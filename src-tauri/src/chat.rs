@@ -2092,7 +2092,7 @@ impl Threads {
                         let brief = crate::storage::brief(bridge.store(), project)
                             .map_err(|e| e.to_string())?;
                         let server = memory::server_of(bridge.store().dir(), &project.id, &brief)?;
-                        crate::project_tasks::remember(&server, id, agent, key, text)
+                        crate::project_tasks::remember(&server, id, Some(agent), key, text)
                     };
                     match self.agent_memory(thread, &project.id, &post, &known, &save) {
                         Ok(()) => files.push(post.file),

@@ -1,0 +1,143 @@
+//! The Board's own writes to a project that moved to its server. bd there refuses writes, so each
+//! goes to the server, and the bd copy catches up on the mirror's next pass (`bd_mirror`). Each ask
+//! carries a request id (`Project::ask`), so one whose answer was lost runs once when sent again.
+
+use super::{Refusal, Server};
+use crate::beads::Write;
+use serde_json::{json, Value};
+
+/// How many times a change worked out from what the task held is tried when someone else changed
+/// the task first.
+const TRIES: usize = 3;
+
+pub fn priority(server: &dyn Server, id: &str, priority: u8) -> Result<(), String> {
+    patch(server, id, json!({ "priority": priority }))
+}
+
+/// Applies `w`, as `beads::write` would to bd, to task `id`. `w` was checked by then.
+pub fn write(server: &dyn Server, id: &str, w: &Write) -> Result<(), String> {
+    match w {
+        Write::Title { title } => patch(server, id, json!({ "title": title.trim() })),
+        Write::Comment { text } => server
+            .ask(
+                "POST",
+                &format!("{}/comments", path(id)),
+                Some(json!({ "text": text.trim() })),
+            )
+            .map(drop)
+            .map_err(words),
+        Write::Status { status } if status == "blocked" => {
+            patch(server, id, json!({ "status": status }))
+        }
+        // Any other status settles whatever the task asked of a person, as bd's writes do.
+        Write::Status { status } => change(server, id, |task| {
+            let mut body = json!({ "status": status });
+            let labels = labels(task);
+            if labels.iter().any(|l| l == "needs-you") {
+                body["labels"] = json!(labels
+                    .into_iter()
+                    .filter(|l| l != "needs-you")
+                    .collect::<Vec<_>>());
+            }
+            Some(body)
+        }),
+        Write::Label { label } => change(server, id, |task| {
+            let mut labels = labels(task);
+            if labels.contains(label) {
+                return None;
+            }
+            labels.push(label.clone());
+            Some(json!({ "labels": labels }))
+        }),
+        Write::Rank { rank } => change(server, id, |task| {
+            let mut metadata = task["metadata"].as_object().cloned().unwrap_or_default();
+            match rank {
+                Some(n) => {
+                    metadata.insert("rank".into(), json!(n));
+                }
+                None => {
+                    metadata.remove("rank")?;
+                }
+            }
+            Some(json!({ "metadata": metadata }))
+        }),
+        Write::Assignee { assignee } => patch(
+            server,
+            id,
+            json!({ "assignee": Some(assignee.trim()).filter(|a| !a.is_empty()) }),
+        ),
+    }
+}
+
+/// The project's memories as bd would print them (`bd memories --json`): key to text.
+pub fn memories(server: &dyn Server) -> Result<String, String> {
+    let saved = server.ask("GET", "/memories", None).map_err(words)?;
+    let map: serde_json::Map<String, Value> = saved["memories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some((m["key"].as_str()?.to_string(), m["text"].clone())))
+        .collect();
+    Ok(Value::Object(map).to_string())
+}
+
+/// Saves `text` under `key`, or forgets the memory under `key` when `text` is none, as the person
+/// signed in.
+pub fn remember(server: &dyn Server, key: &str, text: Option<&str>) -> Result<(), String> {
+    super::remember(server, &crate::store::new_id(), None, key, text)
+}
+
+fn path(id: &str) -> String {
+    format!("/tasks/{id}")
+}
+
+fn patch(server: &dyn Server, id: &str, body: Value) -> Result<(), String> {
+    server
+        .ask("PATCH", &path(id), Some(body))
+        .map(drop)
+        .map_err(words)
+}
+
+/// Changes task `id` as `next` works it out from the task as the server holds it, only while that
+/// is still its newest change, so a label someone adds meanwhile isn't lost. `next` answers none
+/// when there is nothing to change.
+fn change(
+    server: &dyn Server,
+    id: &str,
+    next: impl Fn(&Value) -> Option<Value>,
+) -> Result<(), String> {
+    for _ in 0..TRIES {
+        let task = server.ask("GET", &path(id), None).map_err(words)?["task"].take();
+        let Some(mut body) = next(&task) else {
+            return Ok(());
+        };
+        body["if_seq"] = task["seq"].clone();
+        match server.ask("PATCH", &path(id), Some(body)) {
+            Err(r) if r.code.as_deref() == Some("changed") => continue,
+            done => return done.map(drop).map_err(words),
+        }
+    }
+    Err("Someone else kept changing this task at the same time. Try again in a moment.".into())
+}
+
+fn labels(task: &Value) -> Vec<String> {
+    task["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l.as_str().map(str::to_string))
+        .collect()
+}
+
+/// What to tell the person about a write the server didn't take.
+fn words(r: Refusal) -> String {
+    match r.code.as_deref() {
+        Some("tasks_not_here") => "This project's tasks aren't on its server yet.".into(),
+        Some("viewer") => "Viewers can't change this project's tasks.".into(),
+        Some("no_task") => "The project server has no such task.".into(),
+        Some(code) if code.starts_with("bad_") => {
+            "The project server can't take that change.".into()
+        }
+        _ => r.why,
+    }
+}
