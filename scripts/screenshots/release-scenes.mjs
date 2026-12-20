@@ -1484,13 +1484,13 @@ export const SCENES = {
     alt: 'The Board filtered to high-risk tasks, with the choice shown as a purple pill on its filter button',
     steps: [
       { text: 'Filter by size, priority or risk.', at: '.board-filters button[name="filter-size"]' },
-      { text: 'Each choice shows on its button. Press × to drop it.', at: '.board-filter[data-filter="risk"]' },
+      { text: 'Each choice shows on its button. Press × to drop it.', at: '.filter-menu-wrap[data-filter="risk"]' },
     ],
     run: async ({ page }) => {
       await view(page, 'board');
       await page.locator('.board-filters button[name="filter-risk"]').click();
       await page.locator('.board-filter-menu .filter-item[data-value="high"]').click();
-      await page.locator('.board-filter[data-filter="risk"] .facet-clear').waitFor();
+      await page.locator('.filter-menu-wrap[data-filter="risk"] .facet-clear').waitFor();
       return { selector: '.window', pad: 0 };
     },
   },

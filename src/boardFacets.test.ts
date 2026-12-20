@@ -55,7 +55,7 @@ describe("Board filters for size, priority and risk", () => {
     // The choice stays for this project on this Mac.
     expect(JSON.parse(localStorage.getItem("yoke.board.facets.facets")!)).toEqual({ size: "S", priority: null, risk: "low" });
 
-    filters().querySelector<HTMLButtonElement>('.board-filter[data-filter="risk"] .facet-clear')!.click();
+    filters().querySelector<HTMLButtonElement>('.filter-menu-wrap[data-filter="risk"] .facet-clear')!.click();
     expect(cards(el)).toEqual(["small-p1", "small-p3", "waits"]);
     filters().querySelector<HTMLButtonElement>("button.clear")!.click();
     expect(cards(el)).toEqual(["medium-p2", "small-p1", "small-p3", "waits"]);
@@ -73,7 +73,7 @@ describe("Board filters for size, priority and risk", () => {
     button("size").click();
     expect(menus()).toEqual(["Size"]);
     expect(button("size").getAttribute("aria-expanded")).toBe("true");
-    expect([...filters().querySelectorAll(".filter-item")].map((i) => `${i.textContent}:${i.getAttribute("aria-checked")}`)).toEqual(["Any:true", "XS:false", "S:false", "M:false", "L:false", "XL:false"]);
+    expect([...filters().querySelectorAll(".filter-item")].map((i) => `${i.textContent}:${i.getAttribute("aria-pressed")}`)).toEqual(["Any:true", "XS:false", "S:false", "M:false", "L:false", "XL:false"]);
     filters().querySelector<HTMLButtonElement>('.filter-item[data-value="M"]')!.click();
     expect(menus()).toEqual([]);
     expect(document.activeElement).toBe(button("size"));

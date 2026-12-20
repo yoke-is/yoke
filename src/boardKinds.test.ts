@@ -47,7 +47,7 @@ describe("the Board's Epics and Tasks checkboxes", () => {
   const ids = (el: HTMLElement) => [...lane(el).querySelectorAll<HTMLElement>(".card")].map((c) => c.dataset.beadId);
   const box = (_el: HTMLElement, kind: string) => {
     const item = showItem(room.id, kind);
-    return { checked: item.getAttribute("aria-checked") === "true", disabled: item.disabled };
+    return { checked: item.getAttribute("aria-pressed") === "true", disabled: item.disabled };
   };
   const draw = async () => {
     const el = boardView(room, vi.fn(async () => [epic, kid, loose]) as never, true);

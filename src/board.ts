@@ -244,6 +244,16 @@ class Board {
   private readonly closeFilters = (ev: Event) => {
     if (this.filterOpen && !this.filtersEl.contains(ev.target as Node)) this.openFilter(null);
   };
+  /** Escape closes an open filter menu wherever the focus is; from inside it, focus goes back to its button. */
+  private readonly escapeFilters = (ev: KeyboardEvent) => {
+    if (!this.filterOpen || ev.key !== "Escape") return;
+    const inside = this.filtersEl.contains(ev.target as Node);
+    if (inside) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
+    this.openFilter(null, inside ? `filter-${this.filterOpen}` : undefined);
+  };
   /** Task id → its newest comment's time, which `updated_at` doesn't count (host only). */
   private lastComments = new Map<string, string>();
   /** The list version whose comment times were read, and whether a read runs or is owed. */
@@ -400,12 +410,11 @@ class Board {
       if (this.rankMenu && !(ev.target as Element).closest?.(".rank-menu, .rank")) this.closeMenu();
     }, true);
     document.addEventListener("click", this.closeFilters, true);
-    this.filtersEl.addEventListener("keydown", (ev) => {
-      if (!this.filterOpen || ev.key !== "Escape") return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      const name = this.filterOpen;
-      this.openFilter(null, `filter-${name}`);
+    document.addEventListener("keydown", this.escapeFilters, true);
+    // Tabbing out of an open menu closes it; a redraw that drops the focused item names no new target.
+    this.filtersEl.addEventListener("focusout", (ev) => {
+      const to = ev.relatedTarget as Node | null;
+      if (this.filterOpen && to && !this.filtersEl.contains(to)) this.openFilter(null);
     });
     this.el.addEventListener("keydown", (ev) => {
       if (!(this.menu || this.rankMenu) || ev.key !== "Escape") return;
@@ -436,6 +445,7 @@ class Board {
   stop() {
     this.stopped = true;
     document.removeEventListener("click", this.closeFilters, true);
+    document.removeEventListener("keydown", this.escapeFilters, true);
     this.filtersEl.remove();
     stopTaskPanelResize(this.el);
     this.stopPillOverflow();
@@ -1704,9 +1714,18 @@ class Board {
    *  each a button whose menu picks it. None is open until pressed. */
   private drawFilters() {
     const active = document.activeElement;
-    const focusKey = active instanceof HTMLElement && this.filtersEl.contains(active) ? active.dataset.filterKey : undefined;
+    const inside = active instanceof HTMLElement && this.filtersEl.contains(active);
+    const focusKey = inside ? active.dataset.filterKey : undefined;
+    // A poll redraws the filters too: what is half typed in the custom amount stays, with the focus.
+    const typing = inside && active instanceof HTMLInputElement && active.name ? { name: active.name, value: active.value } : null;
     this.filtersEl.replaceChildren(...(this.presentation ? [] : this.filterButtons()));
-    if (focusKey) this.filtersEl.querySelector<HTMLElement>(`[data-filter-key="${focusKey}"]`)?.focus({ preventScroll: true });
+    if (typing) {
+      const again = this.filtersEl.querySelector<HTMLInputElement>(`input[name="${typing.name}"]`);
+      if (again) {
+        again.value = typing.value;
+        again.focus({ preventScroll: true });
+      }
+    } else if (focusKey) this.filtersEl.querySelector<HTMLElement>(`[data-filter-key="${focusKey}"]`)?.focus({ preventScroll: true });
   }
 
   private openFilter(name: string | null, focus?: string) {
@@ -1720,7 +1739,7 @@ class Board {
     const open = this.filterOpen === name;
     const b = h("button", {
       type: "button", class: "filter-btn", name: `filter-${name}`, "data-filter-key": `filter-${name}`,
-      "aria-haspopup": "menu", "aria-expanded": String(open), ...(shown !== null ? { "data-chosen": "" } : {}),
+      "aria-expanded": String(open), ...(shown !== null ? { "data-chosen": "" } : {}),
     }, label, shown !== null ? h("span", { class: "filter-sep", "aria-hidden": "true" }, ":") : null, shown, icon(ChevronDown, 12));
     b.addEventListener("click", () => this.openFilter(open ? null : name, open ? undefined : items[0]?.dataset.filterKey));
     const x = clear ? h("button", { type: "button", class: "facet-clear", "data-filter-key": `clear-${name}`, "aria-label": `Remove the ${label.toLowerCase()} filter`, title: `Remove the ${label.toLowerCase()} filter` }, icon(X, 12)) : null;
@@ -1729,15 +1748,14 @@ class Board {
       clear!();
       this.filtersEl.querySelector<HTMLElement>(`[name="filter-${name}"]`)?.focus({ preventScroll: true });
     });
-    const menu = open ? h("div", { class: "board-filter-menu", role: "menu", "aria-label": label }, ...items) : null;
-    return h("span", { class: "board-filter", "data-filter": name }, b, x, menu);
+    const menu = open ? h("div", { class: "board-filter-menu", role: "group", "aria-label": label }, ...items) : null;
+    return h("span", { class: "filter-menu-wrap", "data-filter": name }, b, x, menu);
   }
 
   /** A menu entry: a choice (radio) closes the menu once picked; a box (checkbox) keeps it open. */
   private filterItem(menu: string, value: string, text: Node | string, checked: boolean, pick: () => void, kind: "radio" | "checkbox" = "radio", disabled = false): HTMLElement {
     const i = h("button", {
-      type: "button", class: "filter-item", role: kind === "radio" ? "menuitemradio" : "menuitemcheckbox",
-      "aria-checked": String(checked), "data-value": value, "data-filter-key": `${menu}:${value}`, ...(disabled ? { disabled: "" } : {}),
+      type: "button", class: "filter-item", "aria-pressed": String(checked), "data-value": value, "data-filter-key": `${menu}:${value}`, ...(disabled ? { disabled: "" } : {}),
     }, h("span", { class: "filter-check", "aria-hidden": "true" }, checked ? icon(Check, 13) : null), text);
     i.addEventListener("click", () => {
       if (kind === "radio") this.filterOpen = null;

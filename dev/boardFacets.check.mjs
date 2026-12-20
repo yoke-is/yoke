@@ -39,7 +39,7 @@ try {
   assert.equal(await page.locator('.board-view .board-main').evaluate((m) => m.previousElementSibling?.className ?? null), null, 'no filter row over the lanes');
   await choose('risk', 'medium');
   const kept = await page.locator('.lanes .card[data-bead]').count();
-  const inFilter = await look('.board-filter[data-filter="risk"] .risk-pill');
+  const inFilter = await look('.filter-menu-wrap[data-filter="risk"] .risk-pill');
   console.log({ all, kept, inFilter });
   assert(kept < all, 'the risk filter narrows the lanes');
   assert.deepEqual(inFilter, onCard, 'the Risk filter shows the same pill as the card');
