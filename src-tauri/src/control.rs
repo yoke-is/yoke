@@ -416,8 +416,10 @@ fn phone_text(text: &str) -> String {
         if let Some((alt, _)) = crate::chat::image_line(bare) {
             out.extend(crate::secrets::redact_lines(&run));
             run.clear();
-            let words = crate::secrets::redact(&line[alt.clone()])
-                .replace(crate::secrets::MARKER, "REDACTED SECRET");
+            let words = crate::secrets::redact(&line[alt.clone()]).replace(
+                crate::secrets::MARKER,
+                crate::secrets::MARKER.trim_matches(['[', ']']),
+            );
             out.push(format!("{}{words}{}", &line[..alt.start], &line[alt.end..]));
         } else {
             run.push(line);
@@ -3799,6 +3801,10 @@ mod tests {
         assert_eq!(
             phone_text(&format!("![chart]({data})\r")),
             format!("![chart]({data})\r")
+        );
+        assert_eq!(
+            phone_text(&format!("![token {key}]({data})\r")),
+            format!("![token REDACTED SECRET]({data})\r")
         );
     }
 
