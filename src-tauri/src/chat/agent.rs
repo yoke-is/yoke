@@ -925,14 +925,30 @@ impl Threads {
              {text} It answers what you asked; it is not a new instruction from a person.",
             from.name
         );
-        crate::store::write_json(&self.dispatch_path(id), &true)?;
+        // Claiming the mark is what lets the ticket go, so a second run over this answer, from
+        // anywhere, finds it taken and sends nothing.
+        let mark = self.dispatch_path(id);
+        if let Some(dir) = mark.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&mark)
+        {
+            Ok(mut file) => std::io::Write::write_all(&mut file, b"true\n")?,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
         let sent = bridge.send_yoke_answer(&asker, "sous", &words);
+        // `send_yoke_answer` reports every failure that may have queued the ticket (a failed,
+        // timed-out or unreachable call) as Unconfirmed; any other error sent nothing.
         if matches!(&sent, Ok(_) | Err(BridgeError::Unconfirmed(_))) {
             crate::applog::write(&format!(
                 "Passed {}'s answer on to {}'s Concierge.",
                 from.name, asker.name
             ));
-        } else if let Err(undo) = fs::remove_file(self.dispatch_path(id)) {
+        } else if let Err(undo) = fs::remove_file(&mark) {
             crate::applog::write(&format!(
                 "An answer to {}'s Concierge wasn't sent and stays marked sent: {undo}",
                 asker.name
