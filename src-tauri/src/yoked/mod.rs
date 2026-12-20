@@ -381,20 +381,33 @@ fn start_agent(shared: &Arc<Shared>, id: &str, params: &Map<String, Value>) -> (
         let why = if late { server::STOPPED } else { CANCELLED };
         return (State::Failed, why.into());
     }
+    // Its tools answer the same, asked on its connection or over its own stdin and stdout.
+    let served = agents::Served::new(agent.clone(), Arc::new(NodeTools(shared.clone())));
     // An agent already gone fails this write; its exit is recorded below all the same.
     if let Ok(live) = Live::open(Session::new(adapter.protocol(&want)), sp.stdin.clone()) {
+        let live = Arc::new(live);
         let _ = live.send(&start.prompt);
         let (sh, who, stdin, stdout) = (shared.clone(), agent.clone(), sp.stdin, sp.stdout);
+        let served = served.clone();
         // one-shot: reads one agent's output until its last process closes it.
         std::thread::spawn(move || {
-            let _ = live.pump(stdout, |event| heard(&sh, &who, &stdin, event));
+            let _ = live.pump(stdout, |event| match event {
+                Event::Call { id, tool, args } => {
+                    let (to, call) = (live.clone(), id.clone());
+                    let later = move |m: Message| {
+                        let _ = to.answer(&call, agents::as_tool_result(&m));
+                    };
+                    if let Some(m) = served.handle(id.clone(), tool, args, later) {
+                        let _ = live.answer(&id, agents::as_tool_result(&m));
+                    }
+                }
+                event => heard(&sh, &who, &stdin, event),
+            });
         });
     }
-    let sh = shared.clone();
     let conn = sp.conn;
-    let who = agent.clone();
     // one-shot: serves one agent's connection until the agent closes it.
-    std::thread::spawn(move || agents::serve_agent(conn, who, Arc::new(NodeTools(sh))));
+    std::thread::spawn(move || agents::serve_agent(conn, served));
     let sh = shared.clone();
     let id2 = id.to_string();
     // one-shot: waits for one agent's exit.
@@ -422,7 +435,12 @@ fn heard(shared: &Shared, a: &Agent, stdin: &agents::Stdin, event: Event) {
             ("agent.broken", json!({"text": why}))
         }
         Event::Refused(what) => ("agent.refused", json!({"text": what})),
-        Event::Session(_) | Event::Ready | Event::TurnStarted | Event::Text(_) => return,
+        // A tool call is answered where it is read, not logged.
+        Event::Session(_)
+        | Event::Ready
+        | Event::TurnStarted
+        | Event::Text(_)
+        | Event::Call { .. } => return,
     };
     body["text"] = crate::secrets::redact(body["text"].as_str().unwrap_or_default()).into();
     body["kind"] = kind.into();

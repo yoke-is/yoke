@@ -32,6 +32,32 @@ pub const AGENT_FD: i32 = 3;
 pub const AGENT_TOOLS: &[&str] = &["whoami", "report"];
 /// What a Concierge may ask besides: starting an agent in its own project, within its autonomy.
 pub const CONCIERGE_TOOLS: &[&str] = &["start_agent"];
+
+const WHOAMI: adapters::Tool = adapters::Tool {
+    name: "whoami",
+    description: "Which agent you are on this Mac's Yoke node: your id, name and project.",
+    input: r#"{"type":"object","properties":{}}"#,
+};
+const REPORT: adapters::Tool = adapters::Tool {
+    name: "report",
+    description: "Tell the people on this project something, in Yoke's log of your work.",
+    input: r#"{"type":"object","properties":{"text":{"type":"string","description":"What to tell them."}},"required":["text"]}"#,
+};
+const START_AGENT: adapters::Tool = adapters::Tool {
+    name: "start_agent",
+    description:
+        "Start an agent in your own project and folder, within your autonomy and this Mac's budget.",
+    input: r#"{"type":"object","properties":{"name":{"type":"string","description":"The new agent's name."},"prompt":{"type":"string","description":"What it is to do first."}},"required":["name","prompt"]}"#,
+};
+
+/// The tools an agent in `role` is offered over its own stdin and stdout: those its per-agent
+/// connection answers ([`AGENT_TOOLS`], and [`CONCIERGE_TOOLS`] for a Concierge).
+pub fn tools_for(role: Role) -> &'static [adapters::Tool] {
+    match role {
+        Role::Agent => &[WHOAMI, REPORT],
+        Role::Concierge => &[WHOAMI, REPORT, START_AGENT],
+    }
+}
 /// The most of an agent's stderr kept in its `output.log`; the rest is read and dropped.
 pub const OUTPUT_MAX: u64 = 8 * 1024 * 1024;
 /// The most text one report carries into the node's log.
@@ -222,6 +248,7 @@ impl Start {
             effort: self.effort.as_deref(),
             resume: None,
             access: access(self.autonomy),
+            tools: tools_for(self.role),
         }
     }
 }
@@ -613,21 +640,102 @@ pub fn answer(
 /// Starts one agent's connection may have under way at once; each runs on a thread of its own.
 pub const STARTS_AT_ONCE: usize = 2;
 
-/// Serve `agent`'s per-agent connection until the agent closes it. A start, which checks the
-/// runtime's sign-in first, is answered on a thread of its own, so the connection goes on
-/// answering meanwhile.
-pub fn serve_agent(conn: UnixStream, agent: Agent, tools: Arc<dyn Tools + Send + Sync>) {
+/// One agent's requests, from its per-agent connection or over its own stdin and stdout: each
+/// answered as that agent, with its starts and reports counted across both.
+pub struct Served {
+    agent: Arc<Agent>,
+    tools: Arc<dyn Tools + Send + Sync>,
+    starting: Arc<std::sync::atomic::AtomicUsize>,
+    reported: Mutex<usize>,
+}
+
+impl Served {
+    pub fn new(agent: Agent, tools: Arc<dyn Tools + Send + Sync>) -> Arc<Served> {
+        Arc::new(Served {
+            agent: Arc::new(agent),
+            tools,
+            starting: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            reported: Mutex::new(0),
+        })
+    }
+
+    /// Answer request `id`. A start, which checks the runtime's sign-in first, is answered on a
+    /// thread of its own through `later`, so the agent's other requests go on meanwhile; anything
+    /// else is answered here.
+    pub fn handle(
+        &self,
+        id: String,
+        method: String,
+        params: Map<String, Value>,
+        later: impl FnOnce(Message) + Send + 'static,
+    ) -> Option<Message> {
+        if method == "start_agent" {
+            use std::sync::atomic::Ordering;
+            if self.starting.fetch_add(1, Ordering::SeqCst) >= STARTS_AT_ONCE {
+                self.starting.fetch_sub(1, Ordering::SeqCst);
+                return Some(Message::error(
+                    &id,
+                    "The Concierge is already starting agents; ask again once one has started.",
+                ));
+            }
+            let (agent, tools, starting) = (
+                self.agent.clone(),
+                self.tools.clone(),
+                self.starting.clone(),
+            );
+            // one-shot: answers one start, then ends.
+            std::thread::spawn(move || {
+                let reply = {
+                    let _under_way = UnderWay(starting);
+                    answer(&agent, &id, &method, &params, tools.as_ref())
+                };
+                later(reply);
+            });
+            return None;
+        }
+        let text = params
+            .get("text")
+            .and_then(Value::as_str)
+            .map_or(0, str::len)
+            + REPORT_OVERHEAD;
+        let mut reported = self.reported.lock().unwrap_or_else(|e| e.into_inner());
+        if method == "report" && *reported + text > REPORTS_MAX {
+            return Some(Message::error(
+                &id,
+                "This agent has reported all the node keeps of it.",
+            ));
+        }
+        let reply = answer(&self.agent, &id, &method, &params, self.tools.as_ref());
+        if method == "report" && matches!(reply, Message::Response { ok: true, .. }) {
+            *reported += text;
+        }
+        Some(reply)
+    }
+}
+
+/// A node answer as a tool's: its result as JSON text, or its error.
+pub fn as_tool_result(reply: &Message) -> Result<String, String> {
+    match reply {
+        Message::Response { ok: true, body, .. } => Ok(Value::Object(body.clone()).to_string()),
+        Message::Response { body, .. } => Err(body
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("It failed.")
+            .to_string()),
+        _ => Err("It failed.".into()),
+    }
+}
+
+/// Serve `agent`'s per-agent connection until the agent closes it.
+pub fn serve_agent(conn: UnixStream, served: Arc<Served>) {
     let Ok(out) = conn.try_clone() else {
         return;
     };
     let _ = conn.set_read_timeout(None);
     let _ = out.set_write_timeout(Some(contract::OFFLINE_AFTER));
     let out = Arc::new(Mutex::new(out));
-    let starting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let agent = Arc::new(agent);
     let mut reader = BufReader::new(conn);
     let mut line = String::new();
-    let mut reported = 0;
     loop {
         line.clear();
         // A line over the limit is never read whole: the connection ends at its first byte past.
@@ -641,42 +749,13 @@ pub fn serve_agent(conn: UnixStream, agent: Agent, tools: Arc<dyn Tools + Send +
             Ok(_) => {}
         }
         let reply = match Message::parse(line.trim()) {
-            Ok(Message::Request { id, method, params }) if method == "start_agent" => {
-                use std::sync::atomic::Ordering;
-                if starting.fetch_add(1, Ordering::SeqCst) >= STARTS_AT_ONCE {
-                    starting.fetch_sub(1, Ordering::SeqCst);
-                    Message::error(
-                        &id,
-                        "The Concierge is already starting agents; ask again once one has started.",
-                    )
-                } else {
-                    let (agent, tools, out, starting) =
-                        (agent.clone(), tools.clone(), out.clone(), starting.clone());
-                    // one-shot: answers one start, then ends.
-                    std::thread::spawn(move || {
-                        let reply = {
-                            let _under_way = UnderWay(starting);
-                            answer(&agent, &id, &method, &params, tools.as_ref())
-                        };
-                        let _ = send(&out, &reply);
-                    });
-                    continue;
-                }
-            }
             Ok(Message::Request { id, method, params }) => {
-                let text = params
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .map_or(0, str::len)
-                    + REPORT_OVERHEAD;
-                if method == "report" && reported + text > REPORTS_MAX {
-                    Message::error(&id, "This agent has reported all the node keeps of it.")
-                } else {
-                    let reply = answer(&agent, &id, &method, &params, tools.as_ref());
-                    if method == "report" && matches!(reply, Message::Response { ok: true, .. }) {
-                        reported += text;
-                    }
-                    reply
+                let later = out.clone();
+                match served.handle(id, method, params, move |m| {
+                    let _ = send(&later, &m);
+                }) {
+                    Some(reply) => reply,
+                    None => continue,
                 }
             }
             Ok(_) => continue,

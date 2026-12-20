@@ -78,7 +78,7 @@ What this unlocks:
 - The node starts and stops agents itself: Claude Code first, then Codex.
 - **Adapters:** the code that drives each vendor's agent becomes a shared library in Kitchen, which is open source. Kitchen and the node both use it, if the Kitchen maintainers agree. If they don't, Yoke copies the adapters and owns the copy. Pushing to the Kitchen repo needs DROdio's yes.
 - A daily check runs the adapters against new Claude Code and Codex versions.
-- **Per-agent connection:** each agent gets its own connection from the node at spawn, limited to its own tools in its own project. Identity comes from the connection, not a token, and there's no socket path other agents can find.
+- **Per-agent connection:** each agent gets its own connection from the node at spawn, limited to its own tools in its own project. Identity comes from the connection, not a token, and there's no socket path other agents can find. Claude Code's own tools can't use an inherited descriptor (its Bash tool and the MCP servers it starts get none), so for it the same tools go over the agent's stdin and stdout, which the node also holds from spawn: Claude Code hosts them as an in-process tool server in its stream-json protocol.
 - **Nothing acts as the user:** the node has no endpoint that acts as the person, such as approving, inviting or changing licenses.
 - **Autonomy:** the Concierge starts agents and assigns work only within the autonomy level the person chose, enforced in code.
 - **Codex:** use a permission profile wherever an agent should see one folder only, because Codex's read-only mode can read the whole home folder.

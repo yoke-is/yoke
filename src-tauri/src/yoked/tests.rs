@@ -948,6 +948,98 @@ done
 echo ended > ended.txt
 "#;
 
+/// A stand-in Claude Code that, in its turn, calls the node's whoami and report tools over its
+/// own stdout, as Claude Code asks an in-process tool server, and records each answer.
+const TOOL_CLAUDE: &str = r#"#!/bin/sh
+[ "$1" = auth ] && { echo '{"loggedIn": true}'; exit 0; }
+call() {
+  printf '{"type":"control_request","request_id":"%s","request":{"subtype":"mcp_message","server_name":"yoke","message":{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":{"name":"%s","arguments":%s}}}}\n' "$1" "$2" "$3" "$4"
+}
+while read -r line; do
+  printf '%s\n' "$line" >> in.txt
+  case "$line" in
+    *'"request_id":"c1"'*) printf '%s\n' "$line" >> tools.txt; call c2 2 report '{"text":"hello over stdio"}' ;;
+    *'"request_id":"c2"'*)
+      printf '%s\n' "$line" >> tools.txt
+      echo '{"type":"assistant","message":{"content":[{"type":"text","text":"reported"}]}}'
+      echo '{"type":"result","subtype":"success","is_error":false,"result":"done"}' ;;
+    *control_request*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"open"}}' ;;
+    *'"type":"user"'*)
+      echo '{"type":"system","subtype":"init","session_id":"s1"}'
+      call c1 1 whoami '{}' ;;
+  esac
+done
+echo ended > ended.txt
+"#;
+
+#[test]
+fn a_claude_code_agent_asks_the_nodes_tools_over_its_own_stdin_and_stdout() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.join("claude"), TOOL_CLAUDE).unwrap();
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    let n = node(
+        home.path(),
+        Arc::new(StandInKitchen::default()),
+        Timing::default(),
+    );
+    let _end = EndAgents(n.shared.clone());
+    let mut c = Client::connected(&n);
+    let work = home.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let r = c.ask(
+        "t1",
+        "agent.start",
+        json!({"name": "Atlas", "project": "p1", "folder": work, "prompt": "work", "runtime": "claude",
+               "autonomy": "teammate"}),
+    );
+    assert_eq!(body(&r)["ok"], true, "{r:?}");
+    assert_eq!(file_when_written(&work.join("ended.txt")), "ended\n");
+    let sent = fs::read_to_string(work.join("in.txt")).unwrap();
+    let opened: Value = serde_json::from_str(sent.lines().next().unwrap()).unwrap();
+    assert_eq!(
+        opened["request"]["sdkMcpServers"],
+        json!(["yoke"]),
+        "{sent}"
+    );
+    // Each call is answered on its stdin, as the agent the node started, whatever it asks.
+    let answers: Vec<Value> = fs::read_to_string(work.join("tools.txt"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let result = |a: &Value| a["response"]["response"]["mcp_response"]["result"].clone();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    let who: Value =
+        serde_json::from_str(result(&answers[0])["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        who,
+        json!({"agent": "t1", "name": "Atlas", "project": "p1"})
+    );
+    assert_eq!(result(&answers[0])["isError"], false);
+    assert_eq!(answers[1]["response"]["response"]["mcp_response"]["id"], 2);
+    assert_eq!(result(&answers[1])["isError"], false);
+    // Its report is in the node's log, as its own.
+    let until = Instant::now() + Duration::from_secs(10);
+    let report = loop {
+        let events = n.shared.lock().events_after(0).unwrap();
+        if let Some(e) = events
+            .iter()
+            .map(body)
+            .find(|e| e["kind"] == "agent.report")
+        {
+            break e;
+        }
+        assert!(Instant::now() < until, "no report: {events:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(report["agent"], "t1");
+    assert_eq!(report["name"], "Atlas");
+    assert_eq!(report["text"], "hello over stdio");
+}
+
 #[test]
 fn the_node_drives_claude_code_and_codex_through_one_interface() {
     use std::os::unix::fs::PermissionsExt;
@@ -2696,7 +2788,7 @@ fn an_agent_line_over_the_limit_ends_its_connection_before_it_is_read_whole() {
     let t = tools.clone();
     let served =
         // one-shot: serves one test connection until it closes.
-        std::thread::spawn(move || super::agents::serve_agent(node_end, an_agent("a1"), t));
+        std::thread::spawn(move || super::agents::serve_agent(node_end, super::agents::Served::new(an_agent("a1"), t)));
     assert!(
         !wrote_all(agent_end, 64 * super::contract::MAX_LINE),
         "the node read 64 MiB of one line"
@@ -2722,7 +2814,9 @@ fn an_agents_reports_are_capped_each_and_in_all() {
     let tools = Arc::new(CountReports::default());
     let t = tools.clone();
     // one-shot: serves one test connection until it closes.
-    std::thread::spawn(move || super::agents::serve_agent(node_end, an_agent("a1"), t));
+    std::thread::spawn(move || {
+        super::agents::serve_agent(node_end, super::agents::Served::new(an_agent("a1"), t))
+    });
     let mut out = agent_end.try_clone().unwrap();
     let mut answers = BufReader::new(agent_end);
     let mut ask = |text: &str| -> Value {

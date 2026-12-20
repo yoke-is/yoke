@@ -13,7 +13,7 @@
 
 //! Claude Code, as `claude -p` with a JSON message per line each way.
 
-use super::{Access, Adapter, Event, Launch, Outcome, Protocol, Step, Want};
+use super::{Access, Adapter, Event, Launch, Outcome, Protocol, Step, Tool, Want};
 use serde_json::{json, Value};
 use std::io::{Read, Seek};
 use std::path::Path;
@@ -70,6 +70,11 @@ impl Adapter for Claude {
             "--disallowedTools".into(),
             "AskUserQuestion".into(),
         ]);
+        // The caller's own tools, which no one is there to approve each time either.
+        if !want.tools.is_empty() {
+            let names: Vec<String> = want.tools.iter().map(|t| tool_name(t.name)).collect();
+            args.extend(["--allowedTools".into(), names.join(",")]);
+        }
         match want.resume {
             Some(id) => args.extend(["--resume".into(), id.into()]),
             None => args.extend(["--session-id".into(), session_id(want.id)]),
@@ -100,19 +105,35 @@ impl Adapter for Claude {
         })
     }
 
-    fn protocol(&self, _: &Want) -> Box<dyn Protocol> {
-        Box::new(Talk::default())
+    fn protocol(&self, want: &Want) -> Box<dyn Protocol> {
+        Box::new(Talk {
+            tools: want.tools.to_vec(),
+            ..Talk::default()
+        })
     }
 }
 
 /// The request id of the `initialize` that opens the conversation.
 const OPEN: &str = "open";
 
+/// The MCP server that carries the caller's tools. Claude Code hosts it in its stream-json
+/// protocol: it asks the server over stdout (`mcp_message`) and takes the answer on stdin, as the
+/// Agent SDK's in-process tools work, so a tool needs no file, socket or process of its own.
+const SERVER: &str = "yoke";
+
+/// The name the model calls a caller's tool by.
+fn tool_name(tool: &str) -> String {
+    format!("mcp__{SERVER}__{tool}")
+}
+
 #[derive(Default)]
 struct Talk {
     session: Option<String>,
     /// This turn was told to end, so an error is how it ended, not a failure.
     interrupted: bool,
+    tools: Vec<Tool>,
+    /// Each tool call not yet answered: its control request's id, and its JSON-RPC id.
+    calls: std::collections::HashMap<String, Value>,
 }
 
 impl Talk {
@@ -140,9 +161,110 @@ impl Talk {
     }
 }
 
+impl Talk {
+    /// One message to the tool server: answered here, but for a call of one of the tools, which
+    /// the caller answers.
+    fn mcp(&mut self, v: &Value) -> (Vec<Event>, Vec<String>) {
+        let request = v["request_id"].as_str().unwrap_or_default().to_string();
+        let message = &v["request"]["message"];
+        // A notification has no id; Claude Code still waits for an answer to its control request.
+        let rpc = message.get("id").cloned().unwrap_or(json!(0));
+        let reply = |result: Result<Value, (i64, &str)>| {
+            let mut r = json!({"jsonrpc": "2.0", "id": rpc});
+            match result {
+                Ok(v) => r["result"] = v,
+                Err((code, why)) => r["error"] = json!({"code": code, "message": why}),
+            }
+            vec![mcp_response(&request, r)]
+        };
+        if v["request"]["server_name"] != SERVER {
+            return (Vec::new(), reply(Err((-32601, "no such server"))));
+        }
+        match message["method"].as_str().unwrap_or_default() {
+            "initialize" => {
+                let version = message["params"]["protocolVersion"].clone();
+                let version = if version.is_string() {
+                    version
+                } else {
+                    json!("2025-06-18")
+                };
+                let init = json!({"protocolVersion": version, "capabilities": {"tools": {}},
+                                  "serverInfo": {"name": SERVER, "version": "1"}});
+                (Vec::new(), reply(Ok(init)))
+            }
+            "tools/list" => {
+                let tools: Vec<Value> = self
+                    .tools
+                    .iter()
+                    .map(|t| {
+                        let input: Value =
+                            serde_json::from_str(t.input).unwrap_or(json!({"type": "object"}));
+                        json!({"name": t.name, "description": t.description, "inputSchema": input})
+                    })
+                    .collect();
+                (Vec::new(), reply(Ok(json!({"tools": tools}))))
+            }
+            "tools/call" => {
+                let tool = message["params"]["name"].as_str().unwrap_or_default();
+                if !self.tools.iter().any(|t| t.name == tool) {
+                    return (
+                        Vec::new(),
+                        reply(Ok(text_result(Err(format!("{tool:?} isn't a tool here."))))),
+                    );
+                }
+                let args = message["params"]["arguments"]
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                self.calls.insert(request.clone(), rpc.clone());
+                let call = Event::Call {
+                    id: request,
+                    tool: tool.into(),
+                    args,
+                };
+                (vec![call], Vec::new())
+            }
+            m if m.starts_with("notifications/") => (Vec::new(), reply(Ok(json!({})))),
+            _ => (Vec::new(), reply(Err((-32601, "method not found")))),
+        }
+    }
+}
+
+/// A tool's answer as MCP's `tools/call` result.
+fn text_result(reply: Result<String, String>) -> Value {
+    let (text, failed) = match reply {
+        Ok(t) => (t, false),
+        Err(e) => (e, true),
+    };
+    json!({"content": [{"type": "text", "text": text}], "isError": failed})
+}
+
+/// The answer to control request `request`, carrying the tool server's JSON-RPC answer.
+fn mcp_response(request: &str, rpc: Value) -> String {
+    json!({"type": "control_response", "response": {"subtype": "success", "request_id": request,
+           "response": {"mcp_response": rpc}}})
+    .to_string()
+}
+
 impl Protocol for Talk {
     fn open(&mut self) -> Vec<String> {
-        vec![control(OPEN, "initialize")]
+        if self.tools.is_empty() {
+            return vec![control(OPEN, "initialize")];
+        }
+        let open = json!({"type": "control_request", "request_id": OPEN,
+                          "request": {"subtype": "initialize", "sdkMcpServers": [SERVER]}});
+        vec![open.to_string()]
+    }
+
+    fn answer(&mut self, id: &str, reply: Result<String, String>) -> Vec<String> {
+        // Answered once: a second answer, or one to a call it never made, has nowhere to go.
+        let Some(rpc) = self.calls.remove(id) else {
+            return Vec::new();
+        };
+        vec![mcp_response(
+            id,
+            json!({"jsonrpc": "2.0", "id": rpc, "result": text_result(reply)}),
+        )]
     }
 
     fn turn(&mut self, text: &str) -> Vec<String> {
@@ -156,6 +278,10 @@ impl Protocol for Talk {
 
     fn read(&mut self, line: &str) -> Step {
         let v: Value = serde_json::from_str(line).unwrap_or_default();
+        if v["type"] == "control_request" && v["request"]["subtype"] == "mcp_message" {
+            let (events, write) = self.mcp(&v);
+            return Step { events, write };
+        }
         let events = match v["type"].as_str() {
             Some("control_response") if v["response"]["request_id"] == OPEN => {
                 match v["response"]["error"].as_str() {
@@ -272,6 +398,7 @@ mod tests {
             effort: None,
             resume: None,
             access,
+            tools: &[],
         };
         let l = Claude.launch(d.path(), &want).unwrap();
         let at = l
@@ -310,6 +437,7 @@ mod tests {
             effort: None,
             resume: None,
             access: Access::Ask,
+            tools: &[],
         };
         let l = Claude.launch(d.path(), &want).unwrap();
         assert_eq!(l.program, "claude");
@@ -422,6 +550,7 @@ mod tests {
             effort: None,
             resume: None,
             access,
+            tools: &[],
         };
         let l = Claude.launch(&home.path().join("agent"), &want).unwrap();
         let mut child = Command::new(&l.program)
@@ -460,5 +589,166 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         got.expect("no init line from claude")
+    }
+
+    const WHO: Tool = Tool {
+        name: "whoami",
+        description: "Who you are.",
+        input: r#"{"type":"object","properties":{}}"#,
+    };
+
+    fn line(v: Value) -> String {
+        v.to_string()
+    }
+
+    fn parsed(lines: &[String]) -> Vec<Value> {
+        lines
+            .iter()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_callers_tools_go_over_the_agents_own_stdin_and_stdout() {
+        let d = tempfile::tempdir().unwrap();
+        let tools = [WHO];
+        let want = Want {
+            id: "a1",
+            name: "Atlas",
+            folder: d.path(),
+            model: None,
+            effort: None,
+            resume: None,
+            access: Access::Ask,
+            tools: &tools,
+        };
+        // No one is there to approve each call, so the launch allows exactly these.
+        let l = Claude.launch(d.path(), &want).unwrap();
+        assert!(l
+            .args
+            .windows(2)
+            .any(|w| w == ["--allowedTools", "mcp__yoke__whoami"]));
+        let none = Want {
+            tools: &[],
+            ..want.clone()
+        };
+        assert!(!Claude
+            .launch(d.path(), &none)
+            .unwrap()
+            .args
+            .iter()
+            .any(|a| a == "--allowedTools"));
+
+        let mut talk = Claude.protocol(&want);
+        assert_eq!(
+            parsed(&talk.open()),
+            [json!({"type": "control_request", "request_id": "open",
+                    "request": {"subtype": "initialize", "sdkMcpServers": ["yoke"]}})]
+        );
+        // Claude Code asks the server over stdout; each answer goes back on stdin.
+        let ask = |id: &str, message: Value| {
+            line(json!({"type": "control_request", "request_id": id,
+                        "request": {"subtype": "mcp_message", "server_name": "yoke", "message": message}}))
+        };
+        let answered = |id: &str, rpc: Value| {
+            json!({"type": "control_response", "response": {"subtype": "success", "request_id": id,
+                   "response": {"mcp_response": rpc}}})
+        };
+        let init = talk.read(&ask("c1", json!({"method": "initialize", "params": {"protocolVersion": "2025-11-25"}, "jsonrpc": "2.0", "id": 0})));
+        assert!(init.events.is_empty());
+        assert_eq!(
+            parsed(&init.write),
+            [answered(
+                "c1",
+                json!({"jsonrpc": "2.0", "id": 0, "result": {"protocolVersion": "2025-11-25",
+                "capabilities": {"tools": {}}, "serverInfo": {"name": "yoke", "version": "1"}}})
+            )]
+        );
+        let note = talk.read(&ask(
+            "c2",
+            json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        ));
+        assert_eq!(
+            parsed(&note.write),
+            [answered(
+                "c2",
+                json!({"jsonrpc": "2.0", "id": 0, "result": {}})
+            )]
+        );
+        let list = talk.read(&ask(
+            "c3",
+            json!({"method": "tools/list", "jsonrpc": "2.0", "id": 1}),
+        ));
+        assert_eq!(
+            parsed(&list.write),
+            [answered(
+                "c3",
+                json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": [
+                {"name": "whoami", "description": "Who you are.", "inputSchema": {"type": "object", "properties": {}}}]}})
+            )]
+        );
+        // A call is the caller's to answer.
+        let call = talk.read(&ask("c4", json!({"method": "tools/call", "params": {"name": "whoami", "arguments": {}}, "jsonrpc": "2.0", "id": 2})));
+        assert_eq!(
+            call.events,
+            [Event::Call {
+                id: "c4".into(),
+                tool: "whoami".into(),
+                args: Default::default()
+            }]
+        );
+        assert!(call.write.is_empty());
+        assert_eq!(
+            parsed(&talk.answer("c4", Ok(r#"{"agent":"a1"}"#.into()))),
+            [answered(
+                "c4",
+                json!({"jsonrpc": "2.0", "id": 2, "result": {
+                "content": [{"type": "text", "text": "{\"agent\":\"a1\"}"}], "isError": false}})
+            )]
+        );
+        // Answered once.
+        assert!(talk.answer("c4", Ok("again".into())).is_empty());
+        // A tool it wasn't offered is refused here, without the caller.
+        let other = talk.read(&ask("c5", json!({"method": "tools/call", "params": {"name": "rm", "arguments": {}}, "jsonrpc": "2.0", "id": 3})));
+        assert!(other.events.is_empty());
+        assert_eq!(
+            parsed(&other.write),
+            [answered(
+                "c5",
+                json!({"jsonrpc": "2.0", "id": 3, "result": {
+                "content": [{"type": "text", "text": "\"rm\" isn't a tool here."}], "isError": true}})
+            )]
+        );
+        // A failed call says why.
+        talk.read(&ask("c6", json!({"method": "tools/call", "params": {"name": "whoami", "arguments": {}}, "jsonrpc": "2.0", "id": 4})));
+        assert_eq!(
+            parsed(&talk.answer("c6", Err("no".into()))),
+            [answered(
+                "c6",
+                json!({"jsonrpc": "2.0", "id": 4, "result": {
+                "content": [{"type": "text", "text": "no"}], "isError": true}})
+            )]
+        );
+    }
+
+    #[test]
+    fn an_agent_offered_no_tools_opens_as_before() {
+        let d = tempfile::tempdir().unwrap();
+        let want = Want {
+            id: "a1",
+            name: "Atlas",
+            folder: d.path(),
+            model: None,
+            effort: None,
+            resume: None,
+            access: Access::Ask,
+            tools: &[],
+        };
+        assert_eq!(
+            parsed(&Claude.protocol(&want).open()),
+            [
+                json!({"type": "control_request", "request_id": "open", "request": {"subtype": "initialize"}})
+            ]
+        );
     }
 }
