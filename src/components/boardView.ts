@@ -133,6 +133,8 @@ export function syncButton(p: Project) {
 const copies = new Map<string, BdCopy | null>();
 const copyHeard = new Map<string, number>();
 const copyAsking = new Set<string>();
+/** When the host last pressed Got it: an answer asked for before that would list again what it cleared. */
+const copySeen = new Map<string, number>();
 
 /** What the host should know about this Mac's bd copy of a moved project. Opening the Board brings
  *  the copy up to date first, then again 30 seconds after each answer, one ask at a time. */
@@ -140,8 +142,13 @@ function copyNote(p: Project): HTMLElement | null {
   if (isGuestIn(p.id)) return null;
   if (!copyAsking.has(p.id) && Date.now() - (copyHeard.get(p.id) ?? 0) > 30_000) {
     copyAsking.add(p.id);
+    const asked = Date.now();
     call<BdCopy | null>("bd_mirror_now", { id: p.id })
-      .then((c) => { copies.set(p.id, c); if (state.selected === p.id) render(); })
+      .then((c) => {
+        if (asked < (copySeen.get(p.id) ?? 0)) return;
+        copies.set(p.id, c);
+        if (state.selected === p.id) render();
+      })
       // Refused while everything is stopped, or the project's server is out of reach: what the
       // last pass found still shows.
       .catch(() => {})
@@ -153,6 +160,7 @@ function copyNote(p: Project): HTMLElement | null {
   const shown = copy?.put_back ?? [];
   const seen = shown.length
     ? button("Got it", async () => {
+        copySeen.set(p.id, Date.now());
         try {
           copies.set(p.id, await call<BdCopy>("bd_mirror_seen", { id: p.id, ids: shown }));
         } catch (e) {

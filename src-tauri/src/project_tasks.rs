@@ -655,8 +655,9 @@ pub fn mirror(bd: &Bd, server: &dyn Server, since: u64) -> Result<Mirrored, Stri
 /// Why a [`mirror_while`] ended early.
 pub const STOPPED: &str = "Everything was stopped before bd was brought up to date.";
 
-/// [`mirror`], ending with [`STOPPED`] once `go_on` says to stop: before each task, and before
-/// bd's memories and import are written.
+/// [`mirror`], ending with [`STOPPED`] once `go_on` says to stop: before each task, before the
+/// memories are read, and once more before bd is written, which happens only after everything was
+/// read, so a mirror that stops writes nothing to bd.
 pub fn mirror_while(
     bd: &Bd,
     server: &dyn Server,
@@ -717,6 +718,8 @@ pub fn mirror_while(
     let mut rows = String::new();
     let mut wanted = Vec::new();
     let mut known = BTreeSet::new();
+    // bd is written only once everything is read, so a mirror stopped part way writes nothing.
+    let mut prepared = Vec::new();
     for row in sent {
         if !go_on() {
             return Err(STOPPED.into());
@@ -766,7 +769,7 @@ pub fn mirror_while(
                 done.put_back.push(task.id.clone());
             }
             if let Some(held) = held {
-                prepare(bd, held, &task)?;
+                prepared.push((held.clone(), task.clone()));
             }
         }
         rows += &format!("{}\n", task.to_bd(&said));
@@ -798,12 +801,22 @@ pub fn mirror_while(
             json!({ "_type": "memory", "key": key, "value": text })
         );
     }
+    let mut forget = Vec::new();
     for key in remembered.into_keys().filter(|k| !memories.contains_key(k)) {
         if forgotten.contains(&key) {
-            bd.write(&["forget", "--", &key], None)?;
+            forget.push(key);
         } else {
             done.only_in_bd.push(key);
         }
+    }
+    if !go_on() {
+        return Err(STOPPED.into());
+    }
+    for (held, task) in &prepared {
+        prepare(bd, held, task)?;
+    }
+    for key in &forget {
+        bd.write(&["forget", "--", key], None)?;
     }
     if rows.is_empty() {
         return Ok(done);

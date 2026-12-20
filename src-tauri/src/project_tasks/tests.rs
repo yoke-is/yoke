@@ -1070,3 +1070,33 @@ fn a_mirror_told_to_stop_writes_nothing_to_bd() {
     mirror_while(&bd, &server, moved.seq, &|| true).unwrap();
     assert_eq!(bd.title("tt-3"), "Renamed");
 }
+
+#[test]
+fn a_mirror_stopped_after_reading_its_tasks_writes_nothing_to_bd() {
+    let Some((_dir, bd)) = tracker() else { return };
+    let server = Fake::default();
+    let moved = import(&bd, &server).unwrap();
+    // A label taken off on the server: bd's copy has its own label to remove before the import.
+    server.change(
+        "tt-2",
+        json!({ "title": "Renamed", "labels": ["b"], "updated_at": "2026-12-04T00:00:00Z" }),
+    );
+    let before = bd.tasks().unwrap();
+    // Going on through all three tasks and the memories, then told to stop before any write.
+    let asked = Cell::new(0);
+    let go_on = || {
+        asked.set(asked.get() + 1);
+        asked.get() <= 4
+    };
+    let stopped = mirror_while(&bd, &server, moved.seq, &go_on).unwrap_err();
+    assert_eq!((stopped.as_str(), asked.get()), (STOPPED, 5));
+    assert_eq!(
+        bd.tasks().unwrap()["tt-2"].labels(),
+        before["tt-2"].labels()
+    );
+    assert_eq!(bd.tasks().unwrap(), before);
+    // The next pass finds nothing anyone changed in bd.
+    let done = mirror(&bd, &server, moved.seq).unwrap();
+    assert!(done.put_back.is_empty(), "{done:?}");
+    assert_eq!(bd.title("tt-2"), "Renamed");
+}

@@ -95,6 +95,8 @@ pub(crate) fn pass(
             copy.status_bd_lacks = m.status_bd_lacks;
             copy.not_taken = m.not_taken;
         }
+        // Stopped by the person: nothing failed, and the next pass after Resume goes on from here.
+        Err(e) if e == project_tasks::STOPPED => {}
         Err(e) => copy.error = Some(e),
     }
     write_json(&path(dir, project), &copy)?;
@@ -305,6 +307,14 @@ mod tests {
         assert_eq!(bd.title("tt-3"), "Renamed on the server");
         let copy = read(dir.path(), "p-moved").unwrap();
         assert_eq!((copy.seq, copy.error), (5, None));
+    }
+
+    #[test]
+    fn a_pass_the_person_stopped_isnt_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        pass(dir.path(), "p1", 10, |_| Ok(found(7, &[], &[]))).unwrap();
+        let copy = pass(dir.path(), "p1", 20, |_| Err(project_tasks::STOPPED.into())).unwrap();
+        assert_eq!((copy.seq, copy.matched, copy.error), (7, Some(10), None));
     }
 
     #[test]
