@@ -29,18 +29,24 @@ function setOpen(on: boolean, byPointer = false) {
   if (on) {
     // A press anywhere outside the menu and its row closes it, once its click is done: closing
     // sooner draws the page again and the click misses the control it landed on.
-    outside = new AbortController();
-    const listen = { capture: true, signal: outside.signal };
+    const ctl = new AbortController();
+    outside = ctl;
+    const listen = { capture: true, signal: ctl.signal };
     let pressedOutside = false;
     document.addEventListener("pointerdown", (e) => {
-      pressedOutside = !(e.target instanceof Element && e.target.closest(".account"));
+      if (e.target instanceof Element && e.target.closest(".account")) return void (pressedOutside = false);
+      // Only the main button clicks; another (a right-click's context menu) has no click to lose.
+      if (e.button > 0) return setOpen(false, true);
+      pressedOutside = true;
     }, listen);
     document.addEventListener("pointercancel", () => (pressedOutside = false), listen);
-    document.addEventListener("click", () => {
-      if (!pressedOutside) return;
+    document.addEventListener("click", (e) => {
+      const pressed = pressedOutside;
       pressedOutside = false;
+      // A click from Enter or Space (detail 0) isn't the press that started outside.
+      if (!pressed || e.detail === 0) return;
       setTimeout(() => {
-        if (open) setOpen(false, true);
+        if (open && outside === ctl) setOpen(false, true);
       });
     }, listen);
   }
