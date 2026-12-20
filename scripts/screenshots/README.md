@@ -64,7 +64,8 @@ python3 scripts/check-ui.py -- node scripts/screenshots/release-features.mjs --v
 Pull requests that touch the UI run every scene (`--all --out DIR` instead of `--version`), so a renamed
 label fails there instead of at the next release. To look at only the scenes you changed, pass
 `--scenes ID[,ID] --out DIR` instead; run `--all` once before review. Each run first clears the
-`.png` files in its `--out` folder.
+`.png` files in its `--out` folder. A scene that times out gets one more try in a fresh page; the
+run ends by naming each scene that passed only on its second try, so the flake can be fixed.
 
 It reads `docs/releases/vX.Y.Z.md`, refuses bullets with no ID or no scene, and replaces
 `src/assets/whats-new/release/` with that release's images and `captures.json`. A capture shows
