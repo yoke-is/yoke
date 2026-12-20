@@ -1130,7 +1130,7 @@ mod tests {
     fn the_follower_sends_the_latest_state_again_until_the_node_takes_it() {
         let d = tempfile::tempdir().unwrap();
         let seen = recording(d.path());
-        let f = Follower::new(d.path().to_path_buf(), || true, |_| {});
+        let f = quick(d.path(), |_| {});
         f.set(true);
         until(|| seen.lock().unwrap().len() >= 2);
         assert_eq!(*seen.lock().unwrap(), ["stop agents", "stop agents"]);
@@ -1181,19 +1181,33 @@ mod tests {
         assert_eq!(shown.lock().unwrap().last(), Some(&false));
     }
 
-    /// A follower wired to `stop` as the app wires it.
+    /// A follower wired to `stop` as the app wires it, retrying within milliseconds.
     fn wired(dir: &Path, stop: &std::sync::Arc<crate::stop::Stop>) {
         let told = std::sync::Arc::downgrade(stop);
-        let f = Follower::new(
-            dir.to_path_buf(),
-            || true,
-            move |missed| {
-                if let Some(stop) = told.upgrade() {
-                    stop.set_node_unconfirmed(missed);
-                }
-            },
-        );
+        let f = quick(dir, move |missed| {
+            if let Some(stop) = told.upgrade() {
+                stop.set_node_unconfirmed(missed);
+            }
+        });
         stop.subscribe(move |stopped| f.set(stopped));
+    }
+
+    /// A follower that retries a missed Stop after 40 ms rather than the app's 5 s, so a test
+    /// of a retry doesn't wait out real seconds and lean on its deadline on a loaded Mac.
+    fn quick(dir: &Path, missed: impl Fn(bool) + Send + 'static) -> Follower {
+        quick_logging(dir, missed, |_| {})
+    }
+
+    /// The test's retry waits: the first and the longest.
+    const QUICK: (Duration, Duration) = (Duration::from_millis(40), Duration::from_millis(160));
+
+    /// [`quick`], writing its log lines with `log`.
+    fn quick_logging(
+        dir: &Path,
+        missed: impl Fn(bool) + Send + 'static,
+        log: impl Fn(&str) + Send + 'static,
+    ) -> Follower {
+        Follower::retrying(dir.to_path_buf(), || true, missed, log, QUICK, UPDATE_EVERY)
     }
 
     #[test]
@@ -1242,9 +1256,8 @@ mod tests {
         let stop = std::sync::Arc::new(crate::stop::Stop::load(home.path()));
         let logged: Seen = Default::default();
         let (l, told) = (logged.clone(), std::sync::Arc::downgrade(&stop));
-        let f = Follower::logging(
-            d.path().to_path_buf(),
-            || true,
+        let f = quick_logging(
+            d.path(),
             move |missed| {
                 if let Some(stop) = told.upgrade() {
                     stop.set_node_unconfirmed(missed);
@@ -1265,10 +1278,15 @@ mod tests {
         assert_eq!(
             *logged.lock().unwrap(),
             [
-                stop_retry_line((RETRY, RETRY_CAP)),
-                "this Mac's node is back and took stop".to_string()
+                "this Mac's node isn't running; stop goes to it within 0 s of its coming back",
+                "this Mac's node is back and took stop"
             ],
             "one line while it retries, one when it is taken"
+        );
+        // The app's own wait, which this test shortens, is the one the line names there.
+        assert_eq!(
+            stop_retry_line((RETRY, RETRY_CAP)),
+            "this Mac's node isn't running; stop goes to it within 5 s of its coming back"
         );
     }
 
@@ -1283,9 +1301,8 @@ mod tests {
             logged.clone(),
             std::sync::Arc::downgrade(&stop),
         );
-        let f = Follower::logging(
-            d.path().to_path_buf(),
-            || true,
+        let f = quick_logging(
+            d.path(),
             move |missed| {
                 t.lock().unwrap().push(missed.to_string());
                 if let Some(stop) = s.upgrade() {
