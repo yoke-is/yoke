@@ -1,6 +1,7 @@
 // Settings: Plow home, trying a bot, and this Mac's tool paths. Bots are added from the toolbar's Add agent.
 import { settingsHelp, settingsDetails, bindSettingsDetails } from "./settingsDetails";
 import { settingsSearch } from "./settingsSearch";
+import { scrollToShow } from "./settingsNavLogic";
 import { capacitySection } from "./capacity";
 import { autoscaleSection } from "./autoscale";
 import { aiSettings } from "./aiSettings";
@@ -154,6 +155,13 @@ export function settingsView(call: Call, onSwitchAtSaved?: (percent: number) => 
       if (button.textContent === label) button.setAttribute("aria-current", "location");
       else button.removeAttribute("aria-current");
     }
+    // A window too short for every section scrolls the list: keep the current one in it.
+    const current = nav.querySelector<HTMLElement>('[aria-current="location"]');
+    if (!current || nav.scrollHeight <= nav.clientHeight) return;
+    const row = current.getBoundingClientRect();
+    const offset = row.top - nav.getBoundingClientRect().top + nav.scrollTop;
+    const to = scrollToShow(offset, offset + row.height, nav.scrollTop, nav.clientHeight);
+    if (to !== null) nav.scrollTop = to;
   };
   const search = settingsSearch(nav, () => sections, highlight);
   focusSearch = search.focus;
