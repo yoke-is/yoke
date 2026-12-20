@@ -76,6 +76,8 @@ fn read_file(kind: Kind, path: &Path, since: &str, seen: &mut HashSet<String>, o
     let Ok(f) = File::open(path) else { return };
     // Codex names the model in the turn's context, before the counts that turn reports.
     let mut model = String::from("unknown");
+    // Codex can write one turn's count again unchanged; its running total tells a repeat apart.
+    let mut last_total = serde_json::Value::Null;
     for line in BufReader::new(f).split(b'\n').map_while(Result::ok) {
         let wanted: &[u8] = match kind {
             Kind::Claude => b"\"usage\"",
@@ -132,6 +134,11 @@ fn read_file(kind: Kind, path: &Path, since: &str, seen: &mut HashSet<String>, o
                         if !last.is_object() {
                             continue;
                         }
+                        let total = &p["info"]["total_token_usage"];
+                        if total.is_object() && *total == last_total {
+                            continue;
+                        }
+                        last_total = total.clone();
                         let cached = u(last, "cached_input_tokens");
                         let t = Tokens {
                             // Codex counts cached input inside input_tokens.
@@ -265,7 +272,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let tc = |at: &str, i: u64, c: u64, o: u64| {
             format!(
-                r#"{{"timestamp":"{at}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":999}},"last_token_usage":{{"input_tokens":{i},"cached_input_tokens":{c},"output_tokens":{o},"reasoning_output_tokens":1,"total_tokens":0}}}}}}}}"#
+                r#"{{"timestamp":"{at}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{at:?}}},"last_token_usage":{{"input_tokens":{i},"cached_input_tokens":{c},"output_tokens":{o},"reasoning_output_tokens":1,"total_tokens":0}}}}}}}}"#
             )
         };
         write(
@@ -276,6 +283,8 @@ mod tests {
                 &tc("2026-12-19T09:00:01Z", 100, 40, 8),
                 // A count with no info yet (rate limits only) adds nothing.
                 r#"{"timestamp":"2026-12-19T09:00:02Z","type":"event_msg","payload":{"type":"token_count","info":null}}"#,
+                &tc("2026-12-19T09:00:03Z", 50, 0, 2),
+                // The same count written again, running total unchanged, counts once.
                 &tc("2026-12-19T09:00:03Z", 50, 0, 2),
             ],
         );

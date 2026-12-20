@@ -110,8 +110,13 @@ pub fn stored(status: u16, reply: &str, sent: usize) -> Result<u64, String> {
     Ok(rows)
 }
 
+/// Send one report to the Builder Index with the person's key.
+pub fn send_report(key: &str, body: &Value, sent: usize) -> Result<u64, String> {
+    send(ENDPOINT, key, body, sent)
+}
+
 /// Send one report to `url` with the person's key. Errors never carry the key or the body.
-pub fn send(url: &str, key: &str, body: &Value, sent: usize) -> Result<u64, String> {
+fn send(url: &str, key: &str, body: &Value, sent: usize) -> Result<u64, String> {
     let agent = ureq::AgentBuilder::new().timeout(TIMEOUT).build();
     let reply = agent
         .post(url)
