@@ -151,6 +151,43 @@ it("leaves a symlink the stack changed as git merged it, never writing through i
   }
 });
 
+it("leaves a symlink both sides changed for a person, never writing through it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "stack-merge-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env }).trim();
+  const point = (to: string, why: string) => {
+    rmSync(join(dir, "link"));
+    symlinkSync(to, join(dir, "link"));
+    git("add", "link");
+    git("commit", "-qm", why);
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    for (const f of ["old.txt", "mine.txt", "theirs.txt"]) writeFileSync(join(dir, f), `${f}\n`);
+    symlinkSync("old.txt", join(dir, "link"));
+    git("add", ".");
+    git("commit", "-qm", "start");
+    git("switch", "-qc", "base");
+    writeFileSync(join(dir, "base.ts"), "base\n");
+    git("add", "base.ts");
+    git("commit", "-qm", "base PR");
+    const baseHead = git("rev-parse", "HEAD");
+    git("switch", "-qc", "stack");
+    point("mine.txt", "stack");
+    git("switch", "-q", "main");
+    git("merge", "-q", "--squash", "base");
+    git("commit", "-qm", "base PR (squashed)");
+    point("theirs.txt", "other PR");
+    git("switch", "-q", "stack");
+
+    const run = spawnSync("bash", [script, baseHead, "main"], { cwd: dir, encoding: "utf8", env });
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain("link (not a plain file: left as git left it)");
+    for (const f of ["old.txt", "mine.txt", "theirs.txt"]) expect(readFileSync(join(dir, f), "utf8")).toBe(`${f}\n`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it("leaves a line both the stack and another PR changed for a person, and says so", () => {
   const { dir, git, baseHead } = fixture({
     "board.ts": lines("top", "fn() {", "  a, reviewed", "  x", "  b, theirs", "}", "1", "2", "3", "4", "5", "6", "7", "8", "bottom"),
