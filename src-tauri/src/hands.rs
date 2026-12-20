@@ -851,7 +851,13 @@ fn settle_answered_replies(bridge: &KitchenBridge) -> Result<()> {
         };
         if !loaded.contains_key(&item.project) {
             // A thread that can't be read settles nothing in its project, and no other.
-            let events = threads.load(&item.project).unwrap_or_default();
+            let events = threads.load(&item.project).unwrap_or_else(|error| {
+                crate::report::record(&format!(
+                    "Could not read {}'s chat to settle its checklist: {error}",
+                    item.project
+                ));
+                Vec::new()
+            });
             loaded.insert(item.project.clone(), events);
         }
         if let Some(reason) = settled_in(&loaded[&item.project], file) {
