@@ -48,6 +48,19 @@ the next change.
   finding recurs, name the one seam change that retires it, not the next leaf fix.
 - **Fix at the cause.** No stopgap that leaves the cause in place. When a bug comes from two
   copies of one fact, delete one copy rather than bridging them.
+- **Cheap enough to run every time beats a mark that says when to run.** A cache, version
+  mark or once-only gate that each round finds a new way to go stale ("what if someone
+  forgets to raise it") is the wrong shape: make the gated work cheap enough to run
+  unconditionally, as an upgrade that reads zero rows when there is nothing to do.
+- **A probe proves its precondition before its claim.** A test that shows something is
+  refused or can't happen first asserts that its setup ran (the process was alive, the
+  request was sent), then the claim. Re-check it red against the old code after each
+  related fix: a probe that runs after a step the fix changed can pass because the setup
+  no longer happens.
+- **Each piece of a split design works on its own.** When a design note splits work into
+  pieces, each piece's Done-when says what a person can do between it and the next. A
+  piece that adds a hold, a lock or a hidden state ships with the way to clear it, or it
+  holds things for good until a later piece lands.
 - **Boy Scout rule.** In files the PR touches, point out dead code, near-duplicates that want
   one helper, stale comments and one-off conditionals that can go. Cleanups that are
   net-neutral or net-negative on lines and concepts belong in the same PR.
