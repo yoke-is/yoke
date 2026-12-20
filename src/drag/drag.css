@@ -41,3 +41,14 @@
 .yk-copy-ask:hover, .yk-copy-retry:hover { background: var(--line); }
 .yk-quote-reply { position: fixed; z-index: 61; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 1px solid var(--rule); border-radius: 6px; background: var(--white); color: var(--ink); box-shadow: 0 2px 8px rgba(21, 20, 15, 0.12); user-select: none; -webkit-user-select: none; }
 .yk-quote-reply:hover { background: var(--side); }
+
+/* The ? beside a control: shown while the pointer is over the control, in one colour everywhere. */
+button.help-ask { display: inline-flex; vertical-align: middle; margin-left: 4px; align-items: center; justify-content: center; width: 22px; height: 22px; flex: none; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); opacity: 0; transition: opacity 0.12s; }
+.help-ask-host:hover .help-ask, .help-ask:focus-visible { opacity: 1; }
+button.help-ask[hidden] { display: none; }
+.help-ask svg { flex: none; }
+button.help-ask:hover { background: var(--side); }
+/* Its box draws out from the corner, as a hand-drawn one grows under the pointer. */
+.yk-box-help { transform-origin: top left; animation: yk-help-draw var(--yk-help-ms, 500ms) ease-out; }
+@keyframes yk-help-draw { from { transform: scale(0.08); } to { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .yk-box-help { animation: none; } .help-ask { transition: none; } }
