@@ -9,9 +9,12 @@
 // by `Talk`; the permission mode always comes from the agent's access (`default`, `acceptEdits`,
 // or `bypassPermissions` for YOLO); and no user, project or local settings file loads
 // (`--setting-sources ""`), so neither the person's nor the folder's mode, allow rules, deny
-// rules, hooks, skills or subagents apply, and no MCP server starts (`--strict-mcp-config`).
+// rules, hooks, skills or subagents apply, and no configured MCP server starts
+// (`--strict-mcp-config`).
 // Only Yoke's own `--settings` file applies: at `acceptEdits` it turns on Claude Code's sandbox,
-// so commands run unasked but write only to the folder (and temp folders) with no network. The
+// so commands run unasked but write only to the folder (and temp folders) with no network: at
+// Teammate and Senior an agent can't push, open a PR, fetch packages, write caches under `~`, or
+// commit in a worktree whose git folder is outside it, as with Codex's writable folder. The
 // folder's CLAUDE.md still loads, through `--add-dir`, but not a parent folder's or the
 // person's own. A sign-in kept in a settings file (an `apiKeyHelper`, a provider's `env`)
 // doesn't carry over: the agent uses Claude Code's own sign-in.
@@ -324,10 +327,11 @@ mod tests {
     fn no_access_loads_the_persons_or_the_folders_own_settings() {
         for access in [Access::Ask, Access::Edit, Access::Bypass] {
             let d = tempfile::tempdir().unwrap();
+            let work = tempfile::tempdir().unwrap();
             let want = Want {
                 id: "a1",
                 name: "Atlas",
-                folder: d.path(),
+                folder: work.path(),
                 model: None,
                 effort: None,
                 resume: None,
@@ -351,14 +355,17 @@ mod tests {
                 .windows(2)
                 .any(|w| w == ["--settings", file.as_str()]));
             // The folder's CLAUDE.md still loads, through the one folder the agent works in.
-            let folder = d.path().display().to_string();
+            let folder = work.path().display().to_string();
             let added: Vec<_> = l
                 .args
-                .windows(2)
+                .windows(3)
                 .filter(|w| w[0] == "--add-dir")
-                .map(|w| w[1].clone())
+                .map(|w| w[1..].to_vec())
                 .collect();
-            assert_eq!(added, [folder], "{access:?}");
+            assert_eq!(added.len(), 1, "{access:?}: {:?}", l.args);
+            assert_eq!(added[0][0], folder, "{access:?}");
+            // --add-dir takes every value up to the next flag, so a flag must follow the folder.
+            assert!(added[0][1].starts_with("--"), "{access:?}: {:?}", l.args);
             assert_eq!(
                 l.env
                     .get("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD")
