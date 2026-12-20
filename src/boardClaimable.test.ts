@@ -77,6 +77,15 @@ it("never counts a task under an epic held for one reading as claimable", () => 
   expect(claimableNow(under, new Map([parent, under].map((b) => [b.id, b])))).toBe(false);
 });
 
+it("counts a split task's ready children, not the task itself, until they are all closed", () => {
+  const split = bead("split"), ready = bead("split.1", { parent: "split" });
+  const waiting = bead("split.2", { parent: "split", status: "blocked" });
+  const claimable = (...all: Bead[]) => all.filter((b) => claimableNow(b, new Map(all.map((x) => [x.id, x])))).map((b) => b.id);
+  expect(claimable(split, ready, waiting)).toEqual(["split.1"]);
+  expect(claimable(split, waiting)).toEqual([]);
+  expect(claimable(split, { ...ready, status: "closed" })).toEqual(["split"]);
+});
+
 it("never counts a task the Board shows in Blocked for its label as claimable", () => {
   const marked = [bead("marked", { labels: ["blocked"] }), bead("stalled", { labels: ["risk:low", "stalled"] })];
   const all = new Map(marked.map((b) => [b.id, b]));

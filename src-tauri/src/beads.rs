@@ -417,7 +417,7 @@ pub fn is_idle(beads: &[Bead]) -> bool {
 
 /// Whether an agent could pick up one of these beads now: an open, unassigned task (not an
 /// epic) that waits on no person (`needs-you`, `discussion` for a design question to decide, or
-/// `one-reading` until people agree one reading of their asks, on it or a bead above it), isn't a retro lesson, and has no open blocker. This is the work order's
+/// `one-reading` until people agree one reading of their asks, on it or a bead above it), isn't a retro lesson, and has no open blocker and no open child (the work left is in its children). This is the work order's
 /// `bd ready --unassigned --exclude-label retro,one-reading`, minus tasks only a person can move.
 fn has_ready_work(beads: &[Bead]) -> bool {
     let open: std::collections::HashSet<&str> = beads
@@ -436,6 +436,9 @@ fn has_ready_work(beads: &[Bead]) -> bool {
                 )
             })
             && !held_for_one_reading(b, beads)
+            && !beads
+                .iter()
+                .any(|c| c.status != "closed" && c.parent.as_deref() == Some(b.id.as_str()))
             && !b
                 .dependencies
                 .iter()
@@ -2160,6 +2163,17 @@ mod tests {
             has_ready_work(&[child, epic]),
             "an open parent epic blocks nothing"
         );
+    }
+
+    #[test]
+    fn a_task_with_an_open_child_is_not_ready_work_but_its_ready_child_is() {
+        let child = |status: &str| Bead {
+            parent: Some("a".into()),
+            ..task("a.1", status)
+        };
+        assert!(!has_ready_work(&[task("a", "open"), child("blocked")]));
+        assert!(has_ready_work(&[task("a", "in_progress"), child("open")]));
+        assert!(has_ready_work(&[task("a", "open"), child("closed")]));
     }
 
     /// A held epic is often assigned, in progress or blocked, so not in `bd ready`'s list: the
