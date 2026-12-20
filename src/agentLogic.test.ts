@@ -288,6 +288,13 @@ describe("the Concierge", () => {
     expect(agentName({}, { name: "app", role: "eng" }, { app: "Ada" })).toBe("Ada");
     expect(agentName({}, { name: "app", role: "eng" }, undefined)).toBe("app");
   });
+  it("calls a researcher by its number, unless the host renamed it", () => {
+    expect(agentName({}, { name: "researcher-1", role: "researcher" }, undefined)).toBe("researcher 1");
+    expect(agentName({}, { name: "researcher_12", role: "researcher" }, {})).toBe("researcher 12");
+    expect(agentName({}, { name: "researcher-2", role: "researcher" }, { "researcher-2": "Scout" })).toBe("Scout");
+    expect(agentName({}, { name: "hazel", role: "researcher" }, undefined)).toBe("hazel");
+    expect(agentName({}, { name: "researcher-3", role: "eng" }, undefined)).toBe("researcher-3");
+  });
 });
 
 describe("retireQuestion", () => {
