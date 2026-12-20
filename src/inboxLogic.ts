@@ -3,7 +3,7 @@
  *  project, kept for each person on this Mac: the key of the last event seen. What comes after it in
  *  the thread is new. Thread order decides, not timestamps, which come from more than one clock; the
  *  threads given are the backend's saved copies, which only grow. */
-import { eventKey, isQuiet, isRoomConversation, waitingAsks, type Author, type ChatEvent } from "./thread";
+import { drawnPlaces, eventKey, isQuiet, isRoomConversation, waitingAsksAt, type Author, type ChatEvent } from "./thread";
 
 export interface InboxItem {
   project: string;
@@ -169,11 +169,14 @@ export function inboxOf(
     const asker = (e: ChatEvent): string | undefined =>
       e.type === "agent_chat" ? e.from.name : e.type === "reply" ? cookOf.get(e.id) : e.type === "bot" ? e.alias : undefined;
     const from = p.id in read ? firstNew(events, read[p.id]) : events.length;
-    const unseen = new Set(events.slice(from));
-    for (const e of waitingAsks(events, viewer, p.reachable)) {
+    // By the reply the chat draws: a reviewer's edit after the cursor makes it new, even one that
+    // keeps the question's words, while a second copy of a file doesn't.
+    const places = drawnPlaces(events);
+    const unseen = new Set(places.flatMap((d, i) => (i >= from && (d.place === i || d.edit) ? [d.key] : [])));
+    for (const { ask: e, at } of waitingAsksAt(events, viewer, p.reachable)) {
       if (!("text" in e)) continue;
       const by = asker(e);
-      add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(e) ? { fresh: true as const } : {}) });
+      add(out.answer, { ...item(e, who(e) ?? ""), ...(by ? { asker: by } : {}), ...(unseen.has(places[at].key) ? { fresh: true as const } : {}) });
     }
     if (!(p.id in read)) continue;
     // Newest first, so of several answers to one message the latest is the one listed.
