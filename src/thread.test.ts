@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
+import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -820,6 +820,69 @@ describe("messages that wait on the person's answer", () => {
     expect(waitingOnYou([reply("m", 2, ask), meBot({ id: "u1", name: "Sam", role: "guest" })], HOST, new Set())).toBe(1);
     // A guest's message isn't the host's answer.
     expect(waitingOnYou([sent("m", 1), reply("m", 2, ask), sent("g", 3, { id: "u1", name: "Sam", role: "guest" })], HOST, new Set())).toBe(1);
+  });
+
+  it("names the message that settled a question on the question itself", () => {
+    const post = (id: string, at: number, text: string): ChatEvent => ({ type: "posted", id, at, file: `${id}.md`, text });
+    const done = (id: string) => `<!-- yoke:resolved msg-${id} -->\nWithdrawn: I sorted it myself.`;
+    expect(settledAsks([post("o1", 1, ask), post("o2", 2, done("o1"))])).toEqual(new Map([["posted|o1", "o2"]]));
+    // Only a later word from the agent that asked settles it, and only a question.
+    expect(settledAsks([post("o0", 0, done("o1")), post("o1", 1, ask)]).size).toBe(0);
+    expect(settledAsks([post("o1", 1, `${ask}\n<!-- yoke:resolved msg-o1 -->`)]).size).toBe(0);
+    expect(settledAsks([post("o1", 1, "Merged."), post("o2", 2, done("o1"))]).size).toBe(0);
+    expect(settledAsks([post("o1", 1, ask), post("o2", 2, "`<!-- yoke:resolved msg-o1 -->`")]).size).toBe(0);
+    const toApp: ChatEvent = { type: "sent", id: "c", at: 1, text: "q", to: "p", label: "app", cook: "app" };
+    expect(settledAsks([toApp, sent("m", 2), reply("c", 3, ask), reply("m", 4, done("c"))]).size).toBe(0);
+    // A reply that settles it is named as the reply drawn, not its turn's message.
+    expect(settledAsks([sent("m", 1), sent("n", 2), reply("m", 3, ask), reply("n", 4, done("m"))])).toEqual(new Map([["reply|m|m.md", "n#0"]]));
+    expect(settledAsks([sent("m", 1), sent("n", 2), reply("m", 3, ask), reply("n", 4, "Looking.", false), { type: "reply", id: "n", at: 5, file: "n.2.md", seq: null, is_final: true, text: done("m") }])).toEqual(new Map([["reply|m|m.md", "n#1"]]));
+    expect(settledAsks([post("o1", 1, ask), post("o2", 2, done("o1")), post("o3", 3, done("o1"))])).toEqual(new Map([["posted|o1", "o2"]]));
+    // A later question in the same turn isn't settled by a marker that named the earlier one.
+    const second: ChatEvent = { type: "reply", id: "m", at: 4, file: "m.2.md", seq: null, is_final: true, text: ask };
+    expect(settledAsks([sent("m", 1), reply("m", 2, ask), post("o2", 3, done("m")), second])).toEqual(new Map([["reply|m|m.md", "o2"]]));
+    // A later reply to the same message doesn't name its own message as what settled it.
+    expect(settledAsks([sent("m", 1), reply("m", 2, ask), reply("m", 3, done("m"))]).size).toBe(0);
+    // In agent chat, a later line from the same agent to the same recipient settles it; another
+    // recipient's, a progress line's or an activity's doesn't.
+    const line = (id: string, at: number, text: string, to = "you", extra: Partial<Extract<ChatEvent, { type: "agent_chat" }>> = {}): ChatEvent => ({ type: "agent_chat", id, at, from: { name: "AD", project: "p" }, to: { name: to, project: "p" }, text, ...extra });
+    expect(settledAsks([line("a1", 1, ask), line("a2", 2, done("a1"))])).toEqual(new Map([["agent_chat|a1", "a2"]]));
+    expect(settledAsks([line("a1", 1, ask), line("a2", 2, done("a1"), "AP")]).size).toBe(0);
+    expect(settledAsks([line("a1", 1, ask), line("a2", 2, done("a1"), "you", { is_final: false })]).size).toBe(0);
+    // It stays settled after the person writes again, unlike the waiting count.
+    expect(settledAsks([post("o1", 1, ask), sent("x", 2), post("o2", 3, done("o1"))])).toEqual(new Map([["posted|o1", "o2"]]));
+  });
+
+  it("reads a reviewer's edit as the message it corrects", () => {
+    const post = (id: string, at: number, text: string): ChatEvent => ({ type: "posted", id, at, file: `${id}.md`, text });
+    const shown = "_Shown before review._\n\nNoted.";
+    // An edit post that settles a question is drawn as the post it corrects, so that one is named.
+    const withdrawn = "_Reviewer edit: tightened_\n\n<!-- yoke:resolved msg-q -->\nWithdrawn: sorted.\n\nReply check for msg-o1.";
+    expect(settledAsks([post("q", 1, ask), post("o1", 2, shown), post("e1", 3, withdrawn)])).toEqual(new Map([["posted|q", "o1"]]));
+    // With nothing to correct, the edit stands as a post of its own.
+    expect(settledAsks([post("q", 1, ask), post("e1", 3, withdrawn)])).toEqual(new Map([["posted|q", "e1"]]));
+    // An edit that makes a reply a question is keyed as that reply, which is what the chat draws.
+    const edit = (text: string): ChatEvent => ({ type: "reply", id: "m", at: 3, file: "m.2.md", seq: null, is_final: true, text });
+    const asked = edit(`${NEEDS_ANSWER_MARKER}\n_Reviewer edit: asks first_\n\nWhich account?\n\n<!-- yoke:reviews m.md -->`);
+    const done = `<!-- yoke:resolved msg-m -->\nWithdrawn: billed the team.`;
+    expect(settledAsks([sent("m", 1), reply("m", 2, "_Shown before review._\n\nBilling it."), asked, post("o2", 4, done)])).toEqual(new Map([["reply|m|m.md", "o2"]]));
+    // An edit that takes the question out leaves nothing to mark settled.
+    const plain = edit("_Reviewer edit: no question_\n\nBilled the team.\n\n<!-- yoke:reviews m.md -->");
+    expect(settledAsks([sent("m", 1), reply("m", 2, `${NEEDS_ANSWER_MARKER}\n_Shown before review._\n\nWhich account should I bill?`), plain, post("o2", 4, done)]).size).toBe(0);
+    // An edit rewords the reply that settled it but keeps the settle: the agent's mark decides.
+    const reworded: ChatEvent = { type: "reply", id: "n", at: 5, file: "n.2.md", seq: null, is_final: true, text: "_Reviewer edit: tone_\n\nWithdrawn: billed the team.\n\n<!-- yoke:reviews n.md -->" };
+    const kept = [sent("m", 1), sent("n", 2), reply("m", 3, ask), reply("n", 4, `_Shown before review._\n\n${done}`), reworded];
+    expect(settledAsks(kept)).toEqual(new Map([["reply|m|m.md", "n#0"]]));
+    expect(waitingAsks(kept, HOST, new Set())).toEqual([]);
+    // An edit that makes a post a question, settled later: it no longer waits on anyone either.
+    const edited = [post("t", 1, "_Shown before review._\n\nDeploying now."), post("e", 2, `${NEEDS_ANSWER_MARKER}\n_Reviewer edit: asks first_\n\nProd or staging?\n\nReply check for msg-t.`), post("r", 3, "<!-- yoke:resolved msg-t -->\nWent with staging.")];
+    expect(settledAsks(edited)).toEqual(new Map([["posted|t", "r"]]));
+    expect(waitingAsks(edited, HOST, new Set())).toEqual([]);
+  });
+
+  it("marks a question in the second of two bot lines sent the same moment", () => {
+    const bot = (id: string, role: "me" | "bot", text: string, at = 2): ChatEvent => ({ type: "bot", id, at, alias: "grok", role, from: role === "me" ? "me" : "Grok", text });
+    const events = [bot("b", "me", "hi", 1), bot("b", "bot", "first"), bot("b", "bot", ask), bot("c", "me", "next", 3), bot("c", "bot", "<!-- yoke:resolved msg-b -->\nSorted.", 4)];
+    expect(settledAsks(events)).toEqual(new Map([["bot|b|bot|2#1", "c#0"]]));
   });
 
   it("drops a question only once the agent that asked it marks it resolved", () => {

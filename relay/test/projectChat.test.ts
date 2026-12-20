@@ -104,8 +104,8 @@ it("doesn't put someone who was removed, or left, back in a private channel when
 
 it("lets only Owners set channels, and keeps whoever closes one inside it", async () => {
   const p = await project();
-  const [ada, olive, vic] = [await p.member("ada"), await p.member("olive", "owner"), await p.member("vic", "viewer")];
-  expect((await p.api(ada, "POST", "/channels", { name: "Mine" })).body).toEqual({ error: "owner_only" });
+  const [ada, olive, vic, lee] = [await p.member("ada"), await p.member("olive", "owner"), await p.member("vic", "viewer"), await p.member("lee", "lead")];
+  for (const who of [ada, lee]) expect((await p.api(who, "POST", "/channels", { name: "Mine" })).body).toEqual({ error: "owner_only" });
   expect((await p.api(vic, "POST", "/messages", { text: "x" })).body).toEqual({ error: "viewer" });
   const { id } = (await p.api(olive, "POST", "/channels", { name: "Ours", agents: ["moss"], people: [] })).body;
   expect((await p.api(olive, "GET", "/channels")).body.channels[1]).toEqual({ id, name: "Ours", agents: ["moss"], people: [olive.user] });
