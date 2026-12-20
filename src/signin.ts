@@ -9,6 +9,7 @@ import { closeX } from "./components/closeX";
 import { lostProjects, lostWith, readLost, type Lost } from "./components/lostProjects";
 import { agreement } from "./projectExportLogic";
 import { browserGuest } from "./platform";
+import { connectionsRunning } from "./stopSignal";
 
 /** What the Sign in step says when this build can't sign in; the reason is in the log. */
 export const UNAVAILABLE = "Sign-in isn't available yet. We'll turn it on soon.";
@@ -37,6 +38,15 @@ let available: boolean | undefined;
 let asking: Promise<void> | null = null;
 /** The launch read of the saved session; `person` stays undefined until it settles. */
 let loading: Promise<void> | null = null;
+/** True while the saved session couldn't be checked (offline, Clerk down, the Keychain refusing):
+ *  nobody is shown signed in, but nor is the person told they are signed out. */
+let unchecked = false;
+let recheckTimer: ReturnType<typeof setTimeout> | null = null;
+let recheckTries = 0;
+/** Seconds between checks while the session can't be checked: soon at first, then each minute. */
+const RECHECK_WAITS = [5, 15, 30, 60];
+
+export const signInUnchecked = () => unchecked && !person;
 
 export const signedInPerson = () => person ?? null;
 
@@ -46,14 +56,47 @@ export function shownName(p: Person | null): string {
   return p.name.trim() || p.email.split("@")[0].trim() || p.user_id;
 }
 
-/** Read the saved session at launch; an unreadable one counts as signed out. */
+/** Read the saved session at launch. One that couldn't be checked is asked about again, when
+ *  the network comes back and on a timer, rather than shown as signed out. */
 export function loadPerson(): Promise<void> {
   void checkAvailable();
   return (loading = (async () => {
-    person = await call<Person | null>("auth_person").catch(() => null);
+    await readPerson();
     render();
   })());
 }
+
+async function readPerson() {
+  try {
+    person = await call<Person | null>("auth_person");
+    unchecked = false;
+    recheckTries = 0;
+  } catch (e) {
+    person = null;
+    unchecked = (e as UiError)?.kind === "unchecked";
+  }
+  if (unchecked) scheduleRecheck();
+}
+
+function scheduleRecheck() {
+  if (recheckTimer) return;
+  const wait = RECHECK_WAITS[Math.min(recheckTries++, RECHECK_WAITS.length - 1)];
+  recheckTimer = setTimeout(() => {
+    recheckTimer = null;
+    // While everything is stopped nothing reaches Clerk; the timer keeps waiting for Resume.
+    if (connectionsRunning()) void recheckSignIn();
+    else scheduleRecheck();
+  }, wait * 1000);
+}
+
+/** Ask again whether the saved session works: from the timer, the network coming back, or the row. */
+export async function recheckSignIn() {
+  if (!unchecked || person) return;
+  await readPerson();
+  render();
+}
+
+if (typeof window !== "undefined") window.addEventListener("online", () => void recheckSignIn());
 
 /** Ask once whether this build can sign in; a failed ask counts as yes, and Sign in finds out. */
 function checkAvailable() {
@@ -68,6 +111,12 @@ export function signedIn(what: string, then: () => void, requireOrganization = f
   if (person === undefined && loading) return void loading.then(() => signedIn(what, then, requireOrganization));
   // Signed in is enough: sharing makes a person with no organization the owner of one.
   if (person) return then();
+  // Still signed in, as far as this Mac knows: a fresh sign-in would make a second session.
+  if (unchecked) return void recheckSignIn().then(() => person ? then() : signInStep(what, then, requireOrganization));
+  signInStep(what, then, requireOrganization);
+}
+
+function signInStep(what: string, then: () => void, requireOrganization: boolean) {
   pending = { what, then, requireOrganization };
   error = null;
   render();
@@ -79,6 +128,7 @@ export function signedIn(what: string, then: () => void, requireOrganization = f
 export function signInAgain(e: unknown, what: string, then: () => void, requireOrganization = false): boolean {
   if ((e as UiError)?.kind !== "auth") return false;
   person = null;
+  unchecked = false;
   signedIn(what, then, requireOrganization);
   return true;
 }
@@ -92,6 +142,7 @@ async function signIn() {
     // For sharing, the relay's sign-in page sets up a first team before Clerk's consent; a
     // sign-in that still has none is fine, since sharing then makes the person one of their own.
     person = await call<Person>("auth_sign_in", { prepareOrganization: !!pending?.requireOrganization });
+    unchecked = false;
     welcomeName = shownName(person).split(/\s+/)[0];
     const next = pending;
     pending = null;
@@ -250,6 +301,7 @@ export async function signOut() {
   try {
     await call("auth_sign_out");
     person = null;
+    unchecked = false;
   } catch (e) {
     // The saved session may still be there (a Keychain refusal): show whoever the Mac still has.
     await rereadPerson();
@@ -285,4 +337,8 @@ export function resetSignIn() {
   error = null;
   available = undefined;
   asking = null;
+  unchecked = false;
+  recheckTries = 0;
+  if (recheckTimer) clearTimeout(recheckTimer);
+  recheckTimer = null;
 }

@@ -17,6 +17,8 @@ vi.mock("../signin", () => ({
   startSignIn: signin.startSignIn,
   signOut: signin.signOut,
   openAccount: signin.openAccount,
+  signInUnchecked: () => false,
+  recheckSignIn: () => {},
 }));
 const profile = vi.hoisted(() => ({ openProfile: vi.fn(), photo: null as string | null }));
 vi.mock("../profile", () => ({ openProfile: profile.openProfile, ownPhoto: () => profile.photo }));

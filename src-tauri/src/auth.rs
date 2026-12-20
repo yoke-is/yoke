@@ -1906,6 +1906,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_saved_sign_in_that_cant_reach_clerk_is_a_failure_not_signed_out() {
+        // Nothing listens on the port once the listener is dropped: the connect is refused.
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let cfg = Config {
+            issuer: format!("http://127.0.0.1:{port}"),
+            client_id: "client_yoke".into(),
+        };
+        let vault = Mem::default();
+        vault.set("rt-1").unwrap();
+        let mut auth = Auth::new(cfg, Box::new(vault.clone()));
+        assert!(matches!(auth.person(), Err(AuthError::Failed(_))));
+        assert_eq!(
+            vault.get(),
+            Ok(Some("rt-1".into())),
+            "the saved sign-in stays"
+        );
+    }
+
+    #[test]
     fn a_refused_refresh_signs_out_here_even_when_the_keychain_keeps_it() {
         #[derive(Clone, Default)]
         struct Stuck(Mem);
