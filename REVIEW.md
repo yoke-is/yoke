@@ -66,6 +66,11 @@ gets declined.
    built from several inputs (an agent's state, what a message shows, where it sits in the
    queue) comes with a grid in the PR: every combination that can occur (say which can't,
    and why), its one true line, and a test per row. Ask for the grid when it's missing.
+   It never guesses "no" either: a failed read of a yes/no state (signed in, connected,
+   paired, owner) is a third answer, "couldn't check", and logs why with no secret in it.
+   Look for `.ok().flatten()`, `unwrap_or_default()` and `.catch(() => null)` on such a
+   read: each turns an offline start, a server outage or a Keychain refusal into
+   "signed out".
 2. **A row that owes a person action is never hidden.** No cap, collapse or "+N more"
    applies to it; caps are only for rows that need nothing. If that makes a list tall,
    it scrolls. One exception, which the host asked for (msg-01MA7JK653A2HHBR1F91VBD7MV):
