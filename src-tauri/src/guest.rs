@@ -9550,6 +9550,35 @@ mkdir -p "$HOME/.yoke/replies" && echo "{project}'s agents are on it." > "$HOME/
     }
 
     #[test]
+    fn a_team_leads_revoke_answers_without_the_owner_link() {
+        use crate::room::RoomRole::{Lead, Owner, Viewer};
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, mut g, people) = host_and(d.path(), Lead, Viewer);
+        let relay = LinkingRelay {
+            people,
+            links: Default::default(),
+        };
+        // The host's Owner link, then the lead's own Viewer link, which the lead revokes.
+        let (owner, _) = h.link(Owner, &relay.links).unwrap();
+        assert!(
+            owner.url.contains("secret0"),
+            "the fake relay's first secret"
+        );
+        let made = OwnerAsk::Link { role: Viewer };
+        let (id, _) = ask_through(&mut h, &mut g, &relay, made, &mut 0);
+        assert!(matches!(g.answer(&id), Some(Ok(_))));
+        let viewer = h.room.links[1].id.clone();
+        let ask = OwnerAsk::RevokeLink { link: viewer };
+        let (id, _) = ask_through(&mut h, &mut g, &relay, ask, &mut 1);
+        let Some(Ok(Answer::Links(shown))) = g.answer(&id) else {
+            panic!("the revoke went through");
+        };
+        assert_eq!(h.room.links.len(), 1, "the host still holds its Owner link");
+        assert!(shown.iter().all(|l| l.role != Owner), "{shown:?}");
+        assert!(shown.iter().all(|l| !l.url.contains("secret0")));
+    }
+
+    #[test]
     fn who_may_change_which_library_item_through_the_host() {
         use crate::library::{Kind, Library, NewItem, RoomAdder};
         use crate::library_room::{Ask, LEAD_EDIT};

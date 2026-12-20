@@ -2276,7 +2276,7 @@ impl HostRoom {
                             if made {
                                 self.log_link(member, "create", &view.id, *role, "revoke the link");
                             }
-                            Answer::Links(shown_to(lead, self.link_views()))
+                            Answer::Links(self.link_views(lead))
                         });
                     (Vec::new(), done)
                 }
@@ -2449,7 +2449,7 @@ impl HostRoom {
                                 let undo = "create a new link for this role";
                                 self.log_link(member, "revoke", &l.id, l.role, undo);
                             }
-                            Answer::Links(self.link_views())
+                            Answer::Links(self.link_views(lead))
                         });
                     (Vec::new(), done)
                 }
@@ -2591,14 +2591,11 @@ impl HostRoom {
         frames
     }
 
-    /// The host's secret links as it holds them, without asking the relay how many joined.
-    fn link_views(&self) -> Vec<LinkView> {
-        // Each view carries its link's secret: see `shown_to` before answering a Team lead.
-        self.room
-            .links
-            .iter()
-            .map(|l| self.link_view(l, None))
-            .collect()
+    /// The host's secret links as it holds them, without asking the relay how many joined, as
+    /// a guest who asks may see them: a Team lead's (`lead`) leave out Owner links.
+    fn link_views(&self, lead: bool) -> Vec<LinkView> {
+        let all = self.room.links.iter().map(|l| self.link_view(l, None));
+        shown_to(lead, all.collect())
     }
 
     /// A secret link an Owner made or revoked, in `room-links.jsonl` with the host's own, naming
