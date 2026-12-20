@@ -28,7 +28,7 @@ import { serverPeople } from "./components/serverPeople";
 import { projectAccountableGuest } from "./components/projectAccountable";
 import { browserGuest } from "./platform";
 import { invitationWords, type Invitation } from "./serverProjectLogic";
-import { parseInvitePath } from "./invitePath";
+import { parseInviteLink } from "./invitePath";
 import { closeControl, forgetBanner, isClosed } from "./components/bannerClose";
 import { confirmDialog } from "./components/confirmDialog";
 import { icon } from "./components/icons";
@@ -85,9 +85,7 @@ function linkField(): HTMLTextAreaElement {
 export async function takeJoinLink() {
   const link = await call<string | null>("take_join_link").catch(() => null);
   if (!link) return;
-  const [head] = link.trim().split("#", 1);
-  const path = head.replace(/^yoke:\/\//, "/").replace(/^https?:\/\/[^/]+/, "");
-  const parsed = parseInvitePath(path.replace(/\/+$/, ""));
+  const parsed = parseInviteLink(link);
   const room = parsed?.room.toLowerCase();
   // Eight characters identify the room in logs without being redacted as a key.
   const prefix = room?.slice(0, 8) ?? "?";
@@ -111,10 +109,9 @@ export async function takeJoinLink() {
       return;
     }
     const gone = state.joined?.deleted || state.joined?.left_org;
-    // The relay lets a removed person back in through a reusable link (it carries the room key,
-    // `k=`) the host hasn't revoked; a single-use invite (`w=`) is spent once used.
-    const reusable = new URLSearchParams(link.split("#")[1] ?? "").has("k");
-    if (state.joined?.removed && !gone && reusable) {
+    // The relay lets a removed person back in through a reusable link the host hasn't revoked;
+    // a single-use invite is spent once used.
+    if (state.joined?.removed && !gone && parsed?.kind === "reusable") {
       return toast(`The host removed you from ${joinedName()}. To come back, leave it from the top of its chat, then open this link again. If the host has revoked the link, ask them for a new invite.`);
     }
     return toast(state.joined?.removed || gone
