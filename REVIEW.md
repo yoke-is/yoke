@@ -76,6 +76,10 @@ gets declined.
    it scrolls. One exception, which the host asked for (msg-01MA7JK653A2HHBR1F91VBD7MV):
    Needs you and Only you can do collapse from their heading, and Only you can do starts
    closed; the heading keeps the section's count, and an error notice in it stays shown.
+   A rule that clears or hides such a row on its own is replayed over the host's saved
+   history first, and the PR gives both counts: the rows it rightly clears and the rows it
+   would close while they are still owed. Evidence tied to the item, such as a marker
+   naming its id, beats inference from other activity in the chat.
 3. **An acknowledgement that only queues says so.** "Sent" means the other side has it.
    If a call only queued the work, its result and its UI say "queued", and there is a
    way to see whether it landed.
