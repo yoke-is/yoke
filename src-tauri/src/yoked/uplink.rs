@@ -491,8 +491,8 @@ fn follow_loop(
                     unread.backoff.remove(&project);
                 }
             }
-            // Only for a project this connection has attached: a late answer to an attach since
-            // replaced, or one for a project already waiting, starts no wait of its own.
+            // Only for a project this connection has attached now: one for a project already
+            // waiting, or detached since, starts no wait of its own.
             "detached" if v["reason"] == "unread" && attached.contains_key(&project) => {
                 attached.remove(&project);
                 if shared.lock().follow.projects.contains_key(&project) {
