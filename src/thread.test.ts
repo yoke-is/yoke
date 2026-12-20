@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beadIdsIn } from "./boardLogic";
 import type { Project } from "./logic";
-import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
+import { leadingMention, cookMentionables, saysSomething, HOST, notFiled, isMine, isRoomConversation, roomConversationKeys, ROOM_MARKER, NEEDS_ANSWER_MARKER, needsAnswer, stripMarkers, waitingOnYou, askersWaiting, settledAsks, waitingAsks, waitingAsksAt, CONCIERGE, authorName, authorPlace, mayNameBeads, pickupConfirmed, pickupUnsure, queuedBehind, mergePolled, takePolled, splitBeadIds, completions, elapsed, mentionAt, mentionables, route, routes, splitMentions, SLOW_MS, turns, waitState, canDelete, type Author, type ChatEvent, beadMentions, OPENING_QUESTION, eventKey } from "./thread";
 
 const yoke: Project = { id: "Y", name: "Yoke", folder: "/y", kitchen: { host: "local", name: "yoke" }, chief: "AD" };
 const imac: Project = { id: "I", name: "Pool House iMac", folder: "/i", kitchen: { host: "imac", name: "k" }, chief: "AP" };
@@ -908,6 +908,8 @@ describe("messages that wait on the person's answer", () => {
     expect(waiting([sent("m", 1), shownAsk, wrote, stillAsks, { ...wrote, id: "y", at: 4 }])).toEqual([]);
     // A follow-up recorded ahead of the reply it corrects still waits as that reply.
     expect(waiting([sent("m", 1), { ...stillAsks, at: 2 }, { ...shownAsk, at: 3 }])).toEqual([["reply|m|m.md", `${NEEDS_ANSWER_MARKER}\nWhich plan should I bill?`]]);
+    // A second copy of that follow-up doesn't take the reply's place.
+    expect(waitingAsksAt([sent("m", 1), { ...stillAsks, at: 2 }, { ...stillAsks, at: 2.5 }, { ...shownAsk, at: 3 }], HOST, new Set()).map((w) => w.at)).toEqual([3]);
   });
 
   it("marks a question in the second of two bot lines sent the same moment", () => {

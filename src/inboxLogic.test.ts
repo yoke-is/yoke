@@ -121,6 +121,10 @@ describe("inboxOf", () => {
     const followUp: ChatEvent = { type: "reply", id: "m", at: 3, file: "m.2.md", seq: null, is_final: true, text: ask("_Reviewer edit: names the plan_\n\nWhich plan should I bill?\n\n<!-- yoke:reviews m.md -->") };
     const again = inboxOf([project("p")], new Map([["p", [sent, shown, followUp, { ...followUp, at: 4 }]]]), HOST, ["DROdio"], { p: { k: "gone", n: 3 } });
     expect(again.answer.map((i) => [i.key, i.text, i.fresh ?? false])).toEqual([["m", ask("Which plan should I bill?"), false]]);
+    // A follow-up after the cursor that keeps the question's words still makes it new.
+    const same = { ...followUp, text: ask("_Reviewer edit: tone_\n\nWhich account should I bill?\n\n<!-- yoke:reviews m.md -->") };
+    const kept = inboxOf([project("p")], new Map([["p", [sent, shown, same]]]), HOST, ["DROdio"], { p: { k: "gone", n: 2 } });
+    expect(kept.answer.map((i) => [i.key, i.fresh ?? false])).toEqual([["m", true]]);
   });
 
   it("an answered question leaves; your own messages never count as mentions", () => {

@@ -869,15 +869,17 @@ function drawnReplies(events: ChatEvent[]): (Drawn | undefined)[] {
 export function drawnPlaces(events: ChatEvent[]): { key: string; place: number; edit: boolean }[] {
   const drawn = drawnReplies(events);
   const keys = events.map((e, i) => drawn[i]?.key ?? eventKey(e));
-  // A second copy of an edit's file is a copy, not another edit.
+  // An event whose own key came before is the same file delivered again: a copy, which is neither
+  // another edit nor where its reply is drawn while the first of its file stands.
   const firstOf = new Map<string, number>();
   events.forEach((e, i) => {
     if (!firstOf.has(eventKey(e))) firstOf.set(eventKey(e), i);
   });
-  const edits = events.map((e, i) => keys[i] !== eventKey(e) && firstOf.get(eventKey(e)) === i);
+  const copies = events.map((e, i) => firstOf.get(eventKey(e)) !== i);
+  const edits = events.map((e, i) => keys[i] !== eventKey(e) && !copies[i]);
   const place = new Map<string, number>();
   keys.forEach((k, i) => {
-    if (!edits[i] && !place.has(k)) place.set(k, i);
+    if (!edits[i] && !copies[i] && !place.has(k)) place.set(k, i);
   });
   keys.forEach((k, i) => {
     if (!place.has(k)) place.set(k, i);
