@@ -208,7 +208,7 @@ impl<'a> Outgoing<'a> {
     fn post(&self, e: &Event) -> Option<(String, Value)> {
         match e {
             Event::Sent { id, text, .. } if self.posts.contains(id.as_str()) => {
-                Some((id.clone(), json!({ "text": text })))
+                Some((id.clone(), json!({ "text": shared(text) })))
             }
             // A reply read from the server names its server id as its file. A progress note
             // isn't an answer: only the final reply goes.
@@ -233,12 +233,19 @@ impl<'a> Outgoing<'a> {
                 let re = re.strip_prefix(FROM_SERVER).unwrap_or(re);
                 Some((
                     reply_id(id, file, *seq),
-                    json!({ "text": text, "re": re, "agent": asked }),
+                    json!({ "text": shared(text), "re": re, "agent": asked }),
                 ))
             }
             _ => None,
         }
     }
+}
+
+/// What of a message's text goes to the server, which keeps it in plain text that everyone in the
+/// project can read: Yoke's markers, the paths of attached files and pictures stay on this Mac, as
+/// they do from a shared item's link.
+fn shared(text: &str) -> String {
+    crate::item_share_snapshots::shared_text(text)
 }
 
 /// The id an agent's reply goes to the server under: made from the message it answers and its

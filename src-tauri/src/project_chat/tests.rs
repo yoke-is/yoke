@@ -1163,3 +1163,38 @@ fn an_agents_progress_note_isnt_posted_as_an_answer() {
         [json!("Ship the fix"), json!("Shipped")]
     );
 }
+
+#[test]
+fn attached_files_pictures_and_yokes_markers_stay_here() {
+    let dir = tempfile::tempdir().unwrap();
+    moved(dir.path());
+    let threads = Threads::new(dir.path());
+    threads
+        .add_from_server(
+            PROJECT,
+            &[
+                host_message(
+                    ASKED,
+                    "look at this\n\nAttached:\n- /Users/hana/Library/Application Support/is.yoke.app/attachments/plan.png\n",
+                    Some("ada"),
+                ),
+                host_message(
+                    "01HOSTMESSAGE0000000000002",
+                    "and this ![shot](data:image/png;base64,aGVsbG8=)",
+                    Some("ada"),
+                ),
+                reply(ASKED, "r1.md", "<!-- yoke:plow cedar -->\nDone"),
+            ],
+        )
+        .unwrap();
+    let log = Log::new();
+    sync(dir.path(), &threads, PROJECT, &log, &always).unwrap();
+    assert_eq!(
+        posted_texts(&log),
+        [
+            json!("look at this\n\n[Attachment omitted]"),
+            json!("and this [Image omitted]"),
+            json!("Done")
+        ]
+    );
+}
