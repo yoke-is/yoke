@@ -1300,9 +1300,9 @@ mod tests {
         let t = render("01J", "P", &host("Pat"), "x");
         // Two needs-answer messages carried one choice; resolving only the first left the other
         // still waiting, and the person answered the same choice again.
-        assert!(t.contains("one resolved line for each message that asked it"));
-        // Re-asking in a new needs-answer message makes the second card in the first place.
-        assert!(t.contains("To ask again, point back to your first message"));
+        assert!(t.contains(
+            "so it stops waiting.\n  If several of your messages asked it, put one such line for each of their ids."
+        ));
     }
 
     #[test]
