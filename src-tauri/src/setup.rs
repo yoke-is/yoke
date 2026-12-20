@@ -282,8 +282,11 @@ pub(crate) fn folder_for_new(
             _ => None,
         })
         .collect();
-    // Short of the 255-byte limit on a folder's name, with room for a -N.
-    let base: String = base.trim_start_matches('.').chars().take(80).collect();
+    // Well short of the 255-byte limit on a folder's name, with room for a -N; cut on a char.
+    let mut base = base.trim_start_matches('.').to_string();
+    while base.len() > 200 {
+        base.pop();
+    }
     let base = if base.is_empty() {
         "Project".to_string()
     } else {
@@ -1050,17 +1053,30 @@ mod tests {
 
     #[test]
     fn a_long_name_gets_a_folder_name_the_disk_takes() {
+        // 4-byte letters (CJK Extension B): 50 fit in 200 bytes.
+        for (name, kept) in [
+            ("é".repeat(300), "é".repeat(100)),
+            ("𠀀".repeat(80), "𠀀".repeat(50)),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let (folder, _) = super::folder_for_new(home.path(), super::LOCAL, "", &name).unwrap();
+            assert_eq!(
+                folder,
+                home.path().join("Projects").join(kept).to_str().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_made_says_so_in_plain_words() {
         let home = tempfile::tempdir().unwrap();
-        let (folder, _) =
-            super::folder_for_new(home.path(), super::LOCAL, "", &"é".repeat(300)).unwrap();
-        assert_eq!(
-            folder,
-            home.path()
-                .join("Projects")
-                .join("é".repeat(80))
-                .to_str()
-                .unwrap()
-        );
+        std::fs::write(home.path().join("Projects"), "a file, not a folder").unwrap();
+        let e = super::folder_for_new(home.path(), super::LOCAL, "", "Chef").unwrap_err();
+        assert!(matches!(
+            e,
+            crate::bridge::BridgeError::Failed(m)
+                if m == "Couldn't make a folder for it in ~/Projects. Use an existing folder instead."
+        ));
     }
 
     #[test]
