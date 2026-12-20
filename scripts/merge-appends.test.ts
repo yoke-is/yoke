@@ -1,5 +1,5 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,11 +21,13 @@ const withTest = (name: string, extra = start) =>
   extra.replace(/}\n$/, lines("", "    #[test]", `    fn ${name}() {`, `        assert_eq!(${name.length}, 1);`, "    }", "}"));
 
 // A branch and main that each add a test after the file's last one, then main merged into the branch.
+// The file sits in src/ and the script runs from there, as it would from src-tauri.
 function conflicted(branchSide: string, mainSide = withTest("c"), ...flags: string[]) {
   const dir = mkdtempSync(join(tmpdir(), "merge-appends-"));
   dirs.push(dir);
   const git = (...args: string[]) => spawnSync("git", args, { cwd: dir, encoding: "utf8", env });
-  const commit = (data: string) => { writeFileSync(join(dir, "tests.rs"), data); git("add", "tests.rs"); git("commit", "-qm", "fixture"); };
+  const commit = (data: string) => { writeFileSync(join(dir, "src/tests.rs"), data); git("add", "src/tests.rs"); git("commit", "-qm", "fixture"); };
+  mkdirSync(join(dir, "src"));
   git("init", "-q", "-b", "main");
   commit(start);
   git("switch", "-qc", "branch");
@@ -34,8 +36,8 @@ function conflicted(branchSide: string, mainSide = withTest("c"), ...flags: stri
   commit(mainSide);
   git("switch", "-q", "branch");
   expect(git("merge", "-q", "main").status, "the fixture should conflict").not.toBe(0);
-  const run = spawnSync("node", [script, "tests.rs", ...flags], { cwd: dir, encoding: "utf8", env });
-  return { dir, run, file: () => readFileSync(join(dir, "tests.rs"), "utf8"), git };
+  const run = spawnSync("node", [script, "tests.rs", ...flags], { cwd: join(dir, "src"), encoding: "utf8", env });
+  return { dir, run, file: () => readFileSync(join(dir, "src/tests.rs"), "utf8"), git };
 }
 
 it("puts main's added test, then the branch's, where both sides added theirs", () => {
@@ -50,11 +52,11 @@ it("puts main's added test, then the branch's, where both sides added theirs", (
   expect(git("diff", "--name-only", "--diff-filter=U").stdout).toBe("");
 });
 
-it("takes the base from --base REF instead of the merge's own base", () => {
+it("measures each side from --base REF when given", () => {
   // Measured from main's own file, this branch's added test replaces main's instead of adding to it.
   const { run, file } = conflicted(withTest("b"), withTest("c"), "--base", "main");
   expect(run.status).toBe(1);
-  expect(run.stdout).toContain("tests.rs: mine changed more than it added");
+  expect(run.stdout).toContain("tests.rs: mine is not one block of added lines");
   expect(file()).toContain("<<<<<<<");
 });
 
@@ -62,7 +64,7 @@ it("leaves the file as git left it when a side also changed a line it didn't add
   const changed = (to: string, name: string) => withTest(name).replace("assert!(true)", to);
   const { run, file } = conflicted(changed("assert!(!false)", "b"), changed("assert!(1 == 1)", "c"));
   expect(run.status).toBe(1);
-  expect(run.stdout).toContain("tests.rs: mine changed more than it added");
+  expect(run.stdout).toContain("tests.rs: mine is not one block of added lines");
   expect(file()).toContain("<<<<<<<");
 });
 
@@ -70,5 +72,4 @@ it("says how to use it when given no file", () => {
   const run = spawnSync("node", [script], { encoding: "utf8", env });
   expect(run.status).toBe(2);
   expect(run.stderr).toContain("usage: merge-appends.mjs FILE... [--base REF]");
-  expect(execFileSync("node", ["--check", script])).toBeDefined();
 });

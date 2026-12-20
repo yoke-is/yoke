@@ -9,7 +9,8 @@
 // head as scripts/stack-merge.sh uses), this branch (stage 2) and the other side (stage 3). When
 // each side's change from the base is one block of added lines and both blocks sit at the same
 // place, it writes base + theirs + ours there and stages the file. Any other file is left as git
-// left it. Exit: 0 every file resolved; 1 one or more left for you; 2 usage.
+// left it. FILE is relative to where you run it. For `git merge` only: a rebase or cherry-pick swaps
+// stages 2 and 3. Exit: 0 every file resolved; 1 one or more left for you; 2 usage.
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 
@@ -36,10 +37,11 @@ function insertion(base, side) {
 let left = 0;
 for (const file of args) {
   try {
-    const base = lines(show(ref ? `${ref}:${file}` : `:1:${file}`));
-    const mine = insertion(base, lines(show(`:2:${file}`)));
-    const theirs = insertion(base, lines(show(`:3:${file}`)));
-    const why = !mine ? "mine changed more than it added" : !theirs ? "the other side changed more than it added"
+    // `./` reads each version at FILE as given from here; a bare path is read from the top of the repo.
+    const base = lines(show(ref ? `${ref}:./${file}` : `:1:./${file}`));
+    const mine = insertion(base, lines(show(`:2:./${file}`)));
+    const theirs = insertion(base, lines(show(`:3:./${file}`)));
+    const why = !mine ? "mine is not one block of added lines" : !theirs ? "the other side is not one block of added lines"
       : mine.at !== theirs.at ? "the two sides added lines in different places" : "";
     if (why) { console.log(`${file}: ${why}; left as git left it`); left++; continue; }
     writeFileSync(file, [...base.slice(0, mine.at), ...theirs.added, ...mine.added, ...base.slice(mine.at)].join(""));
