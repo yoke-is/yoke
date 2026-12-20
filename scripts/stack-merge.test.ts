@@ -1,10 +1,11 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { gitFixtureEnv } from "./git-fixture-env";
+import { chmodSync, existsSync } from "node:fs";
 
 const script = fileURLToPath(new URL("./stack-merge.sh", import.meta.url));
 const env = gitFixtureEnv({
