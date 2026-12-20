@@ -13,7 +13,6 @@ import socket
 import subprocess
 import sys
 import time
-import shutil
 import tempfile
 import threading
 
@@ -94,7 +93,11 @@ def follow(log, done, out):
     offset = 0
     while True:
         finished = done.is_set()
-        chunk = os.pread(log.fileno(), 65536, offset)
+        try:
+            chunk = os.pread(log.fileno(), 65536, offset)
+        except (OSError, ValueError):
+            # Closed under us after the run's cleanup stopped waiting for this thread.
+            return
         offset += len(chunk)
         with contextlib.suppress(OSError, ValueError):
             out.write(text.decode(chunk, final=finished and not chunk))
@@ -220,7 +223,8 @@ def main():
     parser.add_argument("--base", metavar="REF",
                         help="also run the check against REF's files (e.g. origin/main), for before shots")
     parser.add_argument("--log-dir", type=Path, metavar="DIR",
-                        help="keep each run's full output here (default: a new folder under the temp dir)")
+                        help="keep each run's full output here (default: a new folder under the temp dir); "
+                             "the check's stdout and stderr go to one file, in order, and show on stdout")
     parser.add_argument("command", nargs=argparse.REMAINDER, help="-- followed by a headless check command")
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -234,11 +238,6 @@ def main():
         raise SystemExit(128 + signum)
     previous = {item: signal.signal(item, interrupted) for item in signals
                 if signal.getsignal(item) != signal.SIG_IGN}
-    # Folders of earlier runs go after a week, so a Mac many agents share doesn't fill up with them.
-    for old in Path(tempfile.gettempdir()).glob("check-ui-logs-*"):
-        with contextlib.suppress(OSError):
-            if time.time() - old.stat().st_mtime > 7 * 86400:
-                shutil.rmtree(old)
     log_dir = args.log_dir or Path(tempfile.mkdtemp(prefix="check-ui-logs-"))
     log_dir.mkdir(parents=True, exist_ok=True)
     hint = browser_hint(chromium_path(args.repo.resolve()), os.environ)

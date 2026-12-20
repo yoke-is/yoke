@@ -134,6 +134,8 @@ server.serve_forever()
         self.assertEqual((logs / "after.log").read_text(), "first, on stdout\nthen on stderr\nlast\n")
         self.assertIn("Dev mock ready: http://127.0.0.1:", out.getvalue())
         self.assertIn("\nfirst, on stdout\nthen on stderr\nlast\n", out.getvalue())
+        # Kept, stderr shows on stdout with the rest, so the two keep their order there too.
+        self.assertNotIn("then on stderr", error.getvalue())
         self.assertIn(f"Local: http://127.0.0.1:{self.port}/", (logs / "after-vite.log").read_text())
         self.assertIn(f"Full output of this run: {logs / 'after.log'} (dev server: {logs / 'after-vite.log'})\n", out.getvalue())
         self.assert_server_gone()
