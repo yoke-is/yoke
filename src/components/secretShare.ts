@@ -281,7 +281,7 @@ export function openSecretShare(item: SecretShareItem, actions: SecretShareActio
     if (item.stream) {
       const ends = link && !pending && link.ends_at !== undefined ? `. ${streamEnds(link.ends_at)}.` : "";
       opens.textContent = link?.paused && !pending
-        ? `Paused while everything is stopped: viewers get nothing new until you resume${ends}`
+        ? `Paused: viewers get nothing new. Yoke sets it live again once everything is resumed${ends}`
         : `Opens a read-only view of the whole project, live${ends}`;
     }
     address.value = pending ? "" : link?.url ?? "";

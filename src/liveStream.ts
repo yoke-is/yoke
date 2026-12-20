@@ -8,10 +8,10 @@ import "./liveStream.css";
 const CHANGED = "yoke:live-streams";
 /** How often the status reads the Mac's file again while a stop is unconfirmed. */
 export const POLL_MS = 5000;
-/** How often the status reads again while a stream runs, for how many watch it: a little more often
- *  than the Mac asks its server (every 30 s), so a read that lands just short of that still
- *  finds the next one due. */
-export const VIEWERS_MS = 25_000;
+/** How often the status reads again while a stream runs, for how many watch it: as often as the Mac
+ *  asks its server (at most every 30 s). The next read is timed from when the last one returned,
+ *  and a timer never fires early, so each one finds the server's count due. */
+export const VIEWERS_MS = 30_000;
 const changed = (project: string) => window.dispatchEvent(new CustomEvent(CHANGED, { detail: project }));
 
 /** Opens the secret-link dialog for a live stream of the whole project: who can watch, Hide
